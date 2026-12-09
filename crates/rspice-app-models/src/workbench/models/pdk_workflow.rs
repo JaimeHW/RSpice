@@ -1,4 +1,4 @@
-//! PDK setup workflow.
+//! Reading model files into the project's catalog, off the interface thread.
 
 use std::path::Path;
 
@@ -10,10 +10,7 @@ use std::sync::{Mutex, OnceLock};
 use egui::Context;
 
 use crate::diagnostics::{LogSeverity, LogSource};
-use crate::workbench::app_state::design_history::{
-    publish_model_library_candidate, publish_model_library_set_candidate,
-};
-use crate::workbench::app_state::session::pdk_settings::PdkSettingsDialogResult;
+use crate::workbench::app_state::design_history::publish_model_library_candidate;
 use crate::workbench::app_state::{Model, PlatformState};
 use crate::workbench::framework::feature::Cx;
 use crate::workbench::models::ModelsFeature;
@@ -68,13 +65,6 @@ struct NativeModelImportAuthority {
 
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Debug, Clone)]
-struct NativePdkConfigurationOperation {
-    previous: crate::state::pdk_config::PdkConfig,
-    config: crate::state::pdk_config::PdkConfig,
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-#[derive(Debug, Clone)]
 enum NativeModelCatalogOperation {
     ImportFile {
         path: std::path::PathBuf,
@@ -84,7 +74,6 @@ enum NativeModelCatalogOperation {
         root: std::path::PathBuf,
         section: Option<String>,
     },
-    ApplyConfiguration(Box<NativePdkConfigurationOperation>),
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -100,9 +89,6 @@ impl NativeModelCatalogOperation {
             Self::RefreshLibrary { library, .. } => {
                 format!("Refreshing model library '{library}'…")
             }
-            Self::ApplyConfiguration(_) => {
-                "Finding and reading configured PDK model sources…".to_owned()
-            }
         }
     }
 
@@ -112,17 +98,8 @@ impl NativeModelCatalogOperation {
             Self::RefreshLibrary { library, .. } => {
                 format!("model-library refresh for '{library}'")
             }
-            Self::ApplyConfiguration(_) => "PDK model-source configuration update".to_owned(),
         }
     }
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-struct NativePdkConfigurationOutput {
-    previous: crate::state::pdk_config::PdkConfig,
-    config: crate::state::pdk_config::PdkConfig,
-    candidate: crate::state::model_library::ModelLibraryManager,
-    loaded: usize,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -132,7 +109,6 @@ enum NativeModelCatalogOutput {
         library_name: String,
         library_stats: Option<(usize, usize)>,
     },
-    Configuration(Box<NativePdkConfigurationOutput>),
 }
 #[cfg(not(target_arch = "wasm32"))]
 struct NativeModelImport {
@@ -157,47 +133,6 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
-#[cfg(any(test, feature = "test-support", target_arch = "wasm32"))]
-fn prepare_pdk_configuration(
-    model: &Model,
-    platform: &PlatformState,
-    config: crate::state::pdk_config::PdkConfig,
-) -> Result<
-    (
-        crate::state::pdk_config::PdkConfig,
-        crate::state::model_library::ModelLibraryManager,
-        usize,
-    ),
-    Vec<String>,
-> {
-    if platform.project_lifecycle.is_open() && model.safe_mode.project_read_only() {
-        return Err(vec![
-            "PDK settings cannot change while the project is read-only.".to_owned(),
-        ]);
-    }
-    prepare_pdk_configuration_candidate(
-        model.model_library_manager.clone(),
-        &model.pdk_config,
-        config,
-    )
-}
-
-fn prepare_pdk_configuration_candidate(
-    mut candidate: crate::state::model_library::ModelLibraryManager,
-    previous: &crate::state::pdk_config::PdkConfig,
-    mut config: crate::state::pdk_config::PdkConfig,
-) -> Result<
-    (
-        crate::state::pdk_config::PdkConfig,
-        crate::state::model_library::ModelLibraryManager,
-        usize,
-    ),
-    Vec<String>,
-> {
-    let loaded = candidate.replace_from_pdk_config(Some(previous), &mut config)?;
-    Ok((config, candidate, loaded))
-}
-
 /// A directory holding one model source file, for a PDK configuration to
 /// name.
 #[cfg(any(test, feature = "test-support"))]
@@ -215,108 +150,12 @@ pub fn configured_root(label: &str, file_name: &str, model_name: &str) -> std::p
     root
 }
 
-#[cfg(any(test, feature = "test-support"))]
-pub fn apply_pdk_configuration_with_persistence(
-    model: &mut Model,
-    platform: &PlatformState,
-    config: crate::state::pdk_config::PdkConfig,
-    persist: impl FnMut(&crate::state::pdk_config::PdkConfig) -> Result<(), String>,
-) -> Result<usize, Vec<String>> {
-    let previous = model.pdk_config.clone();
-    let prepared = prepare_pdk_configuration(model, platform, config)?;
-    publish_prepared_pdk_configuration_with_persistence(
-        model, platform, previous, prepared, persist,
-    )
-}
-
-fn publish_prepared_pdk_configuration_with_persistence(
-    model: &mut Model,
-    platform: &PlatformState,
-    previous: crate::state::pdk_config::PdkConfig,
-    prepared: (
-        crate::state::pdk_config::PdkConfig,
-        crate::state::model_library::ModelLibraryManager,
-        usize,
-    ),
-    mut persist: impl FnMut(&crate::state::pdk_config::PdkConfig) -> Result<(), String>,
-) -> Result<usize, Vec<String>> {
-    let (config, candidate, loaded) = prepared;
-    persist(&config).map_err(|error| {
-        vec![format!(
-            "PDK settings were not applied because the configuration could not be persisted: {error}"
-        )]
-    })?;
-
-    let publication = if platform.project_lifecycle.is_open() {
-        publish_model_library_set_candidate(model, candidate, "apply configured PDK model sources")
-            .map(|_| ())
-    } else {
-        model.model_library_manager = candidate;
-        Ok(())
-    };
-    if let Err(error) = publication {
-        let rollback = persist(&previous).err();
-        let mut errors = vec![error];
-        if let Some(rollback) = rollback {
-            errors.push(format!(
-                "PDK configuration rollback also failed; verify the persisted settings before restarting: {rollback}"
-            ));
-        }
-        return Err(errors);
-    }
-
-    model.pdk_config = config;
-    // A library kept in a folder its path variables did not name until now
-    // is read at once, with no reopen or refresh.
-    model.resolve_library_references();
-    Ok(loaded)
-}
-
-fn emit_pdk_save_warning(model: &mut Model, operation: &str, error: impl AsRef<str>) {
-    model.record(
-        LogSeverity::Warning,
-        LogSource::Studio,
-        format!(
-            "PDK configuration {} but could not be saved: {}",
-            operation,
-            error.as_ref()
-        ),
-    );
-}
-
-fn emit_pdk_apply_messages(model: &mut Model, load_result: Result<usize, Vec<String>>) {
-    match load_result {
-        Ok(count) => {
-            model.record(
-                LogSeverity::Info,
-                LogSource::Studio,
-                format!("PDK settings applied: {count} libraries loaded"),
-            );
-        }
-        Err(errors) => {
-            model.record(
-                LogSeverity::Error,
-                LogSource::Studio,
-                format!(
-                    "PDK settings were not applied; no model library changed: {}",
-                    errors.join("; ")
-                ),
-            );
-        }
-    }
-}
-
-fn emit_pdk_file_load_success_message(
+fn emit_model_file_load_success_message(
     model: &mut Model,
     path: &Path,
     library_name: &str,
     library_stats: Option<(usize, usize)>,
 ) {
-    model.pdk_config.add_recent_file(path);
-    if let Err(err) = crate::state::pdk_config::save(&model.pdk_config) {
-        emit_pdk_save_warning(model, "was updated", err.to_string());
-    }
-
     let contents = library_stats.map_or_else(String::new, |(models, corners)| {
         format!(": {models} models, {corners} corners")
     });
@@ -359,7 +198,7 @@ impl ModelsFeature {
             let picked = crate::io::native_window::FileDialog::new()
                 .add_filter(
                     "SPICE model source",
-                    crate::state::pdk_config::MODEL_FILE_EXTENSIONS,
+                    rspice_core::netlist::MODEL_SOURCE_EXTENSIONS,
                 )
                 .add_filter("All files", &["*"])
                 .pick_file();
@@ -502,33 +341,6 @@ impl ModelsFeature {
         }
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
-    fn start_native_pdk_configuration_apply(
-        cx: &mut Cx<'_, ModelsFeature>,
-        ctx: &Context,
-        config: crate::state::pdk_config::PdkConfig,
-    ) {
-        if cx.platform.project_lifecycle.is_open() && cx.model.safe_mode.project_read_only() {
-            emit_pdk_apply_messages(
-                cx.model,
-                Err(vec![
-                    "PDK settings cannot change while the project is read-only.".to_owned(),
-                ]),
-            );
-            return;
-        }
-        Self::start_native_model_catalog_operation(
-            cx,
-            ctx,
-            NativeModelCatalogOperation::ApplyConfiguration(Box::new(
-                NativePdkConfigurationOperation {
-                    previous: cx.model.pdk_config.clone(),
-                    config,
-                },
-            )),
-        );
-    }
-
     /// Drains completed model-catalog work and republishes live progress.
     ///
     /// It is called from the frame loop rather than from any one surface,
@@ -593,80 +405,6 @@ impl ModelsFeature {
         }
     }
 
-    /// Apply the path variables Preferences ▸ Paths set, as the model-path
-    /// dialog applies its copy: the configuration with that table, kept on
-    /// disk first, then live, its model libraries read again through it.
-    pub fn apply_path_variables(
-        cx: &mut Cx<'_, ModelsFeature>,
-        ctx: &Context,
-        variables: std::collections::HashMap<String, String>,
-    ) {
-        let mut config = cx.model.pdk_config.clone();
-        config.environment_variables = variables;
-        Self::apply_pdk_settings(cx, ctx, config);
-    }
-
-    /// Apply a changed model-path configuration: off this thread on the
-    /// desktop, through the browser's storage in a browser.
-    fn apply_pdk_settings(
-        cx: &mut Cx<'_, ModelsFeature>,
-        ctx: &Context,
-        config: crate::state::pdk_config::PdkConfig,
-    ) {
-        #[cfg(not(target_arch = "wasm32"))]
-        Self::start_native_pdk_configuration_apply(cx, ctx, config);
-        #[cfg(target_arch = "wasm32")]
-        match prepare_pdk_configuration(cx.model, cx.platform, config) {
-            Ok((config, candidate, loaded)) => {
-                if let Err(error) =
-                    crate::workbench::models::pdk_persistence::start_browser_pdk_settings_publication(
-                        ctx,
-                        &cx.model.pdk_config,
-                        config,
-                        candidate,
-                        loaded,
-                    )
-                {
-                    emit_pdk_apply_messages(cx.model, Err(vec![error]));
-                }
-            }
-            Err(errors) => emit_pdk_apply_messages(cx.model, Err(errors)),
-        }
-    }
-
-    pub(in crate::workbench) fn process_pdk_settings_dialog(
-        cx: &mut Cx<'_, ModelsFeature>,
-        ctx: &Context,
-    ) {
-        Self::pump_model_catalog_operations(cx, ctx);
-        let result = crate::workbench::app::dialogs::pdk_settings::render_pdk_settings_dialog(
-            ctx,
-            &mut cx.state.pdk_settings_dialog,
-        );
-        match result {
-            PdkSettingsDialogResult::Applied(config) => {
-                // The path variables are Preferences ▸ Paths' to edit: the
-                // dialog's copy keeps the table as it is now, not as it was
-                // when the dialog opened.
-                let mut config = *config;
-                config
-                    .environment_variables
-                    .clone_from(&cx.model.pdk_config.environment_variables);
-                Self::apply_pdk_settings(cx, ctx, config);
-            }
-            PdkSettingsDialogResult::LoadFile(path) => {
-                #[cfg(not(target_arch = "wasm32"))]
-                Self::start_native_model_source_parse(cx, ctx, path);
-                #[cfg(target_arch = "wasm32")]
-                let _ = path;
-            }
-            PdkSettingsDialogResult::ImportBrowserFile => {
-                Self::start_model_source_import(cx, ctx);
-            }
-            PdkSettingsDialogResult::Cancelled => {}
-            PdkSettingsDialogResult::None => {}
-        }
-    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -723,19 +461,6 @@ fn run_native_model_catalog_operation(
             }
             loaded
         }
-        NativeModelCatalogOperation::ApplyConfiguration(operation) => {
-            let NativePdkConfigurationOperation { previous, config } = operation.as_ref();
-            let (config, candidate, loaded) =
-                prepare_pdk_configuration_candidate(candidate, previous, config.clone())?;
-            return Ok(NativeModelCatalogOutput::Configuration(Box::new(
-                NativePdkConfigurationOutput {
-                    previous: previous.clone(),
-                    config,
-                    candidate,
-                    loaded,
-                },
-            )));
-        }
     };
     let library_stats = candidate
         .get_library(&library)
@@ -762,11 +487,6 @@ fn publish_native_model_catalog_library(
         NativeModelCatalogOperation::RefreshLibrary { library, .. } => {
             format!("refresh model library {library}")
         }
-        NativeModelCatalogOperation::ApplyConfiguration(_) => {
-            return Err(vec![
-                "Internal model-source operation/result mismatch.".to_owned(),
-            ]);
-        }
     };
     let revision = if cx.platform.project_lifecycle.is_open() {
         Some(
@@ -783,7 +503,7 @@ fn publish_native_model_catalog_library(
     );
     let message = match operation {
         NativeModelCatalogOperation::ImportFile { path } => {
-            emit_pdk_file_load_success_message(
+            emit_model_file_load_success_message(
                 cx.model,
                 path.as_path(),
                 library_name,
@@ -792,9 +512,8 @@ fn publish_native_model_catalog_library(
             format!("Imported model library '{library_name}' and its included files {location}.")
         }
         NativeModelCatalogOperation::RefreshLibrary { .. } => {
-            format!("Refreshed and pinned model library '{library_name}' {location}.")
+            format!("Read model library '{library_name}' again {location}.")
         }
-        NativeModelCatalogOperation::ApplyConfiguration(_) => unreachable!(),
     };
     Ok(message)
 }
@@ -844,48 +563,6 @@ fn poll_native_model_imports(ctx: &Context, cx: &mut Cx<'_, ModelsFeature>) {
                     emit_native_model_catalog_errors(cx, errors);
                 }
             },
-            Ok(NativeModelCatalogOutput::Configuration(output)) => {
-                let NativePdkConfigurationOutput {
-                    previous,
-                    config,
-                    candidate,
-                    loaded,
-                } = *output;
-                if cx.model.pdk_config != previous {
-                    let error = "PDK settings changed while their model sources were loading, so the loaded result was discarded and nothing changed. Apply the current settings again."
-                        .to_owned();
-                    cx.state.models_view.action_receipt = Some(Err(error.clone()));
-                    cx.model
-                        .record(LogSeverity::Warning, LogSource::Studio, error.clone());
-                    cx.wb
-                        .toasts
-                        .warn_with_title(ctx, "Stale PDK settings discarded", error);
-                    continue;
-                }
-                let result = publish_prepared_pdk_configuration_with_persistence(
-                    cx.model,
-                    cx.platform,
-                    previous,
-                    (config, candidate, loaded),
-                    |config| {
-                        crate::state::pdk_config::save(config).map_err(|error| error.to_string())
-                    },
-                );
-                match result {
-                    Ok(loaded) => {
-                        emit_pdk_apply_messages(cx.model, Ok(loaded));
-                        let receipt = format!("Applied PDK settings ({loaded} libraries loaded).");
-                        cx.state.models_view.action_receipt = Some(Ok(receipt));
-                    }
-                    Err(errors) => {
-                        // The settings line already names every reason; the
-                        // workspace takes the same failure without a second
-                        // record of it.
-                        emit_pdk_apply_messages(cx.model, Err(errors.clone()));
-                        note_native_model_catalog_failure(cx, &errors);
-                    }
-                }
-            }
             Err(errors) => {
                 emit_native_model_catalog_errors(cx, errors);
             }
@@ -1231,7 +908,7 @@ fn browser_model_root_candidates(files: &[(String, Vec<u8>)]) -> Vec<String> {
                 .extension()
                 .and_then(|extension| extension.to_str())
                 .filter(|extension| {
-                    crate::state::pdk_config::MODEL_FILE_EXTENSIONS
+                    rspice_core::netlist::MODEL_SOURCE_EXTENSIONS
                         .contains(&extension.to_ascii_lowercase().as_str())
                 })
                 .map(|_| name.clone())
@@ -1647,7 +1324,6 @@ mod browser_model_import_worker {
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
-    use crate::state::pdk_config::PdkConfig;
     use crate::workbench::models::tests::harness;
 
     #[test]
@@ -1683,46 +1359,6 @@ mod tests {
     }
 
     #[test]
-    fn persistence_failure_leaves_configuration_manager_and_project_unchanged() {
-        let root = configured_root("persistence", "persisted.lib", "persisted_n");
-        let mut state = harness();
-        state.open_project_session();
-        state.model.model_library_manager.clear();
-        state.model.pdk_config = PdkConfig::default();
-        let revision = state.model.workspace.content.project.revision();
-        let epoch = state.model.design_execution_epoch;
-        let mut config = PdkConfig::default();
-        config.add_library_path(root.to_string_lossy().into_owned());
-
-        let errors = apply_pdk_configuration_with_persistence(
-            &mut state.model,
-            &state.platform,
-            config,
-            |_| Err("storage unavailable".to_owned()),
-        )
-        .expect_err("failed persistence rejects the candidate");
-
-        assert!(
-            errors
-                .iter()
-                .any(|error| error.contains("storage unavailable"))
-        );
-        assert!(
-            state
-                .model
-                .model_library_manager
-                .get_library("persisted")
-                .is_none()
-        );
-        assert!(state.model.pdk_config.library_paths().is_empty());
-        assert_eq!(state.model.workspace.content.project.revision(), revision);
-        assert_eq!(state.model.design_execution_epoch, epoch);
-        assert!(!state.model.can_undo_project_design());
-
-        std::fs::remove_dir_all(root).expect("remove persistence source root");
-    }
-
-    #[test]
     fn background_catalog_candidate_is_isolated_and_rejected_after_authority_drift() {
         let root = configured_root("background", "background.lib", "background_n");
         let path = root.join("background.lib");
@@ -1745,10 +1381,7 @@ mod tests {
             candidate,
             library_name,
             ..
-        } = output
-        else {
-            panic!("file import returns a library candidate");
-        };
+        } = output;
         assert_eq!(library_name, "background");
         assert!(candidate.get_library("background").is_some());
         assert!(

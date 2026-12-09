@@ -1227,7 +1227,7 @@ fn pick_model_file(name: &str) -> Option<std::path::PathBuf> {
         .set_title(format!("Relink model library {name}"))
         .add_filter(
             "SPICE model source",
-            crate::state::pdk_config::MODEL_FILE_EXTENSIONS,
+            crate::state::model_library::MODEL_SOURCE_EXTENSIONS,
         )
         .add_filter("All files", &["*"])
         .pick_file()

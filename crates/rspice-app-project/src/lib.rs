@@ -63,9 +63,7 @@ pub mod workbench {
         pub(crate) use rspice_app_state::workbench::app_state::{
             design_checks, design_history, model, sim_setup,
         };
-        pub(crate) use rspice_app_state::workbench::workspace::{
-            default_model_library_manager, restore_session_model_library_manager,
-        };
+        pub(crate) use rspice_app_state::workbench::workspace::default_model_library_manager;
 
         pub(crate) use crate::workbench::slots::PlatformState;
         pub(crate) use design_checks::DesignCheckStatus;

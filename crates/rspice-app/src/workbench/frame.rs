@@ -351,12 +351,6 @@ impl RSpiceApp {
         CloudFeature::record_publish_receipt(&mut features::cx(self));
     }
 
-    /// Have the models feature take what browser PDK storage settled since
-    /// the last frame, in its context.
-    #[cfg(target_arch = "wasm32")]
-    pub(in crate::workbench) fn poll_browser_pdk_persistence(&mut self, ctx: &Context) {
-        ModelsFeature::poll_browser_pdk_persistence(&mut features::cx(self), ctx);
-    }
 
     /// Have the project feature take the next project the browser finished
     /// reading or promoting, in its context, for the shell to open.

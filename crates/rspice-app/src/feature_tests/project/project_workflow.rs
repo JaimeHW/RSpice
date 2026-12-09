@@ -794,26 +794,10 @@ fn create_new_project_resets_project_owned_plan_and_model_context() {
 
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
-fn new_and_closed_projects_restore_configured_sources_without_leaking_project_libraries() {
+fn new_and_closed_projects_start_without_the_previous_projects_model_files() {
     use rspice_app_state::state::model_library::ModelLibrary;
 
-    let root = std::env::temp_dir().join(format!(
-        "rspice-project-lifecycle-pdk-{}",
-        uuid::Uuid::new_v4()
-    ));
-    std::fs::create_dir_all(&root).expect("create configured PDK root");
-    std::fs::write(
-        root.join("configured.lib"),
-        ".model configured_n NMOS (LEVEL=1)\n",
-    )
-    .expect("write configured PDK source");
-
     let mut state = AppState::default();
-    state.model.pdk_config = rspice_app_state::state::pdk_config::PdkConfig::default();
-    state
-        .model
-        .pdk_config
-        .add_library_path(root.to_string_lossy().into_owned());
     state
         .model
         .model_library_manager
@@ -821,14 +805,6 @@ fn new_and_closed_projects_restore_configured_sources_without_leaking_project_li
 
     state.create_new_project();
 
-    assert!(
-        state
-            .model
-            .model_library_manager
-            .get_library("configured")
-            .is_some(),
-        "a new project must rebuild the configured application PDK catalog"
-    );
     assert!(
         state
             .model
@@ -848,20 +824,10 @@ fn new_and_closed_projects_restore_configured_sources_without_leaking_project_li
         state
             .model
             .model_library_manager
-            .get_library("configured")
-            .is_some(),
-        "closing a project must return to the configured application catalog"
-    );
-    assert!(
-        state
-            .model
-            .model_library_manager
             .get_library("closing_project_only")
             .is_none(),
         "closing a project must discard its catalog additions"
     );
-
-    std::fs::remove_dir_all(root).expect("remove configured PDK root");
 }
 
 /// A new project's plan owns its payload, as the session's first plan does:

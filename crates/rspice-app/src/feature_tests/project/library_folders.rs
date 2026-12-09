@@ -16,7 +16,6 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use crate::workbench::{RSpiceApp, features};
-use rspice_app_models::workbench::models::pdk_workflow::apply_pdk_configuration_with_persistence;
 use rspice_app_project::workbench::project::DependencyLibrary;
 use rspice_app_project::workbench::project::commands::ProjectRequest;
 use rspice_app_project::workbench::project::library_dialogs::library_files::{
@@ -742,10 +741,10 @@ fn kept_under_a_root(label: &str) -> (RSpiceApp, Folders) {
     (app, folders)
 }
 
-/// Name [`ROOT`] on the Paths page, as Apply does.
+/// Name [`ROOT`] on the Paths page, as a change there does.
 fn name_the_root(app: &mut RSpiceApp, folders: &Folders) {
-    let mut config = app.state.model.pdk_config.clone();
-    config.environment_variables.insert(
+    let mut variables = app.state.model.preferences.path_variables().clone();
+    variables.insert(
         ROOT.to_owned(),
         folders
             .folder
@@ -754,13 +753,7 @@ fn name_the_root(app: &mut RSpiceApp, folders: &Folders) {
             .display()
             .to_string(),
     );
-    apply_pdk_configuration_with_persistence(
-        &mut app.state.model,
-        &app.state.platform,
-        config,
-        |_| Ok(()),
-    )
-    .expect("the paths apply");
+    app.state.model.apply_path_variables(variables);
 }
 
 /// A library whose root no path variable names here reads Not found;

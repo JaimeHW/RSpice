@@ -11,14 +11,12 @@ mod sealing;
 mod source_bundle;
 
 pub use rspice_model_library::model_library_source_digest;
-use rspice_model_library::source_paths::portable_path_key;
 pub use rspice_simulation::model_sources::SealedModelExecutionSources;
 
 use serde::{Deserialize, Serialize};
 #[cfg(any(test, not(target_arch = "wasm32")))]
 use sha2::{Digest as _, Sha256};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::path::Path;
+use std::collections::{BTreeMap, HashMap};
 
 use rspice_vocabulary::stamped::Stamped;
 
@@ -31,8 +29,10 @@ use rspice_model_library::{
 
 #[cfg(any(test, feature = "test-support"))]
 use super::ProjectModelDefinition;
+#[cfg(test)]
+use super::ModelSourceAuthority;
 use super::{
-    DeviceModel, ModelLibrary, ModelSourceAuthority, ModelType, ProcessCorner,
+    DeviceModel, ModelLibrary, ModelType, ProcessCorner,
     ProjectModelRevisionDefinition,
 };
 #[cfg(test)]
@@ -467,123 +467,6 @@ impl ModelLibraryManager {
         self.seal_execution_sources()?
             .corner_model_bindings(section_sets)
     }
-
-    /// Atomically replace the exact external libraries governed by a PDK
-    /// configuration.
-    ///
-    /// Discovery always runs against `next`; cached dialog rows never
-    /// authorize application. Every enabled file is canonicalized and parsed
-    /// into an isolated manager candidate. Scan, include, parse, or
-    /// name-collision failure leaves both this manager and the retained PDK
-    /// ownership provenance unchanged.
-    pub fn replace_from_pdk_config(
-        &mut self,
-        previous: Option<&crate::state::pdk_config::PdkConfig>,
-        next: &mut crate::state::pdk_config::PdkConfig,
-    ) -> Result<usize, Vec<String>> {
-        crate::state::pdk_config::discover_model_files(next);
-        if !next.scan_errors.is_empty() {
-            return Err(next.scan_errors.clone());
-        }
-
-        let mut candidate = self.clone();
-        let mut previously_managed = previous
-            .into_iter()
-            .flat_map(|config| config.managed_model_sources.iter())
-            .map(|path| portable_path_key(path))
-            .collect::<BTreeSet<_>>();
-        if previously_managed.is_empty() {
-            previously_managed.extend(
-                previous
-                    .into_iter()
-                    .flat_map(|config| config.discovered_files.iter())
-                    .map(|file| portable_path_key(&file.path)),
-            );
-        }
-        let removed = candidate
-            .catalog
-            .iter()
-            .filter(|&(_name, library)| {
-                (matches!(library.source_authority, ModelSourceAuthority::External)
-                    && library
-                        .root_path
-                        .as_ref()
-                        .is_some_and(|path| previously_managed.contains(&portable_path_key(path))))
-            })
-            .map(|(name, _library)| name.clone())
-            .collect::<Vec<_>>();
-        for name in removed {
-            candidate.catalog.remove_library(&name);
-        }
-        if candidate
-            .selected_library
-            .as_ref()
-            .is_some_and(|name| !candidate.catalog.contains_library(name))
-        {
-            candidate.selected_library = None;
-        }
-
-        let mut loaded = 0;
-        let mut errors = Vec::new();
-        let mut admitted = Vec::new();
-        let mut seen = BTreeSet::new();
-        for file in &next.discovered_files {
-            if !crate::state::pdk_config::MODEL_FILE_EXTENSIONS.contains(&file.extension.as_str()) {
-                continue;
-            }
-            let canonical = match std::fs::canonicalize(&file.path) {
-                Ok(path) => path,
-                Err(error) => {
-                    errors.push(format!(
-                        "{}: failed to resolve discovered model source: {error}",
-                        file.path.display()
-                    ));
-                    continue;
-                }
-            };
-            if !seen.insert(portable_path_key(&canonical)) {
-                continue;
-            }
-            // `.txt` names no format: a text file in a model folder is a model
-            // source only when it declares a SPICE definition, so a folder's
-            // notes and licences are passed over rather than refused.
-            if file.extension == "txt" && !declares_spice_definition(&canonical) {
-                continue;
-            }
-            match candidate.load_library_file(&canonical, None) {
-                Ok(_) => {
-                    admitted.push(canonical);
-                    loaded += 1;
-                }
-                Err(error) => errors.push(format!("{}: {error}", file.path.display())),
-            }
-        }
-
-        if errors.is_empty() {
-            next.managed_model_sources = admitted;
-            *self = candidate;
-            Ok(loaded)
-        } else {
-            Err(errors)
-        }
-    }
-}
-
-/// Whether the file at `path` declares a SPICE definition: a `.model`,
-/// `.subckt`, `.lib`, `.include` or `.param` card at the start of a line.
-fn declares_spice_definition(path: &Path) -> bool {
-    std::fs::read(path)
-        .ok()
-        .and_then(|bytes| rspice_core::netlist::decode_source_bytes(&bytes).ok())
-        .is_some_and(|text| {
-            text.lines().any(|line| {
-                line.split_whitespace().next().is_some_and(|card| {
-                    [".model", ".subckt", ".lib", ".include", ".inc", ".param"]
-                        .iter()
-                        .any(|directive| card.eq_ignore_ascii_case(directive))
-                })
-            })
-        })
 }
 
 #[cfg(test)]

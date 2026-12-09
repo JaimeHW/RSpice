@@ -795,6 +795,11 @@ pub struct UserPreferences {
     scalars: BTreeMap<String, Value>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     folders: BTreeMap<String, Vec<std::path::PathBuf>>,
+    /// The path variables Preferences > Paths sets, by name: the folder a
+    /// library kept in a folder of its own, or a linked model file, names as
+    /// `$NAME/…`. A value here beats an environment variable of that name.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    path_variables: BTreeMap<String, String>,
     #[serde(skip_serializing_if = "is_default")]
     workspace: WorkspacePreferences,
     #[serde(skip_serializing_if = "is_default")]
@@ -1076,6 +1081,18 @@ impl UserPreferences {
             self.folders.insert(key.stable_id().to_owned(), folders);
         }
         Ok(())
+    }
+
+    /// The path variables Preferences > Paths sets, by name.
+    #[must_use]
+    pub const fn path_variables(&self) -> &BTreeMap<String, String> {
+        &self.path_variables
+    }
+
+    /// Store the path variables Preferences > Paths sets, the whole table
+    /// at once.
+    pub fn set_path_variables(&mut self, variables: BTreeMap<String, String>) {
+        self.path_variables = variables;
     }
 
     /// Drop the stored list for each named key, so each reads as no folders.

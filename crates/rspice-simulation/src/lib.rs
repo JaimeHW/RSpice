@@ -22,7 +22,6 @@ pub mod netlist_preparation;
 pub mod netlist_sources;
 pub mod optimization;
 pub mod output_contract;
-pub mod pdk;
 pub mod periodic;
 pub mod preparation;
 pub mod prepared_dependency;

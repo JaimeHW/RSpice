@@ -342,11 +342,7 @@ mod tests {
             Vec::new(),
         )
         .expect("artifact");
-        let mut model = crate::workbench::app_state::Model::session_start(
-            crate::state::pdk_config::PdkConfig::default(),
-            None,
-            rspice_app_state::workbench::workspace::restore_model_library_manager,
-        );
+        let mut model = crate::workbench::app_state::Model::session_start();
         let io = CaptureIo::default();
 
         assert!(publish_generated_source(

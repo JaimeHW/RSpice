@@ -3,9 +3,7 @@
 //! What the shell's prologue adds, and how the commands are listed, is
 //! tested with the shell's commands.
 
-use rspice_app_state::workbench::workspace::restore_model_library_manager;
 
-use crate::state::pdk_config::PdkConfig;
 use crate::workbench::app_state::Model;
 use crate::workbench::framework::feature::harness::FeatureHarness;
 use crate::workbench::framework::requests::FocusProjectLauncherSearch;
@@ -21,7 +19,7 @@ use super::workspace_state::{ProjectLauncherFilter, ProjectPage};
 /// does.
 pub(crate) fn harness() -> FeatureHarness<ProjectFeature> {
     FeatureHarness::with_model(
-        Model::session_start(PdkConfig::default(), None, restore_model_library_manager),
+        Model::session_start(),
         WorkbenchSession::default(),
     )
 }

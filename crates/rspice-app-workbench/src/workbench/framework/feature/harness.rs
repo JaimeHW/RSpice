@@ -478,8 +478,7 @@ fn command<F: Feature>(registry: &FeatureRegistry<F>, key: CommandKey) -> &Featu
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::state::pdk_config::PdkConfig;
-    use crate::workbench::framework::feature::{ForeignAvailability, NoHandles};
+        use crate::workbench::framework::feature::{ForeignAvailability, NoHandles};
 
     const FIRST: CommandKey = CommandKey::new("first");
     const SECOND: CommandKey = CommandKey::new("second");
@@ -503,7 +502,7 @@ mod tests {
 
     fn reader() -> FeatureHarness<Reader> {
         FeatureHarness::with_model(
-            Model::session_start(PdkConfig::default(), None, |_| Err(Vec::new())),
+            Model::session_start(),
             WorkbenchSession::default(),
         )
     }

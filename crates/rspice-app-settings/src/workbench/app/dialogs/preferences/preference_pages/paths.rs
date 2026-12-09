@@ -4,11 +4,10 @@
 //! the same name, and the table shows both, with each root a project's
 //! libraries name even while nothing sets it.
 //!
-//! A change goes through the models feature, which applies the table the
-//! way the model-path dialog once applied its copy: kept on disk first, then
-//! live, with the model libraries read again through it.
+//! A change is kept with the rest of Preferences and goes live at once: each
+//! library a variable may now name is read again through it.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 
 use egui::{Sense, Ui, vec2};
 
@@ -92,7 +91,7 @@ pub fn page(ui: &mut Ui, state: &mut PreferencesDialogs<'_>, actions: &mut Prefe
                 let Some(edit) = edit else {
                     return;
                 };
-                let mut next = state.model.pdk_config.environment_variables.clone();
+                let mut next = state.model.preferences.path_variables().clone();
                 match edit {
                     Edit::Set(name, value) => {
                         let refusal = path_variable_name_refusal(&name)
@@ -131,8 +130,8 @@ pub fn page(ui: &mut Ui, state: &mut PreferencesDialogs<'_>, actions: &mut Prefe
 
 /// Restore defaults: no value set here, so every root is the environment's.
 pub fn restore_defaults(state: &PreferencesDialogs<'_>, actions: &mut PreferencePageActions) {
-    if !state.model.pdk_config.environment_variables.is_empty() {
-        actions.path_variables = Some(HashMap::new());
+    if !state.model.preferences.path_variables().is_empty() {
+        actions.path_variables = Some(BTreeMap::new());
     }
 }
 
@@ -179,7 +178,7 @@ fn path_variable_value_refusal(name: &str, value: &str) -> Option<String> {
 /// Every variable set here, and every root the open project's libraries
 /// name, by name, with its value here and in the environment.
 fn variables(state: &PreferencesDialogs<'_>) -> Vec<Variable> {
-    let set = &state.model.pdk_config.environment_variables;
+    let set = state.model.preferences.path_variables();
     let mut names = set.keys().cloned().collect::<BTreeSet<_>>();
     names.extend(
         state

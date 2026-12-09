@@ -17,7 +17,6 @@ pub mod netlist_diagnostics;
 pub mod notices;
 pub use rspice_design::parameters as params_string;
 pub mod part_placement;
-pub mod pdk_config;
 mod preflight_report;
 mod project_open;
 pub use rspice_design::project_sources;

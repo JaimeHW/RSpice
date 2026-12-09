@@ -1,27 +1,13 @@
 //! The model a new session starts with.
 
-use crate::state::model_library::ModelLibraryManager;
-use crate::state::pdk_config::PdkConfig;
-
 use super::super::sim_setup::SimSetupState;
 use super::Model;
 
 impl Model {
     /// The model a new session starts with: the bootstrapped project, showing
-    /// its active schematic, with the default simulation setup.
-    ///
-    /// `pdk_config` is the model library search paths the host read at
-    /// startup, and `pdk_load_error` why they could not be read, if they
-    /// could not. `restore_catalog` rebuilds the model catalog from them;
-    /// when that fails, the session uses the built-in models only. Each of
-    /// those problems is recorded in the Console as an error.
-    pub fn session_start(
-        mut pdk_config: PdkConfig,
-        pdk_load_error: Option<String>,
-        restore_catalog: impl FnOnce(
-            &mut PdkConfig,
-        ) -> Result<(ModelLibraryManager, usize), Vec<String>>,
-    ) -> Self {
+    /// its active schematic, with the default simulation setup and no model
+    /// file.
+    pub fn session_start() -> Self {
         let mut library_manager = crate::state::LibraryManager::with_primitives();
         let mut workspace = crate::state::ProjectWorkspace::new_bootstrapped(&mut library_manager);
         let schematic = workspace
@@ -33,16 +19,7 @@ impl Model {
         if let Ok(plan) = sim_setup.stable_analysis_plan() {
             workspace.content.migrate_active_plan_data(plan.id());
         }
-        let (model_library_manager, pdk_model_restore_errors) =
-            match restore_catalog(&mut pdk_config) {
-                Ok((manager, _loaded)) => (manager, Vec::new()),
-                Err(errors) => (
-                    crate::workbench::workspace::default_model_library_manager(),
-                    errors,
-                ),
-            };
-
-        let mut model = Model {
+        Model {
             schematic,
             simulation: crate::state::SimulationState::default(),
             design_execution_epoch: 0,
@@ -58,8 +35,7 @@ impl Model {
             library_manager,
             workspace,
             project_open: Default::default(),
-            pdk_config,
-            model_library_manager,
+            model_library_manager: crate::workbench::workspace::default_model_library_manager(),
             preferences: Default::default(),
             safe_mode: crate::state::write_policy::LocalSafeModeState::default(),
             live_write_locks: crate::state::write_policy::LiveWriteLocks::default(),
@@ -76,26 +52,6 @@ impl Model {
             hand_drawn_symbol_ports: Default::default(),
             source_drift: Default::default(),
             library_files: Default::default(),
-        };
-        let startup_errors = pdk_load_error
-            .map(|error| {
-                format!(
-                    "PDK configuration could not be loaded; the session started without a PDK: {error}"
-                )
-            })
-            .into_iter()
-            .chain(pdk_model_restore_errors.into_iter().map(|error| {
-                format!(
-                    "Configured PDK model catalog could not be restored; the session is using built-in models only: {error}"
-                )
-            }));
-        for error in startup_errors {
-            model.record(
-                crate::diagnostics::LogSeverity::Error,
-                crate::diagnostics::LogSource::Studio,
-                error,
-            );
         }
-        model
     }
 }

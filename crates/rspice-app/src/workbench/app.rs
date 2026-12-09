@@ -91,8 +91,6 @@ pub(crate) mod project_transactions;
 use browser_history::{
     initialize_browser_surface_navigation, synchronize_browser_surface_navigation,
 };
-#[cfg(target_arch = "wasm32")]
-use rspice_app_models::workbench::models::pdk_persistence;
 
 pub(crate) use dialogs::state::HelpCenterPage;
 
@@ -372,8 +370,6 @@ impl RSpiceApp {
         state.open_session_project();
         #[cfg(target_arch = "wasm32")]
         initialize_browser_surface_navigation(&mut state, &cc.egui_ctx);
-        #[cfg(target_arch = "wasm32")]
-        pdk_persistence::initialize_browser_pdk_persistence(&cc.egui_ctx);
 
         // A license file on disk backfills a session that holds none.
         #[cfg(not(target_arch = "wasm32"))]
@@ -537,8 +533,6 @@ impl RSpiceApp {
                 .poll_shortcut_library_persistence();
             self.state.take_shortcut_resolver_reset();
         }
-        #[cfg(target_arch = "wasm32")]
-        self.poll_browser_pdk_persistence(ctx);
         self.handle_shortcuts(ctx);
         #[cfg(target_arch = "wasm32")]
         rspice_app_services::workbench::browser::file_import::register_text_import_repaint_context(
@@ -2006,10 +2000,6 @@ mod tests {
         state.design.tabbed_property_dialog.open = true;
         assert!(state.application_modal_open());
         state.design.tabbed_property_dialog.open = false;
-
-        state.models.pdk_settings_dialog.open = true;
-        assert!(state.application_modal_open());
-        state.models.pdk_settings_dialog.open = false;
 
         state.workbench.workspace = rspice_app_state::workbench::workspace::Workspace::Netlist;
         state.code.netlist.comparison_dialog.open = true;

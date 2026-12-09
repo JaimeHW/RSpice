@@ -1844,9 +1844,7 @@ fn serialize_host_document(state: &LiveHost<'_>, doc: &str) -> Option<Vec<u8>> {
 mod tests {
     use super::*;
     use crate::services::live_protocol::LiveRelayIdentity;
-    use crate::state::pdk_config::PdkConfig;
-    use crate::state::result_presentation::SignalSet;
-    use rspice_app_state::workbench::workspace::restore_model_library_manager;
+        use crate::state::result_presentation::SignalSet;
 
     /// A fresh session's model, session and platform state, which the
     /// engine's cases lend it as the shell does.
@@ -1859,11 +1857,7 @@ mod tests {
     impl Session {
         fn new() -> Self {
             Self {
-                model: Model::session_start(
-                    PdkConfig::default(),
-                    None,
-                    restore_model_library_manager,
-                ),
+                model: Model::session_start(),
                 workbench: WorkbenchSession::default(),
                 platform: PlatformState::default(),
             }

@@ -141,7 +141,7 @@ const DIALOG_TOPICS: &[(&str, DocsTopic)] = &[
     ("results.run_details", DocsTopic::Results),
     ("results.create_result_document", DocsTopic::Results),
     ("results.result_document", DocsTopic::Results),
-    ("models.pdk_settings", DocsTopic::ModelsAndPdks),
+    ("models.model_files", DocsTopic::ModelsAndPdks),
     ("models.models_view", DocsTopic::ModelsAndPdks),
     ("code.new_veriloga_device", DocsTopic::VerilogA),
     ("code.veriloga_build_settings", DocsTopic::VerilogA),

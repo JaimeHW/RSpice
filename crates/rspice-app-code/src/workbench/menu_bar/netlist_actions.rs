@@ -267,11 +267,7 @@ mod tests {
     /// models Run reads, and why, and makes no check.
     #[test]
     fn an_export_that_cannot_check_its_models_says_why() {
-        let mut model = Model::session_start(
-            crate::state::pdk_config::PdkConfig::default(),
-            None,
-            rspice_app_state::workbench::workspace::restore_model_library_manager,
-        );
+        let mut model = Model::session_start();
         let mut checks = ExportModelChecks::default();
         let why = "In the browser, the files this deck reads have not been imported";
         let from = model.log_buffer.entries().count();

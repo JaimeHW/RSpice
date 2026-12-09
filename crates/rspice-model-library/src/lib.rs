@@ -17,7 +17,6 @@ mod library;
 pub mod lookup;
 mod model;
 mod model_files;
-pub mod pdk;
 mod project_revision;
 mod projection;
 pub mod source_bundle;

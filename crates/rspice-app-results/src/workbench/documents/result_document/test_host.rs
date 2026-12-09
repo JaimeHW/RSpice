@@ -14,9 +14,7 @@ use std::sync::LazyLock;
 use rspice_app_runs::workbench::slots::runs::RunsState;
 use rspice_app_services::workbench::slots::platform::PlatformState;
 use rspice_app_state::workbench::app_state::model::Model;
-use rspice_app_state::workbench::workspace::restore_model_library_manager;
 
-use crate::state::pdk_config::PdkConfig;
 use crate::state::{RunEvent, RunEventSink};
 use crate::workbench::framework::command_registry::Registry;
 use crate::workbench::slots::ResultsState;
@@ -45,7 +43,7 @@ impl Default for ResultsTestHost {
     /// a test session reads, and every slot as a new session builds it.
     fn default() -> Self {
         Self {
-            model: Model::session_start(PdkConfig::default(), None, restore_model_library_manager),
+            model: Model::session_start(),
             results: Box::default(),
             workbench: Box::default(),
             platform: Box::default(),
@@ -173,7 +171,7 @@ impl ResultsTestHost {
         let workspace = self.workbench.workspace;
         let model = std::mem::replace(
             &mut self.model,
-            Model::session_start(PdkConfig::default(), None, restore_model_library_manager),
+            Model::session_start(),
         );
         let mut harness = FeatureHarness::<ResultsFeature>::with_model(
             model,

@@ -500,13 +500,7 @@ impl Model {
 
     /// The path-variable table: Preferences values, then the environment.
     pub(crate) fn library_roots(&self) -> LibraryRoots {
-        LibraryRoots(
-            self.pdk_config
-                .environment_variables
-                .iter()
-                .map(|(name, value)| (name.clone(), value.clone()))
-                .collect(),
-        )
+        LibraryRoots(self.preferences.path_variables().clone())
     }
 
     /// The folder the project file is in, which relative paths start from.

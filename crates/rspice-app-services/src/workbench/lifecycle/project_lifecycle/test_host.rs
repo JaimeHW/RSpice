@@ -6,14 +6,12 @@
 //! here reaches a feature: a test that needs one, or the application's design
 //! checks, runs against the whole application in the shell's feature tests.
 
-use rspice_app_state::workbench::workspace::restore_model_library_manager;
 use rspice_design::drc::DrcResult;
 
 use super::{
     LifecycleHost, LifecycleParts, LifecycleSource, LifecycleSourceMut, LifecycleView, Model,
     PlatformState, SignalSetSource,
 };
-use crate::state::pdk_config::PdkConfig;
 use crate::state::result_presentation::SignalSet;
 use rspice_app_state::workbench::workspace::Workspace;
 
@@ -42,7 +40,7 @@ impl Default for ServicesHost {
     /// the empty PDK configuration a test session reads.
     fn default() -> Self {
         Self {
-            model: Model::session_start(PdkConfig::default(), None, restore_model_library_manager),
+            model: Model::session_start(),
             platform: Box::default(),
             workbench: HostWorkbench {
                 workspace: Workspace::Design,

@@ -964,8 +964,6 @@ const TOOLS_MENU: &[MenuEntry] = &[
     models(ModelsCommand::ModelNew).access('W'),
     models(ModelsCommand::ModelEditor).access('E'),
     models(ModelsCommand::ModelCreateProjectCopy).access('C'),
-    models(ModelsCommand::PdkSettings).access('P'),
-    models(ModelsCommand::RescanModelLibraries).access('R'),
     Separator,
     command_as(ShellCommand::OpenWorkspace(Workspace::Netlist), "Netlist").access('N'),
 ];
@@ -1186,7 +1184,6 @@ pub(in crate::workbench) fn feature_command_icon(key: CommandKey) -> Option<Work
     if let Some(command) = ModelsCommand::from_key(key) {
         return match command {
             ModelsCommand::ModelSaveRevision => Some(WorkbenchIcon::Save),
-            ModelsCommand::RescanModelLibraries => Some(WorkbenchIcon::Refresh),
             _ => None,
         };
     }

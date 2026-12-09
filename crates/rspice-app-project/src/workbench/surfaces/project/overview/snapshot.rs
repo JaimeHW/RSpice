@@ -331,13 +331,12 @@ fn dependencies(ctx: &egui::Context, cx: &Cx<'_, ProjectFeature>) -> SummaryFact
         .filter(|row| row.status.mark != Tone::Neutral)
         .copied()
         .collect::<Vec<_>>();
-    let scan_errors = model.pdk_config.scan_errors.len();
-    let mut tone = wrong
+    let tone = wrong
         .iter()
         .fold(Tone::Neutral, |tone, row| worse(tone, row.status.mark));
-    if said.is_empty() && wrong.is_empty() && scan_errors == 0 {
+    if said.is_empty() && wrong.is_empty() {
         said.push("None".to_owned());
-    } else if wrong.is_empty() && scan_errors == 0 {
+    } else if wrong.is_empty() {
         said.push("all found".to_owned());
     }
     // Each way a dependency is wrong, counted, in the order first met.
@@ -353,14 +352,6 @@ fn dependencies(ctx: &egui::Context, cx: &Cx<'_, ProjectFeature>) -> SummaryFact
         ways.into_iter()
             .map(|(way, count)| format!("{count} {way}")),
     );
-    if scan_errors > 0 {
-        tone = worse(tone, Tone::Warn);
-        said.push(counted(
-            scan_errors,
-            "model file not read",
-            "model files not read",
-        ));
-    }
     let page = command_gate(cx, ProjectCommand::Page(ProjectPage::Dependencies).key());
     let first = wrong.first().map(|row| row.library.clone());
     SummaryFact::new("Dependencies", said.join(" \u{b7} "))

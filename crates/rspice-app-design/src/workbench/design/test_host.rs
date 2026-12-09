@@ -6,7 +6,6 @@
 //! test that reads another slot, the session's other parts or the command
 //! registry, or draws a frame, runs against the whole application instead.
 
-use rspice_app_state::workbench::workspace::restore_session_model_library_manager;
 
 #[cfg(test)]
 use crate::diagnostics::LogAnchor;
@@ -16,7 +15,6 @@ use crate::schematic::view::{CanvasFacts, canvas_facts_lent};
 use crate::schematic::view::{CanvasParts, canvas_parts_lent};
 #[cfg(test)]
 use crate::state::SchematicState;
-use crate::state::pdk_config::PdkConfig;
 use crate::state::{CellViewRef, SymbolDocument, SymbolEditorMetadata};
 #[cfg(test)]
 use crate::workbench::app::actions::workspace::new_schematic_document;
@@ -54,11 +52,7 @@ impl Default for DesignTestHost {
     /// the design state with the property schema and the model's snap grid,
     /// a new workbench session and new runs.
     fn default() -> Self {
-        let model = Model::session_start(
-            PdkConfig::default(),
-            None,
-            restore_session_model_library_manager,
-        );
+        let model = Model::session_start();
         let mut design = Box::<DesignState>::default();
         design.property_registry = PropertyEditorSchema::new();
         design.schematic_snap.grid_size = model

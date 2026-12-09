@@ -7,8 +7,6 @@
 
 pub mod commands;
 pub mod model_editor_workflow;
-#[cfg(target_arch = "wasm32")]
-pub mod pdk_persistence;
 pub mod pdk_workflow;
 pub mod workspace_state;
 
@@ -29,7 +27,7 @@ use crate::workbench::slots::ModelsState;
 use crate::workbench::state::{WorkbenchSession, Workspace};
 use commands::ModelsCommand;
 use model_editor_workflow::{
-    ModelEditorWorkflow, model_library_rescan_diagnostic, request_model_editor_workflow,
+    ModelEditorWorkflow, request_model_editor_workflow,
     selected_model_for_project_copy, selected_project_model_for_editor,
 };
 
@@ -59,15 +57,15 @@ impl Feature for ModelsFeature {
 }
 
 /// The dialogs the feature draws, each under the key the shell lists it by.
-/// The dialog order draws the PDK settings at its step, which takes the model
-/// operations that finished since the last frame whether or not the dialog is
-/// open. The Models workspace's own dialogs hold a modal gate the shell asks
-/// of them, and that workspace draws them, since it carries out what they ask.
+/// The dialog order takes the model operations that finished since the last
+/// frame at the model files' step, whatever workspace is in front. The Models
+/// workspace's own dialogs hold a modal gate the shell asks of them, and that
+/// workspace draws them, since it carries out what they ask.
 const DIALOGS: &[FeatureDialog<ModelsFeature>] = &[
     FeatureDialog {
-        key: DialogKey("models.pdk_settings"),
-        is_open: |models| models.pdk_settings_dialog.open,
-        render: ModelsFeature::process_pdk_settings_dialog,
+        key: DialogKey("models.model_files"),
+        is_open: |_| false,
+        render: ModelsFeature::pump_model_catalog_operations,
     },
     FeatureDialog {
         key: DialogKey("models.models_view"),
@@ -77,28 +75,6 @@ const DIALOGS: &[FeatureDialog<ModelsFeature>] = &[
         render: |_, _| {},
     },
 ];
-
-#[cfg(target_arch = "wasm32")]
-impl ModelsFeature {
-    /// Take what browser PDK storage settled since the last frame: a
-    /// restored or published configuration goes live and drops the run
-    /// preflight, and a failure is logged.
-    pub fn poll_browser_pdk_persistence(cx: &mut Cx<'_, ModelsFeature>, ctx: &egui::Context) {
-        use crate::workbench::models::pdk_persistence::{
-            BrowserPdkParts, poll_browser_pdk_persistence,
-        };
-        poll_browser_pdk_persistence(
-            &mut BrowserPdkParts {
-                model: cx.model,
-                workbench: cx.wb,
-                platform: cx.platform,
-                preflight: &mut cx.runs.preflight,
-                run_controller: cx.handles.run_controller,
-            },
-            ctx,
-        );
-    }
-}
 
 impl ModelsFeature {
     /// Show the catalog model `model` of `library` on the Models workspace's
@@ -194,9 +170,7 @@ fn command_enabled(command: ModelsCommand, reads: &CommandReads<'_>) -> bool {
             })
         }
         ModelsCommand::ModelValidate => state.model_editor.draft.is_some(),
-        ModelsCommand::Page(_)
-        | ModelsCommand::PdkSettings
-        | ModelsCommand::RescanModelLibraries => true,
+        ModelsCommand::Page(_) => true,
     }
 }
 
@@ -221,9 +195,7 @@ fn disabled_reason(command: ModelsCommand, reads: &CommandReads<'_>) -> &'static
         }
         ModelsCommand::ModelSaveRevision => "the open model candidate has no changes to save",
         ModelsCommand::ModelValidate => "no project-owned model candidate is open",
-        ModelsCommand::Page(_)
-        | ModelsCommand::PdkSettings
-        | ModelsCommand::RescanModelLibraries => "command is unavailable in this context",
+        ModelsCommand::Page(_) => "command is unavailable in this context",
     }
 }
 
@@ -319,26 +291,6 @@ impl CommandSet for ModelsCommand {
                     cx.state.model_editor_reads(cx.model, cx.platform),
                     ModelEditorWorkflow::ValidateCandidate,
                 );
-            }
-            Self::PdkSettings => cx
-                .state
-                .pdk_settings_dialog
-                .open(cx.model.pdk_config.clone()),
-            Self::RescanModelLibraries => {
-                crate::state::pdk_config::discover_model_files(&mut cx.model.pdk_config);
-                // Reported here, so the toolbar, the menu and the palette all
-                // say the same. A clean rescan answers the gesture; one that
-                // could not read a library is worth interrupting for.
-                let (message, has_errors) = model_library_rescan_diagnostic(cx.model);
-                if has_errors {
-                    cx.model
-                        .report_warning("Model library rescan completed with warnings", message);
-                } else {
-                    let message = format!("Model libraries rescanned: {message}");
-                    cx.model
-                        .record(LogSeverity::Info, LogSource::Studio, message.clone());
-                    cx.wb.prompt(message);
-                }
             }
         }
     }

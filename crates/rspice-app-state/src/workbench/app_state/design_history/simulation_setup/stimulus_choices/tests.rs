@@ -2,7 +2,6 @@
 //! takes back, each one a change that makes the test's runs stale.
 
 use super::*;
-use crate::state::pdk_config::PdkConfig;
 use rspice_design::schematic::component::Component;
 use rspice_design::schematic::component_type::ComponentType;
 use rspice_design::stimulus_library::definition::StimulusDefinition;
@@ -12,11 +11,7 @@ use rspice_simulation_contract::setup_compare;
 /// A session whose testbench draws `VIN`, a pulse source, beside a library
 /// holding a step and a chirp; with VIN's component id and the two stimuli.
 fn bench() -> (Model, u64, StimulusId, StimulusId) {
-    let mut model = Model::session_start(
-        PdkConfig::default(),
-        None,
-        crate::workbench::workspace::restore_model_library_manager,
-    );
+    let mut model = Model::session_start();
     let mut vin = Component::new(
         41,
         ComponentType::VoltageSourcePulse,

@@ -5,7 +5,6 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::*;
-use crate::state::pdk_config::PdkConfig;
 use crate::state::{Cell, CellViewRef, View, ViewType};
 use crate::workbench::app_state::design_history::HistoryEffects;
 use rspice_project::ProjectFile;
@@ -38,11 +37,7 @@ impl Drop for Scratch {
 
 /// An open project whose file is `project` (not yet written).
 fn project(project: &Path) -> Model {
-    let mut model = Model::session_start(
-        PdkConfig::default(),
-        None,
-        crate::workbench::workspace::restore_model_library_manager,
-    );
+    let mut model = Model::session_start();
     model.workspace.content.project.path = Some(project.to_path_buf());
     model
 }

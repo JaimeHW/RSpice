@@ -8,14 +8,12 @@
 //! needs a feature to have acted on a report runs against the whole
 //! application in the shell's feature tests.
 
-use rspice_app_state::workbench::workspace::restore_model_library_manager;
 use rspice_design::drc::DrcResult;
 use rspice_results_ui::eye_diagram::EyeTimebase;
 use rspice_results_ui::fft::{FftInputOptions, FftState};
 use rspice_simulation::project_veriloga::receipt::ProjectCompileReceipt;
 
 use crate::simulation::{ManualDeck, ManualDeckCopy, RunHost, ViewerHost, ViewerReading};
-use crate::state::pdk_config::PdkConfig;
 use crate::state::{CellViewRef, RunEvent, RunEventSink, SpecializedViewerCacheProvenance};
 use crate::workbench::slots::runs::RunsState;
 use rspice_app_state::workbench::app_state::design_checks::CheckScope;
@@ -37,7 +35,7 @@ impl Default for RunTestHost {
     /// edit declared and switched off. (A new plan declares no axes.)
     fn default() -> Self {
         let mut model =
-            Model::session_start(PdkConfig::default(), None, restore_model_library_manager);
+            Model::session_start();
         model.sim_setup.run_set =
             rspice_simulation_contract::run_set::RunSetState::pvt_fixture_off();
         Self {

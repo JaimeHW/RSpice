@@ -463,14 +463,9 @@ fn lettering_records(model: &Model, found: &Found) -> Vec<DiagnosticRecord> {
 mod tests {
     use super::*;
     use crate::state::ComponentType;
-    use crate::state::pdk_config::PdkConfig;
-
+    
     fn model() -> Model {
-        Model::session_start(
-            PdkConfig::default(),
-            None,
-            crate::workbench::workspace::restore_model_library_manager,
-        )
+        Model::session_start()
     }
 
     const FACTS: SlotFacts = SlotFacts {

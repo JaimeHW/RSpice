@@ -7,5 +7,4 @@
 #[cfg(not(target_arch = "wasm32"))]
 mod browser_path;
 mod commands;
-mod pdk_workflow;
 mod studio;

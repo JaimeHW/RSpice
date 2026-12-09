@@ -78,13 +78,7 @@ impl AppState {
         params: &NewProjectParams,
     ) -> Result<(), String> {
         let announcement = project_workflow::new_project_announcement(params);
-        let model_restore_errors = replace_with_new_project(self, params, announcement)?;
-        project_workflow::emit_session_model_restore_errors(
-            &mut self.model,
-            "new project",
-            model_restore_errors,
-        );
-        Ok(())
+        replace_with_new_project(self, params, announcement)
     }
 
     /// Create the project New project describes. On the desktop its folder
@@ -128,13 +122,7 @@ impl AppState {
     /// one, named and announced as [`project_workflow::netlist_project`] says.
     pub(crate) fn create_netlist_project(&mut self, display_name: &str) {
         let (params, announcement) = project_workflow::netlist_project(display_name);
-        if let Ok(model_restore_errors) = replace_with_new_project(self, &params, announcement) {
-            project_workflow::emit_session_model_restore_errors(
-                &mut self.model,
-                "netlist project",
-                model_restore_errors,
-            );
-        }
+        let _ = replace_with_new_project(self, &params, announcement);
     }
 
     /// Replace the session with a new project for another program's
@@ -147,13 +135,7 @@ impl AppState {
         display_name: &str,
     ) -> Result<(), String> {
         let (params, announcement) = project_workflow::imported_schematic_project(display_name);
-        let model_restore_errors = replace_with_new_project(self, &params, announcement)?;
-        project_workflow::emit_session_model_restore_errors(
-            &mut self.model,
-            "imported schematic project",
-            model_restore_errors,
-        );
-        Ok(())
+        replace_with_new_project(self, &params, announcement)
     }
 }
 
@@ -162,19 +144,17 @@ impl AppState {
 /// editor takes that drawing, the previous project's execution context
 /// is retired under `announcement`, the new project takes the session's
 /// first plan, and the features let go of what they kept of the
-/// previous one. Returns the model catalog's restore errors for the
-/// caller to report after the announcement.
+/// previous one.
 fn replace_with_new_project(
     state: &mut AppState,
     params: &NewProjectParams,
     announcement: String,
-) -> Result<Vec<String>, String> {
+) -> Result<(), String> {
     project_workflow::refuse_new_project(&mut state.model, &mut state.workbench, params)?;
     let NewProject {
         library_manager,
         workspace,
         model_library_manager,
-        model_restore_errors,
     } = project_workflow::build_new_project(&mut state.model, params);
     let schematic = state.new_schematic_document();
     project_workflow::install_project_drawing(
@@ -192,7 +172,7 @@ fn replace_with_new_project(
         model_library_manager,
     );
     services_access::reset_for_new_project(state);
-    Ok(model_restore_errors)
+    Ok(())
 }
 
 /// Opening a schematic file: on the no-project screen its drawing replaces
@@ -664,14 +644,8 @@ fn close_project_discard(state: &mut AppState, destination: ProjectCloseDestinat
     );
     state.design.schematic_snap = state.model.schematic.session.editor.snap_engine.clone();
     state.bump_active_schematic_epoch();
-    let model_restore_errors =
-        project_workflow::settle_closed_project(&mut state.model, &mut state.platform);
+    project_workflow::settle_closed_project(&mut state.model, &mut state.platform);
     services_access::mark_project_closed(state);
-    project_workflow::emit_session_model_restore_errors(
-        &mut state.model,
-        "project close",
-        model_restore_errors,
-    );
     state.project.project_launcher_open = false;
     state.workbench.activate(Workspace::Project);
     if destination == ProjectCloseDestination::LiveMirror {

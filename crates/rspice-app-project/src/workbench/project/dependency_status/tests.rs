@@ -1,17 +1,15 @@
 //! The rows every place on the Dependencies page reads: one order and one
 //! filter over everything the project reads.
 
-use rspice_app_state::workbench::workspace::restore_model_library_manager;
 
 use crate::state::Library;
 use crate::state::model_library::ModelLibrary;
-use crate::state::pdk_config::PdkConfig;
 use crate::workbench::app_state::Model;
 
 use super::*;
 
 fn model() -> Model {
-    Model::session_start(PdkConfig::default(), None, restore_model_library_manager)
+    Model::session_start()
 }
 
 /// A row is found by anything it shows: its contents, and its status only

@@ -90,9 +90,6 @@ const APPLICATION_GATE: &[GateRow] = &[
     ("tabbed_property_dialog", |state| {
         state.design.tabbed_property_dialog.open = true;
     }),
-    ("pdk_settings_dialog", |state| {
-        state.models.pdk_settings_dialog.open = true;
-    }),
 ];
 
 /// Each term of the application gate makes the application modal on its

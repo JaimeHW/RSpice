@@ -12,7 +12,6 @@ mod corners;
 mod detail;
 mod dialogs;
 pub(super) mod drift;
-pub(super) mod include;
 mod page_chrome;
 mod paint;
 mod place;
@@ -27,9 +26,9 @@ use egui::{Align, Color32, Layout, RichText, ScrollArea, Sense, Stroke, Ui, Vec2
 use crate::diagnostics::{LogSeverity, LogSource};
 use crate::state::explicit_component_model;
 use crate::state::model_library::{
-    BinFamily, BindableModel, ClosureFacts, CornerSectionBinding, CornerSectionDomain, DeviceModel,
-    ModelLibrary, ModelLibraryManager, ModelSourceAuthority, ProcessCorner, closure_facts,
-    envelope_is_invalid, model_bin_family, short_digest,
+    BinFamily, BindableModel, CornerSectionBinding, CornerSectionDomain, DeviceModel,
+    ModelLibrary, ModelLibraryManager, ModelSourceAuthority, ProcessCorner, envelope_is_invalid,
+    model_bin_family, short_digest,
 };
 use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
@@ -245,8 +244,6 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>) {
     let page = cx.state.models_page;
     // A refused action is stated on the page it was taken from.
     page_chrome::page_refusal(ui, cx.state);
-    let include_diagnostics = (page == ModelsPage::Include)
-        .then(|| closure_facts(cx.model.model_library_manager.libraries_sorted()));
     let mut render = ManagerRenderContext {
         state: &mut *cx.state,
         model: &mut *cx.model,
@@ -257,13 +254,6 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>) {
         ModelsPage::Models => catalog_page(ui, &mut render),
         ModelsPage::Corners => corners::corners_page(ui, &mut render),
         ModelsPage::Bins => bins::bins_page(ui, &mut render),
-        ModelsPage::Include => include::include_page(
-            ui,
-            &mut render,
-            include_diagnostics
-                .as_ref()
-                .expect("include diagnostics are prepared for the include page"),
-        ),
     }
     divide_document_remainder(ui);
 
@@ -1404,14 +1394,6 @@ fn comparison_counterpart_picker(
     });
 }
 
-/// The name of the model library the catalog has selected, if it resolves.
-fn current_library_name(app: &ManagerRenderContext<'_>) -> Option<String> {
-    app.model
-        .model_library_manager
-        .current_library()
-        .map(|library| library.name.clone())
-}
-
 /// Queue a re-pin of one library's retained source closure.
 ///
 /// Named rather than passed by value: every caller is a click handler that had
@@ -1433,70 +1415,6 @@ fn refresh_library(app: &mut ManagerRenderContext<'_>, library_name: &str) {
         return;
     }
     app.queue_library_refresh(library_name);
-}
-
-fn export_include_manifest(app: &mut ManagerRenderContext<'_>) {
-    let manifest = build_include_manifest(app);
-    let result = crate::workbench::workflows::export_workflow::publish_generated_bytes(
-        "model closure manifest",
-        crate::workbench::workflows::export_workflow::SaveDialogConfig {
-            title: "Export model closure manifest",
-            default_name: "rspice-model-closure.json",
-            filter_name: "JSON",
-            filter_extensions: &["json"],
-        },
-        manifest.as_bytes(),
-        "application/json;charset=utf-8",
-    );
-    let result = match result {
-        Ok(Some(message)) => Ok(message),
-        Ok(None) => return,
-        Err(error) => Err(format!(
-            "Could not export the model closure manifest: {error}"
-        )),
-    };
-    let (severity, text) = match &result {
-        Ok(message) => (LogSeverity::Info, message.clone()),
-        Err(error) => (LogSeverity::Error, error.clone()),
-    };
-    app.model.record(severity, LogSource::Studio, text);
-    receipt(app, result);
-}
-
-fn build_include_manifest(app: &ManagerRenderContext<'_>) -> String {
-    let libraries = app
-        .model
-        .model_library_manager
-        .libraries_sorted()
-        .into_iter()
-        .map(|library| {
-            serde_json::json!({
-                "library": library.name,
-                "authority": match library.source_authority {
-                    ModelSourceAuthority::External => "external",
-                    ModelSourceAuthority::RetainedImport { .. } => "retained-import",
-                    ModelSourceAuthority::ProjectOwned { .. } => "project-owned",
-                },
-                "root": library.root_path.as_ref().map(|path| path.to_string_lossy()),
-                "sections": library.declared_sections,
-                "sources": library.source_closure.iter().map(|source| serde_json::json!({
-                    "path": source.path.to_string_lossy(),
-                    "digest": source.digest.to_string(),
-                })).collect::<Vec<_>>(),
-                "edges": library.source_edges.iter().map(|edge| serde_json::json!({
-                    "owner": edge.owner.to_string_lossy(),
-                    "requested": edge.requested_path,
-                    "target": edge.target.to_string_lossy(),
-                })).collect::<Vec<_>>(),
-            })
-        })
-        .collect::<Vec<_>>();
-    serde_json::to_string_pretty(&serde_json::json!({
-        "schema": 1,
-        "project_revision": app.model.workspace.content.project.revision(),
-        "libraries": libraries,
-    }))
-    .unwrap_or_else(|error| format!("{{\"error\":\"{error}\"}}"))
 }
 
 /// Why the pin action is unavailable, or `None` when it can run.

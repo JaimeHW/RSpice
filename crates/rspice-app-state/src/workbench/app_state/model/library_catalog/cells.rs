@@ -658,18 +658,13 @@ impl Model {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::state::pdk_config::PdkConfig;
-    use crate::state::{Cell, Library};
+        use crate::state::{Cell, Library};
 
     /// A view's type is the catalog's, and a view the catalog does not hold
     /// has none: it is not taken for a schematic.
     #[test]
     fn a_view_the_catalog_does_not_hold_has_no_type() {
-        let mut model = Model::session_start(
-            PdkConfig::default(),
-            None,
-            crate::workbench::workspace::restore_model_library_manager,
-        );
+        let mut model = Model::session_start();
         let mut library = Library::new("catalog_test");
         let mut cell = Cell::new("amp");
         cell.add_view(View::new("symbol", ViewType::Symbol));

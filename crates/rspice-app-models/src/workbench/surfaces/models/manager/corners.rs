@@ -1270,9 +1270,6 @@ fn corner_detail(ui: &mut Ui, app: &mut ManagerRenderContext<'_>, row: &CornerRo
         {
             open_corner_source(app, row);
         }
-        if Button::new("View include graph").show(ui).clicked() {
-            app.state.models_page = ModelsPage::Include;
-        }
         if Button::new("Model editor…").show(ui).clicked() {
             app.queue_command(ModelsCommand::ModelEditor.key());
         }

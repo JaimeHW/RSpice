@@ -530,8 +530,8 @@ impl RSpiceApp {
         requests::drain(
             self,
             |app| &mut app.state.workbench.outbox,
-            |app, ApplyPathVariables { ctx, variables }| {
-                ModelsFeature::apply_path_variables(&mut features::cx(app), &ctx, variables);
+            |app, ApplyPathVariables { variables }| {
+                app.state.model.apply_path_variables(variables);
             },
         );
         requests::drain(

@@ -19,10 +19,6 @@ pub struct ModelsState {
     /// it is allowed back into the runtime editor.
     pub model_editor_recovery:
         Option<crate::workbench::documents::model_editor::ModelEditorRecoveryDraft>,
-    /// PDK Settings dialog state. Boxed: it carries a whole PDK configuration
-    /// working copy and its original.
-    pub pdk_settings_dialog:
-        Box<crate::workbench::app_state::session::pdk_settings::PdkSettingsDialogState>,
 }
 
 impl ModelsState {

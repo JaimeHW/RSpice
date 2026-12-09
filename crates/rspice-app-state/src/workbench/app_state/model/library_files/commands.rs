@@ -522,6 +522,13 @@ impl Model {
         ReboundViews { closed, pruned }
     }
 
+    /// Set the path variables Preferences > Paths edits, and read again each
+    /// library a variable may now name. Preferences keeps them on disk.
+    pub fn apply_path_variables(&mut self, variables: std::collections::BTreeMap<String, String>) {
+        self.preferences.set_path_variables(variables);
+        self.resolve_library_references();
+    }
+
     /// Read again each referenced library whose folder was not found, now
     /// that the path variables may name it, as a change on the Paths page
     /// does: one found loads at once, with no reopen or Refresh, and takes

@@ -9,21 +9,6 @@
 use std::cell::RefCell;
 
 use crate::workbench::documents::model_editor::ModelEditorReads;
-use rspice_app_state::workbench::app_state::model::Model;
-
-pub(super) fn model_library_rescan_diagnostic(model: &Model) -> (String, bool) {
-    let discovered_files = model.pdk_config.discovered_files.len();
-    let scan_errors = &model.pdk_config.scan_errors;
-    let mut summary = format!("Found {discovered_files} configured model file(s)");
-    if !scan_errors.is_empty() {
-        summary = format!(
-            "{summary}; {} configured path error(s): {}",
-            scan_errors.len(),
-            scan_errors.join("; ")
-        );
-    }
-    (summary, !scan_errors.is_empty())
-}
 
 /// Resolve the catalog's single selection only when it is an exact,
 /// authenticated project-owned revision accepted by the model editor.

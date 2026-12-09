@@ -111,10 +111,6 @@ fn model_field_sizes() -> Vec<(&'static str, usize)> {
             size_of::<rspice_app_state::state::ProjectWorkspace>(),
         ),
         (
-            "pdk_config",
-            size_of::<rspice_app_state::state::pdk_config::PdkConfig>(),
-        ),
-        (
             "model_library_manager",
             size_of::<rspice_app_state::state::model_library::ModelLibraryManager>(),
         ),

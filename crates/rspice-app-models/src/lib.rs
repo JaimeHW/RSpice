@@ -37,7 +37,9 @@
 // The model's, the services', the run tier's and the framework's modules, at
 // the paths the models feature has always named them by.
 use rspice_app_services::io;
-use rspice_app_state::{diagnostics, product, quantity, state, time_compat};
+#[cfg(test)]
+use rspice_app_state::time_compat;
+use rspice_app_state::{diagnostics, product, quantity, state};
 use rspice_app_workbench::ui;
 
 mod simulation {
@@ -58,19 +60,13 @@ pub mod workbench {
         /// operation on the model, at the path the shelf's documentation and
         /// its cases name it by.
         pub use rspice_app_state::workbench::app::schematic::placement::arm_part_placement;
-
-        pub mod dialogs {
-            pub mod pdk_settings;
-        }
     }
     pub mod app_state {
         pub(crate) use rspice_app_services::workbench::slots::platform::PlatformState;
         pub(crate) use rspice_app_state::workbench::app_state::design_history;
-        pub(crate) use rspice_app_state::workbench::app_state::model::{self, Model};
-
-        pub mod session {
-            pub mod pdk_settings;
-        }
+        #[cfg(test)]
+        pub(crate) use rspice_app_state::workbench::app_state::model;
+        pub(crate) use rspice_app_state::workbench::app_state::model::Model;
     }
     pub mod chrome {
         pub use rspice_app_workbench::workbench::chrome::*;
@@ -122,8 +118,5 @@ pub mod workbench {
 
         pub mod model_editor;
         pub mod models;
-    }
-    pub(crate) mod workflows {
-        pub(crate) use rspice_app_services::workbench::workflows::export_workflow;
     }
 }

@@ -3,17 +3,12 @@
 
 use super::*;
 use crate::simulation::plan::AnalysisDraft;
-use crate::state::pdk_config::PdkConfig;
 use rspice_design::schematic::history::SchematicSnapshot;
 use rspice_simulation_contract::design_variable::DesignVariable;
 use rspice_simulation_contract::design_variable_quantity::DesignVariableQuantity;
 
 fn model() -> Model {
-    Model::session_start(
-        PdkConfig::default(),
-        None,
-        crate::workbench::workspace::restore_model_library_manager,
-    )
+    Model::session_start()
 }
 
 fn open(model: &Model) -> SimulationPlanId {

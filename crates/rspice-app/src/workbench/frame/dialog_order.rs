@@ -40,10 +40,10 @@ pub(in crate::workbench) const DIALOG_ORDER: &[DialogSpec<RSpiceApp, AppState>] 
         render: |app, ctx| features::render_dialog(app, ctx, DialogKey("design.property")),
     },
     DialogSpec {
-        key: DialogKey("models.pdk_settings"),
+        key: DialogKey("models.model_files"),
         modality: Modality::Application,
-        is_open: Some(|state| features::dialog_open(state, DialogKey("models.pdk_settings"))),
-        render: |app, ctx| features::render_dialog(app, ctx, DialogKey("models.pdk_settings")),
+        is_open: Some(|state| features::dialog_open(state, DialogKey("models.model_files"))),
+        render: |app, ctx| features::render_dialog(app, ctx, DialogKey("models.model_files")),
     },
     DialogSpec {
         key: DialogKey("settings.preferences"),

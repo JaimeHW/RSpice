@@ -12,18 +12,16 @@ pub enum ModelsPage {
     Models,
     Corners,
     Bins,
-    Include,
 }
 
 impl ModelsPage {
-    pub const ALL: [Self; 4] = [Self::Models, Self::Corners, Self::Bins, Self::Include];
+    pub const ALL: [Self; 3] = [Self::Models, Self::Corners, Self::Bins];
 
     pub const fn label(self) -> &'static str {
         match self {
             Self::Models => "Models",
             Self::Corners => "Corners & sections",
             Self::Bins => "Bins & geometry",
-            Self::Include => "Include graph",
         }
     }
 }

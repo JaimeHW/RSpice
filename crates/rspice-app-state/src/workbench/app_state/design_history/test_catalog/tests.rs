@@ -3,16 +3,11 @@
 //! page takes whichever of the open test's and the list's steps came last.
 
 use super::*;
-use crate::state::pdk_config::PdkConfig;
 use rspice_simulation_contract::design_variable::DesignVariable;
 use rspice_simulation_contract::design_variable_quantity::DesignVariableQuantity;
 
 fn model() -> Model {
-    Model::session_start(
-        PdkConfig::default(),
-        None,
-        crate::workbench::workspace::restore_model_library_manager,
-    )
+    Model::session_start()
 }
 
 /// The tests as the list names them, in order.

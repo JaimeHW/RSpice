@@ -1,6 +1,6 @@
 //! The commands the models feature declares, as the registry lists them: the
-//! Models & PDKs workspace's pages, the device-model editor and its
-//! workflows, and the PDK and model library paths.
+//! Models & PDKs workspace's pages, and the device-model editor and its
+//! workflows.
 //!
 //! What each command does is the feature's own; what it declares here is all
 //! the shell's order, menus, palette and shortcut profile read of it.
@@ -21,24 +21,19 @@ pub enum ModelsCommand {
     ModelEditor,
     ModelSaveRevision,
     ModelValidate,
-    PdkSettings,
-    RescanModelLibraries,
 }
 
 impl ModelsCommand {
     /// Every command of the feature.
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 8] = [
         Self::Page(ModelsPage::Models),
         Self::Page(ModelsPage::Corners),
         Self::Page(ModelsPage::Bins),
-        Self::Page(ModelsPage::Include),
         Self::ModelNew,
         Self::ModelCreateProjectCopy,
         Self::ModelEditor,
         Self::ModelSaveRevision,
         Self::ModelValidate,
-        Self::PdkSettings,
-        Self::RescanModelLibraries,
     ];
 
     /// The key a shortcut profile names this command by.
@@ -47,14 +42,11 @@ impl ModelsCommand {
             Self::Page(ModelsPage::Models) => ids::MODELS_CATALOG,
             Self::Page(ModelsPage::Corners) => CommandKey::new("corner-sections"),
             Self::Page(ModelsPage::Bins) => CommandKey::new("model-bins"),
-            Self::Page(ModelsPage::Include) => CommandKey::new("include-graph"),
             Self::ModelNew => CommandKey::new("model-new"),
             Self::ModelCreateProjectCopy => CommandKey::new("model-create-project-copy"),
             Self::ModelEditor => CommandKey::new("model-editor"),
             Self::ModelSaveRevision => CommandKey::new("model-save-revision"),
             Self::ModelValidate => CommandKey::new("model-validate"),
-            Self::PdkSettings => ids::PDK_SETTINGS,
-            Self::RescanModelLibraries => CommandKey::new("rescan-model-libraries"),
         }
     }
 
@@ -81,14 +73,11 @@ impl ModelsCommand {
             Self::Page(ModelsPage::Models) => ("Models", page),
             Self::Page(ModelsPage::Corners) => ("Corners & sections", page),
             Self::Page(ModelsPage::Bins) => ("Bins & geometry", page),
-            Self::Page(ModelsPage::Include) => ("Include graph", page),
             Self::ModelNew => ("New model…", writes),
             Self::ModelCreateProjectCopy => ("Create editable project copy", writes),
             Self::ModelEditor => ("Edit model…", writes),
             Self::ModelSaveRevision => ("Save model revision", writes),
             Self::ModelValidate => ("Validate model", open),
-            Self::PdkSettings => ("PDK and model paths…", open),
-            Self::RescanModelLibraries => ("Rescan model libraries", writes),
         };
         CommandSpec {
             key: self.key(),

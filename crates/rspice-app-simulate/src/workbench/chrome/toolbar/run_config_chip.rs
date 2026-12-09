@@ -1696,9 +1696,7 @@ fn configured_pvt_count(run_set: &RunSetState) -> usize {
 mod tests {
 
     use super::*;
-    use crate::state::pdk_config::PdkConfig;
-
-    use rspice_app_state::workbench::workspace::restore_model_library_manager;
+    
 
     /// The chip is the product's global entry to the test manager, so the
     /// test it names has to be the test that is open — not the name the
@@ -1706,7 +1704,7 @@ mod tests {
     #[test]
     fn the_idle_chip_names_the_open_test_after_a_rename() {
         let mut model =
-            Model::session_start(PdkConfig::default(), None, restore_model_library_manager);
+            Model::session_start();
         let plan_id = model
             .sim_setup
             .stable_analysis_plan()
@@ -1734,7 +1732,7 @@ mod tests {
     /// left, and a run that ended by its number.
     #[test]
     fn the_chip_says_how_a_check_or_a_run_stands() {
-        let model = Model::session_start(PdkConfig::default(), None, restore_model_library_manager);
+        let model = Model::session_start();
         let test = model.sim_setup.active_plan_name().as_str().to_owned();
 
         let checking = run_config_chip_copy(&model, &modes_runs(&model), &ChipState::Checking);
@@ -1868,8 +1866,7 @@ mod tests {
     fn the_chip_and_run_name_the_section_the_run_reads() {
         use super::super::reference_pvt_label;
 
-        let mut model =
-            Model::session_start(PdkConfig::default(), None, restore_model_library_manager);
+        let mut model = Model::session_start();
         let idle =
             |model: &Model| run_config_chip_copy(model, &modes_runs(model), &ChipState::Idle);
         assert_eq!(idle(&model).summary, "Single run \u{00b7} 27 \u{00b0}C");
@@ -1930,8 +1927,7 @@ mod tests {
     fn a_tests_row_words_its_run_mode_as_the_chip_does() {
         use rspice_simulation_contract::corner_config::{CornerBaseAnalysis, CornerConfig};
 
-        let mut model =
-            Model::session_start(PdkConfig::default(), None, restore_model_library_manager);
+        let mut model = Model::session_start();
         let chip = |model: &Model| {
             run_config_chip_copy(model, &modes_runs(model), &ChipState::Idle).summary
         };
@@ -1968,7 +1964,7 @@ mod tests {
 
         let reads = |section: &str| ModelSections::chosen().with("models", &[section.to_owned()]);
         let mut model =
-            Model::session_start(PdkConfig::default(), None, restore_model_library_manager);
+            Model::session_start();
         model.sim_setup.run_set =
             crate::simulation::controller::test_execution::pvt::from_corner_config(&CornerConfig {
                 section_sets: vec![reads("TT"), reads("SS")],

@@ -11,7 +11,6 @@ use super::super::verify::{
 use super::FLOW_ROW_HEIGHT;
 use crate::product::{AnalysisInstanceId, ContentDigest, ObjectRevision};
 use crate::state::VerificationPage;
-use crate::state::pdk_config::PdkConfig;
 use crate::state::{AnalysisResult, AnalysisType, SimulationRun, SimulationState};
 use crate::ui::widgets::Problem;
 use crate::workbench::app_state::Model;
@@ -21,7 +20,6 @@ use crate::workbench::simulate::test_host::SimulateTestHost;
 use crate::workbench::slots::SimulateState;
 use crate::workbench::surfaces::verify::raster::sealed_run;
 use crate::workbench::surfaces::verify::set_reference_run;
-use rspice_app_state::workbench::workspace::restore_model_library_manager;
 use rspice_results::yield_analysis::{
     DistributionStats, MonteCarloSamplingMode, YieldAnalysisProvenance, YieldResult, YieldSpec,
 };
@@ -44,7 +42,7 @@ fn result(trail: Vec<bool>) -> YieldResult {
 /// leads with the worst one's mark.
 #[test]
 fn the_checks_flow_counts_the_checks_the_run_holds() {
-    let mut model = Model::session_start(PdkConfig::default(), None, restore_model_library_manager);
+    let mut model = Model::session_start();
     let evaluation = crate::state::SoaEvaluationEvidence {
         duration: None,
         thresholds: Default::default(),
@@ -91,7 +89,7 @@ fn the_checks_flow_counts_the_checks_the_run_holds() {
 /// Before any run every view says so, faint, behind a dash.
 #[test]
 fn every_view_says_there_is_no_run_yet_before_one() {
-    let model = Model::session_start(PdkConfig::default(), None, restore_model_library_manager);
+    let model = Model::session_start();
     for page in VerificationPage::NAVIGATION {
         let flow = verification_flow_presentation(&model, &SimulateState::default(), page);
         assert_eq!(
@@ -115,7 +113,7 @@ fn the_checks_line_counts_violations_and_warnings_apart() {
     use crate::workbench::docks::navigator::verify::checks_line;
     use rspice_results::verification::{CheckStatus, Checks};
 
-    let mut model = Model::session_start(PdkConfig::default(), None, restore_model_library_manager);
+    let mut model = Model::session_start();
     crate::workbench::surfaces::verify::raster::seed_soa(&mut model);
     model
         .simulation

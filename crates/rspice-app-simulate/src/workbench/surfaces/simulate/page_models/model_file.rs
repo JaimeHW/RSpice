@@ -63,7 +63,7 @@ pub(super) fn unavailable(ctx: &Context) -> Option<&'static str> {
 /// What the picker offers.
 const MODEL_SOURCE: crate::io::file_exchange::FileKind = crate::io::file_exchange::FileKind {
     label: "SPICE model source",
-    extensions: crate::state::pdk_config::MODEL_FILE_EXTENSIONS,
+    extensions: rspice_core::netlist::MODEL_SOURCE_EXTENSIONS,
     subject: "The model file",
     fallback_name: "model file",
 };

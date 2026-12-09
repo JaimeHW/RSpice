@@ -3,16 +3,11 @@
 //! still undo after one.
 
 use super::*;
-use crate::state::pdk_config::PdkConfig;
 use crate::workbench::app_state::design_history::SetupParts;
 use rspice_simulation_contract::design_variable_quantity::DesignVariableQuantity;
 
 fn model() -> Model {
-    Model::session_start(
-        PdkConfig::default(),
-        None,
-        crate::workbench::workspace::restore_model_library_manager,
-    )
+    Model::session_start()
 }
 
 fn variable(name: &str, value: &str) -> DesignVariable {

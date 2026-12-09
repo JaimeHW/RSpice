@@ -29,7 +29,6 @@ closure.
 | `transient_checkpoint` | Authenticated transient continuation requests, with bounded delivery of the latest snapshot |
 | `manual_deck`, `study_document` | Running a hand-written deck with the analyses it declares; `StudyDocument`, the versioned JSON study the CLI reads |
 | `model_sources`, `model_import`, `compilation`, `veriloga`, `project_veriloga` | Authentication and materialization of model-source snapshots; compiler preparation for model imports; the compilation policy shared by project and model-library sources; sealed Verilog-A/AMS artifacts and their engine registration; project Verilog-A compilation with typed failures |
-| `pdk` | `PdkConfig`, the model library search paths the host keeps and what their last scan found |
 
 ## Boundaries
 

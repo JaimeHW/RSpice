@@ -121,8 +121,6 @@ pub struct Model {
     /// Whether a project is open, as model code reads it. Only the lifecycle
     /// writes it, in the call that opens or closes the project.
     pub project_open: crate::state::ProjectOpenFact,
-    /// Model library search paths and what their last scan found.
-    pub pdk_config: crate::state::pdk_config::PdkConfig,
     /// Model library manager (PDK models, device libraries)
     pub model_library_manager: crate::state::model_library::ModelLibraryManager,
     /// Canonical user/device preference overrides not already owned by the

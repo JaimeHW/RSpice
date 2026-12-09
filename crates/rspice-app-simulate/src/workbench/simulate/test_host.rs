@@ -5,9 +5,7 @@
 //! test that reads a slot, the session or the command registry, or draws a
 //! frame, runs against the whole application instead.
 
-use rspice_app_state::workbench::workspace::restore_model_library_manager;
 
-use crate::state::pdk_config::PdkConfig;
 use crate::workbench::app_state::Model;
 use crate::workbench::framework::feature::harness::FeatureHarness;
 use crate::workbench::simulate::SimulateFeature;
@@ -26,7 +24,7 @@ impl Default for SimulateTestHost {
     /// switched off. (A new plan declares no axes.)
     fn default() -> Self {
         let mut model =
-            Model::session_start(PdkConfig::default(), None, restore_model_library_manager);
+            Model::session_start();
         model.sim_setup.run_set =
             rspice_simulation_contract::run_set::RunSetState::pvt_fixture_off();
         Self { model }

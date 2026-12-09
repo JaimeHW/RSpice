@@ -8,14 +8,12 @@ use egui::Color32;
 
 use crate::product::ObjectRevision;
 use crate::state::model_library::{DeviceModel, ModelLibrary, ModelType};
-use crate::state::pdk_config::PdkConfig;
 use crate::state::{Component, ComponentType, ModelsPage, Point};
 use crate::workbench::app_state::Model;
 use crate::workbench::documents::model_editor::{ModelEditorParts, save_open_candidate};
 use crate::workbench::framework::feature::harness::FeatureHarness;
 use crate::workbench::slots::ModelsState;
 use crate::workbench::state::WorkbenchSession;
-use rspice_app_state::workbench::workspace::restore_model_library_manager;
 
 use super::ModelsFeature;
 
@@ -28,7 +26,7 @@ mod commands;
 /// new session's workbench.
 pub fn harness() -> FeatureHarness<ModelsFeature> {
     FeatureHarness::with_model(
-        Model::session_start(PdkConfig::default(), None, restore_model_library_manager),
+        Model::session_start(),
         WorkbenchSession::default(),
     )
 }

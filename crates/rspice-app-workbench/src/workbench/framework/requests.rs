@@ -222,14 +222,12 @@ impl Request for ApplyWaveformDefaults {
 }
 
 /// Apply the path variables Preferences ▸ Paths set: the table library
-/// folders and model paths name their roots by. Raised by the settings
-/// feature when the reader sets, removes or restores a variable, and taken
-/// straight after the call that raised it by the models feature, which
-/// applies it as it applies the model paths, kept on disk first.
+/// folders and linked model files name their roots by. Raised by the
+/// settings feature when the reader sets, removes or restores a variable,
+/// and taken straight after the call that raised it.
 #[derive(Clone, Debug)]
 pub struct ApplyPathVariables {
-    pub ctx: egui::Context,
-    pub variables: std::collections::HashMap<String, String>,
+    pub variables: std::collections::BTreeMap<String, String>,
 }
 
 impl Request for ApplyPathVariables {

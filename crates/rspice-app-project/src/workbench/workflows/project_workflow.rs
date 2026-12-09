@@ -362,24 +362,13 @@ pub struct NewProject {
     pub library_manager: crate::state::LibraryManager,
     pub workspace: crate::state::ProjectWorkspace,
     pub model_library_manager: crate::state::model_library::ModelLibraryManager,
-    /// Why the session's PDK model catalog could not be restored, reported
-    /// once the replacement has stated itself.
-    pub model_restore_errors: Vec<String>,
 }
 
-/// Build the empty project `params` names: the session's PDK model catalog
-/// restored for it, its libraries and workspace, and its drawing-sheet
-/// default seeded from the reader's personal one.
+/// Build the empty project `params` names: no model file, its libraries and
+/// workspace, and its drawing-sheet default seeded from the reader's
+/// personal one.
 pub fn build_new_project(model: &mut Model, params: &NewProjectParams) -> NewProject {
-    let restored_model_catalog =
-        crate::workbench::app_state::restore_session_model_library_manager(&mut model.pdk_config);
-    let (model_library_manager, model_restore_errors) = match restored_model_catalog {
-        Ok((manager, _loaded)) => (manager, Vec::new()),
-        Err(errors) => (
-            crate::workbench::app_state::default_model_library_manager(),
-            errors,
-        ),
-    };
+    let model_library_manager = crate::workbench::app_state::default_model_library_manager();
     let mut library_manager = crate::state::LibraryManager::with_primitives();
     let mut workspace = crate::state::ProjectWorkspace::new_empty_bootstrapped(
         &mut library_manager,
@@ -392,7 +381,6 @@ pub fn build_new_project(model: &mut Model, params: &NewProjectParams) -> NewPro
         library_manager,
         workspace,
         model_library_manager,
-        model_restore_errors,
     }
 }
 
@@ -433,21 +421,6 @@ pub fn settle_new_project(
     }
     model.model_library_manager = model_library_manager;
     platform.browser_project_save_name = None;
-}
-
-/// Record why the session's PDK model catalog could not be restored for
-/// `operation`.
-pub fn emit_session_model_restore_errors(model: &mut Model, operation: &str, errors: Vec<String>) {
-    for error in errors {
-        model.record(
-            LogSeverity::Warning,
-            LogSource::Studio,
-            format!(
-                "The PDK model catalog was not restored for the {operation}; built-in models \
-                 remain available: {error}"
-            ),
-        );
-    }
 }
 
 fn seed_new_project_drawing_sheet_default(
@@ -1353,24 +1326,12 @@ pub fn build_closed_project(model: &Model) -> ClosedProject {
 }
 
 /// Give the empty project a close leaves open the session's first plan and
-/// the session's PDK model catalog, restored again. It has never been
-/// saved, so it has no browser save name. Returns why the catalog could not
-/// be restored, reported once the close has stated itself.
-pub fn settle_closed_project(model: &mut Model, platform: &mut PlatformState) -> Vec<String> {
+/// no model file. It has never been saved, so it has no browser save name.
+pub fn settle_closed_project(model: &mut Model, platform: &mut PlatformState) {
     model.sim_setup =
         crate::workbench::app_state::SimSetupState::new_with_user_preferences(&model.preferences);
-    let restored_model_catalog =
-        crate::workbench::app_state::restore_session_model_library_manager(&mut model.pdk_config);
-    let (model_library_manager, model_restore_errors) = match restored_model_catalog {
-        Ok((manager, _loaded)) => (manager, Vec::new()),
-        Err(errors) => (
-            crate::workbench::app_state::default_model_library_manager(),
-            errors,
-        ),
-    };
-    model.model_library_manager = model_library_manager;
+    model.model_library_manager = crate::workbench::app_state::default_model_library_manager();
     platform.browser_project_save_name = None;
-    model_restore_errors
 }
 
 /// A project read for opening, validated and taken apart before it replaces
@@ -1453,39 +1414,11 @@ pub fn prepare_loaded_project(
             }
         },
         None => {
-            let (manager, mut warnings) =
-                match crate::workbench::app_state::restore_session_model_library_manager(
-                    &mut model.pdk_config,
-                ) {
-                    Ok((manager, loaded)) => (
-                        manager,
-                        vec![format!(
-                            "This project has no saved simulation setup, so it starts on a Transient analysis with the {loaded} model librar{} from PDK and model paths\u{2026}.",
-                            if loaded == 1 { "y" } else { "ies" }
-                        )],
-                    ),
-                    Err(errors) => {
-                        let mut warnings = vec![
-                                "This project has no saved simulation setup, so it starts on a Transient analysis with the built-in models."
-                                    .to_owned(),
-                            ];
-                        warnings.extend(errors.into_iter().map(|error| {
-                                format!(
-                                    "A model library from PDK and model paths\u{2026} could not be read: {error}"
-                                )
-                            }));
-                        (
-                            crate::workbench::app_state::default_model_library_manager(),
-                            warnings,
-                        )
-                    }
-                };
-            if manager.library_count() == 0 {
-                warnings.push(
-                    "The restored model catalog is empty; simulation model binding is unavailable"
-                        .to_owned(),
-                );
-            }
+            let warnings = vec![
+                "This project has no saved simulation setup, so it starts on a Transient analysis with no model file."
+                    .to_owned(),
+            ];
+            let manager = crate::workbench::app_state::default_model_library_manager();
             (
                 crate::workbench::app_state::SimSetupState::new_with_user_preferences(
                     &model.preferences,

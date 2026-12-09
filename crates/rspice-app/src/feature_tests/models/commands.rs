@@ -247,100 +247,10 @@ fn model_editor_command_requires_an_open_project_even_with_a_retained_selection(
     );
 }
 
-#[test]
-fn model_library_rescan_discovers_files_and_reports_path_errors() {
-    let nonce = rspice_app_state::time_compat::unix_epoch().as_nanos();
-    let root = std::env::temp_dir().join(format!(
-        "rspice-command-rescan-{}-{nonce}",
-        std::process::id()
-    ));
-    std::fs::create_dir_all(&root).expect("create model-library fixture");
-    std::fs::write(root.join("device.lib"), ".model dtest d\n")
-        .expect("write model-library fixture");
-
-    let mut app = RSpiceApp::test_instance();
-    app.state.open_project_session();
-    app.state.model.pdk_config = rspice_app_state::state::pdk_config::PdkConfig::default();
-    app.state
-        .model
-        .pdk_config
-        .add_library_path(root.to_string_lossy().into_owned());
-
-    // The command itself reports, so the toolbar, the menu and the palette
-    // all say the same. A clean rescan answers the gesture on the status bar
-    // and in the Console; it interrupts nobody.
-    let ctx = egui::Context::default();
-    app.execute_command_key(ModelsCommand::RescanModelLibraries.key());
-    app.state.drain_notices(&ctx);
-
-    assert_eq!(app.state.model.pdk_config.discovered_files.len(), 1);
-    let success = app
-        .state
-        .model
-        .log_buffer
-        .entries()
-        .last()
-        .expect("rescan receipt");
-    assert_eq!(
-        success.severity,
-        rspice_app_state::diagnostics::LogSeverity::Info
-    );
-    assert!(success.message.contains("Found 1 configured model file(s)"));
-    assert!(
-        app.state
-            .prompt_text()
-            .is_some_and(|prompt| prompt.contains("Found 1 configured model file(s)"))
-    );
-    assert!(app.state.workbench.toasts.queued().is_empty());
-
-    // A library it could not read is worth interrupting for, with the way
-    // to the Console line that lists every path.
-    app.state
-        .model
-        .pdk_config
-        .add_library_path(root.join("missing").to_string_lossy().into_owned());
-    app.execute_command_key(ModelsCommand::RescanModelLibraries.key());
-    app.state.drain_notices(&ctx);
-
-    assert_eq!(app.state.model.pdk_config.discovered_files.len(), 1);
-    let warning = app
-        .state
-        .model
-        .log_buffer
-        .entries()
-        .last()
-        .expect("warning receipt");
-    assert_eq!(
-        warning.severity,
-        rspice_app_state::diagnostics::LogSeverity::Warning
-    );
-    assert!(warning.message.contains("1 configured path error(s)"));
-    assert!(warning.message.contains("Path does not exist"));
-    let warning = warning.id;
-    let activity = app.state.workbench.toasts.queued();
-    assert_eq!(activity.len(), 1);
-    assert_eq!(
-        activity[0].kind(),
-        rspice_app_workbench::ui::widgets::ToastKind::Warn
-    );
-    assert!(activity[0].message().contains("1 configured path error(s)"));
-    assert_eq!(
-        activity[0].action(),
-        Some(
-            rspice_app_workbench::ui::widgets::NotificationAction::ShowInConsole {
-                log_id: warning
-            }
-        )
-    );
-
-    std::fs::remove_dir_all(&root).expect("remove model-library fixture");
-}
-
-/// The model catalog and the PDK paths are raised by the keys other
-/// features name them by, behind the prologue every command shares: with no
-/// project open the catalog is refused and the workspace stays where it was;
-/// with one, the catalog opens the Models workspace on its catalog page, and
-/// the PDK paths open their dialog.
+/// The model catalog is raised by the key other features name it by, behind
+/// the prologue every command shares: with no project open it is refused and
+/// the workspace stays where it was; with one, it opens the Models workspace
+/// on its catalog page.
 #[test]
 fn model_commands_raised_by_key_run_behind_the_shared_prologue() {
     let mut app = RSpiceApp::test_instance();
@@ -359,8 +269,4 @@ fn model_commands_raised_by_key_run_behind_the_shared_prologue() {
     app.execute_command_key(ids::MODELS_CATALOG);
     assert_eq!(app.state.workbench.workspace, Workspace::Models);
     assert_eq!(app.state.models.models_page, ModelsPage::Models);
-
-    assert!(!app.state.models.pdk_settings_dialog.open);
-    app.execute_command_key(ids::PDK_SETTINGS);
-    assert!(app.state.models.pdk_settings_dialog.open);
 }

@@ -4,12 +4,10 @@
 //! viewers behind it; and the state a launch starts from.
 
 use crate::workbench::app_state::AppState;
-use rspice_app_models::workbench::app_state::session::pdk_settings::PdkSettingsDialogState;
 use rspice_app_results::workbench::app_state::session::calculator::CalculatorPanel;
 use rspice_app_results::workbench::app_state::viewer_capabilities::AnalysisWorkspaceState;
 use rspice_app_settings::workbench::app_state::session::preferences_file::PreferencesStore;
 use rspice_app_state::diagnostics::{LogSeverity, LogSource};
-use rspice_app_state::workbench::workspace::restore_session_model_library_manager;
 
 impl AppState {
     /// The state a launch starts from: the stored session, with the
@@ -68,35 +66,7 @@ pub(in crate::workbench) fn default_analysis_viewers() -> AnalysisWorkspaceState
 
 pub(in crate::workbench) fn default_app_state() -> AppState {
     let analysis = default_analysis_viewers();
-    #[cfg(all(not(test), not(target_arch = "wasm32")))]
-    let (pdk_config, pdk_load_error) = match rspice_app_state::state::pdk_config::load() {
-        Ok(config) => (config, None),
-        Err(error) => (
-            rspice_app_state::state::pdk_config::PdkConfig::default(),
-            Some(error.to_string()),
-        ),
-    };
-    // Browser PDK state is hydrated asynchronously from IndexedDB by the
-    // application persistence owner. Until that exact read completes, no
-    // persisted trust or package authority is present in the live state.
-    #[cfg(all(not(test), target_arch = "wasm32"))]
-    let (pdk_config, pdk_load_error) = (
-        rspice_app_state::state::pdk_config::PdkConfig::default(),
-        None::<String>,
-    );
-    // Unit tests must never inherit user- or machine-owned trust state. Apart
-    // from making tests nondeterministic, doing so could grant a fixture
-    // authority it did not explicitly provision.
-    #[cfg(test)]
-    let (pdk_config, pdk_load_error) = (
-        rspice_app_state::state::pdk_config::PdkConfig::default(),
-        None::<String>,
-    );
-    let model = rspice_app_state::workbench::app_state::model::Model::session_start(
-        pdk_config,
-        pdk_load_error,
-        restore_session_model_library_manager,
-    );
+    let model = rspice_app_state::workbench::app_state::model::Model::session_start();
     let snap_grid_size = model
         .schematic
         .document()
@@ -127,7 +97,6 @@ pub(in crate::workbench) fn default_app_state() -> AppState {
     // was always built with, set where they always were.
     state.design.property_registry = rspice_app_design::properties::PropertyEditorSchema::new();
     state.results.calculator_panel = CalculatorPanel::new();
-    *state.models.pdk_settings_dialog = PdkSettingsDialogState::new();
     *state.results.analysis = analysis;
     state.design.schematic_snap.grid_size = snap_grid_size;
     // A first start opens on this untitled project: until it is edited,

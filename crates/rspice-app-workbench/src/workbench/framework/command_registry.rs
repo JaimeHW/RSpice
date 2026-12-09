@@ -650,7 +650,6 @@ pub mod ids {
         OPEN_PROBLEMS = "open-problems";
         OPEN_RUN_IN_RESULTS = "open-run-in-results";
         PASTE = "paste-selection";
-        PDK_SETTINGS = "pdk-settings";
         PREFERENCES = "preferences";
         PRINT_HARDCOPY = "print-hardcopy";
         PROJECT_LAUNCHER = "project-launcher";

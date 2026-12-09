@@ -7,7 +7,6 @@
 use serde::{Deserialize, Serialize};
 
 use crate::state::model_library::ModelLibraryManager;
-use crate::state::pdk_config::PdkConfig;
 
 /// The eight canonical workspaces from the product contract.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
@@ -72,45 +71,4 @@ impl Workspace {
 /// defaults, which are no catalog entry.
 pub fn default_model_library_manager() -> ModelLibraryManager {
     ModelLibraryManager::new()
-}
-
-/// The model catalog a PDK configuration describes: the configuration's
-/// model sources, with the count of
-/// models those sources loaded. On success the configuration records the
-/// sources the catalog now manages; on failure it is unchanged. Nothing is
-/// persisted: keeping the recorded sources is the caller's decision.
-pub fn restore_model_library_manager(
-    config: &mut PdkConfig,
-) -> Result<(ModelLibraryManager, usize), Vec<String>> {
-    let previous = config.clone();
-    let mut next = previous.clone();
-    let mut manager = default_model_library_manager();
-    let loaded = manager.replace_from_pdk_config(Some(&previous), &mut next)?;
-    *config = next;
-    Ok((manager, loaded))
-}
-
-/// Rebuild the application-scoped model catalog from durable PDK settings.
-///
-/// Project-owned libraries never participate in this reconstruction. The
-/// caller receives a completely staged catalog, and both the live
-/// configuration and catalog remain unchanged unless discovery, parsing, and
-/// native ownership persistence all succeed.
-pub fn restore_session_model_library_manager(
-    config: &mut crate::state::pdk_config::PdkConfig,
-) -> Result<(crate::state::model_library::ModelLibraryManager, usize), Vec<String>> {
-    let mut next = config.clone();
-    let restored = restore_model_library_manager(&mut next)?;
-
-    #[cfg(all(not(any(test, feature = "test-support")), not(target_arch = "wasm32")))]
-    if next.managed_model_sources != config.managed_model_sources {
-        crate::state::pdk_config::save(&next).map_err(|error| {
-            vec![format!(
-                "Configured PDK sources were validated but their ownership could not be persisted: {error}"
-            )]
-        })?;
-    }
-
-    *config = next;
-    Ok(restored)
 }

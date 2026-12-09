@@ -863,14 +863,9 @@ fn restore(
 mod tests {
     use super::*;
     use crate::simulation::plan::AnalysisDraft;
-    use crate::state::pdk_config::PdkConfig;
-
+    
     fn model() -> Model {
-        Model::session_start(
-            PdkConfig::default(),
-            None,
-            crate::workbench::workspace::restore_model_library_manager,
-        )
+        Model::session_start()
     }
 
     /// The active test's transient stop, as its plan holds it.

@@ -900,8 +900,7 @@ const LABELLED_TOOL_MAX_WIDTH: f32 = 224.0;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::state::pdk_config::PdkConfig;
-    use crate::workbench::app_state::Model;
+        use crate::workbench::app_state::Model;
     use crate::workbench::framework::feature::harness::FeatureHarness;
     use crate::workbench::framework::feature::{Cx, FeatureRegistry, NoHandles};
     use crate::workbench::localization::MessageId;
@@ -942,7 +941,7 @@ mod tests {
     #[test]
     fn an_action_set_aside_is_carried_out_in_the_features_context() {
         let mut harness = FeatureHarness::<Counter>::with_model(
-            Model::session_start(PdkConfig::default(), None, |_| Err(Vec::new())),
+            Model::session_start(),
             WorkbenchSession::default(),
         );
         let tool: overflow::OverflowTool<FeatureHarness<Counter>> =

@@ -13,18 +13,8 @@ use super::{
     toolbar_text_command,
 };
 
-const MODELS_TOOLBAR_COMMANDS: [(CommandKey, WorkbenchIcon, Option<&str>); 4] = [
+const MODELS_TOOLBAR_COMMANDS: [(CommandKey, WorkbenchIcon, Option<&str>); 2] = [
     (ids::SAVE, WorkbenchIcon::Save, None),
-    (
-        ModelsCommand::PdkSettings.key(),
-        WorkbenchIcon::Add,
-        Some(ModelsCommand::PdkSettings.declared_spec().label),
-    ),
-    (
-        ModelsCommand::RescanModelLibraries.key(),
-        WorkbenchIcon::Refresh,
-        None,
-    ),
     (ids::COMPILE_VERILOG_A, WorkbenchIcon::Netlist, None),
 ];
 
@@ -68,7 +58,7 @@ pub fn model_editor_tools(ui: &mut egui::Ui, app: &mut impl WorkbenchHost, layou
 
 pub fn models_tools(ui: &mut egui::Ui, app: &mut impl WorkbenchHost, layout: LayoutSpec) {
     for (index, (key, icon, label)) in MODELS_TOOLBAR_COMMANDS.into_iter().enumerate() {
-        if matches!(index, 1 | 3) {
+        if index == 1 {
             context_separator(ui, layout);
         }
         if let Some(label) = label {

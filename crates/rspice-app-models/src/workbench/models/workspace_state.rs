@@ -196,12 +196,6 @@ pub struct ModelsWorkbenchViewState {
     pub selected_corner: Option<String>,
     #[serde(default)]
     pub selected_bin_family: Option<String>,
-    #[serde(default)]
-    pub include_selected_source: Option<String>,
-    #[serde(default)]
-    pub include_direct_only: bool,
-    #[serde(default)]
-    pub include_definition_query: String,
     /// Last real workflow result. It is deliberately not durable: restored
     /// sessions must derive health from retained sources, not trust a toast.
     #[serde(skip)]
