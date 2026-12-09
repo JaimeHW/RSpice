@@ -1,0 +1,358 @@
+//! The Curves view: a part's characteristic curves, solved by the engine.
+//!
+//! [`show_model_curves`] draws one model's curves: the benches its device is
+//! measured on, the chosen bench's biases in a strip the reader edits, and a
+//! pane per plot the bench draws, each with its legend on a row of its own.
+//! Every curve is a solve of the model's own text; a curve the engine could
+//! not solve shows the engine's message where it would have been drawn.
+//!
+//! Solving happens off the page thread: on the pool of task threads every
+//! run shares on desktop, in a worker of its own in the browser. Each answer
+//! is kept by its request — the model's text, the bench and the biases — so
+//! going back to a bench or a bias set already drawn draws it at once. The
+//! answers kept are the ones the reader asked for in this session; nothing
+//! else is solved.
+
+mod panes;
+mod solving;
+mod strip;
+mod subject;
+#[cfg(test)]
+mod tests;
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use egui::{Align, Layout, RichText, Ui, vec2};
+use rspice_simulation::model_curves::{
+    Biases, CurveKey, CurveModel, CurveRequest, CurveRunError, DatasheetPoints, Fixture,
+};
+
+use crate::state::model_library::{LibraryPartKind, ModelLibrary};
+use crate::ui::theme::{self, FontWeight};
+use crate::ui::tokens::{self, Tokens};
+use crate::ui::widgets::{Button, SegmentedWidth, busy_mark, segmented};
+
+use solving::{Answer, Solving};
+pub use subject::{NoBench, curve_model_of_part};
+
+/// What the Curves view measures: a model, and points read off its
+/// datasheet to lay over the curves they plot.
+#[derive(Debug, Clone)]
+pub struct CurveSubject {
+    model: Arc<CurveModel>,
+    digest: [u8; 32],
+    datasheet: Arc<[DatasheetPoints]>,
+}
+
+impl CurveSubject {
+    /// `model`, with no datasheet points.
+    #[must_use]
+    pub fn new(model: CurveModel) -> Self {
+        Self::with_datasheet(model, Vec::new())
+    }
+
+    /// `model`, with `datasheet` laid over the curves each set of points
+    /// plots.
+    #[must_use]
+    pub fn with_datasheet(model: CurveModel, datasheet: Vec<DatasheetPoints>) -> Self {
+        Self {
+            digest: model.digest(),
+            model: Arc::new(model),
+            datasheet: datasheet.into(),
+        }
+    }
+
+    #[must_use]
+    pub fn model(&self) -> &CurveModel {
+        &self.model
+    }
+}
+
+/// Which model and bench a set of biases belongs to.
+type BenchOf = ([u8; 32], Fixture);
+
+/// What the Curves view keeps between frames.
+#[derive(Debug, Clone, Default)]
+pub struct ModelCurvesState {
+    /// The bench the reader chose, kept as they move between parts of the
+    /// same kind.
+    fixture: Option<Fixture>,
+    /// Biases the reader set, by model and bench. A bench they have not
+    /// touched runs at its defaults.
+    chosen: HashMap<BenchOf, Biases>,
+    /// Every answer drawn this session, by its request.
+    answers: HashMap<CurveKey, Arc<Answer>>,
+    /// The request last drawn for each model and bench, still shown while
+    /// another set of its biases solves.
+    last_drawn: HashMap<BenchOf, CurveKey>,
+    /// The request solving now. Dropping the last handle stops it.
+    solving: Option<Arc<Solving>>,
+    /// What the reader is typing into the bias strip.
+    drafts: strip::Drafts,
+    /// The part last shown, as the benches measure it, by the library text
+    /// and part it was built from: reading a library's text into a model is
+    /// done once, not every frame.
+    part: Option<(u64, Result<CurveSubject, NoBench>)>,
+}
+
+impl ModelCurvesState {
+    /// Whether a request is solving now.
+    #[must_use]
+    pub fn is_solving(&self) -> bool {
+        self.solving.is_some()
+    }
+
+    /// Choose `fixture` for `model`, at `biases` where they are given and at
+    /// the bench's defaults where not, as a reader does through the bench
+    /// band and the strip.
+    pub fn choose(&mut self, model: &CurveModel, fixture: Fixture, biases: Option<Biases>) {
+        self.fixture = Some(fixture);
+        let bench = (model.digest(), fixture);
+        match biases {
+            Some(biases) => {
+                self.chosen.insert(bench, biases);
+            }
+            None => {
+                self.chosen.remove(&bench);
+            }
+        }
+    }
+
+    /// Take in an answer that came in since the last frame.
+    fn collect(&mut self) {
+        let Some(solving) = self.solving.as_ref() else {
+            return;
+        };
+        if let Some(answer) = solving.take() {
+            let key = solving.key().clone();
+            self.answers.insert(key, Arc::new(answer));
+            self.solving = None;
+        }
+    }
+}
+
+/// The curves of `part_id` in `library` in all of `ui`'s room; where the part
+/// has no bench, why.
+pub fn show_part_curves(
+    ui: &mut Ui,
+    library: &ModelLibrary,
+    part_id: &str,
+    kind: LibraryPartKind,
+    state: &mut ModelCurvesState,
+) {
+    let key = {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        library.name.hash(&mut hasher);
+        library.source_closure.hash(&mut hasher);
+        library.source_contents.len().hash(&mut hasher);
+        part_id.hash(&mut hasher);
+        matches!(kind, LibraryPartKind::Subcircuit).hash(&mut hasher);
+        hasher.finish()
+    };
+    if state.part.as_ref().is_none_or(|(held, _)| *held != key) {
+        let subject = curve_model_of_part(library, part_id, kind).map(CurveSubject::new);
+        state.part = Some((key, subject));
+    }
+    match state.part.as_ref().map(|(_, subject)| subject.clone()) {
+        Some(Ok(subject)) => show_model_curves(ui, &subject, state),
+        Some(Err(NoBench(why))) => {
+            rspice_ui_kit::panels::empty_state(
+                ui,
+                rspice_ui_kit::panels::WorkbenchIcon::Results,
+                "No curves for this part",
+                &why,
+            );
+        }
+        None => {}
+    }
+}
+
+/// Draw `subject`'s curves in all of `ui`'s room: the bench choice and the
+/// strip of its biases on top, the panes under them.
+pub fn show_model_curves(ui: &mut Ui, subject: &CurveSubject, state: &mut ModelCurvesState) {
+    let fixtures = subject.model.device.fixtures();
+    let fixture = state
+        .fixture
+        .filter(|fixture| fixtures.contains(fixture))
+        .unwrap_or(fixtures[0]);
+    state.fixture = Some(fixture);
+    state.collect();
+    let bench_of = (subject.digest, fixture);
+    let chosen = state.chosen.get(&bench_of).cloned();
+    let key = CurveKey::of(subject.digest, fixture, chosen.as_ref());
+    // A request the reader has moved away from stops solving.
+    if state
+        .solving
+        .as_ref()
+        .is_some_and(|solving| solving.key() != &key)
+    {
+        state.solving = None;
+    }
+    if !state.answers.contains_key(&key) && state.solving.is_none() {
+        state.solving = Some(Arc::new(Solving::start(
+            CurveRequest {
+                model: (*subject.model).clone(),
+                fixture,
+                biases: chosen.clone(),
+            },
+            ui.ctx(),
+        )));
+    }
+    let answer = state.answers.get(&key).cloned();
+    if answer
+        .as_deref()
+        .is_some_and(|answer| !matches!(answer, Err(CurveRunError::Cancelled)))
+    {
+        state.last_drawn.insert(bench_of, key.clone());
+    }
+    // What the panes draw: this request's answer, or while it solves the
+    // last one drawn for this model and bench.
+    let drawn = answer.clone().or_else(|| {
+        state
+            .last_drawn
+            .get(&bench_of)
+            .and_then(|key| state.answers.get(key))
+            .cloned()
+    });
+
+    let actions = bench_band(
+        ui,
+        fixtures,
+        fixture,
+        state.solving.is_some(),
+        chosen.is_some(),
+    );
+    if let Some(choice) = actions.fixture {
+        state.fixture = Some(choice);
+        return;
+    }
+    if actions.cancel
+        && let Some(solving) = state.solving.as_ref()
+    {
+        solving.cancel();
+    }
+    if actions.defaults {
+        state.chosen.remove(&bench_of);
+        return;
+    }
+    // The strip shows the biases of what is drawn; before anything is, the
+    // ones the reader set.
+    let shown_biases = drawn
+        .as_deref()
+        .and_then(|answer| answer.as_ref().ok())
+        .filter(|set| set.fixture == fixture)
+        .map(|set| set.biases.clone())
+        .or(chosen);
+    if let Some(biases) = strip::bias_strip(
+        ui,
+        &mut state.drafts,
+        bench_of,
+        fixture,
+        shown_biases.as_ref(),
+    ) {
+        state.chosen.insert(bench_of, biases);
+    }
+    let cancelled = matches!(answer.as_deref(), Some(Err(CurveRunError::Cancelled)));
+    if cancelled {
+        if cancelled_row(ui) {
+            state.answers.remove(&key);
+        }
+        return;
+    }
+    match drawn.as_deref() {
+        Some(Ok(set)) => panes::show_panes(ui, set, &subject.datasheet),
+        Some(Err(error)) => panes::message(ui, &error.to_string()),
+        None => panes::message(ui, "Solving the curves."),
+    }
+}
+
+/// What the reader did in the bench band.
+struct BandActions {
+    fixture: Option<Fixture>,
+    cancel: bool,
+    defaults: bool,
+}
+
+/// The band on top: the benches as a choice on the left; on the right, while
+/// a request solves, a busy mark and the Cancel button, and once the reader
+/// has set biases of their own, the button that restores the defaults.
+fn bench_band(
+    ui: &mut Ui,
+    fixtures: &[Fixture],
+    fixture: Fixture,
+    solving: bool,
+    chosen: bool,
+) -> BandActions {
+    let t = Tokens::get(ui.ctx());
+    let mut actions = BandActions {
+        fixture: None,
+        cancel: false,
+        defaults: false,
+    };
+    let height = crate::ui::widgets::control_height(ui) + 8.0;
+    let (band, _) =
+        ui.allocate_exact_size(vec2(ui.available_width(), height), egui::Sense::hover());
+    ui.painter().rect_filled(band, 0.0, t.color.bg_panel_2);
+    ui.painter().hline(
+        band.x_range(),
+        band.bottom() - 0.5,
+        egui::Stroke::new(1.0, t.color.border),
+    );
+    let mut row = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(band.shrink2(vec2(8.0, 4.0)))
+            .layout(Layout::left_to_right(Align::Center)),
+    );
+    row.spacing_mut().item_spacing.x = 4.0;
+    let titles = fixtures
+        .iter()
+        .map(|fixture| fixture.title())
+        .collect::<Vec<_>>();
+    let mut index = fixtures
+        .iter()
+        .position(|candidate| *candidate == fixture)
+        .unwrap_or_default();
+    if segmented(
+        &mut row,
+        "model-curves-bench",
+        &titles,
+        &mut index,
+        SegmentedWidth::Natural,
+    ) {
+        actions.fixture = fixtures.get(index).copied();
+    }
+    row.with_layout(Layout::right_to_left(Align::Center), |row| {
+        row.spacing_mut().item_spacing.x = 4.0;
+        if solving {
+            actions.cancel = Button::new("Cancel").show(row).clicked();
+            row.label(
+                RichText::new("Solving")
+                    .font(theme::sans(tokens::FS_1, FontWeight::Regular))
+                    .color(t.color.text_dim),
+            );
+            busy_mark(row, 12.0);
+        } else if chosen {
+            actions.defaults = Button::new("Restore defaults").show(row).clicked();
+        }
+    });
+    actions
+}
+
+/// The row a cancelled request leaves, with the button that solves it
+/// again; whether that button was pressed.
+fn cancelled_row(ui: &mut Ui) -> bool {
+    let t = Tokens::get(ui.ctx());
+    let mut again = false;
+    ui.add_space(8.0);
+    ui.horizontal(|ui| {
+        ui.add_space(8.0);
+        ui.label(
+            RichText::new("The curves were cancelled before they were drawn.")
+                .color(t.color.text_dim),
+        );
+        again = Button::new("Solve again").show(ui).clicked();
+    });
+    again
+}

@@ -504,18 +504,23 @@ fn selected_part_detail(ui: &mut Ui, app: &mut ManagerRenderContext<'_>, rows: &
     // both reaching the panel's bottom edge. A single shrink-to-fit card left
     // the page ending a quarter of a screen short of that edge, and dead space
     // under a table reads as a block that failed to render rather than as room.
+    //
+    // The part's characteristic curves stand beside them, as tall as the
+    // two together: a plot wants height the two text panes do not.
     let region_h = ui.available_height().max(1.0);
     if ui.available_width() > 650.0 {
+        let half_h = (region_h * 0.5).max(DETAIL_PANE_MIN_H);
         ui.columns(2, |columns| {
-            identity_pane(&mut columns[0], &row, region_h);
-            source_pane(&mut columns[1], &row, region_h);
+            columns[0].spacing_mut().item_spacing.y = 0.0;
+            identity_pane(&mut columns[0], &row, half_h);
+            source_pane(&mut columns[0], &row, region_h - half_h);
+            curves_pane(&mut columns[1], app, &row, region_h);
         });
     } else {
-        // Below the mockup's container query the two panes stack rather than
-        // squeezing two half-width columns into a width neither can be read
-        // at. They take half the region each, so the stack still reaches the
-        // bottom edge; the region scrolls only once half of it is shorter than
-        // a pane's floor.
+        // Below the mockup's container query the panes stack rather than
+        // squeezing half-width columns into a width neither can be read at.
+        // The text panes take half the region each and the curves the whole
+        // of it, so the region scrolls to the curves.
         let row_h = (region_h * 0.5).max(DETAIL_PANE_MIN_H);
         ScrollArea::vertical()
             .id_salt("models-shelf-detail")
@@ -523,8 +528,41 @@ fn selected_part_detail(ui: &mut Ui, app: &mut ManagerRenderContext<'_>, rows: &
             .show(ui, |ui| {
                 identity_pane(ui, &row, row_h);
                 source_pane(ui, &row, row_h);
+                curves_pane(ui, app, &row, region_h.max(DETAIL_PANE_MIN_H * 2.0));
             });
     }
+}
+
+/// The part's characteristic curves, as the engine solves them from the
+/// holding library's own text.
+fn curves_pane(ui: &mut Ui, app: &mut ManagerRenderContext<'_>, row: &ShelfRow, height: f32) {
+    let t = Tokens::get(ui.ctx());
+    egui::Frame::NONE
+        .fill(t.color.bg_panel)
+        .stroke(Stroke::new(1.0, t.color.border))
+        .show(ui, |ui| {
+            let height = (height - 2.0).max(DETAIL_PANE_MIN_H);
+            ui.set_min_width(ui.available_width().max(1.0));
+            ui.set_min_height(height);
+            ui.set_max_height(height);
+            egui::Frame::NONE
+                .inner_margin(egui::Margin::symmetric(12, 6))
+                .show(ui, |ui| card_title(ui, "Curves", None));
+            let libraries = app.model.model_library_manager.libraries_sorted();
+            let Some(library) = libraries
+                .iter()
+                .find(|library| library.name == row.part.library)
+            else {
+                return;
+            };
+            crate::workbench::surfaces::model_curves::show_part_curves(
+                ui,
+                library,
+                &row.part.part_id,
+                row.part.kind,
+                &mut app.state.model_curves,
+            );
+        });
 }
 
 /// What the selected part is, and which library holds it.

@@ -116,6 +116,7 @@ pub mod workbench {
     pub mod surfaces {
         pub use rspice_app_workbench::workbench::surfaces::*;
 
+        pub mod model_curves;
         pub mod model_editor;
         pub mod models;
     }

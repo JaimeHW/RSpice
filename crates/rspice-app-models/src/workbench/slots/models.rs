@@ -21,6 +21,9 @@ pub struct ModelsState {
         Option<crate::workbench::documents::model_editor::ModelEditorRecoveryDraft>,
     /// Add model file…: the files being read, then the sheet listing them.
     pub model_files: crate::workbench::models::model_files::ModelFilesState,
+    /// The chosen part's characteristic curves: the bench and biases chosen,
+    /// the answers drawn this session and the request solving now.
+    pub model_curves: crate::workbench::surfaces::model_curves::ModelCurvesState,
 }
 
 impl ModelsState {
