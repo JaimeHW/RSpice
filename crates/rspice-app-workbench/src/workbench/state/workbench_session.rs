@@ -976,20 +976,6 @@ impl WorkbenchSession {
     /// Reconcile a restored session. The canonical route is the source of
     /// truth; the workspace is kept only as a render projection.
     pub fn reconcile_restored_navigation(&mut self) {
-        // A workspace being rebuilt is not open to the user, so a session
-        // left on that workspace's own surface comes back on the default
-        // workspace. A surface of its own that the workspace owns, such as
-        // the library manager, is restored as it was.
-        let restored_surface = self.navigation.current().surface_id();
-        if Workspace::ALL.into_iter().any(|workspace| {
-            !workspace.is_available() && SurfaceId::from_workspace(workspace) == restored_surface
-        }) {
-            self.workspace = Workspace::default();
-            self.navigation.replace(
-                SurfaceRoute::surface(SurfaceId::from_workspace(self.workspace)),
-                RouteTransitionSource::Restore,
-            );
-        }
         if let Some(workspace) = self.navigation.current().surface_id().owner_workspace() {
             self.workspace = workspace;
         }

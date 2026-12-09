@@ -53,13 +53,6 @@ impl Workspace {
     pub const PHONE_PRIMARY: [Self; 4] =
         [Self::Design, Self::Simulate, Self::Results, Self::Verify];
 
-    /// Whether the workspace is open to the user. One that is being rebuilt
-    /// is not: its rail entry greys out, and no menu row, keyboard chord or
-    /// palette entry opens it. Models and PDKs is being redesigned.
-    pub const fn is_available(self) -> bool {
-        !matches!(self, Self::Models)
-    }
-
     pub const fn label(self) -> &'static str {
         match self {
             Self::Project => "Project",

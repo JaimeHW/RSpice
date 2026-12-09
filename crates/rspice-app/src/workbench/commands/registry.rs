@@ -249,9 +249,6 @@ impl ShellCommand {
             return CommandAvailability::Available;
         }
         let reason = match self {
-            Self::OpenWorkspace(workspace) if !workspace.is_available() => {
-                "this workspace is being rebuilt"
-            }
             Self::OpenWorkspace(workspace) if workspace != Workspace::Project => {
                 "no project is open"
             }
