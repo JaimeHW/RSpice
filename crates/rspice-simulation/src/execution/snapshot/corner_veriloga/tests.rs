@@ -85,7 +85,7 @@ fn prepare(sealed: &SealedModelExecutionSources) -> Result<PreparedRunSnapshot, 
         CORNERS,
         PointSections::NamedByProcess,
     )
-        .map_err(|error| error.to_string())?;
+    .map_err(|error| error.to_string())?;
     let cards = sealed
         .reference_model_execution_plan(ProcessCorner::TT)?
         .model_cards();
