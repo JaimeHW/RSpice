@@ -4,7 +4,7 @@ use crate::field_refusal::Refusals;
 use serde::{Deserialize, Serialize};
 
 pub use rspice_results::operating_point::OpPreviousState;
-use rspice_vocabulary::product::{ContentDigest, ProcessCorner};
+use rspice_vocabulary::product::{ContentDigest, ModelSections};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -220,9 +220,10 @@ pub type OpAccuracy = crate::accuracy::AnalysisAccuracy;
 pub struct OpRunPointContext {
     pub index: usize,
     pub count: usize,
-    /// Exact process corner bound to this dispatched point.
-    #[serde(default)]
-    pub process: ProcessCorner,
+    /// The model sections this dispatched point reads in place of the
+    /// test's own choice: none where no row sets a file's sections.
+    #[serde(default, skip_serializing_if = "ModelSections::is_chosen")]
+    pub sections: ModelSections,
     /// Exact supply voltage and reference voltage used to scale independent
     /// DC supplies for this point. These are either both present or both
     /// absent.
@@ -240,7 +241,7 @@ impl Default for OpRunPointContext {
         Self {
             index: 0,
             count: 1,
-            process: ProcessCorner::TT,
+            sections: ModelSections::chosen(),
             supply_voltage: None,
             nominal_supply_voltage: None,
             supply_source_names: Vec::new(),

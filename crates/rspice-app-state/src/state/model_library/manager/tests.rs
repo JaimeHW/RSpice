@@ -5,7 +5,6 @@ use crate::state::model_library::{
     FiniteF64, ModelDefinitionMetadata, ParameterDataType, ParameterDefinition, ParameterSource,
     ParameterValue,
 };
-use rspice_simulation::model_sources::PointSections;
 use std::fs;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -603,19 +602,18 @@ fn authenticated_root_rejects_missing_or_tampered_retained_sources() {
 fn loaded_sections_resolve_to_exact_reference_and_corner_bindings() {
     let (directory, path) = model_fixture();
     let mut manager = ModelLibraryManager::new();
-    manager
+    let name = manager
         .load_library_file(&path, None)
         .expect("load sectioned model library");
+    let reads =
+        |section: &str| crate::product::ModelSections::chosen().with(&name, &[section.to_owned()]);
 
     let reference = manager
         .reference_process_model_cards(crate::product::ProcessCorner::TT)
         .expect("selected TT binding exists");
-    // A run set's Model section row names each point's section.
+    // A run set's row of the file names each point's section.
     let bindings = manager
-        .corner_model_bindings(
-            &[CornerProcess::TT, CornerProcess::FF],
-            PointSections::NamedByProcess,
-        )
+        .corner_model_bindings(CornerProcess::TT, &[reads("TT"), reads("FF")])
         .expect("TT and FF bindings exist");
 
     assert_eq!(reference.len(), 1);
@@ -626,21 +624,17 @@ fn loaded_sections_resolve_to_exact_reference_and_corner_bindings() {
             && rspice_core::netlist::parse_include_directive(line).is_none()
     }));
     assert_eq!(bindings.len(), 2);
-    assert_eq!(bindings[0].process, CornerProcess::TT);
+    assert_eq!(bindings[0].sections, reads("TT"));
     assert_eq!(bindings[0].section.as_deref(), Some("TT"));
     assert!(bindings[0].materialized_model_cards.contains("KP=1e-3"));
-    assert_eq!(bindings[1].process, CornerProcess::FF);
+    assert_eq!(bindings[1].sections, reads("FF"));
     assert_eq!(bindings[1].section.as_deref(), Some("FF"));
     assert!(bindings[1].materialized_model_cards.contains("KP=2e-3"));
 
     let error = manager
-        .corner_model_bindings(&[CornerProcess::SS], PointSections::NamedByProcess)
+        .corner_model_bindings(CornerProcess::TT, &[reads("SS")])
         .expect_err("undefined SS section must fail closed");
-    assert!(
-        error.contains("does not define selected corner 'SS'")
-            && error.contains("SS reference process"),
-        "{error}"
-    );
+    assert!(error.contains("has no section 'SS'"), "{error}");
     fs::remove_dir_all(directory).expect("remove model fixture directory");
 }
 

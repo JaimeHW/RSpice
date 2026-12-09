@@ -243,7 +243,7 @@ fn global_temperature_run_set(temperatures: &[&str]) -> PreparedRunSet {
             RunSetDimensionKind::Parameter
             | RunSetDimensionKind::Source
             | RunSetDimensionKind::InstanceParameter
-            | RunSetDimensionKind::ProcessSection
+            | RunSetDimensionKind::ModelSection
             | RunSetDimensionKind::Supply => {
                 dimension.enabled = false;
             }
@@ -726,7 +726,7 @@ C1 out 0 {CLOAD}\n\
     };
     assert_eq!(points[0].swept_values(), swept("2p").as_slice());
     assert_eq!(points[1].swept_values(), swept("20p").as_slice());
-    assert_eq!(points[0].process(), points[1].process());
+    assert_eq!(points[0].sections(), points[1].sections());
     assert_eq!(points[0].supply_voltage(), points[1].supply_voltage());
     assert_eq!(
         points[0].temperature_celsius().to_bits(),
@@ -1487,7 +1487,7 @@ fn a_temperature_family_member_is_a_point_of_the_pvt_set() {
                     unit: "°C".to_owned(),
                 }],
             });
-            task.attribute_temperature_member(temperature, ProcessCorner::TT, 27.0)
+            task.attribute_temperature_member(temperature, 27.0)
                 .expect("a finite temperature is attributable");
             task
         })
@@ -1507,7 +1507,7 @@ fn a_temperature_family_member_is_a_point_of_the_pvt_set() {
         .map(|task| {
             task.pvt_point().map(|point| {
                 (
-                    point.process().to_owned(),
+                    point.sections().to_owned(),
                     point.temperature_celsius(),
                     point.is_nominal(),
                 )
@@ -1517,8 +1517,8 @@ fn a_temperature_family_member_is_a_point_of_the_pvt_set() {
     assert_eq!(
         attributed,
         [
-            Some(("TT".to_owned(), 27.0, true)),
-            Some(("TT".to_owned(), 125.0, false))
+            Some((String::new(), 27.0, true)),
+            Some((String::new(), 125.0, false))
         ]
     );
 }
@@ -2103,7 +2103,7 @@ fn expanded_op_points_are_attributed_and_an_unexpanded_task_is_not() {
         .filter_map(|task| task.pvt_point())
         .map(|point| {
             (
-                point.process().to_owned(),
+                point.sections().to_owned(),
                 point.temperature_celsius(),
                 point.is_nominal(),
             )
@@ -2114,14 +2114,14 @@ fn expanded_op_points_are_attributed_and_an_unexpanded_task_is_not() {
         attributed,
         vec![
             // The operating point swept along the run-level axis.
-            ("TT".to_owned(), -40.0, false),
-            ("TT".to_owned(), 27.0, true),
-            ("TT".to_owned(), 85.0, false),
+            (String::new(), -40.0, false),
+            (String::new(), 27.0, true),
+            (String::new(), 85.0, false),
             // The temperature declaration's own points, which solve the same
             // three conditions on their own tasks.
-            ("TT".to_owned(), -40.0, false),
-            ("TT".to_owned(), 27.0, true),
-            ("TT".to_owned(), 85.0, false),
+            (String::new(), -40.0, false),
+            (String::new(), 27.0, true),
+            (String::new(), 85.0, false),
         ],
         "each expanded point names its own process and temperature, and only the \
          reference temperature is the run's nominal point"

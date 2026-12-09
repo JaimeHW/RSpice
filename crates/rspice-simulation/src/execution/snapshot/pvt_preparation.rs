@@ -1,26 +1,24 @@
 //! Expands authored PVT points into exact executable tasks.
 //!
-//! Applies per-point process, temperature, supply, and parameter overrides
+//! Applies per-point model sections, temperature, supply, and parameter overrides
 //! while retaining the operating-point contract used by authorization.
 
 use super::*;
 
 /// Whether a point is the run's own reference point.
 ///
-/// Exact comparison, not a tolerance: the reference process and temperature
-/// are the same values the axes were resolved from, so a point that sits on
-/// the reference carries its bits unchanged. A supply axis is nominal only at
-/// the resolved nominal supply; a run with no supply axis left the deck's own
-/// supply standing, which is nominal by construction.
+/// Exact comparison, not a tolerance: the reference temperature is the same
+/// value the axes were resolved from, so a point that sits on the reference
+/// carries its bits unchanged. A model file's row is nominal at its first
+/// value, as the run set's nominal point takes it. A supply axis is nominal
+/// only at the resolved nominal supply; a run with no supply axis left the
+/// deck's own supply standing, which is nominal by construction.
 pub(super) fn point_is_nominal(
     point: &PreparedPvtPoint,
     nominal_supply_voltage: Option<f64>,
-    reference_process: ProcessCorner,
     reference_temperature_celsius: f64,
 ) -> bool {
-    if point.process != reference_process
-        || point.temperature_celsius != reference_temperature_celsius
-    {
+    if !point.on_first_sections || point.temperature_celsius != reference_temperature_celsius {
         return false;
     }
     match (point.voltage, nominal_supply_voltage) {
@@ -30,16 +28,14 @@ pub(super) fn point_is_nominal(
     }
 }
 
-/// The point a condition that varies only the temperature is: the run's
-/// reference process at that temperature, with no supply axis and nothing to
+/// The point a condition that varies only the temperature is: the sections
+/// the test chooses at that temperature, with no supply axis and nothing to
 /// materialize. A temperature step's point and a `.STEP TEMP` family member
 /// are both this point, so both are attributed the same way.
-pub(super) fn temperature_point(
-    reference_process: ProcessCorner,
-    temperature_celsius: f64,
-) -> PreparedPvtPoint {
+pub(super) fn temperature_point(temperature_celsius: f64) -> PreparedPvtPoint {
     PreparedPvtPoint {
-        process: reference_process,
+        sections: ModelSections::chosen(),
+        on_first_sections: true,
         voltage: None,
         supply_source_names: Vec::new(),
         temperature_celsius,
@@ -53,7 +49,7 @@ pub(super) fn temperature_point(
     }
 }
 
-/// The attribution a point's results carry: the process, supply and
+/// The attribution a point's results carry: the model sections, supply and
 /// temperature it was solved at, the corner contract that bound its models,
 /// whether it is the run's reference point, the design-variable and source
 /// values it was solved at — parameters first, then sources, each in the run
@@ -89,7 +85,7 @@ pub(super) fn attributed_pvt_point(
         &point.source_overrides,
     ));
     rspice_results::provenance::AnalysisResultPvtPoint::new(
-        point.process.short_name(),
+        point.sections.words(),
         point.voltage,
         point.temperature_celsius,
         point.corner_contract.as_ref().map(corner_contract_digest),
@@ -108,7 +104,7 @@ pub(super) fn attributed_pvt_point(
 /// Three declarations reach this: an operating point bound to the run-set
 /// axis, and the corner run and the temperature step, whose base analysis *is*
 /// the thing declared over the points. All expand through the same per-point
-/// ingredients — the process corner materialized into the point's own deck,
+/// ingredients — the point's model sections materialized into its own deck,
 /// the point recorded on the task so its result can be attributed, and an
 /// instance identity derived from the point so two points can never share one.
 pub(super) fn expand_pvt_point_tasks(
@@ -116,7 +112,6 @@ pub(super) fn expand_pvt_point_tasks(
     pvt_points: &[PreparedPvtPoint],
     executable_netlist: &str,
     corner_veriloga: &CornerVerilogARuntimes,
-    reference_process: ProcessCorner,
     reference_temperature_celsius: f64,
     limits: rspice_core::ResourceLimits,
 ) -> Result<Vec<PreparedTask>, PreparationError> {
@@ -233,7 +228,6 @@ pub(super) fn expand_pvt_point_tasks(
                     &prepared,
                     contract,
                     executable_netlist,
-                    reference_process,
                     reference_temperature_celsius,
                     limits,
                 )?),
@@ -312,7 +306,7 @@ pub(super) fn expand_pvt_point_tasks(
             config.run_point = OpRunPointContext {
                 index,
                 count: pvt_points.len(),
-                process: point.process,
+                sections: point.sections.clone(),
                 supply_voltage: point.voltage,
                 nominal_supply_voltage,
                 supply_source_names: point.supply_source_names.clone(),
@@ -320,12 +314,7 @@ pub(super) fn expand_pvt_point_tasks(
             point_task.pvt_point = Some(
                 attributed_pvt_point(
                     point,
-                    point_is_nominal(
-                        point,
-                        nominal_supply_voltage,
-                        reference_process,
-                        reference_temperature_celsius,
-                    ),
+                    point_is_nominal(point, nominal_supply_voltage, reference_temperature_celsius),
                 )
                 .map_err(|error| {
                     PreparationError::new(
@@ -414,19 +403,19 @@ pub(super) fn prepare_pvt_point_source(
     let source = crate::netlist_preparation::materialize_corner_process_source(
         executable_netlist,
         contract,
-        point.process,
+        &point.sections,
         &rspice_core::NoAbort,
     )
     .map_err(|error| {
         PreparationError::new(
             PreparationStage::ModelBindings,
             format!(
-                "Failed to materialize the {} PVT process corner: {error}",
-                point.process.short_name()
+                "Failed to read the model sections {}: {error}",
+                point.sections.words()
             ),
         )
     })?;
-    let source = corner_veriloga.bind_process(source, point.process)?;
+    let source = corner_veriloga.bind_sections(source, &point.sections)?;
 
     let nominal_supply_voltage = if point.voltage.is_some() {
         let parsed = crate::netlist_preparation::parse_under(&source, limits).map_err(|error| {

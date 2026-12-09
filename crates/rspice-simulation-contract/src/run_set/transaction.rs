@@ -376,7 +376,26 @@ pub fn dispatch_for_plan(
             refusal = with_dimension(&mut next, id, |dimension| {
                 match dimension.target.parse(text, targets) {
                     Ok(target) => {
+                        // A model file's row with no values yet steps every
+                        // section the file declares.
+                        let sections = target
+                            .model_file()
+                            .filter(|_| dimension.values().is_empty())
+                            .and_then(|file| targets.model_file_named(file).ok())
+                            .map(|file| file.sections)
+                            .filter(|sections| !sections.is_empty());
                         dimension.target = target;
+                        if let Some(sections) = sections {
+                            if let Err(reason) =
+                                dimension.set_values_for(&sections.join("\n"), targets)
+                            {
+                                return Some(RunSetError::about(
+                                    "RUNSET-VALUE-SOURCE",
+                                    &dimension.id,
+                                    format!("{}: {reason}", dimension.name),
+                                ));
+                            }
+                        }
                         None
                     }
                     Err(reason) => Some(RunSetError::about(
@@ -620,13 +639,14 @@ fn with_corner(
 /// The values a newly declared dimension starts with.
 ///
 /// A dimension with no values is refused, so adding one must produce something
-/// executable rather than an immediately invalid axis.
+/// executable rather than an immediately invalid axis. A model file's row
+/// starts with none: naming its file gives it the file's sections.
 fn default_values(kind: RunSetDimensionKind) -> Vec<&'static str> {
     match kind {
         RunSetDimensionKind::Parameter => vec!["1"],
         RunSetDimensionKind::Source => vec!["0"],
         RunSetDimensionKind::InstanceParameter => vec!["1"],
-        RunSetDimensionKind::ProcessSection => vec!["TT", "SS", "FF"],
+        RunSetDimensionKind::ModelSection => Vec::new(),
         RunSetDimensionKind::Supply => vec!["0.9", "1.0", "1.1"],
         RunSetDimensionKind::Temperature => vec!["-40", "25", "125"],
     }

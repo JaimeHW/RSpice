@@ -1346,8 +1346,7 @@ mod tests {
             OperatingPointAccuracyEvidence, OperatingPointAnnotationEvidence,
             OperatingPointDeviceDetailEvidence, OperatingPointHomotopyEvidence,
             OperatingPointInitialGuessEvidence, OperatingPointNodeInitializationEvidence,
-            OperatingPointProcessEvidence, OperatingPointSaveDeviceEvidence,
-            OperatingPointTemperatureEvidence,
+            OperatingPointSaveDeviceEvidence, OperatingPointTemperatureEvidence,
         };
         AnalysisResultPayload::OperatingPoint {
             temperature_mode: OperatingPointTemperatureEvidence::Nominal,
@@ -1370,7 +1369,7 @@ mod tests {
             previous_state: None,
             run_point_index: 0,
             run_point_count: 1,
-            run_point_process: OperatingPointProcessEvidence::TT,
+            run_point_sections: String::new(),
             run_point_supply_voltage: None,
             run_point_nominal_supply_voltage: None,
         }

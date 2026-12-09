@@ -27,8 +27,7 @@ use crate::operating_point::{
     DcOpResult, OperatingPointAccuracyEvidence, OperatingPointAnnotationEvidence,
     OperatingPointDeviceDetailEvidence, OperatingPointHomotopyEvidence,
     OperatingPointInitialGuessEvidence, OperatingPointNodeInitializationEvidence,
-    OperatingPointProcessEvidence, OperatingPointSaveDeviceEvidence,
-    OperatingPointTemperatureEvidence, OperatingPointValue,
+    OperatingPointSaveDeviceEvidence, OperatingPointTemperatureEvidence, OperatingPointValue,
 };
 use crate::pole_zero::{PoleZeroRootSetEvidence, PoleZeroSpectrumCertificate};
 use crate::result_import::ResultImportSource;
@@ -868,7 +867,7 @@ fn encode_result_payload(writer: &mut ResultDigestWriter, payload: &AnalysisResu
             previous_state,
             run_point_index,
             run_point_count,
-            run_point_process,
+            run_point_sections,
             run_point_supply_voltage,
             run_point_nominal_supply_voltage,
         } => {
@@ -947,19 +946,13 @@ fn encode_result_payload(writer: &mut ResultDigestWriter, payload: &AnalysisResu
             writer.u64(*run_point_index);
             writer.u64(*run_point_count);
             // Keep the common nominal point compact while retaining exact
-            // process/supply evidence whenever a real corner is present.
-            if *run_point_process != OperatingPointProcessEvidence::TT
+            // section/supply evidence whenever a real corner is present.
+            if !run_point_sections.is_empty()
                 || run_point_supply_voltage.is_some()
                 || run_point_nominal_supply_voltage.is_some()
             {
                 writer.u8(0xa5);
-                writer.u8(match run_point_process {
-                    OperatingPointProcessEvidence::TT => 0,
-                    OperatingPointProcessEvidence::SS => 1,
-                    OperatingPointProcessEvidence::FF => 2,
-                    OperatingPointProcessEvidence::SF => 3,
-                    OperatingPointProcessEvidence::FS => 4,
-                });
+                writer.string(run_point_sections);
                 writer.option(run_point_supply_voltage.as_ref(), |writer, voltage| {
                     writer.f64(*voltage);
                 });

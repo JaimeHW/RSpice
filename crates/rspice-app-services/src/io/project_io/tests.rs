@@ -78,7 +78,7 @@ fn operating_point_payload_fixture() -> AnalysisResultPayload {
         previous_state: None,
         run_point_index: 0,
         run_point_count: 1,
-        run_point_process: crate::state::OperatingPointProcessEvidence::TT,
+        run_point_sections: String::new(),
         run_point_supply_voltage: None,
         run_point_nominal_supply_voltage: None,
     }
@@ -1054,7 +1054,7 @@ fn typed_result_payloads_round_trip_and_reject_payload_tampering() {
                 }),
                 run_point_index: 1,
                 run_point_count: 2,
-                run_point_process: crate::state::OperatingPointProcessEvidence::SS,
+                run_point_sections: "ss".to_owned(),
                 run_point_supply_voltage: Some(0.9),
                 run_point_nominal_supply_voltage: Some(1.0),
             },

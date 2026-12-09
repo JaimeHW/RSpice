@@ -21,10 +21,10 @@ use rspice_results::specification::PreparedSpecificationPolicy;
 use rspice_simulation_contract::analysis_spec::AnalysisSpec;
 use rspice_simulation_contract::numeric_override::AnalysisNumericOverride;
 use rspice_simulation_contract::run_set::{RunSetDimensionKind, RunSetState, RunSetTargets};
-use rspice_vocabulary::product::ProcessCorner;
 use rspice_vocabulary::product::{
     AnalysisInstanceId, ContentDigest, ObjectRevision, SimulationPlanId,
 };
+use rspice_vocabulary::product::{ModelSections, ProcessCorner};
 // The receipt's source domain is named by `snapshot/run_receipt.rs`; the
 // snapshot suite reaches it through this module's glob.
 #[cfg(test)]
@@ -616,22 +616,16 @@ impl PreparedTask {
 
     /// Attribute this family member to the PVT point it solves. A `.STEP`
     /// point that varies only the temperature is the point a temperature step
-    /// expands to, so it is attributed exactly as that point is: the run's
-    /// reference process, no supply axis, its own temperature, and nominal
+    /// expands to, so it is attributed exactly as that point is: the sections
+    /// the test chooses, no supply axis, its own temperature, and nominal
     /// only at the run's reference temperature.
     pub(crate) fn attribute_temperature_member(
         &mut self,
         temperature_celsius: f64,
-        reference_process: ProcessCorner,
         reference_temperature_celsius: f64,
     ) -> Result<(), PreparationError> {
-        let point = temperature_point(reference_process, temperature_celsius);
-        let nominal = point_is_nominal(
-            &point,
-            None,
-            reference_process,
-            reference_temperature_celsius,
-        );
+        let point = temperature_point(temperature_celsius);
+        let nominal = point_is_nominal(&point, None, reference_temperature_celsius);
         self.pvt_point = Some(attributed_pvt_point(&point, nominal).map_err(|error| {
             PreparationError::new(
                 PreparationStage::AnalysisPlan,
@@ -677,7 +671,13 @@ impl PreparedTask {
 
 #[derive(Debug, Clone)]
 struct PreparedPvtPoint {
-    process: ProcessCorner,
+    /// The sections the point reads in place of the test's own choice: none
+    /// where no row of the run set sets a file's sections.
+    sections: ModelSections,
+    /// Whether every file's row puts the point at its first value: the
+    /// baseline a row of sections offers, as the first value of any other
+    /// list is. True where no row sets a file's sections.
+    on_first_sections: bool,
     voltage: Option<f64>,
     supply_source_names: Vec<String>,
     temperature_celsius: f64,
@@ -1503,7 +1503,6 @@ impl PreparedRunSnapshot {
         // point so dispatch cannot observe a partially completed sequence.
         let pvt_points = derive_pvt_points(
             &parts.tasks,
-            parts.reference_process,
             parts.reference_temperature_celsius,
             parts.run_set.as_ref(),
         )?;
@@ -1530,7 +1529,6 @@ impl PreparedRunSnapshot {
                 parts.run_set.as_ref().and_then(PreparedRunSet::room),
                 &parts.executable_netlist,
                 &parts.corner_veriloga_runtimes,
-                parts.reference_process,
                 parts.reference_temperature_celsius,
                 limits,
             )?
@@ -1544,7 +1542,6 @@ impl PreparedRunSnapshot {
                 &pvt_points,
                 &parts.executable_netlist,
                 &parts.corner_veriloga_runtimes,
-                parts.reference_process,
                 parts.reference_temperature_celsius,
                 limits,
             )?
@@ -2459,7 +2456,6 @@ fn held_trial_lines(
 
 fn derive_pvt_points(
     tasks: &[PreparedTask],
-    reference_process: ProcessCorner,
     reference_temperature_celsius: f64,
     run_set: Option<&PreparedRunSet>,
 ) -> Result<Vec<PreparedPvtPoint>, PreparationError> {
@@ -2543,7 +2539,8 @@ fn derive_pvt_points(
                         )
                     })?,
             };
-            let mut process = reference_process;
+            let mut sections = ModelSections::chosen();
+            let mut on_first_sections = true;
             let mut voltage = None;
             let mut supply_source_names = Vec::new();
             let mut temperature_celsius = reference_temperature_celsius;
@@ -2551,6 +2548,27 @@ fn derive_pvt_points(
             let mut part_names = Vec::new();
             let mut source_overrides = Vec::new();
             for (dimension, value) in point.coordinates {
+                // A model file's row names sections, not a number.
+                if dimension.kind() == RunSetDimensionKind::ModelSection {
+                    let file = dimension.target.model_file().ok_or_else(|| {
+                        PreparationError::new(
+                            PreparationStage::AnalysisPlan,
+                            format!("{} names no model file", dimension.name),
+                        )
+                    })?;
+                    if value.sections.is_empty() {
+                        return Err(PreparationError::new(
+                            PreparationStage::AnalysisPlan,
+                            format!("The value {:?} names no section", value.lexical),
+                        ));
+                    }
+                    sections = sections.with(file, &value.sections);
+                    on_first_sections &= dimension
+                        .values()
+                        .first()
+                        .is_some_and(|first| first.sections == value.sections);
+                    continue;
+                }
                 let canonical = value.canonical.ok_or_else(|| {
                     PreparationError::new(
                         PreparationStage::AnalysisPlan,
@@ -2558,24 +2576,7 @@ fn derive_pvt_points(
                     )
                 })?;
                 match dimension.kind() {
-                    RunSetDimensionKind::ProcessSection => {
-                        process = match canonical as usize {
-                            0 => ProcessCorner::TT,
-                            1 => ProcessCorner::SS,
-                            2 => ProcessCorner::FF,
-                            3 => ProcessCorner::SF,
-                            4 => ProcessCorner::FS,
-                            _ => {
-                                return Err(PreparationError::new(
-                                    PreparationStage::AnalysisPlan,
-                                    format!(
-                                        "The process section {:?} is not supported",
-                                        value.lexical
-                                    ),
-                                ));
-                            }
-                        };
-                    }
+                    RunSetDimensionKind::ModelSection => {}
                     RunSetDimensionKind::Supply => {
                         voltage = Some(canonical);
                         supply_source_names = dimension.target.supply_sources().to_vec();
@@ -2605,7 +2606,8 @@ fn derive_pvt_points(
                 }
             }
             prepared.push(PreparedPvtPoint {
-                process,
+                sections,
+                on_first_sections,
                 voltage,
                 supply_source_names,
                 temperature_celsius,
@@ -2636,10 +2638,7 @@ fn derive_pvt_points(
         if let (Some(_), Some(point)) = (&prepared.family_member, &prepared.pvt_point) {
             found_explicit_axis = true;
             ensure_pvt_point_capacity(expanded.len(), 1, max_pvt_points)?;
-            expanded.push(temperature_point(
-                reference_process,
-                point.temperature_celsius(),
-            ));
+            expanded.push(temperature_point(point.temperature_celsius()));
             continue;
         }
         let task = prepared.queued_analysis();
@@ -2662,7 +2661,7 @@ fn derive_pvt_points(
             expanded.extend(
                 temp.temperatures_c
                     .iter()
-                    .map(|temperature| temperature_point(reference_process, *temperature)),
+                    .map(|temperature| temperature_point(*temperature)),
             );
         }
     }
@@ -2673,16 +2672,13 @@ fn derive_pvt_points(
     // never requested.
     if !found_explicit_axis {
         ensure_pvt_point_capacity(expanded.len(), 1, max_pvt_points)?;
-        expanded.push(reference_pvt_point(
-            reference_process,
-            reference_temperature_celsius,
-        ));
+        expanded.push(reference_pvt_point(reference_temperature_celsius));
     }
 
     let mut seen = HashSet::new();
     expanded.retain(|point| {
         seen.insert((
-            process_tag(point.process),
+            point.sections.clone(),
             point.voltage.map(f64::to_bits),
             point.temperature_celsius.to_bits(),
             point.corner_contract.as_ref().map(corner_contract_digest),
@@ -2715,9 +2711,10 @@ fn ensure_pvt_point_capacity(
     }
 }
 
-fn reference_pvt_point(process: ProcessCorner, temperature_celsius: f64) -> PreparedPvtPoint {
+fn reference_pvt_point(temperature_celsius: f64) -> PreparedPvtPoint {
     PreparedPvtPoint {
-        process,
+        sections: ModelSections::chosen(),
+        on_first_sections: true,
         voltage: None,
         supply_source_names: Vec::new(),
         temperature_celsius,
@@ -2732,7 +2729,7 @@ fn reference_pvt_point(process: ProcessCorner, temperature_celsius: f64) -> Prep
 }
 
 fn corner_contract_digest(contract: &crate::sweeps::CornerRunConfig) -> ContentDigest {
-    let mut writer = CanonicalWriter::new("rspice.op-pvt-corner-contract/v1");
+    let mut writer = CanonicalWriter::new("rspice.op-pvt-corner-contract/v2");
     writer.option(contract.nominal_voltage.as_ref(), |writer, voltage| {
         writer.f64(*voltage);
     });
@@ -2742,13 +2739,7 @@ fn corner_contract_digest(contract: &crate::sweeps::CornerRunConfig) -> ContentD
     }
     writer.sequence(contract.model_bindings.len());
     for binding in &contract.model_bindings {
-        writer.u8(match binding.process {
-            rspice_vocabulary::product::ProcessCorner::TT => 0,
-            rspice_vocabulary::product::ProcessCorner::SS => 1,
-            rspice_vocabulary::product::ProcessCorner::FF => 2,
-            rspice_vocabulary::product::ProcessCorner::SF => 3,
-            rspice_vocabulary::product::ProcessCorner::FS => 4,
-        });
+        write_sections(&mut writer, &binding.sections);
         writer.string(&binding.source_label);
         writer.option(binding.section.as_ref(), |writer, section| {
             writer.string(section);
@@ -2774,7 +2765,7 @@ fn snapshot_digest(parts: &SnapshotParts, pvt_points: &[PreparedPvtPoint]) -> Co
     let touchstone_export = &parts.touchstone_export;
     let measurement_references = &parts.measurement_references;
     let executable_netlist = parts.executable_netlist.as_str();
-    let mut writer = CanonicalWriter::new("rspice.prepared-run-snapshot/v10");
+    let mut writer = CanonicalWriter::new("rspice.prepared-run-snapshot/v11");
     writer.domain("execution-resource-limits");
     writer.u64(parts.execution_limits.max_netlist_bytes as u64);
     writer.u64(parts.execution_limits.max_netlist_lines as u64);
@@ -2812,7 +2803,7 @@ fn snapshot_digest(parts: &SnapshotParts, pvt_points: &[PreparedPvtPoint]) -> Co
     writer.domain("pvt-points");
     writer.sequence(pvt_points.len());
     for point in pvt_points {
-        writer.u8(process_tag(point.process));
+        write_sections(&mut writer, &point.sections);
         writer.option(point.voltage.as_ref(), |writer, voltage| {
             writer.f64(*voltage);
         });
@@ -3006,14 +2997,30 @@ fn snapshot_digest(parts: &SnapshotParts, pvt_points: &[PreparedPvtPoint]) -> Co
     writer.finish()
 }
 
-fn process_tag(process: ProcessCorner) -> u8 {
-    match process {
-        ProcessCorner::TT => 0,
-        ProcessCorner::SS => 1,
-        ProcessCorner::FF => 2,
-        ProcessCorner::SF => 3,
-        ProcessCorner::FS => 4,
+/// The sections a point reads, by name: each file, then its sections.
+fn write_sections(writer: &mut CanonicalWriter, sections: &ModelSections) {
+    writer.sequence(sections.files().len());
+    for file in sections.files() {
+        writer.string(&file.file);
+        writer.sequence(file.sections.len());
+        for section in &file.sections {
+            writer.string(section);
+        }
     }
+}
+
+/// The sections a point reads, as a role names them: `chosen` for the
+/// test's own choice, otherwise each file and its sections by name.
+fn sections_tag(sections: &ModelSections) -> String {
+    if sections.is_chosen() {
+        return "chosen".to_owned();
+    }
+    sections
+        .files()
+        .iter()
+        .map(|file| format!("{}={}", file.file, file.sections.join("+")))
+        .collect::<Vec<_>>()
+        .join(";")
 }
 
 #[cfg(test)]

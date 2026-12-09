@@ -288,14 +288,14 @@ fn pvt_kind(points: &[&AnalysisResult<RetainedTrace>]) -> MemberKind {
     let mut unnamed = points
         .iter()
         .filter(|point| point.corner().is_none())
-        .map(|point| point.process());
+        .map(|point| point.sections());
     let first = unnamed.next();
-    let process_corners = unnamed.any(|process| Some(process) != first);
+    let section_corners = unnamed.any(|sections| Some(sections) != first);
     let swept: Vec<_> = points.iter().filter(|point| !point.is_nominal()).collect();
     if !swept.is_empty()
         && swept
             .iter()
-            .all(|point| point.corner().is_some() || process_corners)
+            .all(|point| point.corner().is_some() || section_corners)
     {
         MemberKind::Corner
     } else {

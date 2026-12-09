@@ -412,28 +412,43 @@ fn analysis_options(model: &Model) -> Vec<(AnalysisInstanceId, String)> {
 }
 
 /// The point sets a specification can be judged at: every point, the nominal
-/// one, or one process corner the run space declares — and `current`, named,
-/// when it is none of those.
+/// one, one named corner of the run set, or the points that read one value
+/// of a model file's row — and `current`, named, when it is none of those.
 fn scope_options(model: &Model, current: &SpecPointScope) -> Vec<(String, SpecPointScope)> {
     let mut scopes = vec![
         ("Every point".to_owned(), SpecPointScope::AllPoints),
         ("The nominal point".to_owned(), SpecPointScope::Nominal),
     ];
-    if let Some(dimension) = model
-        .sim_setup
-        .run_set
-        .enabled_dimension_of(RunSetDimensionKind::ProcessSection)
-    {
-        scopes.extend(dimension.values().iter().map(|value| {
-            let corner = value.lexical.trim().to_owned();
-            (
-                format!("Corner {corner}"),
-                SpecPointScope::SelectedCorners {
-                    corners: vec![corner],
-                },
-            )
-        }));
+    let run_set = &model.sim_setup.run_set;
+    let mut corners = run_set
+        .enabled_corners()
+        .map(|corner| corner.name.clone())
+        .collect::<Vec<_>>();
+    // A point reads the sections of every file's row together, so one row's
+    // value names its points only where it is the one row.
+    let rows = run_set
+        .dimensions
+        .iter()
+        .filter(|dimension| {
+            dimension.enabled && dimension.kind() == RunSetDimensionKind::ModelSection
+        })
+        .collect::<Vec<_>>();
+    if let [row] = rows.as_slice() {
+        corners.extend(
+            row.values()
+                .iter()
+                .filter(|value| value.reads())
+                .map(|value| value.sections.join(" + ")),
+        );
     }
+    scopes.extend(corners.into_iter().map(|corner| {
+        (
+            format!("Corner {corner}"),
+            SpecPointScope::SelectedCorners {
+                corners: vec![corner],
+            },
+        )
+    }));
     if !scopes.iter().any(|(_, scope)| scope == current) {
         let words = match current {
             SpecPointScope::SelectedCorners { corners } => {

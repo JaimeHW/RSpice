@@ -53,6 +53,23 @@ fn seeded(variables: &[(&str, &str)]) -> FeatureHarness<SimulateFeature> {
     harness
 }
 
+/// `harness` with a model file of three sections, `tt`, `ss` and `ff`, which
+/// every test reads; the name the project lists it under.
+fn with_sectioned_file(harness: &mut FeatureHarness<SimulateFeature>) -> String {
+    harness
+        .model
+        .model_library_manager
+        .load_library_bytes(
+            "corners.lib",
+            b".lib tt\n.model dx d(is=1e-14)\n.endl tt\n\
+              .lib ss\n.model dx d(is=1e-15)\n.endl ss\n\
+              .lib ff\n.model dx d(is=1e-13)\n.endl ff\n"
+                .to_vec(),
+            None,
+        )
+        .expect("the sectioned file reads")
+}
+
 fn state(harness: &FeatureHarness<SimulateFeature>) -> &RunSetState {
     &harness.model.sim_setup.run_set
 }
@@ -151,17 +168,18 @@ fn undo(harness: &mut FeatureHarness<SimulateFeature>) {
 #[test]
 fn each_kind_of_row_is_added_named_after_what_it_sets() {
     let mut harness = seeded(&[("VCM", "0.45")]);
+    let file = with_sectioned_file(&mut harness);
     for row in [
         AddRow::Temperature,
         AddRow::Supply("VCC".to_owned()),
         AddRow::Variable("VCM".to_owned()),
-        AddRow::ModelSection,
+        AddRow::ModelFile(file.clone()),
     ] {
         add_row(&mut harness.cx(), row);
     }
     assert_eq!(
         row_names(&harness),
-        ["Temperature", "VCC", "VCM", "Model section"]
+        ["Temperature", "VCC", "VCM", file.as_str()]
     );
     let kinds = state(&harness)
         .dimensions
@@ -174,7 +192,7 @@ fn each_kind_of_row_is_added_named_after_what_it_sets() {
             RunSetDimensionKind::Temperature,
             RunSetDimensionKind::Supply,
             RunSetDimensionKind::Parameter,
-            RunSetDimensionKind::ProcessSection,
+            RunSetDimensionKind::ModelSection,
         ]
     );
     let vcm = state(&harness)
@@ -188,8 +206,16 @@ fn each_kind_of_row_is_added_named_after_what_it_sets() {
     );
     assert_eq!(
         harness.state.selected_run_set_dimension.as_deref(),
-        Some(axis_named(&harness, "Model section").as_str()),
+        Some(axis_named(&harness, &file).as_str()),
         "the row added last is selected"
+    );
+    let sections = state(&harness)
+        .dimension(&axis_named(&harness, &file))
+        .expect("the file's row");
+    assert_eq!(
+        sections.values_text(),
+        "tt, ss, ff",
+        "it starts at every section of the file"
     );
 
     // A source's own value is a row of its own.
@@ -495,18 +521,19 @@ fn a_corner_is_renamed_duplicated_and_deleted_in_its_head() {
 #[test]
 fn the_sheet_reads_back_to_the_same_table() {
     let mut harness = seeded(&[("VCM", "0.45"), ("IB", "10u")]);
+    let file = with_sectioned_file(&mut harness);
     for row in [
         AddRow::Temperature,
         AddRow::Supply("VCC".to_owned()),
         AddRow::Variable("VCM".to_owned()),
         AddRow::Variable("IB".to_owned()),
-        AddRow::ModelSection,
+        AddRow::ModelFile(file.clone()),
     ] {
         add_row(&mut harness.cx(), row);
     }
     values(&mut harness, "Temperature", "-40, 27, 125");
     values(&mut harness, "VCC", "0.9 to 1.1 step 0.1");
-    values(&mut harness, "Model section", "TT, SS, FF");
+    values(&mut harness, &file, "ss, tt + ff, ff");
     let ib = axis_named(&harness, "IB");
     switch_axes(&mut harness.cx(), &[ib], false);
     for name in ["slow_hot", "fast, cold"] {

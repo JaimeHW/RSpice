@@ -650,7 +650,7 @@ fn corners_that_make_no_points_say_why_instead_of_a_count() {
     ));
     run_set.dimensions.push(RunSetDimension::new(
         "paired-process",
-        RunSetDimensionKind::ProcessSection,
+        RunSetDimensionKind::ModelSection,
         &["SS", "TT"],
     ));
     let mut user = User::new(app);

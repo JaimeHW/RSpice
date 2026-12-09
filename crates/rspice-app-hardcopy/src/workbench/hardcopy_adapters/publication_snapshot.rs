@@ -556,7 +556,9 @@ fn simulation_provenance(run: Option<&SimulationRun>) -> SimulationProvenance {
         engine: "RSpice".to_owned(),
         engine_version: env!("CARGO_PKG_VERSION").to_owned(),
         temperature_c_bits: common_point.map(|point| point.temperature_celsius().to_bits()),
-        corner: common_point.map(|point| point.process().to_owned()),
+        corner: common_point
+            .map(|point| point.corner().unwrap_or(point.sections()).to_owned())
+            .filter(|corner| !corner.is_empty()),
         settings,
         warnings: Vec::new(),
     }

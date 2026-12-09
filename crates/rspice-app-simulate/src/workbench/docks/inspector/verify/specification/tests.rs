@@ -306,13 +306,14 @@ fn nothing_selected_states_acceptance_and_evidence() {
 /// specification holds.
 #[test]
 fn the_scope_choices_are_the_corners_the_run_set_declares() {
-    use crate::product::ProcessCorner;
+    use crate::product::ModelSections;
     use rspice_simulation_contract::corner_config::{CornerBaseAnalysis, CornerConfig};
 
+    let reads = |section: &str| ModelSections::chosen().with("models", &[section.to_owned()]);
     let mut harness = harness_with_gain();
     harness.model.sim_setup.run_set =
         crate::simulation::controller::test_execution::pvt::from_corner_config(&CornerConfig {
-            process_corners: vec![ProcessCorner::TT, ProcessCorner::SS],
+            section_sets: vec![reads("TT"), reads("SS")],
             voltages: vec![1.0],
             supply_source_names: Vec::new(),
             temperatures: vec![-40.0, 27.0, 125.0],

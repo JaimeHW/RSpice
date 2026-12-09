@@ -53,11 +53,12 @@ pub struct RunFacts {
     /// once each.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub temperatures: Vec<f64>,
-    /// Every process corner a point of the run solved at, once each, in the
-    /// order its points first took them. Empty for a run whose solves named
-    /// no corner: a deck run against its own models.
+    /// Every choice of model sections a point of the run read, by name, once
+    /// each, in the order its points first took them; empty for the sections
+    /// the test chooses. Empty for a run whose solves all read the test's
+    /// own choice.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub processes: Vec<String>,
+    pub sections: Vec<String>,
     /// Every supply a point of the run set, in volts, ascending and once
     /// each. Empty for a run that left the deck's own supply standing.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -107,11 +108,11 @@ impl RunFacts {
         }
     }
 
-    /// Note that a point solved at the process corner `process` and the
-    /// supply `volts`, where it set one.
-    pub fn add_corner(&mut self, process: &str, volts: Option<f64>) {
-        if !self.processes.iter().any(|held| held == process) {
-            self.processes.push(process.to_owned());
+    /// Note that a point read the model sections `sections` and solved at
+    /// the supply `volts`, where it set one.
+    pub fn add_corner(&mut self, sections: &str, volts: Option<f64>) {
+        if !self.sections.iter().any(|held| held == sections) {
+            self.sections.push(sections.to_owned());
         }
         if let Some(volts) = volts.filter(|volts| volts.is_finite())
             && let Err(place) = self
@@ -124,8 +125,8 @@ impl RunFacts {
 
     /// The point a result of this run solved at, in the words that tell it
     /// from the run's other points: the name of the corner that made it, or
-    /// of its process, supply, temperature and swept values, those the run
-    /// took more than one of, `125 °C` or `FF, r=2k`. `None` where the run
+    /// of its model sections, supply, temperature and swept values, those
+    /// the run took more than one of, `125 °C` or `ff, r=2k`. `None` where the run
     /// solved at one unnamed point.
     #[must_use]
     pub fn point_words(&self, point: &crate::provenance::AnalysisResultPvtPoint) -> Option<String> {
@@ -134,8 +135,8 @@ impl RunFacts {
             return Some(corner.to_owned());
         }
         let mut words = Vec::new();
-        if self.processes.len() > 1 {
-            words.push(point.process().to_owned());
+        if self.sections.len() > 1 && !point.sections().is_empty() {
+            words.push(point.sections().to_owned());
         }
         if self.supplies.len() > 1
             && let Some(volts) = point.supply_voltage()

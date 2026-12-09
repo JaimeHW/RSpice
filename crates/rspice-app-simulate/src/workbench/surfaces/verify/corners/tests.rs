@@ -151,7 +151,7 @@ fn a_run_set_sweep_with_no_corner_analysis_fills_corners() {
     assert_eq!(
         sheet.axes,
         [
-            PointAxis::Process,
+            PointAxis::Sections,
             PointAxis::Supply,
             PointAxis::Temperature
         ]
@@ -582,8 +582,8 @@ fn a_cell_opens_its_analysis_and_point_in_results() {
         analysis
             .provenance()
             .and_then(|provenance| provenance.pvt_point())
-            .map(crate::state::AnalysisResultPvtPoint::process),
-        sheet_now.points[point].process.as_deref()
+            .map(crate::state::AnalysisResultPvtPoint::sections),
+        sheet_now.points[point].sections.as_deref()
     );
     open_in_results(&mut harness.cx(), evidence);
     assert_eq!(
@@ -997,7 +997,7 @@ fn point_at(sheet: &Sheet, process: &str, volts: f64, celsius: f64) -> usize {
         .points
         .iter()
         .position(|point| {
-            point.process.as_deref() == Some(process)
+            point.sections.as_deref() == Some(process)
                 && point.supply_voltage == Some(volts)
                 && point.temperature_celsius == Some(celsius)
         })

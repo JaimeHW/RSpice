@@ -798,8 +798,9 @@ pub fn family_query_for_point(
     }
 }
 
-/// What an axis of this plan may name: the test's variables and the
-/// independent sources drawn on the testbench.
+/// What an axis of this plan may name: the test's variables, the
+/// independent sources drawn on the testbench and the model files the test
+/// reads, with their sections.
 pub fn run_set_targets(model: &Model) -> run_set::RunSetTargets {
     let test_variables = model
         .sim_setup
@@ -821,10 +822,19 @@ pub fn run_set_targets(model: &Model) -> run_set::RunSetTargets {
         .filter(|source| source.on_testbench)
         .map(|source| source.reference)
         .collect();
+    let model_files = model
+        .files_read()
+        .into_iter()
+        .map(|library| run_set::ModelFileTarget {
+            name: library.name.clone(),
+            sections: model.plan_model_sections(&library.name),
+        })
+        .collect();
     run_set::RunSetTargets {
         variables,
         sources: Some(sources),
         parts: None,
+        model_files: Some(model_files),
         quantities,
         machine: machine_here(),
     }

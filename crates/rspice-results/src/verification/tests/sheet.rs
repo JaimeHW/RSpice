@@ -38,14 +38,14 @@ fn the_corner_fixture_reads_as_the_judge_reads_it() {
     assert_eq!(
         sheet.axes,
         [
-            PointAxis::Process,
+            PointAxis::Sections,
             PointAxis::Supply,
             PointAxis::Temperature
         ]
     );
     assert_eq!(sheet.points[1].label, "SS 1.62 V 125 \u{00b0}C");
     assert_eq!(sheet.points[2].label, "SS 1.62 V \u{2212}40 \u{00b0}C");
-    assert_eq!(sheet.points[1].process.as_deref(), Some("SS"));
+    assert_eq!(sheet.points[1].sections.as_deref(), Some("SS"));
     // Gain fails at SS hot and nowhere else; that is its worst point.
     use CellStatus::{Near, Pass};
     assert_eq!(
@@ -103,7 +103,7 @@ fn the_nominal_point_heads_the_sheet() {
     assert_rows_agree(&sheet, &specifications, &policy, &run);
 
     assert!(sheet.points[0].nominal);
-    assert_eq!(sheet.points[0].process.as_deref(), Some("TT"));
+    assert_eq!(sheet.points[0].sections.as_deref(), Some("TT"));
     let row = &sheet.rows[0];
     assert_eq!(row.nominal_value, Some(44.0));
     assert_eq!(
@@ -208,7 +208,7 @@ fn a_named_corner_heads_and_names_its_point() {
         sheet.axes,
         [
             PointAxis::Corner,
-            PointAxis::Process,
+            PointAxis::Sections,
             PointAxis::Supply,
             PointAxis::Temperature
         ]

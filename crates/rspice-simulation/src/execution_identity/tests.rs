@@ -621,7 +621,7 @@ fn an_unauthored_carrier_leaves_the_plan_digest_unchanged() {
     // The same primitives in the same order `analysis_config_digest` and
     // `encode_spec_options` used before the tail existed.
     let config = PacRunConfig::default();
-    let mut writer = CanonicalWriter::new("rspice.analysis-config/v4");
+    let mut writer = CanonicalWriter::new("rspice.analysis-config/v5");
     writer.domain("analysis-line");
     writer.string(".pac");
     encode_analysis_spec(&mut writer, &AnalysisSpec::Pac);
@@ -711,7 +711,7 @@ fn a_pss_carried_request_keeps_its_digest() {
         None,
     );
 
-    let mut writer = CanonicalWriter::new("rspice.analysis-config/v4");
+    let mut writer = CanonicalWriter::new("rspice.analysis-config/v5");
     writer.domain("analysis-line");
     writer.string(".pac");
     encode_analysis_spec(&mut writer, &AnalysisSpec::Pac);

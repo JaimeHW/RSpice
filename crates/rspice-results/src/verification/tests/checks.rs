@@ -149,7 +149,7 @@ fn an_soa_rule_is_a_check_at_its_point() {
     assert_eq!(broken.device, "M2");
     assert!((broken.margin.expect("a nonzero limit") + 0.1).abs() < 1e-12);
     assert_eq!(checks.rows[1].point, Some(0));
-    assert_eq!(checks.points[0].process.as_deref(), Some("SS"));
+    assert_eq!(checks.points[0].sections.as_deref(), Some("SS"));
 }
 
 #[test]

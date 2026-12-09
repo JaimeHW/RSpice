@@ -508,13 +508,13 @@ fn mode_runs(model: &Model, mode: RunMode) -> Result<String, String> {
     })
 }
 
-/// Whether a corners-and-sweeps Run runs one point, on no process or
-/// temperature axis: the nominal point.
+/// Whether a corners-and-sweeps Run runs one point, on no model file's or
+/// temperature row: the nominal point.
 fn single_run(model: &Model) -> bool {
     let run_set = &model.sim_setup.run_set;
     configured_pvt_count(model) == 1
         && run_set
-            .enabled_dimension_of(RunSetDimensionKind::ProcessSection)
+            .enabled_dimension_of(RunSetDimensionKind::ModelSection)
             .is_none()
         && run_set
             .enabled_dimension_of(RunSetDimensionKind::Temperature)
@@ -542,12 +542,12 @@ fn nominal_point(model: &Model) -> String {
 /// Each ticked model file with sections and the section a press of Run
 /// reads from it, `section ff of process.lib and section typical of
 /// design.lib`, as the chip's hover says them; `None` where no ticked file
-/// has sections, or where the run set's Model section row names each
-/// point's section.
+/// has sections, or where a model file's row of the run set names each
+/// point's sections.
 fn sections_read(model: &Model) -> Option<String> {
     let run_set = &model.sim_setup.run_set;
     if run_set
-        .enabled_dimension_of(RunSetDimensionKind::ProcessSection)
+        .enabled_dimension_of(RunSetDimensionKind::ModelSection)
         .is_some()
     {
         return None;
@@ -1894,14 +1894,15 @@ mod tests {
 
     #[test]
     fn toolbar_pvt_summary_uses_the_global_run_set_exactly_once() {
-        use crate::product::ProcessCorner;
+        use crate::product::ModelSections;
         use rspice_simulation_contract::corner_config::{CornerBaseAnalysis, CornerConfig};
 
+        let reads = |section: &str| ModelSections::chosen().with("models", &[section.to_owned()]);
         let mut model =
             Model::session_start(PdkConfig::default(), None, restore_model_library_manager);
         model.sim_setup.run_set =
             crate::simulation::controller::test_execution::pvt::from_corner_config(&CornerConfig {
-                process_corners: vec![ProcessCorner::TT, ProcessCorner::SS],
+                section_sets: vec![reads("TT"), reads("SS")],
                 voltages: vec![1.0],
                 supply_source_names: Vec::new(),
                 temperatures: vec![-40.0, 27.0, 125.0],

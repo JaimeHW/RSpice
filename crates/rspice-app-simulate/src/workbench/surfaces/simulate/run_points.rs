@@ -284,7 +284,7 @@ impl PointTable {
                     .iter()
                     .map(|(dimension, _)| PointAxis {
                         name: dimension.name.clone(),
-                        numeric: dimension.target.kind() != RunSetDimensionKind::ProcessSection,
+                        numeric: dimension.target.kind() != RunSetDimensionKind::ModelSection,
                     })
                     .collect()
             })

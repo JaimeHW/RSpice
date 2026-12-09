@@ -16,8 +16,8 @@ use crate::operating_point::{
     OperatingPointAccuracyEvidence, OperatingPointAnnotationEvidence,
     OperatingPointDeviceDetailEvidence, OperatingPointHomotopyEvidence,
     OperatingPointInitialGuessEvidence, OperatingPointNodeInitializationEvidence,
-    OperatingPointPreviousStateEvidence, OperatingPointProcessEvidence,
-    OperatingPointSaveDeviceEvidence, OperatingPointTemperatureEvidence,
+    OperatingPointPreviousStateEvidence, OperatingPointSaveDeviceEvidence,
+    OperatingPointTemperatureEvidence,
 };
 use crate::pole_zero::PoleZeroRootSetEvidence;
 use crate::sensitivity::{SensitivityResultMode, SensitivityResultRow, SensitivityStudyEvidence};
@@ -204,8 +204,10 @@ pub enum AnalysisResultPayload {
         run_point_index: u64,
         #[serde(default = "default_op_run_point_count")]
         run_point_count: u64,
-        #[serde(default)]
-        run_point_process: OperatingPointProcessEvidence,
+        /// The model sections the point read in place of the test's own
+        /// choice, by name: empty for the test's own choice.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        run_point_sections: String,
         #[serde(default)]
         run_point_supply_voltage: Option<f64>,
         #[serde(default)]

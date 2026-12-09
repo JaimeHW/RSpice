@@ -142,40 +142,40 @@ pub fn source_with_run_temperature_with_abort(
     )
 }
 
-/// Freeze the exact executable source for one process corner. This is what
-/// keeps a process axis from being retained as metadata while the solver
-/// silently uses the reference model cards.
+/// Freeze the exact executable source for one choice of model sections.
+/// This is what keeps a model file's row from being retained as metadata
+/// while the solver silently uses the reference model cards.
 pub fn materialize_corner_process_source(
     source: &str,
     config: &CornerRunConfig,
-    process: rspice_vocabulary::product::ProcessCorner,
+    sections: &rspice_vocabulary::product::ModelSections,
     abort: &dyn AbortSignal,
 ) -> ServiceRunResult<String> {
     ensure_not_aborted(abort)?;
     config.validate().map_err(ServiceRunError::Failure)?;
-    if !config.process_corners.contains(&process) {
+    if !config.section_sets.contains(sections) {
         return Err(ServiceRunError::Failure(format!(
-            "{} is not an enabled point in the prepared corner contract",
-            process.short_name()
+            "The sections {} are not a point of the prepared corner contract",
+            sections.words()
         )));
     }
     if config.model_bindings.is_empty() {
         return Ok(source.to_owned());
     }
     let stripped = strip_reference_model_binding_with_abort(source, abort)?;
-    materialize_corner_process_source_from_stripped(&stripped, config, process, abort)
+    materialize_corner_process_source_from_stripped(&stripped, config, sections, abort)
 }
 
 fn materialize_corner_process_source_from_stripped(
     stripped_source: &str,
     config: &CornerRunConfig,
-    process: rspice_vocabulary::product::ProcessCorner,
+    sections: &rspice_vocabulary::product::ModelSections,
     abort: &dyn AbortSignal,
 ) -> ServiceRunResult<String> {
     let mut model_cards = Vec::new();
     for (binding_index, binding) in config.model_bindings.iter().enumerate() {
         poll_periodically(abort, binding_index)?;
-        if binding.process == process {
+        if binding.sections == *sections {
             model_cards.push(format!(
                 "{}{}\n{}",
                 rspice_model_library::SEALED_MODEL_SOURCE_MARKER,
@@ -405,7 +405,11 @@ mod tests {
     use super::*;
     use crate::sweeps::CornerBaseMode;
     use rspice_model_library::CornerModelBinding;
-    use rspice_vocabulary::product::ProcessCorner;
+    use rspice_vocabulary::product::ModelSections;
+
+    fn reads(section: &str) -> ModelSections {
+        ModelSections::chosen().with("models", &[section.to_owned()])
+    }
 
     struct AbortOnPoll {
         abort_on: usize,
@@ -509,15 +513,15 @@ mod tests {
     }
 
     #[test]
-    fn explicit_library_section_drives_non_typical_corner() {
+    fn explicit_library_section_drives_the_point_that_names_it() {
         let config = CornerRunConfig {
-            process_corners: vec![ProcessCorner::FF],
+            section_sets: vec![reads("FF")],
             voltages: vec![1.0],
             temperatures_c: vec![27.0],
             nominal_voltage: Some(1.0),
             base_mode: CornerBaseMode::Op,
             model_bindings: vec![CornerModelBinding {
-                process: ProcessCorner::FF,
+                sections: reads("FF"),
                 source_label: "models.lib [FF]".to_owned(),
                 section: Some("FF".to_owned()),
                 materialized_model_cards: ".model DFAST D (IS=1e-12)".to_owned(),
@@ -530,16 +534,16 @@ mod tests {
              {REFERENCE_MODEL_BINDING_END}\n.op\n.end\n"
         );
 
-        let bound = materialize_corner_process_source(&deck, &config, ProcessCorner::FF, &NoAbort)
+        let bound = materialize_corner_process_source(&deck, &config, &reads("FF"), &NoAbort)
             .expect("the selected FF section supplies DFAST");
 
         assert!(bound.contains(".model DFAST D (IS=1e-12)"), "{bound}");
         assert!(!bound.contains("IS=1e-9"), "{bound}");
         assert!(
-            materialize_corner_process_source(&deck, &config, ProcessCorner::TT, &NoAbort)
+            materialize_corner_process_source(&deck, &config, &reads("TT"), &NoAbort)
                 .expect_err("TT is not a point of this contract")
                 .to_string()
-                .contains("not an enabled point")
+                .contains("not a point of the prepared corner contract")
         );
     }
 
@@ -558,22 +562,19 @@ mod tests {
     /// fails without it.
     #[test]
     fn a_corner_section_parameter_overrides_the_nominal_the_deck_writes() {
-        let binding = |process, section: &str, rload: &str, lval: &str| CornerModelBinding {
-            process,
+        let binding = |section: &str, rload: &str, lval: &str| CornerModelBinding {
+            sections: reads(section),
             source_label: format!("corners.lib [{section}]"),
             section: Some(section.to_owned()),
             materialized_model_cards: format!(".param rload={rload} lval={lval}"),
         };
         let config = CornerRunConfig {
-            process_corners: vec![ProcessCorner::SS, ProcessCorner::FF],
+            section_sets: vec![reads("SS"), reads("FF")],
             voltages: vec![1.0],
             temperatures_c: vec![27.0],
             nominal_voltage: Some(1.0),
             base_mode: CornerBaseMode::Op,
-            model_bindings: vec![
-                binding(ProcessCorner::SS, "SS", "3k", "2u"),
-                binding(ProcessCorner::FF, "FF", "500", "0.5u"),
-            ],
+            model_bindings: vec![binding("SS", "3k", "2u"), binding("FF", "500", "0.5u")],
             ..CornerRunConfig::default()
         };
         let deck = format!(
@@ -586,12 +587,10 @@ mod tests {
         );
 
         // Saturation at VGS = VDS = 1: Id = KP/2 * W/L * (VGS - VTO)^2.
-        for (process, divided, length) in [
-            (ProcessCorner::SS, 7.5, 2e-6),
-            (ProcessCorner::FF, 10.0 / 3.0, 0.5e-6),
-        ] {
-            let bound = materialize_corner_process_source(&deck, &config, process, &NoAbort)
-                .expect("the corner section binds");
+        for (process, divided, length) in [("SS", 7.5, 2e-6), ("FF", 10.0 / 3.0, 0.5e-6)] {
+            let bound =
+                materialize_corner_process_source(&deck, &config, &reads(process), &NoAbort)
+                    .expect("the corner section binds");
             let netlist = rspice_core::Netlist::parse(&bound).expect("corner deck parses");
             let solution = rspice_core::Engine::default()
                 .run_dc_op(&netlist)
@@ -617,9 +616,9 @@ mod tests {
     fn process_binding_honors_an_abort_raised_while_it_reads_the_deck() {
         let abort = AbortOnPoll::new(1);
         let config = CornerRunConfig {
-            process_corners: vec![ProcessCorner::FF],
+            section_sets: vec![reads("FF")],
             model_bindings: vec![CornerModelBinding {
-                process: ProcessCorner::FF,
+                sections: reads("FF"),
                 source_label: "models.lib [FF]".to_owned(),
                 section: Some("FF".to_owned()),
                 materialized_model_cards: ".model DFAST D (IS=1e-12)".to_owned(),
@@ -630,7 +629,7 @@ mod tests {
         let result = materialize_corner_process_source(
             "abort\nR1 1 0 1k\n.op\n.end\n",
             &config,
-            ProcessCorner::FF,
+            &reads("FF"),
             &abort,
         );
 

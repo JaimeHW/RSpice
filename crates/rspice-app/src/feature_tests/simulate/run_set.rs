@@ -14,12 +14,33 @@ use egui::accesskit::Role;
 use rspice_app_state::state::SimulationPage;
 use rspice_app_state::workbench::workspace::Workspace;
 
-/// Switch on the process, supply and temperature axes: 27 points.
+/// Give the test instance the model file `models` of three sections, `ss`,
+/// `tt` and `ff`, which every test reads: the file its model-section row
+/// steps.
+pub(super) fn sectioned_models(app: &mut crate::workbench::RSpiceApp) {
+    let name = app
+        .state
+        .model
+        .model_library_manager
+        .load_library_bytes(
+            "models.lib",
+            b".lib ss\n.model dx d(is=1e-15)\n.endl ss\n\
+              .lib tt\n.model dx d(is=1e-14)\n.endl tt\n\
+              .lib ff\n.model dx d(is=1e-13)\n.endl ff\n"
+                .to_vec(),
+            None,
+        )
+        .expect("the sectioned file reads");
+    assert_eq!(name, "models", "the row's file");
+}
+
+/// Switch on the model-section, supply and temperature axes: 27 points.
 fn three_axes(app: &mut crate::workbench::RSpiceApp) {
+    sectioned_models(app);
     for dimension in &mut app.state.model.sim_setup.run_set.dimensions {
         dimension.enabled = matches!(
             dimension.kind(),
-            RunSetDimensionKind::ProcessSection
+            RunSetDimensionKind::ModelSection
                 | RunSetDimensionKind::Supply
                 | RunSetDimensionKind::Temperature
         );
@@ -31,7 +52,7 @@ fn three_axes(app: &mut crate::workbench::RSpiceApp) {
 fn the_page_lists_every_axis_and_counts_every_point() {
     let rendered = render_with(SimulationPage::RunSet, 1600.0, three_axes);
     for fragment in [
-        "Process section",
+        "Model sections",
         "Supply voltage",
         "Temperature",
         "Points",
@@ -117,7 +138,7 @@ fn paired(app: &mut crate::workbench::RSpiceApp, supply: &str) {
             .id
             .clone()
     };
-    let process = id(state, RunSetDimensionKind::ProcessSection);
+    let process = id(state, RunSetDimensionKind::ModelSection);
     let supply_row = id(state, RunSetDimensionKind::Supply);
     let composition = state.composition.with_mode(RunSetCompositionMode::Zipped);
     for action in [

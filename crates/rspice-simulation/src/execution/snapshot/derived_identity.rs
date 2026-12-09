@@ -16,7 +16,7 @@
 
 use rspice_vocabulary::product::{AnalysisInstanceId, DerivedAnalysisIdentity, ObjectRevision};
 
-use super::{PreparedPvtPoint, PreparedTask, QueuedAnalysis, corner_contract_digest, process_tag};
+use super::{PreparedPvtPoint, PreparedTask, QueuedAnalysis, corner_contract_digest, sections_tag};
 
 /// The role a PSS spectrum companion plays for the PSS it reads.
 ///
@@ -32,8 +32,8 @@ pub const PSS_SPECTRUM_ROLE: &str = "pss-spectrum";
 /// same declaration lands on the same identities.
 pub(crate) fn global_run_set_point_role(index: usize, point: &PreparedPvtPoint) -> String {
     let mut role = format!(
-        "rspice-global-run-set/v2/{index}/{}/{:016x}/{:016x}/{}",
-        process_tag(point.process),
+        "rspice-global-run-set/v3/{index}/{}/{:016x}/{:016x}/{}",
+        sections_tag(&point.sections),
         point.voltage.map(f64::to_bits).unwrap_or_default(),
         point.temperature_celsius.to_bits(),
         point_corner_tag(point),
@@ -59,8 +59,8 @@ pub(crate) fn operating_point_run_point_role(
     point: &PreparedPvtPoint,
 ) -> String {
     format!(
-        "rspice-op-run-point/v2/{index}/{count}/{}/{:016x}/{:016x}/{}",
-        process_tag(point.process),
+        "rspice-op-run-point/v3/{index}/{count}/{}/{:016x}/{:016x}/{}",
+        sections_tag(&point.sections),
         point.voltage.map(f64::to_bits).unwrap_or_default(),
         point.temperature_celsius.to_bits(),
         point_corner_tag(point),

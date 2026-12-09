@@ -132,20 +132,28 @@ impl Default for RunSetState {
 
 #[cfg(any(test, feature = "test-support"))]
 impl RunSetState {
-    /// The space many tests sweep: the SS, TT and FF process sections, a 0.9,
-    /// 1.0 and 1.1 V supply and -40, 25 and 125 °C, switched on, and a
-    /// load-capacitance axis over CLOAD, switched off.
+    /// The space many tests sweep: the `ss`, `tt` and `ff` sections of the
+    /// model file `models`, a 0.9, 1.0 and 1.1 V supply and -40, 25 and
+    /// 125 °C, switched on, and a load-capacitance axis over CLOAD, switched
+    /// off.
     #[must_use]
     pub fn pvt_fixture() -> Self {
         Self {
             revision: 1,
             sequence: 5,
             dimensions: vec![
-                RunSetDimension::new(
-                    "dimension-process",
-                    RunSetDimensionKind::ProcessSection,
-                    &["SS", "TT", "FF"],
-                ),
+                {
+                    let mut dimension = RunSetDimension::new(
+                        "dimension-process",
+                        RunSetDimensionKind::ModelSection,
+                        &["ss", "tt", "ff"],
+                    );
+                    dimension.target = super::AxisTarget::ModelFile {
+                        file: Some("models".to_owned()),
+                    };
+                    dimension.name = "models".to_owned();
+                    dimension
+                },
                 RunSetDimension::new(
                     "dimension-supply",
                     RunSetDimensionKind::Supply,

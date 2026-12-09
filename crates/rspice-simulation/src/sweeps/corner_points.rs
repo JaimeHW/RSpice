@@ -35,28 +35,28 @@ pub(super) fn expand_corner_points(
                 "Corner expansion allocation for {requested} explicit points failed: {error}"
             ))
         })?;
-        points.extend(config.points.iter().copied());
+        points.extend(config.points.iter().cloned());
         return Ok(points);
     }
-    if config.process_corners.is_empty()
+    if config.section_sets.is_empty()
         || config.voltages.is_empty()
         || config.temperatures_c.is_empty()
     {
         return Err(ServiceRunError::Failure(
-            "Corner expansion requires non-empty process, voltage, and temperature axes"
+            "Corner expansion requires non-empty section, voltage, and temperature axes"
                 .to_string(),
         ));
     }
     let requested = if config.full_matrix {
         config
-            .process_corners
+            .section_sets
             .len()
             .checked_mul(config.voltages.len())
             .and_then(|count| count.checked_mul(config.temperatures_c.len()))
             .unwrap_or(usize::MAX)
     } else {
         config
-            .process_corners
+            .section_sets
             .len()
             .max(config.voltages.len())
             .max(config.temperatures_c.len())
@@ -76,11 +76,11 @@ pub(super) fn expand_corner_points(
     })?;
 
     if config.full_matrix {
-        for process in &config.process_corners {
+        for sections in &config.section_sets {
             for &voltage in &config.voltages {
                 for &temperature_c in &config.temperatures_c {
                     points.push(CornerPoint {
-                        process: *process,
+                        sections: sections.clone(),
                         voltage,
                         temperature_c,
                     });
@@ -95,7 +95,7 @@ pub(super) fn expand_corner_points(
     // across the points — it never cycles a longer one back to its start.
     for idx in 0..requested {
         points.push(CornerPoint {
-            process: config.process_corners[idx % config.process_corners.len()],
+            sections: config.section_sets[idx % config.section_sets.len()].clone(),
             voltage: config.voltages[idx % config.voltages.len()],
             temperature_c: config.temperatures_c[idx % config.temperatures_c.len()],
         });
@@ -106,12 +106,15 @@ pub(super) fn expand_corner_points(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rspice_vocabulary::product::ProcessCorner;
+    use rspice_vocabulary::product::ModelSections;
 
     #[test]
     fn full_corner_matrix_obeys_configured_batch_limit_before_allocation() {
         let config = CornerRunConfig {
-            process_corners: vec![ProcessCorner::TT, ProcessCorner::FF],
+            section_sets: vec![
+                ModelSections::chosen(),
+                ModelSections::chosen().with("models", &["ff".to_owned()]),
+            ],
             voltages: vec![0.9, 1.1],
             temperatures_c: vec![-40.0, 125.0],
             ..Default::default()
@@ -135,18 +138,18 @@ mod tests {
     fn an_explicit_point_list_is_expanded_verbatim_rather_than_recomposed() {
         let points = vec![
             CornerPoint {
-                process: ProcessCorner::TT,
+                sections: ModelSections::chosen(),
                 voltage: 0.9,
                 temperature_c: 125.0,
             },
             CornerPoint {
-                process: ProcessCorner::TT,
+                sections: ModelSections::chosen(),
                 voltage: 1.1,
                 temperature_c: -40.0,
             },
         ];
         let config = CornerRunConfig {
-            process_corners: vec![ProcessCorner::TT],
+            section_sets: vec![ModelSections::chosen()],
             voltages: vec![0.9, 1.1],
             temperatures_c: vec![-40.0, 125.0],
             points: points.clone(),
@@ -164,10 +167,10 @@ mod tests {
     #[test]
     fn an_explicit_point_list_is_still_held_to_the_batch_limit() {
         let config = CornerRunConfig {
-            process_corners: vec![ProcessCorner::TT],
+            section_sets: vec![ModelSections::chosen()],
             points: vec![
                 CornerPoint {
-                    process: ProcessCorner::TT,
+                    sections: ModelSections::chosen(),
                     voltage: 1.0,
                     temperature_c: 25.0,
                 };
@@ -193,7 +196,7 @@ mod tests {
     #[test]
     fn diagonal_corner_expansion_uses_largest_axis_as_run_count() {
         let config = CornerRunConfig {
-            process_corners: vec![ProcessCorner::TT],
+            section_sets: vec![ModelSections::chosen()],
             voltages: vec![0.9, 1.0],
             temperatures_c: vec![-40.0, 25.0, 125.0],
             full_matrix: false,
@@ -210,7 +213,7 @@ mod tests {
     #[test]
     fn a_diagonal_sweep_refuses_unequal_axes_rather_than_cycling_the_shorter_one() {
         let unequal = CornerRunConfig {
-            process_corners: vec![ProcessCorner::TT],
+            section_sets: vec![ModelSections::chosen()],
             voltages: vec![0.9, 1.0],
             supply_source_names: vec!["VDD".to_owned()],
             temperatures_c: vec![-40.0, 27.0, 125.0],

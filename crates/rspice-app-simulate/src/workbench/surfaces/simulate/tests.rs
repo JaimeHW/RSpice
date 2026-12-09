@@ -1502,30 +1502,47 @@ fn corner_evidence_run() -> SimulationRun {
         RunSetCompositionMode, RunSetDimension, RunSetDimensionKind,
     };
 
+    // Paired: the nominal point first, each row at its first value, then
+    // the derated supply in the slow section.
     let mut state = run_set_divider(
         AnalysisDraft::Transient(TranSetup {
             stop: "100n".into(),
             step: "1n".into(),
             ..Default::default()
         }),
-        &["125", "27"],
+        &["27", "125"],
     );
-    state.model.sim_setup.run_set.composition.mode = RunSetCompositionMode::Zipped;
-    state
-        .model
-        .sim_setup
-        .run_set
+    let run_set = &mut state.model.sim_setup.run_set;
+    run_set.composition.mode = RunSetCompositionMode::Zipped;
+    let supply = run_set
         .dimensions
-        .push(RunSetDimension::new(
-            "fixture-process",
-            RunSetDimensionKind::ProcessSection,
-            &["SS", "TT"],
-        ));
-    state.model.model_library_manager.load_library_bytes(
-        "corners.lib",
-        b".lib TT\n.model DPROCESS D (IS=1e-12)\n.endl TT\n.lib SS\n.model DPROCESS D (IS=1e-13)\n.endl SS\n".to_vec(),
-        Some("TT"),
-    ).unwrap();
+        .iter_mut()
+        .find(|dimension| dimension.kind() == RunSetDimensionKind::Supply)
+        .expect("the divider's supply row");
+    let mut derated =
+        RunSetDimension::new(&supply.id, RunSetDimensionKind::Supply, &["1.8", "1.62"]);
+    derated.target = supply.target.clone();
+    derated.enabled = true;
+    *supply = derated;
+    let file = state
+        .model
+        .model_library_manager
+        .load_library_bytes(
+            "corners.lib",
+            b".lib TT\n.model DPROCESS D (IS=1e-12)\n.endl TT\n.lib SS\n.model DPROCESS D (IS=1e-13)\n.endl SS\n".to_vec(),
+            Some("TT"),
+        )
+        .unwrap();
+    let mut sections = RunSetDimension::new(
+        "fixture-sections",
+        RunSetDimensionKind::ModelSection,
+        &["TT", "SS"],
+    );
+    sections.target = rspice_simulation_contract::run_set::AxisTarget::ModelFile {
+        file: Some(file.clone()),
+    };
+    sections.name = file;
+    state.model.sim_setup.run_set.dimensions.push(sections);
     let plan_id = state.model.sim_setup.analysis_plan.as_ref().unwrap().id();
     let mut measurement =
         crate::state::SpecificationDefinition::new_from_projection(&crate::state::SpecEntry {

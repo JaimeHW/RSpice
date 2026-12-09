@@ -1,15 +1,14 @@
 //! Shared operating-point report facts and quantity vocabulary.
 
-use super::{
-    OperatingPointAnnotationEvidence, OperatingPointDeviceDetailEvidence,
-    OperatingPointProcessEvidence,
-};
+use super::{OperatingPointAnnotationEvidence, OperatingPointDeviceDetailEvidence};
 
 /// Selected solve facts shared by operating-point viewers and report encoders.
 #[derive(Debug, Clone)]
 pub struct OperatingPointReportFacts {
     pub temperature_celsius: f64,
-    pub process: OperatingPointProcessEvidence,
+    /// The model sections the point read in place of the test's own
+    /// choice: empty for the test's own choice.
+    pub sections: String,
     pub point_index: u64,
     pub point_count: u64,
     pub mna_nodes: usize,
@@ -17,14 +16,12 @@ pub struct OperatingPointReportFacts {
     pub annotation: OperatingPointAnnotationEvidence,
 }
 
-/// Retained process-corner label.
-pub fn process_label(process: OperatingPointProcessEvidence) -> &'static str {
-    match process {
-        OperatingPointProcessEvidence::TT => "TT",
-        OperatingPointProcessEvidence::SS => "SS",
-        OperatingPointProcessEvidence::FF => "FF",
-        OperatingPointProcessEvidence::SF => "SF",
-        OperatingPointProcessEvidence::FS => "FS",
+/// The model sections a point read, as a reader is told them.
+pub fn sections_label(sections: &str) -> &str {
+    if sections.is_empty() {
+        "As the test chooses"
+    } else {
+        sections
     }
 }
 

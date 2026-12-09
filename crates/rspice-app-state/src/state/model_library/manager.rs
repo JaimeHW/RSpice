@@ -473,15 +473,17 @@ impl ModelLibraryManager {
             .reference_process_model_cards(process)
     }
 
-    /// Resolve all process-specific sources required by a PVT run.
+    /// Resolve every source the points reading each of `section_sets`
+    /// read, the reference `process` naming the sections of a file no set
+    /// names and the test chooses none of.
     #[cfg(test)]
     pub fn corner_model_bindings(
         &self,
-        processes: &[CornerProcess],
-        sections: rspice_simulation::model_sources::PointSections,
+        process: CornerProcess,
+        section_sets: &[crate::product::ModelSections],
     ) -> Result<Vec<CornerModelBinding>, String> {
         self.seal_execution_sources()?
-            .corner_model_bindings(processes, sections)
+            .corner_model_bindings(process, section_sets)
     }
 
     /// Atomically replace the exact external libraries governed by a PDK

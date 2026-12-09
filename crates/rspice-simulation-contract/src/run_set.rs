@@ -35,14 +35,15 @@ pub use points::{
     RunSetPoint, compose, point_key_label, resolve, resolve_space, retained, trial_label,
 };
 pub use target::{
-    AxisTarget, PRINCIPAL_VALUE, PartSweep, PartTarget, RunSetTargets, part_sweeps, quantities_of,
+    AxisTarget, ModelFileTarget, PRINCIPAL_VALUE, PartSweep, PartTarget, RunSetTargets,
+    part_sweeps, quantities_of,
 };
 pub use transaction::{RunSetAction, RunSetTransaction, dispatch, dispatch_for_plan};
 pub use validate::{
     RunSetError, RunSetValidation, RunSetWarning, forecast_point_count, space_refusal, validate,
     validate_for_plan, validate_with_task_count,
 };
-pub use values::{RangeSpacing, VALUES_SYNTAX, WrittenValues, read_value};
+pub use values::{RangeSpacing, VALUES_SYNTAX, WrittenValues, read_sections, read_value};
 
 pub use state_contracts::{
     ReferencePoint, RunSetForecast, RunSetReceipt, RunSetReceiptStatus, RunSetStatus,
@@ -60,9 +61,9 @@ pub enum RunSetDimensionKind {
     /// One numeric parameter of one part of the drawing, in one copy of the
     /// cell that holds it. The drawing keeps its value; the run sets it.
     InstanceParameter,
-    /// The process section the model files are read at: `tt`, `ss`, `ff`,
-    /// `sf`, `fs`.
-    ProcessSection,
+    /// The sections one model file is read at, named as the file names
+    /// them: `typical`, `ff`, `ss`.
+    ModelSection,
     /// Supply voltage applied to the design's DC sources.
     Supply,
     /// Ambient and model-evaluation temperature, in °C.
@@ -76,7 +77,7 @@ impl RunSetDimensionKind {
         Self::Source,
         Self::InstanceParameter,
         Self::Temperature,
-        Self::ProcessSection,
+        Self::ModelSection,
         Self::Supply,
     ];
 
@@ -87,19 +88,18 @@ impl RunSetDimensionKind {
             Self::Parameter => "parameter",
             Self::Source => "source",
             Self::InstanceParameter => "instance-parameter",
-            Self::ProcessSection => "process-section",
+            Self::ModelSection => "model-section",
             Self::Supply => "supply",
             Self::Temperature => "temperature",
         }
     }
 
     /// The value type a dimension of this kind carries. The kind decides it:
-    /// a process section is a reference into a library, the rest are
-    /// numbers.
+    /// a model section is a name the file gives, the rest are numbers.
     #[must_use]
     pub fn value_type(self) -> RunSetValueType {
         match self {
-            Self::ProcessSection => RunSetValueType::Reference,
+            Self::ModelSection => RunSetValueType::Reference,
             Self::Parameter
             | Self::Source
             | Self::InstanceParameter
@@ -112,7 +112,7 @@ impl RunSetDimensionKind {
     #[must_use]
     pub fn unit(self) -> Option<&'static str> {
         match self {
-            Self::ProcessSection | Self::Parameter | Self::Source | Self::InstanceParameter => None,
+            Self::ModelSection | Self::Parameter | Self::Source | Self::InstanceParameter => None,
             Self::Supply => Some("V"),
             Self::Temperature => Some("°C"),
         }
@@ -122,13 +122,13 @@ impl RunSetDimensionKind {
     /// distinct engine authority.
     ///
     /// A point can bind any number of named design variables, independent
-    /// sources and part parameters. Process, supply, and temperature remain
-    /// singleton physical environments.
+    /// sources, part parameters and model files, each once. Supply and
+    /// temperature remain singleton physical environments.
     #[must_use]
     pub const fn allows_multiple_authorities(self) -> bool {
         matches!(
             self,
-            Self::Parameter | Self::Source | Self::InstanceParameter
+            Self::Parameter | Self::Source | Self::InstanceParameter | Self::ModelSection
         )
     }
 
@@ -138,7 +138,7 @@ impl RunSetDimensionKind {
             Self::Parameter => "Design parameter",
             Self::Source => "Source value",
             Self::InstanceParameter => "Part value",
-            Self::ProcessSection => "Process section",
+            Self::ModelSection => "Model section",
             Self::Supply => "Supply voltage",
             Self::Temperature => "Temperature",
         }
@@ -151,7 +151,7 @@ impl RunSetDimensionKind {
 pub enum RunSetValueType {
     /// A number in the dimension's canonical unit.
     Quantity,
-    /// A name resolved against a library.
+    /// A name a model file gives one of its sections.
     Reference,
 }
 
@@ -212,7 +212,9 @@ impl RunSetCompositionMode {
 /// `lexical` names the point as its axis writes it: a listed value exactly as
 /// typed, so one that does not read stays visible and the point it blocks can
 /// be named, or a range's point in SI form. `canonical` is the number the run
-/// reads, absent when a listed value does not read.
+/// reads, absent when a listed value does not read. A model file's row reads
+/// to names, never to a number: `sections` holds the sections the value
+/// names, as written.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RunSetValue {
     /// Stable identity, unique across the whole run set.
@@ -221,17 +223,18 @@ pub struct RunSetValue {
     pub lexical: String,
     /// The number the run reads, in the axis's unit.
     pub canonical: Option<f64>,
+    /// The sections the run reads, on a model file's row; empty on every
+    /// other row, and where the value does not read.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sections: Vec<String>,
 }
 
-/// The five process sections, in the order the corner executor declares them.
-pub const PROCESS_SECTIONS: [&str; 5] = ["TT", "SS", "FF", "SF", "FS"];
-
-/// Index of a process section name, case-insensitively.
-#[must_use]
-pub fn process_section_index(name: &str) -> Option<usize> {
-    PROCESS_SECTIONS
-        .iter()
-        .position(|section| section.eq_ignore_ascii_case(name.trim()))
+impl RunSetValue {
+    /// Whether the value reads: to a number, or to the sections it names.
+    #[must_use]
+    pub fn reads(&self) -> bool {
+        self.canonical.is_some() || !self.sections.is_empty()
+    }
 }
 
 /// One axis of the run space.
@@ -405,6 +408,7 @@ impl RunSetDimension {
             .enumerate()
             .map(|(index, (lexical, canonical))| RunSetValue {
                 id: value_id(&self.id, index),
+                sections: read_sections(&lexical, kind),
                 lexical,
                 canonical,
             })

@@ -1,15 +1,18 @@
-//! Materialized model cards bound to a named process corner.
+//! Materialized model cards bound to the sections a point reads.
 
-use rspice_vocabulary::product::ProcessCorner;
+use rspice_vocabulary::product::ModelSections;
 
-/// One explicit foundry/library model binding for a process point.
+/// One explicit foundry/library model binding for the points that read
+/// `sections`.
 ///
 /// Model cards are fully materialized from an authenticated in-memory source
 /// snapshot before a worker request is created. Workers never receive a model
 /// path that could be reopened after verification.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CornerModelBinding {
-    pub process: ProcessCorner,
+    /// The sections the points this binding serves read in place of the
+    /// test's own choice: none for the test's own choice.
+    pub sections: ModelSections,
     pub source_label: String,
     pub section: Option<String>,
     pub materialized_model_cards: String,
@@ -77,7 +80,7 @@ mod tests {
         for terminal in [".end; done", ".END // done", " .end $ done", ".end"] {
             for cards in [terminal.to_owned(), format!(".model fast D\n{terminal}")] {
                 let binding = CornerModelBinding {
-                    process: ProcessCorner::FF,
+                    sections: ModelSections::chosen(),
                     source_label: "models.lib [ff]".to_owned(),
                     section: Some("ff".to_owned()),
                     materialized_model_cards: cards,
@@ -95,7 +98,7 @@ mod tests {
     #[test]
     fn binding_rejects_unsafe_labels_and_unresolved_directives() {
         let binding = CornerModelBinding {
-            process: ProcessCorner::FF,
+            sections: ModelSections::chosen(),
             source_label: "models.lib\n.end".to_owned(),
             section: Some("ff".to_owned()),
             materialized_model_cards: ".model fast D (IS=1e-12)".to_owned(),
@@ -104,7 +107,7 @@ mod tests {
         assert!(binding.validate().is_err());
 
         let unresolved = CornerModelBinding {
-            process: ProcessCorner::FF,
+            sections: ModelSections::chosen(),
             source_label: "models.lib [ff]".to_owned(),
             section: Some("ff".to_owned()),
             materialized_model_cards: ".include \"late.inc\"".to_owned(),

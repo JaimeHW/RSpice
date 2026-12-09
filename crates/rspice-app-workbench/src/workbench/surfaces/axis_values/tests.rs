@@ -146,7 +146,7 @@ fn a_list_turned_into_a_range_starts_from_its_ends() {
     draft.set_range(false);
     assert_eq!(draft.values, ["1k", "2k", "8k"], "the list stays");
 
-    let mut sections = ValuesDraft::listing("tt, ss", RunSetDimensionKind::ProcessSection);
+    let mut sections = ValuesDraft::listing("tt, ss", RunSetDimensionKind::ModelSection);
     assert_eq!(sections.values, ["tt", "ss"]);
     assert!(!sections.takes_range());
     sections.set_range(true);

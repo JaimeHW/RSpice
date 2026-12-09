@@ -389,7 +389,7 @@ pub fn resolve_space(state: &RunSetState) -> Option<Vec<RunSetPoint<'_>>> {
 fn compose_space(state: &RunSetState) -> Option<Vec<RunSetPoint<'_>>> {
     let dimensions: Vec<&RunSetDimension> = expandable_dimensions(state);
     let corners: Vec<&RunSetCorner> = state.enabled_corners().collect();
-    let unread = |value: &RunSetValue| value.canonical.is_none();
+    let unread = |value: &RunSetValue| !value.reads();
     if dimensions
         .iter()
         .any(|dimension| dimension.values.iter().any(unread))

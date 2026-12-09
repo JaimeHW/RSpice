@@ -1002,7 +1002,10 @@ pub struct ProjectAnalysisResultProvenance {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProjectAnalysisResultPvtPoint {
-    pub process: String,
+    /// The model sections the point read in place of the test's own choice,
+    /// by name. Absent for the test's own choice.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub sections: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub supply_voltage: Option<f64>,
     pub temperature_celsius: f64,
@@ -1026,7 +1029,7 @@ pub struct ProjectAnalysisResultPvtPoint {
 /// make this anything other than an equivalence.
 impl PartialEq for ProjectAnalysisResultPvtPoint {
     fn eq(&self, other: &Self) -> bool {
-        self.process == other.process
+        self.sections == other.sections
             && self.supply_voltage.map(f64::to_bits) == other.supply_voltage.map(f64::to_bits)
             && self.temperature_celsius.to_bits() == other.temperature_celsius.to_bits()
             && self.corner_contract == other.corner_contract
@@ -1042,7 +1045,7 @@ impl Eq for ProjectAnalysisResultPvtPoint {}
 impl ProjectAnalysisResultPvtPoint {
     fn into_point(self) -> Result<AnalysisResultPvtPoint, String> {
         AnalysisResultPvtPoint::new(
-            self.process,
+            self.sections,
             self.supply_voltage,
             self.temperature_celsius,
             self.corner_contract,
@@ -1057,7 +1060,7 @@ impl ProjectAnalysisResultPvtPoint {
 impl From<&AnalysisResultPvtPoint> for ProjectAnalysisResultPvtPoint {
     fn from(point: &AnalysisResultPvtPoint) -> Self {
         Self {
-            process: point.process().to_owned(),
+            sections: point.sections().to_owned(),
             supply_voltage: point.supply_voltage(),
             temperature_celsius: point.temperature_celsius(),
             corner_contract: point.corner_contract(),

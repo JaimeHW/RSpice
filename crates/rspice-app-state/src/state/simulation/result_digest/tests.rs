@@ -215,7 +215,7 @@ fn operating_point_result() -> AnalysisResult {
             previous_state: None,
             run_point_index: 1,
             run_point_count: 2,
-            run_point_process: OperatingPointProcessEvidence::TT,
+            run_point_sections: String::new(),
             run_point_supply_voltage: None,
             run_point_nominal_supply_voltage: None,
         },
@@ -299,12 +299,12 @@ fn operating_point_mna_and_context_are_field_sensitive_content_identity() {
 
     let mut changed = source.clone();
     let Some(AnalysisResultPayload::OperatingPoint {
-        run_point_process, ..
+        run_point_sections, ..
     }) = changed.result_payload.as_mut()
     else {
         panic!("OP payload")
     };
-    *run_point_process = OperatingPointProcessEvidence::SS;
+    *run_point_sections = "ss".to_owned();
     assert_ne!(baseline, changed.result_data_digest());
 
     let mut changed = source.clone();

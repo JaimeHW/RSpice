@@ -3,7 +3,7 @@
 use rspice_core::Value;
 use rspice_model_library::CornerModelBinding;
 use rspice_simulation_contract::config::FrequencySweep;
-use rspice_vocabulary::product::ProcessCorner;
+use rspice_vocabulary::product::ModelSections;
 
 /// Explicit configuration for temperature sweep execution.
 #[derive(Debug, Clone)]
@@ -36,7 +36,9 @@ impl TempRunConfig {
 /// Explicit configuration for corner sweep execution.
 #[derive(Debug, Clone)]
 pub struct CornerRunConfig {
-    pub process_corners: Vec<ProcessCorner>,
+    /// Every choice of model sections a point reads, each once: the test's
+    /// own choice where no row sets a file's sections.
+    pub section_sets: Vec<ModelSections>,
     pub voltages: Vec<Value>,
     /// Exact independent voltage-source instances forming the supply domain.
     /// Voltage corners never infer these from grounding or magnitude.
@@ -45,9 +47,10 @@ pub struct CornerRunConfig {
     pub full_matrix: bool,
     pub nominal_voltage: Option<Value>,
     pub base_mode: CornerBaseMode,
-    /// Explicit model sources keyed to process. Non-typical corners must be
-    /// backed by a real library section; RSpice never fabricates a foundry
-    /// corner by scaling model parameters heuristically.
+    /// Explicit model sources keyed to the sections the points read. A point
+    /// that names sections must be backed by a real library section; RSpice
+    /// never fabricates a foundry corner by scaling model parameters
+    /// heuristically.
     pub model_bindings: Vec<CornerModelBinding>,
     /// The exact points to run, when the declared space is not an axis
     /// composition.
@@ -55,8 +58,8 @@ pub struct CornerRunConfig {
     /// Empty means the axes compose as `full_matrix` says. Non-empty is the
     /// whole space: expansion returns this list unchanged, because a space that
     /// had points removed cannot be recovered from the axes that produced it.
-    /// The axes still describe which values the points draw on, and the process
-    /// axis still decides which model sections are materialized.
+    /// The axes still describe which values the points draw on, and the
+    /// section sets still decide which model sections are materialized.
     pub points: Vec<CornerPoint>,
 }
 
@@ -119,7 +122,7 @@ impl CornerBaseMode {
 impl Default for CornerRunConfig {
     fn default() -> Self {
         Self {
-            process_corners: vec![ProcessCorner::TT],
+            section_sets: vec![ModelSections::chosen()],
             voltages: vec![1.0],
             supply_source_names: Vec::new(),
             temperatures_c: vec![25.0],
@@ -134,8 +137,10 @@ impl Default for CornerRunConfig {
 
 impl CornerRunConfig {
     pub fn validate(&self) -> Result<(), String> {
-        if self.process_corners.is_empty() {
-            return Err("Corner analysis requires at least one process corner".to_string());
+        if self.section_sets.is_empty() {
+            return Err(
+                "Corner analysis requires at least one choice of model sections".to_string(),
+            );
         }
         if self.voltages.is_empty() {
             return Err("Corner analysis requires at least one voltage corner".to_string());
@@ -195,13 +200,13 @@ impl CornerRunConfig {
             if !point.temperature_c.is_finite() {
                 return Err("Explicit corner points must carry finite temperatures".to_string());
             }
-            // Model sections are materialized per process from the process
-            // axis, so a point naming a process the axis omits would be solved
-            // against whichever section was already loaded.
-            if !self.process_corners.contains(&point.process) {
+            // Model sections are materialized per section set, so a point
+            // reading sections no set holds would be solved against whichever
+            // sections were already loaded.
+            if !self.section_sets.contains(&point.sections) {
                 return Err(format!(
-                    "Explicit corner point uses process {} which the process axis does not declare",
-                    point.process.short_name()
+                    "An explicit corner point reads the sections {} which no section set declares",
+                    point.sections.words()
                 ));
             }
         }
@@ -215,7 +220,7 @@ impl CornerRunConfig {
             // justify its own labels. A single-valued axis is shared by every
             // point, which is a pairing and is allowed.
             let mut lengths: Vec<usize> = [
-                self.process_corners.len(),
+                self.section_sets.len(),
                 self.voltages.len(),
                 self.temperatures_c.len(),
             ]
@@ -239,17 +244,17 @@ impl CornerRunConfig {
         for binding in &self.model_bindings {
             binding.validate()?;
         }
-        // Every process that is actually solved needs a real library section.
-        // With an explicit list that is the list's own processes: a value the
-        // axis declares but no point uses is never materialized, and demanding
-        // a PDK section for it would refuse a corner that does not run.
+        // Every section set that is actually solved needs real library
+        // sections. With an explicit list that is the list's own sets: a set
+        // the axes declare but no point uses is never materialized, and
+        // demanding sections for it would refuse a corner that does not run.
         if self.points.is_empty() {
-            for process in &self.process_corners {
-                require_model_section(*process, &self.model_bindings)?;
+            for sections in &self.section_sets {
+                require_model_section(sections, &self.model_bindings)?;
             }
         } else {
             for point in &self.points {
-                require_model_section(point.process, &self.model_bindings)?;
+                require_model_section(&point.sections, &self.model_bindings)?;
             }
         }
         validate_base_mode("Corner", &self.base_mode)?;
@@ -257,25 +262,24 @@ impl CornerRunConfig {
     }
 }
 
-/// Refuse a non-typical process that no real library section backs.
+/// Refuse sections a point names that no real library section backs.
 ///
-/// RSpice never fabricates a foundry corner by scaling model parameters, so a
-/// process the deck cannot resolve through a section is a corner that cannot be
-/// run at all.
+/// RSpice never fabricates a foundry corner by scaling model parameters, so
+/// sections the deck cannot resolve are a corner that cannot be run at all.
 fn require_model_section(
-    process: ProcessCorner,
+    sections: &ModelSections,
     bindings: &[CornerModelBinding],
 ) -> Result<(), String> {
-    if process == ProcessCorner::TT
+    if sections.is_chosen()
         || bindings
             .iter()
-            .any(|binding| binding.process == process && binding.section.is_some())
+            .any(|binding| binding.sections == *sections && binding.section.is_some())
     {
         return Ok(());
     }
     Err(format!(
-        "{} corner requires an explicit PDK model-library section",
-        process.short_name()
+        "The sections {} are read from no model file",
+        sections.words()
     ))
 }
 
@@ -398,23 +402,24 @@ fn validate_transient_base(
 /// One executable corner point.
 ///
 /// Public because a filtered run space is delivered to the executor as its
-/// points rather than as axes; the type is a plain PVT triple and exposes no
-/// execution machinery.
-#[derive(Debug, Clone, Copy, PartialEq)]
+/// points rather than as axes; the type is a plain triple of model sections,
+/// supply and temperature and exposes no execution machinery.
+#[derive(Debug, Clone, PartialEq)]
 pub struct CornerPoint {
-    pub process: ProcessCorner,
+    /// The sections the point reads in place of the test's own choice.
+    pub sections: ModelSections,
     pub voltage: Value,
     pub temperature_c: Value,
 }
 
 impl CornerPoint {
     pub fn label(&self) -> String {
-        format!(
-            "{}_{:.6}V_{:.6}C",
-            self.process.short_name(),
-            self.voltage,
-            self.temperature_c
-        )
+        let supply_and_temperature = format!("{:.6}V_{:.6}C", self.voltage, self.temperature_c);
+        if self.sections.is_chosen() {
+            supply_and_temperature
+        } else {
+            format!("{}_{supply_and_temperature}", self.sections.words())
+        }
     }
 }
 
@@ -471,10 +476,14 @@ impl CornerBaseMode {
 mod tests {
     use super::*;
 
+    fn slow() -> ModelSections {
+        ModelSections::chosen().with("models", &["ss".to_owned()])
+    }
+
     #[test]
-    fn non_typical_corner_requires_real_model_section() {
+    fn named_sections_require_a_real_model_section() {
         let config = CornerRunConfig {
-            process_corners: vec![ProcessCorner::FF],
+            section_sets: vec![slow()],
             ..CornerRunConfig::default()
         };
 
@@ -482,23 +491,23 @@ mod tests {
             .validate()
             .expect_err("synthetic process scaling must not be accepted");
 
-        assert!(error.contains("explicit PDK model-library section"));
+        assert!(error.contains("read from no model file"), "{error}");
     }
 
     #[test]
-    fn explicit_points_still_require_a_real_model_section_for_every_process_they_run() {
+    fn explicit_points_still_require_a_real_model_section_for_every_set_they_run() {
         let config = CornerRunConfig {
-            process_corners: vec![ProcessCorner::TT, ProcessCorner::SS],
+            section_sets: vec![ModelSections::chosen(), slow()],
             voltages: vec![1.0],
             temperatures_c: vec![25.0],
             points: vec![
                 CornerPoint {
-                    process: ProcessCorner::TT,
+                    sections: ModelSections::chosen(),
                     voltage: 1.0,
                     temperature_c: 25.0,
                 },
                 CornerPoint {
-                    process: ProcessCorner::SS,
+                    sections: slow(),
                     voltage: 1.0,
                     temperature_c: 25.0,
                 },
@@ -510,17 +519,20 @@ mod tests {
             .validate()
             .expect_err("an explicit list is not a way around the PDK binding rule");
 
-        assert!(error.contains("SS corner requires an explicit PDK model-library section"));
+        assert!(
+            error.contains("The sections ss are read from no model file"),
+            "{error}"
+        );
     }
 
     #[test]
-    fn a_process_no_explicit_point_runs_needs_no_binding() {
+    fn a_section_set_no_explicit_point_runs_needs_no_binding() {
         let config = CornerRunConfig {
-            process_corners: vec![ProcessCorner::TT, ProcessCorner::SS],
+            section_sets: vec![ModelSections::chosen(), slow()],
             voltages: vec![1.0],
             temperatures_c: vec![25.0],
             points: vec![CornerPoint {
-                process: ProcessCorner::TT,
+                sections: ModelSections::chosen(),
                 voltage: 1.0,
                 temperature_c: 25.0,
             }],
@@ -533,13 +545,13 @@ mod tests {
     }
 
     #[test]
-    fn an_explicit_point_naming_an_undeclared_process_is_refused() {
+    fn an_explicit_point_reading_undeclared_sections_is_refused() {
         let config = CornerRunConfig {
-            process_corners: vec![ProcessCorner::TT],
+            section_sets: vec![ModelSections::chosen()],
             voltages: vec![1.0],
             temperatures_c: vec![25.0],
             points: vec![CornerPoint {
-                process: ProcessCorner::FF,
+                sections: slow(),
                 voltage: 1.0,
                 temperature_c: 25.0,
             }],
@@ -547,24 +559,21 @@ mod tests {
         };
 
         let error = config.validate().expect_err(
-            "a point outside the process axis would be solved against the wrong models",
+            "a point outside the section sets would be solved against the wrong models",
         );
 
-        assert!(
-            error.contains("the process axis does not declare"),
-            "{error}"
-        );
+        assert!(error.contains("which no section set declares"), "{error}");
     }
 
     #[test]
     fn an_explicit_list_is_exempt_from_the_diagonal_pairing_rule() {
         let config = CornerRunConfig {
-            process_corners: vec![ProcessCorner::TT],
+            section_sets: vec![ModelSections::chosen()],
             voltages: vec![0.9, 1.0, 1.1],
             temperatures_c: vec![-40.0, 125.0],
             full_matrix: false,
             points: vec![CornerPoint {
-                process: ProcessCorner::TT,
+                sections: ModelSections::chosen(),
                 voltage: 0.9,
                 temperature_c: 125.0,
             }],

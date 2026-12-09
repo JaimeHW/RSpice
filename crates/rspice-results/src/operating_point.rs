@@ -102,13 +102,6 @@ op_evidence_enum!(OperatingPointAccuracyEvidence {
     Accurate,
     Robust
 });
-op_evidence_enum!(OperatingPointProcessEvidence {
-    default TT,
-    SS,
-    FF,
-    SF,
-    FS
-});
 
 /// Complete, identity-bound MNA state retained by an earlier accepted OP.
 /// Node order excludes ground and is followed by branch order in `solution`,

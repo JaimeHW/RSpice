@@ -4,10 +4,10 @@
 //! what the run fails.
 
 use rspice_core::NoAbort;
-use rspice_vocabulary::product::ProcessCorner;
+use rspice_vocabulary::product::{ModelSections, ProcessCorner};
 
 use crate::execution::{PreparedRunSnapshot, SavePolicy};
-use crate::model_sources::{PointSections, SealedModelExecutionSources};
+use crate::model_sources::SealedModelExecutionSources;
 use crate::runner::pvt_point_evidence::{
     DeclarationVerilogA, prepare_process_run_set, run_prepared_declaration,
 };
@@ -22,7 +22,13 @@ const DECK: &str = "corner verilog-a\n\
      .op\n\
      .end\n";
 
-const CORNERS: [ProcessCorner; 2] = [ProcessCorner::TT, ProcessCorner::SS];
+/// The run's two points: `tt` and `ss` of the library, named after its root
+/// file `root.lib`.
+fn section_sets() -> Vec<ModelSections> {
+    ["tt", "ss"]
+        .map(|section| ModelSections::chosen().with("root", &[section.to_owned()]))
+        .to_vec()
+}
 
 /// A conductance of `scale` times `siemens` from `p` to `n`, as module
 /// `module`.
@@ -74,15 +80,10 @@ fn prepare(sealed: &SealedModelExecutionSources) -> Result<PreparedRunSnapshot, 
     };
     let reference = prepared_model_library_veriloga_runtimes(sealed, ProcessCorner::TT)
         .map_err(|error| error.to_string())?;
-    // The run set's Model section row names each point's section.
-    let corners = prepared_corner_veriloga_runtimes(
-        sealed,
-        ProcessCorner::TT,
-        &reference,
-        CORNERS,
-        PointSections::NamedByProcess,
-    )
-    .map_err(|error| error.to_string())?;
+    // The run set's row of the library names each point's section.
+    let corners =
+        prepared_corner_veriloga_runtimes(sealed, ProcessCorner::TT, &reference, section_sets())
+            .map_err(|error| error.to_string())?;
     let cards = sealed
         .reference_model_execution_plan(ProcessCorner::TT)?
         .model_cards();
@@ -96,14 +97,14 @@ fn prepare(sealed: &SealedModelExecutionSources) -> Result<PreparedRunSnapshot, 
         );
     }
     let contract = CornerRunConfig {
-        process_corners: CORNERS.to_vec(),
+        section_sets: section_sets(),
         voltages: vec![1.0],
         supply_source_names: vec!["V1".to_owned()],
         temperatures_c: vec![27.0],
         full_matrix: true,
         nominal_voltage: Some(1.0),
         base_mode: CornerBaseMode::Op,
-        model_bindings: sealed.corner_model_bindings(&CORNERS, PointSections::NamedByProcess)?,
+        model_bindings: sealed.corner_model_bindings(ProcessCorner::TT, &section_sets())?,
         points: Vec::new(),
     };
     prepare_process_run_set(
@@ -156,7 +157,7 @@ fn each_corner_runs_the_verilog_a_its_own_section_binds() {
                 .into_iter()
                 .find(|(name, _)| name.eq_ignore_ascii_case("OUT"))
                 .expect("each point solves V(OUT)");
-            Some((point.process().to_ascii_uppercase(), value))
+            Some((point.sections().to_ascii_uppercase(), value))
         })
         .collect::<Vec<_>>();
     assert_eq!(solved.len(), 2, "{solved:?}");
@@ -227,7 +228,7 @@ fn preflight_refuses_exactly_the_corner_points_the_run_fails() {
         .flat_map(|refusal| refusal.tasks.iter().map(|task| task.label.clone()))
         .collect::<Vec<_>>();
     assert!(
-        refused.len() == 1 && refused[0].contains("SS"),
+        refused.len() == 1 && refused[0].split(" \u{b7} ").any(|part| part == "ss"),
         "only the ss point is refused: {refusals:#?}"
     );
     let run = run_prepared_declaration(snapshot, SavePolicy::RetainEngineProducedResults)

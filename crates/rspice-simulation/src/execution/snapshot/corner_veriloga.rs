@@ -1,4 +1,4 @@
-//! The model-library Verilog-A each process corner's deck installs.
+//! The model-library Verilog-A each choice of model sections' deck installs.
 //!
 //! A library's corner sections may bind one alias to a different source each:
 //! `amp` is `amp_tt.va` in `tt` and `amp_ss.va` in `ss`. The run's deck names
@@ -18,44 +18,45 @@ pub(super) fn directive_lines(deck: &str) -> std::collections::BTreeSet<String> 
 }
 
 /// The model-library runtimes the run's deck names for its reference model
-/// selection, and the ones each process corner's sections name instead.
+/// selection, and the ones each choice of sections a point reads names
+/// instead.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct CornerVerilogARuntimes {
     reference: PreparedVerilogARuntimeSet,
-    by_process: Vec<(ProcessCorner, PreparedVerilogARuntimeSet)>,
+    by_sections: Vec<(ModelSections, PreparedVerilogARuntimeSet)>,
 }
 
 impl CornerVerilogARuntimes {
     /// `reference` must be the model-library runtimes whose directives the
-    /// run's deck carries; `by_process` one set for every process a corner
-    /// contract of the run materializes.
+    /// run's deck carries; `by_sections` one set for every choice of sections
+    /// a corner contract of the run materializes.
     pub(crate) fn new(
         reference: PreparedVerilogARuntimeSet,
-        by_process: Vec<(ProcessCorner, PreparedVerilogARuntimeSet)>,
+        by_sections: Vec<(ModelSections, PreparedVerilogARuntimeSet)>,
     ) -> Self {
         Self {
             reference,
-            by_process,
+            by_sections,
         }
     }
 
     /// Every set a deck of the run may name a source from, beside the run's
     /// own.
     pub(super) fn sets(&self) -> impl Iterator<Item = &PreparedVerilogARuntimeSet> {
-        self.by_process.iter().map(|(_, set)| set)
+        self.by_sections.iter().map(|(_, set)| set)
     }
 
     /// Replace the reference sections' directives in a deck materialized for
-    /// `process` with that corner's own.
-    pub(super) fn bind_process(
+    /// `sections` with those sections' own.
+    pub(super) fn bind_sections(
         &self,
         deck: String,
-        process: ProcessCorner,
+        sections: &ModelSections,
     ) -> Result<String, PreparationError> {
         let corner = match self
-            .by_process
+            .by_sections
             .iter()
-            .find(|(candidate, _)| *candidate == process)
+            .find(|(candidate, _)| candidate == sections)
         {
             Some((_, corner)) => corner,
             None if self.reference.is_empty() => return Ok(deck),
@@ -63,8 +64,8 @@ impl CornerVerilogARuntimes {
                 return Err(PreparationError::new(
                     PreparationStage::ModelBindings,
                     format!(
-                        "The {} process corner's model-library Verilog-A was not prepared",
-                        process.short_name()
+                        "The model-library Verilog-A of the sections {} was not prepared",
+                        sections.words()
                     ),
                 ));
             }

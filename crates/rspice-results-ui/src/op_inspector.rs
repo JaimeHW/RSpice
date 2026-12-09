@@ -16,7 +16,7 @@ use rspice_results::operating_point::{
     DcOpResult, OperatingPointDeviceDetailEvidence, OperatingPointValue,
     report::{
         OperatingPointReportFacts, RetainedDeviceDetail as RetainedDetail, device_param_unit,
-        process_label, retained_detail_allows, signal_leaf,
+        retained_detail_allows, signal_leaf,
     },
 };
 use rspice_ui_kit::{
@@ -2457,9 +2457,9 @@ pub fn right_panel(
     if let Some(facts) = &evidence.facts {
         section_header(ui, "Conditions", None);
         let temperature = fmt_si_significant(facts.temperature_celsius, CELSIUS, 4);
-        let process = process_label(facts.process);
+        let sections = rspice_results::operating_point::report::sections_label(&facts.sections);
         let mut rows = vec![
-            ("Process", process.to_owned()),
+            ("Model sections", sections.to_owned()),
             ("Temperature", temperature),
         ];
         // A single-point solve has no sweep position to state.

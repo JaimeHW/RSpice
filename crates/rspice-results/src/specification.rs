@@ -32,8 +32,8 @@ pub enum SpecPointScope {
     AllPoints,
     /// The run's own reference point only.
     Nominal,
-    /// Named process corners only, matched case-insensitively against the
-    /// corner name the run set and the PDK section share.
+    /// Named corners only, matched case-insensitively against the name the
+    /// run set gave the corner, or the model sections a point read.
     SelectedCorners { corners: Vec<String> },
 }
 
@@ -48,9 +48,14 @@ impl SpecPointScope {
             Self::AllPoints => true,
             Self::Nominal => point.is_some_and(AnalysisResultPvtPoint::is_nominal),
             Self::SelectedCorners { corners } => point.is_some_and(|point| {
-                corners
-                    .iter()
-                    .any(|corner| corner.eq_ignore_ascii_case(point.process()))
+                corners.iter().any(|corner| {
+                    // A corner of several points names each `name · 125 °C`.
+                    point.corner().is_some_and(|name| {
+                        name.split(" \u{b7} ")
+                            .next()
+                            .is_some_and(|name| corner.eq_ignore_ascii_case(name))
+                    }) || corner.eq_ignore_ascii_case(point.sections())
+                })
             }),
         }
     }

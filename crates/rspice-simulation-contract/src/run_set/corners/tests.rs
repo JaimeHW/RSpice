@@ -127,25 +127,20 @@ fn a_corner_value_is_read_as_its_axis_reads_one() {
 
     let set = set_corner_value(&mut state, &corner, RunSetDimensionKind::Temperature, "125");
     assert!(set.was_adopted(), "{:?}", set.refusal);
-    let set = set_corner_value(
-        &mut state,
-        &corner,
-        RunSetDimensionKind::ProcessSection,
-        "ss",
-    );
+    let set = set_corner_value(&mut state, &corner, RunSetDimensionKind::ModelSection, "ss");
     assert!(set.was_adopted(), "{:?}", set.refusal);
     let held = state.corner(&corner).expect("the corner is held");
     let temperature = axis(&state, RunSetDimensionKind::Temperature);
-    let process = axis(&state, RunSetDimensionKind::ProcessSection);
+    let process = axis(&state, RunSetDimensionKind::ModelSection);
     assert_eq!(
         held.value_for(&temperature)
             .and_then(|value| value.canonical),
         Some(125.0)
     );
     assert_eq!(
-        held.value_for(&process).and_then(|value| value.canonical),
-        Some(1.0),
-        "a process section reads as the axis reads SS"
+        held.value_for(&process).map(|value| value.sections.clone()),
+        Some(vec!["ss".to_owned()]),
+        "a model section reads as the axis reads ss"
     );
 
     for (text, says) in [
@@ -290,11 +285,11 @@ fn two_temperatures() -> RunSetState {
     for dimension in &mut state.dimensions {
         dimension.enabled = matches!(
             dimension.kind(),
-            RunSetDimensionKind::ProcessSection | RunSetDimensionKind::Temperature
+            RunSetDimensionKind::ModelSection | RunSetDimensionKind::Temperature
         );
     }
     for (kind, text) in [
-        (RunSetDimensionKind::ProcessSection, "TT"),
+        (RunSetDimensionKind::ModelSection, "TT"),
         (RunSetDimensionKind::Temperature, "-40, 125"),
     ] {
         let id = axis(&state, kind);
@@ -313,7 +308,7 @@ fn two_temperatures() -> RunSetState {
 /// Add a corner named `name` that sets the process section to `section`.
 fn process_corner(state: &mut RunSetState, name: &str, section: &str) -> String {
     let id = add_corner(state, name);
-    let set = set_corner_value(state, &id, RunSetDimensionKind::ProcessSection, section);
+    let set = set_corner_value(state, &id, RunSetDimensionKind::ModelSection, section);
     assert!(set.was_adopted(), "{:?}", set.refusal);
     id
 }
@@ -340,7 +335,7 @@ fn corners_ss_tt_ff_cross_two_temperatures_as_ade_runs_them() {
         .map(|point| {
             (
                 point.corner.map(|corner| corner.name.as_str()),
-                coordinate(point, RunSetDimensionKind::ProcessSection),
+                coordinate(point, RunSetDimensionKind::ModelSection),
                 coordinate(point, RunSetDimensionKind::Temperature),
                 point.label(),
             )
@@ -515,15 +510,13 @@ fn a_section_only_a_corner_names_is_bound_for_the_run() {
             ReferencePoint::default(),
         )
         .expect("the run set projects");
+    let reads = |section: &str| {
+        rspice_vocabulary::product::ModelSections::chosen().with("models", &[section.to_owned()])
+    };
     assert!(
-        config
-            .process_corners
-            .contains(&rspice_vocabulary::product::ProcessCorner::FF)
-            && config
-                .process_corners
-                .contains(&rspice_vocabulary::product::ProcessCorner::TT),
+        config.section_sets.contains(&reads("ff")) && config.section_sets.contains(&reads("TT")),
         "{:?}",
-        config.process_corners
+        config.section_sets
     );
     assert_eq!(config.points.len(), 4);
 }
@@ -554,29 +547,53 @@ fn errors_on(
 fn a_corner_value_that_does_not_read_is_an_error_naming_the_corner() {
     let mut state = RunSetState::pvt_fixture();
     let hot = add_corner(&mut state, "hot");
-    let set = set_corner_value(&mut state, &hot, RunSetDimensionKind::ProcessSection, "SS");
+    let set = set_corner_value(&mut state, &hot, RunSetDimensionKind::ModelSection, "SS");
     assert!(set.was_adopted(), "{:?}", set.refusal);
-    let unchecked = RunSetTargets::unchecked();
-    assert_eq!(errors_on(&state, &unchecked, &hot), []);
+    let held = RunSetTargets {
+        model_files: Some(vec![ModelFileTarget {
+            name: "models".to_owned(),
+            sections: ["ss", "tt", "ff"].map(str::to_owned).to_vec(),
+        }]),
+        ..RunSetTargets::unchecked()
+    };
+    assert_eq!(errors_on(&state, &held, &hot), []);
 
-    let mut state = read_back_edited(&state, |stored| {
+    // A section the file does not hold is named with the corner.
+    let state = read_back_edited(&state, |stored| {
         stored["corners"][0]["values"][0]["value"] = "SX".into();
     });
-    let process = axis(&state, RunSetDimensionKind::ProcessSection);
+    let process = axis(&state, RunSetDimensionKind::ModelSection);
     let axis_name = state.dimension(&process).expect("the axis").name.clone();
-    let reason =
-        read_value("SX", RunSetDimensionKind::ProcessSection).expect_err("SX is no section");
-    let errors = errors_on(&state, &unchecked, &hot);
+    let errors = errors_on(&state, &held, &hot);
     assert_eq!(
         errors,
-        [("RUNSET-CORNER-VALUE", format!("hot: {axis_name}: {reason}"))]
+        [(
+            "RUNSET-CORNER-VALUE",
+            format!("hot: {axis_name}: models has no section SX.")
+        )]
+    );
+    // Where the caller cannot say what the file holds, the name is taken as
+    // written, and the run refuses it when it reads the file.
+    assert_eq!(errors_on(&state, &RunSetTargets::unchecked(), &hot), []);
+
+    // A value that names no section at all does not read anywhere.
+    let mut state = read_back_edited(&state, |stored| {
+        stored["corners"][0]["values"][0]["value"] = "+".into();
+    });
+    let errors = errors_on(&state, &RunSetTargets::unchecked(), &hot);
+    assert_eq!(
+        errors,
+        [(
+            "RUNSET-CORNER-VALUE",
+            format!("hot: {axis_name}: + names no section.")
+        )]
     );
     assert!(!validate(&state, 1).is_ready(), "the run set does not run");
 
     // Switched off, the corner makes no point, and its values are not read;
     // on a switched-off axis, the value does nothing and is not read either.
     state.corners[0].enabled = false;
-    assert_eq!(errors_on(&state, &unchecked, &hot), []);
+    assert_eq!(errors_on(&state, &held, &hot), []);
     state.corners[0].enabled = true;
     state
         .dimensions
@@ -584,7 +601,7 @@ fn a_corner_value_that_does_not_read_is_an_error_naming_the_corner() {
         .find(|axis| axis.id == process)
         .expect("the axis")
         .enabled = false;
-    assert_eq!(errors_on(&state, &unchecked, &hot), []);
+    assert_eq!(errors_on(&state, &held, &hot), []);
 }
 
 /// A unit the corner writes is held to what its axis's target takes, as the

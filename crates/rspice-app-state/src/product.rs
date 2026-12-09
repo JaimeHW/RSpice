@@ -9,7 +9,7 @@ pub use command::CommandId;
 #[cfg(any(test, feature = "test-support"))]
 pub use rspice_vocabulary::product::DerivedAnalysisIdentity;
 pub use rspice_vocabulary::product::{
-    AnalysisInstanceId, ContentDigest, DatasetBinding, DatasetId, DesignVariableId, ModelSourceId,
-    ObjectRevision, ProcessCorner, ProjectId, ResultDocumentId, RunId, SavedOutputId,
-    SimulationCampaignId, SimulationPlanId, TransactionId, VerificationEvidenceId,
+    AnalysisInstanceId, ContentDigest, DatasetBinding, DatasetId, DesignVariableId, ModelSections,
+    ModelSourceId, ObjectRevision, ProcessCorner, ProjectId, ResultDocumentId, RunId,
+    SavedOutputId, SimulationCampaignId, SimulationPlanId, TransactionId, VerificationEvidenceId,
 };

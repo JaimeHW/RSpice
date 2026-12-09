@@ -3,7 +3,7 @@ use crate::table::escape_csv_field as csv_field;
 use rspice_core::circuit::DeviceOpEntry;
 use rspice_results::operating_point::{
     DcOpResult,
-    report::{OperatingPointReportFacts, annotation_label, device_param_unit, process_label},
+    report::{OperatingPointReportFacts, annotation_label, device_param_unit},
 };
 
 /// Accumulates solve facts, retained DC values and selected device parameters.
@@ -31,7 +31,7 @@ impl OperatingPointReportCsv {
                 format!("{:.17e}", facts.temperature_celsius),
                 "degC",
             ),
-            ("process", process_label(facts.process).to_owned(), ""),
+            ("model_sections", facts.sections.clone(), ""),
             ("point_index", facts.point_index.to_string(), ""),
             ("point_count", facts.point_count.to_string(), ""),
             ("mna_nodes", facts.mna_nodes.to_string(), "count"),

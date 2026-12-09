@@ -47,11 +47,13 @@ pub(super) fn run_set_point_task_label(
         );
     }
     let mut label = format!(
-        "{original_label} \u{00b7} point {}/{} \u{00b7} {}",
+        "{original_label} \u{00b7} point {}/{}",
         point_index + 1,
         point_count,
-        point.process.short_name(),
     );
+    if !point.sections.is_chosen() {
+        label.push_str(&format!(" \u{00b7} {}", point.sections.words()));
+    }
     if let Some(voltage) = point.voltage {
         label.push_str(&format!(" \u{00b7} {voltage} V"));
     }
@@ -81,7 +83,6 @@ pub(super) fn expand_global_run_set_tasks(
     room: Option<RunSetRoom>,
     executable_netlist: &str,
     corner_veriloga: &CornerVerilogARuntimes,
-    reference_process: ProcessCorner,
     reference_temperature_celsius: f64,
     limits: rspice_core::ResourceLimits,
 ) -> Result<Vec<PreparedTask>, PreparationError> {
@@ -237,7 +238,6 @@ pub(super) fn expand_global_run_set_tasks(
                         && point_is_nominal(
                             point,
                             *nominal_supply_voltage,
-                            reference_process,
                             reference_temperature_celsius,
                         ),
                 )
@@ -259,7 +259,7 @@ pub(super) fn expand_global_run_set_tasks(
                 config.run_point = OpRunPointContext {
                     index: point_index,
                     count: pvt_points.len(),
-                    process: point.process,
+                    sections: point.sections.clone(),
                     supply_voltage: point.voltage,
                     nominal_supply_voltage: *nominal_supply_voltage,
                     supply_source_names: point.supply_source_names.clone(),

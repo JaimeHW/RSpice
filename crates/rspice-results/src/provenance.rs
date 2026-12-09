@@ -30,10 +30,10 @@ pub enum AnalysisResultSourceDomain {
 ///
 /// `nominal` is decided where the run's reference point is known, not
 /// reconstructed later from the triple, because "nominal" means *this run's*
-/// reference process and temperature and not a fixed convention.
+/// reference temperature and sections and not a fixed convention.
 ///
 /// A run set that also sweeps a design variable or a source value solves
-/// several points that share one process, supply and temperature; the swept
+/// several points that share one choice of sections, supply and temperature; the swept
 /// values are what tell those points apart, so the record keeps them too.
 ///
 /// A point a named corner made keeps the name the run set gave it, which is
@@ -44,7 +44,9 @@ pub enum AnalysisResultSourceDomain {
 /// which together reproduce it.
 #[derive(Debug, Clone)]
 pub struct AnalysisResultPvtPoint {
-    process: String,
+    /// The model sections the point read in place of the test's own choice,
+    /// by name (`ss`, `ss, bjt_slow`): empty for the test's own choice.
+    sections: String,
     supply_voltage: Option<f64>,
     temperature_celsius: f64,
     corner_contract: Option<ContentDigest>,
@@ -147,7 +149,7 @@ impl AnalysisResultSweptValue {
 /// so this never has to answer for a NaN it produced itself.
 impl PartialEq for AnalysisResultPvtPoint {
     fn eq(&self, other: &Self) -> bool {
-        self.process == other.process
+        self.sections == other.sections
             && self.supply_voltage.map(f64::to_bits) == other.supply_voltage.map(f64::to_bits)
             && self.temperature_celsius.to_bits() == other.temperature_celsius.to_bits()
             && self.corner_contract == other.corner_contract
@@ -163,23 +165,25 @@ impl Eq for AnalysisResultPvtPoint {}
 impl AnalysisResultPvtPoint {
     /// Record one attributed point.
     ///
-    /// The process is stored under the name the deck, the PDK section and the
-    /// run set's process axis already agree on, because the executor's corner
-    /// enum sits above everything that has to persist where a result came from.
+    /// The sections are stored under the names the model files give them,
+    /// which is what every reader shows them by: empty for the sections the
+    /// test chooses.
     pub fn new(
-        process: impl Into<String>,
+        sections: impl Into<String>,
         supply_voltage: Option<f64>,
         temperature_celsius: f64,
         corner_contract: Option<ContentDigest>,
         nominal: bool,
     ) -> Result<Self, String> {
-        let process = process.into();
-        if process.trim().is_empty() {
-            return Err("attributed PVT point requires a process corner name".to_owned());
-        }
-        if process.chars().any(char::is_control) {
+        let sections = sections.into();
+        if sections != sections.trim() {
             return Err(format!(
-                "attributed PVT process corner contains a control character: {process:?}"
+                "attributed PVT point sections {sections:?} have surrounding spaces"
+            ));
+        }
+        if sections.chars().any(char::is_control) {
+            return Err(format!(
+                "attributed PVT point sections contain a control character: {sections:?}"
             ));
         }
         if !temperature_celsius.is_finite() {
@@ -189,7 +193,7 @@ impl AnalysisResultPvtPoint {
             return Err("attributed PVT point supply voltage must be finite".to_owned());
         }
         Ok(Self {
-            process,
+            sections,
             supply_voltage,
             temperature_celsius,
             corner_contract,
@@ -268,9 +272,11 @@ impl AnalysisResultPvtPoint {
         Ok(self)
     }
 
+    /// The model sections the point read in place of the test's own
+    /// choice, by name: empty for the test's own choice.
     #[must_use]
-    pub fn process(&self) -> &str {
-        &self.process
+    pub fn sections(&self) -> &str {
+        &self.sections
     }
 
     /// The design-variable and source values this point was solved at, in the
@@ -292,7 +298,7 @@ impl AnalysisResultPvtPoint {
         self.temperature_celsius
     }
 
-    /// Digest of the corner contract that bound this point's process models.
+    /// Digest of the corner contract that bound this point's model sections.
     /// A temperature-only axis has no contract to name.
     #[must_use]
     pub const fn corner_contract(&self) -> Option<ContentDigest> {
@@ -312,19 +318,25 @@ impl AnalysisResultPvtPoint {
         if let Some(corner) = &self.corner {
             return corner.clone();
         }
-        let mut label = self.process.clone();
-        if let Some(voltage) = self.supply_voltage {
-            label.push_str(&format!(" \u{00b7} {voltage} V"));
+        let mut words = Vec::new();
+        if !self.sections.is_empty() {
+            words.push(self.sections.clone());
         }
-        label.push_str(&format!(" \u{00b7} {} \u{00b0}C", self.temperature_celsius));
-        label
+        if let Some(voltage) = self.supply_voltage {
+            words.push(format!("{voltage} V"));
+        }
+        words.push(format!("{} \u{00b0}C", self.temperature_celsius));
+        words.join(" \u{00b7} ")
     }
 
     /// The point's values as a run's progress and task list spell them:
-    /// `SS, 0.9 V, 125 °C`, then each value it sweeps, `rload = 2k`.
+    /// `ss, 0.9 V, 125 °C`, then each value it sweeps, `rload = 2k`.
     #[must_use]
     pub fn words(&self) -> String {
-        let mut words = vec![self.process.to_ascii_uppercase()];
+        let mut words = Vec::new();
+        if !self.sections.is_empty() {
+            words.push(self.sections.clone());
+        }
         if let Some(volts) = self.supply_voltage {
             words.push(format!("{volts} V"));
         }

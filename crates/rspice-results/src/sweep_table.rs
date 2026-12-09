@@ -624,7 +624,7 @@ fn step_axes<W: AsRef<RetainedWaveform>>(points: &[&AnalysisResult<W>]) -> Vec<S
 }
 
 /// A PVT family's axes: the named corner where a member has one, the
-/// process corner, the temperature, the supply and each swept design value.
+/// model sections, the temperature, the supply and each swept design value.
 fn pvt_axes<W: AsRef<RetainedWaveform>>(members: &[&AnalysisResult<W>]) -> Vec<SweptAxis> {
     let points: Vec<Option<&AnalysisResultPvtPoint>> = members
         .iter()
@@ -657,12 +657,12 @@ fn pvt_axes<W: AsRef<RetainedWaveform>>(members: &[&AnalysisResult<W>]) -> Vec<S
     }
     axes.extend([
         SweptAxis {
-            name: if named { "process" } else { "corner" }.to_owned(),
+            name: "sections".to_owned(),
             unit: String::new(),
             values: points
                 .iter()
                 .map(|point| {
-                    SweptValue::Text(point.map_or_else(String::new, |p| p.process().to_owned()))
+                    SweptValue::Text(point.map_or_else(String::new, |p| p.sections().to_owned()))
                 })
                 .collect(),
         },

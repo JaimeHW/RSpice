@@ -146,6 +146,133 @@ fn a_file_with_no_tt_section_runs_the_section_its_row_picks() {
     );
 }
 
+/// A foundry file's five sections, none named `tt`, the diode's saturation
+/// current different in each.
+const FIVE: &str = "* One diode in five foundry sections.\n\
+                    .lib typical\n.model dx d(is=1e-14)\n.endl typical\n\
+                    .lib ff\n.model dx d(is=1e-12)\n.endl ff\n\
+                    .lib ss\n.model dx d(is=1e-16)\n.endl ss\n\
+                    .lib fs\n.model dx d(is=1e-13)\n.endl fs\n\
+                    .lib sf\n.model dx d(is=1e-15)\n.endl sf\n";
+
+/// Five corners, each naming one section of a foundry's file by the file's
+/// own name, run as one set from the project's test: each corner's point
+/// reads its own section's card, and Verify's Corners view names every
+/// corner.
+#[test]
+fn five_corners_naming_sections_of_one_file_run_as_one_set() {
+    use rspice_app_state::state::VerificationPage;
+    use rspice_app_state::workbench::workspace::Workspace;
+    use rspice_simulation_contract::run_set::{
+        RunSetAction, RunSetDimensionKind, RunSetState, dispatch,
+    };
+
+    let file = Scratch::new("foundry.lib", FIVE);
+    let mut e = Engineer::new_project("corners");
+    let name = e.add_model_file(&file.0).expect("the file is listed");
+    diode_on_its_anode(&mut e);
+    e.plan_measurement("va", ".MEAS TRAN va FIND V(a) AT=50n");
+
+    // One row for the file, run at `typical`, and five corners on it.
+    let corners = [
+        ("nominal", "typical", 1e-14),
+        ("fast", "ff", 1e-12),
+        ("slow", "ss", 1e-16),
+        ("fast_slow", "fs", 1e-13),
+        ("slow_fast", "sf", 1e-15),
+    ];
+    let run_set = &mut e.replay.app.state.model.sim_setup.run_set;
+    let apply = |run_set: &mut RunSetState, action: RunSetAction| {
+        let transaction = dispatch(run_set, action);
+        assert!(transaction.was_adopted(), "{:?}", transaction.receipt);
+    };
+    apply(
+        run_set,
+        RunSetAction::AddDimension(RunSetDimensionKind::ModelSection),
+    );
+    let row = run_set
+        .dimensions
+        .last()
+        .expect("the file's row")
+        .id
+        .clone();
+    for action in [
+        RunSetAction::SetTarget {
+            id: row.clone(),
+            text: name.clone(),
+        },
+        RunSetAction::Rename {
+            id: row.clone(),
+            name: name.clone(),
+        },
+        RunSetAction::SetValues {
+            id: row.clone(),
+            text: "typical".to_owned(),
+        },
+    ] {
+        apply(run_set, action);
+    }
+    for (corner, section, _) in corners {
+        apply(
+            run_set,
+            RunSetAction::AddCorner {
+                name: corner.to_owned(),
+            },
+        );
+        let id = run_set.corners.last().expect("the corner").id.clone();
+        apply(
+            run_set,
+            RunSetAction::SetCornerValue {
+                id,
+                dimension_id: row.clone(),
+                text: section.to_owned(),
+            },
+        );
+    }
+
+    let run = e.run();
+    for (corner, section, is) in corners {
+        let analysis = run
+            .analyses
+            .iter()
+            .find(|analysis| {
+                analysis
+                    .provenance
+                    .as_ref()
+                    .and_then(|provenance| provenance.pvt_point())
+                    .is_some_and(|point| point.corner() == Some(corner))
+            })
+            .unwrap_or_else(|| panic!("{corner} ran"));
+        let point = analysis
+            .provenance
+            .as_ref()
+            .and_then(|provenance| provenance.pvt_point())
+            .expect("attributed");
+        assert_eq!(point.sections(), section, "{corner} names its section");
+        let va = analysis
+            .measurements
+            .iter()
+            .find(|measurement| measurement.name.eq_ignore_ascii_case("va"))
+            .and_then(|measurement| measurement.value)
+            .unwrap_or_else(|| panic!("{corner} measured V(a)"));
+        assert!(
+            (va - anode(is)).abs() <= 1e-3,
+            "{corner} ({section}): V(a) {va} against {}",
+            anode(is)
+        );
+    }
+
+    e.replay.app.state.workbench.activate(Workspace::Verify);
+    e.replay.app.state.simulate.verification_page = VerificationPage::Corners;
+    let painted = e.painted();
+    for (corner, _, _) in corners {
+        assert!(
+            painted.lines().any(|line| line.trim() == corner),
+            "Verify's Corners view names {corner}:\n{painted}"
+        );
+    }
+}
+
 /// A model file whose include is not there is refused by its name and why,
 /// and the project neither holds nor lists it.
 #[test]

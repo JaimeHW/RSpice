@@ -18,9 +18,11 @@
 //!   is kept and does nothing until the axis is switched on.
 //! - A switched-off corner makes no point.
 //!
-//! The axis a value belongs to is named by its identity, so a model-file
-//! section axis, once the run set declares one, is one more axis a corner
-//! gives a value to.
+//! The axis a value belongs to is named by its identity, so a model file's
+//! row is one more axis a corner gives a value to. There a corner's value
+//! is a set of the file's sections, which a foundry corner often is
+//! (`typical`, `bjt_typical` and `diode_typical`); on every other row it is
+//! one value.
 //!
 //! A corner may also hold one trial of an earlier Monte Carlo run. Every
 //! point it makes draws that trial's statistical values, then takes the
@@ -31,8 +33,8 @@
 use serde::{Deserialize, Serialize};
 
 use super::{
-    MonteCarloSample, RunSetDimension, RunSetState, RunSetTargets, RunSetValue, WrittenValues,
-    read_value,
+    MonteCarloSample, RunSetDimension, RunSetDimensionKind, RunSetState, RunSetTargets,
+    RunSetValue, WrittenValues, read_sections, read_value,
 };
 
 /// One named corner of a run set.
@@ -96,6 +98,7 @@ impl From<StoredCorner> for RunSetCorner {
                         id: String::new(),
                         lexical: stored.value,
                         canonical: None,
+                        sections: Vec::new(),
                     },
                     axis: stored.axis,
                 })
@@ -165,7 +168,8 @@ impl RunSetCorner {
 
     /// Give `dimension` the value `text` writes, or clear the corner's value
     /// for it when `text` is blank; say why when it does not read, and keep
-    /// the value held.
+    /// the value held. On a model file's row the value is a set of the
+    /// file's sections, each spelled as the file spells it.
     pub(super) fn set_value(
         &mut self,
         dimension: &RunSetDimension,
@@ -177,25 +181,43 @@ impl RunSetCorner {
             self.forget_axis(&dimension.id);
             return Ok(());
         }
-        if text.contains([',', ';', '\n', '\t', ':']) {
-            return Err(format!(
-                "A corner gives {} one value; write one.",
-                dimension.name
-            ));
-        }
-        let canonical = read_value(text, dimension.kind())?;
-        if let Some((quantity, takes)) = targets.takes(&dimension.target) {
-            let written = WrittenValues::List {
-                values: vec![text.to_owned()],
-            };
-            if let Some(refusal) = written.disagreement(quantity, &takes) {
-                return Err(refusal);
+        let value = if dimension.kind() == RunSetDimensionKind::ModelSection {
+            let named = read_sections(text, dimension.kind());
+            if named.is_empty() {
+                return Err(format!("{text} names no section of {}.", dimension.name));
             }
-        }
-        let value = RunSetValue {
-            id: corner_value_id(&self.id, &dimension.id),
-            lexical: text.to_owned(),
-            canonical: Some(canonical),
+            let sections = match dimension.target.model_file() {
+                Some(file) => targets.sections_of(file, &named)?,
+                None => named,
+            };
+            RunSetValue {
+                id: corner_value_id(&self.id, &dimension.id),
+                lexical: sections.join(" + "),
+                canonical: None,
+                sections,
+            }
+        } else {
+            if text.contains([',', ';', '\n', '\t', ':']) {
+                return Err(format!(
+                    "A corner gives {} one value; write one.",
+                    dimension.name
+                ));
+            }
+            let canonical = read_value(text, dimension.kind())?;
+            if let Some((quantity, takes)) = targets.takes(&dimension.target) {
+                let written = WrittenValues::List {
+                    values: vec![text.to_owned()],
+                };
+                if let Some(refusal) = written.disagreement(quantity, &takes) {
+                    return Err(refusal);
+                }
+            }
+            RunSetValue {
+                id: corner_value_id(&self.id, &dimension.id),
+                lexical: text.to_owned(),
+                canonical: Some(canonical),
+                sections: Vec::new(),
+            }
         };
         match self
             .values
@@ -224,10 +246,14 @@ impl RunSetCorner {
     fn read(&mut self, dimensions: &[RunSetDimension]) {
         for value in &mut self.values {
             value.value.id = corner_value_id(&self.id, &value.axis);
-            value.value.canonical = dimensions
+            let kind = dimensions
                 .iter()
                 .find(|dimension| dimension.id == value.axis)
-                .and_then(|dimension| read_value(&value.value.lexical, dimension.kind()).ok());
+                .map(RunSetDimension::kind);
+            value.value.canonical =
+                kind.and_then(|kind| read_value(&value.value.lexical, kind).ok());
+            value.value.sections =
+                kind.map_or_else(Vec::new, |kind| read_sections(&value.value.lexical, kind));
         }
     }
 }

@@ -1,7 +1,7 @@
 //! Sweep configuration, bounded point preparation, and retained family assembly.
 
 use crate::error::ServiceRunError;
-use rspice_vocabulary::product::ProcessCorner;
+use rspice_vocabulary::product::ModelSections;
 
 mod config;
 mod corner_points;
@@ -26,7 +26,7 @@ pub use step_points::{
 /// this bounded transformation neither executes nor authorizes a run.
 pub fn expand_corner_pvt_points(
     config: &CornerRunConfig,
-) -> Result<Vec<(ProcessCorner, rspice_core::Value, rspice_core::Value)>, ServiceRunError> {
+) -> Result<Vec<(ModelSections, rspice_core::Value, rspice_core::Value)>, ServiceRunError> {
     corner_points::expand_corner_points(
         config,
         rspice_core::ResourceLimits::default().max_batch_runs,
@@ -34,7 +34,7 @@ pub fn expand_corner_pvt_points(
     .map(|points| {
         points
             .into_iter()
-            .map(|point| (point.process, point.voltage, point.temperature_c))
+            .map(|point| (point.sections, point.voltage, point.temperature_c))
             .collect()
     })
 }

@@ -26,11 +26,11 @@ pub use crate::analysis_run_at::AnalysisRunAt;
 
 /// The point a [`AnalysisRunAt::NominalPoint`] instance runs at.
 ///
-/// Two axes carry a reference the plan already owns — the process section and
-/// the temperature — and the point is the first resolved one that sits on both.
-/// Every other axis kind states no reference at all: a supply, parameter or
-/// source axis is a list of values its author ordered, and the first of them is
-/// the only baseline the declaration offers. So those axes are answered by
+/// One axis carries a reference the plan already owns — the temperature — and
+/// the point is the first resolved one that sits on it. Every other axis kind
+/// states no reference at all: a supply, parameter, source or model file's
+/// row is a list of values its author ordered, and the first of them is the
+/// only baseline the declaration offers. So those axes are answered by
 /// their own first declared value, which is what "the centre of the run set"
 /// means for a space that declares no centre.
 ///
@@ -55,10 +55,6 @@ fn point_is_reference(point: &RunSetPoint<'_>, reference: ReferencePoint) -> boo
         .coordinates
         .iter()
         .all(|(dimension, value)| match dimension.kind() {
-            RunSetDimensionKind::ProcessSection => value
-                .lexical
-                .trim()
-                .eq_ignore_ascii_case(reference.process.short_name()),
             RunSetDimensionKind::Temperature => value
                 .canonical
                 .is_some_and(|canonical| canonical == reference.temperature_celsius),

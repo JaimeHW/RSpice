@@ -11,7 +11,7 @@ use std::collections::hash_map::Entry;
 
 use serde::{Deserialize, Serialize};
 
-use super::{PROCESS_SECTIONS, RunSetDimensionKind, process_section_index};
+use super::RunSetDimensionKind;
 use crate::design_variable_quantity::{
     DesignVariableQuantity, NumberRefusal, quantity_written, read_number,
 };
@@ -59,9 +59,11 @@ impl WrittenValues {
         let Some(first) = entries.first() else {
             return Err(format!("An axis needs at least one value. {VALUES_SYNTAX}"));
         };
-        if !entries.iter().any(|entry| entry.contains(':')) {
+        if kind == RunSetDimensionKind::ModelSection
+            || !entries.iter().any(|entry| entry.contains(':'))
+        {
             for entry in &entries {
-                read_value(entry, kind)?;
+                read_point(entry, kind)?;
             }
             return Ok(Self::List {
                 values: entries.iter().map(|entry| (*entry).to_owned()).collect(),
@@ -170,6 +172,32 @@ impl WrittenValues {
     #[must_use]
     pub fn repeat(&self, kind: RunSetDimensionKind) -> Option<String> {
         match self {
+            // A set of sections is one value however it is spelled:
+            // `ff+typical` and `typical + FF` read the same sections.
+            Self::List { values } if kind == RunSetDimensionKind::ModelSection => {
+                let mut seen: Vec<(Vec<String>, &str)> = Vec::with_capacity(values.len());
+                values.iter().find_map(|value| {
+                    let later = value.trim();
+                    let mut set = section_names(later).ok()?;
+                    for name in &mut set {
+                        name.make_ascii_lowercase();
+                    }
+                    set.sort();
+                    set.dedup();
+                    match seen.iter().find(|(held, _)| *held == set) {
+                        None => {
+                            seen.push((set, later));
+                            None
+                        }
+                        Some((_, earlier)) if *earlier == later => {
+                            Some(format!("{later} is written twice; write each value once."))
+                        }
+                        Some((_, earlier)) => Some(format!(
+                            "{earlier} and {later} are the same sections; write each value once."
+                        )),
+                    }
+                })
+            }
             Self::List { values } => {
                 let mut seen: HashMap<u64, &str> = HashMap::with_capacity(values.len());
                 values.iter().find_map(|value| {
@@ -230,7 +258,12 @@ impl WrittenValues {
         match self {
             Self::List { values } => Ok(values
                 .iter()
-                .map(|value| (value.clone(), read_value(value, kind).ok()))
+                .map(|value| {
+                    let number = (kind != RunSetDimensionKind::ModelSection)
+                        .then(|| read_value(value, kind).ok())
+                        .flatten();
+                    (value.clone(), number)
+                })
                 .collect()),
             Self::Range { .. } => {
                 let range = self.read_range(kind)?;
@@ -337,22 +370,63 @@ impl ReadRange {
     }
 }
 
+/// The sections one value of a model file's row names, as written, or none
+/// where `kind` is another row's or the value does not read.
+#[must_use]
+pub fn read_sections(text: &str, kind: RunSetDimensionKind) -> Vec<String> {
+    if kind == RunSetDimensionKind::ModelSection {
+        section_names(text).unwrap_or_default()
+    } else {
+        Vec::new()
+    }
+}
+
+/// Whether one value of an axis of `kind` reads, or why it does not: to a
+/// number, or, on a model file's row, to the sections it names.
+pub(super) fn read_point(text: &str, kind: RunSetDimensionKind) -> Result<(), String> {
+    if kind == RunSetDimensionKind::ModelSection {
+        section_names(text).map(|_| ())
+    } else {
+        read_value(text, kind).map(|_| ())
+    }
+}
+
+/// The sections `text` names: one name, or several joined by `+`, commas or
+/// spaces (`typical + bjt_typical`), each once.
+fn section_names(text: &str) -> Result<Vec<String>, String> {
+    let mut names: Vec<String> = Vec::new();
+    for name in text
+        .split(|character: char| {
+            character == '+' || character == ',' || character == ';' || character.is_whitespace()
+        })
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+    {
+        if name
+            .chars()
+            .any(|character| matches!(character, '"' | '\'') || character.is_control())
+        {
+            return Err(format!("{name} is not a section name."));
+        }
+        if !names.iter().any(|held| held.eq_ignore_ascii_case(name)) {
+            names.push(name.to_owned());
+        }
+    }
+    if names.is_empty() {
+        return Err("An empty value is not a value.".to_owned());
+    }
+    Ok(names)
+}
+
 /// One value of an axis of `kind`, as the run reads it, or why it does not
-/// read.
+/// read. A model file's row reads to names, never to a number.
 pub fn read_value(text: &str, kind: RunSetDimensionKind) -> Result<f64, String> {
     let text = text.trim();
     if text.is_empty() {
         return Err("An empty value is not a value.".to_owned());
     }
     match kind {
-        RunSetDimensionKind::ProcessSection => process_section_index(text)
-            .map(|index| index as f64)
-            .ok_or_else(|| {
-                format!(
-                    "{text} is not a process section; write one of {}.",
-                    PROCESS_SECTIONS.join(", ")
-                )
-            }),
+        RunSetDimensionKind::ModelSection => Err(format!("{text} names a section, not a number.")),
         RunSetDimensionKind::Temperature => {
             let value = read_number(text, DesignVariableQuantity::Temperature)
                 .map_err(|refusal| refused(text, &refusal))?;
@@ -394,7 +468,7 @@ const fn quantity_of(kind: RunSetDimensionKind) -> Option<DesignVariableQuantity
         RunSetDimensionKind::Parameter
         | RunSetDimensionKind::Source
         | RunSetDimensionKind::InstanceParameter => Some(DesignVariableQuantity::Dimensionless),
-        RunSetDimensionKind::ProcessSection => None,
+        RunSetDimensionKind::ModelSection => None,
     }
 }
 

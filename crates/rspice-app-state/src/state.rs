@@ -199,9 +199,8 @@ pub use simulation::{
     FloquetSpectrumCertificateEvidence, OperatingPointAccuracyEvidence,
     OperatingPointHomotopyEvidence, OperatingPointInitialGuessEvidence,
     OperatingPointNodeInitializationEvidence, OperatingPointPreviousStateEvidence,
-    OperatingPointProcessEvidence, OperatingPointSaveDeviceEvidence,
-    OperatingPointTemperatureEvidence, PeriodicNoiseOutputQuantity, PssFloquetMultiplierEvidence,
-    PstbFloquetModeEvidence,
+    OperatingPointSaveDeviceEvidence, OperatingPointTemperatureEvidence,
+    PeriodicNoiseOutputQuantity, PssFloquetMultiplierEvidence, PstbFloquetModeEvidence,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use simulation::{SavedOutputAxis, SavedOutputBoundSource, SavedOutputSourceBindings};

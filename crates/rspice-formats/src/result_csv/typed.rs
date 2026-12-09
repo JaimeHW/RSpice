@@ -228,7 +228,7 @@ pub fn encode_typed_result_csv<W: AsRef<rspice_results::waveform::RetainedWavefo
             previous_state,
             run_point_index,
             run_point_count,
-            run_point_process,
+            run_point_sections,
             run_point_supply_voltage,
             run_point_nominal_supply_voltage,
         } => {
@@ -300,11 +300,7 @@ pub fn encode_typed_result_csv<W: AsRef<rspice_results::waveform::RetainedWavefo
                 ),
                 ("run_point_index", run_point_index.to_string(), "zero_based"),
                 ("run_point_count", run_point_count.to_string(), "count"),
-                (
-                    "run_point_process",
-                    serialized_enum_name(run_point_process),
-                    "",
-                ),
+                ("run_point_sections", run_point_sections.clone(), ""),
                 (
                     "run_point_supply_voltage",
                     run_point_supply_voltage

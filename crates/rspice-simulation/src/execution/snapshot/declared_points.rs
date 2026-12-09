@@ -24,7 +24,6 @@ pub(super) fn expand_temperature_run_point_tasks(
     temperature_task: &PreparedTask,
     contract: &TempRunConfig,
     executable_netlist: &str,
-    reference_process: ProcessCorner,
     reference_temperature_celsius: f64,
     limits: rspice_core::ResourceLimits,
 ) -> Result<Vec<PreparedTask>, PreparationError> {
@@ -42,8 +41,8 @@ pub(super) fn expand_temperature_run_point_tasks(
 
     let mut points = Vec::with_capacity(contract.temperatures_c.len());
     for temperature_celsius in contract.temperatures_c.iter().copied() {
-        let pvt = temperature_point(reference_process, temperature_celsius);
-        // A temperature point binds no process, so no corner's Verilog-A.
+        let pvt = temperature_point(temperature_celsius);
+        // A temperature point binds no sections, so no corner's Verilog-A.
         let (deck, nominal_supply_voltage) = prepare_pvt_point_source(
             executable_netlist,
             &pvt,
@@ -56,7 +55,6 @@ pub(super) fn expand_temperature_run_point_tasks(
             is_nominal: point_is_nominal(
                 &pvt,
                 nominal_supply_voltage,
-                reference_process,
                 reference_temperature_celsius,
             ),
             nominal_supply_voltage,
@@ -235,7 +233,7 @@ fn point_base_analysis_request(
                 run_point: OpRunPointContext {
                     index,
                     count,
-                    process: point.process,
+                    sections: point.sections.clone(),
                     supply_voltage: point.voltage,
                     nominal_supply_voltage,
                     supply_source_names: point.supply_source_names.clone(),

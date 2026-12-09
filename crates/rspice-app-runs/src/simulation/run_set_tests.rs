@@ -65,7 +65,7 @@ fn exclude(state: &mut RunSetState, key: &str) {
 #[test]
 fn a_filtered_space_reaches_the_executor_as_the_points_it_resolved() {
     let mut state = bound_default();
-    set_values(&mut state, RunSetDimensionKind::ProcessSection, "TT\nSS");
+    set_values(&mut state, RunSetDimensionKind::ModelSection, "TT\nSS");
     set_values(&mut state, RunSetDimensionKind::Supply, "0.9\n1.1");
     set_values(&mut state, RunSetDimensionKind::Temperature, "-40\n125");
     let key = key_of(&state, 5);
@@ -85,7 +85,7 @@ fn a_filtered_space_reaches_the_executor_as_the_points_it_resolved() {
             point.label(),
             format!(
                 "{} · {} V · {} °C",
-                spec.process.short_name(),
+                spec.sections.words(),
                 spec.voltage,
                 spec.temperature_celsius
             )
@@ -96,10 +96,7 @@ fn a_filtered_space_reaches_the_executor_as_the_points_it_resolved() {
     // return exactly that list, not the matrix the axes would rebuild.
     let expanded = rspice_simulation::sweeps::expand_corner_pvt_points(
         &rspice_simulation::sweeps::CornerRunConfig {
-            process_corners: vec![
-                rspice_vocabulary::product::ProcessCorner::TT,
-                rspice_vocabulary::product::ProcessCorner::SS,
-            ],
+            section_sets: config.section_sets.clone(),
             voltages: config.voltages.clone(),
             temperatures_c: config.temperatures.clone(),
             full_matrix: true,
@@ -107,7 +104,7 @@ fn a_filtered_space_reaches_the_executor_as_the_points_it_resolved() {
                 .points
                 .iter()
                 .map(|point| rspice_simulation::sweeps::CornerPoint {
-                    process: point.process,
+                    sections: point.sections.clone(),
                     voltage: point.voltage,
                     temperature_c: point.temperature_celsius,
                 })

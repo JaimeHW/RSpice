@@ -4,7 +4,13 @@ use super::*;
 use crate::analysis_kind::AnalysisKind;
 use crate::analysis_run_at::AnalysisRunAt;
 use crate::corner_config::CornerBaseAnalysis;
-use rspice_vocabulary::product::ProcessCorner;
+use rspice_vocabulary::product::{ModelSections, ProcessCorner};
+
+/// The sections a point reads that names `section` of the fixture's model
+/// file.
+fn reads(section: &str) -> ModelSections {
+    ModelSections::chosen().with("models", &[section.to_owned()])
+}
 
 fn reference() -> ReferencePoint {
     ReferencePoint {
@@ -119,11 +125,7 @@ fn plan_aware_validation_refuses_an_empty_plan_without_inventing_a_task() {
 #[test]
 fn a_cartesian_space_multiplies_every_enabled_axis() {
     let mut state = bound_default();
-    set_values(
-        &mut state,
-        RunSetDimensionKind::ProcessSection,
-        "TT\nSS\nFF",
-    );
+    set_values(&mut state, RunSetDimensionKind::ModelSection, "TT\nSS\nFF");
 
     let validation = validate(&state, 2);
     assert!(validation.is_ready(), "{:?}", validation.errors);
@@ -149,7 +151,7 @@ fn a_cartesian_space_multiplies_every_enabled_axis() {
 #[test]
 fn a_zipped_space_refuses_unequal_non_scalar_lengths_instead_of_cycling() {
     let mut state = bound_default();
-    set_values(&mut state, RunSetDimensionKind::ProcessSection, "TT\nSS");
+    set_values(&mut state, RunSetDimensionKind::ModelSection, "TT\nSS");
     let transaction = dispatch(
         &mut state,
         RunSetAction::SetComposition(RunSetComposition {
@@ -175,11 +177,7 @@ fn a_zipped_space_refuses_unequal_non_scalar_lengths_instead_of_cycling() {
 
     // Equal non-scalar lengths pair index by index, and a scalar axis is
     // shared by every point rather than being cycled.
-    set_values(
-        &mut state,
-        RunSetDimensionKind::ProcessSection,
-        "TT\nSS\nFF",
-    );
+    set_values(&mut state, RunSetDimensionKind::ModelSection, "TT\nSS\nFF");
     set_values(&mut state, RunSetDimensionKind::Supply, "1.0");
     let validation = validate(&state, 1);
     assert!(validation.is_ready(), "{:?}", validation.errors);
@@ -198,7 +196,7 @@ fn a_zipped_space_refuses_unequal_non_scalar_lengths_instead_of_cycling() {
 fn a_shorter_paired_row_is_refused_at_itself_naming_the_row_it_must_match() {
     let mut state = bound_default();
     state.composition = state.composition.with_mode(RunSetCompositionMode::Zipped);
-    set_values(&mut state, RunSetDimensionKind::ProcessSection, "TT\nSS");
+    set_values(&mut state, RunSetDimensionKind::ModelSection, "TT\nSS");
     set_values(&mut state, RunSetDimensionKind::Supply, "1.0");
     let temperature = state
         .enabled_dimension_of(RunSetDimensionKind::Temperature)
@@ -206,7 +204,7 @@ fn a_shorter_paired_row_is_refused_at_itself_naming_the_row_it_must_match() {
         .name
         .clone();
     let process = state
-        .enabled_dimension_of(RunSetDimensionKind::ProcessSection)
+        .enabled_dimension_of(RunSetDimensionKind::ModelSection)
         .expect("the fixture declares a process axis");
     let (process_id, process_name) = (process.id.clone(), process.name.clone());
 
@@ -235,11 +233,7 @@ fn a_shorter_paired_row_is_refused_at_itself_naming_the_row_it_must_match() {
     );
     assert_eq!(refusals[0].short, Some("paired rows don't match"));
 
-    set_values(
-        &mut state,
-        RunSetDimensionKind::ProcessSection,
-        "TT\nSS\nFF",
-    );
+    set_values(&mut state, RunSetDimensionKind::ModelSection, "TT\nSS\nFF");
     assert!(validate(&state, 1).is_ready());
 }
 
@@ -586,22 +580,68 @@ fn a_restored_snapshot_is_the_declaration_again_and_keeps_the_receipt_log() {
     );
 }
 
+/// Each model file takes a row of its own, and one file is stepped by one
+/// row: a second row switched on for the same file, however it is spelled,
+/// is refused on that row; a row for another file is not.
 #[test]
-fn a_disabled_process_axis_is_still_declared_and_cannot_be_added_twice() {
-    let mut state = RunSetState::pvt_fixture();
-    enable(&mut state, RunSetDimensionKind::ProcessSection, false);
-
+fn a_model_file_is_stepped_by_one_row_and_each_file_may_have_one() {
+    let mut state = RunSetState::pvt_fixture_off();
+    enable(&mut state, RunSetDimensionKind::ModelSection, true);
     assert!(
         state
-            .enabled_dimension_of(RunSetDimensionKind::ProcessSection)
-            .is_none()
-    );
-    assert!(
-        !state
             .addable_kinds()
-            .contains(&RunSetDimensionKind::ProcessSection),
-        "a disabled dimension is declared; adding a second would be two owners"
+            .contains(&RunSetDimensionKind::ModelSection),
+        "a row for another file can always be added"
     );
+    let row_for = |state: &mut RunSetState, file: &str| -> String {
+        let add = dispatch(
+            state,
+            RunSetAction::AddDimension(RunSetDimensionKind::ModelSection),
+        );
+        assert!(add.was_adopted(), "{:?}", add.receipt);
+        let row = state.dimensions.last_mut().expect("the added row");
+        row.target = AxisTarget::ModelFile {
+            file: Some(file.to_owned()),
+        };
+        row.set_values("tt, ss").expect("the sections read");
+        row.id.clone()
+    };
+    let vendor = row_for(&mut state, "vendor");
+    assert!(
+        validate(&state, 1).is_ready(),
+        "{:?}",
+        validate(&state, 1).errors
+    );
+    assert_eq!(validate(&state, 1).forecast.point_count, 6);
+
+    let again = row_for(&mut state, "MODELS");
+    let validation = validate(&state, 1);
+    assert!(!validation.is_ready());
+    let collisions = validation
+        .errors
+        .iter()
+        .filter(|error| error.id == "RUNSET-AUTHORITY-COLLISION")
+        .map(|error| (error.dimension_id.clone(), error.message.clone()))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        collisions,
+        [(
+            Some(again.clone()),
+            "More than one enabled row sets the sections of MODELS; keep one.".to_owned()
+        )]
+    );
+    assert_ne!(again, vendor);
+
+    // Switched off, the second row is still declared and steps nothing.
+    let off = dispatch(
+        &mut state,
+        RunSetAction::SetEnabled {
+            id: again,
+            enabled: false,
+        },
+    );
+    assert!(off.was_adopted(), "{:?}", off.receipt);
+    assert!(validate(&state, 1).is_ready());
 }
 
 #[test]
@@ -733,7 +773,7 @@ fn absolute_source_and_supply_axes_cannot_own_the_same_source() {
 #[test]
 fn every_declared_axis_reaches_the_corner_configuration_it_binds() {
     let mut state = bound_default();
-    set_values(&mut state, RunSetDimensionKind::ProcessSection, "TT\nSS");
+    set_values(&mut state, RunSetDimensionKind::ModelSection, "TT\nSS");
     set_values(&mut state, RunSetDimensionKind::Supply, "0.9\n1.1");
     set_values(&mut state, RunSetDimensionKind::Temperature, "-40\n125");
 
@@ -741,10 +781,7 @@ fn every_declared_axis_reaches_the_corner_configuration_it_binds() {
         .to_corner_config(CornerBaseAnalysis::Transient, reference())
         .expect("a validating run set is executable");
 
-    assert_eq!(
-        config.process_corners,
-        vec![ProcessCorner::TT, ProcessCorner::SS]
-    );
+    assert_eq!(config.section_sets, vec![reads("TT"), reads("SS")]);
     assert_eq!(config.voltages, vec![0.9, 1.1]);
     assert_eq!(config.temperatures, vec![-40.0, 125.0]);
     assert!(config.full_matrix);
@@ -754,7 +791,7 @@ fn every_declared_axis_reaches_the_corner_configuration_it_binds() {
 #[test]
 fn an_undeclared_axis_resolves_to_the_plan_reference_rather_than_a_constant() {
     let mut state = RunSetState::pvt_fixture();
-    enable(&mut state, RunSetDimensionKind::ProcessSection, false);
+    enable(&mut state, RunSetDimensionKind::ModelSection, false);
     enable(&mut state, RunSetDimensionKind::Supply, false);
     enable(&mut state, RunSetDimensionKind::Temperature, false);
 
@@ -768,7 +805,7 @@ fn an_undeclared_axis_resolves_to_the_plan_reference_rather_than_a_constant() {
         )
         .expect("an empty space is one point, not an error");
 
-    assert_eq!(config.process_corners, vec![ProcessCorner::FF]);
+    assert_eq!(config.section_sets, vec![ModelSections::chosen()]);
     assert_eq!(config.temperatures, vec![-55.0]);
     assert_eq!(
         config.voltages,
@@ -959,7 +996,7 @@ fn an_exclusion_the_space_outgrew_is_reported_by_identity_and_never_dropped() {
 #[test]
 fn a_run_set_with_every_point_excluded_is_refused() {
     let mut state = RunSetState::pvt_fixture();
-    set_values(&mut state, RunSetDimensionKind::ProcessSection, "TT");
+    set_values(&mut state, RunSetDimensionKind::ModelSection, "TT");
     set_values(&mut state, RunSetDimensionKind::Supply, "1.0");
     set_values(&mut state, RunSetDimensionKind::Temperature, "25");
     let key = key_of(&state, 0);
@@ -1019,7 +1056,7 @@ fn a_restored_snapshot_includes_an_excluded_point_and_the_composition_it_changed
 #[test]
 fn a_filtered_space_narrows_its_axes_to_the_values_its_points_still_use() {
     let mut state = bound_default();
-    set_values(&mut state, RunSetDimensionKind::ProcessSection, "TT\nSS");
+    set_values(&mut state, RunSetDimensionKind::ModelSection, "TT\nSS");
     set_values(&mut state, RunSetDimensionKind::Supply, "1.0");
     set_values(&mut state, RunSetDimensionKind::Temperature, "25\n125");
 
@@ -1034,16 +1071,16 @@ fn a_filtered_space_narrows_its_axes_to_the_values_its_points_still_use() {
         .expect("a filtered space is executable");
     assert_eq!(config.points.len(), 2);
     assert_eq!(
-        config.process_corners,
-        vec![ProcessCorner::TT],
-        "a process no point uses must not demand a PDK section it never binds"
+        config.section_sets,
+        vec![reads("TT")],
+        "a section no point uses must not demand a PDK section it never binds"
     );
 }
 
 #[test]
 fn a_point_label_states_every_coordinate_with_its_unit() {
     let mut state = RunSetState::pvt_fixture();
-    set_values(&mut state, RunSetDimensionKind::ProcessSection, "TT");
+    set_values(&mut state, RunSetDimensionKind::ModelSection, "TT");
     set_values(&mut state, RunSetDimensionKind::Supply, "1.0");
     let points = resolve(&state).expect("the default space resolves");
 
@@ -1070,7 +1107,7 @@ fn plan_validation_accepts_spec_driven_analysis_across_active_pvt_axes() {
 #[test]
 fn plan_validation_accepts_periodic_analysis_composition() {
     let mut state = bound_default();
-    enable(&mut state, RunSetDimensionKind::ProcessSection, false);
+    enable(&mut state, RunSetDimensionKind::ModelSection, false);
     enable(&mut state, RunSetDimensionKind::Temperature, false);
 
     let validation = validate_for_plan(
@@ -1090,7 +1127,7 @@ fn plan_validation_accepts_periodic_analysis_composition() {
 #[test]
 fn the_declared_dimension_order_is_the_point_order() {
     let mut state = bound_default();
-    enable(&mut state, RunSetDimensionKind::ProcessSection, true);
+    enable(&mut state, RunSetDimensionKind::ModelSection, true);
     enable(&mut state, RunSetDimensionKind::Temperature, true);
     enable(&mut state, RunSetDimensionKind::Supply, false);
 
@@ -1104,11 +1141,11 @@ fn the_declared_dimension_order_is_the_point_order() {
     assert_eq!(
         &process_outermost[..3],
         &[
-            "SS · -40 °C".to_owned(),
-            "SS · 25 °C".to_owned(),
-            "SS · 125 °C".to_owned(),
+            "ss · -40 °C".to_owned(),
+            "ss · 25 °C".to_owned(),
+            "ss · 125 °C".to_owned(),
         ],
-        "the process axis is declared first, so it is the outer loop"
+        "the section row is declared first, so it is the outer loop"
     );
 
     // Move temperature ahead of process. The leaves are the same nine; the
@@ -1129,9 +1166,9 @@ fn the_declared_dimension_order_is_the_point_order() {
     assert_eq!(
         &temperature_outermost[..3],
         &[
-            "-40 °C · SS".to_owned(),
-            "-40 °C · TT".to_owned(),
-            "-40 °C · FF".to_owned(),
+            "-40 °C · ss".to_owned(),
+            "-40 °C · tt".to_owned(),
+            "-40 °C · ff".to_owned(),
         ],
         "moving an axis to the front makes it the outer loop"
     );

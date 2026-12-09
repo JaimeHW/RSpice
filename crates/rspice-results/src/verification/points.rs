@@ -35,8 +35,9 @@ pub enum PointSource {
 pub struct Point {
     /// The name the run set gave the point, where a named corner made it.
     pub corner: Option<String>,
-    /// The process corner, when the point names one.
-    pub process: Option<String>,
+    /// The model sections the point read in place of the test's own
+    /// choice, when it read any.
+    pub sections: Option<String>,
     /// The supply, when the run swept one.
     pub supply_voltage: Option<f64>,
     /// The temperature, when the point names one.
@@ -45,11 +46,11 @@ pub struct Point {
     pub swept_values: Vec<AnalysisResultSweptValue>,
     /// Whether this is the run's own reference point.
     pub nominal: bool,
-    /// The point named by what varies across the run: `SS 125 °C`, or by its
+    /// The point named by what varies across the run: `ss 125 °C`, or by its
     /// corner, `SS_hot`.
     pub label: String,
     /// Its corner and every coordinate the point has:
-    /// `SS_hot · SS · 1.62 V · 125 °C`.
+    /// `SS_hot · ss · 1.62 V · 125 °C`.
     pub detail: String,
     pub source: PointSource,
 }
@@ -60,7 +61,8 @@ pub enum PointAxis {
     /// The named corner that made the point; first wherever a point of the
     /// run has one.
     Corner,
-    Process,
+    /// The model sections a point read.
+    Sections,
     Supply,
     Temperature,
     /// A design variable or source the run set swept, or the target of a
@@ -241,7 +243,7 @@ impl MemberKey {
 enum PointKey {
     Deck,
     Attributed {
-        process: String,
+        sections: String,
         supply_voltage: Option<u64>,
         temperature_celsius: u64,
         corner_contract: Option<ContentDigest>,
@@ -263,7 +265,7 @@ impl PointKey {
     fn attributed(record: &AnalysisResultPvtPoint) -> Self {
         if record.trial().is_some() {
             return Self::Attributed {
-                process: record.process().to_owned(),
+                sections: record.sections().to_owned(),
                 supply_voltage: record.supply_voltage().map(f64::to_bits),
                 temperature_celsius: record.temperature_celsius().to_bits(),
                 corner_contract: record.corner_contract(),
@@ -273,7 +275,7 @@ impl PointKey {
             };
         }
         Self::Attributed {
-            process: record.process().to_owned(),
+            sections: record.sections().to_owned(),
             supply_voltage: record.supply_voltage().map(f64::to_bits),
             temperature_celsius: record.temperature_celsius().to_bits(),
             corner_contract: record.corner_contract(),
@@ -330,7 +332,7 @@ fn family_points<W>(analysis: &AnalysisResult<W>) -> Vec<(MemberKey, PointKey, P
 fn deck_point() -> Point {
     Point {
         corner: None,
-        process: None,
+        sections: None,
         supply_voltage: None,
         temperature_celsius: None,
         swept_values: Vec::new(),
@@ -344,7 +346,7 @@ fn deck_point() -> Point {
 fn attributed_point(record: &AnalysisResultPvtPoint) -> Point {
     let mut point = Point {
         corner: record.drawn_at().map(str::to_owned),
-        process: Some(record.process().to_owned()),
+        sections: Some(record.sections().to_owned()).filter(|sections| !sections.is_empty()),
         supply_voltage: record.supply_voltage(),
         temperature_celsius: Some(record.temperature_celsius()),
         swept_values: record.swept_values().to_vec(),
@@ -358,13 +360,14 @@ fn attributed_point(record: &AnalysisResultPvtPoint) -> Point {
 }
 
 /// A corner member, read from the label the executor writes,
-/// `{process}_{volts}V_{celsius}C`; a label in any other shape names the
-/// point by itself, with the family's temperature for it.
+/// `{sections}_{volts}V_{celsius}C`, or `{volts}V_{celsius}C` for the
+/// sections the test chooses; a label in any other shape names the point by
+/// itself, with the family's temperature for it.
 fn corner_point(member: &FamilyMemberId, label: &str, temperature: Option<f64>) -> Point {
     let parsed = parse_corner_label(label);
     let mut point = Point {
         corner: None,
-        process: parsed.as_ref().map(|corner| corner.0.clone()),
+        sections: parsed.as_ref().and_then(|corner| corner.0.clone()),
         supply_voltage: parsed.as_ref().map(|corner| corner.1),
         temperature_celsius: parsed.as_ref().map(|corner| corner.2).or(temperature),
         swept_values: Vec::new(),
@@ -381,13 +384,16 @@ fn corner_point(member: &FamilyMemberId, label: &str, temperature: Option<f64>) 
     point
 }
 
-fn parse_corner_label(label: &str) -> Option<(String, f64, f64)> {
+fn parse_corner_label(label: &str) -> Option<(Option<String>, f64, f64)> {
     let mut parts = label.rsplitn(3, '_');
     let temperature = parts.next()?.strip_suffix('C')?.parse::<f64>().ok()?;
     let voltage = parts.next()?.strip_suffix('V')?.parse::<f64>().ok()?;
-    let process = parts.next()?.trim();
-    (!process.is_empty() && temperature.is_finite() && voltage.is_finite())
-        .then(|| (process.to_owned(), voltage, temperature))
+    let sections = parts
+        .next()
+        .map(str::trim)
+        .filter(|sections| !sections.is_empty())
+        .map(str::to_owned);
+    (temperature.is_finite() && voltage.is_finite()).then_some((sections, voltage, temperature))
 }
 
 /// A sweep member: a temperature when the family swept `TEMP`, otherwise the
@@ -396,7 +402,7 @@ fn sweep_point(member: &FamilyMemberId, target: &str, value: f64) -> Point {
     let temperature = target.eq_ignore_ascii_case(TEMPERATURE_TARGET);
     let mut point = Point {
         corner: None,
-        process: None,
+        sections: None,
         supply_voltage: None,
         temperature_celsius: temperature.then_some(value),
         swept_values: if temperature {
@@ -423,8 +429,8 @@ fn number(value: f64) -> String {
     format!("{rounded}").replace('-', "\u{2212}")
 }
 
-fn process_text(point: &Point) -> Option<String> {
-    point.process.clone()
+fn sections_text(point: &Point) -> Option<String> {
+    point.sections.clone()
 }
 
 fn supply_text(point: &Point) -> Option<String> {
@@ -446,7 +452,7 @@ fn swept_text(value: &AnalysisResultSweptValue) -> String {
 fn full_label(point: &Point) -> String {
     let mut parts = [
         point.corner.clone(),
-        process_text(point),
+        sections_text(point),
         supply_text(point),
         temperature_text(point),
     ]
@@ -458,7 +464,7 @@ fn full_label(point: &Point) -> String {
 }
 
 /// A point's head: only the coordinates that vary across the run, and the
-/// process alone when nothing does.
+/// sections alone when nothing does.
 fn short_label(point: &Point, axes: &[PointAxis]) -> String {
     if point.source == PointSource::Deck {
         return "Deck".to_owned();
@@ -467,7 +473,7 @@ fn short_label(point: &Point, axes: &[PointAxis]) -> String {
         return corner.clone();
     }
     if let PointSource::Member(FamilyMemberId::Corner { label, .. }) = &point.source
-        && point.process.is_none()
+        && point.sections.is_none()
     {
         return label.clone();
     }
@@ -475,7 +481,7 @@ fn short_label(point: &Point, axes: &[PointAxis]) -> String {
         .iter()
         .filter_map(|axis| match axis {
             PointAxis::Corner => point.corner.clone(),
-            PointAxis::Process => process_text(point),
+            PointAxis::Sections => sections_text(point),
             PointAxis::Supply => supply_text(point),
             PointAxis::Temperature => temperature_text(point),
             PointAxis::Swept { axis, name } => point
@@ -486,7 +492,7 @@ fn short_label(point: &Point, axes: &[PointAxis]) -> String {
         })
         .collect::<Vec<_>>();
     if parts.is_empty() {
-        process_text(point).unwrap_or_else(|| point.detail.clone())
+        sections_text(point).unwrap_or_else(|| point.detail.clone())
     } else {
         parts.join(" ")
     }
@@ -509,8 +515,8 @@ fn varying_axes(points: &[Point]) -> Vec<PointAxis> {
     if varies(points.iter().map(|point| point.corner.clone())) {
         axes.push(PointAxis::Corner);
     }
-    if varies(points.iter().map(|point| point.process.clone())) {
-        axes.push(PointAxis::Process);
+    if varies(points.iter().map(|point| point.sections.clone())) {
+        axes.push(PointAxis::Sections);
     }
     if varies(
         points

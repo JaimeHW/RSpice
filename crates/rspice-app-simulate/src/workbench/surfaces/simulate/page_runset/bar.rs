@@ -50,8 +50,8 @@ pub(crate) struct BarPresses {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum AddRow {
     Temperature,
-    /// The process section the model files are read at.
-    ModelSection,
+    /// The sections of the model file of this name.
+    ModelFile(String),
     /// The test's variable of this name.
     Variable(String),
     /// The design's independent source of this name.
@@ -306,16 +306,35 @@ fn add_menu(ui: &mut Ui, cx: &Cx<'_, SimulateFeature>) -> Option<AddRow> {
         .response
         .menu_row_reason("The design places no independent source.");
     });
-    if ui
-        .add_enabled(
-            addable.contains(&RunSetDimensionKind::ProcessSection),
-            egui::Button::new("Model section"),
-        )
-        .menu_row_reason("There is a model section row already.")
-        .clicked()
-    {
-        picked = Some(AddRow::ModelSection);
-    }
+    // One row per model file: each steps the sections of its own file.
+    let files = cx
+        .model
+        .files_read()
+        .into_iter()
+        .map(|library| library.name.clone())
+        .filter(|file| !cx.model.plan_model_sections(file).is_empty())
+        .collect::<Vec<_>>();
+    ui.add_enabled_ui(!files.is_empty(), |ui| {
+        menu_button(ui, "Model sections\u{2026}", |ui| {
+            for file in &files {
+                let has_row = state.dimensions.iter().any(|dimension| {
+                    dimension
+                        .target
+                        .model_file()
+                        .is_some_and(|held| held.eq_ignore_ascii_case(file))
+                });
+                if ui
+                    .add_enabled(!has_row, egui::Button::new(file.as_str()))
+                    .menu_row_reason(format!("{file} has a row."))
+                    .clicked()
+                {
+                    picked = Some(AddRow::ModelFile(file.clone()));
+                }
+            }
+        })
+        .response
+        .menu_row_reason("The test reads no model file with sections.");
+    });
     picked
 }
 
@@ -478,12 +497,12 @@ pub(super) fn apply(ctx: &egui::Context, cx: &mut Cx<'_, SimulateFeature>, press
 
 /// Add `row` after the last row, named after what it sets, and select it,
 /// as one step of Undo. A variable's row starts at the variable's value
-/// where that is a number; a model section's row is named after the model
-/// file when the test reads one.
+/// where that is a number; a model file's row is named after the file and
+/// starts at every section the file declares.
 pub(super) fn add_row(cx: &mut Cx<'_, SimulateFeature>, row: AddRow) {
     let kind = match &row {
         AddRow::Temperature => RunSetDimensionKind::Temperature,
-        AddRow::ModelSection => RunSetDimensionKind::ProcessSection,
+        AddRow::ModelFile(_) => RunSetDimensionKind::ModelSection,
         AddRow::Variable(_) => RunSetDimensionKind::Parameter,
         AddRow::Source(_) => RunSetDimensionKind::Source,
         AddRow::Supply(_) => RunSetDimensionKind::Supply,
@@ -497,11 +516,10 @@ pub(super) fn add_row(cx: &mut Cx<'_, SimulateFeature>, row: AddRow) {
         _ => None,
     };
     let name = match &row {
-        AddRow::Variable(name) | AddRow::Source(name) | AddRow::Supply(name) => Some(name.clone()),
-        AddRow::ModelSection => Some(match cx.model.files_read().as_slice() {
-            [only] => only.name.clone(),
-            _ => "Model section".to_owned(),
-        }),
+        AddRow::Variable(name)
+        | AddRow::Source(name)
+        | AddRow::Supply(name)
+        | AddRow::ModelFile(name) => Some(name.clone()),
         AddRow::Temperature => None,
     };
     let mut added = None;
@@ -513,7 +531,11 @@ pub(super) fn add_row(cx: &mut Cx<'_, SimulateFeature>, row: AddRow) {
             .last()
             .map(|dimension| dimension.id.clone())
             .ok_or_else(|| "No row was added.".to_owned())?;
-        if let AddRow::Variable(target) | AddRow::Source(target) | AddRow::Supply(target) = &row {
+        if let AddRow::Variable(target)
+        | AddRow::Source(target)
+        | AddRow::Supply(target)
+        | AddRow::ModelFile(target) = &row
+        {
             edit.apply(RunSetAction::SetTarget {
                 id: id.clone(),
                 text: target.clone(),

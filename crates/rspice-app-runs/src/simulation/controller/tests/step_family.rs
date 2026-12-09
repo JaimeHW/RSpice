@@ -304,7 +304,7 @@ fn a_temperature_point_is_nominal_only_at_the_reference_temperature() {
             .unwrap_or_else(|| panic!("{} is attributed to no PVT point", curve.label));
         assert_eq!(point.temperature_celsius(), temp, "{}", curve.label);
         assert_eq!(point.is_nominal(), nominal, "{}", curve.label);
-        assert_eq!(point.process(), "TT", "{}", curve.label);
+        assert_eq!(point.sections(), "", "{}", curve.label);
         assert_eq!(point.supply_voltage(), None, "{}", curve.label);
         assert_eq!(point.corner_contract(), None, "{}", curve.label);
     }

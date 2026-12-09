@@ -143,6 +143,78 @@ fn corner_lib_sections_override_a_nominal_the_deck_defines() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Five corners named by a foundry file's own sections, none of them `tt`
+/// (GF180 names its typical section `typical`), run as one set: each corner
+/// reads its section and no other.
+#[test]
+fn five_corners_named_by_the_files_own_sections_run_as_one_set() {
+    // Own top-level dir: the sibling tests remove the shared pid-keyed
+    // directory when they finish, racing anything nested inside it.
+    let dir = std::env::temp_dir().join(format!("rspice_corner_foundry_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create test dir");
+    let sections = [
+        ("typical", "1k"),
+        ("ff", "500"),
+        ("ss", "3k"),
+        ("fs", "750"),
+        ("sf", "2k"),
+    ];
+    let mut library = String::from("* a foundry's sections\n");
+    for (section, rload) in sections {
+        library.push_str(&format!(
+            ".lib {section}\n.param rload={rload}\n.endl {section}\n"
+        ));
+    }
+    let lib = dir.join("foundry.lib");
+    std::fs::write(&lib, library).expect("write lib");
+    let deck = dir.join("divider.sp");
+    std::fs::write(
+        &deck,
+        "* divider\nv1 in 0 dc 10\nr1 in out 1k\nr2 out 0 {rload}\n.op\n.end\n",
+    )
+    .expect("write deck");
+
+    let out = dir.join("res.csv");
+    let output = Command::new(env!("CARGO_BIN_EXE_rspice"))
+        .args([
+            "--quiet",
+            "run",
+            deck.to_str().unwrap(),
+            "--corners",
+            "typical,ff,ss,fs,sf",
+            "--corner-lib",
+            lib.to_str().unwrap(),
+            "-o",
+            out.to_str().unwrap(),
+            "-f",
+            "csv",
+        ])
+        .output()
+        .expect("run rspice");
+    assert!(
+        output.status.success(),
+        "the set failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    for (section, rload) in [
+        ("typical", 1e3),
+        ("ff", 500.0),
+        ("ss", 3e3),
+        ("fs", 750.0),
+        ("sf", 2e3),
+    ] {
+        let v = read_op_voltage(&dir.join(format!("res.{section}.csv")), "V(OUT)");
+        let expected = 10.0 * rload / (1e3 + rload);
+        assert!(
+            (v - expected).abs() < 1e-6,
+            "{section}: V(out) {v}, its section gives {expected}"
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Parallel corner workers must produce byte-identical outputs to the
 /// serial sweep — corners are independent, only the scheduling changes.
 #[test]

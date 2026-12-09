@@ -101,13 +101,7 @@ pub(super) fn operating_point_payload(
             }),
         run_point_index: u64::try_from(config.run_point.index).unwrap_or(u64::MAX),
         run_point_count: u64::try_from(config.run_point.count).unwrap_or(u64::MAX),
-        run_point_process: match config.run_point.process {
-            rspice_vocabulary::product::ProcessCorner::TT => OperatingPointProcessEvidence::TT,
-            rspice_vocabulary::product::ProcessCorner::SS => OperatingPointProcessEvidence::SS,
-            rspice_vocabulary::product::ProcessCorner::FF => OperatingPointProcessEvidence::FF,
-            rspice_vocabulary::product::ProcessCorner::SF => OperatingPointProcessEvidence::SF,
-            rspice_vocabulary::product::ProcessCorner::FS => OperatingPointProcessEvidence::FS,
-        },
+        run_point_sections: config.run_point.sections.words(),
         run_point_supply_voltage: config.run_point.supply_voltage,
         run_point_nominal_supply_voltage: config.run_point.nominal_supply_voltage,
     }

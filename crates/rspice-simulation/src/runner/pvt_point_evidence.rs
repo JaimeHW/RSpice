@@ -96,8 +96,8 @@ pub(crate) fn run_hb_spec_with_op(deck: &str, spec: AnalysisSpec) -> super::Simu
 }
 
 /// The Verilog-A a declaration's decks name: the set the run's deck names,
-/// and the model-library runtimes a deck materialized for each process corner
-/// names in place of the reference sections'.
+/// and the model-library runtimes a deck materialized for each choice of
+/// sections names in place of the reference sections'.
 #[derive(Default)]
 pub(crate) struct DeclarationVerilogA {
     pub(crate) run: crate::veriloga::PreparedVerilogARuntimeSet,
@@ -105,7 +105,7 @@ pub(crate) struct DeclarationVerilogA {
 }
 
 /// Prepare an operating point over `deck`, whose Verilog-A is `veriloga`, run
-/// at every process corner of `contract` by the plan's run set, for a test to
+/// at every section set of `contract` by the plan's run set, for a test to
 /// inspect before it runs it.
 pub(crate) fn prepare_process_run_set(
     deck: &str,
@@ -117,17 +117,33 @@ pub(crate) fn prepare_process_run_set(
         RunSetDimension, RunSetDimensionKind, RunSetState, RunSetTargets,
     };
 
-    let sections = contract
-        .process_corners
+    // One row of the one file the contract's section sets name, stepping
+    // the sections each set names of it.
+    let file = contract
+        .section_sets
         .iter()
-        .map(|corner| corner.short_name())
+        .flat_map(|sections| sections.files())
+        .map(|file| file.file.clone())
+        .next()
+        .ok_or("the contract names no model file's sections")?;
+    let values = contract
+        .section_sets
+        .iter()
+        .filter_map(|sections| sections.of(&file))
+        .map(|sections| sections.join(" + "))
         .collect::<Vec<_>>();
+    let values = values.iter().map(String::as_str).collect::<Vec<_>>();
+    let mut dimension = RunSetDimension::new(
+        "dimension-sections",
+        RunSetDimensionKind::ModelSection,
+        &values,
+    );
+    dimension.target = rspice_simulation_contract::run_set::AxisTarget::ModelFile {
+        file: Some(file.clone()),
+    };
+    dimension.name = file;
     let state = RunSetState {
-        dimensions: vec![RunSetDimension::new(
-            "dimension-process",
-            RunSetDimensionKind::ProcessSection,
-            &sections,
-        )],
+        dimensions: vec![dimension],
         ..RunSetState::default()
     };
     prepare_declaration(

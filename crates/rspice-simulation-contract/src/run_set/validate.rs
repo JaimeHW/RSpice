@@ -162,6 +162,7 @@ pub fn validate_with_task_count(
     let mut source_authorities: Vec<(&str, String)> = Vec::new();
     let mut part_authorities: Vec<(&str, String, String)> = Vec::new();
     let mut supply_authorities: Vec<(&str, Vec<String>)> = Vec::new();
+    let mut file_authorities: Vec<(&str, String)> = Vec::new();
 
     for dimension in &state.dimensions {
         if dimension.id.trim().is_empty() || seen_dimension_ids.contains(&dimension.id.as_str()) {
@@ -222,6 +223,22 @@ pub fn validate_with_task_count(
             if dimension.kind() == RunSetDimensionKind::Supply {
                 supply_authorities.push((id, dimension.target.supply_sources().to_vec()));
             }
+            if let Some(file) = dimension.target.model_file() {
+                file_authorities.push((id, file.to_owned()));
+                // Each value names sections the file declares.
+                if let Some(reason) = dimension
+                    .values
+                    .iter()
+                    .filter(|value| value.reads())
+                    .find_map(|value| targets.sections_of(file, &value.sections).err())
+                {
+                    errors.push(RunSetError::about(
+                        "RUNSET-VALUE-SOURCE",
+                        &dimension.id,
+                        format!("{}: {reason}", dimension.name),
+                    ));
+                }
+            }
         }
         // A unit written on the values agrees with what the target carries:
         // checked again here because the axis can be bound to another
@@ -253,17 +270,13 @@ pub fn validate_with_task_count(
         let invalid: Vec<&str> = dimension
             .values
             .iter()
-            .filter(|value| value.canonical.is_none())
+            .filter(|value| !value.reads())
             .map(|value| value.lexical.as_str())
             .collect();
         if !invalid.is_empty() {
             let detail = invalid.join(", ");
             let message = match dimension.kind() {
-                RunSetDimensionKind::ProcessSection => format!(
-                    "{} is not a process section; expected one of {}.",
-                    detail,
-                    super::PROCESS_SECTIONS.join(", ")
-                ),
+                RunSetDimensionKind::ModelSection => format!("{detail} names no section."),
                 RunSetDimensionKind::Supply => {
                     format!("{detail} is not a positive supply voltage.")
                 }
@@ -293,6 +306,18 @@ pub fn validate_with_task_count(
                 "RUNSET-AUTHORITY-COLLISION",
                 dimension_id,
                 format!("More than one enabled axis sets the variable {authority}; keep one."),
+            ));
+        }
+    }
+    for (index, (dimension_id, file)) in file_authorities.iter().enumerate() {
+        if file_authorities[..index]
+            .iter()
+            .any(|(_, existing)| existing.eq_ignore_ascii_case(file))
+        {
+            errors.push(RunSetError::about(
+                "RUNSET-AUTHORITY-COLLISION",
+                dimension_id,
+                format!("More than one enabled row sets the sections of {file}; keep one."),
             ));
         }
     }
@@ -426,22 +451,6 @@ pub fn validate_with_task_count(
         ));
     }
 
-    if state
-        .enabled_dimension_of(RunSetDimensionKind::ProcessSection)
-        .is_none()
-        && state.dimensions.iter().any(|dimension| {
-            dimension.kind() == RunSetDimensionKind::ProcessSection && !dimension.enabled
-        })
-    {
-        warnings.push(RunSetWarning {
-            id: "RUNSET-NO-PROCESS-AXIS",
-            message:
-                "No process axis is enabled, so every point resolves through the plan's reference \
-                 model section."
-                    .to_owned(),
-        });
-    }
-
     if lengths.is_empty() && state.enabled_corners().next().is_none() {
         warnings.push(RunSetWarning {
             id: "RUNSET-NO-DIMENSIONS",
@@ -526,15 +535,25 @@ fn corner_errors(state: &RunSetState, targets: &RunSetTargets, errors: &mut Vec<
             if !dimension.enabled {
                 continue;
             }
-            let reason = read_value(&value.lexical, dimension.kind())
-                .err()
-                .or_else(|| {
-                    let (quantity, takes) = targets.takes(&dimension.target)?;
-                    WrittenValues::List {
-                        values: vec![value.lexical.clone()],
-                    }
-                    .disagreement(quantity, &takes)
-                });
+            let reason = if dimension.kind() == RunSetDimensionKind::ModelSection {
+                if value.sections.is_empty() {
+                    Some(format!("{} names no section.", value.lexical))
+                } else {
+                    dimension
+                        .target
+                        .model_file()
+                        .and_then(|file| targets.sections_of(file, &value.sections).err())
+                }
+            } else {
+                read_value(&value.lexical, dimension.kind()).err()
+            };
+            let reason = reason.or_else(|| {
+                let (quantity, takes) = targets.takes(&dimension.target)?;
+                WrittenValues::List {
+                    values: vec![value.lexical.clone()],
+                }
+                .disagreement(quantity, &takes)
+            });
             if let Some(reason) = reason {
                 errors.push(refuse(
                     "RUNSET-CORNER-VALUE",

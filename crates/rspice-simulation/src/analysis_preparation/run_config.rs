@@ -298,26 +298,29 @@ pub fn pstb_run_config_from_dialog(
 }
 
 /// The corner contract `corner_cfg` runs, each point's models bound from
-/// `sealed_model_sources` at the sections `sections` says it reads.
+/// `sealed_model_sources` at the sections it reads: those its section set
+/// names, and for every other file those the test chooses, or the ones
+/// `reference_process` names where the test chooses none.
 pub fn corner_run_config_from_dialog(
     corner_cfg: &rspice_simulation_contract::corner_config::CornerConfig,
     sealed_model_sources: &crate::model_sources::SealedModelExecutionSources,
-    sections: crate::model_sources::PointSections,
+    reference_process: rspice_vocabulary::product::ProcessCorner,
 ) -> Result<crate::sweeps::CornerRunConfig, String> {
     use crate::sweeps::{CornerBaseMode, CornerPoint, CornerRunConfig};
     use rspice_simulation_contract::corner_config::CornerBaseAnalysis;
 
-    let process_corners = corner_cfg.process_corners.clone();
+    let section_sets = corner_cfg.section_sets.clone();
     let points: Vec<CornerPoint> = corner_cfg
         .points
         .iter()
         .map(|point| CornerPoint {
-            process: point.process,
+            sections: point.sections.clone(),
             voltage: point.voltage,
             temperature_c: point.temperature_celsius,
         })
         .collect();
-    let model_bindings = sealed_model_sources.corner_model_bindings(&process_corners, sections)?;
+    let model_bindings =
+        sealed_model_sources.corner_model_bindings(reference_process, &section_sets)?;
 
     let nominal_voltage = match corner_cfg.voltages.len() {
         0 => None,
@@ -333,7 +336,7 @@ pub fn corner_run_config_from_dialog(
     let base_mode = CornerBaseMode::Op;
 
     Ok(CornerRunConfig {
-        process_corners,
+        section_sets,
         voltages: corner_cfg.voltages.clone(),
         supply_source_names: corner_cfg.supply_source_names.clone(),
         temperatures_c: corner_cfg.temperatures.clone(),

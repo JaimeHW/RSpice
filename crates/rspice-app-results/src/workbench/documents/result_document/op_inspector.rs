@@ -50,11 +50,11 @@ fn selected_op_evidence(state: ResultsReads<'_>) -> Option<OpEvidence> {
             mna_branch_names,
             run_point_index,
             run_point_count,
-            run_point_process,
+            run_point_sections,
             ..
         }) => Some(OperatingPointReportFacts {
             temperature_celsius: *temperature_celsius,
-            process: *run_point_process,
+            sections: run_point_sections.clone(),
             point_index: *run_point_index,
             point_count: *run_point_count,
             mna_nodes: mna_node_names.len(),
@@ -85,7 +85,7 @@ pub(crate) fn export_csv(analysis: &crate::state::AnalysisResult) -> Option<supe
             mna_branch_names,
             run_point_index,
             run_point_count,
-            run_point_process,
+            run_point_sections,
             ..
         }) => (
             Some(RetainedDetail {
@@ -95,7 +95,7 @@ pub(crate) fn export_csv(analysis: &crate::state::AnalysisResult) -> Option<supe
             }),
             Some(OperatingPointReportFacts {
                 temperature_celsius: *temperature_celsius,
-                process: *run_point_process,
+                sections: run_point_sections.clone(),
                 point_index: *run_point_index,
                 point_count: *run_point_count,
                 mna_nodes: mna_node_names.len(),

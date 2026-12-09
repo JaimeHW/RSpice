@@ -96,8 +96,7 @@ pub use rspice_results::operating_point::{
     OperatingPointAccuracyEvidence, OperatingPointDeviceDetailEvidence,
     OperatingPointHomotopyEvidence, OperatingPointInitialGuessEvidence,
     OperatingPointNodeInitializationEvidence, OperatingPointPreviousStateEvidence,
-    OperatingPointProcessEvidence, OperatingPointSaveDeviceEvidence,
-    OperatingPointTemperatureEvidence,
+    OperatingPointSaveDeviceEvidence, OperatingPointTemperatureEvidence,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use rspice_results::provenance::AnalysisResultPvtPoint;

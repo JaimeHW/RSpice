@@ -58,8 +58,8 @@ C1 out 0 {CLOAD}\n\
         labels,
         [
             "DC Operating Point \u{b7} point 1/3 \u{b7} big_load",
-            "DC Operating Point \u{b7} point 2/3 \u{b7} TT \u{b7} 27 \u{b0}C \u{b7} param CLOAD=2p",
-            "DC Operating Point \u{b7} point 3/3 \u{b7} TT \u{b7} 27 \u{b0}C \u{b7} param CLOAD=20p",
+            "DC Operating Point \u{b7} point 2/3 \u{b7} 27 \u{b0}C \u{b7} param CLOAD=2p",
+            "DC Operating Point \u{b7} point 3/3 \u{b7} 27 \u{b0}C \u{b7} param CLOAD=20p",
         ]
     );
 

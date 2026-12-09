@@ -33,7 +33,7 @@ fn inverter_bound_to_the_family(label: &str, length: &str) -> (RunTestHost, std:
     let mut state = RunTestHost::default();
     for dimension in &mut state.model.sim_setup.run_set.dimensions {
         if dimension.kind()
-            == rspice_simulation_contract::run_set::RunSetDimensionKind::ProcessSection
+            == rspice_simulation_contract::run_set::RunSetDimensionKind::ModelSection
         {
             dimension.enabled = false;
         }

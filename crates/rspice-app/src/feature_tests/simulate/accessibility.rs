@@ -70,7 +70,7 @@ fn studio_fixture() -> RSpiceApp {
     for dimension in &mut app.state.model.sim_setup.run_set.dimensions {
         dimension.enabled = matches!(
             dimension.kind(),
-            RunSetDimensionKind::Temperature | RunSetDimensionKind::ProcessSection
+            RunSetDimensionKind::Temperature | RunSetDimensionKind::ModelSection
         );
     }
     let keys: Vec<String> =

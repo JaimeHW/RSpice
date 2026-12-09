@@ -514,8 +514,19 @@ fn summary(
         if let Some(supply) = supply_words(&facts.supplies) {
             lines.push(Line::new("Supply", supply));
         }
-        if facts.processes.len() > 1 {
-            lines.push(Line::new("Process", facts.processes.join(", ")));
+        if facts.sections.len() > 1 {
+            let sections = facts
+                .sections
+                .iter()
+                .map(|sections| {
+                    if sections.is_empty() {
+                        "as the test chooses"
+                    } else {
+                        sections.as_str()
+                    }
+                })
+                .collect::<Vec<_>>();
+            lines.push(Line::new("Model sections", sections.join("; ")));
         }
     }
     // Stated only for a run whose checks reported something: a run that

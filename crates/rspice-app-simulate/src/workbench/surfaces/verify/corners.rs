@@ -60,12 +60,12 @@ fn coordinate(value: f64) -> String {
     format!("{rounded}").replace('-', "\u{2212}")
 }
 
-/// What a point says on one axis, as a head states it: `SS`, `1.62 V`,
+/// What a point says on one axis, as a head states it: `ss`, `1.62 V`,
 /// `125 °C`, `rload = 2k`.
 pub(super) fn axis_value(point: &Point, axis: &PointAxis) -> Option<String> {
     match axis {
         PointAxis::Corner => point.corner.clone(),
-        PointAxis::Process => point.process.clone(),
+        PointAxis::Sections => point.sections.clone(),
         PointAxis::Supply => point
             .supply_voltage
             .map(|volts| format!("{} V", coordinate(volts))),
@@ -85,7 +85,7 @@ fn axis_number(point: &Point, axis: &PointAxis) -> Option<f64> {
     match axis {
         PointAxis::Supply => point.supply_voltage,
         PointAxis::Temperature => point.temperature_celsius,
-        PointAxis::Corner | PointAxis::Process | PointAxis::Swept { .. } => None,
+        PointAxis::Corner | PointAxis::Sections | PointAxis::Swept { .. } => None,
     }
 }
 
@@ -93,7 +93,7 @@ fn axis_number(point: &Point, axis: &PointAxis) -> Option<f64> {
 fn axis_name(axis: &PointAxis) -> String {
     match axis {
         PointAxis::Corner => "Corner".to_owned(),
-        PointAxis::Process => "Process".to_owned(),
+        PointAxis::Sections => "Model sections".to_owned(),
         PointAxis::Supply => "Supply".to_owned(),
         PointAxis::Temperature => "Temperature".to_owned(),
         PointAxis::Swept { name, .. } => name.clone(),
@@ -474,8 +474,8 @@ pub(super) fn coordinate_cell(point: &Point, axis: &PointAxis) -> Cell {
             (None, true) => Cell::text(NOMINAL),
             (None, false) => Cell::empty(),
         },
-        PointAxis::Process => point
-            .process
+        PointAxis::Sections => point
+            .sections
             .as_deref()
             .map_or_else(Cell::empty, Cell::text),
         PointAxis::Supply => point
@@ -761,7 +761,7 @@ pub(crate) fn point_facts(model: &Model, session: &VerificationSessionState) -> 
     };
     let point = &sheet.points[selected.point];
     let mut conditions = [
-        PointAxis::Process,
+        PointAxis::Sections,
         PointAxis::Supply,
         PointAxis::Temperature,
     ]
@@ -1121,11 +1121,11 @@ pub(super) fn corners(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
         .filter(|sheet| sheet.points.len() > 1)
     else {
         let text = if points == 1 {
-            "This run solved one point. Add process, supply or temperature rows on Corners & \
-             sweeps to verify across corners."
+            "This run solved one point. Add model section, supply or temperature rows on \
+             Corners & sweeps to verify across corners."
         } else {
-            "No run to verify across corners. Add process, supply or temperature rows on Corners \
-             & sweeps, then run the test."
+            "No run to verify across corners. Add model section, supply or temperature rows on \
+             Corners & sweeps, then run the test."
         };
         if empty_line(ui, text, Some("Open Corners & sweeps")) {
             cx.execute(SimulateCommand::Page(crate::state::SimulationPage::RunSet).key());

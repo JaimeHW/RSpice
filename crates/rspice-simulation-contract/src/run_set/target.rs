@@ -2,11 +2,11 @@
 //!
 //! An axis is bound to the plan's temperature, to one of the test's
 //! variables, to one independent source of the design, to one parameter of
-//! one part of the drawing, to the design's supply sources, or to a model
-//! file's process sections. A name is checked against what the test and the
-//! design hold when it is typed, and again whenever the run set is checked,
-//! because the variable, the source or the part it names can be removed
-//! afterwards.
+//! one part of the drawing, to the design's supply sources, or to one model
+//! file, whose sections it steps. A name is checked against what the test
+//! and the design hold when it is typed, and again whenever the run set is
+//! checked, because the variable, the source, the part or the file it names
+//! can be removed afterwards.
 
 use rspice_vocabulary::hierarchy_path::InstancePath;
 use serde::{Deserialize, Serialize};
@@ -20,8 +20,11 @@ use crate::design_variable_quantity::DesignVariableQuantity;
 pub enum AxisTarget {
     /// The temperature every device is evaluated at, in degrees Celsius.
     Temperature,
-    /// The process section the model files are read at.
-    ProcessSection,
+    /// One model file the test reads, by the name the project gives it,
+    /// `None` until one is named: the axis's values are the file's own
+    /// sections, which the run reads from it in place of the ones the
+    /// test chooses.
+    ModelFile { file: Option<String> },
     /// One of the test's variables; `None` until one is named.
     Variable { name: Option<String> },
     /// One independent source of the design, by its deck name; `None` until
@@ -47,7 +50,7 @@ impl AxisTarget {
     pub fn unbound(kind: RunSetDimensionKind) -> Self {
         match kind {
             RunSetDimensionKind::Temperature => Self::Temperature,
-            RunSetDimensionKind::ProcessSection => Self::ProcessSection,
+            RunSetDimensionKind::ModelSection => Self::ModelFile { file: None },
             RunSetDimensionKind::Parameter => Self::Variable { name: None },
             RunSetDimensionKind::Source => Self::Source { name: None },
             RunSetDimensionKind::InstanceParameter => Self::InstanceParameter {
@@ -65,7 +68,7 @@ impl AxisTarget {
     pub const fn kind(&self) -> RunSetDimensionKind {
         match self {
             Self::Temperature => RunSetDimensionKind::Temperature,
-            Self::ProcessSection => RunSetDimensionKind::ProcessSection,
+            Self::ModelFile { .. } => RunSetDimensionKind::ModelSection,
             Self::Variable { .. } => RunSetDimensionKind::Parameter,
             Self::Source { .. } => RunSetDimensionKind::Source,
             Self::InstanceParameter { .. } => RunSetDimensionKind::InstanceParameter,
@@ -82,6 +85,7 @@ impl AxisTarget {
                 | Self::Source { .. }
                 | Self::InstanceParameter { .. }
                 | Self::Supply { .. }
+                | Self::ModelFile { .. }
         )
     }
 
@@ -89,12 +93,14 @@ impl AxisTarget {
     #[must_use]
     pub fn names_text(&self) -> String {
         match self {
-            Self::Variable { name } | Self::Source { name } => name.clone().unwrap_or_default(),
+            Self::Variable { name } | Self::Source { name } | Self::ModelFile { file: name } => {
+                name.clone().unwrap_or_default()
+            }
             Self::InstanceParameter { part, .. } => {
                 part.as_ref().map(ToString::to_string).unwrap_or_default()
             }
             Self::Supply { sources } => sources.join(", "),
-            Self::Temperature | Self::ProcessSection => String::new(),
+            Self::Temperature => String::new(),
         }
     }
 
@@ -106,7 +112,8 @@ impl AxisTarget {
             Self::Source { .. } => "Source",
             Self::InstanceParameter { .. } => "Part",
             Self::Supply { .. } => "Sources",
-            Self::Temperature | Self::ProcessSection => "",
+            Self::ModelFile { .. } => "Model file",
+            Self::Temperature => "",
         }
     }
 
@@ -136,6 +143,15 @@ impl AxisTarget {
                 part: Some(part),
                 parameter,
             } => Some((part, parameter)),
+            _ => None,
+        }
+    }
+
+    /// The model file whose sections this axis steps, when it names one.
+    #[must_use]
+    pub fn model_file(&self) -> Option<&str> {
+        match self {
+            Self::ModelFile { file } => file.as_deref(),
             _ => None,
         }
     }
@@ -199,7 +215,13 @@ impl AxisTarget {
                 }
                 Ok(Self::Supply { sources })
             }
-            Self::Temperature | Self::ProcessSection => Err("This axis names nothing.".to_owned()),
+            Self::ModelFile { .. } => {
+                let name = one_name(text, "model file")?;
+                Ok(Self::ModelFile {
+                    file: Some(targets.model_file_named(&name)?.name.clone()),
+                })
+            }
+            Self::Temperature => Err("This axis names nothing.".to_owned()),
         }
     }
 
@@ -225,7 +247,9 @@ impl AxisTarget {
             Self::Supply { sources } => sources
                 .iter()
                 .find_map(|name| targets.source_named(name).err()),
-            Self::Temperature | Self::ProcessSection => None,
+            Self::ModelFile { file: None } => Some("Name the model file this row sets.".to_owned()),
+            Self::ModelFile { file: Some(file) } => targets.model_file_named(file).err(),
+            Self::Temperature => None,
         }
     }
 }
@@ -255,17 +279,26 @@ pub struct PartTarget {
     pub parameters: Vec<String>,
 }
 
+/// One model file the test reads, which a row may step: its name, as the
+/// project gives it, and the sections the file declares, as it spells them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModelFileTarget {
+    pub name: String,
+    pub sections: Vec<String>,
+}
+
 /// What an axis may name: the test's variables, the independent sources
-/// drawn on the testbench and the drawing's parts. A list the caller cannot say is `None`,
-/// and a name is then taken as written. Beside them, the quantity each
-/// variable is labelled with, which a unit written on its axis must agree
-/// with, and the machine the run set's points are held on, which bounds how
-/// many it may make.
+/// drawn on the testbench, the drawing's parts and the model files the test
+/// reads. A list the caller cannot say is `None`, and a name is then taken
+/// as written. Beside them, the quantity each variable is labelled with,
+/// which a unit written on its axis must agree with, and the machine the
+/// run set's points are held on, which bounds how many it may make.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RunSetTargets {
     pub variables: Option<Vec<String>>,
     pub sources: Option<Vec<String>>,
     pub parts: Option<Vec<PartTarget>>,
+    pub model_files: Option<Vec<ModelFileTarget>>,
     /// The quantity each of the test's variables is labelled with, by name.
     pub quantities: Vec<(String, DesignVariableQuantity)>,
     pub machine: super::RunSetMachine,
@@ -280,6 +313,7 @@ impl RunSetTargets {
             variables: None,
             sources: None,
             parts: None,
+            model_files: None,
             quantities: Vec::new(),
             machine: super::RunSetMachine::unknown(),
         }
@@ -304,6 +338,7 @@ impl RunSetTargets {
             ),
             sources: None,
             parts: None,
+            model_files: None,
             quantities: quantities_of(variables),
             machine: super::RunSetMachine::unknown(),
         }
@@ -343,7 +378,7 @@ impl RunSetTargets {
                     .filter(|quantity| *quantity != DesignVariableQuantity::Dimensionless)?;
                 (quantity, format!("the variable {name}"))
             }
-            AxisTarget::ProcessSection
+            AxisTarget::ModelFile { .. }
             | AxisTarget::Source { name: None }
             | AxisTarget::Variable { name: None }
             | AxisTarget::InstanceParameter { .. } => return None,
@@ -361,6 +396,45 @@ impl RunSetTargets {
     /// the top of its deck.
     pub fn source_named(&self, name: &str) -> Result<String, String> {
         named(self.sources.as_deref(), name, "source", "testbench")
+    }
+
+    /// The test's model file `name`, found ignoring case. A file the test no
+    /// longer reads, or one with no sections, is refused by its name.
+    pub fn model_file_named(&self, name: &str) -> Result<ModelFileTarget, String> {
+        let Some(files) = self.model_files.as_deref() else {
+            return Ok(ModelFileTarget {
+                name: name.to_owned(),
+                sections: Vec::new(),
+            });
+        };
+        let file = files
+            .iter()
+            .find(|file| file.name.eq_ignore_ascii_case(name))
+            .ok_or_else(|| format!("This test reads no model file {name}."))?;
+        if file.sections.is_empty() {
+            return Err(format!("{} has no sections to step.", file.name));
+        }
+        Ok(file.clone())
+    }
+
+    /// The sections `sections` names of the model file `file`, each spelled
+    /// as the file spells it, or why the file has no such section. Where the
+    /// caller cannot say what the file holds, they are taken as written.
+    pub fn sections_of(&self, file: &str, sections: &[String]) -> Result<Vec<String>, String> {
+        let held = self.model_file_named(file)?;
+        if self.model_files.is_none() {
+            return Ok(sections.to_vec());
+        }
+        sections
+            .iter()
+            .map(|section| {
+                held.sections
+                    .iter()
+                    .find(|named| named.eq_ignore_ascii_case(section))
+                    .cloned()
+                    .ok_or_else(|| format!("{} has no section {section}.", held.name))
+            })
+            .collect()
     }
 
     /// The part `name` names, a path from the design root (`/amp/R3`) or a

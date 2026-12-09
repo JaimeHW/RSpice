@@ -115,16 +115,44 @@ pub fn from_corner_config(config: &CornerConfig) -> RunSetState {
         receipts: Vec::new(),
     };
 
-    let sections: Vec<String> = config
-        .process_corners
+    // One row per model file the section sets name, stepping the sections
+    // each set names of it.
+    let mut files: Vec<String> = Vec::new();
+    for file in config
+        .section_sets
         .iter()
-        .map(|corner| corner.short_name().to_owned())
-        .collect();
-    state.dimensions.push(RunSetDimension::new(
-        "dimension-process",
-        RunSetDimensionKind::ProcessSection,
-        &sections.iter().map(String::as_str).collect::<Vec<_>>(),
-    ));
+        .flat_map(|sections| sections.files())
+    {
+        if !files
+            .iter()
+            .any(|held| held.eq_ignore_ascii_case(&file.file))
+        {
+            files.push(file.file.clone());
+        }
+    }
+    for file in files {
+        let mut values: Vec<String> = Vec::new();
+        for sections in config
+            .section_sets
+            .iter()
+            .filter_map(|sections| sections.of(&file))
+        {
+            let value = sections.join(" + ");
+            if !values.contains(&value) {
+                values.push(value);
+            }
+        }
+        let mut row = RunSetDimension::new(
+            &format!("dimension-sections-{file}"),
+            RunSetDimensionKind::ModelSection,
+            &values.iter().map(String::as_str).collect::<Vec<_>>(),
+        );
+        row.target = AxisTarget::ModelFile {
+            file: Some(file.clone()),
+        };
+        row.name = file;
+        state.dimensions.push(row);
+    }
 
     let supplies: Vec<String> = config.voltages.iter().map(f64::to_string).collect();
     let mut supply = RunSetDimension::new(

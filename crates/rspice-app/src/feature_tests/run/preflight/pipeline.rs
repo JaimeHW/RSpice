@@ -14,7 +14,7 @@ fn inverter_over_a_run_set() -> RSpiceApp {
     enable_only(
         &mut app.state,
         &[
-            RunSetDimensionKind::ProcessSection,
+            RunSetDimensionKind::ModelSection,
             RunSetDimensionKind::Temperature,
         ],
     );

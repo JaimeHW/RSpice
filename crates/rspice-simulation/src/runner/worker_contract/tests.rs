@@ -847,7 +847,8 @@ pub(super) fn nondefault_op_config() -> rspice_simulation_contract::config::OpCo
         run_point: OpRunPointContext {
             index: 2,
             count: 3,
-            process: rspice_vocabulary::product::ProcessCorner::SS,
+            sections: rspice_vocabulary::product::ModelSections::chosen()
+                .with("models", &["ss".to_owned()]),
             supply_voltage: Some(0.9),
             nominal_supply_voltage: Some(1.0),
             supply_source_names: vec!["VDD".to_owned()],

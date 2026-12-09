@@ -6,7 +6,7 @@
 
 use crate::lookup::DefinitionKind;
 use crate::{CornerModelBinding, SEALED_MODEL_SOURCE_MARKER, model_bin_family};
-use rspice_vocabulary::product::{ContentDigest, ProcessCorner};
+use rspice_vocabulary::product::ContentDigest;
 use sha2::{Digest as _, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -22,35 +22,33 @@ pub type NamedModelSources = BTreeMap<(DefinitionKind, String), String>;
 /// name: the one the lookup order finds.
 #[derive(Debug, Clone)]
 pub struct ModelExecutionPlan {
-    reference_process: ProcessCorner,
     selected_library_corners: Vec<(String, Option<String>)>,
     bindings: Vec<CornerModelBinding>,
     digest: ContentDigest,
 }
 
 impl ModelExecutionPlan {
-    /// Resolve one nominal process from already materialized sources, given
-    /// in lookup order. Library order and selected sections come from the
-    /// caller's catalog snapshot and remain part of the plan identity.
+    /// Resolve the sections the test chooses from already materialized
+    /// sources, given in lookup order. Library order and selected sections
+    /// come from the caller's catalog snapshot and remain part of the plan
+    /// identity.
     pub fn try_new(
-        process: ProcessCorner,
         selected_library_corners: Vec<(String, Option<String>)>,
         materialized: Vec<MaterializedPlanBinding>,
         named: &NamedModelSources,
     ) -> Result<Self, String> {
         if materialized
             .iter()
-            .any(|provider| provider.binding.process != process)
+            .any(|provider| !provider.binding.sections.is_chosen())
         {
             return Err(
-                "Model execution plan contains a binding for a different process".to_owned(),
+                "Model execution plan contains a binding for a point's own sections".to_owned(),
             );
         }
         let bindings = resolve_materialized_definition_namespace(materialized, named)?;
 
         let mut hasher = Sha256::new();
-        hasher.update(b"rspice.model-execution-plan/v3\0");
-        hasher.update(process.short_name().as_bytes());
+        hasher.update(b"rspice.model-execution-plan/v4\0");
         for (library, corner) in &selected_library_corners {
             hash_plan_field(&mut hasher, library.as_bytes());
             hash_plan_field(&mut hasher, corner.as_deref().unwrap_or("").as_bytes());
@@ -74,16 +72,10 @@ impl ModelExecutionPlan {
         let digest = ContentDigest::from_bytes(hasher.finalize().into());
 
         Ok(ModelExecutionPlan {
-            reference_process: process,
             selected_library_corners,
             bindings,
             digest,
         })
-    }
-
-    #[must_use]
-    pub const fn reference_process(&self) -> ProcessCorner {
-        self.reference_process
     }
 
     #[must_use]
@@ -428,14 +420,15 @@ fn physical_line_end(bytes: &[u8], start: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rspice_vocabulary::product::ModelSections;
 
     const FIRST: &str = ".model d D (IS=1e-14)\n";
     const SECOND: &str = ".model D D (IS=2e-14)\n.model spare D (IS=3e-14)\n";
 
-    fn provider(name: &str, process: ProcessCorner, cards: &str) -> MaterializedPlanBinding {
+    fn provider(name: &str, sections: ModelSections, cards: &str) -> MaterializedPlanBinding {
         MaterializedPlanBinding::try_new(
             CornerModelBinding {
-                process,
+                sections,
                 source_label: format!("{name} [tt]"),
                 section: Some("tt".to_owned()),
                 materialized_model_cards: cards.to_owned(),
@@ -458,14 +451,13 @@ mod tests {
     #[test]
     fn a_name_defined_twice_runs_from_the_first_source() {
         let plan = ModelExecutionPlan::try_new(
-            ProcessCorner::TT,
             vec![
                 ("first".to_owned(), Some("tt".to_owned())),
                 ("second".to_owned(), Some("tt".to_owned())),
             ],
             vec![
-                provider("first", ProcessCorner::TT, FIRST),
-                provider("second", ProcessCorner::TT, SECOND),
+                provider("first", ModelSections::chosen(), FIRST),
+                provider("second", ModelSections::chosen(), SECOND),
             ],
             &NamedModelSources::new(),
         )
@@ -485,8 +477,8 @@ mod tests {
         )]);
         let bindings = resolve_materialized_definition_namespace(
             vec![
-                provider("first", ProcessCorner::TT, FIRST),
-                provider("second", ProcessCorner::TT, SECOND),
+                provider("first", ModelSections::chosen(), FIRST),
+                provider("second", ModelSections::chosen(), SECOND),
             ],
             &named,
         )
@@ -502,7 +494,7 @@ mod tests {
     fn a_name_one_source_defines_twice_is_kept_as_written() {
         let twice = ".model d D (IS=1e-14)\n.model d D (IS=5e-14)\n";
         let bindings = resolve_materialized_definition_namespace(
-            vec![provider("only", ProcessCorner::TT, twice)],
+            vec![provider("only", ModelSections::chosen(), twice)],
             &NamedModelSources::new(),
         )
         .expect("not refused");
@@ -519,8 +511,8 @@ mod tests {
     fn the_first_source_of_a_family_keeps_its_bins_and_the_card_of_its_name() {
         let bindings = resolve_materialized_definition_namespace(
             vec![
-                provider("kit", ProcessCorner::TT, KIT_BINS),
-                provider("vendor", ProcessCorner::TT, VENDOR_BINS),
+                provider("kit", ModelSections::chosen(), KIT_BINS),
+                provider("vendor", ModelSections::chosen(), VENDOR_BINS),
             ],
             &NamedModelSources::new(),
         )
@@ -538,8 +530,8 @@ mod tests {
         )]);
         let bindings = resolve_materialized_definition_namespace(
             vec![
-                provider("kit", ProcessCorner::TT, KIT_BINS),
-                provider("vendor", ProcessCorner::TT, VENDOR_BINS),
+                provider("kit", ModelSections::chosen(), KIT_BINS),
+                provider("vendor", ModelSections::chosen(), VENDOR_BINS),
             ],
             &named,
         )
@@ -550,15 +542,19 @@ mod tests {
         assert!(cards.contains("pch.1"), "{cards}");
     }
 
+    /// The test's own sections hold no binding a point's section row made.
     #[test]
-    fn nominal_plan_rejects_a_binding_from_another_process() {
+    fn nominal_plan_rejects_a_binding_for_a_point_s_own_sections() {
         let error = ModelExecutionPlan::try_new(
-            ProcessCorner::TT,
             Vec::new(),
-            vec![provider("first", ProcessCorner::FF, FIRST)],
+            vec![provider(
+                "first",
+                ModelSections::chosen().with("first", &["ff".to_owned()]),
+                FIRST,
+            )],
             &NamedModelSources::new(),
         )
-        .expect_err("the nominal process must describe every binding in its digest");
-        assert!(error.contains("different process"), "{error}");
+        .expect_err("the test's own sections must describe every binding in its digest");
+        assert!(error.contains("point's own sections"), "{error}");
     }
 }

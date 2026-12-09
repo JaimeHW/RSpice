@@ -2,7 +2,7 @@
 
 use super::*;
 
-use rspice_simulation_contract::run_set::RunSetDimensionKind;
+use rspice_simulation_contract::run_set::{AxisTarget, RunSetDimension, RunSetDimensionKind};
 
 /// A model library whose five process sections each bin an NMOS family `nch`
 /// and a PMOS family `pch` over a 6 x 6 grid of lengths and widths from
@@ -40,6 +40,26 @@ pub(super) fn binned_library(short_gap: Option<(&str, &str)>) -> Vec<u8> {
     text.into_bytes()
 }
 
+/// Step the run set's model-section row over `sections` of the model file
+/// `file`, the row switched as it was.
+pub(super) fn step_sections(state: &mut AppState, file: &str, sections: &[&str]) {
+    let row = state
+        .model
+        .sim_setup
+        .run_set
+        .dimensions
+        .iter_mut()
+        .find(|dimension| dimension.kind() == RunSetDimensionKind::ModelSection)
+        .expect("the run set's model-section row");
+    let mut stepped = RunSetDimension::new(&row.id, RunSetDimensionKind::ModelSection, sections);
+    stepped.target = AxisTarget::ModelFile {
+        file: Some(file.to_owned()),
+    };
+    stepped.name = file.to_owned();
+    stepped.enabled = row.enabled;
+    *row = stepped;
+}
+
 /// Leave enabled only the Run Set axes `kinds` names.
 pub(super) fn enable_only(state: &mut AppState, kinds: &[RunSetDimensionKind]) {
     for dimension in &mut state.model.sim_setup.run_set.dimensions {
@@ -65,8 +85,8 @@ pub(super) fn add_operating_point(state: &mut AppState) {
 }
 
 /// The CMOS inverter example, its transistors bound to `nch` and `pch` of the
-/// model file `models`, which its test binds, run over the process sections
-/// alone, with an operating point.
+/// model file `binned.lib`, which every test reads, run over its sections SS,
+/// TT and FF alone, with an operating point.
 pub(super) fn inverter_on_binned_pdk(models: Vec<u8>) -> RSpiceApp {
     let mut app = RSpiceApp::test_instance();
     app.state.open_project_session();
@@ -76,11 +96,13 @@ pub(super) fn inverter_on_binned_pdk(models: Vec<u8>) -> RSpiceApp {
     );
     add_operating_point(&mut app.state);
     // A file the project lists is read by every test.
-    app.state
+    let file = app
+        .state
         .model
         .model_library_manager
         .load_library_bytes("binned.lib", models, None)
         .expect("the binned model file reads");
+    step_sections(&mut app.state, &file, &["SS", "TT", "FF"]);
     for component in &mut app.state.model.schematic.document_mut_for_test().components {
         match component.kind {
             rspice_app_state::state::ComponentType::Nmos => component.value = "nch".to_owned(),
@@ -88,7 +110,7 @@ pub(super) fn inverter_on_binned_pdk(models: Vec<u8>) -> RSpiceApp {
             _ => {}
         }
     }
-    enable_only(&mut app.state, &[RunSetDimensionKind::ProcessSection]);
+    enable_only(&mut app.state, &[RunSetDimensionKind::ModelSection]);
     app
 }
 

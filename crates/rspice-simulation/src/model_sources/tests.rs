@@ -176,7 +176,7 @@ fn process_file(
 fn the_chosen_section_runs_once_and_at_every_point_of_a_run_set() {
     use rspice_simulation_contract::corner_config::CornerBaseAnalysis;
     use rspice_simulation_contract::run_set::{
-        ReferencePoint, RunSetDimension, RunSetDimensionKind, RunSetState,
+        AxisTarget, ReferencePoint, RunSetDimension, RunSetDimensionKind, RunSetState,
     };
 
     const DECK: &str = "process\nV1 d 0 DC 1\nM1 d d 0 0 nch\n.op\n.end\n";
@@ -214,14 +214,14 @@ fn the_chosen_section_runs_once_and_at_every_point_of_a_run_set() {
         let contract = crate::analysis_preparation::corner_run_config_from_dialog(
             &points,
             &sealed,
-            PointSections::of(&run_set),
+            reference.process,
         )
         .unwrap_or_else(|error| panic!("the run is refused: {error}"));
-        for process in &contract.process_corners {
+        for sections in &contract.section_sets {
             let point = crate::netlist_preparation::materialize_corner_process_source(
                 &deck,
                 &contract,
-                *process,
+                sections,
                 &rspice_core::NoAbort,
             )
             .unwrap_or_else(|error| panic!("a point's deck is refused: {error}"));
@@ -237,19 +237,22 @@ fn the_chosen_section_runs_once_and_at_every_point_of_a_run_set() {
             &sealed,
             reference.process,
             &runtimes,
-            contract.process_corners.iter().copied(),
-            PointSections::of(&run_set),
+            contract.section_sets.iter().cloned(),
         )
         .unwrap_or_else(|error| panic!("a point's Verilog-A is refused: {error}"));
     }
 
-    // The run set's Model section row still names each point's section.
+    // The run set's row of the file names each point's section.
+    let mut row = RunSetDimension::new(
+        "dimension-process",
+        RunSetDimensionKind::ModelSection,
+        &["ff", "ss"],
+    );
+    row.target = AxisTarget::ModelFile {
+        file: Some(rows[0].file.clone()),
+    };
     let by_row = RunSetState {
-        dimensions: vec![RunSetDimension::new(
-            "dimension-process",
-            RunSetDimensionKind::ProcessSection,
-            &["FF", "SS"],
-        )],
+        dimensions: vec![row],
         ..RunSetState::default()
     };
     let points = by_row
@@ -258,17 +261,16 @@ fn the_chosen_section_runs_once_and_at_every_point_of_a_run_set() {
     let contract = crate::analysis_preparation::corner_run_config_from_dialog(
         &points,
         &sealed,
-        PointSections::of(&by_row),
+        reference.process,
     )
     .unwrap_or_else(|error| panic!("the row's sections are refused: {error}"));
-    for (process, card) in [
-        (rspice_vocabulary::product::ProcessCorner::FF, "KP=2e-3"),
-        (rspice_vocabulary::product::ProcessCorner::SS, "KP=5e-4"),
-    ] {
+    for (section, card) in [("ff", "KP=2e-3"), ("ss", "KP=5e-4")] {
+        let sections = rspice_vocabulary::product::ModelSections::chosen()
+            .with(&rows[0].file, &[section.to_owned()]);
         let point = crate::netlist_preparation::materialize_corner_process_source(
             &deck,
             &contract,
-            process,
+            &sections,
             &rspice_core::NoAbort,
         )
         .unwrap_or_else(|error| panic!("a point's deck is refused: {error}"));

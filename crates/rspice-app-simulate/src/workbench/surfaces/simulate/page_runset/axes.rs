@@ -212,7 +212,7 @@ pub(super) fn reason(dimension: &RunSetDimension, error: &RunSetError) -> String
         RunSetDimensionKind::InstanceParameter => {
             Some("Sweep another part from the drawing, or delete the row.")
         }
-        RunSetDimensionKind::Temperature | RunSetDimensionKind::ProcessSection => None,
+        RunSetDimensionKind::Temperature | RunSetDimensionKind::ModelSection => None,
     };
     match change {
         Some(change) => format!("{} {change}", error.message),
@@ -231,7 +231,7 @@ pub(super) const fn kind_word(kind: RunSetDimensionKind) -> &'static str {
         RunSetDimensionKind::Parameter => "Variable",
         RunSetDimensionKind::Source => "Source",
         RunSetDimensionKind::InstanceParameter => "Part",
-        RunSetDimensionKind::ProcessSection => "Model section",
+        RunSetDimensionKind::ModelSection => "Model sections",
     }
 }
 
@@ -411,7 +411,7 @@ fn row_cells(state: &RunSetState, row: Row, problems: &Problems<'_>) -> Vec<Cell
                 let unread = state.dimensions.iter().any(|dimension| {
                     corner
                         .value_for(&dimension.id)
-                        .is_some_and(|value| value.canonical.is_none())
+                        .is_some_and(|value| !value.reads())
                 });
                 // A refusal no value of the corner's carries is the box's,
                 // and so is a trial the circuit may no longer reproduce.
@@ -465,7 +465,7 @@ fn row_cells(state: &RunSetState, row: Row, problems: &Problems<'_>) -> Vec<Cell
             ];
             cells.extend(state.corners.iter().map(|corner| {
                 let cell = match corner.value_for(&dimension.id) {
-                    Some(value) if value.canonical.is_none() => {
+                    Some(value) if !value.reads() => {
                         let why = problems
                             .corners
                             .get(corner.id.as_str())

@@ -280,7 +280,7 @@ pub(super) fn points_table(
             let head = axis_name(axis);
             let width = fit(ui, &head, index + 1);
             match axis {
-                PointAxis::Corner | PointAxis::Process => Column::words(head, width),
+                PointAxis::Corner | PointAxis::Sections => Column::words(head, width),
                 _ => Column::number(head, width),
             }
         }));

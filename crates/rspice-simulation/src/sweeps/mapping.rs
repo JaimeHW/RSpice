@@ -145,11 +145,11 @@ fn corner_axis_from_points(
     }
 
     let first_point = &results[0].0;
-    let mut single_process = true;
+    let mut single_sections = true;
     let mut single_voltage = true;
     for (index, (point, _)) in results.iter().enumerate() {
         poll_periodically(abort, index)?;
-        single_process &= point.process == first_point.process;
+        single_sections &= point.sections == first_point.sections;
         single_voltage &= (point.voltage - first_point.voltage).abs() < 1e-15;
     }
 
@@ -163,7 +163,7 @@ fn corner_axis_from_points(
         }
     }
 
-    if single_process && single_voltage && !has_duplicate_temp {
+    if single_sections && single_voltage && !has_duplicate_temp {
         return Ok((
             temperatures_c.to_vec(),
             "Temperature".to_string(),
@@ -210,7 +210,7 @@ mod tests {
         let results = vec![
             (
                 CornerPoint {
-                    process: rspice_vocabulary::product::ProcessCorner::TT,
+                    sections: rspice_vocabulary::product::ModelSections::chosen(),
                     voltage: 1.0,
                     temperature_c: 25.0,
                 },
@@ -218,7 +218,7 @@ mod tests {
             ),
             (
                 CornerPoint {
-                    process: rspice_vocabulary::product::ProcessCorner::TT,
+                    sections: rspice_vocabulary::product::ModelSections::chosen(),
                     voltage: 1.0,
                     temperature_c: 125.0,
                 },

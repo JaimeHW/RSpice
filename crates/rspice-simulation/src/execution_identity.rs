@@ -227,7 +227,7 @@ pub fn analysis_config_digest(
     options: &SpecExecutionOptions,
     numeric_override: Option<&AnalysisNumericOverride>,
 ) -> ContentDigest {
-    let mut writer = CanonicalWriter::new("rspice.analysis-config/v4");
+    let mut writer = CanonicalWriter::new("rspice.analysis-config/v5");
     writer.domain("analysis-line");
     writer.string(analysis_line);
     encode_analysis_spec(&mut writer, spec);
@@ -514,13 +514,14 @@ fn encode_op_fields(
     });
     writer.usize(run_point.index);
     writer.usize(run_point.count);
-    writer.u8(match run_point.process {
-        rspice_vocabulary::product::ProcessCorner::TT => 0,
-        rspice_vocabulary::product::ProcessCorner::SS => 1,
-        rspice_vocabulary::product::ProcessCorner::FF => 2,
-        rspice_vocabulary::product::ProcessCorner::SF => 3,
-        rspice_vocabulary::product::ProcessCorner::FS => 4,
-    });
+    writer.sequence(run_point.sections.files().len());
+    for file in run_point.sections.files() {
+        writer.string(&file.file);
+        writer.sequence(file.sections.len());
+        for section in &file.sections {
+            writer.string(section);
+        }
+    }
     writer.option(run_point.supply_voltage.as_ref(), |writer, voltage| {
         writer.f64(*voltage);
     });

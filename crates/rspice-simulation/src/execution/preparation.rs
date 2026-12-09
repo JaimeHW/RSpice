@@ -33,7 +33,6 @@ use crate::project_veriloga::preparation::{
 use crate::sealed_source::{generated_executable_source_digest, manual_executable_source_digest};
 use rspice_simulation_contract::analysis_spec::AnalysisSpec;
 use rspice_vocabulary::canonical::content_digest;
-use rspice_vocabulary::product::ProcessCorner;
 use std::path::Path;
 
 /// What a project keeps of its runs, which [`RunPreparationInputs`] names.
@@ -397,23 +396,22 @@ where
             inputs.analysis.sim_setup.reference_pvt,
         )
         .map_err(|error| PreparationError::new(PreparationStage::AnalysisPlan, error))?;
-    // Every point reads the sections the single run reads, unless the run
-    // set's Model section row names them point by point.
-    let point_sections =
-        crate::model_sources::PointSections::of(&inputs.analysis.sim_setup.run_set);
+    // Every point reads the sections the single run reads, save the files
+    // whose sections a model file's row of the run set names point by point.
+    let reference_process = inputs.analysis.sim_setup.reference_pvt.process;
     let run_set_contract = crate::analysis_preparation::corner_run_config_from_dialog(
         &run_set_config,
         &sealed_models,
-        point_sections,
+        reference_process,
     )
     .map_err(|error| {
         PreparationError::new(
             PreparationStage::ModelBindings,
-            format!("The process sections cannot be matched to models: {error}"),
+            format!("The model sections cannot be matched to models: {error}"),
         )
     })?;
-    // Every process a deck of this run may be materialized for.
-    let corner_processes = run_set_contract.process_corners.clone();
+    // Every choice of sections a deck of this run may be materialized for.
+    let corner_section_sets = run_set_contract.section_sets.clone();
     let prepared_run_set = super::PreparedRunSet::new(
         inputs.analysis.sim_setup.run_set.clone(),
         run_set_contract,
@@ -445,15 +443,13 @@ where
         .filter(|task| !task.reads_transient_state())
         .map(|task| task.queued_analysis().analysis_line.clone())
         .collect::<Vec<_>>();
-    let reference_process = inputs.analysis.sim_setup.reference_pvt.process;
     let external_veriloga_runtimes =
         prepared_model_library_veriloga_runtimes(&sealed_models, reference_process)?;
     let corner_veriloga_runtimes = prepared_corner_veriloga_runtimes(
         &sealed_models,
         reference_process,
         &external_veriloga_runtimes,
-        corner_processes,
-        point_sections,
+        corner_section_sets,
     )?;
     // A part the run set sweeps is written as a deck parameter of its own,
     // which each point sets; the drawing keeps its value.
@@ -1150,7 +1146,6 @@ pub fn build_prepared_manual_deck_with_abort<R, A>(
         &mut tasks,
         &expanded,
         &hierarchy.parsed,
-        inputs.analysis.sim_setup.reference_pvt.process,
         inputs.analysis.sim_setup.reference_pvt.temperature_celsius,
         inputs.execution_limits(),
     )?;
@@ -1286,7 +1281,7 @@ fn queue_manual_deck(
 /// swept axis takes at a point, and name the task after it.
 ///
 /// A point that varies only the temperature is also a PVT point, attributed
-/// against the run's reference process and temperature, so a specification
+/// against the run's reference temperature, so a specification
 /// scoped to the nominal point or to a corner reads it as it reads a
 /// temperature step's point. A point that varies anything else is attributed
 /// to no PVT point: its condition is not one a PVT point can name.
@@ -1296,7 +1291,6 @@ fn attach_family_members(
     tasks: &mut [PreparedTask],
     expanded: &str,
     parsed: &rspice_core::Netlist,
-    reference_process: ProcessCorner,
     reference_temperature_celsius: f64,
     limits: rspice_core::ResourceLimits,
 ) -> Result<(), PreparationError> {
@@ -1362,11 +1356,7 @@ fn attach_family_members(
         };
         task.set_family_member(record);
         if let Some(temperature_celsius) = pvt_temperature_celsius {
-            task.attribute_temperature_member(
-                temperature_celsius,
-                reference_process,
-                reference_temperature_celsius,
-            )?;
+            task.attribute_temperature_member(temperature_celsius, reference_temperature_celsius)?;
         }
     }
     Ok(())
@@ -1497,8 +1487,7 @@ fn append_model_execution_plan_identity(
         .join(",");
     identities.push(ModelSourceIdentity::new(
         format!(
-            "model-execution-plan/{}/{}-bindings/{selections}",
-            plan.reference_process().short_name(),
+            "model-execution-plan/{}-bindings/{selections}",
             plan.bindings().len()
         ),
         plan.digest(),

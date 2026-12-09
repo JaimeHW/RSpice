@@ -1,22 +1,16 @@
 //! Corner Analysis Configuration
 //!
-//! Configuration for PVT (Process, Voltage, Temperature) corner analysis.
-//! Corner analysis runs simulations across multiple operating conditions
-//! to verify design robustness.
+//! The points a run set makes, as the corner executor takes them: the model
+//! sections each point reads, the supply and the temperature. Corner analysis
+//! runs simulations across these operating conditions to verify design
+//! robustness.
 //!
-//! # Commercial Features (Spectre-Compatible)
-//!
-//! - Standard process corners (TT, SS, FF, SF, FS)
+//! - Model sections per file, named as each file names them
 //! - Voltage corner sweep
 //! - Temperature corner sweep
 //! - Full matrix or diagonal sweep modes
-//! - Summary statistics and worst-case identification
-//!
-//! # Example Usage
-//!
-//! Run transient analysis at SS corner with reduced voltage and hot temperature.
 
-use rspice_vocabulary::product::ProcessCorner;
+use rspice_vocabulary::product::ModelSections;
 
 // =============================================================================
 // Base Analysis Type
@@ -46,9 +40,10 @@ pub enum CornerBaseAnalysis {
 /// Every point states all three quantities: an axis the run set left undeclared
 /// has already been resolved against the plan's reference by the time a point
 /// reaches here.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct CornerPointSpec {
-    pub process: ProcessCorner,
+    /// The sections the point reads in place of the test's own choice.
+    pub sections: ModelSections,
     pub voltage: f64,
     pub temperature_celsius: f64,
 }
@@ -56,8 +51,9 @@ pub struct CornerPointSpec {
 /// Corner analysis configuration
 #[derive(Debug, Clone)]
 pub struct CornerConfig {
-    /// Process corners to simulate
-    pub process_corners: Vec<ProcessCorner>,
+    /// Every choice of model sections a point reads, each once: the test's
+    /// own choice where no row sets a file's sections.
+    pub section_sets: Vec<ModelSections>,
     /// Voltage values to sweep (V)
     pub voltages: Vec<f64>,
     /// Exact independent voltage-source instances that form the swept supply
@@ -77,7 +73,7 @@ pub struct CornerConfig {
     /// replaces that composition entirely: it is the list the run set resolved,
     /// and re-deriving it from the axes would re-admit the points a filtered
     /// space removed. The axes stay populated with the distinct values the
-    /// points use, because the process axis still selects which model sections
+    /// points use, because the section sets still decide which model sections
     /// are materialized.
     pub points: Vec<CornerPointSpec>,
     /// Base analysis type
@@ -87,7 +83,7 @@ pub struct CornerConfig {
 impl Default for CornerConfig {
     fn default() -> Self {
         Self {
-            process_corners: vec![ProcessCorner::TT],
+            section_sets: vec![ModelSections::chosen()],
             voltages: vec![1.0],
             supply_source_names: Vec::new(),
             temperatures: vec![25.0],
@@ -99,88 +95,25 @@ impl Default for CornerConfig {
 }
 
 impl CornerConfig {
-    /// Create typical commercial PVT setup
-    pub fn commercial_pvt() -> Self {
-        Self {
-            process_corners: ProcessCorner::speed_corners(),
-            voltages: vec![0.9, 1.0, 1.1],          // ±10%
-            temperatures: vec![-40.0, 25.0, 125.0], // Mil-spec range
-            full_matrix: true,
-            ..Default::default()
-        }
-    }
-
     /// Total number of corners
     pub fn num_corners(&self) -> usize {
         if !self.points.is_empty() {
             return self.points.len();
         }
         if self.full_matrix {
-            self.process_corners.len() * self.voltages.len() * self.temperatures.len()
+            self.section_sets.len() * self.voltages.len() * self.temperatures.len()
         } else {
-            self.process_corners
+            self.section_sets
                 .len()
                 .max(self.voltages.len())
                 .max(self.temperatures.len())
         }
     }
 
-    /// Generate corner names
-    pub fn corner_names(&self) -> Vec<String> {
-        let mut names = Vec::new();
-
-        if !self.points.is_empty() {
-            return self
-                .points
-                .iter()
-                .map(|point| {
-                    format!(
-                        "{}_{:.2}V_{:.0}C",
-                        point.process.short_name(),
-                        point.voltage,
-                        point.temperature_celsius
-                    )
-                })
-                .collect();
-        }
-
-        if self.full_matrix {
-            for p in &self.process_corners {
-                for v in &self.voltages {
-                    for t in &self.temperatures {
-                        names.push(format!("{}_{:.2}V_{:.0}C", p.short_name(), v, t));
-                    }
-                }
-            }
-        } else {
-            let n = self.num_corners();
-            for i in 0..n {
-                let p = self
-                    .process_corners
-                    .get(i % self.process_corners.len())
-                    .copied()
-                    .unwrap_or(ProcessCorner::TT);
-                let v = self
-                    .voltages
-                    .get(i % self.voltages.len())
-                    .copied()
-                    .unwrap_or(1.0);
-                let t = self
-                    .temperatures
-                    .get(i % self.temperatures.len())
-                    .copied()
-                    .unwrap_or(25.0);
-                names.push(format!("{}_{:.2}V_{:.0}C", p.short_name(), v, t));
-            }
-        }
-
-        names
-    }
-
     /// Validate configuration
     pub fn validate(&self) -> Result<(), String> {
-        if self.process_corners.is_empty() {
-            return Err("At least one process corner required".to_string());
+        if self.section_sets.is_empty() {
+            return Err("At least one choice of model sections is required".to_string());
         }
 
         if self.voltages.is_empty() {
@@ -240,13 +173,13 @@ impl CornerConfig {
                     "Explicit corner point temperature cannot be below absolute zero".to_string(),
                 );
             }
-            // The process axis is what selects the model section a point is
-            // materialized against, so a point naming a process the axis omits
-            // would run against whichever section happened to be loaded.
-            if !self.process_corners.contains(&point.process) {
+            // The section sets are what select the model sections a point is
+            // materialized against, so a point reading sections no set holds
+            // would run against whichever sections happened to be loaded.
+            if !self.section_sets.contains(&point.sections) {
                 return Err(format!(
-                    "Explicit corner point uses process {} which the process axis does not declare",
-                    point.process.short_name()
+                    "An explicit corner point reads the sections {} which no section set declares",
+                    point.sections.words()
                 ));
             }
         }
