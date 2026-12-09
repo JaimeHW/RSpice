@@ -279,9 +279,12 @@ class WorkbenchBrowser:
 
         return wait_for(current, "a fresh rendered-control snapshot", 90)
 
-    def click(self, label, role=None, *, keyboard=(), offset=(0, 0)):
+    def click(self, label, role=None, *, keyboard=(), offset=(0, 0), prefix=False):
+        """Click the one rendered control named `label`, or whose name starts with it where
+        `prefix` is set: for a control whose name goes on to say what it would act on."""
         candidates = [control for control in controls(self.snapshot())
-                      if control["label"] == label and (role is None or control["role"] == role)]
+                      if (control["label"].startswith(label) if prefix else control["label"] == label)
+                      and (role is None or control["role"] == role)]
         if len(candidates) != 1:
             raise AssertionError(f"Expected one rendered {role or 'control'} named {label!r}; got {candidates}")
         point = candidates[0]["center"]

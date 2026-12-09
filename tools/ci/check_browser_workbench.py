@@ -344,10 +344,7 @@ def run_with_saved_provider(browser, decision):
     # plan's 1 ms transient, so it edits that transient first, as a reader who
     # wants it does; a step bound leaves its stop time as it is.
     edit_transient(browser, ("Max step", "1u"))
-    # Run is found by the start of its name: the rest names the nominal point.
-    [run] = [c for c in controls(browser.snapshot())
-             if c["role"] == "button" and c["label"].startswith("Run the test at ")]
-    click_control(browser, run)
+    browser.click("Run the test at ", "button", prefix=True)
     # A run never takes the reader off their page: it ends on the Simulation
     # workspace it was pressed on, with its plot in the dock under it, and
     # the workspace states the plan's newest run, so the outcome is read
@@ -854,10 +851,7 @@ def quota_stop_cuts_a_page_run(browser):
     browser.click("Collapse console", "button")
     browser.cdp("Storage.overrideQuotaForOrigin", {"origin": browser.origin, "quotaSize": quota})
     try:
-        # Run is found by the start of its name: the rest names the nominal point.
-        [run] = [c for c in controls(browser.snapshot())
-                 if c["role"] == "button" and c["label"].startswith("Run the test at ")]
-        click_control(browser, run)
+        browser.click("Run the test at ", "button", prefix=True)
         wait_for(lambda: reports(controls(browser.snapshot()), "results storage full"),
                  "the run stopped by the full storage", 300)
         # The run ends where it was pressed, the dock collapsed; the stop's finding is on its
@@ -908,10 +902,7 @@ def quota_refusal_keeps_nothing(browser):
     edit_transient(browser, ("Stop time", "3m"), ("Max step", "auto"))
     browser.cdp("Storage.overrideQuotaForOrigin", {"origin": browser.origin, "quotaSize": quota})
     try:
-        # Run is found by the start of its name: the rest names the nominal point.
-        [run] = [c for c in controls(browser.snapshot())
-                 if c["role"] == "button" and c["label"].startswith("Run the test at ")]
-        click_control(browser, run)
+        browser.click("Run the test at ", "button", prefix=True)
         wait_for(lambda: reports(controls(browser.snapshot()), "results not kept"),
                  "the run the full storage did not keep", 120)
         browser.click("Expand console", "button")
