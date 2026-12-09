@@ -169,10 +169,7 @@ impl ResultsTestHost {
         use crate::workbench::framework::feature::harness::FeatureHarness;
         use crate::workbench::results::ResultsFeature;
         let workspace = self.workbench.workspace;
-        let model = std::mem::replace(
-            &mut self.model,
-            Model::session_start(),
-        );
+        let model = std::mem::replace(&mut self.model, Model::session_start());
         let mut harness = FeatureHarness::<ResultsFeature>::with_model(
             model,
             std::mem::take(&mut *self.workbench),

@@ -26,8 +26,8 @@ use egui::{Align, Color32, Layout, RichText, ScrollArea, Sense, Stroke, Ui, Vec2
 use crate::diagnostics::{LogSeverity, LogSource};
 use crate::state::explicit_component_model;
 use crate::state::model_library::{
-    BinFamily, BindableModel, CornerSectionBinding, CornerSectionDomain, DeviceModel,
-    ModelLibrary, ModelLibraryManager, ModelSourceAuthority, ProcessCorner, envelope_is_invalid,
+    BinFamily, BindableModel, CornerSectionBinding, CornerSectionDomain, DeviceModel, ModelLibrary,
+    ModelLibraryManager, ModelSourceAuthority, ProcessCorner, envelope_is_invalid,
     model_bin_family, short_digest,
 };
 use crate::ui::theme::{self, FontWeight};

@@ -34,8 +34,7 @@ impl Default for RunTestHost {
     /// configuration a test session reads, with the PVT axes run-set tests
     /// edit declared and switched off. (A new plan declares no axes.)
     fn default() -> Self {
-        let mut model =
-            Model::session_start();
+        let mut model = Model::session_start();
         model.sim_setup.run_set =
             rspice_simulation_contract::run_set::RunSetState::pvt_fixture_off();
         Self {

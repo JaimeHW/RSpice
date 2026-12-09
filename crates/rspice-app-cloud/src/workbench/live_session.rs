@@ -1844,7 +1844,7 @@ fn serialize_host_document(state: &LiveHost<'_>, doc: &str) -> Option<Vec<u8>> {
 mod tests {
     use super::*;
     use crate::services::live_protocol::LiveRelayIdentity;
-        use crate::state::result_presentation::SignalSet;
+    use crate::state::result_presentation::SignalSet;
 
     /// A fresh session's model, session and platform state, which the
     /// engine's cases lend it as the shell does.

@@ -6,7 +6,6 @@
 //! test that reads another slot, the session's other parts or the command
 //! registry, or draws a frame, runs against the whole application instead.
 
-
 #[cfg(test)]
 use crate::diagnostics::LogAnchor;
 use crate::properties::PropertyEditorSchema;
