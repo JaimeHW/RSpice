@@ -27,14 +27,11 @@ use rspice_model_library::{
     ModelFileChoice, ModelValidationFinding, ModelValidationReceipt, ModelValidationReceiptInput,
 };
 
-#[cfg(any(test, feature = "test-support"))]
-use super::ProjectModelDefinition;
 #[cfg(test)]
 use super::ModelSourceAuthority;
-use super::{
-    DeviceModel, ModelLibrary, ModelType, ProcessCorner,
-    ProjectModelRevisionDefinition,
-};
+#[cfg(any(test, feature = "test-support"))]
+use super::ProjectModelDefinition;
+use super::{DeviceModel, ModelLibrary, ModelType, ProcessCorner, ProjectModelRevisionDefinition};
 #[cfg(test)]
 use super::{ModelLevel, ModelSourceEdge, ModelSourcePin};
 use crate::product::{ContentDigest, ModelSourceId, ObjectRevision};
@@ -359,36 +356,76 @@ impl ModelLibraryManager {
         self.selected_library = None;
     }
 
-    /// Load a library from a .lib file
-    ///
-    /// Parses the file using the rspice-core library parser and adds models
-    /// to a new library entry.
+    /// Load the model file `path` as a library, reading section `section`
+    /// when the file has sections.
     pub fn load_library_file(
         &mut self,
         path: impl AsRef<std::path::Path>,
         section: Option<&str>,
     ) -> Result<String, String> {
-        use rspice_core::library::LibParser;
+        let never = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (path, result) = read_model_file_closure(path.as_ref(), &never)?;
+        self.import_read_model_file(&path, result, section)
+    }
 
-        let path = std::fs::canonicalize(path.as_ref()).map_err(|error| {
-            format!(
-                "Failed to resolve model library '{}': {error}",
-                path.as_ref().display()
-            )
-        })?;
-        let base_dir = path.parent().unwrap_or(std::path::Path::new("."));
-        // The parser captures the exact root-plus-include bytes it consumes.
-        // Hash that captured closure so parsing and pinning cannot observe
-        // different file versions during an explicit refresh.
-        let mut parser = LibParser::new(base_dir);
-        let result = parser.parse_file(&path).map_err(|error| {
-            format!(
-                "Failed to parse model library '{}': {error}",
-                path.display()
-            )
-        })?;
+    /// Load the model file `path` as a library, as [`Self::load_library_file`]
+    /// does with no section chosen, and say what the file holds. Setting
+    /// `cancel` stops the reading.
+    pub fn read_library_file(
+        &mut self,
+        path: &std::path::Path,
+        cancel: &std::sync::Arc<std::sync::atomic::AtomicBool>,
+    ) -> Result<(String, super::file_reading::ModelFileContents), String> {
+        let (path, result) = read_model_file_closure(path, cancel)?;
+        let contents = super::file_reading::ModelFileContents::of(&path, &result);
+        let name = self.import_read_model_file(&path, result, None)?;
+        Ok((name, contents))
+    }
+
+    /// Keep the linked library `name` in the project: the bytes of every
+    /// file it read, under their paths from the folder that holds them all.
+    /// A run reads the copy wherever the files go later. The library keeps
+    /// its name; on an error it is left linked.
+    pub fn copy_library_into_project(&mut self, name: &str) -> Result<(), String> {
+        let library = self
+            .get_library(name)
+            .cloned()
+            .ok_or_else(|| format!("There is no model library '{name}'."))?;
+        if library.source_authority != super::ModelSourceAuthority::External {
+            return Err(format!(
+                "Model library '{name}' is already kept in the project."
+            ));
+        }
+        let root = library
+            .root_path
+            .clone()
+            .ok_or_else(|| format!("Model library '{name}' names no file."))?;
+        let (root_member, files) = copied_members(&root, &library.source_contents)?;
+        self.catalog.remove_library(name);
+        match self.load_library_bundle_from_root(&root_member, &root_member, files, None) {
+            Ok(copied) if copied == name => Ok(()),
+            Ok(copied) => {
+                self.catalog.remove_library(&copied);
+                self.catalog.add_library(library);
+                Err(format!(
+                    "Model library '{name}' would be kept as '{copied}', so it was left linked."
+                ))
+            }
+            Err(error) => {
+                self.catalog.add_library(library);
+                Err(error)
+            }
+        }
+    }
+
+    fn import_read_model_file(
+        &mut self,
+        path: &std::path::Path,
+        result: rspice_core::library::LibParseResult,
+        section: Option<&str>,
+    ) -> Result<String, String> {
         self.catalog.import_external_library(
-            &path,
+            path,
             result,
             section,
             source_bundle::limits(),
@@ -467,6 +504,84 @@ impl ModelLibraryManager {
         self.seal_execution_sources()?
             .corner_model_bindings(section_sets)
     }
+}
+
+/// The path of a copied library's own file among its files, and each file
+/// under its path from the folder that holds them all, with its bytes.
+type CopiedMembers = (String, Vec<(String, Vec<u8>)>);
+
+/// The files `contents` holds, each under its path from the folder that
+/// holds them all, and the path of `root` among them.
+fn copied_members(
+    root: &std::path::Path,
+    contents: &[rspice_model_library::ModelSourceContent],
+) -> Result<CopiedMembers, String> {
+    let mut base = root
+        .parent()
+        .unwrap_or(std::path::Path::new(""))
+        .to_path_buf();
+    for content in contents {
+        while !content.path.starts_with(&base) {
+            if !base.pop() {
+                break;
+            }
+        }
+    }
+    let member = |path: &std::path::Path| {
+        path.strip_prefix(&base).ok().map(|relative| {
+            relative
+                .components()
+                .map(|part| part.as_os_str().to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+                .join("/")
+        })
+    };
+    let root_member = member(root)
+        .filter(|member| !member.is_empty())
+        .ok_or_else(|| format!("'{}' cannot be copied into the project.", root.display()))?;
+    let files = contents
+        .iter()
+        .map(|content| {
+            member(&content.path)
+                .filter(|member| !member.is_empty())
+                .map(|member| (member, content.bytes.clone()))
+                .ok_or_else(|| {
+                    format!(
+                        "'{}' cannot be copied into the project.",
+                        content.path.display()
+                    )
+                })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok((root_member, files))
+}
+
+/// Read the model file `path` and every file it reads, as a run reads them:
+/// its canonical path and what it holds. Setting `cancel` stops the reading.
+fn read_model_file_closure(
+    path: &std::path::Path,
+    cancel: &std::sync::Arc<std::sync::atomic::AtomicBool>,
+) -> Result<(std::path::PathBuf, rspice_core::library::LibParseResult), String> {
+    let path = std::fs::canonicalize(path).map_err(|error| {
+        format!(
+            "Failed to resolve model library '{}': {error}",
+            path.display()
+        )
+    })?;
+    let base_dir = path.parent().unwrap_or(std::path::Path::new("."));
+    let result = rspice_core::library::LibParser::new(base_dir)
+        .parse_file_with_abort(&path, cancel)
+        .map_err(|error| {
+            if error.kind() == std::io::ErrorKind::Interrupted {
+                "The reading was cancelled.".to_owned()
+            } else {
+                format!(
+                    "Failed to parse model library '{}': {error}",
+                    path.display()
+                )
+            }
+        })?;
+    Ok((path, result))
 }
 
 #[cfg(test)]

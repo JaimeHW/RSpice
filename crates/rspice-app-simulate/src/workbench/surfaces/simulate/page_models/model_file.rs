@@ -8,25 +8,22 @@
 //! gesture: at the end of the list for Add file…, in the row's place for
 //! Locate file…. A file with `.lib` sections reads the section its import
 //! selects (`tt`, or the first), which the row's Section cell changes.
+//! Files are read through the same reader as Add model file….
 //!
 //! A file that is not added says why, by name, where a refused plan edit
 //! says it: the plan's status, the log and a toast.
 
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
 
 use egui::{Context, Id};
 
 use crate::product::ProjectId;
 use crate::state::model_library::ModelLibrary;
+use crate::state::model_library::file_reading::ModelFileReading;
 use crate::workbench::framework::feature::Cx;
 use crate::workbench::simulate::SimulateFeature;
 
 use super::change_choices;
-
-/// What reading one file produced: the library it became, or why it could
-/// not be read.
-type Read = (PathBuf, Result<ModelLibrary, String>);
 
 /// What the files read are for.
 #[derive(Clone)]
@@ -44,7 +41,7 @@ enum Purpose {
 struct Reading {
     purpose: Purpose,
     project: ProjectId,
-    outcome: Arc<Mutex<Option<Vec<Read>>>>,
+    files: ModelFileReading,
 }
 
 fn slot() -> Id {
@@ -86,8 +83,6 @@ fn start(ctx: &Context, cx: &mut Cx<'_, SimulateFeature>, purpose: Purpose, path
     if paths.is_empty() {
         return;
     }
-    let outcome = Arc::new(Mutex::new(None));
-    let posted = Arc::clone(&outcome);
     let mut catalog = cx.model.model_library_manager.clone();
     // A row pointed at a file that moved reads it as the same library: the
     // copy it is read into holds no library of that name to clash with.
@@ -95,35 +90,13 @@ fn start(ctx: &Context, cx: &mut Cx<'_, SimulateFeature>, purpose: Purpose, path
         catalog.remove_library(row);
     }
     let repaint = ctx.clone();
-    let reader = std::thread::Builder::new()
-        .name("model-file-import".to_owned())
-        .spawn(move || {
-            // Each file into its own copy of the catalog, so one that fails
-            // leaves nothing of itself in another's.
-            let reads = paths
-                .into_iter()
-                .map(|path| {
-                    let mut candidate = catalog.clone();
-                    let library = candidate.load_library_file(&path, None).and_then(|name| {
-                        candidate
-                            .get_library(&name)
-                            .cloned()
-                            .ok_or_else(|| format!("its library {name} did not load"))
-                    });
-                    (path, library)
-                })
-                .collect::<Vec<_>>();
-            if let Ok(mut slot) = posted.lock() {
-                *slot = Some(reads);
-            }
-            repaint.request_repaint();
-        });
+    let reader = ModelFileReading::start(paths, catalog, move || repaint.request_repaint());
     match reader {
-        Ok(_) => {
+        Ok(files) => {
             let reading = Reading {
                 purpose,
                 project: cx.model.workspace.content.project.id(),
-                outcome,
+                files,
             };
             ctx.data_mut(|data| data.insert_temp(slot(), reading));
         }
@@ -139,13 +112,19 @@ pub(super) fn finish_read(ctx: &Context, cx: &mut Cx<'_, SimulateFeature>) {
     let Some(reading) = current(ctx) else {
         return;
     };
-    let Some(reads) = reading.outcome.lock().ok().and_then(|mut slot| slot.take()) else {
+    let Some(reads) = reading.files.take() else {
         return;
     };
     ctx.data_mut(|data| data.remove::<Reading>(slot()));
     let same_project = reading.project == cx.model.workspace.content.project.id();
     let mut refused = Vec::new();
-    for (path, read) in reads {
+    for file in reads {
+        let path = file.path;
+        let read = file.outcome.and_then(|read| {
+            read.library.ok_or_else(|| {
+                "a Verilog-A file comes into the project through File > Import".to_owned()
+            })
+        });
         let file = path.file_name().map_or_else(
             || path.display().to_string(),
             |name| name.to_string_lossy().into_owned(),

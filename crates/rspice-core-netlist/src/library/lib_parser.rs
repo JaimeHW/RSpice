@@ -382,7 +382,7 @@ impl LibParser {
     ///
     /// The parser returns [`io::ErrorKind::Interrupted`] on cancellation and
     /// never returns a partially parsed result as success.
-    pub(crate) fn parse_file_with_abort(
+    pub fn parse_file_with_abort(
         &mut self,
         path: impl AsRef<Path>,
         abort: &dyn AbortSignal,
@@ -451,8 +451,7 @@ impl LibParser {
         let (content, encrypted) = excise_encrypted(content, path);
         let file = path.map(Arc::<Path>::from);
         let mut cards = CardReader::default();
-        match super::adapt_spectre_model_library(path.unwrap_or_else(|| Path::new("")), &content)
-        {
+        match super::adapt_spectre_model_library(path.unwrap_or_else(|| Path::new("")), &content) {
             Ok(adapted) => cards.read(join_continuations(adapted.lines().enumerate().map(
                 |(index, text)| SourceLine {
                     file: file.clone(),
@@ -955,9 +954,9 @@ impl CardReader {
             // Track comments for descriptions
             if line.starts_with('*') {
                 let comment = line.trim_start_matches('*').trim();
-                let continues_paragraph = comment_at
-                    .as_ref()
-                    .is_some_and(|(file, previous)| *file == card.file && previous + 1 == card.line);
+                let continues_paragraph = comment_at.as_ref().is_some_and(|(file, previous)| {
+                    *file == card.file && previous + 1 == card.line
+                });
                 if !continues_paragraph {
                     last_comment.clear();
                 }
@@ -1103,16 +1102,16 @@ impl CardReader {
                             continue;
                         }
                         let original = first.map(|existing| {
-                                match (&existing.source_file, existing.source_line) {
-                                    (file, Some(line)) if *file == model.source_file => {
-                                        format!("line {line}")
-                                    }
-                                    (Some(file), Some(line)) => {
-                                        format!("{}:{line}", file.display())
-                                    }
-                                    _ => "an earlier line".to_owned(),
+                            match (&existing.source_file, existing.source_line) {
+                                (file, Some(line)) if *file == model.source_file => {
+                                    format!("line {line}")
                                 }
-                            });
+                                (Some(file), Some(line)) => {
+                                    format!("{}:{line}", file.display())
+                                }
+                                _ => "an earlier line".to_owned(),
+                            }
+                        });
                         if let Some(original) = original {
                             self.errors.push(ParseError {
                                 message: format!(
@@ -1889,8 +1888,11 @@ mod tests {
             "missing .endl must be a parser error, not an implicit close"
         );
         assert!(
-            result.errors.iter().any(|error| error.message.contains("'TT'")
-                && error.message.to_ascii_lowercase().contains(".endl")),
+            result
+                .errors
+                .iter()
+                .any(|error| error.message.contains("'TT'")
+                    && error.message.to_ascii_lowercase().contains(".endl")),
             "errors should name the unterminated section: {:?}",
             result.errors
         );
@@ -2756,10 +2758,9 @@ mod tests {
 
         assert!(!result.is_ok());
         assert!(
-            result
-                .errors
-                .iter()
-                .any(|error| error.message.contains("authenticated sealed resolution graph")),
+            result.errors.iter().any(|error| error
+                .message
+                .contains("authenticated sealed resolution graph")),
             "{:?}",
             result.errors
         );
@@ -2970,7 +2971,10 @@ mod tests {
         assert_eq!(nch.source_line, Some(6));
         assert_eq!(result.resolved_sources.len(), 1, "one file is read");
         assert_eq!(result.resolved_dependencies.len(), 1);
-        assert_eq!(result.resolved_dependencies[0].target, result.resolved_sources[0].path);
+        assert_eq!(
+            result.resolved_dependencies[0].target,
+            result.resolved_sources[0].path
+        );
     }
 
     /// A section that reaches itself, directly or through another section,
@@ -3003,10 +3007,7 @@ mod tests {
             .count();
         assert_eq!(circular, 2, "{:?}", result.errors);
         assert!(
-            result
-                .errors
-                .iter()
-                .all(|error| error.definition.is_none()),
+            result.errors.iter().all(|error| error.definition.is_none()),
             "a circular section concerns the file, not one definition"
         );
         assert_eq!(section_model_names(&result, "c"), ["nch"]);

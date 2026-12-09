@@ -10,6 +10,7 @@
 //! - **Model**: Individual device model (nmos, pmos, npn, etc.)
 
 mod compatibility;
+pub mod file_reading;
 mod manager;
 mod part_index;
 mod source_label;
