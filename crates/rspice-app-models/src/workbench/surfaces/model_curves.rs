@@ -64,11 +64,6 @@ impl CurveSubject {
             datasheet: datasheet.into(),
         }
     }
-
-    #[must_use]
-    pub fn model(&self) -> &CurveModel {
-        &self.model
-    }
 }
 
 /// Which model and bench a set of biases belongs to.
@@ -222,13 +217,7 @@ pub fn show_model_curves(ui: &mut Ui, subject: &CurveSubject, state: &mut ModelC
             .cloned()
     });
 
-    let actions = bench_band(
-        ui,
-        fixtures,
-        fixture,
-        state.solving.is_some(),
-        chosen.is_some(),
-    );
+    let actions = bench_band(ui, fixtures, fixture, state.is_solving(), chosen.is_some());
     if let Some(choice) = actions.fixture {
         state.fixture = Some(choice);
         return;
@@ -239,7 +228,7 @@ pub fn show_model_curves(ui: &mut Ui, subject: &CurveSubject, state: &mut ModelC
         solving.cancel();
     }
     if actions.defaults {
-        state.chosen.remove(&bench_of);
+        state.choose(&subject.model, fixture, None);
         return;
     }
     // The strip shows the biases of what is drawn; before anything is, the
@@ -271,7 +260,7 @@ pub fn show_model_curves(ui: &mut Ui, subject: &CurveSubject, state: &mut ModelC
         fixture,
         shown_biases.as_ref(),
     ) {
-        state.chosen.insert(bench_of, biases);
+        state.choose(&subject.model, fixture, Some(biases));
     }
     let cancelled = matches!(answer.as_deref(), Some(Err(CurveRunError::Cancelled)));
     if cancelled {

@@ -1,3 +1,8 @@
+//! The Curves view's behaviour: it draws what the service answers for its
+//! request, a cancelled request says so, the bias strip reads back what it
+//! was filled with, and a loaded library's parts are measured from the
+//! library's own text.
+
 use std::time::{Duration, Instant};
 
 use rspice_core::library::GenericDeviceFamily;
