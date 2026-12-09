@@ -869,6 +869,7 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
             &cx.model.library_manager,
             &cx.model.workspace,
             &cx.model.schematic,
+            &cx.model.test_stimuli(),
         );
         cx.state.variables.view.refresh(
             plan_id,

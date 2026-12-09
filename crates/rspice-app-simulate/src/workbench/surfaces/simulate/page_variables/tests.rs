@@ -714,6 +714,7 @@ fn using_rload(harness: &mut FeatureHarness<SimulateFeature>) -> Option<Arc<Desi
         &harness.model.library_manager,
         &harness.model.workspace,
         &harness.model.schematic,
+        &harness.model.test_stimuli(),
     )
 }
 
@@ -754,6 +755,7 @@ fn a_name_the_design_uses_and_the_test_does_not_define_waits_as_a_row_for_its_va
         &harness.model.library_manager,
         &harness.model.workspace,
         &harness.model.schematic,
+        &harness.model.test_stimuli(),
     );
     let view = &mut harness.state.variables.view;
     assert!(view.refresh(plan_id, variables(&harness.model, plan_id), &[], 4, uses));

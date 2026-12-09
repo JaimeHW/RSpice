@@ -6,6 +6,10 @@ use crate::state::{
     Cell, ComponentType, Library, LibraryCellInstance, Point, ProjectWorkspace, View, ViewType,
 };
 use rspice_design::schematic::design_note::DesignNote;
+use rspice_design_model::stimulus::TestbenchSource;
+use std::borrow::Cow;
+
+use crate::state::stimulus_library::definition::StimulusDefinition;
 
 fn part(id: u64, kind: ComponentType, name: &str, value: &str, params: &str) -> Component {
     let mut component = Component::new(id, kind, Point::origin()).with_name_value(name, value);
@@ -83,7 +87,13 @@ impl Design {
     }
 
     fn uses(&self) -> Arc<DesignParameterUses> {
-        design_parameter_uses(&self.libraries, &self.workspace, &self.root)
+        self.uses_with(&TestStimuli::drawn(
+            &self.workspace.content.stimulus_library,
+        ))
+    }
+
+    fn uses_with(&self, stimuli: &TestStimuli<'_>) -> Arc<DesignParameterUses> {
+        design_parameter_uses(&self.libraries, &self.workspace, &self.root, stimuli)
             .expect("the fixture design resolves")
     }
 }
@@ -189,4 +199,91 @@ fn the_design_is_walked_once_for_one_projection() {
     let second = design.uses();
     assert!(Arc::ptr_eq(&first, &second));
     assert_eq!(WALKS.with(std::cell::Cell::get), before + 1);
+}
+
+/// A stimulus whose fields read `{AMP}` and `FTONE`.
+fn tone() -> StimulusDefinition {
+    let mut tone =
+        StimulusDefinition::new("tone", ComponentType::VoltageSourceSin).expect("a stimulus");
+    tone.params = "va={AMP} freq=FTONE".to_owned();
+    tone
+}
+
+/// A name only a stimulus reads is used at every source that follows it, and
+/// an edit to the stimulus is read again though no drawing moved.
+#[test]
+fn a_name_a_followed_stimulus_reads_is_used_at_each_source_that_follows_it() {
+    let tone = tone();
+    let id = tone.id();
+    let followers = [(1, "V1"), (2, "V2")].map(|(id, name)| {
+        let mut source = part(id, ComponentType::VoltageSourceSin, name, "", "");
+        tone.use_on(&mut source).expect("use");
+        source
+    });
+    let mut design = Design::new(drawing(followers.to_vec(), ""), &[]);
+    design
+        .workspace
+        .content
+        .stimulus_library
+        .insert(tone)
+        .expect("insert");
+
+    let uses = design.uses();
+    assert_eq!(places(&uses, "AMP"), ["V1 va", "V2 va"]);
+    assert_eq!(places(&uses, "FTONE"), ["V1 freq", "V2 freq"]);
+
+    design
+        .workspace
+        .content
+        .stimulus_library
+        .get_mut(id)
+        .expect("held")
+        .params = "va={AMPLITUDE} freq=FTONE".to_owned();
+    let uses = design.uses();
+    assert!(
+        uses.places("AMP").is_empty(),
+        "the stimulus reads AMP no more"
+    );
+    assert_eq!(places(&uses, "AMPLITUDE"), ["V1 va", "V2 va"]);
+}
+
+/// A source the test drives with a stimulus reads the stimulus's fields in
+/// that test, and the drawing alone reads it as drawn.
+#[test]
+fn a_source_the_test_drives_with_a_stimulus_reads_its_fields_in_that_test() {
+    let tone = tone();
+    let id = tone.id();
+    let source = part(1, ComponentType::VoltageSource, "V1", "VBIAS", "");
+    let mut design = Design::new(drawing(vec![source], ""), &[]);
+    design
+        .workspace
+        .content
+        .stimulus_library
+        .insert(tone)
+        .expect("insert");
+    let testbench = design.workspace.content.active_view.clone();
+    let choices = [StimulusChoice {
+        source: TestbenchSource {
+            cell_view: testbench.clone(),
+            component: 1,
+        },
+        stimulus: id,
+        source_name: "V1".to_owned(),
+        stimulus_name: "tone".to_owned(),
+    }];
+    let library = &design.workspace.content.stimulus_library;
+
+    let in_test = design.uses_with(&TestStimuli::of_test(
+        library,
+        Cow::Borrowed(&testbench),
+        &choices,
+    ));
+    assert_eq!(places(&in_test, "AMP"), ["V1 va"]);
+
+    let drawn = design.uses();
+    assert!(
+        drawn.places("AMP").is_empty(),
+        "the drawing drives V1 as drawn"
+    );
+    assert_eq!(places(&drawn, "VBIAS"), ["V1 value"]);
 }

@@ -19,13 +19,19 @@
 //!   pattern bits, which are a file's name and a bit string;
 //! - the right-hand side of a `.param` card.
 //!
+//! A source is read as it drives in the test: one that follows a stimulus,
+//! or that the test chooses a stimulus for, reads the stimulus's fields, so a
+//! name only a stimulus reads is used at every source that plays it.
+//!
 //! What does not: a name a block declares as its own parameter, read inside
 //! that block; a name a `.param` card on the same drawing defines; and a name
 //! the engine knows with nothing defined. None of those is a test variable.
 //!
-//! The walk is retained against the projection it read, as the placed
-//! excitations are: the projection is minted afresh whenever any drawing
-//! moves, so a frame that changes nothing walks nothing.
+//! The walk is retained against the projection it read and the stimuli it
+//! read them with, as the placed excitations are: the projection is minted
+//! afresh whenever any drawing moves, and the library takes a new stamp
+//! whenever a stimulus changes, so a frame that changes nothing walks
+//! nothing.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -34,6 +40,8 @@ use std::sync::{Arc, Weak};
 use rspice_design::library::metadata::cell_parameter_contract;
 use rspice_design::parameters::parameter_entries;
 use rspice_design::schematic::design_note::DesignNoteKind;
+use rspice_design::stimulus_library::test_choice::TestStimuli;
+use rspice_design_model::stimulus::StimulusChoice;
 use rspice_simulation::netlist_gen::{defined_parameters, directive_cards};
 use rspice_simulation_contract::design_variable_resolution::{
     is_known_to_the_engine, parameters_named_in,
@@ -83,51 +91,99 @@ impl DesignParameterUses {
     }
 }
 
-thread_local! {
-    /// The walk, against the projection it read. Keyed on the projection's
-    /// identity through a `Weak`, as the placed excitations' walk is: equal
-    /// pointers are one projection, never a later one minted at a freed
-    /// address.
-    static RETAINED: RefCell<Option<(Weak<DesignProjection>, Arc<DesignParameterUses>)>> =
-        const { RefCell::new(None) };
+/// The stimuli a walk read the sources with: the library's stamp, and the
+/// test's choices on its testbench.
+struct StimuliRead {
+    stamp: u64,
+    test: Option<(CellViewRef, Vec<StimulusChoice>)>,
 }
 
-/// Every parameter the configured design names, or `None` when the design does
-/// not resolve: a page then says nothing about uses rather than calling every
-/// variable unused.
+impl StimuliRead {
+    fn of(stimuli: &TestStimuli<'_>) -> Self {
+        Self {
+            stamp: stimuli.library().stamp(),
+            test: stimuli
+                .testbench()
+                .map(|testbench| (testbench.clone(), stimuli.choices().to_vec())),
+        }
+    }
+
+    /// Whether `stimuli` drive every source as this reading did, asked
+    /// without copying the test's choices.
+    fn is(&self, stimuli: &TestStimuli<'_>) -> bool {
+        self.stamp == stimuli.library().stamp()
+            && match (&self.test, stimuli.testbench()) {
+                (None, None) => true,
+                (Some((testbench, choices)), Some(now)) => {
+                    testbench == now && choices.as_slice() == stimuli.choices()
+                }
+                _ => false,
+            }
+    }
+}
+
+/// One walk and what it read: the projection, held weakly, and the stimuli.
+type Retained = (
+    Weak<DesignProjection>,
+    StimuliRead,
+    Arc<DesignParameterUses>,
+);
+
+thread_local! {
+    /// The walk, against the projection and the stimuli it read. Keyed on the
+    /// projection's identity through a `Weak`, as the placed excitations'
+    /// walk is: equal pointers are one projection, never a later one minted
+    /// at a freed address.
+    static RETAINED: RefCell<Option<Retained>> = const { RefCell::new(None) };
+}
+
+/// Every parameter the configured design names, its sources read as they
+/// drive under `stimuli`, or `None` when the design does not resolve: a page
+/// then says nothing about uses rather than calling every variable unused.
 pub fn design_parameter_uses(
     libraries: &LibraryManager,
     workspace: &crate::state::ProjectWorkspace,
     active_schematic: &SchematicState,
+    stimuli: &TestStimuli<'_>,
 ) -> Option<Arc<DesignParameterUses>> {
     let projection = workspace
         .design_projection(libraries, &workspace.content.active_view, active_schematic)
         .ok()?;
-    Some(parameter_uses_in(libraries, &projection))
+    Some(parameter_uses_in(libraries, &projection, stimuli))
 }
 
-/// Every parameter `projection` names, walked once per projection.
+/// Every parameter `projection` names, its sources read as they drive under
+/// `stimuli`, walked once per projection and stimuli.
 pub fn parameter_uses_in(
     libraries: &LibraryManager,
     projection: &Arc<DesignProjection>,
+    stimuli: &TestStimuli<'_>,
 ) -> Arc<DesignParameterUses> {
     let key: *const DesignProjection = Arc::as_ptr(projection);
     let retained = RETAINED.with_borrow(|slot| {
         slot.as_ref()
-            .filter(|(held, _)| std::ptr::eq(held.as_ptr(), key))
-            .map(|(_, uses)| Arc::clone(uses))
+            .filter(|(held, read, _)| std::ptr::eq(held.as_ptr(), key) && read.is(stimuli))
+            .map(|(_, _, uses)| Arc::clone(uses))
     });
     if let Some(uses) = retained {
         return uses;
     }
-    let uses = Arc::new(walk(libraries, projection));
+    let uses = Arc::new(walk(libraries, projection, stimuli));
     RETAINED.with_borrow_mut(|slot| {
-        *slot = Some((Arc::downgrade(projection), Arc::clone(&uses)));
+        *slot = Some((
+            Arc::downgrade(projection),
+            StimuliRead::of(stimuli),
+            Arc::clone(&uses),
+        ));
     });
     uses
 }
 
-fn walk(libraries: &LibraryManager, projection: &DesignProjection) -> DesignParameterUses {
+fn walk(
+    libraries: &LibraryManager,
+    projection: &DesignProjection,
+    stimuli: &TestStimuli<'_>,
+) -> DesignParameterUses {
     #[cfg(any(test, feature = "test-support"))]
     WALKS.with(|walks| walks.set(walks.get() + 1));
     let mut uses = DesignParameterUses::default();
@@ -180,6 +236,10 @@ fn walk(libraries: &LibraryManager, projection: &DesignProjection) -> DesignPara
             }
         };
         for component in &document.components {
+            // A source reads what drives it in the test: a stimulus it
+            // follows, or one the test chooses for it, gives it its fields.
+            let driven = stimuli.driven(Some(master), component);
+            let component: &Component = &driven;
             let reference = component.spice_instance_name();
             let value = component.value.trim();
             for name in names_in(value, reads_a_number(component)) {
