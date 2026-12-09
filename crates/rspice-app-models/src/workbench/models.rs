@@ -107,14 +107,7 @@ impl ModelsFeature {
 /// The Models workspace's navigator: its pages and the loaded model
 /// libraries.
 fn show_navigator(cx: &mut Cx<'_, ModelsFeature>, ui: &mut egui::Ui) {
-    let models = &mut *cx.state;
-    crate::workbench::docks::navigator::models::models(
-        ui,
-        &mut models.models_page,
-        &mut models.selected_model,
-        cx.model,
-        cx.wb,
-    );
+    crate::workbench::surfaces::workspace::show_navigator(ui, cx);
 }
 
 /// What the inspector says about the model library a reader has selected.

@@ -24,6 +24,9 @@ pub struct ModelsState {
     /// The chosen part's characteristic curves: the bench and biases chosen,
     /// the answers drawn this session and the request solving now.
     pub(crate) model_curves: crate::workbench::surfaces::model_curves::ModelCurvesState,
+    /// The Models workspace: where its parts come from, the part in hand,
+    /// the models open for editing and its dialogs.
+    pub workspace: crate::workbench::surfaces::workspace::ModelsWorkspace,
 }
 
 impl ModelsState {

@@ -169,6 +169,51 @@ pub fn show_part_curves(
     }
 }
 
+/// The curves of `part_id` as `text` writes it, read in place of what its
+/// file holds, so they follow the text as it is edited.
+pub fn show_text_curves(
+    ui: &mut Ui,
+    library: Option<&ModelLibrary>,
+    part_id: &str,
+    kind: LibraryPartKind,
+    spice_type: Option<&str>,
+    text: &str,
+    state: &mut ModelCurvesState,
+) {
+    let key = {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        library.map(|library| &library.name).hash(&mut hasher);
+        part_id.hash(&mut hasher);
+        matches!(kind, LibraryPartKind::Subcircuit).hash(&mut hasher);
+        spice_type.hash(&mut hasher);
+        text.hash(&mut hasher);
+        hasher.finish()
+    };
+    if state.part.as_ref().is_none_or(|(held, _)| *held != key) {
+        let subject = subject::curve_model_of_text(library, part_id, kind, spice_type, text)
+            .map(CurveSubject::new);
+        state.part = Some((key, subject));
+    }
+    match state.part.as_ref().map(|(_, subject)| subject.clone()) {
+        Some(Ok(subject)) => show_model_curves(ui, &subject, state),
+        Some(Err(NoBench(why))) => {
+            rspice_ui_kit::panels::empty_state(
+                ui,
+                rspice_ui_kit::panels::WorkbenchIcon::Results,
+                "No curves for this part",
+                &why,
+            );
+        }
+        None => {}
+    }
+}
+
+/// Whether a subcircuit's pins name an op-amp's inputs, supplies and output.
+pub(crate) fn is_op_amp(ports: &[String], description: Option<&str>) -> bool {
+    subject::op_amp_pins(ports, description).is_some()
+}
+
 /// Draw `subject`'s curves in all of `ui`'s room: the bench choice and the
 /// strip of its biases on top, the panes under them.
 pub fn show_model_curves(ui: &mut Ui, subject: &CurveSubject, state: &mut ModelCurvesState) {

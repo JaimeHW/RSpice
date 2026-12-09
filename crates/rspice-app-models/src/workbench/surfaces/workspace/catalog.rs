@@ -1,0 +1,620 @@
+//! Every part the project can use and where each comes from, in the order a
+//! run looks a name up: the project's own models, its model files in the
+//! order it lists them, then the RSpice library. Built when the sources
+//! change, never per frame.
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+use crate::state::model_library::{
+    DeviceModel, ModelLevel, ModelLibrary, ModelSourceAuthority, ModelType,
+};
+use crate::workbench::app_state::Model;
+
+/// Where parts come from, as the navigator lists it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub enum SourceKey {
+    /// Every part, from every source.
+    #[default]
+    All,
+    /// The parts the design's components name, and the names nothing has.
+    UsedInDesign,
+    /// A model file of the project, by the library it was read into.
+    File(String),
+    /// The parts that ship with RSpice.
+    RSpiceLibrary,
+}
+
+/// How the project keeps a model file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kept {
+    /// Written in the project: a model edited here.
+    Project,
+    /// Copied into the project folder.
+    Copied,
+    /// Read from where it is, by its path.
+    Linked,
+    /// Ships with RSpice.
+    Library,
+}
+
+/// What became of a model file since the project read it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileStatus {
+    Found,
+    /// The file on disk differs from what the project read; the next run
+    /// reads it again.
+    Changed,
+    /// No file is at its path.
+    Missing,
+}
+
+/// One row of the navigator.
+#[derive(Debug, Clone)]
+pub struct SourceRow {
+    pub key: SourceKey,
+    pub name: String,
+    /// Its place in the lookup order, from one.
+    pub order: Option<usize>,
+    pub parts: usize,
+    pub kept: Kept,
+    pub status: FileStatus,
+    pub path: Option<PathBuf>,
+    /// The file's `.lib` sections, each with how many parts it holds.
+    pub sections: Vec<(String, usize)>,
+    /// The other files it includes.
+    pub includes: Vec<String>,
+    /// How many of the design's parts read a model from it.
+    pub used: usize,
+}
+
+/// What kind of thing a part is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PartForm {
+    Card,
+    Subcircuit,
+    /// A bare device: SPICE's defaults, no file.
+    Generic,
+}
+
+/// The device classes the type filter offers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeviceClass {
+    Diode,
+    Bipolar,
+    Mosfet,
+    Jfet,
+    OpAmp,
+    Subcircuit,
+    Other,
+}
+
+impl DeviceClass {
+    pub const FILTER: [Option<Self>; 8] = [
+        None,
+        Some(Self::Diode),
+        Some(Self::Bipolar),
+        Some(Self::Mosfet),
+        Some(Self::Jfet),
+        Some(Self::OpAmp),
+        Some(Self::Subcircuit),
+        Some(Self::Other),
+    ];
+
+    pub const fn plural(class: Option<Self>) -> &'static str {
+        match class {
+            None => "All types",
+            Some(Self::Diode) => "Diodes",
+            Some(Self::Bipolar) => "Bipolar transistors",
+            Some(Self::Mosfet) => "MOSFETs",
+            Some(Self::Jfet) => "JFETs and MESFETs",
+            Some(Self::OpAmp) => "Op-amps",
+            Some(Self::Subcircuit) => "Other subcircuits",
+            Some(Self::Other) => "Passives and other",
+        }
+    }
+}
+
+/// One part.
+#[derive(Debug, Clone)]
+pub struct PartRow {
+    /// Unique: the source's library and the part's name.
+    pub key: String,
+    pub name: String,
+    pub library: Option<String>,
+    pub source: SourceKey,
+    pub source_name: String,
+    pub form: PartForm,
+    pub class: DeviceClass,
+    pub kind: String,
+    pub description: String,
+    pub section: Option<String>,
+    pub path: Option<PathBuf>,
+    /// The part's first line in its file, from zero.
+    pub line: Option<usize>,
+    /// The part's text: its card or its block.
+    pub text: Option<String>,
+    /// Every other source that defines the same name, in lookup order.
+    pub also_in: Vec<String>,
+    /// A run reads this copy: no source before it defines the name.
+    pub runs: bool,
+    /// The design's components that name it.
+    pub used_by: Vec<String>,
+    /// Ratings read off the card: (column, value).
+    pub ratings: Vec<(&'static str, String)>,
+}
+
+/// The rating columns the table shows for a class.
+pub fn rating_heads(class: Option<DeviceClass>) -> &'static [&'static str] {
+    match class {
+        Some(DeviceClass::Diode) => &["Vr"],
+        Some(DeviceClass::Bipolar) => &["Vceo", "Ic"],
+        Some(DeviceClass::Mosfet) => &["Vds", "Rds(on)", "Qg"],
+        _ => &[],
+    }
+}
+
+/// The project's sources and parts.
+#[derive(Debug, Clone, Default)]
+pub struct Catalog {
+    pub sources: Vec<SourceRow>,
+    pub parts: Vec<PartRow>,
+    /// Names the design's components give that no source defines.
+    pub unresolved: Vec<(String, Vec<String>)>,
+}
+
+impl Catalog {
+    pub fn source(&self, key: &SourceKey) -> Option<&SourceRow> {
+        self.sources.iter().find(|source| &source.key == key)
+    }
+
+    pub fn part(&self, key: &str) -> Option<&PartRow> {
+        self.parts.iter().find(|part| part.key == key)
+    }
+
+    /// The parts `scope` holds.
+    pub fn in_scope(&self, scope: SourceKey) -> impl Iterator<Item = &PartRow> + '_ {
+        self.parts.iter().filter(move |part| match &scope {
+            SourceKey::All => true,
+            SourceKey::UsedInDesign => !part.used_by.is_empty(),
+            key => &part.source == key,
+        })
+    }
+}
+
+/// A key that moves whenever anything the catalog reads changes.
+pub fn revision(model: &Model) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    for library in model.model_library_manager.lookup_order() {
+        library.name.hash(&mut hasher);
+        library.source_closure.len().hash(&mut hasher);
+        library.models.len().hash(&mut hasher);
+        library.subcircuits.len().hash(&mut hasher);
+        library.root_path.hash(&mut hasher);
+    }
+    let components = &model.schematic.document().components;
+    components.len().hash(&mut hasher);
+    for component in components {
+        component.name.hash(&mut hasher);
+        component.params.hash(&mut hasher);
+        component.value.hash(&mut hasher);
+    }
+    hasher.finish()
+}
+
+/// Build the catalog from the project.
+pub fn build(model: &Model) -> Catalog {
+    let mut used: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for component in &model.schematic.document().components {
+        if let Some(name) = crate::state::explicit_component_model(component) {
+            used.entry(name.trim().to_ascii_uppercase())
+                .or_default()
+                .push(component.name.clone());
+        }
+    }
+    let mut catalog = Catalog::default();
+    let mut first_source: BTreeMap<String, String> = BTreeMap::new();
+    let mut definitions: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let libraries = model.model_library_manager.lookup_order();
+    for (index, library) in libraries.iter().enumerate() {
+        let key = SourceKey::File(library.name.clone());
+        let name = file_name(library);
+        let mut parts = library_parts(library, &key, &name);
+        for part in &mut parts {
+            let upper = part.name.to_ascii_uppercase();
+            part.used_by = used.get(&upper).cloned().unwrap_or_default();
+            definitions
+                .entry(upper.clone())
+                .or_default()
+                .push(name.clone());
+            part.runs = !first_source.contains_key(&upper);
+            first_source
+                .entry(upper)
+                .or_insert_with(|| part.key.clone());
+        }
+        let mut sections = library
+            .section_models
+            .iter()
+            .map(|(section, cards)| (section.clone(), cards.len()))
+            .collect::<Vec<_>>();
+        sections.sort();
+        let includes = library
+            .source_contents
+            .iter()
+            .filter(|content| Some(&content.path) != library.root_path.as_ref())
+            .map(|content| {
+                content
+                    .path
+                    .file_name()
+                    .map_or_else(String::new, |name| name.to_string_lossy().into_owned())
+            })
+            .collect();
+        catalog.sources.push(SourceRow {
+            key,
+            name,
+            order: Some(index + 1),
+            parts: parts.len(),
+            kept: kept(library),
+            status: status(library),
+            path: library.root_path.clone(),
+            sections,
+            includes,
+            used: parts.iter().map(|part| part.used_by.len()).sum(),
+        });
+        catalog.parts.extend(parts);
+    }
+    // The RSpice library: each bare device, run at SPICE's defaults.
+    let generic = rspice_core::library::GenericDeviceFamily::ALL
+        .iter()
+        .map(|family| {
+            let name = family.model_name().to_owned();
+            let upper = name.to_ascii_uppercase();
+            let runs = !first_source.contains_key(&upper);
+            definitions
+                .entry(upper.clone())
+                .or_default()
+                .push("RSpice library".to_owned());
+            PartRow {
+                key: format!("rspice\u{1f}{name}"),
+                name: name.clone(),
+                library: None,
+                source: SourceKey::RSpiceLibrary,
+                source_name: "RSpice library".to_owned(),
+                form: PartForm::Generic,
+                class: class_of_type(family.model_type()),
+                kind: generic_kind(family.model_type(), family.level()),
+                description: "SPICE defaults: every parameter at the engine's default.".to_owned(),
+                section: None,
+                path: None,
+                line: None,
+                text: Some(family.card_source().trim().to_owned()),
+                also_in: Vec::new(),
+                runs,
+                used_by: used.get(&upper).cloned().unwrap_or_default(),
+                ratings: Vec::new(),
+            }
+        })
+        .collect::<Vec<_>>();
+    catalog.sources.push(SourceRow {
+        key: SourceKey::RSpiceLibrary,
+        name: "RSpice library".to_owned(),
+        order: Some(libraries.len() + 1),
+        parts: generic.len(),
+        kept: Kept::Library,
+        status: FileStatus::Found,
+        path: None,
+        sections: Vec::new(),
+        includes: Vec::new(),
+        used: generic.iter().map(|part| part.used_by.len()).sum(),
+    });
+    catalog.parts.extend(generic);
+    for part in &mut catalog.parts {
+        let upper = part.name.to_ascii_uppercase();
+        part.also_in = definitions
+            .get(&upper)
+            .map(|sources| {
+                sources
+                    .iter()
+                    .filter(|source| **source != part.source_name)
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default();
+    }
+    catalog.unresolved = used
+        .into_iter()
+        .filter(|(name, _)| !definitions.contains_key(name))
+        .collect();
+    catalog
+}
+
+/// The name a file goes by: its file name, or the library's for one with
+/// no file.
+fn file_name(library: &ModelLibrary) -> String {
+    library
+        .root_path
+        .as_ref()
+        .and_then(|path| path.file_name())
+        .map_or_else(
+            || library.name.clone(),
+            |name| name.to_string_lossy().into_owned(),
+        )
+}
+
+fn kept(library: &ModelLibrary) -> Kept {
+    match library.source_authority {
+        ModelSourceAuthority::ProjectOwned { .. } => Kept::Project,
+        ModelSourceAuthority::RetainedImport { .. } => Kept::Copied,
+        ModelSourceAuthority::External => Kept::Linked,
+    }
+}
+
+/// Whether the file is still where the project read it, and as it was.
+fn status(library: &ModelLibrary) -> FileStatus {
+    let Some(path) = library.root_path.as_ref() else {
+        return FileStatus::Found;
+    };
+    if matches!(
+        library.source_authority,
+        ModelSourceAuthority::ProjectOwned { .. }
+    ) {
+        return FileStatus::Found;
+    }
+    match std::fs::read(path) {
+        Err(_) if matches!(library.source_authority, ModelSourceAuthority::External) => {
+            FileStatus::Missing
+        }
+        Err(_) => FileStatus::Found,
+        Ok(bytes) => {
+            let held = library
+                .source_contents
+                .iter()
+                .find(|content| &content.path == path);
+            match held {
+                Some(content) if content.bytes != bytes => FileStatus::Changed,
+                _ => FileStatus::Found,
+            }
+        }
+    }
+}
+
+/// Every card and subcircuit a library holds, top-level cards first, then
+/// each section's, then its subcircuits.
+fn library_parts(library: &ModelLibrary, key: &SourceKey, source_name: &str) -> Vec<PartRow> {
+    let texts = library
+        .source_contents
+        .iter()
+        .map(|content| {
+            (
+                content.path.clone(),
+                String::from_utf8_lossy(&content.bytes).into_owned(),
+            )
+        })
+        .collect::<BTreeMap<_, _>>();
+    let text_of = |path: Option<&PathBuf>, name: &str, subcircuit: bool| {
+        let path = path.or(library.root_path.as_ref());
+        path.and_then(|path| texts.get(path))
+            .or_else(|| texts.values().next())
+            .and_then(|source| super::card::part_text(source, name, subcircuit))
+    };
+    let mut parts = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    let mut cards = library
+        .top_level_models
+        .values()
+        .map(|card| (card, None))
+        .chain(library.section_models.iter().flat_map(|(section, cards)| {
+            cards
+                .values()
+                .map(move |card| (card, Some(section.clone())))
+        }))
+        .collect::<Vec<_>>();
+    if cards.is_empty() {
+        cards = library
+            .models
+            .values()
+            .map(|card| (card, card.section.clone()))
+            .collect();
+    }
+    cards.sort_by(|left, right| {
+        (
+            left.1.is_some(),
+            left.1.as_deref(),
+            left.0.name.to_ascii_lowercase(),
+        )
+            .cmp(&(
+                right.1.is_some(),
+                right.1.as_deref(),
+                right.0.name.to_ascii_lowercase(),
+            ))
+    });
+    for (card, section) in cards {
+        if !seen.insert(card.name.to_ascii_uppercase()) {
+            continue;
+        }
+        let text = text_of(card.file_path.as_ref(), &card.name, false);
+        parts.push(PartRow {
+            key: format!("{}\u{1f}{}", library.name, card.name),
+            name: card.name.clone(),
+            library: Some(library.name.clone()),
+            source: key.clone(),
+            source_name: source_name.to_owned(),
+            form: PartForm::Card,
+            class: card_class(card),
+            kind: card_kind(card),
+            description: card.description.trim().to_owned(),
+            section,
+            path: card.file_path.clone().or_else(|| library.root_path.clone()),
+            line: text.as_ref().map(|text| text.first_line),
+            text: text.map(|text| text.text),
+            also_in: Vec::new(),
+            runs: true,
+            used_by: Vec::new(),
+            ratings: ratings(card),
+        });
+    }
+    let mut subcircuits = library.subcircuits.values().collect::<Vec<_>>();
+    subcircuits.sort_by_key(|interface| interface.name.to_ascii_lowercase());
+    for interface in subcircuits {
+        if !seen.insert(interface.name.to_ascii_uppercase()) {
+            continue;
+        }
+        let op_amp = super::super::model_curves::is_op_amp(
+            &interface.ports,
+            interface.description.as_deref(),
+        );
+        let text = text_of(interface.file_path.as_ref(), &interface.name, true);
+        parts.push(PartRow {
+            key: format!("{}\u{1f}{}", library.name, interface.name),
+            name: interface.name.clone(),
+            library: Some(library.name.clone()),
+            source: key.clone(),
+            source_name: source_name.to_owned(),
+            form: PartForm::Subcircuit,
+            class: if op_amp {
+                DeviceClass::OpAmp
+            } else {
+                DeviceClass::Subcircuit
+            },
+            kind: if op_amp {
+                "Op-amp subcircuit".to_owned()
+            } else {
+                format!("Subcircuit, {} pins", interface.ports.len())
+            },
+            description: interface
+                .description
+                .as_deref()
+                .map(first_sentence)
+                .unwrap_or_default(),
+            section: interface.section.clone(),
+            path: interface
+                .file_path
+                .clone()
+                .or_else(|| library.root_path.clone()),
+            line: text
+                .as_ref()
+                .map(|text| text.first_line)
+                .or(interface.source_line),
+            text: text.map(|text| text.text),
+            also_in: Vec::new(),
+            runs: true,
+            used_by: Vec::new(),
+            ratings: Vec::new(),
+        });
+    }
+    parts
+}
+
+/// A vendor's description up to its first full stop or line.
+fn first_sentence(text: &str) -> String {
+    let line = text
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or_default();
+    line.trim_start_matches('*').trim().to_owned()
+}
+
+fn class_of_type(spice_type: &str) -> DeviceClass {
+    match spice_type.to_ascii_uppercase().as_str() {
+        "D" => DeviceClass::Diode,
+        "NPN" | "PNP" | "LPNP" => DeviceClass::Bipolar,
+        "NMOS" | "PMOS" | "NVDMOS" | "PVDMOS" | "VDMOS" => DeviceClass::Mosfet,
+        "NJF" | "PJF" | "NMF" | "PMF" => DeviceClass::Jfet,
+        _ => DeviceClass::Other,
+    }
+}
+
+fn card_class(card: &DeviceModel) -> DeviceClass {
+    match card.model_type {
+        ModelType::Diode | ModelType::Varactor | ModelType::Esd => DeviceClass::Diode,
+        ModelType::Npn | ModelType::Pnp => DeviceClass::Bipolar,
+        ModelType::Nmos | ModelType::Pmos | ModelType::NVdmos | ModelType::PVdmos => {
+            DeviceClass::Mosfet
+        }
+        ModelType::Other if card.level == ModelLevel::Vdmos => DeviceClass::Mosfet,
+        ModelType::Njfet | ModelType::Pjfet | ModelType::Nmesfet | ModelType::Pmesfet => {
+            DeviceClass::Jfet
+        }
+        _ => DeviceClass::Other,
+    }
+}
+
+/// What a card is, in a reader's words: the engine's own name for its type
+/// and level, with a power MOSFET's channel as its flag states it.
+fn card_kind(card: &DeviceModel) -> String {
+    let spice_type = card
+        .spice_type
+        .clone()
+        .unwrap_or_else(|| format!("{:?}", card.model_type));
+    let upper = spice_type.to_ascii_uppercase();
+    if upper.contains("VDMOS") {
+        let p = upper.starts_with('P')
+            || upper.ends_with('P')
+            || card.parameters.iter().any(|(name, value)| {
+                *value != 0.0
+                    && ["pchan", "pchannel", "pmos"].contains(&name.to_ascii_lowercase().as_str())
+            })
+            || card.string_parameters.keys().any(|name| {
+                ["pchan", "pchannel", "pmos"].contains(&name.to_ascii_lowercase().as_str())
+            });
+        return if p {
+            "P-channel power MOSFET".to_owned()
+        } else {
+            "N-channel power MOSFET".to_owned()
+        };
+    }
+    rspice_core::library::card_defaults(&spice_type, card.spice_level)
+        .map(|defaults| defaults.label.to_owned())
+        .unwrap_or_else(|| match card.spice_level {
+            Some(level) => format!("{spice_type} card, level {level}"),
+            None => format!("{spice_type} card"),
+        })
+}
+
+fn generic_kind(spice_type: &str, level: Option<u32>) -> String {
+    rspice_core::library::card_defaults(spice_type, level).map_or_else(
+        || spice_type.to_owned(),
+        |defaults| defaults.label.to_owned(),
+    )
+}
+
+/// The ratings a card states, by the column they head.
+fn ratings(card: &DeviceModel) -> Vec<(&'static str, String)> {
+    let value = |names: &[&str]| {
+        card.parameters.iter().find_map(|(name, value)| {
+            names
+                .iter()
+                .any(|wanted| name.eq_ignore_ascii_case(wanted))
+                .then_some(*value)
+        })
+    };
+    let mut ratings = Vec::new();
+    let mut put = |head: &'static str, names: &[&str], unit: &str| {
+        if let Some(found) = value(names) {
+            ratings.push((
+                head,
+                format!("{} {unit}", super::card::card_number(found))
+                    .trim()
+                    .to_owned(),
+            ));
+        }
+    };
+    match card_class(card) {
+        DeviceClass::Diode => {
+            put("Vr", &["bv"], "V");
+        }
+        DeviceClass::Bipolar => {
+            put("Vceo", &["vceo"], "V");
+            put("Ic", &["icrating"], "A");
+        }
+        DeviceClass::Mosfet => {
+            put("Vds", &["vds"], "V");
+            put("Rds(on)", &["ron"], "Ω");
+            put("Qg", &["qg"], "C");
+        }
+        _ => {}
+    }
+    ratings
+}

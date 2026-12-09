@@ -197,7 +197,7 @@ impl SurfaceId {
     /// run's results are its bar's Open Run away.
     #[must_use]
     pub const fn has_inspector(self) -> bool {
-        !matches!(self, Self::Simulate)
+        !matches!(self, Self::Simulate | Self::Models)
     }
 }
 

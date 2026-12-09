@@ -8,6 +8,8 @@ use crate::ui::panels::{WorkbenchIcon, section_header};
 use crate::workbench::app_state::Model;
 use crate::workbench::state::WorkbenchSession;
 
+// The navigator the workspace drew before its redesign; see the old page.
+#[allow(dead_code)]
 pub(in crate::workbench) fn models(
     ui: &mut Ui,
     models_page: &mut ModelsPage,

@@ -69,6 +69,8 @@ enum NativeModelCatalogOperation {
     ImportFile {
         path: std::path::PathBuf,
     },
+    // Reached from the page drawn before the redesign, unrouted for review.
+    #[allow(dead_code)]
     RefreshLibrary {
         library: String,
         root: std::path::PathBuf,
@@ -273,7 +275,7 @@ impl ModelsFeature {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    fn start_native_model_source_parse(
+    pub(in crate::workbench) fn start_native_model_source_parse(
         cx: &mut Cx<'_, ModelsFeature>,
         ctx: &Context,
         path: std::path::PathBuf,

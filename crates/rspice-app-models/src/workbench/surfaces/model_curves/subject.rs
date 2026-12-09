@@ -236,3 +236,71 @@ fn common_folder<'a>(paths: impl Iterator<Item = &'a Path>) -> PathBuf {
     }
     common.unwrap_or_default().into_iter().collect()
 }
+
+/// The model of `part_id` as `text` writes it in place of what its file
+/// holds: a card on its own, or a subcircuit read among the rest of its
+/// library's files. A card that is in no library yet is measured by the
+/// device its type names.
+pub fn curve_model_of_text(
+    library: Option<&ModelLibrary>,
+    part_id: &str,
+    kind: LibraryPartKind,
+    spice_type: Option<&str>,
+    text: &str,
+) -> Result<CurveModel, NoBench> {
+    if let Some(library) = library
+        && let Ok(mut model) = curve_model_of_part(library, part_id, kind)
+    {
+        match kind {
+            LibraryPartKind::Model => {
+                model.sources = vec![ModelSourceFile {
+                    name: "card.lib".to_owned(),
+                    text: text.to_owned(),
+                }];
+                model.section = None;
+            }
+            LibraryPartKind::Subcircuit => {
+                for file in &mut model.sources {
+                    if let Some(old) =
+                        super::super::workspace::card::part_text(&file.text, part_id, true)
+                    {
+                        let lines = file.text.lines().collect::<Vec<_>>();
+                        let last = old.first_line + old.text.lines().count();
+                        let mut joined = lines[..old.first_line].join("\n");
+                        if !joined.is_empty() {
+                            joined.push('\n');
+                        }
+                        joined.push_str(text);
+                        for line in &lines[last.min(lines.len())..] {
+                            joined.push('\n');
+                            joined.push_str(line);
+                        }
+                        file.text = joined;
+                        break;
+                    }
+                }
+            }
+        }
+        return Ok(model);
+    }
+    let device = match spice_type.map(str::to_ascii_uppercase).as_deref() {
+        Some("D") => CurveDevice::Diode,
+        Some("NPN") => CurveDevice::Bipolar(Polarity::N),
+        Some("PNP") => CurveDevice::Bipolar(Polarity::P),
+        Some("NJF") => CurveDevice::Jfet(Polarity::N),
+        Some("PJF") => CurveDevice::Jfet(Polarity::P),
+        Some("NMOS" | "NVDMOS") => CurveDevice::Mosfet(Polarity::N),
+        Some("PMOS" | "PVDMOS") => CurveDevice::Mosfet(Polarity::P),
+        Some("VDMOS") => CurveDevice::Mosfet(if text.to_ascii_lowercase().contains("pchan") {
+            Polarity::P
+        } else {
+            Polarity::N
+        }),
+        _ => {
+            return Err(NoBench(
+                "Curves show once the card names a device type RSpice can measure.".to_owned(),
+            ));
+        }
+    };
+    Ok(CurveModel::card(part_id, device, text))
+}
