@@ -106,6 +106,14 @@ impl ExpandedSource {
     }
 }
 
+/// What [`IncludeProcessor::read_library_with_abort`] read: each selection of
+/// the library root, `None` first and then each section the root defines in
+/// the order it defines them, with the lines it read or why it could not.
+#[derive(Debug)]
+pub(crate) struct LibraryReading {
+    pub(crate) selections: Vec<(Option<String>, Result<ExpandedSource, ParseError>)>,
+}
+
 /// An immutable, in-memory set of canonical source files.
 ///
 /// A sealed bundle is deliberately content-only: resolving an include checks
@@ -1188,6 +1196,102 @@ impl IncludeProcessor {
 
         self.leave_include(&key);
         result
+    }
+
+    /// Read the model library `root`, whose text is `root_text`, as a run
+    /// reads it: once with no section selected, as `.include` reads it, and
+    /// once for each section the file defines, as `.lib root section` reads
+    /// it. A `.lib` naming another section of the same file is followed like
+    /// any other; only a section that reaches itself is circular.
+    ///
+    /// Every source is read and prepared once for the whole reading. A
+    /// failure in one selection is that selection's; only cancellation, or a
+    /// root the reading cannot start from, stops it.
+    pub(crate) fn read_library_with_abort(
+        &mut self,
+        root: &Path,
+        root_text: Arc<str>,
+        abort: &dyn AbortSignal,
+    ) -> Result<LibraryReading, ParseWithAbortError> {
+        self.begin_source_operation();
+        ensure_parse_not_aborted(abort)?;
+        let canonical = match &self.sealed_sources {
+            Some(sources) => sources
+                .canonical_member(root)
+                .ok_or_else(|| ParseError::Syntax {
+                    line: 0,
+                    message: format!(
+                        "Model root is not present in the verified source bundle: {}",
+                        root.display()
+                    ),
+                })
+                .map_err(ParseWithAbortError::from)?,
+            None => root.to_path_buf(),
+        };
+        {
+            let cache = self
+                .source_cache
+                .get_mut()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            cache.retained_bytes = root_text.len();
+            cache.sources.insert(canonical.clone(), Arc::clone(&root_text));
+        }
+        let source = self.prepared_source(&canonical, root_text, abort)?;
+        let sections = self.defined_sections(&source);
+        let mut selections = Vec::with_capacity(sections.len() + 1);
+        for section in std::iter::once(None).chain(sections.into_iter().map(Some)) {
+            let key = IncludeKey::new(canonical.clone(), section.as_deref());
+            let read = match self.enter_include(&key) {
+                Ok(()) => {
+                    let read = self.expand_content_from_mapped_with_abort(
+                        &source,
+                        &canonical,
+                        section.as_deref(),
+                        section.is_some(),
+                        true,
+                        abort,
+                    );
+                    self.leave_include(&key);
+                    read
+                }
+                Err(error) => Err(error.into()),
+            };
+            match read {
+                Err(ParseWithAbortError::Aborted) => return Err(ParseWithAbortError::Aborted),
+                Err(ParseWithAbortError::Parse(error)) => selections.push((section, Err(error))),
+                Ok(expanded) => selections.push((section, Ok(expanded))),
+            }
+        }
+        Ok(LibraryReading { selections })
+    }
+
+    /// The sections a `.lib` card can select in `source`: its outermost
+    /// `.lib name` ... `.endl` blocks, each name once, as first spelled. A
+    /// section inside another is read only with it, so it is not one of them.
+    fn defined_sections(&self, source: &PreparedSource) -> Vec<String> {
+        let mut depth = 0usize;
+        let mut names = Vec::<String>::new();
+        for &index in &source.section_cards {
+            let line = source.text[source.lines[index].clone()].trim();
+            if split_directive(line)
+                .is_some_and(|(directive, _)| directive.eq_ignore_ascii_case(".endl"))
+            {
+                depth = depth.saturating_sub(1);
+                continue;
+            }
+            if self.expression_dialect != ExpressionDialect::Xyce
+                && library_file_include(line).is_some()
+            {
+                continue;
+            }
+            if let Some((name, None)) = lib_directive_parts(line) {
+                if depth == 0 && !names.iter().any(|known| known.eq_ignore_ascii_case(&name)) {
+                    names.push(name);
+                }
+                depth += 1;
+            }
+        }
+        names
     }
 
     /// Recursively expand `.INCLUDE` and `.LIB` directives in raw content.

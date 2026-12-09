@@ -1121,7 +1121,7 @@ fn external_lib_section_dependency_is_part_of_the_pinned_closure() {
 
     let mut manager = ModelLibraryManager::new();
     let name = manager
-        .load_library_file(&path, Some("TT"))
+        .load_library_file(&path, None)
         .expect("load external library dependency");
     let accepted = &manager
         .get_library(&name)
@@ -1163,7 +1163,7 @@ fn external_lib_section_dependency_is_part_of_the_pinned_closure() {
 }
 
 #[test]
-fn cyclic_include_is_rejected_with_owning_source_and_no_partial_library() {
+fn cyclic_include_is_rejected_with_no_partial_library() {
     let (directory, path) = model_fixture();
     let dependency = directory.join("cycle.inc");
     fs::write(
@@ -1178,8 +1178,8 @@ fn cyclic_include_is_rejected_with_owning_source_and_no_partial_library() {
         .load_library_file(&path, Some("TT"))
         .expect_err("cycle must fail closed");
 
-    assert!(error.contains("Cyclic include dependency"));
-    assert!(error.contains("cycle.inc:1"));
+    assert!(error.contains("Circular include/lib detected"), "{error}");
+    assert!(error.contains("foundry.lib"), "{error}");
     assert_eq!(manager.library_count(), 0);
 
     fs::remove_dir_all(directory).expect("remove model fixture directory");
@@ -1837,5 +1837,32 @@ fn execution_catalog_digest_is_invariant_under_model_map_iteration_order() {
         manager.execution_catalog_digest(),
         baseline,
         "catalogue identity must depend on content, never on map iteration order"
+    );
+}
+
+/// The GlobalFoundries GF180MCU top file selects device sections of its own
+/// from its corner sections; it loads, and each section is a corner of it.
+#[test]
+fn the_gf180_top_file_loads_with_its_sections() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/gf180mcu/models/sm141064.ngspice");
+    let mut manager = ModelLibraryManager::new();
+    let name = manager
+        .load_library_file(&path, Some("typical"))
+        .expect("the GF180 top file loads");
+    let library = manager.get_library(&name).expect("library exists");
+    for corner in ["typical", "ff", "ss", "nmos_3p3_t"] {
+        assert!(
+            library.corners.keys().any(|key| key.eq_ignore_ascii_case(corner)),
+            "{corner} in {:?}",
+            library.corners.keys().collect::<Vec<_>>()
+        );
+    }
+    assert!(
+        library
+            .models
+            .keys()
+            .any(|model| model.to_ascii_lowercase().starts_with("nmos_3p3")),
+        "typical reaches the 3.3 V transistors"
     );
 }

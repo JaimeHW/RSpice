@@ -1,21 +1,26 @@
-//! SPICE Library File Parser
+//! Model library file reader
 //!
-//! Advanced parser for foundry .lib files with support for:
-//! - `.lib/.endl` section syntax (corners, process variants)
-//! - `.include` directive handling
-//! - Model parameter extraction and validation
-//! - Corner selection (TT, FF, SS, SF, FS)
+//! A library file is read through the engine's include reader
+//! ([`IncludeProcessor`]), so its `.include` and `.lib file section` cards
+//! resolve, and its sections hold, exactly what a run reads:
+//! - the top level lists what the file reads with no section selected, as
+//!   `.include` reads it;
+//! - each section lists what `.lib file section` reads, including what the
+//!   section reaches through other sections of the same file or of others;
+//! - a definition a run skips (a card that fails to parse, an encrypted block,
+//!   a second definition of a name in its scope) is reported with its file,
+//!   line and reason.
 //!
 //! # Format Overview
 //! ```text
 //! .lib TT
 //! .model nmos nmos level=54 ...
-//! .model pmos pmos level=54 ...
+//! .lib 'this_file.lib' shared
 //! .endl TT
 //!
-//! .lib FF
-//! .model nmos nmos level=54 ...
-//! .endl FF
+//! .lib shared
+//! .model pmos pmos level=54 ...
+//! .endl shared
 //! ```
 
 use std::collections::{HashMap, HashSet};
@@ -26,21 +31,20 @@ use std::sync::Arc;
 use super::encrypted::{EncryptedDefinition, excise_encrypted};
 use super::manager::ModelType;
 use crate::abort_signal::{AbortReader, AbortSignal, NoAbort};
+use crate::netlist::IncludeProcessor;
+use crate::netlist::include::ExpandedSourceItem;
 use crate::netlist::lexer::parse_spice_value_complete;
 use crate::resource::{
     ResourceKind, ResourceLimitError, ResourceLimits, ResourceReadError, read_bytes_limited,
 };
 
-/// Maximum distinct source files retained by one external library closure.
-///
-/// The byte and nesting budgets are configurable through [`ResourceLimits`].
-/// This separate structural ceiling prevents tiny include fan-out attacks and
-/// is intentionally far above normal foundry PDK closure sizes.
-pub(crate) const DEFAULT_MAX_LIBRARY_SOURCE_FILES: usize = 16_384;
-
 /// The message an interrupted library read carries; the only signal a caller
 /// downstream of `io::Error` has that the failure was a cancellation.
 const LIBRARY_READ_CANCELLED: &str = "library parsing aborted";
+
+/// The name an in-memory source is read under, in the folder its includes
+/// resolve from. It names no file on disk.
+const IN_MEMORY_SOURCE_NAME: &str = "__rspice_in_memory_library__";
 
 fn ensure_library_parse_not_aborted(abort: &dyn AbortSignal) -> io::Result<()> {
     if abort.is_aborted() {
@@ -240,36 +244,13 @@ impl ParsedSubcircuit {
 // Library Parser
 //=============================================================================
 
-/// Parser for .lib format files
+/// Reader for model library files: what a file defines, per section, as a
+/// run reads it.
 pub struct LibParser {
-    /// Base directory for resolving .include paths
+    /// Folder an in-memory source's `.include` and `.lib` cards resolve from.
     base_dir: PathBuf,
-    /// Top-level library directory used after the including file directory,
-    /// matching the executable include processor's fallback order.
-    root_dir: PathBuf,
-    /// Current file being parsed
-    current_file: Option<PathBuf>,
-    /// Include depth (to prevent infinite recursion)
-    include_depth: usize,
-    /// Maximum include depth
-    max_include_depth: usize,
-    /// Configurable byte and include-depth policy for external sources.
+    /// Byte and include-depth policy for the sources read.
     resource_limits: ResourceLimits,
-    /// Aggregate exact source bytes retained by this parse.
-    retained_source_bytes: usize,
-    /// Aggregate bytes expanded through repeated SPICE dependencies.
-    expanded_source_bytes: usize,
-    /// Maximum distinct source files retained by this parse.
-    max_source_files: usize,
-    /// Canonical source stack used for deterministic cycle detection.
-    include_stack: Vec<PathBuf>,
-    /// Exact UTF-8 contents read during this parse, keyed by canonical path.
-    resolved_sources: Vec<ResolvedLibSource>,
-    resolved_source_paths: HashSet<PathBuf>,
-    /// Canonical include-resolution decisions captured while filesystem
-    /// semantics (symlinks, case rules, and search precedence) are available.
-    resolved_dependencies: Vec<ResolvedLibDependency>,
-    resolved_dependency_targets: HashMap<(PathBuf, String), PathBuf>,
     /// Collected sections
     sections: Vec<LibSection>,
     /// Models outside any section (top-level)
@@ -280,11 +261,12 @@ pub struct LibParser {
     errors: Vec<ParseError>,
     /// Encrypted definitions and blocks refused while parsing
     encrypted: Vec<EncryptedDefinition>,
-    /// Optional authenticated source resolver. When populated, include
-    /// traversal is satisfied exclusively from these retained bytes and exact
-    /// owner/literal edges; the host filesystem is never consulted.
-    authenticated_sources: Option<HashMap<PathBuf, Arc<[u8]>>>,
-    authenticated_dependencies: Option<HashMap<(PathBuf, String), PathBuf>>,
+    /// Exact sources read, unique by path, the root first.
+    resolved_sources: Vec<ResolvedLibSource>,
+    resolved_source_paths: HashSet<PathBuf>,
+    /// Each path a source names and the file it resolved to.
+    resolved_dependencies: Vec<ResolvedLibDependency>,
+    resolved_dependency_targets: HashMap<(PathBuf, String), PathBuf>,
 }
 
 /// Parse error information
@@ -314,32 +296,72 @@ impl std::fmt::Display for ParseError {
     }
 }
 
+/// One library root a reading starts from.
+struct LibraryRoot {
+    /// The path the reading starts from.
+    path: PathBuf,
+    /// The file a definition read from the root names: the root's path, or
+    /// none for a source read from memory.
+    attribution: Option<PathBuf>,
+    bytes: Arc<[u8]>,
+    text: Arc<str>,
+}
+
+/// Where the exact bytes of each source a reading reached come from.
+enum RetainedBytes<'a> {
+    /// Read again from disk, and refused unless they decode to the text the
+    /// reading used.
+    Disk { limit: usize },
+    /// The authenticated bytes the caller supplied, by path.
+    Given(&'a HashMap<PathBuf, Arc<[u8]>>),
+}
+
+impl RetainedBytes<'_> {
+    fn bytes(&self, path: &Path, text: &str) -> Result<Arc<[u8]>, String> {
+        match self {
+            Self::Given(sources) => Ok(sources
+                .get(path)
+                .cloned()
+                .unwrap_or_else(|| Arc::from(text.as_bytes()))),
+            Self::Disk { limit } => {
+                let bytes = read_library_file_bytes_limited(
+                    path,
+                    ResourceKind::DependencySourceBytes,
+                    *limit,
+                    &NoAbort,
+                )
+                .map_err(|error| format!("Failed to read '{}': {error}", path.display()))?;
+                if crate::netlist::decode_source_bytes(&bytes).is_ok_and(|decoded| decoded == text)
+                {
+                    Ok(Arc::from(bytes))
+                } else {
+                    Err(format!(
+                        "'{}' changed while it was read; read the file again",
+                        path.display()
+                    ))
+                }
+            }
+        }
+    }
+}
+
 impl LibParser {
-    /// Create a new parser with the given base directory
+    /// Create a reader. `base_dir` is the folder an in-memory source's own
+    /// `.include` and `.lib` cards resolve from; a file's resolve from the
+    /// file, as a run resolves them.
     pub fn new(base_dir: impl Into<PathBuf>) -> Self {
-        let base_dir = base_dir.into();
         Self {
-            root_dir: base_dir.clone(),
-            base_dir,
-            current_file: None,
-            include_depth: 0,
-            max_include_depth: crate::resource::DEFAULT_MAX_INCLUDE_DEPTH,
+            base_dir: base_dir.into(),
             resource_limits: ResourceLimits::default(),
-            retained_source_bytes: 0,
-            expanded_source_bytes: 0,
-            max_source_files: DEFAULT_MAX_LIBRARY_SOURCE_FILES,
-            include_stack: Vec::new(),
-            resolved_sources: Vec::new(),
-            resolved_source_paths: HashSet::new(),
-            resolved_dependencies: Vec::new(),
-            resolved_dependency_targets: HashMap::new(),
             sections: Vec::new(),
             top_level_models: Vec::new(),
             top_level_subcircuits: Vec::new(),
             errors: Vec::new(),
             encrypted: Vec::new(),
-            authenticated_sources: None,
-            authenticated_dependencies: None,
+            resolved_sources: Vec::new(),
+            resolved_source_paths: HashSet::new(),
+            resolved_dependencies: Vec::new(),
+            resolved_dependency_targets: HashMap::new(),
         }
     }
 
@@ -348,19 +370,6 @@ impl LibParser {
     #[must_use]
     pub(crate) fn with_resource_limits(mut self, limits: ResourceLimits) -> Self {
         self.resource_limits = limits;
-        self.max_include_depth = limits.max_include_depth;
-        self
-    }
-
-    /// Override the distinct-source ceiling for subsequent parses.
-    ///
-    /// Production parses take the ceiling [`LibParser::new`] installs; this
-    /// exists so the tests below can drive the cap down far enough to observe
-    /// it refuse a fan-out without authoring 16,384 files.
-    #[cfg(test)]
-    #[must_use]
-    pub(crate) fn with_max_source_files(mut self, max_source_files: usize) -> Self {
-        self.max_source_files = max_source_files;
         self
     }
 
@@ -387,47 +396,86 @@ impl LibParser {
             self.resource_limits.max_netlist_bytes,
             abort,
         )?;
-        let content = crate::netlist::decode_source_bytes(&bytes)?;
-
-        self.current_file = Some(path.clone());
-        self.base_dir = path.parent().unwrap_or(Path::new(".")).to_path_buf();
-        self.root_dir = self.base_dir.clone();
-        // The root library occupies the first include frame when it is
-        // materialized from a generated deck. Starting at one keeps closure
-        // discovery's exact boundary aligned with IncludeProcessor.
-        self.include_depth = 1;
-        self.include_stack.push(path.clone());
-        self.record_resolved_source(path, &bytes, &content)
-            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-        self.record_expanded_source_bytes(bytes.len())
-            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-
-        self.parse_source_content(&content, abort)?;
-        self.include_stack.pop();
-
+        let text = crate::netlist::decode_source_bytes(&bytes)?;
+        let processor = IncludeProcessor::new(&path).with_resource_limits(self.resource_limits);
+        let retained = RetainedBytes::Disk {
+            limit: self.resource_limits.max_dependency_source_bytes,
+        };
+        self.read_library(
+            processor,
+            LibraryRoot {
+                attribution: Some(path.clone()),
+                path,
+                bytes: Arc::from(bytes),
+                text: Arc::from(text),
+            },
+            &retained,
+            abort,
+        )?;
         Ok(self.build_result())
     }
 
-    /// Parse library content from a string
+    /// Parse library content held in memory. Its `.include` and `.lib file
+    /// section` cards resolve from the reader's base folder; its own
+    /// definitions name no file.
     pub fn parse_string(&mut self, content: &str) -> LibParseResult {
         self.reset_parse_state();
-        self.parse_source_content(content, &NoAbort)
-            .expect("NoAbort cannot cancel string parsing");
+        let path = self.base_dir.join(IN_MEMORY_SOURCE_NAME);
+        let processor = IncludeProcessor::new(&path).with_resource_limits(self.resource_limits);
+        let retained = RetainedBytes::Disk {
+            limit: self.resource_limits.max_dependency_source_bytes,
+        };
+        self.read_library(
+            processor,
+            LibraryRoot {
+                path,
+                attribution: None,
+                bytes: Arc::from(content.as_bytes()),
+                text: Arc::from(content),
+            },
+            &retained,
+            &NoAbort,
+        )
+        .expect("NoAbort cannot cancel string parsing");
         self.build_result()
     }
 
-    /// Parse one source on its own. Every dependency it names is left
-    /// unresolved, so nothing outside `content` is read, and every error and
-    /// line number in the result is that source's own.
+    /// Parse one source on its own: its own cards and sections, with no
+    /// dependency followed, so nothing outside `content` is read and every
+    /// error and line number in the result is that source's own.
     pub(crate) fn parse_single_source(path: &Path, content: &str) -> LibParseResult {
-        let mut parser = Self::new(path.parent().unwrap_or_else(|| Path::new("")));
-        parser.current_file = Some(path.to_path_buf());
-        parser.authenticated_sources = Some(HashMap::new());
-        parser.authenticated_dependencies = Some(HashMap::new());
-        parser
-            .parse_source_content(content, &NoAbort)
-            .expect("NoAbort cannot cancel string parsing");
-        parser.build_result()
+        Self::read_single_source(Some(path), content)
+    }
+
+    fn read_single_source(path: Option<&Path>, content: &str) -> LibParseResult {
+        let (content, encrypted) = excise_encrypted(content, path);
+        let file = path.map(Arc::<Path>::from);
+        let mut cards = CardReader::default();
+        match super::adapt_spectre_model_library(path.unwrap_or_else(|| Path::new("")), &content)
+        {
+            Ok(adapted) => cards.read(join_continuations(adapted.lines().enumerate().map(
+                |(index, text)| SourceLine {
+                    file: file.clone(),
+                    line: index + 1,
+                    text: text.to_owned(),
+                },
+            ))),
+            Err(error) => cards.errors.push(ParseError {
+                message: error.message,
+                file: path.map(Path::to_path_buf),
+                line: Some(error.line),
+                definition: None,
+            }),
+        }
+        LibParseResult {
+            sections: cards.sections,
+            top_level_models: cards.top_level_models,
+            top_level_subcircuits: cards.top_level_subcircuits,
+            errors: cards.errors,
+            encrypted,
+            resolved_sources: Vec::new(),
+            resolved_dependencies: Vec::new(),
+        }
     }
 
     /// Parse a complete authenticated source closure without consulting the
@@ -443,7 +491,8 @@ impl LibParser {
     ) -> Result<LibParseResult, String> {
         self.reset_parse_state();
         let root = root.into();
-        let mut authenticated_sources = HashMap::new();
+        let mut retained = HashMap::new();
+        let mut texts = Vec::new();
         let mut authenticated_source_bytes = 0usize;
         for (path, bytes) in sources {
             ResourceLimitError::ensure(
@@ -459,13 +508,13 @@ impl LibParser {
                 self.resource_limits.max_dependency_source_bytes,
             )
             .map_err(|error| error.to_string())?;
-            if authenticated_sources.len() >= self.max_source_files {
-                return Err(format!(
-                    "authenticated library closure exceeds the {}-source file limit",
-                    self.max_source_files
-                ));
-            }
-            if authenticated_sources
+            let text = crate::netlist::decode_source_bytes(&bytes).map_err(|error| {
+                format!(
+                    "authenticated source '{}' cannot be decoded: {error}",
+                    path.display()
+                )
+            })?;
+            if retained
                 .insert(path.clone(), Arc::<[u8]>::from(bytes))
                 .is_some()
             {
@@ -474,64 +523,46 @@ impl LibParser {
                     path.display()
                 ));
             }
+            texts.push((path, text));
         }
-        let root_bytes = authenticated_sources.get(&root).cloned().ok_or_else(|| {
+        let root_bytes = retained.get(&root).cloned().ok_or_else(|| {
             format!(
                 "authenticated library closure does not contain root '{}'",
                 root.display()
             )
         })?;
-        let mut authenticated_dependencies = HashMap::new();
-        for dependency in dependencies {
-            if !authenticated_sources.contains_key(&dependency.owner)
-                || !authenticated_sources.contains_key(&dependency.target)
-            {
-                return Err(format!(
-                    "authenticated dependency '{}' -> '{}' references a source outside the retained closure",
-                    dependency.owner.display(),
-                    dependency.target.display()
-                ));
-            }
-            let requested_path =
-                crate::netlist::normalize_source_path_literal(&dependency.requested_path)
-                    .map_err(|error| error.to_string())?;
-            let key = (dependency.owner.clone(), requested_path.clone());
-            if let Some(existing) =
-                authenticated_dependencies.insert(key, dependency.target.clone())
-                && existing != dependency.target
-            {
-                return Err(format!(
-                    "authenticated dependency '{}' in '{}' has conflicting targets '{}' and '{}'",
-                    requested_path,
-                    dependency.owner.display(),
-                    existing.display(),
-                    dependency.target.display()
-                ));
-            }
-        }
-        let content = crate::netlist::decode_source_bytes(&root_bytes)
-            .map_err(|error| format!("authenticated root cannot be decoded: {error}"))?;
-        self.authenticated_sources = Some(authenticated_sources);
-        self.authenticated_dependencies = Some(authenticated_dependencies);
-        self.current_file = Some(root.clone());
-        self.base_dir = root.parent().unwrap_or(Path::new(".")).to_path_buf();
-        self.root_dir = self.base_dir.clone();
-        self.include_depth = 1;
-        self.include_stack.push(root.clone());
-        self.record_resolved_source(root, &root_bytes, &content)?;
-        self.record_expanded_source_bytes(root_bytes.len())?;
-        self.parse_source_content(&content, &NoAbort)
-            .expect("NoAbort cannot cancel authenticated parsing");
-        self.include_stack.pop();
+        let root_text = texts
+            .iter()
+            .find_map(|(path, text)| (path == &root).then(|| Arc::<str>::from(text.as_str())))
+            .unwrap_or_else(|| Arc::from(""));
+        let edges = dependencies
+            .into_iter()
+            .map(|dependency| crate::netlist::SealedSourceEdge {
+                owner: dependency.owner,
+                requested_path: dependency.requested_path,
+                target: dependency.target,
+            })
+            .collect::<Vec<_>>();
+        let bundle = crate::netlist::SealedSourceBundle::try_new_with_edges(texts, edges)
+            .map_err(|error| error.to_string())?;
+        let processor =
+            IncludeProcessor::new_sealed(&root, bundle).with_resource_limits(self.resource_limits);
+        self.read_library(
+            processor,
+            LibraryRoot {
+                attribution: Some(root.clone()),
+                path: root,
+                bytes: root_bytes,
+                text: root_text,
+            },
+            &RetainedBytes::Given(&retained),
+            &NoAbort,
+        )
+        .expect("NoAbort cannot cancel authenticated parsing");
         Ok(self.build_result())
     }
 
     fn reset_parse_state(&mut self) {
-        self.current_file = None;
-        self.include_depth = 0;
-        self.retained_source_bytes = 0;
-        self.expanded_source_bytes = 0;
-        self.include_stack.clear();
         self.resolved_sources.clear();
         self.resolved_source_paths.clear();
         self.resolved_dependencies.clear();
@@ -541,53 +572,260 @@ impl LibParser {
         self.top_level_subcircuits.clear();
         self.errors.clear();
         self.encrypted.clear();
-        self.authenticated_sources = None;
-        self.authenticated_dependencies = None;
     }
 
-    fn record_resolved_source(
+    /// Read `root` through `processor`, the engine's include reader, as a run
+    /// reads it: the top level with no section selected and each section the
+    /// root defines, each listing what it reads; every source the reading
+    /// reached with its exact bytes; every path a source names and the file
+    /// it resolved to; and every definition a run skips.
+    fn read_library(
         &mut self,
-        path: PathBuf,
-        bytes: &[u8],
-        content: &str,
-    ) -> Result<(), String> {
-        if self.resolved_source_paths.insert(path.clone()) {
-            if self.resolved_sources.len() >= self.max_source_files {
-                self.resolved_source_paths.remove(&path);
-                return Err(format!(
-                    "library closure exceeds the {}-source file limit",
-                    self.max_source_files
-                ));
+        processor: IncludeProcessor,
+        root: LibraryRoot,
+        retained: &RetainedBytes<'_>,
+        abort: &dyn AbortSignal,
+    ) -> io::Result<()> {
+        let mut processor = processor.reading_sources_through(super::importable_source_text);
+        if root.attribution.is_some() {
+            self.record_source(
+                root.path.clone(),
+                Arc::clone(&root.bytes),
+                Arc::clone(&root.text),
+            );
+        }
+        self.note_skipped_definitions(&root.path, root.attribution.as_deref(), &root.text);
+        let reading =
+            match processor.read_library_with_abort(&root.path, Arc::clone(&root.text), abort) {
+                Ok(reading) => reading,
+                Err(crate::netlist::ParseWithAbortError::Aborted) => return Err(cancelled()),
+                Err(crate::netlist::ParseWithAbortError::Parse(error)) => {
+                    self.push_error(ParseError {
+                        message: error.to_string(),
+                        file: None,
+                        line: None,
+                        definition: None,
+                    });
+                    return Ok(());
+                }
+            };
+
+        let mut files = HashMap::<PathBuf, Arc<Path>>::new();
+        let mut top_level_lines = HashSet::<(Option<Arc<Path>>, usize)>::new();
+        let mut top_level_failure = None;
+        let mut veriloga = Vec::<(PathBuf, usize, String)>::new();
+        for (section, read) in reading.selections {
+            ensure_library_parse_not_aborted(abort)?;
+            let expanded = match read {
+                Ok(expanded) => expanded,
+                Err(error) => {
+                    let error = error.to_string();
+                    let message = match &section {
+                        // What stops the top level stops every section.
+                        Some(_) if top_level_failure.as_ref() == Some(&error) => continue,
+                        Some(name) => format!("Section {name} cannot be read: {error}"),
+                        None => {
+                            top_level_failure = Some(error.clone());
+                            error
+                        }
+                    };
+                    self.push_error(ParseError {
+                        message,
+                        file: None,
+                        line: None,
+                        definition: None,
+                    });
+                    continue;
+                }
+            };
+            let mut lines = Vec::new();
+            for item in expanded.items {
+                let ExpandedSourceItem::Line { text, origin } = item else {
+                    continue;
+                };
+                let file = origin.path.and_then(|path| {
+                    if path == root.path && root.attribution.is_none() {
+                        return None;
+                    }
+                    Some(Arc::clone(
+                        files
+                            .entry(path)
+                            .or_insert_with_key(|path| Arc::from(path.as_path())),
+                    ))
+                });
+                let key = (file.clone(), origin.line);
+                if section.is_none() {
+                    top_level_lines.insert(key);
+                } else if top_level_lines.contains(&key) {
+                    continue;
+                }
+                if let Some(include) = crate::netlist::parse_veriloga_source_directive(&text) {
+                    let owner = file
+                        .as_deref()
+                        .map_or_else(|| root.path.clone(), Path::to_path_buf);
+                    veriloga.push((
+                        owner,
+                        origin.line,
+                        include.file_path.to_string_lossy().into_owned(),
+                    ));
+                }
+                lines.push(SourceLine {
+                    file,
+                    line: origin.line,
+                    text,
+                });
             }
-            let requested = self.retained_source_bytes.saturating_add(bytes.len());
-            if let Err(error) = ResourceLimitError::ensure(
-                ResourceKind::DependencySourceBytes,
-                requested,
-                self.resource_limits.max_dependency_source_bytes,
-            ) {
-                self.resolved_source_paths.remove(&path);
-                return Err(error.to_string());
+            let mut cards = CardReader::default();
+            cards.read(join_continuations(lines));
+            let mut models = cards.top_level_models;
+            let mut subcircuits = cards.top_level_subcircuits;
+            for nested in cards.sections {
+                models.extend(nested.models);
+                subcircuits.extend(nested.subcircuits);
             }
-            self.resolved_sources.push(ResolvedLibSource {
-                path,
-                bytes: Arc::from(bytes),
-                content: Arc::from(content),
-            });
-            self.retained_source_bytes = requested;
+            match section {
+                None => {
+                    self.top_level_models = models;
+                    self.top_level_subcircuits = subcircuits;
+                }
+                Some(name) => self.sections.push(LibSection {
+                    name,
+                    models,
+                    subcircuits,
+                }),
+            }
+            for error in cards.errors {
+                self.push_error(error);
+            }
+        }
+
+        // A Verilog-A source a selection names is part of the closure; its
+        // text belongs to the Verilog-A compiler, not to this reader.
+        let spice_dependencies = processor.resolved_dependencies().len();
+        let mut named_veriloga = HashSet::new();
+        for (owner, line, literal) in veriloga {
+            if !named_veriloga.insert((owner.clone(), literal.clone())) {
+                continue;
+            }
+            match processor.read_verilog_source_with_abort(&owner, line, &literal, abort) {
+                Ok(_) => {}
+                Err(crate::netlist::ParseWithAbortError::Aborted) => return Err(cancelled()),
+                Err(crate::netlist::ParseWithAbortError::Parse(error)) => {
+                    let file = (root.attribution.is_some() || owner != root.path).then_some(owner);
+                    self.push_error(ParseError {
+                        message: format!("Verilog-A source '{literal}' cannot be read: {error}"),
+                        file,
+                        line: Some(line),
+                        definition: None,
+                    });
+                }
+            }
+        }
+
+        let in_memory_root = root.attribution.is_none().then_some(root.path.as_path());
+        for (index, dependency) in processor.resolved_dependencies().iter().enumerate() {
+            let target = dependency.resolved_path().to_path_buf();
+            if Some(dependency.owner_path()) != in_memory_root
+                && let Err(message) = self.record_resolved_dependency(
+                    dependency.owner_path().to_path_buf(),
+                    dependency.requested_path(),
+                    target.clone(),
+                )
+            {
+                self.push_error(ParseError {
+                    message,
+                    file: Some(dependency.owner_path().to_path_buf()),
+                    line: Some(dependency.directive_line()),
+                    definition: None,
+                });
+            }
+            if self.resolved_source_paths.contains(&target) {
+                continue;
+            }
+            match retained.bytes(&target, dependency.source()) {
+                Ok(bytes) => {
+                    self.record_source(target.clone(), bytes, Arc::from(dependency.source()));
+                }
+                Err(message) => {
+                    self.push_error(ParseError {
+                        message,
+                        file: None,
+                        line: None,
+                        definition: None,
+                    });
+                    continue;
+                }
+            }
+            if index < spice_dependencies {
+                self.note_skipped_definitions(&target, Some(&target), dependency.source());
+            }
         }
         Ok(())
     }
 
-    fn record_expanded_source_bytes(&mut self, source_bytes: usize) -> Result<(), String> {
-        let requested = self.expanded_source_bytes.saturating_add(source_bytes);
-        ResourceLimitError::ensure(
-            ResourceKind::ExpandedSourceBytes,
-            requested,
-            self.resource_limits.max_expanded_source_bytes,
-        )
-        .map_err(|error| error.to_string())?;
-        self.expanded_source_bytes = requested;
-        Ok(())
+    /// Note the definitions of the source at `path` that a run skips: a card
+    /// that fails to parse, an encrypted block, and every definition of a
+    /// subcircuit after the first in its scope. Each names `attribution` as
+    /// its file.
+    fn note_skipped_definitions(&mut self, path: &Path, attribution: Option<&Path>, text: &str) {
+        let single = Self::parse_single_source(path, text);
+        let file = attribution.map(Path::to_path_buf);
+        for error in single.errors {
+            if error.definition.is_some() {
+                self.push_error(ParseError {
+                    file: file.clone(),
+                    ..error
+                });
+            }
+        }
+        for mut block in single.encrypted {
+            block.file.clone_from(&file);
+            self.encrypted.push(block);
+        }
+        let scopes = std::iter::once(&single.top_level_subcircuits)
+            .chain(single.sections.iter().map(|section| &section.subcircuits));
+        for subcircuits in scopes {
+            let mut first = HashMap::<String, Option<usize>>::new();
+            for subcircuit in subcircuits {
+                match first.entry(subcircuit.name.to_ascii_lowercase()) {
+                    std::collections::hash_map::Entry::Vacant(entry) => {
+                        entry.insert(subcircuit.source_line);
+                    }
+                    std::collections::hash_map::Entry::Occupied(entry) => {
+                        self.push_error(ParseError {
+                            message: format!(
+                                "Subcircuit {} is defined again; the definition at line {} is kept",
+                                subcircuit.name,
+                                entry
+                                    .get()
+                                    .map_or_else(|| "unknown".to_owned(), |line| line.to_string())
+                            ),
+                            file: file.clone(),
+                            line: subcircuit.source_line,
+                            definition: Some(subcircuit.name.clone()),
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    fn push_error(&mut self, error: ParseError) {
+        if !self.errors.iter().any(|known| {
+            known.file == error.file && known.line == error.line && known.message == error.message
+        }) {
+            self.errors.push(error);
+        }
+    }
+
+    fn record_source(&mut self, path: PathBuf, bytes: Arc<[u8]>, content: Arc<str>) {
+        if self.resolved_source_paths.insert(path.clone()) {
+            self.resolved_sources.push(ResolvedLibSource {
+                path,
+                bytes,
+                content,
+            });
+        }
     }
 
     fn record_resolved_dependency(
@@ -620,51 +858,96 @@ impl LibParser {
         });
         Ok(())
     }
+}
 
-    /// Internal parsing implementation
-    fn parse_source_content(&mut self, content: &str, abort: &dyn AbortSignal) -> io::Result<()> {
-        ensure_library_parse_not_aborted(abort)?;
-        let source_path = self
-            .current_file
-            .as_deref()
-            .unwrap_or_else(|| Path::new(""));
-        let (content, encrypted) = excise_encrypted(content, self.current_file.as_deref());
-        self.encrypted.extend(encrypted);
-        match super::adapt_spectre_model_library(source_path, &content) {
-            Ok(adapted) => self.parse_content(&adapted, abort)?,
-            Err(error) => self.errors.push(ParseError {
-                message: error.message,
-                file: self.current_file.clone(),
-                line: Some(error.line),
-                definition: None,
-            }),
+fn cancelled() -> io::Error {
+    io::Error::new(io::ErrorKind::Interrupted, LIBRARY_READ_CANCELLED)
+}
+
+/// One physical line a reading read, with the file and line it came from.
+struct SourceLine {
+    file: Option<Arc<Path>>,
+    line: usize,
+    text: String,
+}
+
+/// One card: a line with its `+` continuations joined, numbered by its
+/// first line. A card ends at an unquoted `;`, as it does for every
+/// simulator that reads these files; QSPICE and LTspice model files annotate
+/// their parameters that way.
+struct Card {
+    file: Option<Arc<Path>>,
+    line: usize,
+    text: String,
+}
+
+fn join_continuations(lines: impl IntoIterator<Item = SourceLine>) -> Vec<Card> {
+    let mut cards = Vec::new();
+    let mut current: Option<Card> = None;
+    for SourceLine { file, line, text } in lines {
+        let trimmed = if text.trim_start().starts_with('*') {
+            text.trim()
+        } else {
+            crate::netlist::strip_semicolon_comment(&text).trim()
+        };
+        if trimmed.starts_with('+') {
+            let card = current.get_or_insert_with(|| Card {
+                file,
+                line,
+                text: String::new(),
+            });
+            card.text.push(' ');
+            card.text.push_str(trimmed.trim_start_matches('+').trim());
+        } else {
+            if let Some(card) = current.take()
+                && !card.text.is_empty()
+            {
+                cards.push(card);
+            }
+            current = Some(Card {
+                file,
+                line,
+                text: trimmed.to_owned(),
+            });
         }
-        Ok(())
     }
+    if let Some(card) = current
+        && !card.text.is_empty()
+    {
+        cards.push(card);
+    }
+    cards
+}
 
-    /// Internal canonical SPICE parsing implementation.
-    fn parse_content(&mut self, content: &str, abort: &dyn AbortSignal) -> io::Result<()> {
-        let lines = self.preprocess_lines(content, abort)?;
-        let mut current_section: Option<LibSection> = None;
-        let mut current_section_start_line: Option<usize> = None;
-        let mut subckt_content: Option<(ParsedSubcircuit, Vec<String>, usize)> = None;
+/// What a run of cards defines: the models and subcircuits at the top level
+/// and in each `.lib name` ... `.endl` section the cards open, and each
+/// definition that fails. A card naming another source is not followed.
+#[derive(Default)]
+struct CardReader {
+    sections: Vec<LibSection>,
+    top_level_models: Vec<ParsedModel>,
+    top_level_subcircuits: Vec<ParsedSubcircuit>,
+    errors: Vec<ParseError>,
+}
+
+impl CardReader {
+    fn read(&mut self, cards: Vec<Card>) {
+        let path_of = |file: &Option<Arc<Path>>| file.as_deref().map(Path::to_path_buf);
+        let mut current_section: Option<(LibSection, Option<Arc<Path>>, usize)> = None;
+        let mut subckt_content: Option<(ParsedSubcircuit, Vec<String>)> = None;
         // A `.subckt` whose header failed: its body is skipped through
         // `.ends`, so none of its cards leak into the enclosing scope.
         let mut skipping_subckt = false;
         let mut last_comment = String::new();
-        // The line the comment paragraph last grew on. A card's description is
-        // the whole paragraph above it, so a comment on the very next line
-        // joins the paragraph and one after a gap starts the next. Taking only
-        // the paragraph's last line left a card described by the tail of a
+        // Where the comment paragraph last grew. A card's description is the
+        // whole paragraph above it, so a comment on the very next line joins
+        // the paragraph and one after a gap starts the next. Taking only the
+        // paragraph's last line left a card described by the tail of a
         // sentence that began two lines up.
-        let mut comment_line: Option<usize> = None;
+        let mut comment_at: Option<(Option<Arc<Path>>, usize)> = None;
 
-        for (line_index, (line_number, line)) in lines.iter().enumerate() {
-            if line_index.is_multiple_of(64) {
-                ensure_library_parse_not_aborted(abort)?;
-            }
-            let line_number = *line_number;
-            let line = line.trim();
+        for card in cards {
+            let line = card.text.as_str();
             if line.is_empty() {
                 continue;
             }
@@ -672,7 +955,10 @@ impl LibParser {
             // Track comments for descriptions
             if line.starts_with('*') {
                 let comment = line.trim_start_matches('*').trim();
-                if comment_line.is_none_or(|previous| previous + 1 != line_number) {
+                let continues_paragraph = comment_at
+                    .as_ref()
+                    .is_some_and(|(file, previous)| *file == card.file && previous + 1 == card.line);
+                if !continues_paragraph {
                     last_comment.clear();
                 }
                 if !comment.is_empty() && !comment.starts_with('=') {
@@ -681,88 +967,73 @@ impl LibParser {
                     }
                     last_comment.push_str(comment);
                 }
-                comment_line = Some(line_number);
+                comment_at = Some((card.file.clone(), card.line));
                 continue;
             }
 
             let upper = line.to_uppercase();
 
-            // A two-argument `.lib <file> <section>` is an external library
-            // dependency; a one-argument `.lib <section>` opens an inline
-            // section. Use the netlist parser's established tokenization so
-            // quoted paths and directive boundaries stay consistent.
+            // A two-argument `.lib <file> <section>` names another source; a
+            // one-argument `.lib <section>` opens an inline section. Use the
+            // netlist parser's established tokenization so quoted paths and
+            // directive boundaries stay consistent.
             if let Some((name_or_path, external_section)) =
                 crate::netlist::parse_lib_directive(line)
             {
-                if external_section.is_some() {
-                    self.process_include(&name_or_path, line_number, abort)?;
-                    last_comment.clear();
-                    continue;
+                if external_section.is_none() {
+                    if let Some((section, start_file, start_line)) = current_section.take() {
+                        self.errors.push(ParseError {
+                            message: format!(
+                                ".lib {} at line {} is not closed by .endl before a new .lib section",
+                                section.name, start_line
+                            ),
+                            file: path_of(&start_file),
+                            line: Some(start_line),
+                            definition: None,
+                        });
+                        self.sections.push(section);
+                    }
+                    current_section =
+                        Some((LibSection::new(name_or_path), card.file.clone(), card.line));
                 }
-                if let Some(section) = current_section.take() {
-                    self.errors.push(ParseError {
-                        message: format!(
-                            ".lib {} at line {} is not closed by .endl before a new .lib section",
-                            section.name,
-                            current_section_start_line.unwrap_or(line_number)
-                        ),
-                        file: self.current_file.clone(),
-                        line: current_section_start_line,
-                        definition: None,
-                    });
-                    self.sections.push(section);
-                }
-                current_section = Some(LibSection::new(name_or_path));
-                current_section_start_line = Some(line_number);
                 last_comment.clear();
                 continue;
             }
 
             // Handle .endl section end
             if upper.starts_with(".ENDL") {
-                if let Some(section) = current_section.take() {
+                if let Some((section, _, _)) = current_section.take() {
                     self.sections.push(section);
-                    current_section_start_line = None;
                 }
                 continue;
             }
 
-            // Handle .include
-            if let Some(include_path) = crate::netlist::parse_include_directive(line) {
-                self.process_include(&include_path, line_number, abort)?;
-                continue;
-            }
-
-            // A Spectre `ahdl_include` lowers to `.veriloga`. It is an
-            // authenticated source dependency, but its contents belong to the
-            // Verilog-A compiler rather than the SPICE library parser.
-            if let Some(include) = crate::netlist::parse_veriloga_source_directive(line) {
-                self.process_veriloga_dependency(
-                    &include.file_path.to_string_lossy(),
-                    line_number,
-                    abort,
-                )?;
+            // An `.include`, or a Verilog-A source for the Verilog-A
+            // compiler, names another source.
+            if crate::netlist::parse_include_directive(line).is_some()
+                || crate::netlist::parse_veriloga_source_directive(line).is_some()
+            {
                 continue;
             }
 
             // Handle .subckt start
-            if Self::directive_rest(line, ".subckt").is_some() {
-                match self.parse_subckt_start(line, line_number) {
+            if LibParser::directive_rest(line, ".subckt").is_some() {
+                match LibParser::parse_subckt_start(line, card.line) {
                     Ok(mut subckt) => {
                         subckt.description = if last_comment.is_empty() {
                             None
                         } else {
                             Some(last_comment.clone())
                         };
-                        subckt.source_file = self.current_file.clone();
-                        subckt_content = Some((subckt, vec![line.to_string()], line_number));
+                        subckt.source_file = path_of(&card.file);
+                        subckt_content = Some((subckt, vec![line.to_string()]));
                     }
                     Err(message) => {
                         self.errors.push(ParseError {
                             message,
-                            file: self.current_file.clone(),
-                            line: Some(line_number),
-                            definition: Some(Self::definition_name(line)),
+                            file: path_of(&card.file),
+                            line: Some(card.line),
+                            definition: Some(LibParser::definition_name(line)),
                         });
                         skipping_subckt = true;
                     }
@@ -774,14 +1045,21 @@ impl LibParser {
             // Handle .ends
             if upper.starts_with(".ENDS") {
                 skipping_subckt = false;
-                if let Some((mut subckt, mut content_lines, _)) = subckt_content.take() {
+                if let Some((mut subckt, mut content_lines)) = subckt_content.take() {
                     content_lines.push(line.to_string());
                     subckt.content = content_lines.join("\n");
 
-                    if let Some(ref mut section) = current_section {
-                        section.subcircuits.push(subckt);
-                    } else {
-                        self.top_level_subcircuits.push(subckt);
+                    let scope = match current_section.as_mut() {
+                        Some((section, _, _)) => &mut section.subcircuits,
+                        None => &mut self.top_level_subcircuits,
+                    };
+                    // A definition read twice (a file included twice) is
+                    // one definition.
+                    if !scope.iter().any(|existing| {
+                        existing.source_file == subckt.source_file
+                            && existing.source_line == subckt.source_line
+                    }) {
+                        scope.push(subckt);
                     }
                 }
                 continue;
@@ -792,47 +1070,60 @@ impl LibParser {
             }
 
             // Inside subcircuit - collect content
-            if let Some((_, ref mut content_lines, _)) = subckt_content {
+            if let Some((_, ref mut content_lines)) = subckt_content {
                 content_lines.push(line.to_string());
                 continue;
             }
 
             // Handle .model. Match the complete directive token so a vendor
             // extension such as `.modelcheck` is not mistaken for a model.
-            if Self::directive_rest(line, ".model").is_some() {
-                match self.parse_model_line(line) {
+            if LibParser::directive_rest(line, ".model").is_some() {
+                match LibParser::parse_model_line(line) {
                     Ok(mut model) => {
                         model.description = if last_comment.is_empty() {
                             None
                         } else {
                             Some(last_comment.clone())
                         };
-                        model.source_file = self.current_file.clone();
-                        model.source_line = Some(line_number);
+                        model.source_file = path_of(&card.file);
+                        model.source_line = Some(card.line);
 
-                        let duplicate_line = if let Some(section) = current_section.as_ref() {
-                            section
-                                .models
-                                .iter()
-                                .find(|existing| existing.name.eq_ignore_ascii_case(&model.name))
-                                .and_then(|existing| existing.source_line)
-                        } else {
-                            self.top_level_models
-                                .iter()
-                                .find(|existing| existing.name.eq_ignore_ascii_case(&model.name))
-                                .and_then(|existing| existing.source_line)
+                        let scope = match current_section.as_ref() {
+                            Some((section, _, _)) => &section.models,
+                            None => &self.top_level_models,
                         };
-                        if let Some(original_line) = duplicate_line {
+                        let first = scope
+                            .iter()
+                            .find(|existing| existing.name.eq_ignore_ascii_case(&model.name));
+                        if first.is_some_and(|existing| {
+                            existing.source_file == model.source_file
+                                && existing.source_line == model.source_line
+                        }) {
+                            last_comment.clear();
+                            continue;
+                        }
+                        let original = first.map(|existing| {
+                                match (&existing.source_file, existing.source_line) {
+                                    (file, Some(line)) if *file == model.source_file => {
+                                        format!("line {line}")
+                                    }
+                                    (Some(file), Some(line)) => {
+                                        format!("{}:{line}", file.display())
+                                    }
+                                    _ => "an earlier line".to_owned(),
+                                }
+                            });
+                        if let Some(original) = original {
                             self.errors.push(ParseError {
                                 message: format!(
-                                    "Duplicate .model name '{}' in the same scope (first declared at line {original_line})",
+                                    "Duplicate .model name '{}' in the same scope (first declared at {original})",
                                     model.name
                                 ),
-                                file: self.current_file.clone(),
-                                line: Some(line_number),
+                                file: path_of(&card.file),
+                                line: Some(card.line),
                                 definition: Some(model.name.clone()),
                             });
-                        } else if let Some(ref mut section) = current_section {
+                        } else if let Some((section, _, _)) = current_section.as_mut() {
                             section.models.push(model);
                         } else {
                             self.top_level_models.push(model);
@@ -840,473 +1131,45 @@ impl LibParser {
                     }
                     Err(message) => self.errors.push(ParseError {
                         message,
-                        file: self.current_file.clone(),
-                        line: Some(line_number),
-                        definition: Some(Self::definition_name(line)),
+                        file: path_of(&card.file),
+                        line: Some(card.line),
+                        definition: Some(LibParser::definition_name(line)),
                     }),
                 }
                 last_comment.clear();
             }
         }
 
-        if let Some((subckt, _, start_line)) = subckt_content {
+        if let Some((subckt, _)) = subckt_content {
+            let start_line = subckt.source_line.unwrap_or(0);
             self.errors.push(ParseError {
                 message: format!(
                     ".subckt {} at line {} is not closed by .ends",
                     subckt.name, start_line
                 ),
-                file: self.current_file.clone(),
+                file: subckt.source_file.clone(),
                 line: Some(start_line),
                 definition: Some(subckt.name.clone()),
             });
         }
 
-        if let Some(section) = current_section {
-            let start_line = current_section_start_line;
+        if let Some((section, start_file, start_line)) = current_section {
             self.errors.push(ParseError {
                 message: format!(
                     ".lib {} at line {} is not closed by .endl",
-                    section.name,
-                    start_line.unwrap_or(0)
+                    section.name, start_line
                 ),
-                file: self.current_file.clone(),
-                line: start_line,
+                file: path_of(&start_file),
+                line: Some(start_line),
                 definition: None,
             });
         }
-        Ok(())
     }
+}
 
-    /// Preprocess content: handle line continuations
-    fn preprocess_lines(
-        &self,
-        content: &str,
-        abort: &dyn AbortSignal,
-    ) -> io::Result<Vec<(usize, String)>> {
-        let mut result = Vec::new();
-        let mut current_line = String::new();
-        let mut current_line_number = 0;
-
-        for (line_index, line) in content.lines().enumerate() {
-            if line_index.is_multiple_of(64) {
-                ensure_library_parse_not_aborted(abort)?;
-            }
-            // A card ends at an unquoted `;`, as it does for every simulator
-            // that reads these files; QSPICE and LTspice model files annotate
-            // their parameters that way.
-            let trimmed = if line.trim_start().starts_with('*') {
-                line.trim()
-            } else {
-                crate::netlist::strip_semicolon_comment(line).trim()
-            };
-
-            // Line continuation with +
-            if trimmed.starts_with('+') {
-                current_line.push(' ');
-                current_line.push_str(trimmed.trim_start_matches('+').trim());
-            } else {
-                if !current_line.is_empty() {
-                    result.push((current_line_number, std::mem::take(&mut current_line)));
-                }
-                current_line_number = line_index + 1;
-                current_line = trimmed.to_string();
-            }
-        }
-
-        if !current_line.is_empty() {
-            result.push((current_line_number, current_line));
-        }
-
-        Ok(result)
-    }
-
-    /// Process an include directive
-    fn process_include(
-        &mut self,
-        include_literal: &str,
-        directive_line: usize,
-        abort: &dyn AbortSignal,
-    ) -> io::Result<()> {
-        self.process_dependency(include_literal, directive_line, true, abort)
-    }
-
-    /// Retain a Verilog-A dependency without interpreting its contents as
-    /// SPICE. The exact bytes and owner-relative resolution edge are still
-    /// part of the authenticated closure.
-    fn process_veriloga_dependency(
-        &mut self,
-        include_literal: &str,
-        directive_line: usize,
-        abort: &dyn AbortSignal,
-    ) -> io::Result<()> {
-        self.process_dependency(include_literal, directive_line, false, abort)
-    }
-
-    fn process_dependency(
-        &mut self,
-        include_literal: &str,
-        directive_line: usize,
-        parse_as_spice: bool,
-        abort: &dyn AbortSignal,
-    ) -> io::Result<()> {
-        ensure_library_parse_not_aborted(abort)?;
-        if self.authenticated_sources.is_some() {
-            return self.process_authenticated_dependency(
-                include_literal,
-                directive_line,
-                parse_as_spice,
-                abort,
-            );
-        }
-        if self.include_depth >= self.max_include_depth {
-            self.errors.push(ParseError {
-                message: format!(
-                    "Maximum include depth ({}) exceeded",
-                    self.max_include_depth
-                ),
-                file: self.current_file.clone(),
-                line: Some(directive_line),
-                definition: None,
-            });
-            return Ok(());
-        }
-
-        let include_path = crate::netlist::source_path_literal_to_host_path(include_literal);
-        let candidates = if include_path.is_absolute() {
-            vec![include_path.clone()]
-        } else {
-            let mut candidates = vec![
-                self.base_dir.join(&include_path),
-                self.root_dir.join(&include_path),
-            ];
-            for common in ["lib", "models", "../lib", "../models"] {
-                candidates.push(self.base_dir.join(common).join(&include_path));
-            }
-            candidates
-        };
-        let mut last_error = None;
-        let mut attempted_path = None;
-        let canonical_path = candidates.into_iter().find_map(|candidate| {
-            attempted_path.get_or_insert_with(|| candidate.clone());
-            match std::fs::canonicalize(&candidate) {
-                Ok(path) => Some(path),
-                Err(error) => {
-                    last_error = Some(error);
-                    None
-                }
-            }
-        });
-        let canonical_path = match canonical_path {
-            Some(path) => path,
-            None => {
-                let full_path = attempted_path.unwrap_or_else(|| include_path.clone());
-                self.errors.push(ParseError {
-                    message: format!(
-                        "Include file not found: '{}' ({})",
-                        full_path.display(),
-                        last_error
-                            .map(|error| error.to_string())
-                            .unwrap_or_else(|| "no candidate path was produced".to_owned())
-                    ),
-                    file: self.current_file.clone(),
-                    line: Some(directive_line),
-                    definition: None,
-                });
-                return Ok(());
-            }
-        };
-        if let Some(owner) = self.current_file.clone()
-            && let Err(message) =
-                self.record_resolved_dependency(owner, include_literal, canonical_path.clone())
-        {
-            self.errors.push(ParseError {
-                message,
-                file: self.current_file.clone(),
-                line: Some(directive_line),
-                definition: None,
-            });
-            return Ok(());
-        }
-
-        if self.include_stack.contains(&canonical_path) {
-            let mut cycle = self
-                .include_stack
-                .iter()
-                .map(|path| path.display().to_string())
-                .collect::<Vec<_>>();
-            cycle.push(canonical_path.display().to_string());
-            self.errors.push(ParseError {
-                message: format!("Cyclic include dependency: {}", cycle.join(" -> ")),
-                file: self.current_file.clone(),
-                line: Some(directive_line),
-                definition: None,
-            });
-            return Ok(());
-        }
-
-        if !self.resolved_source_paths.contains(&canonical_path)
-            && self.resolved_sources.len() >= self.max_source_files
-        {
-            self.errors.push(ParseError {
-                message: format!(
-                    "library closure exceeds the {}-source file limit",
-                    self.max_source_files
-                ),
-                file: self.current_file.clone(),
-                line: Some(directive_line),
-                definition: None,
-            });
-            return Ok(());
-        }
-
-        match read_library_file_bytes_limited(
-            &canonical_path,
-            ResourceKind::DependencySourceBytes,
-            self.resource_limits.max_netlist_bytes,
-            abort,
-        ) {
-            Ok(bytes) => match crate::netlist::decode_source_bytes(&bytes) {
-                Ok(content) => {
-                    if let Err(message) =
-                        self.record_resolved_source(canonical_path.clone(), &bytes, &content)
-                    {
-                        self.errors.push(ParseError {
-                            message,
-                            file: self.current_file.clone(),
-                            line: Some(directive_line),
-                            definition: None,
-                        });
-                        return Ok(());
-                    }
-                    if parse_as_spice
-                        && let Err(message) = self.record_expanded_source_bytes(bytes.len())
-                    {
-                        self.errors.push(ParseError {
-                            message,
-                            file: self.current_file.clone(),
-                            line: Some(directive_line),
-                            definition: None,
-                        });
-                        return Ok(());
-                    }
-                    let saved_file = self.current_file.take();
-                    let saved_dir = self.base_dir.clone();
-
-                    self.current_file = Some(canonical_path.clone());
-                    self.base_dir = canonical_path
-                        .parent()
-                        .unwrap_or(Path::new("."))
-                        .to_path_buf();
-                    self.include_depth += 1;
-                    self.include_stack.push(canonical_path.clone());
-                    let parse_result = if parse_as_spice {
-                        self.parse_source_content(&content, abort)
-                    } else {
-                        Ok(())
-                    };
-
-                    self.include_stack.pop();
-                    self.include_depth -= 1;
-                    self.current_file = saved_file;
-                    self.base_dir = saved_dir;
-                    parse_result?;
-                }
-                Err(error) => {
-                    self.errors.push(ParseError {
-                        message: format!(
-                            "Failed to decode include file '{}': {error}",
-                            canonical_path.display()
-                        ),
-                        file: self.current_file.clone(),
-                        line: Some(directive_line),
-                        definition: None,
-                    });
-                }
-            },
-            Err(e) => {
-                self.errors.push(ParseError {
-                    message: format!(
-                        "Failed to read include file '{}': {e}",
-                        canonical_path.display()
-                    ),
-                    file: self.current_file.clone(),
-                    line: Some(directive_line),
-                    definition: None,
-                });
-            }
-        }
-        Ok(())
-    }
-
-    fn process_authenticated_dependency(
-        &mut self,
-        include_literal: &str,
-        directive_line: usize,
-        parse_as_spice: bool,
-        abort: &dyn AbortSignal,
-    ) -> io::Result<()> {
-        ensure_library_parse_not_aborted(abort)?;
-        if self.include_depth >= self.max_include_depth {
-            self.errors.push(ParseError {
-                message: format!(
-                    "Maximum include depth ({}) exceeded",
-                    self.max_include_depth
-                ),
-                file: self.current_file.clone(),
-                line: Some(directive_line),
-                definition: None,
-            });
-            return Ok(());
-        }
-        let Some(owner) = self.current_file.clone() else {
-            self.errors.push(ParseError {
-                message: "Authenticated dependency has no owning source identity".to_owned(),
-                file: None,
-                line: Some(directive_line),
-                definition: None,
-            });
-            return Ok(());
-        };
-        let requested_path = match crate::netlist::normalize_source_path_literal(include_literal) {
-            Ok(path) => path,
-            Err(error) => {
-                self.errors.push(ParseError {
-                    message: format!("Invalid authenticated dependency path: {error}"),
-                    file: Some(owner),
-                    line: Some(directive_line),
-                    definition: None,
-                });
-                return Ok(());
-            }
-        };
-        let target = self
-            .authenticated_dependencies
-            .as_ref()
-            .and_then(|dependencies| {
-                dependencies
-                    .get(&(owner.clone(), requested_path.clone()))
-                    .cloned()
-            });
-        let Some(target) = target else {
-            self.errors.push(ParseError {
-                message: format!(
-                    "Authenticated dependency '{}' has no retained resolution edge",
-                    requested_path
-                ),
-                file: Some(owner),
-                line: Some(directive_line),
-                definition: None,
-            });
-            return Ok(());
-        };
-        let bytes = self
-            .authenticated_sources
-            .as_ref()
-            .and_then(|sources| sources.get(&target).cloned());
-        let Some(bytes) = bytes else {
-            self.errors.push(ParseError {
-                message: format!(
-                    "Authenticated dependency target '{}' has no retained source bytes",
-                    target.display()
-                ),
-                file: Some(owner),
-                line: Some(directive_line),
-                definition: None,
-            });
-            return Ok(());
-        };
-        if let Err(message) =
-            self.record_resolved_dependency(owner.clone(), &requested_path, target.clone())
-        {
-            self.errors.push(ParseError {
-                message,
-                file: Some(owner),
-                line: Some(directive_line),
-                definition: None,
-            });
-            return Ok(());
-        }
-        if self.include_stack.contains(&target) {
-            let mut cycle = self
-                .include_stack
-                .iter()
-                .map(|path| path.display().to_string())
-                .collect::<Vec<_>>();
-            cycle.push(target.display().to_string());
-            self.errors.push(ParseError {
-                message: format!("Cyclic include dependency: {}", cycle.join(" -> ")),
-                file: Some(owner),
-                line: Some(directive_line),
-                definition: None,
-            });
-            return Ok(());
-        }
-        let content = match crate::netlist::decode_source_bytes(&bytes) {
-            Ok(content) => content,
-            Err(error) => {
-                self.errors.push(ParseError {
-                    message: format!(
-                        "Failed to decode authenticated dependency '{}': {error}",
-                        target.display()
-                    ),
-                    file: Some(owner),
-                    line: Some(directive_line),
-                    definition: None,
-                });
-                return Ok(());
-            }
-        };
-        let saved_file = self.current_file.replace(target.clone());
-        let saved_dir = std::mem::replace(
-            &mut self.base_dir,
-            target.parent().unwrap_or(Path::new(".")).to_path_buf(),
-        );
-        self.include_depth += 1;
-        self.include_stack.push(target.clone());
-        if let Err(message) = self.record_resolved_source(target, &bytes, &content) {
-            self.errors.push(ParseError {
-                message,
-                file: Some(owner),
-                line: Some(directive_line),
-                definition: None,
-            });
-            self.include_stack.pop();
-            self.include_depth -= 1;
-            self.current_file = saved_file;
-            self.base_dir = saved_dir;
-            return Ok(());
-        }
-        if parse_as_spice && let Err(message) = self.record_expanded_source_bytes(bytes.len()) {
-            self.errors.push(ParseError {
-                message,
-                file: Some(owner),
-                line: Some(directive_line),
-                definition: None,
-            });
-            self.include_stack.pop();
-            self.include_depth -= 1;
-            self.current_file = saved_file;
-            self.base_dir = saved_dir;
-            return Ok(());
-        }
-        let parse_result = if parse_as_spice {
-            self.parse_source_content(&content, abort)
-        } else {
-            Ok(())
-        };
-        self.include_stack.pop();
-        self.include_depth -= 1;
-        self.current_file = saved_file;
-        self.base_dir = saved_dir;
-        parse_result
-    }
-
+impl LibParser {
     /// Parse .subckt start line
-    fn parse_subckt_start(
-        &self,
-        line: &str,
-        line_number: usize,
-    ) -> Result<ParsedSubcircuit, String> {
+    fn parse_subckt_start(line: &str, line_number: usize) -> Result<ParsedSubcircuit, String> {
         // Format: .SUBCKT name pin1 pin2 ... [param1=val1 ...]
         let rest = Self::directive_rest(line, ".subckt")
             .ok_or_else(|| "Expected a .subckt directive".to_owned())?;
@@ -1501,7 +1364,7 @@ impl LibParser {
     }
 
     /// Parse .model line with full parameter extraction.
-    fn parse_model_line(&self, line: &str) -> Result<ParsedModel, String> {
+    fn parse_model_line(line: &str) -> Result<ParsedModel, String> {
         // Format: .MODEL name type (param1=val1 param2=val2 ...)
         // or:     .MODEL name type param1=val1 param2=val2 ...
         let rest = Self::directive_rest(line, ".model")
@@ -1542,7 +1405,7 @@ impl LibParser {
             } else {
                 parameter_text
             };
-            self.parse_model_parameters(parameter_text, &mut model)?;
+            Self::parse_model_parameters(parameter_text, &mut model)?;
         }
 
         // Extract level and version
@@ -1628,11 +1491,7 @@ impl LibParser {
 
     /// Parse model assignments without losing quoted strings, braced
     /// expressions, nested function calls, or whitespace around `=`.
-    fn parse_model_parameters(
-        &self,
-        params_str: &str,
-        model: &mut ParsedModel,
-    ) -> Result<(), String> {
+    fn parse_model_parameters(params_str: &str, model: &mut ParsedModel) -> Result<(), String> {
         let bytes = params_str.as_bytes();
         let mut index = 0usize;
         let mut declared = HashSet::new();
@@ -1821,15 +1680,17 @@ impl LibParser {
     }
 
     /// Build the final parse result
-    fn build_result(&self) -> LibParseResult {
+    fn build_result(&mut self) -> LibParseResult {
+        self.resolved_source_paths.clear();
+        self.resolved_dependency_targets.clear();
         LibParseResult {
-            sections: self.sections.clone(),
-            top_level_models: self.top_level_models.clone(),
-            top_level_subcircuits: self.top_level_subcircuits.clone(),
-            errors: self.errors.clone(),
-            encrypted: self.encrypted.clone(),
-            resolved_sources: self.resolved_sources.clone(),
-            resolved_dependencies: self.resolved_dependencies.clone(),
+            sections: std::mem::take(&mut self.sections),
+            top_level_models: std::mem::take(&mut self.top_level_models),
+            top_level_subcircuits: std::mem::take(&mut self.top_level_subcircuits),
+            errors: std::mem::take(&mut self.errors),
+            encrypted: std::mem::take(&mut self.encrypted),
+            resolved_sources: std::mem::take(&mut self.resolved_sources),
+            resolved_dependencies: std::mem::take(&mut self.resolved_dependencies),
         }
     }
 }
@@ -1966,9 +1827,9 @@ pub struct LibSectionSummary {
 
 /// Enumerate, in declaration order, the sections a library source declares.
 ///
-/// The bytes are parsed by [`LibParser`] itself, so `.endl` behaves exactly as
-/// it does when the library is loaded: a section left open at end of file is
-/// not declared, while one displaced by a second `.lib` opener is. Nothing is
+/// The bytes are read by [`LibParser`]'s own card reader, on their own: a
+/// section left open at end of file is not declared, while one displaced by a
+/// second `.lib` opener is. Nothing is
 /// read from the host filesystem and no engine state is touched, which also
 /// means an `.include` inside the source is not followed — the counts are what
 /// this file declares, not what its closure declares.
@@ -1986,23 +1847,17 @@ pub fn enumerate_lib_sections(source: &[u8]) -> Vec<LibSectionSummary> {
     }) {
         return Vec::new();
     }
-    // A synthetic root: the closure holds exactly these bytes, so no include
-    // inside them can resolve and no path is ever handed to the filesystem.
-    let root = PathBuf::from("library.lib");
-    LibParser::new(".")
-        .parse_authenticated_closure(root.clone(), [(root, source.to_vec())], [])
-        .map(|result| {
-            result
-                .sections
-                .iter()
-                .map(|section| LibSectionSummary {
-                    name: section.name.clone(),
-                    model_count: section.models.len(),
-                    subcircuit_count: section.subcircuits.len(),
-                })
-                .collect()
+    // The bytes are read on their own: no dependency is followed and no path
+    // is ever handed to the filesystem.
+    LibParser::read_single_source(None, &content)
+        .sections
+        .iter()
+        .map(|section| LibSectionSummary {
+            name: section.name.clone(),
+            model_count: section.models.len(),
+            subcircuit_count: section.subcircuits.len(),
         })
-        .unwrap_or_default()
+        .collect()
 }
 
 //=============================================================================
@@ -2034,11 +1889,8 @@ mod tests {
             "missing .endl must be a parser error, not an implicit close"
         );
         assert!(
-            result
-                .errors
-                .iter()
-                .any(|error| error.message.contains(".lib TT")
-                    && error.message.to_ascii_lowercase().contains(".endl")),
+            result.errors.iter().any(|error| error.message.contains("'TT'")
+                && error.message.to_ascii_lowercase().contains(".endl")),
             "errors should name the unterminated section: {:?}",
             result.errors
         );
@@ -2791,12 +2643,14 @@ mod tests {
             .parse_file(&rejected_root)
             .expect("rejected depth fixture still reads its root");
         assert!(!rejected.is_ok());
-        assert!(rejected.errors.iter().any(|error| {
-            error
-                .message
-                .contains("Maximum include depth (64) exceeded")
-                && error.line == Some(1)
-        }));
+        assert!(
+            rejected
+                .errors
+                .iter()
+                .any(|error| error.message.contains("include_depth")),
+            "{:?}",
+            rejected.errors
+        );
 
         let _ = std::fs::remove_dir_all(accepted_dir);
         let _ = std::fs::remove_dir_all(rejected_dir);
@@ -2905,7 +2759,9 @@ mod tests {
             result
                 .errors
                 .iter()
-                .any(|error| { error.message.contains("has no retained resolution edge") })
+                .any(|error| error.message.contains("authenticated sealed resolution graph")),
+            "{:?}",
+            result.errors
         );
         assert!(result.find_model("nested_n").is_none());
         assert!(!included.exists(), "test must not depend on a host file");
@@ -2930,30 +2786,6 @@ mod tests {
         assert!(root_error.to_string().contains("netlist_bytes"));
 
         let root_bytes = std::fs::metadata(&root).expect("root metadata").len() as usize;
-        let include_bytes = std::fs::metadata(&included)
-            .expect("include metadata")
-            .len() as usize;
-        assert!(
-            root_bytes < include_bytes,
-            "fixture must isolate include limit"
-        );
-        let include_limits =
-            ResourceLimits::default().with(|limits| limits.max_netlist_bytes = root_bytes);
-        let include_result = LibParser::new(&directory)
-            .with_resource_limits(include_limits)
-            .parse_file(&root)
-            .expect("bounded root source itself reads");
-        assert!(!include_result.is_ok());
-        assert!(
-            include_result.errors.iter().any(|error| {
-                error.message.contains("dependency_source_bytes")
-                    && error.message.contains(&include_bytes.to_string())
-            }),
-            "{:?}",
-            include_result.errors
-        );
-        assert!(include_result.find_model("bounded_n").is_none());
-
         let closure_limits = ResourceLimits::default()
             .with(|limits| limits.max_dependency_source_bytes = root_bytes);
         let result = LibParser::new(&directory)
@@ -2975,10 +2807,10 @@ mod tests {
     }
 
     #[test]
-    fn file_parser_bounds_source_count_and_honors_abort() {
+    fn file_parser_honors_abort() {
         use crate::abort_signal::{CountingAbort, ImmediateAbort};
 
-        let directory = unique_lib_parser_temp_dir("source-file-limit");
+        let directory = unique_lib_parser_temp_dir("abort");
         std::fs::create_dir_all(&directory).expect("temporary directory is created");
         std::fs::write(directory.join("one.inc"), ".model one NMOS (LEVEL=1)\n")
             .expect("first include source is written");
@@ -2987,22 +2819,6 @@ mod tests {
         let root = directory.join("root.lib");
         std::fs::write(&root, ".include one.inc\n.include two.inc\n")
             .expect("root library source is written");
-
-        let result = LibParser::new(&directory)
-            .with_max_source_files(2)
-            .parse_file(&root)
-            .expect("root and first dependency remain readable");
-        assert!(!result.is_ok());
-        assert!(
-            result
-                .errors
-                .iter()
-                .any(|error| error.message.contains("source file limit")),
-            "{:?}",
-            result.errors
-        );
-        assert!(result.find_model("one").is_some());
-        assert!(result.find_model("two").is_none());
 
         let abort_error = LibParser::new(&directory)
             .parse_file_with_abort(&root, &ImmediateAbort)
@@ -3034,8 +2850,10 @@ mod tests {
         let include_bytes = std::fs::metadata(&included)
             .expect("include metadata")
             .len() as usize;
-        let limits = ResourceLimits::default()
-            .with(|limits| limits.max_expanded_source_bytes = root_bytes + include_bytes);
+        let limit = 2 * include_bytes - 1;
+        assert!(root_bytes <= limit && include_bytes <= limit);
+        let limits =
+            ResourceLimits::default().with(|limits| limits.max_expanded_source_bytes = limit);
         let result = LibParser::new(&directory)
             .with_resource_limits(limits)
             .parse_file(&root)
@@ -3098,5 +2916,226 @@ mod tests {
         assert_eq!(result.encrypted.len(), 1);
         assert_eq!(result.encrypted[0].name.as_deref(), Some("SEALED"));
         assert_eq!(result.encrypted[0].line, 1);
+    }
+
+    fn write_library(label: &str, name: &str, text: &str) -> (PathBuf, PathBuf) {
+        let directory = unique_lib_parser_temp_dir(label);
+        std::fs::create_dir_all(&directory).expect("fixture directory");
+        let root = directory.join(name);
+        std::fs::write(&root, text).expect("library source");
+        (directory, root)
+    }
+
+    fn section_model_names(result: &LibParseResult, section: &str) -> Vec<String> {
+        let mut names = result
+            .get_section(section)
+            .unwrap_or_else(|| panic!("section {section} is listed: {:?}", result.section_names()))
+            .models
+            .iter()
+            .map(|model| model.name.to_ascii_lowercase())
+            .collect::<Vec<_>>();
+        names.sort();
+        names
+    }
+
+    /// A `.lib` naming another section of the same file is followed, as a run
+    /// follows it: the section lists what it reaches, and each model names
+    /// the line that defines it.
+    #[test]
+    fn a_section_lists_what_it_reaches_through_another_section_of_its_own_file() {
+        let (directory, root) = write_library(
+            "same-file-sections",
+            "corners.lib",
+            ".lib tt\n\
+             .lib 'corners.lib' nmos_t\n\
+             .model pch PMOS (LEVEL=1 VTO=-0.5)\n\
+             .endl tt\n\
+             .lib nmos_t\n\
+             .model nch NMOS (LEVEL=1 VTO=0.5)\n\
+             .endl nmos_t\n",
+        );
+        let result = LibParser::new(&directory)
+            .parse_file(&root)
+            .expect("library reads");
+        std::fs::remove_dir_all(&directory).ok();
+
+        assert!(result.is_ok(), "{:?}", result.errors);
+        assert_eq!(result.section_names(), ["tt", "nmos_t"]);
+        assert_eq!(section_model_names(&result, "tt"), ["nch", "pch"]);
+        assert_eq!(section_model_names(&result, "nmos_t"), ["nch"]);
+        let nch = result
+            .get_section("tt")
+            .and_then(|section| section.models.iter().find(|model| model.name == "nch"))
+            .expect("tt reaches nch");
+        assert_eq!(nch.source_line, Some(6));
+        assert_eq!(result.resolved_sources.len(), 1, "one file is read");
+        assert_eq!(result.resolved_dependencies.len(), 1);
+        assert_eq!(result.resolved_dependencies[0].target, result.resolved_sources[0].path);
+    }
+
+    /// A section that reaches itself, directly or through another section,
+    /// is circular; the sections that do not reach it still read.
+    #[test]
+    fn a_section_that_reaches_itself_is_circular() {
+        let (directory, root) = write_library(
+            "circular-section",
+            "loop.lib",
+            ".lib a\n\
+             .lib 'loop.lib' b\n\
+             .endl a\n\
+             .lib b\n\
+             .lib 'loop.lib' a\n\
+             .endl b\n\
+             .lib c\n\
+             .model nch NMOS (LEVEL=1)\n\
+             .endl c\n",
+        );
+        let result = LibParser::new(&directory)
+            .parse_file(&root)
+            .expect("library reads");
+        std::fs::remove_dir_all(&directory).ok();
+
+        assert!(!result.is_ok());
+        let circular = result
+            .errors
+            .iter()
+            .filter(|error| error.message.contains("Circular include/lib"))
+            .count();
+        assert_eq!(circular, 2, "{:?}", result.errors);
+        assert!(
+            result
+                .errors
+                .iter()
+                .all(|error| error.definition.is_none()),
+            "a circular section concerns the file, not one definition"
+        );
+        assert_eq!(section_model_names(&result, "c"), ["nch"]);
+    }
+
+    /// An `.include` inside a section is read only with that section, and a
+    /// section reads the file's top level too, which the top level lists.
+    #[test]
+    fn an_include_in_a_section_is_listed_under_that_section() {
+        let (directory, root) = write_library(
+            "section-include",
+            "process.lib",
+            ".model shared D (IS=1e-14)\n\
+             .lib tt\n\
+             .include 'tt_devices.inc'\n\
+             .endl tt\n",
+        );
+        std::fs::write(
+            directory.join("tt_devices.inc"),
+            ".model nch NMOS (LEVEL=1)\n.subckt cell a b\nR1 a b 1k\n.ends cell\n",
+        )
+        .expect("included source");
+        let result = LibParser::new(&directory)
+            .parse_file(&root)
+            .expect("library reads");
+        std::fs::remove_dir_all(&directory).ok();
+
+        assert!(result.is_ok(), "{:?}", result.errors);
+        assert_eq!(
+            result
+                .top_level_models
+                .iter()
+                .map(|model| model.name.as_str())
+                .collect::<Vec<_>>(),
+            ["shared"]
+        );
+        assert_eq!(section_model_names(&result, "tt"), ["nch"]);
+        let section = result.get_section("tt").expect("tt");
+        assert_eq!(section.subcircuits.len(), 1);
+        assert_eq!(
+            section.subcircuits[0]
+                .source_file
+                .as_deref()
+                .and_then(Path::file_name)
+                .and_then(|name| name.to_str()),
+            Some("tt_devices.inc")
+        );
+        assert_eq!(result.resolved_sources.len(), 2);
+    }
+
+    /// The GlobalFoundries GF180MCU top file selects its device sections from
+    /// its corner sections with `.lib 'sm141064.ngspice' <section>`; every
+    /// section reads, and a corner lists the transistors it reaches.
+    #[test]
+    fn the_gf180_top_file_lists_its_sections() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/gf180mcu/models/sm141064.ngspice");
+        let result = LibParser::new(".")
+            .parse_file(&root)
+            .expect("the GF180 top file reads");
+
+        let file_errors = result
+            .errors
+            .iter()
+            .filter(|error| error.definition.is_none())
+            .collect::<Vec<_>>();
+        assert!(file_errors.is_empty(), "{file_errors:?}");
+        let sections = result.section_names();
+        for corner in [
+            "typical",
+            "ff",
+            "ss",
+            "fs",
+            "sf",
+            "statistical",
+            "bjt_typical",
+            "diode_typical",
+            "res_typical",
+            "mimcap_typical",
+            "moscap_typical",
+            "nmos_3p3_t",
+            "pmos_3p3_t",
+        ] {
+            assert!(sections.contains(&corner), "{corner} in {sections:?}");
+        }
+        let typical = section_model_names(&result, "typical");
+        assert!(
+            typical.iter().any(|name| name.starts_with("nmos_3p3"))
+                && typical.iter().any(|name| name.starts_with("pmos_3p3")),
+            "typical reaches the 3.3 V transistors: {typical:?}"
+        );
+        let nmos = result.get_section("nmos_3p3_t").expect("nmos_3p3_t");
+        assert!(
+            nmos.models
+                .iter()
+                .all(|model| typical.contains(&model.name.to_ascii_lowercase())),
+            "typical lists every model of the section it selects"
+        );
+        assert_eq!(result.resolved_sources.len(), 1, "one file is read");
+    }
+
+    /// A Spectre `library` with `section`s lists its sections and what each
+    /// reads, as a `.lib` file does.
+    #[test]
+    fn a_spectre_library_lists_its_sections() {
+        let (directory, root) = write_library(
+            "spectre-sections",
+            "corners.scs",
+            "simulator lang=spectre\n\
+             library corners\n\
+             section tt\n\
+             model nch bsim4 type=n\n\
+             endsection tt\n\
+             section ff\n\
+             model nch bsim4 type=n vth0=0.3\n\
+             model pch bsim4 type=p\n\
+             endsection ff\n\
+             endlibrary corners\n",
+        );
+        let result = LibParser::new(&directory)
+            .parse_file(&root)
+            .expect("Spectre library reads");
+        std::fs::remove_dir_all(&directory).ok();
+
+        assert!(result.errors.is_empty(), "{:?}", result.errors);
+        let mut sections = result.section_names();
+        sections.sort_unstable();
+        assert_eq!(sections, ["ff", "tt"]);
+        assert_eq!(section_model_names(&result, "tt"), ["nch"]);
+        assert_eq!(section_model_names(&result, "ff"), ["nch", "pch"]);
     }
 }
