@@ -375,7 +375,7 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, _catalog: &Catal
                 &mut right_ui,
                 crate::workbench::design_system::WorkbenchIcon::Results,
                 "No curves while the text has a problem",
-                &format!("They come back once line {} reads.", problem.line + 1),
+                &format!("Fix line {} and they come back.", problem.line + 1),
             );
         } else {
             super::super::model_curves::show_text_curves(
