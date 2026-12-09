@@ -5,7 +5,7 @@
 //! ([`crate::lookup`]). Every file serves every test. A test stores only its
 //! choices on the list: whether it reads a file, and which of the file's
 //! sections it reads. A file a test holds no choice for is read under the
-//! section it was added with.
+//! first section it declares.
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;

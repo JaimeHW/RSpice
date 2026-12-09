@@ -220,10 +220,15 @@ impl Model {
     }
 
     /// The cards a run of the active test reads at its nominal point: those
-    /// of the model files the test reads, at the sections it chooses.
+    /// of the model files the test reads, each file its run set's rows name
+    /// at the sections the nominal point reads of it, every other at the
+    /// sections the test chooses.
     pub fn run_reference_model_cards(&self) -> Result<Vec<String>, String> {
         self.model_library_manager
-            .seal_execution_sources_for_plan(&self.sim_setup.model_file_choices)?
+            .seal_execution_sources_for_plan(
+                &self.sim_setup.model_file_choices,
+                &self.sim_setup.run_set,
+            )?
             .reference_model_cards()
     }
 

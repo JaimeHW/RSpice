@@ -33,26 +33,35 @@ impl ModelLibraryManager {
         rspice_simulation::model_sources::seal_catalog_execution_sources(&self.catalog)
     }
 
-    /// Seal what a test making `choices` reads, in lookup order, each file
-    /// under the sections it reads.
+    /// Seal what a test making `choices`, with the run set `run_set`, reads,
+    /// in lookup order, each file under the sections it reads, the nominal
+    /// point reading those the run set's rows give it.
     pub fn seal_execution_sources_for_plan(
         &self,
         choices: &[ModelFileChoice],
+        run_set: &rspice_simulation_contract::run_set::RunSetState,
     ) -> Result<SealedModelExecutionSources, String> {
         self.seal_named_execution_sources_for_plan(
             choices,
+            run_set,
             rspice_model_library::NamedModelSources::new(),
         )
     }
 
-    /// Seal what a test making `choices` runs with, where the design's
-    /// components name the sources `named` for their models: the first step
-    /// of the lookup order.
+    /// Seal what a test making `choices`, with the run set `run_set`, runs
+    /// with, where the design's components name the sources `named` for
+    /// their models: the first step of the lookup order.
     pub fn seal_named_execution_sources_for_plan(
         &self,
         choices: &[ModelFileChoice],
+        run_set: &rspice_simulation_contract::run_set::RunSetState,
         named: rspice_model_library::NamedModelSources,
     ) -> Result<SealedModelExecutionSources, String> {
-        rspice_simulation::model_sources::seal_plan_execution_sources(&self.catalog, choices, named)
+        rspice_simulation::model_sources::seal_plan_execution_sources(
+            &self.catalog,
+            choices,
+            run_set,
+            named,
+        )
     }
 }

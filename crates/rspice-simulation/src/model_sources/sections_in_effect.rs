@@ -1,13 +1,15 @@
-//! The model section each ticked file of a test runs.
+//! The model sections each ticked file of a test runs at the nominal point.
 //!
-//! Read from the test's choices on Simulate's Models card and the catalogue
-//! alone: nothing is sealed and no file is read, so the toolbar can say what a
-//! run reads without preparing one. Each file with sections runs the section
-//! the test chose of it, as the run reads it.
+//! Read from the test's choices on Simulate's Models card, the sections its
+//! run set's rows give the nominal point, and the catalogue alone: nothing is
+//! sealed and no file is read, so the toolbar can say what a run reads
+//! without preparing one. Each file runs what
+//! [`rspice_model_library::sections_read`] says of it, as the run reads it.
 
 use std::path::Path;
 
-use rspice_model_library::{ModelCatalog, ModelFileChoice, ModelLibrary};
+use rspice_model_library::{ModelCatalog, ModelFileChoice, ModelLibrary, reads_model_file};
+use rspice_vocabulary::product::ModelSections;
 
 /// A ticked file with sections, and the section a run at the nominal point
 /// reads from it.
@@ -51,27 +53,35 @@ impl SectionsInEffect {
     }
 }
 
-/// What a test making `choices` runs at the nominal point, read from
-/// `catalog`: each file the test reads, in lookup order, with the section
-/// its choice names.
+/// What a test making `choices` runs at the nominal point, its run set's
+/// rows reading `nominal` of the files they name, read from `catalog`: each
+/// file the test reads, in lookup order, with each section it reads.
 #[must_use]
-pub fn sections_in_effect(choices: &[ModelFileChoice], catalog: &ModelCatalog) -> SectionsInEffect {
-    let files = catalog
-        .sources_read(choices)
-        .iter()
-        .filter_map(|(library, chosen)| {
-            let chosen = chosen.as_deref()?;
-            let section = library
+pub fn sections_in_effect(
+    choices: &[ModelFileChoice],
+    nominal: &ModelSections,
+    catalog: &ModelCatalog,
+) -> SectionsInEffect {
+    let mut files = Vec::new();
+    for library in catalog.lookup_order() {
+        if !library.has_execution_source() || !reads_model_file(choices, &library.name) {
+            continue;
+        }
+        for read in rspice_model_library::sections_read(library, choices, nominal) {
+            let Some(section) = library
                 .corners
                 .values()
                 .filter(|section| super::seals(section))
-                .find(|section| section.name.eq_ignore_ascii_case(chosen))?;
-            Some(FileSection {
+                .find(|section| section.name.eq_ignore_ascii_case(&read))
+            else {
+                continue;
+            };
+            files.push(FileSection {
                 file: shown_name(library),
                 section: section.name.clone(),
-            })
-        })
-        .collect();
+            });
+        }
+    }
     SectionsInEffect { files }
 }
 

@@ -226,16 +226,16 @@ fn active_model_section_provenance_round_trips_and_is_read_again_from_the_bytes(
     let restored: ProjectExecutionContext =
         serde_json::from_value(value.clone()).expect("current context deserializes");
     restored.validate().expect("exact section validates");
-    let (_, mut restored_manager, warnings) =
-        crate::io::restore_execution_context(restored.clone())
-            .expect("complete section catalog restores");
+    let (_, restored_manager, warnings) = crate::io::restore_execution_context(restored.clone())
+        .expect("complete section catalog restores");
     assert!(warnings.is_empty());
     let restored_library = restored_manager
-        .get_library_mut("sectioned-cards")
+        .get_library("sectioned-cards")
         .expect("restored sectioned library");
-    assert!(restored_library.activate_corner("FF"));
     assert_eq!(
-        restored_library.models["nch"].parameters.get("kp"),
+        restored_library
+            .model_reading("nch", &["FF".to_owned()])
+            .and_then(|model| model.parameters.get("kp")),
         Some(&2.0e-3)
     );
 
@@ -802,14 +802,6 @@ fn model_source_and_section_bindings_round_trip_without_substitution() {
             .expect("restored FF binding"),
         expected
     );
-    assert_eq!(
-        restored_manager
-            .get_library("foundry")
-            .expect("library restored")
-            .selected_corner
-            .as_deref(),
-        Some("FF")
-    );
     let restored_corner = restored_manager
         .get_library("foundry")
         .and_then(|library| library.corners.get("FF"))
@@ -953,7 +945,7 @@ fn foreign_platform_source_binding_is_retained_without_filesystem_probe() {
             subcircuits: HashMap::new(),
             model_definition_metadata: HashMap::new(),
             corners: HashMap::new(),
-            selected_corner: None,
+            declared_sections: Vec::new(),
             version: String::new(),
         }],
         model_validation_receipt: None,
@@ -1023,7 +1015,7 @@ fn source_ordering_is_enforced_for_either_desktop_path_syntax() {
                     subcircuits: HashMap::new(),
                     model_definition_metadata: HashMap::new(),
                     corners: HashMap::new(),
-                    selected_corner: None,
+                    declared_sections: Vec::new(),
                     version: String::new(),
                 }],
                 model_validation_receipt: None,
@@ -1124,7 +1116,7 @@ fn disconnected_source_subgraph_is_rejected_even_when_every_member_has_an_edge()
             subcircuits: HashMap::new(),
             model_definition_metadata: HashMap::new(),
             corners: HashMap::new(),
-            selected_corner: None,
+            declared_sections: Vec::new(),
             version: String::new(),
         }],
         model_validation_receipt: None,

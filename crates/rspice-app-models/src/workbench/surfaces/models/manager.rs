@@ -375,7 +375,13 @@ fn subcircuit_symbol_source(
 ) -> Result<SubcircuitSymbolSource, String> {
     let used = match model
         .model_library_manager
-        .find_definition(&[], DefinitionKind::Subcircuit, subcircuit_name, None)
+        .find_definition(
+            &model.sim_setup.model_file_choices,
+            &model.sim_setup.run_set.sections_named(),
+            DefinitionKind::Subcircuit,
+            subcircuit_name,
+            None,
+        )
         .found
     {
         Some(ModelSource::ProjectModels(library) | ModelSource::File(library)) => library,
@@ -396,18 +402,12 @@ fn subcircuit_symbol_source(
         .get_library(&used)
         .ok_or_else(|| format!("The model file '{used}' is no longer in the project."))?;
     let provider = (library.name.clone(), subcircuit_name.to_owned());
-    let active_sections = library.active_section_names();
+    let sections = model.sections_read(library);
     let interfaces = library
         .subcircuits
         .values()
         .filter(|interface| interface.name.eq_ignore_ascii_case(&provider.1))
-        .filter(|interface| {
-            interface.section.as_deref().is_none_or(|section| {
-                active_sections
-                    .iter()
-                    .any(|active| active.eq_ignore_ascii_case(section))
-            })
-        })
+        .filter(|interface| ModelLibrary::reads_section(interface.section.as_deref(), &sections))
         .cloned()
         .collect::<Vec<_>>();
     let interface = match interfaces.as_slice() {
@@ -1478,7 +1478,7 @@ fn build_include_manifest(app: &ManagerRenderContext<'_>) -> String {
                     ModelSourceAuthority::ProjectOwned { .. } => "project-owned",
                 },
                 "root": library.root_path.as_ref().map(|path| path.to_string_lossy()),
-                "selected_section": library.selected_corner,
+                "sections": library.declared_sections,
                 "sources": library.source_closure.iter().map(|source| serde_json::json!({
                     "path": source.path.to_string_lossy(),
                     "digest": source.digest.to_string(),

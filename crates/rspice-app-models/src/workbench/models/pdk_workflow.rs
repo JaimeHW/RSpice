@@ -474,7 +474,7 @@ impl ModelsFeature {
             NativeModelCatalogOperation::RefreshLibrary {
                 library: library_name,
                 root,
-                section: library.selected_corner,
+                section: None,
             },
         );
         #[cfg(target_arch = "wasm32")]

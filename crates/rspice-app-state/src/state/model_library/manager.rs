@@ -185,25 +185,31 @@ impl ModelLibraryManager {
         self.catalog.model_validation_source_identity()
     }
 
-    /// The order a test making `choices` looks a name up in: the project's
-    /// own models, then each model file it reads in the project's order with
+    /// The order a test making `choices` looks a name up in, its run set's
+    /// rows reading `rows` of the files they name: the project's own
+    /// models, then each model file it reads in the project's order with
     /// the sections it reads, then the RSpice library.
     #[must_use]
-    pub fn model_lookup(&self, choices: &[ModelFileChoice]) -> ModelLookup {
-        ModelLookup::for_test(&self.catalog, choices)
+    pub fn model_lookup(
+        &self,
+        choices: &[ModelFileChoice],
+        rows: &rspice_vocabulary::product::ModelSections,
+    ) -> ModelLookup {
+        ModelLookup::for_test(&self.catalog, choices, rows)
     }
 
-    /// Where a test making `choices` finds `name` as a `kind`, for a
-    /// component that names the source `named`, or none.
+    /// Where a test making `choices`, its rows reading `rows`, finds `name`
+    /// as a `kind`, for a component that names the source `named`, or none.
     #[must_use]
     pub fn find_definition(
         &self,
         choices: &[ModelFileChoice],
+        rows: &rspice_vocabulary::product::ModelSections,
         kind: DefinitionKind,
         name: &str,
         named: Option<&str>,
     ) -> Lookup {
-        self.model_lookup(choices).find(kind, name, named)
+        self.model_lookup(choices, rows).find(kind, name, named)
     }
 
     /// The library a lookup found its definition in, when it was a library

@@ -104,7 +104,7 @@ fn spectre_model_library_ahdl_is_compiled_and_emitted_as_a_sealed_runtime_direct
         )
         .expect("Spectre model bundle imports");
     let sealed = manager
-        .seal_execution_sources_for_plan(&[])
+        .seal_execution_sources_for_plan(&[], &Default::default())
         .expect("model-library sources seal");
 
     rspice_simulation::veriloga::thread_compiles::take();

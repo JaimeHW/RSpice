@@ -237,16 +237,20 @@ impl ModelLookup {
 
     /// The lookup one test's runs make: the project's own models, then each
     /// model file the test reads, in the project's order, with the sections
-    /// it reads.
+    /// it reads, its run set's rows reading `rows`.
     #[must_use]
-    pub fn for_test(catalog: &ModelCatalog, choices: &[ModelFileChoice]) -> Self {
+    pub fn for_test(
+        catalog: &ModelCatalog,
+        choices: &[ModelFileChoice],
+        rows: &rspice_vocabulary::product::ModelSections,
+    ) -> Self {
         let mut project_models = Vec::new();
         let mut files = Vec::new();
         for library in catalog.lookup_order() {
             if !reads_model_file(choices, &library.name) {
                 continue;
             }
-            let sections = sections_read(library, choices);
+            let sections = sections_read(library, choices, rows);
             if library.source_authority.is_project_owned() {
                 project_models.push(SourceDefinitions::of_library(
                     ModelSource::ProjectModels(library.name.clone()),
@@ -557,7 +561,11 @@ mod tests {
             enabled: true,
             sections: vec!["tt".to_owned()],
         }];
-        let lookup = ModelLookup::for_test(&catalog, &choices);
+        let lookup = ModelLookup::for_test(
+            &catalog,
+            &choices,
+            &rspice_vocabulary::product::ModelSections::chosen(),
+        );
         let names = lookup
             .sources()
             .iter()
@@ -584,7 +592,11 @@ mod tests {
             enabled: false,
             sections: vec!["tt".to_owned()],
         }];
-        let lookup = ModelLookup::for_test(&catalog, &left_out);
+        let lookup = ModelLookup::for_test(
+            &catalog,
+            &left_out,
+            &rspice_vocabulary::product::ModelSections::chosen(),
+        );
         assert!(
             lookup
                 .sources()

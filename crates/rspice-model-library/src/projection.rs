@@ -196,7 +196,11 @@ impl ModelLibrary {
         self.subcircuits.clear();
         self.model_definition_metadata.clear();
         self.corners.clear();
-        self.selected_corner = None;
+        self.declared_sections = result
+            .section_names()
+            .iter()
+            .map(|name| (*name).to_owned())
+            .collect();
         self.skipped_definitions = skipped_definitions(result);
 
         for section_name in result.section_names() {
@@ -209,16 +213,14 @@ impl ModelLibrary {
             self.corners.insert(corner.name.clone(), corner);
         }
 
-        let section_names = result.section_names();
-        let selected_section = if let Some(section_name) = section {
-            Some(section_name.to_owned())
-        } else {
-            section_names
-                .iter()
-                .find(|name| name.eq_ignore_ascii_case("tt"))
-                .or_else(|| section_names.first())
+        // A section the reader named must be one the file declares; the
+        // file's first is the one a test that says nothing of it reads.
+        let selected_section = section.map(str::to_owned).or_else(|| {
+            result
+                .section_names()
+                .first()
                 .map(|name| (*name).to_owned())
-        };
+        });
 
         for model in &result.top_level_models {
             let device_model = DeviceModel::from_parsed(model, root, None);
@@ -252,7 +254,6 @@ impl ModelLibrary {
 
         if let Some(section_name) = selected_section.as_deref() {
             if let Some(lib_section) = result.get_section(section_name) {
-                self.selected_corner = Some(lib_section.name.clone());
                 if let Some(corner) = self.corners.get_mut(&lib_section.name) {
                     corner.is_default = true;
                 }

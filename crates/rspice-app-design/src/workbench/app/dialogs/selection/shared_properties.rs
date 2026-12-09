@@ -290,9 +290,11 @@ pub(in crate::workbench) fn render_selection_model_browser(
         return;
     }
     let named = model.named_model_sources();
+    let rows = model.sim_setup.run_set.sections_named();
     let reads = TestReads {
         choices: &model.sim_setup.model_file_choices,
         named: Some(&named.sources),
+        rows: Some(&rows),
     };
     match render_model_browser(ctx, &mut state.browser, &model.model_library_manager, reads) {
         ModelBrowserResult::Selected {

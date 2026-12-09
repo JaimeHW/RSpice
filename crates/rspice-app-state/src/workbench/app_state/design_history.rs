@@ -1634,7 +1634,7 @@ fn model_library_semantics_match(
                 && observed.models == expected.models
                 && observed.model_definition_metadata == expected.model_definition_metadata
                 && observed.corners == expected.corners
-                && observed.selected_corner == expected.selected_corner
+                && observed.declared_sections == expected.declared_sections
                 && observed.version == expected.version
         }
         _ => false,

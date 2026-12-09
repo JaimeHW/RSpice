@@ -287,9 +287,7 @@ fn bound_pdk_library(index: usize) -> ModelLibrary {
     source.push_str(".endl tt\n.lib ss\n.param dvthn=0.03\n.endl ss\n");
     for (section, is_default) in [("tt", true), ("ss", false)] {
         let corner = ProcessCorner::from_composite_section(section, root.clone(), is_default);
-        if is_default {
-            library.selected_corner = Some(corner.name.clone());
-        }
+        library.declared_sections.push(corner.name.clone());
         library.corners.insert(corner.name.clone(), corner);
     }
     let bytes = source.into_bytes();

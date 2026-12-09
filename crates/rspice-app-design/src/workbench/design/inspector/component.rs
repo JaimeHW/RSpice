@@ -459,6 +459,7 @@ pub fn catalog_model_location(model: &Model, component: &Component) -> Option<(S
         .filter(|library| !library.is_empty());
     let lookup = model.model_library_manager.find_definition(
         &model.sim_setup.model_file_choices,
+        &model.sim_setup.run_set.sections_named(),
         crate::state::model_library::DefinitionKind::Model,
         &model_name,
         named.as_deref(),

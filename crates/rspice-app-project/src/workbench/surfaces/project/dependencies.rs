@@ -1253,14 +1253,14 @@ fn start_model_library_read(
         return;
     };
     // A library is named by its file: the file it is relinked to keeps the
-    // name, so every model bound to it still finds it.
+    // name, so every model bound to it still finds it, and each test still
+    // reads the sections it chose of it.
     if relink.is_some() && root.file_stem().and_then(|stem| stem.to_str()) != Some(name) {
         cx.wb.prompt(format!(
             "Choose a file named '{name}': model library '{name}' is named by its file."
         ));
         return;
     }
-    let section = library.selected_corner.clone();
     let mut candidate = cx.model.model_library_manager.clone();
     let expected = name.to_owned();
     let file = root.file_name().map_or_else(
@@ -1278,7 +1278,7 @@ fn start_model_library_read(
             if relinked {
                 candidate.remove_library(&expected);
             }
-            let loaded = candidate.load_library_file(&root, section.as_deref())?;
+            let loaded = candidate.load_library_file(&root, None)?;
             if loaded != expected {
                 return Err(format!(
                     "The file read as model library '{loaded}', not '{expected}'."

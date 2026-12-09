@@ -1246,25 +1246,32 @@ fn unknown_output_signals(model: &Model) -> Vec<PreflightAdvisory> {
 /// substituting its judgement for the engineer's. What the tool owes is the
 /// sentence, once, before the run rather than after it.
 ///
-/// Only the corner each library has *active* is checked here: that is the one
-/// a run expands. Every corner the project is authoring is checked on the
+/// Only the sections the test reads of each file it reads are checked here:
+/// those a run reads. Every corner the project is authoring is checked on the
 /// Corners page, where authoring one is what a reader is doing.
 pub fn temperature_validity_advisories(model: &Model) -> Vec<PreflightAdvisory> {
     let requested = model.sim_setup.requested_temperatures_celsius();
+    let choices = &model.sim_setup.model_file_choices;
     model
         .model_library_manager
         .libraries_sorted()
         .into_iter()
-        .filter_map(|library| {
-            let active = library.selected_corner.as_deref()?;
+        .filter(|library| crate::state::model_library::reads_model_file(choices, &library.name))
+        .flat_map(|library| {
+            model
+                .sections_read(library)
+                .into_iter()
+                .map(move |section| (library, section))
+        })
+        .filter_map(|(library, section)| {
             let corner = library
                 .corners
                 .values()
-                .find(|corner| corner.name.eq_ignore_ascii_case(active))?;
+                .find(|corner| corner.name.eq_ignore_ascii_case(&section))?;
             let outside = corner.temperatures_outside_qualified_range(&requested);
             (!outside.is_empty()).then(|| PreflightAdvisory {
                 message: format!(
-                    "'{}' is active in '{}' and qualified {}; this run asks for {}",
+                    "Section '{}' of '{}' is qualified {}; this run asks for {}",
                     corner.name,
                     library.name,
                     corner.qualified_range_label(),

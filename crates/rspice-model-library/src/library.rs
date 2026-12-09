@@ -268,11 +268,11 @@ pub struct ModelLibrary {
     /// Authenticated resolution graph for the accepted source closure.
     #[serde(default)]
     pub source_edges: Vec<ModelSourceEdge>,
-    /// Effective device-model projection for the execution-active section.
-    /// Top-level definitions are overlaid by definitions from
-    /// `selected_corner`; UI inspection is held separately by the Models view,
-    /// while execution independently materializes the same section from the
-    /// authenticated source closure.
+    /// Every definition the file holds, for browsing: each section's in the
+    /// order the file declares them, then its top level, a name an earlier
+    /// one gives kept from it, as a test reading every section in that order
+    /// sees them. What a test reads of the file is [`Self::models_reading`]
+    /// of the sections it reads.
     pub models: HashMap<String, DeviceModel>,
     /// Complete top-level model namespace retained independently of the active
     /// section so changing corners can rebuild `models` without reparsing or
@@ -294,10 +294,10 @@ pub struct ModelLibrary {
     pub model_definition_metadata: HashMap<String, ModelDefinitionMetadata>,
     /// Process corners
     pub corners: HashMap<String, ProcessCorner>,
-    /// Execution-active corner. The serialized field keeps its historical
-    /// name for project compatibility; it is never the Models table's
-    /// inspected-row selection.
-    pub selected_corner: Option<String>,
+    /// The sections the file declares, in its own order. A test that says
+    /// nothing of the file reads the first of them.
+    #[serde(default)]
+    pub declared_sections: Vec<String>,
     /// Version string
     pub version: String,
     /// Definitions the last import refused: broken, duplicated or encrypted.
@@ -455,7 +455,7 @@ impl ModelLibrary {
             subcircuits: HashMap::new(),
             model_definition_metadata: HashMap::new(),
             corners: HashMap::new(),
-            selected_corner: None,
+            declared_sections: Vec::new(),
             version: String::new(),
             skipped_definitions: Vec::new(),
         }
@@ -489,57 +489,106 @@ impl ModelLibrary {
         self.models.get(name)
     }
 
-    /// Activate a corner for the library's executable model projection.
-    pub fn activate_corner(&mut self, name: &str) -> bool {
-        if self.corners.contains_key(name) {
-            self.selected_corner = Some(name.to_string());
-            self.refresh_effective_model_projection();
-            true
-        } else {
-            false
-        }
-    }
-
     /// Rebuild the browsable definition set from the complete section-aware
-    /// catalog. Legacy and synthetic libraries that predate the complete
-    /// catalog keep their existing projection until they are explicitly
-    /// refreshed from source.
+    /// catalog: what a test reading every section in the file's order sees.
+    /// Legacy and synthetic libraries that predate the complete catalog keep
+    /// their existing set until they are refreshed from source.
     pub fn refresh_effective_model_projection(&mut self) {
         if self.top_level_models.is_empty() && self.section_models.is_empty() {
             return;
         }
-        let mut effective = self.top_level_models.clone();
-        for active_section in self.active_section_names() {
-            let Some(section) = self
-                .section_models
-                .iter()
-                .find(|(name, _)| name.eq_ignore_ascii_case(&active_section))
-                .map(|(_, models)| models)
-            else {
-                continue;
-            };
-            for model in section.values() {
-                if let Some(existing) = effective
-                    .keys()
-                    .find(|name| name.eq_ignore_ascii_case(&model.name))
-                    .cloned()
-                {
-                    effective.remove(&existing);
-                }
-                effective.insert(model.name.clone(), model.clone());
-            }
-        }
-        self.models = effective;
+        self.models = self
+            .models_reading(&self.sections_in_order())
+            .into_iter()
+            .map(|model| (model.name.clone(), model.clone()))
+            .collect();
     }
 
-    /// Exact source sections active for the execution corner, in
-    /// overlay order. The same projection governs primitive models,
-    /// subcircuit providers, symbol creation, and sealed execution.
-    pub fn active_section_names(&self) -> Vec<String> {
-        self.selected_corner
-            .as_deref()
-            .map(|corner| self.sections_of_corner(corner))
-            .unwrap_or_default()
+    /// The definitions of the section `section`, found ignoring case.
+    fn section_named(&self, section: &str) -> Option<&HashMap<String, DeviceModel>> {
+        self.section_models
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case(section))
+            .map(|(_, models)| models)
+    }
+
+    /// The sections the file declares, in its order: as it was read, or by
+    /// name where it was not read from a file.
+    #[must_use]
+    pub fn sections_in_order(&self) -> Vec<String> {
+        if !self.declared_sections.is_empty() {
+            return self.declared_sections.clone();
+        }
+        let mut names = self.section_models.keys().cloned().collect::<Vec<_>>();
+        names.sort_by_key(|name| name.to_ascii_lowercase());
+        names
+    }
+
+    /// The section a test that says nothing of the file reads: the first
+    /// the file declares, or `None` for a file of no sections.
+    #[must_use]
+    pub fn first_section(&self) -> Option<String> {
+        let held = |name: &str| {
+            self.corners
+                .keys()
+                .any(|corner| corner.eq_ignore_ascii_case(name))
+        };
+        self.declared_sections
+            .iter()
+            .find(|section| held(section))
+            .cloned()
+            .or_else(|| {
+                self.corners
+                    .keys()
+                    .min_by_key(|corner| corner.to_ascii_lowercase())
+                    .cloned()
+            })
+    }
+
+    /// The definitions a test reading the sections `sections` of the file
+    /// sees: each of them in turn, then the top level, a name an earlier one
+    /// gives kept from it. A library with no section catalogue gives its own
+    /// set whatever is read.
+    #[must_use]
+    pub fn models_reading(&self, sections: &[String]) -> Vec<&DeviceModel> {
+        if self.top_level_models.is_empty() && self.section_models.is_empty() {
+            return self.models.values().collect();
+        }
+        let mut seen: Vec<&DeviceModel> = Vec::new();
+        let read = sections
+            .iter()
+            .filter_map(|section| self.section_named(section))
+            .flat_map(HashMap::values)
+            .chain(self.top_level_models.values());
+        for model in read {
+            if !seen
+                .iter()
+                .any(|held| held.name.eq_ignore_ascii_case(&model.name))
+            {
+                seen.push(model);
+            }
+        }
+        seen
+    }
+
+    /// The definition named `name` a test reading `sections` of the file
+    /// sees, found ignoring case.
+    #[must_use]
+    pub fn model_reading(&self, name: &str, sections: &[String]) -> Option<&DeviceModel> {
+        self.models_reading(sections)
+            .into_iter()
+            .find(|model| model.name.eq_ignore_ascii_case(name))
+    }
+
+    /// Whether a definition declared in `section`, `None` at the top level,
+    /// is one a test reading `sections` sees.
+    #[must_use]
+    pub fn reads_section(section: Option<&str>, sections: &[String]) -> bool {
+        section.is_none_or(|section| {
+            sections
+                .iter()
+                .any(|read| read.eq_ignore_ascii_case(section))
+        })
     }
 
     /// The sections the corner `corner` reads: those it binds, else the

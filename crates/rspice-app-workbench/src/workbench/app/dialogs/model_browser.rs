@@ -110,9 +110,18 @@ pub struct TestReads<'a> {
     pub choices: &'a [ModelFileChoice],
     /// The file the design's parts name for each model, where one does.
     pub named: Option<&'a NamedModelSources>,
+    /// The sections the test's run set's rows read of each file they name,
+    /// where they name one.
+    pub rows: Option<&'a rspice_vocabulary::product::ModelSections>,
 }
 
 impl TestReads<'_> {
+    /// The order a run of the open test looks a name up in.
+    fn lookup(&self, manager: &ModelLibraryManager) -> ModelLookup {
+        let chosen = rspice_vocabulary::product::ModelSections::chosen();
+        manager.model_lookup(self.choices, self.rows.unwrap_or(&chosen))
+    }
+
     /// The file a run looks the instance's model up in first: the one it
     /// names, else the one another part of the design names for the model.
     fn named_source<'t>(&'t self, target: &'t ModelTarget) -> Option<&'t str> {
@@ -266,7 +275,7 @@ fn catalog<'a>(
     filter: &str,
 ) -> Vec<Group<'a>> {
     let terms: Vec<String> = filter.split_whitespace().map(str::to_lowercase).collect();
-    let lookup = manager.model_lookup(reads.choices);
+    let lookup = reads.lookup(manager);
     let libraries = manager.libraries_sorted();
     let entries: Vec<(&ModelLibrary, Vec<Entry<'a>>)> = libraries
         .into_iter()
@@ -838,7 +847,7 @@ pub fn render_model_browser(
             ModelBrowserResult::Cancelled
         }
         _ if commit && binding => {
-            let lookup = manager.model_lookup(reads.choices);
+            let lookup = reads.lookup(manager);
             let chosen = state.pick.clone().filter(|key| {
                 let Some(target) = target.as_ref() else {
                     return false;
@@ -903,7 +912,7 @@ fn footer(
         ));
     };
     let reference = &target.reference;
-    let lookup = manager.model_lookup(reads.choices);
+    let lookup = reads.lookup(manager);
     if let Some((library, entry)) = picked {
         let name = entry.name();
         let unchanged = already_bound(&lookup, reads, target, library, name);
@@ -977,8 +986,16 @@ fn footer(
             .found
             .is_none()
     {
+        // Every file read, at the sections the test reads of it.
+        let chosen = rspice_vocabulary::product::ModelSections::chosen();
         let defined = manager
-            .find_definition(&[], DefinitionKind::Model, current, None)
+            .find_definition(
+                &[],
+                reads.rows.unwrap_or(&chosen),
+                DefinitionKind::Model,
+                current,
+                None,
+            )
             .found
             .is_some();
         return Footer {

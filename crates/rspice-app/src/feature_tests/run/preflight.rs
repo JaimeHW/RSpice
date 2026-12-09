@@ -608,7 +608,6 @@ fn a_run_outside_a_corner_s_qualified_range_advises_rather_than_blocks() {
     corner.maximum_temperature_c = Some(125.0);
     library.corners.clear();
     library.corners.insert("hot".to_owned(), corner);
-    library.selected_corner = Some("hot".to_owned());
     state.model.model_library_manager.add_library(library);
 
     // The reference point is inside the range, so nothing is said.
@@ -1572,12 +1571,13 @@ fn a_section_the_file_lacks_is_a_blocker_on_its_row() {
             None,
         )
         .expect("the fixture source parses");
-    state
-        .model
-        .model_library_manager
-        .get_library_mut(&name)
-        .expect("the fixture library is retained")
-        .selected_corner = Some("zz".to_owned());
+    state.model.sim_setup.model_file_choices.push(
+        rspice_app_state::state::model_library::ModelFileChoice {
+            file: name.clone(),
+            enabled: true,
+            sections: vec!["zz".to_owned()],
+        },
+    );
 
     let report = collect_report(&state);
     let binding = report
@@ -1624,12 +1624,13 @@ fn each_file_lacking_its_section_is_its_own_blocker() {
                 None,
             )
             .expect("the fixture source parses");
-        state
-            .model
-            .model_library_manager
-            .get_library_mut(&name)
-            .expect("the fixture library is retained")
-            .selected_corner = Some("zz".to_owned());
+        state.model.sim_setup.model_file_choices.push(
+            rspice_app_state::state::model_library::ModelFileChoice {
+                file: name.clone(),
+                enabled: true,
+                sections: vec!["zz".to_owned()],
+            },
+        );
         names.push(name);
     }
 
@@ -1710,7 +1711,6 @@ fn a_corner_finding_opens_corners_and_sections_on_the_object_it_named() {
     corner.maximum_temperature_c = Some(125.0);
     library.corners.clear();
     library.corners.insert("hot".to_owned(), corner);
-    library.selected_corner = Some("hot".to_owned());
     app.state.model.model_library_manager.add_library(library);
     app.state.model.model_library_manager.add_library(
         rspice_app_state::state::model_library::ModelLibrary::new("other"),

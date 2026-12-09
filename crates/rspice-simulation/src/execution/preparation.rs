@@ -327,6 +327,7 @@ where
     let sealed_models = crate::model_sources::seal_plan_execution_sources(
         inputs.models,
         &inputs.analysis.sim_setup.model_file_choices,
+        &inputs.analysis.sim_setup.run_set,
         named_sources,
     )
     .map_err(|error| PreparationError::new(PreparationStage::ModelBindings, error))?;
@@ -863,6 +864,7 @@ fn expand_manual_deck<R, A>(
     let sealed_models = crate::model_sources::seal_plan_execution_sources(
         inputs.models,
         &inputs.analysis.sim_setup.model_file_choices,
+        &inputs.analysis.sim_setup.run_set,
         rspice_model_library::NamedModelSources::new(),
     )
     .map_err(|error| PreparationError::new(PreparationStage::ModelBindings, error))?;

@@ -1051,9 +1051,8 @@ impl CornerRow {
 /// Why a corner cannot be expanded into a run, or `None` if it can.
 ///
 /// The verdict is the run's own, asked rather than restated: `RetainedClosure`
-/// holds the one acceptance rule, and `io::project_execution`'s
-/// `persisted_active_model_section_names` calls the same function. Restating it
-/// here is what let the page and the run disagree twice — the page had no
+/// holds the one acceptance rule, and a run's corner expansion calls the same
+/// function. Restating it here is what let the page and the run disagree twice — the page had no
 /// counterpart for the run's project-owned escape, and it asked whether a
 /// section *defined* anything where the run asks only whether the closure
 /// carries it.
@@ -1130,10 +1129,11 @@ fn corner_rows(app: &ManagerRenderContext<'_>) -> Vec<CornerRow> {
                 has_statistics,
                 source,
                 source_digest,
-                active: library
-                    .selected_corner
-                    .as_deref()
-                    .is_some_and(|active| active.eq_ignore_ascii_case(&corner.name)),
+                active: app
+                    .model
+                    .sections_read(library)
+                    .iter()
+                    .any(|read| read.eq_ignore_ascii_case(&corner.name)),
             });
         }
     }
@@ -1633,37 +1633,41 @@ fn inspect_corner(app: &mut ManagerRenderContext<'_>, row: &CornerRow) {
     app.state.models_view.selected_corner = Some(row.key.clone());
 }
 
+/// Make the open test read the section `corner_name` of `library_name`, as
+/// one step of the setup's history.
 fn activate_corner(app: &mut ManagerRenderContext<'_>, library_name: &str, corner_name: &str) {
     crate::workbench::models::workspace_state::select_library_or_prompt(
         app.model,
         app.wb,
         library_name,
     );
-    let mut candidate = app.model.model_library_manager.clone();
+    let model = &mut *app.model;
+    let before =
+        model.setup_snapshot(crate::workbench::app_state::design_history::SetupParts::MODEL_FILES);
+    let mut candidate = model.sim_setup.clone();
+    let choice = crate::state::model_library::ModelFileChoice {
+        file: library_name.to_owned(),
+        enabled: true,
+        sections: vec![corner_name.to_owned()],
+    };
+    match candidate
+        .model_file_choices
+        .iter_mut()
+        .find(|held| held.file.eq_ignore_ascii_case(library_name))
+    {
+        Some(held) => *held = choice,
+        None => candidate.model_file_choices.push(choice),
+    }
     let result = candidate
-        .get_library_mut(library_name)
-        .ok_or_else(|| format!("Library '{library_name}' no longer exists."))
-        .and_then(|library| {
-            library
-                .activate_corner(corner_name)
-                .then_some(())
-                .ok_or_else(|| {
-                    format!("Corner '{corner_name}' no longer exists in library '{library_name}'.")
-                })
-        })
-        .and_then(|()| {
-            publish_model_library_candidate(
-                app.model,
-                candidate,
-                library_name,
-                format!("activate model corner {corner_name}"),
-            )
-        })
-        .map(|revision| {
-            format!(
-                "Activated corner '{corner_name}' for '{library_name}' at project revision {}.",
-                revision.get()
-            )
+        .commit_active_plan_configuration_change(format!(
+            "The test reads {corner_name} of {library_name}."
+        ))
+        .map_err(|error| error.to_string())
+        .map(|committed| {
+            model.sim_setup = candidate;
+            model.record_setup_change(crate::state::SimulationPage::Models.label(), before);
+            model.record_plan_receipt(committed.status_line());
+            format!("The test reads {corner_name} of {library_name}.")
         });
     receipt(app, result);
 }

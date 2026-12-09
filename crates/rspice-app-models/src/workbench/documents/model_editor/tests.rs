@@ -924,7 +924,7 @@ fn sectioned_editor_publishes_metadata_only_revision_without_losing_execution_se
         .model_library_manager
         .get_library("sectioned")
         .expect("saved sectioned library");
-    assert_eq!(library.selected_corner.as_deref(), Some("TT"));
+    assert_eq!(library.first_section().as_deref(), Some("TT"));
     assert_eq!(library.corners.len(), 1);
     assert_eq!(
         library.model_definition_metadata["nch_owned"]

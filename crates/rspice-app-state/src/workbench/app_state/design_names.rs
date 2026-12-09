@@ -440,10 +440,11 @@ fn is_independent_source(written: &str) -> bool {
 }
 
 impl Model {
-    /// The card a part bound to `model` runs: the card of that name in the
-    /// library's active section (or outside any section), else in its first
-    /// section by name, or the first bin of the family it names; from a
-    /// library the plan binds, else from any, libraries taken by name.
+    /// The card a part bound to `model` runs: the card of that name among
+    /// the sections the open test reads of the library (or outside any
+    /// section), else in the file's first section that has it, or the first
+    /// bin of the family it names; from a library the plan binds, else from
+    /// any, libraries taken by name.
     fn bound_model_card(&self, model: &str) -> Option<&rspice_model_library::DeviceModel> {
         let model = model.trim();
         let bound = |library: &str| {
@@ -453,18 +454,13 @@ impl Model {
             .catalog()
             .libraries()
             .filter_map(|library| {
-                let active = library.active_section_names();
-                let inactive = |card: &rspice_model_library::DeviceModel| {
-                    card.section.as_deref().is_some_and(|section| {
-                        !active.iter().any(|name| name.eq_ignore_ascii_case(section))
-                    })
-                };
                 library
-                    .models
-                    .values()
-                    .filter(|card| card.name.eq_ignore_ascii_case(model))
-                    .min_by(|left, right| {
-                        (inactive(left), &left.section).cmp(&(inactive(right), &right.section))
+                    .model_reading(model, &self.sections_read(library))
+                    .or_else(|| {
+                        library
+                            .models
+                            .values()
+                            .find(|card| card.name.eq_ignore_ascii_case(model))
                     })
                     .or_else(|| library.executable_cards(model).into_iter().next())
                     .map(|card| ((!bound(&library.name), library.name.as_str()), card))

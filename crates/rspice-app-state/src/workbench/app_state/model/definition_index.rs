@@ -108,8 +108,8 @@ impl Model {
         let mut sections = BTreeMap::<(DefinitionKind, String), BTreeSet<String>>::new();
         // The run's lookup order: the project's own models, then the files.
         for library in self.model_library_manager.lookup_order() {
-            let active_sections = library.active_section_names();
-            for model in library.models.values() {
+            let active_sections = self.sections_read(library);
+            for model in library.models_reading(&active_sections) {
                 let key = (DefinitionKind::Model, model.name.to_ascii_lowercase());
                 add_source(&mut providers, key.clone(), &library.name);
                 if let Some(section) = model.section.as_deref() {

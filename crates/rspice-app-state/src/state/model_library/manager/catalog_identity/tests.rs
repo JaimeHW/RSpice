@@ -222,12 +222,12 @@ fn design_inspection_catalog_key_moves_with_every_catalogue_input_the_deck_reads
             }),
         ),
         (
-            "the execution-active corner changed",
+            "the order the file declares its sections in changed",
             Box::new(|manager, name| {
                 manager
                     .get_library_mut(name)
                     .expect("retained")
-                    .selected_corner = Some("ff".to_owned());
+                    .declared_sections = vec!["ff".to_owned(), "tt".to_owned()];
             }),
         ),
         (

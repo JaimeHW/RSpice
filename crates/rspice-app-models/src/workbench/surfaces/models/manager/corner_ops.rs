@@ -104,11 +104,7 @@ pub(super) fn add_corner(
         );
         return;
     }
-    let select_after_insert = corner.is_default;
     library.corners.insert(name.to_owned(), corner);
-    if select_after_insert {
-        library.activate_corner(name);
-    }
     let result = publish_model_library_candidate(
         app.model,
         candidate,
@@ -222,10 +218,6 @@ pub(super) fn edit_corner(
         .get(&original_key)
         .expect("the corner key was resolved above")
         .clone();
-    let selected_original = library
-        .selected_corner
-        .as_deref()
-        .is_some_and(|selected| selected.eq_ignore_ascii_case(&original_key));
     if !duplicate {
         library.corners.remove(&original_key);
     }
@@ -245,7 +237,6 @@ pub(super) fn edit_corner(
     corner.required_domains.dedup();
     corner.is_default = false;
 
-    let select_after_insert = make_default || (selected_original && !duplicate);
     if make_default {
         for existing in library.corners.values_mut() {
             existing.is_default = false;
@@ -275,9 +266,6 @@ pub(super) fn edit_corner(
     }
     let executable = corner.validate_contract().is_ok();
     library.corners.insert(name.to_owned(), corner);
-    if select_after_insert {
-        library.activate_corner(name);
-    }
     let action = if duplicate { "duplicate" } else { "edit" };
     let result = publish_model_library_candidate(
         app.model,
@@ -428,23 +416,6 @@ pub(super) fn delete_corner(
             .get_mut(replacement)
             .expect("the replacement key came from this map")
             .is_default = true;
-    }
-    if library
-        .selected_corner
-        .as_deref()
-        .is_some_and(|selected| selected.eq_ignore_ascii_case(&key))
-    {
-        let selected_corner = library
-            .corners
-            .iter()
-            .find_map(|(name, corner)| corner.is_default.then(|| name.clone()))
-            .or(replacement);
-        if let Some(selected_corner) = selected_corner {
-            library.activate_corner(&selected_corner);
-        } else {
-            library.selected_corner = None;
-            library.refresh_effective_model_projection();
-        }
     }
     let result = publish_model_library_candidate(
         app.model,

@@ -97,6 +97,7 @@ impl ConsumerIndex {
                 .model_library_manager
                 .find_definition(
                     &[],
+                    &rspice_vocabulary::product::ModelSections::chosen(),
                     DefinitionKind::Model,
                     &model,
                     declared_provider.as_deref(),
@@ -342,7 +343,13 @@ pub(super) fn effective_model_consumers(
     match app
         .model
         .model_library_manager
-        .find_definition(&[], DefinitionKind::Model, model_name, None)
+        .find_definition(
+            &[],
+            &rspice_vocabulary::product::ModelSections::chosen(),
+            DefinitionKind::Model,
+            model_name,
+            None,
+        )
         .found
     {
         Some(ModelSource::ProjectModels(library) | ModelSource::File(library)) => app

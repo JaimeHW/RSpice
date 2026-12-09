@@ -230,6 +230,58 @@ impl RunSetState {
             || self.enabled_corners().next().is_some()
     }
 
+    /// The sections the nominal point reads of the files the run set's rows
+    /// name: each switched-on model file's row at its first value, the
+    /// baseline its author ordered first. Empty where no row names a file,
+    /// and every file then reads the test's own choice.
+    #[must_use]
+    pub fn nominal_sections(&self) -> rspice_vocabulary::product::ModelSections {
+        let mut sections = rspice_vocabulary::product::ModelSections::chosen();
+        for row in self.model_file_rows() {
+            if let (Some(file), Some(first)) = (row.target.model_file(), row.values().first())
+                && !first.sections.is_empty()
+            {
+                sections = sections.with(file, &first.sections);
+            }
+        }
+        sections
+    }
+
+    /// Every section the run set's points read of each file its rows name:
+    /// the nominal point's first, then each other value and corner's, each
+    /// once. A design-time lookup of a name reads these, so a name only a
+    /// row's section defines is found as the run finds it.
+    #[must_use]
+    pub fn sections_named(&self) -> rspice_vocabulary::product::ModelSections {
+        let mut named = rspice_vocabulary::product::ModelSections::chosen();
+        for row in self.model_file_rows() {
+            let Some(file) = row.target.model_file() else {
+                continue;
+            };
+            let mut read: Vec<String> = Vec::new();
+            let corners = self
+                .enabled_corners()
+                .filter_map(|corner| corner.value_for(&row.id));
+            for value in row.values().iter().chain(corners) {
+                for section in &value.sections {
+                    if !read.iter().any(|held| held.eq_ignore_ascii_case(section)) {
+                        read.push(section.clone());
+                    }
+                }
+            }
+            if !read.is_empty() {
+                named = named.with(file, &read);
+            }
+        }
+        named
+    }
+
+    /// The switched-on rows that each name a model file.
+    fn model_file_rows(&self) -> impl Iterator<Item = &RunSetDimension> {
+        self.enabled_dimensions()
+            .filter(|row| row.kind() == RunSetDimensionKind::ModelSection)
+    }
+
     /// The enabled dimension of a kind, if the run set declares one.
     #[must_use]
     pub fn enabled_dimension_of(&self, kind: RunSetDimensionKind) -> Option<&RunSetDimension> {

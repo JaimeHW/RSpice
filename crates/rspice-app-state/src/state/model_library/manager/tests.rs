@@ -36,7 +36,7 @@ fn model_fixture() -> (std::path::PathBuf, std::path::PathBuf) {
 }
 
 #[test]
-fn changing_corner_rebuilds_the_effective_model_catalog() {
+fn the_browsing_set_holds_every_section_and_a_test_reads_its_own() {
     let mut manager = ModelLibraryManager::new();
     let library_name = manager
         .load_library_bytes(
@@ -47,22 +47,31 @@ fn changing_corner_rebuilds_the_effective_model_catalog() {
         )
         .expect("sectioned library imports");
     let library = manager
-        .get_library_mut(&library_name)
+        .get_library(&library_name)
         .expect("imported library");
 
-    let tt = library.models.get("shared").expect("TT shared model");
-    assert_eq!(tt.section.as_deref(), Some("TT"));
-    assert_eq!(tt.parameters.get("kp"), Some(&1.0e-3));
-    assert!(!library.models.contains_key("ss_only"));
-    assert!(library.activate_corner("SS"));
+    // Browsing holds every section's definitions, the first section the file
+    // declares keeping a name two of them give.
+    let shared = library.models.get("shared").expect("the shared model");
+    assert_eq!(shared.section.as_deref(), Some("TT"));
+    assert!(library.models.contains_key("ss_only"));
 
-    let ss = library.models.get("shared").expect("SS shared model");
-    assert_eq!(ss.section.as_deref(), Some("SS"));
-    assert_eq!(ss.parameters.get("kp"), Some(&2.0e-3));
+    // A test sees only the sections it reads.
+    let tt = ["TT".to_owned()];
+    let reads_tt = library
+        .model_reading("shared", &tt)
+        .expect("TT shared model");
+    assert_eq!(reads_tt.parameters.get("kp"), Some(&1.0e-3));
+    assert!(library.model_reading("ss_only", &tt).is_none());
+    let ss = ["SS".to_owned()];
+    let reads_ss = library
+        .model_reading("shared", &ss)
+        .expect("SS shared model");
+    assert_eq!(reads_ss.section.as_deref(), Some("SS"));
+    assert_eq!(reads_ss.parameters.get("kp"), Some(&2.0e-3));
     assert_eq!(
         library
-            .models
-            .get("ss_only")
+            .model_reading("ss_only", &ss)
             .and_then(|model| model.parameters.get("kp")),
         Some(&3.0e-3)
     );
@@ -639,36 +648,48 @@ fn loaded_sections_resolve_to_exact_reference_and_corner_bindings() {
 }
 
 #[test]
-fn nominal_execution_plan_honors_the_published_library_corner() {
+fn the_nominal_point_reads_the_section_its_row_gives_it_first() {
+    use rspice_simulation_contract::run_set::{
+        AxisTarget, RunSetDimension, RunSetDimensionKind, RunSetState,
+    };
+
     let (directory, path) = model_fixture();
     let mut manager = ModelLibraryManager::new();
     let name = manager
         .load_library_file(&path, None)
         .expect("load sectioned model library");
 
+    // A test that says nothing of the file reads the first section it
+    // declares.
     let tt_plan = manager
-        .seal_execution_sources()
-        .expect("seal TT selection")
+        .seal_execution_sources_for_plan(&[], &RunSetState::default())
+        .expect("seal the file")
         .reference_model_execution_plan()
-        .expect("build exact TT execution plan");
+        .expect("build the nominal plan");
     assert_eq!(
         tt_plan.selected_library_corners(),
         &[(name.clone(), Some("TT".to_owned()))]
     );
     assert!(tt_plan.model_cards()[0].contains("KP=1e-3"));
 
-    assert!(
-        manager
-            .get_library_mut(&name)
-            .expect("library remains loaded")
-            .activate_corner("FF")
+    // A row of the file reads its first value at the nominal point.
+    let mut row = RunSetDimension::new(
+        "dimension-sections",
+        RunSetDimensionKind::ModelSection,
+        &["FF", "TT"],
     );
+    row.target = AxisTarget::ModelFile {
+        file: Some(name.clone()),
+    };
+    let run_set = RunSetState {
+        dimensions: vec![row],
+        ..RunSetState::default()
+    };
     let ff_plan = manager
-        .seal_execution_sources()
-        .expect("seal FF selection")
+        .seal_execution_sources_for_plan(&[], &run_set)
+        .expect("seal the file")
         .reference_model_execution_plan()
-        .expect("build exact FF execution plan for the nominal run");
-
+        .expect("build the nominal plan");
     assert_eq!(
         ff_plan.selected_library_corners(),
         &[(name, Some("FF".to_owned()))]
@@ -686,14 +707,7 @@ fn a_tests_section_choice_leaves_the_file_as_it_was() {
     let name = manager
         .load_library_file(&path, None)
         .expect("load sectioned model library");
-    assert_eq!(
-        manager
-            .get_library(&name)
-            .unwrap()
-            .selected_corner
-            .as_deref(),
-        Some("TT")
-    );
+    let before = manager.get_library(&name).unwrap().clone();
     let choice = crate::state::model_library::ModelFileChoice {
         file: name.clone(),
         enabled: true,
@@ -701,7 +715,7 @@ fn a_tests_section_choice_leaves_the_file_as_it_was() {
     };
 
     let plan = manager
-        .seal_execution_sources_for_plan(&[choice])
+        .seal_execution_sources_for_plan(&[choice], &Default::default())
         .expect("seal the plan-owned selection")
         .reference_model_execution_plan()
         .expect("materialize the plan-owned FF section");
@@ -712,12 +726,8 @@ fn a_tests_section_choice_leaves_the_file_as_it_was() {
     );
     assert!(plan.model_cards()[0].contains("KP=2e-3"));
     assert_eq!(
-        manager
-            .get_library(&name)
-            .unwrap()
-            .selected_corner
-            .as_deref(),
-        Some("TT"),
+        manager.get_library(&name).unwrap(),
+        &before,
         "a test's choice must not change the project's file"
     );
     fs::remove_dir_all(directory).expect("remove model fixture directory");
@@ -741,7 +751,7 @@ fn files_are_read_in_the_projects_order() {
         )
         .expect("load early library");
     let plan = manager
-        .seal_execution_sources_for_plan(&[])
+        .seal_execution_sources_for_plan(&[], &Default::default())
         .expect("seal in the project's order")
         .reference_model_execution_plan()
         .expect("materialize explicit precedence");
@@ -756,7 +766,7 @@ fn files_are_read_in_the_projects_order() {
 
     manager.move_library(&early, 0).expect("the file moves");
     let plan = manager
-        .seal_execution_sources_for_plan(&[])
+        .seal_execution_sources_for_plan(&[], &Default::default())
         .expect("seal in the new order")
         .reference_model_execution_plan()
         .expect("materialize the new order");
@@ -794,7 +804,7 @@ fn a_project_model_named_like_a_file_model_is_the_one_a_run_reads() {
     );
 
     let cards = manager
-        .seal_execution_sources_for_plan(&[])
+        .seal_execution_sources_for_plan(&[], &Default::default())
         .expect("both sources seal")
         .reference_model_execution_plan()
         .expect("a name defined twice runs")
@@ -836,7 +846,7 @@ fn a_model_two_files_define_runs_the_card_of_the_first_file_the_test_reads() {
     ] {
         manager.move_library(order[0], 0).expect("the file moves");
         let plan = manager
-            .seal_execution_sources_for_plan(&[])
+            .seal_execution_sources_for_plan(&[], &Default::default())
             .expect("both files seal")
             .reference_model_execution_plan()
             .expect("a name defined twice runs");
@@ -884,7 +894,7 @@ e1 out 0 in 0 9
     assert_eq!(manager.catalog().library_order(), [first, second]);
 
     let plan = manager
-        .seal_execution_sources_for_plan(&[])
+        .seal_execution_sources_for_plan(&[], &Default::default())
         .expect("the subcircuit sources seal")
         .reference_model_execution_plan()
         .expect("a subcircuit defined twice runs");
@@ -981,7 +991,7 @@ fn failed_section_refresh_is_transactional() {
 
     assert!(error.contains("Section 'MISSING' not found"));
     let after = manager.get_library(&name).expect("library remains loaded");
-    assert_eq!(after.selected_corner, before.selected_corner);
+    assert_eq!(after.declared_sections, before.declared_sections);
     assert_eq!(after.models.len(), before.models.len());
     assert_eq!(after.source_closure, before.source_closure);
     assert_eq!(after.source_edges, before.source_edges);
@@ -1520,7 +1530,7 @@ fn complete_project_revision_publishes_sections_and_executes_selected_corner() {
         panic!("complete revision must be project-owned")
     };
     assert_eq!(revision, ObjectRevision::INITIAL);
-    assert_eq!(created.after.selected_corner.as_deref(), Some("TT"));
+    assert_eq!(created.after.first_section().as_deref(), Some("TT"));
     assert_eq!(created.after.corners.len(), 1);
     let metadata = &created.after.model_definition_metadata["owned_nch"];
     assert_eq!(metadata.sections[0].model_files.len(), 1);

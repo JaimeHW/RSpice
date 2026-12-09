@@ -1,6 +1,8 @@
 //! What a test reads from the project's model libraries, read without
 //! touching the host's files.
 
+use rspice_vocabulary::product::ModelSections;
+
 use super::ModelCatalog;
 use crate::{ModelFileChoice, ModelLibrary, model_file_choice, reads_model_file};
 
@@ -39,24 +41,44 @@ impl ModelCatalog {
 }
 
 /// The corners a test making `choices` reads `library` under: with no
-/// choice for it, the one the file was added with; with a choice, the
-/// sections it names, or none, which reads the section named for the run's
-/// process.
+/// choice for it, the first section the file declares; with a choice, the
+/// sections it names, or none, which reads no section.
 #[must_use]
 pub fn corners_read(library: &ModelLibrary, choices: &[ModelFileChoice]) -> Vec<Option<String>> {
     match model_file_choice(choices, &library.name) {
-        None => vec![library.selected_corner.clone()],
+        None => vec![library.first_section()],
         Some(choice) if choice.sections.is_empty() => vec![None],
         Some(choice) => choice.sections.iter().cloned().map(Some).collect(),
     }
 }
 
-/// The section names a test making `choices` reads from `library`.
+/// The section names a test making `choices` reads from `library`, where
+/// its run set's rows read `rows` of the files they name: for such a file
+/// every section the rows read of it, the nominal point's first; for any
+/// other, the sections the test chooses of it. The one reading the run's
+/// nominal point and every design-time lookup of a name share: with
+/// [`ModelSections::chosen`] it is the test's own choice alone.
 #[must_use]
-pub fn sections_read(library: &ModelLibrary, choices: &[ModelFileChoice]) -> Vec<String> {
-    corners_read(library, choices)
-        .into_iter()
-        .flatten()
-        .flat_map(|corner| library.sections_of_corner(&corner))
-        .collect()
+pub fn sections_read(
+    library: &ModelLibrary,
+    choices: &[ModelFileChoice],
+    rows: &ModelSections,
+) -> Vec<String> {
+    let corners = match rows.of(&library.name) {
+        Some(sections) => sections.to_vec(),
+        None => corners_read(library, choices)
+            .into_iter()
+            .flatten()
+            .collect(),
+    };
+    let mut read: Vec<String> = Vec::new();
+    for section in corners
+        .iter()
+        .flat_map(|corner| library.sections_of_corner(corner))
+    {
+        if !read.iter().any(|held| held.eq_ignore_ascii_case(&section)) {
+            read.push(section);
+        }
+    }
+    read
 }

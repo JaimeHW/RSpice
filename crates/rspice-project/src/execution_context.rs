@@ -15,8 +15,8 @@ use rspice_model_library::{
     DeviceModel, ModelDefinitionMetadata, ModelLibrary, ModelSourceAuthority, ModelSourceContent,
     ModelSourceEdge, ModelSourcePin, ModelSubcircuitInterface, ModelValidationReceipt,
     ParameterDataType, ParameterValue, ProcessCorner as LibraryProcessCorner,
-    ProjectModelDefinition, ProjectModelRevisionDefinition, RetainedClosure,
-    first_unreachable_source, is_portable_absolute_path, subcircuit_interface_key,
+    ProjectModelDefinition, ProjectModelRevisionDefinition, first_unreachable_source,
+    is_portable_absolute_path, subcircuit_interface_key,
 };
 use rspice_simulation_contract::analysis_draft::AnalysisDraft;
 use rspice_simulation_contract::setup_state::SimulationSetup;
@@ -69,7 +69,9 @@ pub struct ProjectModelLibrary {
     #[serde(default)]
     pub model_definition_metadata: HashMap<String, ModelDefinitionMetadata>,
     pub corners: HashMap<String, LibraryProcessCorner>,
-    pub selected_corner: Option<String>,
+    /// The sections the file declares, in its own order.
+    #[serde(default)]
+    pub declared_sections: Vec<String>,
     pub version: String,
 }
 
@@ -174,7 +176,7 @@ impl From<&ModelLibrary> for ProjectModelLibrary {
             subcircuits: library.subcircuits.clone(),
             model_definition_metadata: library.model_definition_metadata.clone(),
             corners: library.corners.clone(),
-            selected_corner: library.selected_corner.clone(),
+            declared_sections: library.declared_sections.clone(),
             version: library.version.clone(),
         }
     }
@@ -284,7 +286,7 @@ impl ProjectModelLibrary {
             subcircuits: self.subcircuits,
             model_definition_metadata: self.model_definition_metadata,
             corners: self.corners,
-            selected_corner: self.selected_corner,
+            declared_sections: self.declared_sections,
             version: self.version,
             skipped_definitions: Vec::new(),
         };
@@ -539,89 +541,32 @@ fn parsed_complete_model_catalog(
     (top_level_models, section_models)
 }
 
+/// Every definition the closure holds, for browsing: each section's in the
+/// order the file declares them, then its top level, a name an earlier one
+/// gives kept from it, as the library builds it.
 fn parsed_model_projection(
-    library: &ProjectModelLibrary,
     parsed: &rspice_core::library::LibParseResult,
     root: &std::path::Path,
-) -> Result<HashMap<String, DeviceModel>, String> {
-    let mut projection = HashMap::new();
-    for model in &parsed.top_level_models {
-        let model = DeviceModel::from_parsed(model, root, None);
+) -> HashMap<String, DeviceModel> {
+    let mut projection = HashMap::<String, DeviceModel>::new();
+    let sectioned = parsed.sections.iter().flat_map(|section| {
+        section
+            .models
+            .iter()
+            .map(move |model| (model, Some(section.name.as_str())))
+    });
+    let read = sectioned.chain(parsed.top_level_models.iter().map(|model| (model, None)));
+    for (parsed_model, section) in read {
+        if projection
+            .keys()
+            .any(|name| name.eq_ignore_ascii_case(&parsed_model.name))
+        {
+            continue;
+        }
+        let model = DeviceModel::from_parsed(parsed_model, root, section);
         projection.insert(model.name.clone(), model);
     }
-    let section_names = persisted_active_model_section_names(library)?;
-    let mut section_definitions = HashMap::<String, (String, String)>::new();
-    for requested_section in section_names {
-        let matching_sections = parsed
-            .sections
-            .iter()
-            .filter(|section| section.name.eq_ignore_ascii_case(&requested_section))
-            .collect::<Vec<_>>();
-        if matching_sections.is_empty() {
-            return Err(format!(
-                "selected corner requires section '{requested_section}', which is absent from the authenticated closure"
-            ));
-        }
-        for section in matching_sections {
-            for parsed_model in &section.models {
-                let canonical = parsed_model.name.to_ascii_lowercase();
-                if let Some((first_section, first_name)) = section_definitions
-                    .insert(canonical, (section.name.clone(), parsed_model.name.clone()))
-                {
-                    return Err(format!(
-                        "active model '{}' resolves from both sections '{}' and '{}'",
-                        first_name, first_section, section.name
-                    ));
-                }
-                let model = DeviceModel::from_parsed(parsed_model, root, Some(&section.name));
-                insert_case_insensitive_model_projection(&mut projection, model);
-            }
-        }
-    }
-    Ok(projection)
-}
-
-fn insert_case_insensitive_model_projection(
-    projection: &mut HashMap<String, DeviceModel>,
-    model: DeviceModel,
-) {
-    if let Some(existing) = projection
-        .keys()
-        .find(|name| name.eq_ignore_ascii_case(&model.name))
-        .cloned()
-    {
-        projection.remove(&existing);
-    }
-    projection.insert(model.name.clone(), model);
-}
-
-/// The retained-closure facts corner expansion reads, from persisted state.
-///
-/// The Corners page builds the same view over the live catalog, so both ask
-/// [`RetainedClosure`] rather than each restating the rule.
-fn persisted_retained_closure(library: &ProjectModelLibrary) -> RetainedClosure<'_> {
-    RetainedClosure {
-        source_authority: &library.source_authority,
-        model_definition_metadata: &library.model_definition_metadata,
-        source_closure: &library.source_closure,
-        section_models: &library.section_models,
-    }
-}
-
-pub fn persisted_active_model_section_names(
-    library: &ProjectModelLibrary,
-) -> Result<Vec<String>, String> {
-    let closure = persisted_retained_closure(library);
-    if closure.definitions_supersede_sections() {
-        return Ok(Vec::new());
-    }
-    let Some(selected_corner) = library.selected_corner.as_deref() else {
-        return Ok(Vec::new());
-    };
-    let corner = library.corners.get(selected_corner).ok_or_else(|| {
-        format!("selected corner '{selected_corner}' does not exist in the corner catalog")
-    })?;
-    closure.required_sections(corner)
+    projection
 }
 
 fn parsed_subcircuit_projection(
@@ -878,14 +823,6 @@ fn validate_model_libraries(libraries: &[ProjectModelLibrary]) -> Result<(), Str
                 validate_authenticated_source_projection(&context, library, &source_paths)?;
             }
         }
-        if let Some(selected) = &library.selected_corner
-            && !library.corners.contains_key(selected)
-        {
-            return Err(format!(
-                "{context}.selected_corner '{}' does not exist in the library corner map",
-                selected
-            ));
-        }
         let mut case_folded_corners = HashMap::<String, &str>::new();
         for (corner_key, corner) in &library.corners {
             if corner_key.trim().is_empty() {
@@ -925,10 +862,6 @@ fn validate_model_libraries(libraries: &[ProjectModelLibrary]) -> Result<(), Str
                 ));
             }
         }
-        let active_model_sections = persisted_active_model_section_names(library)?
-            .into_iter()
-            .map(|section| section.to_ascii_lowercase())
-            .collect::<BTreeSet<_>>();
         for (model_key, model) in &library.models {
             if model_key.trim().is_empty() {
                 return Err(format!("{context}.models contains an empty model name"));
@@ -960,11 +893,6 @@ fn validate_model_libraries(libraries: &[ProjectModelLibrary]) -> Result<(), Str
                 if !library.corners.contains_key(section) {
                     return Err(format!(
                         "{context}.models['{model_key}'].section references unknown section '{section}'"
-                    ));
-                }
-                if !active_model_sections.contains(&section.to_ascii_lowercase()) {
-                    return Err(format!(
-                        "{context}.models['{model_key}'].section '{section}' is not bound by the library's selected executable corner"
                     ));
                 }
             }
@@ -1159,9 +1087,13 @@ fn reread_kept_library(context: &str, library: &mut ProjectModelLibrary) -> Resu
         .expect("a kept library has a root path");
     let subcircuits = parsed_subcircuit_projection(&parsed, &root)
         .map_err(|error| format!("{context}.subcircuits cannot be read: {error}"))?;
-    let models = parsed_model_projection(library, &parsed, &root)
-        .map_err(|error| format!("{context}.models cannot be read: {error}"))?;
+    let models = parsed_model_projection(&parsed, &root);
     let (top_level_models, section_models) = parsed_complete_model_catalog(&parsed, &root);
+    library.declared_sections = parsed
+        .section_names()
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
     library.subcircuits = subcircuits;
     library.models = models;
     library.top_level_models = top_level_models;

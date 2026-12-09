@@ -253,6 +253,7 @@ fn a_named_copy_runs_unless_the_test_leaves_its_file_out() {
     let reads = TestReads {
         choices: &choices,
         named: None,
+        rows: None,
     };
     assert_eq!(
         d1n4148_rows(&manager, reads, &diode),
@@ -294,6 +295,7 @@ fn a_typed_model_runs_the_copy_another_part_names() {
     let reads = TestReads {
         choices: &[],
         named: Some(&named),
+        rows: None,
     };
     assert_eq!(
         d1n4148_rows(&manager, reads, &typed),

@@ -854,6 +854,7 @@ impl SimulationController {
             .model_library_manager
             .seal_named_execution_sources_for_plan(
                 &model.sim_setup.model_file_choices,
+                &model.sim_setup.run_set,
                 named_sources,
             )
             .map_err(|error| PreparationError::new(PreparationStage::ModelBindings, error))?;

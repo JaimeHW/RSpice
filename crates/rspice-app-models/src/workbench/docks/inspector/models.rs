@@ -43,9 +43,6 @@ pub(in crate::workbench) fn show(ui: &mut Ui, selected_model: Option<&str>, mode
     declared(ui, "PDK", &library.pdk_name);
     declared(ui, "Technology", &library.technology_node);
     declared(ui, "Version", &library.version);
-    if let Some(corner) = library.selected_corner.as_deref() {
-        property_row(ui, "Selected corner", corner);
-    }
     let Some(model) = selected_model.and_then(|name| library.models.get(name)) else {
         return;
     };

@@ -3,8 +3,7 @@
 //! A section spelled with a tab still resolves; a name that appears only in a
 //! comment does not. A corner binding several domains needs every one of them,
 //! a legacy corner with no declared binding falls back to its own name, and
-//! the typical corner carries no privilege the others lack. Inspecting is
-//! UI-only; activation is an explicit transaction.
+//! the typical corner carries no privilege the others lack.
 
 use std::path::PathBuf;
 
@@ -34,6 +33,7 @@ fn library_with_sections(sections: &[&str], retained_bytes: &str) -> ModelLibrar
             .or_default()
             .insert(model.name.clone(), model.clone());
         library.add_model(model);
+        library.declared_sections.push((*section).to_owned());
     }
     library.source_closure = vec![ModelSourcePin {
         path: PathBuf::from("pdk.lib"),
@@ -166,13 +166,16 @@ fn a_fresh_project_reports_no_corner_bindings_at_all() {
     );
 }
 
-/// The run's answer for one library and its execution-active corner.
+/// The run's answer for one library and a corner of it it reads.
 ///
-/// It goes through the persisted shape a run actually reads, and through the
-/// run's own entry point, so a page assertion beside it is a comparison rather
-/// than a restatement.
-fn run_required_sections(library: &ModelLibrary) -> Result<Vec<String>, String> {
-    crate::io::persisted_active_model_section_names(&crate::io::ProjectModelLibrary::from(library))
+/// It goes through the persisted shape a run actually reads, so a page
+/// assertion beside it is a comparison rather than a restatement.
+fn run_required_sections(
+    library: &ModelLibrary,
+    corner: &ProcessCorner,
+) -> Result<Vec<String>, String> {
+    let persisted = crate::io::ProjectModelLibrary::from(library).into_model_library();
+    crate::state::model_library::RetainedClosure::from(&persisted).required_sections(corner)
 }
 
 #[test]
@@ -195,10 +198,9 @@ fn an_authored_project_library_is_never_reported_as_run_blocked() {
     // the page used to block on.
     let corner = corner_bound_to("ff", "ff");
     library.corners.insert(corner.name.clone(), corner.clone());
-    library.selected_corner = Some(corner.name.clone());
 
     assert_eq!(
-        run_required_sections(&library),
+        run_required_sections(&library, &corner),
         Ok(Vec::new()),
         "the run checks no section binding for an authored project library"
     );
@@ -223,14 +225,13 @@ fn a_section_that_parses_but_defines_nothing_is_accepted_by_page_and_run_alike()
         .or_default();
     let corner = corner_bound_to("empty", "empty");
     library.corners.insert(corner.name.clone(), corner.clone());
-    library.selected_corner = Some(corner.name.clone());
 
     assert!(
         !library.defines_section("empty"),
         "the fixture is the divergent case: nothing is defined in it"
     );
     assert_eq!(
-        run_required_sections(&library),
+        run_required_sections(&library, &corner),
         Ok(vec!["empty".to_owned()]),
         "the run demands the section the corner names"
     );
@@ -314,123 +315,6 @@ fn corner_lifecycle_publishes_drafts_bindings_defaults_and_deletion() {
     assert!(app.model.workspace.content.project_metadata_dirty);
 }
 
-#[test]
-fn inspecting_a_corner_is_ui_only_and_activation_is_an_explicit_transaction() {
-    let mut state = harness();
-    state.open_project_session();
-    let library = state
-        .model
-        .model_library_manager
-        .load_library_bytes(
-            "corner-authority.lib",
-            b".lib TT\n.model nch NMOS (LEVEL=1 KP=1e-3)\n.endl TT\n".to_vec(),
-            None,
-        )
-        .expect("executable section imports");
-    state
-        .model
-        .model_library_manager
-        .select_library(&library)
-        .expect("the fixture library is loaded");
-    let root_path = state
-        .model
-        .model_library_manager
-        .get_library(&library)
-        .and_then(|library| library.root_path.clone())
-        .expect("imported library has a retained root");
-    let mut inspection_target = ProcessCorner::new("inspection-target");
-    inspection_target.file_path = Some(root_path);
-    inspection_target.required_domains = vec![CornerSectionDomain::Composite];
-    inspection_target.section_bindings = vec![CornerSectionBinding::new(
-        CornerSectionDomain::Composite,
-        "TT",
-    )];
-    state
-        .model
-        .model_library_manager
-        .get_library_mut(&library)
-        .expect("imported library remains present")
-        .corners
-        .insert(inspection_target.name.clone(), inspection_target);
-    let initial_revision = state.model.workspace.content.project.revision();
-    let initial_epoch = state.model.design_execution_epoch;
-    let initial_active = state
-        .model
-        .model_library_manager
-        .get_library(&library)
-        .and_then(|library| library.selected_corner.clone());
-    let mut pending = Vec::new();
-    let mut app = ManagerRenderContext::over(&mut state, &mut pending);
-    let rows = corner_rows(&app);
-    let inspected = rows
-        .iter()
-        .find(|row| {
-            row.resolved()
-                && initial_active
-                    .as_deref()
-                    .is_none_or(|active| !active.eq_ignore_ascii_case(&row.corner.name))
-        })
-        .cloned()
-        .expect("fixture supplies a resolved inactive corner");
-
-    inspect_corner(&mut app, &inspected);
-
-    assert_eq!(
-        app.state.models_view.selected_corner.as_deref(),
-        Some(inspected.key.as_str())
-    );
-    assert_eq!(
-        app.model
-            .model_library_manager
-            .get_library(&library)
-            .and_then(|library| library.selected_corner.as_deref()),
-        initial_active.as_deref(),
-        "inspection must not change the executable section"
-    );
-    assert_eq!(
-        app.model.workspace.content.project.revision(),
-        initial_revision
-    );
-    assert_eq!(app.model.design_execution_epoch, initial_epoch);
-
-    activate_corner(&mut app, &library, &inspected.corner.name);
-
-    assert_eq!(
-        app.model
-            .model_library_manager
-            .get_library(&library)
-            .and_then(|library| library.selected_corner.as_deref()),
-        Some(inspected.corner.name.as_str())
-    );
-    assert!(app.model.workspace.content.project.revision() > initial_revision);
-    assert_eq!(
-        app.model.design_execution_epoch,
-        initial_epoch.wrapping_add(1)
-    );
-
-    let active_after_activation = inspected.corner.name.clone();
-    let default_target = rows
-        .iter()
-        .find(|row| {
-            !row.corner
-                .name
-                .eq_ignore_ascii_case(&active_after_activation)
-        })
-        .expect("fixture supplies another corner")
-        .corner
-        .name
-        .clone();
-    set_default_corner(&mut app, &library, &default_target);
-    assert_eq!(
-        app.model
-            .model_library_manager
-            .get_library(&library)
-            .and_then(|library| library.selected_corner.as_deref()),
-        Some(active_after_activation.as_str()),
-        "changing the new-plan default must not silently activate it"
-    );
-}
-
 /// Every matrix cell is a fact about *this* corner, or it is blank.
 ///
 /// The cells this replaces were neither: BJT and passives painted the literal
@@ -510,7 +394,6 @@ fn a_corner_qualified_narrower_than_the_run_set_says_so_on_its_own_page() {
     hot.minimum_temperature_c = Some(-40.0);
     hot.maximum_temperature_c = Some(125.0);
     library.corners.insert("hot".to_owned(), hot);
-    library.selected_corner = Some("hot".to_owned());
     state.model.model_library_manager.add_library(library);
     state
         .model
@@ -669,7 +552,6 @@ fn corner_page_state() -> FeatureHarness<ModelsFeature> {
     draft.required_domains = vec![CornerSectionDomain::Mos, CornerSectionDomain::Passives];
     draft.section_bindings = vec![CornerSectionBinding::new(CornerSectionDomain::Mos, "tt")];
     library.corners.insert("hot_5v5".to_owned(), draft);
-    library.selected_corner = Some("tt".to_owned());
 
     state.model.model_library_manager.add_library(library);
     state
@@ -772,7 +654,6 @@ fn a_section_the_retained_file_does_not_carry_is_stated_rather_than_left_blank()
     library
         .corners
         .insert("ff".to_owned(), corner_bound_to("ff", "ff"));
-    library.selected_corner = Some("ff".to_owned());
     state.state.models_view.selected_corner = Some("pdk\u{1f}ff".to_owned());
 
     let labels = rendered_corner_page(&mut state)

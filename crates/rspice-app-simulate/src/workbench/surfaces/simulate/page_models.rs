@@ -138,10 +138,10 @@ impl Row {
             file: model.plan_model_file(&library.name),
             origin: model.plan_model_origin(&library.name),
             sections: model.plan_model_sections(&library.name),
-            section: match choice {
-                None => library.selected_corner.clone(),
-                Some(choice) => choice.sections.first().cloned(),
-            },
+            section: crate::state::model_library::corners_read(library, choices)
+                .into_iter()
+                .flatten()
+                .next(),
             problem: model.plan_model_problem(&library.name, choices),
         }
     }
@@ -759,7 +759,7 @@ fn moved<T>(items: &mut [T], rows: &[usize], step: Step) {
 }
 
 /// This test's choice for `library`, made the default one first when it has
-/// none: read it, under the section it was added with.
+/// none: read it, under the first section the file declares.
 fn choice_for<'a>(
     choices: &'a mut Vec<ModelFileChoice>,
     library: &ModelLibrary,
@@ -773,7 +773,10 @@ fn choice_for<'a>(
             choices.push(ModelFileChoice {
                 file: library.name.clone(),
                 enabled: true,
-                sections: library.selected_corner.clone().into_iter().collect(),
+                sections: crate::state::model_library::corners_read(library, &[])
+                    .into_iter()
+                    .flatten()
+                    .collect(),
             });
             choices.len() - 1
         }

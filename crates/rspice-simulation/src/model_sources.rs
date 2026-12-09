@@ -42,6 +42,10 @@ pub struct SealedModelExecutionSources {
     /// The linked files whose bytes are not the ones read when they were
     /// added: the run reads them as they are now, and its log says so.
     changed_files: Vec<PathBuf>,
+    /// The sections the nominal point reads of the files the run set's
+    /// rows name: the reference selection reads them, and the test's own
+    /// choice of every other file.
+    nominal: ModelSections,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -84,7 +88,7 @@ struct SealedExecutionLibrary {
     provenance: String,
     root_path: PathBuf,
     corners: Vec<ProcessCorner>,
-    selected_corner: Option<String>,
+    section_chosen: Option<String>,
     allows_selected_section_override: bool,
 }
 
@@ -288,17 +292,23 @@ impl SealedModelExecutionSources {
         Ok((expanded, lines, processor.resolved_dependencies().to_vec()))
     }
 
-    /// Freeze the exact model namespace for the nominal run: each file with
-    /// sections at the section the test chose of it, every other file whole.
-    /// A run set's points read through [`Self::corner_model_bindings`], which
-    /// keeps the same choice for every file no section row of the point
-    /// names.
+    /// Freeze the exact model namespace for the nominal run: each file the
+    /// run set's rows name at the sections the nominal point reads of it,
+    /// each other file with sections at the section the test chose of it,
+    /// every other file whole. A run set's points read through
+    /// [`Self::corner_model_bindings`], which keeps the same choice for
+    /// every file no section row of the point names.
     pub fn reference_model_execution_plan(&self) -> Result<ModelExecutionPlan, String> {
-        let materialized = self.bindings_for(&[ModelSections::chosen()])?.bindings;
+        let materialized = self.reference_bindings()?.bindings;
         let selected_library_corners = self
-            .libraries
-            .iter()
-            .map(|library| (library.name.clone(), library.selected_corner.clone()))
+            .entries_for(&self.nominal)?
+            .into_iter()
+            .map(|(library, corner)| {
+                (
+                    library.name.clone(),
+                    corner.map(|corner| corner.name.clone()),
+                )
+            })
             .collect::<Vec<_>>();
 
         ModelExecutionPlan::try_new(selected_library_corners, materialized, &self.named_sources)
@@ -383,10 +393,26 @@ impl SealedModelExecutionSources {
         &self,
         section_sets: &[ModelSections],
     ) -> Result<MaterializedSelection, String> {
+        self.bindings_labelled(section_sets.iter().map(|sections| (sections, sections)))
+    }
+
+    /// The nominal point's bindings: what it reads, each labelled as the
+    /// reference selection, which the nominal run is.
+    fn reference_bindings(&self) -> Result<MaterializedSelection, String> {
+        let reference = ModelSections::chosen();
+        self.bindings_labelled(std::iter::once((&self.nominal, &reference)))
+    }
+
+    /// The bindings each point reads, labelled by the sections each pair
+    /// names it with.
+    fn bindings_labelled<'s>(
+        &self,
+        points: impl IntoIterator<Item = (&'s ModelSections, &'s ModelSections)>,
+    ) -> Result<MaterializedSelection, String> {
         let mut bindings = Vec::new();
         let mut veriloga = Vec::new();
-        for point_sections in section_sets {
-            for (library, corner) in self.entries_for(point_sections)? {
+        for (reads, point_sections) in points {
+            for (library, corner) in self.entries_for(reads)? {
                 match corner {
                     Some(corner) => {
                         let (sections, section_veriloga) =
@@ -621,7 +647,7 @@ where
     let mut retained_sources = BTreeMap::<PathBuf, Vec<u8>>::new();
     let mut expected_edges = BTreeMap::<(PathBuf, String), PathBuf>::new();
     let mut sealed_libraries = Vec::with_capacity(libraries.len());
-    for (library, selected_corner) in libraries {
+    for (library, section_chosen) in libraries {
         let root_path = library.root_path.as_ref().ok_or_else(|| {
             format!(
                 "Model library '{}' declares source authority but has no root identity",
@@ -857,7 +883,7 @@ where
             provenance: library.provenance_label(),
             root_path: root_path.clone(),
             corners,
-            selected_corner,
+            section_chosen,
             allows_selected_section_override: matches!(
                 library.source_authority,
                 ModelSourceAuthority::ProjectOwned { .. }
@@ -945,10 +971,20 @@ where
         libraries: sealed_libraries,
         named_sources,
         changed_files,
+        nominal: ModelSections::chosen(),
     })
 }
 
 impl SealedModelExecutionSources {
+    /// These sources, the nominal point reading `nominal` of the files the
+    /// run set's rows name, as the run set's `nominal_sections` says them:
+    /// the reference selection then reads what the nominal point reads.
+    #[must_use]
+    pub(crate) fn reading_nominal(mut self, nominal: ModelSections) -> Self {
+        self.nominal = nominal;
+        self
+    }
+
     /// The linked model files whose bytes changed since they were added,
     /// which the run reads as they are now.
     pub fn changed_model_files(&self) -> &[PathBuf] {
@@ -964,7 +1000,7 @@ impl SealedModelExecutionSources {
     pub fn reference_model_library_veriloga_authority(
         &self,
     ) -> Result<Option<SealedModelLibraryVerilogAAuthority>, String> {
-        let selection = self.bindings_for(&[ModelSections::chosen()])?;
+        let selection = self.reference_bindings()?;
         self.model_library_veriloga_authority(selection.veriloga)
     }
 
@@ -1132,14 +1168,14 @@ impl SealedModelExecutionSources {
 /// Whether a library a run reads is read whole at every point: it has no
 /// section to bind and the test picks none.
 fn reads_whole(library: &SealedExecutionLibrary) -> bool {
-    library.corners.is_empty() && library.selected_corner.is_none()
+    library.corners.is_empty() && library.section_chosen.is_none()
 }
 
 /// The section the test chose of `library`, which every point that names
 /// none of the file's sections reads, or why there is none to read.
 fn chosen_section(library: &SealedExecutionLibrary) -> Result<&ProcessCorner, String> {
     let chosen = library
-        .selected_corner
+        .section_chosen
         .as_deref()
         .ok_or_else(|| format!("Choose a section for {}", library.name))?;
     library

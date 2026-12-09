@@ -274,6 +274,7 @@ pub fn component_model_evidence(model: &Model, component: &Component) -> Compone
             .filter(|library| !library.is_empty());
         let lookup = model.model_library_manager.find_definition(
             &model.sim_setup.model_file_choices,
+            &model.sim_setup.run_set.sections_named(),
             DefinitionKind::Model,
             &model_name,
             named.as_deref(),

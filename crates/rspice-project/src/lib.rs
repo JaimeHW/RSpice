@@ -8,7 +8,6 @@ mod execution_context;
 
 pub use execution_context::{
     PROJECT_EXECUTION_CONTEXT_SCHEMA_VERSION, ProjectExecutionContext, ProjectModelLibrary,
-    persisted_active_model_section_names,
 };
 pub use rspice_project_contract::*;
 

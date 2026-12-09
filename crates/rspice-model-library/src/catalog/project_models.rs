@@ -436,23 +436,22 @@ impl ModelCatalog {
             .model_definition_metadata
             .insert(bound.base.name.clone(), bound.metadata.clone());
         library.corners.clear();
-        let selected_corner = bound
+        library.declared_sections = bound
             .metadata
             .sections
             .iter()
-            .find(|section| section.name.eq_ignore_ascii_case("tt"))
-            .or_else(|| bound.metadata.sections.first())
-            .map(|section| section.name.clone());
+            .map(|section| section.name.clone())
+            .collect();
+        let first_section = library.declared_sections.first().cloned();
         for section in &bound.metadata.sections {
             let mut corner = ProcessCorner::new(&section.name);
             corner.description = format!("Project model section {}", section.name);
             corner.nmos_corner = section.name.to_ascii_lowercase();
             corner.pmos_corner = section.name.to_ascii_lowercase();
             corner.file_path = Some(root.clone());
-            corner.is_default = selected_corner.as_deref() == Some(section.name.as_str());
+            corner.is_default = first_section.as_deref() == Some(section.name.as_str());
             library.corners.insert(section.name.clone(), corner);
         }
-        library.selected_corner = selected_corner;
         library.refresh_effective_model_projection();
         library.version = revision.get().to_string();
         Ok(library)

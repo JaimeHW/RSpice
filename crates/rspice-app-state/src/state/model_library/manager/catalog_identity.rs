@@ -98,7 +98,7 @@ impl ModelLibraryManager {
                 content.bytes.len().hash(&mut hasher);
             }
             hash_corner_set(&library.corners, &mut hasher);
-            library.selected_corner.hash(&mut hasher);
+            library.declared_sections.hash(&mut hasher);
             hash_definition_namespace(library, &mut hasher);
         }
         hasher.finish()

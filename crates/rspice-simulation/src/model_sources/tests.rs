@@ -24,7 +24,11 @@ fn seal(
         .libraries_sorted()
         .into_iter()
         .filter(|library| library.has_execution_source())
-        .map(|library| (library, library.selected_corner.clone()))
+        .flat_map(|library| {
+            rspice_model_library::corners_read(library, &[])
+                .into_iter()
+                .map(move |corner| (library, corner))
+        })
         .collect();
     seal_model_sources(libraries, BTreeMap::new(), read_external)
 }
@@ -183,6 +187,7 @@ fn the_chosen_section_runs_once_and_at_every_point_of_a_run_set() {
     let sealed = seal_plan_execution_sources(
         &catalog,
         &rows,
+        &rspice_simulation_contract::run_set::RunSetState::default(),
         rspice_model_library::NamedModelSources::new(),
     )
     .expect("the test's file seals");
@@ -270,6 +275,7 @@ fn the_chosen_section_runs_once_and_at_every_point_of_a_run_set() {
     let unchosen = seal_plan_execution_sources(
         &catalog,
         &rows,
+        &rspice_simulation_contract::run_set::RunSetState::default(),
         rspice_model_library::NamedModelSources::new(),
     )
     .expect("the test's file seals");
@@ -321,17 +327,29 @@ fn sections_in_effect_names_what_each_ticked_file_runs() {
     };
 
     let (catalog, rows) = process_file(Some("ff"));
-    let chosen = sections_in_effect(&rows, &catalog);
+    let chosen = sections_in_effect(
+        &rows,
+        &rspice_vocabulary::product::ModelSections::chosen(),
+        &catalog,
+    );
     assert_eq!(names(&chosen), ["process ff"]);
     assert_eq!(chosen.sections(), ["ff"]);
 
     let (mut catalog, mut rows) = process_file(Some("ff"));
     with_design_file(&mut catalog, &mut rows, Some("typical"));
-    let two = sections_in_effect(&rows, &catalog);
+    let two = sections_in_effect(
+        &rows,
+        &rspice_vocabulary::product::ModelSections::chosen(),
+        &catalog,
+    );
     assert_eq!(names(&two), ["process ff", "design typical"]);
     assert_eq!(two.sections(), ["ff", "typical"]);
     rows[1].enabled = false;
-    let ticked = sections_in_effect(&rows, &catalog);
+    let ticked = sections_in_effect(
+        &rows,
+        &rspice_vocabulary::product::ModelSections::chosen(),
+        &catalog,
+    );
     assert_eq!(
         names(&ticked),
         ["process ff"],
@@ -340,7 +358,11 @@ fn sections_in_effect_names_what_each_ticked_file_runs() {
 
     // No section chosen: the run is refused, and no section is named.
     let (catalog, rows) = process_file(None);
-    let unchosen = sections_in_effect(&rows, &catalog);
+    let unchosen = sections_in_effect(
+        &rows,
+        &rspice_vocabulary::product::ModelSections::chosen(),
+        &catalog,
+    );
     assert!(unchosen.files().is_empty());
 
     let (_, plain) = crate::model_import::import_project_source_bundle(
@@ -354,7 +376,11 @@ fn sections_in_effect_names_what_each_ticked_file_runs() {
     let name = plain.name.clone();
     catalog.add_library(plain);
     let rows = vec![rspice_model_library::ModelFileChoice::unchosen(&name)];
-    let none = sections_in_effect(&rows, &catalog);
+    let none = sections_in_effect(
+        &rows,
+        &rspice_vocabulary::product::ModelSections::chosen(),
+        &catalog,
+    );
     assert!(none.files().is_empty() && none.sections().is_empty());
 
     // Beside a file with sections, a file with none is read whole and names
@@ -367,7 +393,11 @@ fn sections_in_effect_names_what_each_ticked_file_runs() {
             .clone(),
     );
     choices.push(rspice_model_library::ModelFileChoice::unchosen(&name));
-    let fast = sections_in_effect(&choices, &both);
+    let fast = sections_in_effect(
+        &choices,
+        &rspice_vocabulary::product::ModelSections::chosen(),
+        &both,
+    );
     assert_eq!(names(&fast), ["process ff"]);
 }
 

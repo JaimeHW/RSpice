@@ -61,9 +61,11 @@ impl PropertyDialog<'_> {
             .model_browser
             .open
             .then(|| self.model.named_model_sources());
+        let rows = self.model.sim_setup.run_set.sections_named();
         let test_reads = TestReads {
             choices: &self.model.sim_setup.model_file_choices,
             named: named.as_deref().map(|named| &named.sources),
+            rows: Some(&rows),
         };
         let result = render_tabbed_property_dialog(
             ctx,

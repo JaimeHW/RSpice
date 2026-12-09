@@ -44,7 +44,7 @@ pub use rspice_project::{PROJECT_EXECUTION_CONTEXT_SCHEMA_VERSION, ProjectExecut
 // assert that the page and the run reach the same verdict rather than that
 // they read alike. Nothing outside a test may reach past the context type.
 #[cfg(any(test, feature = "test-support"))]
-pub use rspice_project::{ProjectModelLibrary, persisted_active_model_section_names};
+pub use rspice_project::ProjectModelLibrary;
 pub use schematic_io::{FileWorkflowIo, NativeFileWorkflowIo};
 pub use schematic_io::{load_schematic, save_schematic, show_save_dialog};
 // Native file pickers. The browser reaches its own import path instead.
