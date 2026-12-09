@@ -30,7 +30,9 @@ pub use copies::HierarchyCopy;
 pub(crate) use libraries::{conflicting_library_name, require_no_configuration_roots};
 
 use super::Model;
-use crate::state::workspace::{DeclaredModule, hdl_view, place_veriloga_view};
+use crate::state::workspace::{
+    DeclaredModule, declared_cell_interface, hdl_cell_for_module, hdl_view, place_veriloga_view,
+};
 use crate::state::{
     CellViewRef, PreparedProjectLibraryMutation, ProjectLibraryMutation, ProjectSourceBundle,
     ProjectSourceFile, ProjectSourceId, ViewType,
@@ -90,6 +92,59 @@ impl std::fmt::Debug for PreparedLibraryOperation {
 }
 
 impl Model {
+    /// Where each of `modules`, declared by the file `file_name`, lands in
+    /// `library`: the module, its cell view, and whether that cell is new.
+    /// Each lands in the cell named after it when that cell is free or
+    /// declares the module's ports, else in the first free suffixed name.
+    /// An open schematic's ports are its interface, saved or not.
+    #[must_use]
+    pub fn plan_veriloga_cells(
+        &self,
+        library: &str,
+        file_name: &str,
+        modules: &[DeclaredModule],
+    ) -> Vec<(DeclaredModule, CellViewRef, bool)> {
+        let active = &self.workspace.content.active_view;
+        let schematic_ports = |reference: &CellViewRef| {
+            let document = if reference == active {
+                Some(self.schematic.document())
+            } else {
+                self.workspace
+                    .content
+                    .schematic_buffers
+                    .get(&reference.key())
+                    .map(|schematic| schematic.document())
+            };
+            document.map(|document| {
+                document
+                    .interface_ports()
+                    .into_iter()
+                    .map(|port| port.name)
+                    .collect()
+            })
+        };
+        let interface_of = |cell: &crate::state::Cell, reference: &CellViewRef| {
+            declared_cell_interface(&schematic_ports, cell, &reference.library)
+        };
+        let view_type = ViewType::of_hdl_root(file_name).unwrap_or(ViewType::VerilogA);
+        let mut reserved = Vec::new();
+        modules
+            .iter()
+            .map(|module| {
+                let (reference, new_cell) = hdl_cell_for_module(
+                    &self.library_manager,
+                    &interface_of,
+                    library,
+                    module,
+                    &reserved,
+                    view_type,
+                );
+                reserved.push(reference.cell.clone());
+                (module.clone(), reference, new_cell)
+            })
+            .collect()
+    }
+
     /// Publish `bundle` and a view of it for each module of `plan`: all of it, or,
     /// when the catalog refuses, none of it. `build_profile` is added to the bundle
     /// as its build settings.

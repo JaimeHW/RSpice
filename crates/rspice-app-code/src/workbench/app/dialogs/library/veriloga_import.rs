@@ -5,34 +5,48 @@
 //! Replacing an open view's source from a file is the Verilog-A editor's own
 //! command, and waits for the confirmation below.
 //!
-//! The form lists what the root's includes reach: each file found, each
-//! standard header the compiler supplies, and each file still missing, which
-//! the reader locates rather than having the import refused. It asks which
-//! library, and which top modules get a cell, and states what the answer
-//! makes. Each module lands in the cell named after it, or the first free
-//! suffixed name. Nothing is created while a file is missing or the source
-//! cannot be read.
+//! The dialog, titled for the file's language, states the file's location,
+//! asks which library and, when the file declares several, which top modules
+//! get a cell, and names the cells the answer makes. Each module lands in the
+//! cell named after it, or the first free suffixed name. Its Includes band
+//! lists what the root's includes reach and where each comes from: beside the
+//! file, or supplied by RSpice as a standard header. Each file still missing
+//! has a row of its own with Locate… beside it. Nothing is created while a
+//! file is missing or the source cannot be read.
+//!
+//! Add model files brings a Verilog-A file in without this dialog: its sheet
+//! asks the same questions, and [`import_veriloga_file`] makes the cells.
+
+use std::path::Path;
 
 use egui::Context;
 
+use crate::state::MAX_PROJECT_CODE_SOURCE_BYTES;
+use crate::state::workspace::DeclaredModule;
 use crate::state::workspace::ImportedInclude;
 use crate::state::workspace::VERILOGA_LIBRARY_NAME;
-use crate::state::workspace::{DeclaredModule, declared_cell_interface, hdl_cell_for_module};
 use crate::state::{
     CellViewRef, ProjectSourceBundle, ProjectSourceDependency, ProjectSourceFile,
     ProjectSourceOwner,
 };
-use crate::ui::widgets::{CommandForm, DialogChoice, TableColumn};
+use crate::ui::theme::{self, FontWeight};
+use crate::ui::tokens::{self, Tokens};
+use crate::ui::widgets::table::{Cell, Column, DataTable, TextRun};
+use crate::ui::widgets::{
+    Button, CheckState, CommandForm, Dialog, DialogChoice, DialogHintTone, DialogSize, SettingGrid,
+    band_header, select, setting_value,
+};
 use crate::workbench::app_state::Model;
 use crate::workbench::documents::source_editing::persist_global_veriloga_library;
 use crate::workbench::documents::source_editing::{
-    VerilogAImportFormState, VerilogAReplaceReview, VerilogAWorkbenchState,
-    close_veriloga_import_form, request_veriloga_import_locate, writable_libraries,
+    PickedSource, VerilogAImportFormState, VerilogAReplaceReview, VerilogAWorkbenchState,
+    close_veriloga_import_form, import_dropped_veriloga_sources, request_veriloga_import_locate,
+    writable_libraries,
 };
 use crate::workbench::{MessageCatalog, MessageId};
 
-/// Where each top module of the form's file lands in its library: the module,
-/// its cell view, and whether that cell is new.
+/// Where each chosen top module of the form's file lands in its library:
+/// the module, its cell view, and whether that cell is new.
 fn planned_cells(
     model: &Model,
     form: &VerilogAImportFormState,
@@ -40,77 +54,7 @@ fn planned_cells(
     if form.closure.modules.is_err() {
         return Vec::new();
     }
-    let modules = form.chosen_modules();
-    let active = &model.workspace.content.active_view;
-    let schematic_ports = |reference: &CellViewRef| {
-        if reference == active {
-            return Some(
-                model
-                    .schematic
-                    .document()
-                    .interface_ports()
-                    .into_iter()
-                    .map(|port| port.name)
-                    .collect(),
-            );
-        }
-        model
-            .workspace
-            .content
-            .schematic_buffers
-            .get(&reference.key())
-            .map(|schematic| {
-                schematic
-                    .document()
-                    .interface_ports()
-                    .into_iter()
-                    .map(|port| port.name)
-                    .collect()
-            })
-    };
-    let interface_of = |cell: &crate::state::Cell, reference: &CellViewRef| {
-        declared_cell_interface(&schematic_ports, cell, &reference.library)
-    };
-    let view_type = crate::state::ViewType::of_hdl_root(&form.file_name)
-        .unwrap_or(crate::state::ViewType::VerilogA);
-    let mut reserved = Vec::new();
-    modules
-        .iter()
-        .map(|module| {
-            let (reference, new_cell) = hdl_cell_for_module(
-                &model.library_manager,
-                &interface_of,
-                &form.library,
-                module,
-                &reserved,
-                view_type,
-            );
-            reserved.push(reference.cell.clone());
-            (module.clone(), reference, new_cell)
-        })
-        .collect()
-}
-
-/// The Creates row: the cell views the commit makes, one per top module. A
-/// module is named once when its cell takes its name, and with the cell it
-/// lands in when the name was taken.
-fn plan_line(plan: &[(DeclaredModule, CellViewRef, bool)]) -> Option<String> {
-    (!plan.is_empty()).then(|| {
-        plan.iter()
-            .map(|(module, reference, new_cell)| {
-                let mut entry = if module.name == reference.cell {
-                    module.name.clone()
-                } else {
-                    format!("{} \u{2192} {}", module.name, reference.cell)
-                };
-                if !new_cell {
-                    entry.push_str(" (existing cell)");
-                }
-                entry
-            })
-            .collect::<Vec<_>>()
-            .join(", ")
-    })
+    model.plan_veriloga_cells(&form.library, &form.file_name, &form.chosen_modules())
 }
 
 /// The files the root's includes reach, as bundle files at the paths the
@@ -183,9 +127,48 @@ fn included_by(file: &crate::state::workspace::ImportClosureFile) -> &str {
     }
 }
 
+/// The dialog's width: a file's folder and a few cell names whole on a line.
+const DIALOG_WIDTH: f32 = 600.0;
+/// The least the label column is, so a help line wraps to two lines at most.
+const LABEL_LEAST: f32 = 180.0;
+/// The tallest the list of includes grows before it scrolls.
+const INCLUDE_LIST_HEIGHT: f32 = 8.0 * 28.0;
+
+/// The dialog's title, naming the language of the file it imports.
+fn import_title(messages: &MessageCatalog, file_name: &str) -> String {
+    let language = match crate::state::ViewType::of_hdl_root(file_name) {
+        Some(crate::state::ViewType::Verilog) => "Verilog",
+        Some(crate::state::ViewType::VerilogAms) => "Verilog-AMS",
+        _ => "Verilog-A",
+    };
+    messages.format(MessageId::VerilogAImportTitle, &[("language", language)])
+}
+
+fn mono() -> egui::FontId {
+    theme::mono(tokens::FS_1, FontWeight::Regular)
+}
+
+fn sans() -> egui::FontId {
+    theme::sans(tokens::FS_1, FontWeight::Regular)
+}
+
+fn text_format(font: egui::FontId, color: egui::Color32) -> egui::TextFormat {
+    egui::TextFormat {
+        font_id: font,
+        color,
+        valign: egui::Align::Center,
+        ..Default::default()
+    }
+}
+
 /// Draw Import Verilog/Verilog-A/AMS… while it is open, over the Verilog-A views'
 /// state, the model and the reader's messages. Returns whether the reader
 /// asked to import a plan that is ready.
+///
+/// The file's band says where it is, which library its cells are made in,
+/// which modules become cells and which cells they become; the Includes band
+/// lists each file its includes reach and where it comes from, and each
+/// missing one with Locate… beside it.
 pub(in crate::workbench) fn render_veriloga_import_dialog(
     veriloga: &mut VerilogAWorkbenchState,
     model: &Model,
@@ -199,12 +182,15 @@ pub(in crate::workbench) fn render_veriloga_import_dialog(
     let plan = planned_cells(model, &form);
     let refusal = import_refusal(*messages, &form, &libraries);
     let ready = refusal.is_none() && !plan.is_empty();
-    let title = messages.text(MessageId::VerilogAImportTitle);
+    let title = import_title(messages, &form.file_name);
     let primary = messages.text(MessageId::VerilogAImportPrimary);
     let description = messages.text(MessageId::VerilogAImportDescription);
-    let file_label = messages.text(MessageId::VerilogAImportFile);
+    let location_label = messages.text(MessageId::VerilogAImportLocation);
+    let file_header = messages.text(MessageId::VerilogAImportFile);
     let library_label = messages.text(MessageId::VerilogAImportLibrary);
     let modules_label = messages.text(MessageId::VerilogAImportModules);
+    let module_header = messages.text(MessageId::VerilogAImportModule);
+    let ports_header = messages.text(MessageId::VerilogAImportPorts);
     let creates_label = messages.text(MessageId::VerilogAImportCreates);
     let missing_label = messages.text(MessageId::VerilogAImportMissing);
     let locate = messages.text(MessageId::VerilogAImportLocate);
@@ -212,23 +198,13 @@ pub(in crate::workbench) fn render_veriloga_import_dialog(
     let source_header = messages.text(MessageId::VerilogAImportIncludeSource);
     let found = messages.text(MessageId::VerilogAImportIncludeFound);
     let built_in = messages.text(MessageId::VerilogAImportIncludeBuiltIn);
-    let columns = [
-        TableColumn {
-            header: &include_header,
-            mono: true,
-        },
-        TableColumn {
-            header: &source_header,
-            mono: false,
-        },
-    ];
     let reached = form
         .closure
         .files
         .iter()
         .filter_map(|file| match file.include {
-            ImportedInclude::Found => Some(vec![file.path.clone(), found.clone()]),
-            ImportedInclude::BuiltIn => Some(vec![file.path.clone(), built_in.clone()]),
+            ImportedInclude::Found => Some((file.path.clone(), found.clone())),
+            ImportedInclude::BuiltIn => Some((file.path.clone(), built_in.clone())),
             ImportedInclude::Missing { .. } => None,
         })
         .collect::<Vec<_>>();
@@ -254,49 +230,175 @@ pub(in crate::workbench) fn render_veriloga_import_dialog(
         .iter()
         .map(|module| form.chosen.contains(&module.name))
         .collect::<Vec<_>>();
-    let line = plan_line(&plan);
     let mut picked = None;
     let mut locate_path = None;
     let mut chosen_changed = false;
-    let choice = CommandForm::new(&title, &primary)
-        .describe(&description)
-        .primary_enabled(ready)
-        .fields_enabled(!libraries.is_empty())
-        .status(match refusal.as_deref() {
-            Some(message) => Err(message),
-            None => Ok(None),
-        })
-        .show(ctx, |rows| {
-            rows.value_mono(&file_label, &form.file_name);
-            if !reached.is_empty() {
-                rows.table(&columns, &reached);
-            }
-            for (path, text) in &missing {
-                if rows.value_action(&missing_label, text, &locate) {
-                    locate_path = Some(path.clone());
+    let mut shell = Dialog::new(title, primary)
+        .description(description)
+        .size(DialogSize::Transaction)
+        .width_from_content(DIALOG_WIDTH)
+        .flush_body()
+        .overlay_scrollbar()
+        .ghost("Cancel")
+        .primary_enabled(ready);
+    if let Some(reason) = refusal.as_deref() {
+        shell = shell.hint(reason).hint_tone(DialogHintTone::Error);
+    }
+    let choice = shell.show(ctx, |ui| {
+        let t = Tokens::get(ui.ctx());
+        ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+        let labels = [
+            location_label.as_str(),
+            library_label.as_str(),
+            modules_label.as_str(),
+            creates_label.as_str(),
+            missing_label.as_str(),
+        ];
+        let grid = SettingGrid::new(ui, &labels, LABEL_LEAST);
+        band_header(ui, &form.file_name, None);
+        grid.row(ui, &location_label, None, |ui| {
+            let folder = form
+                .folder
+                .as_ref()
+                .map(|folder| folder.display().to_string());
+            let mut job = egui::text::LayoutJob::default();
+            match folder {
+                Some(folder) => {
+                    let shown = crate::ui::panels::elide_path_front(
+                        ui,
+                        &folder,
+                        &sans(),
+                        (ui.available_width() - 40.0).max(1.0),
+                    );
+                    job.append(&shown, 0.0, text_format(sans(), t.color.text_dim));
+                    job.append(
+                        std::path::MAIN_SEPARATOR_STR,
+                        0.0,
+                        text_format(sans(), t.color.text_dim),
+                    );
+                    job.append(&form.file_name, 0.0, text_format(sans(), t.color.text));
                 }
+                None => job.append(&form.file_name, 0.0, text_format(sans(), t.color.text)),
             }
-            picked = rows.select(
-                &library_label,
-                "workbench.veriloga-import.library",
-                &form.library,
-                &libraries,
-            );
-            // One module is chosen by importing at all; several are each
-            // the reader's choice.
-            if modules.len() > 1 {
-                let mut items = modules
-                    .iter()
-                    .zip(chosen.iter_mut())
-                    .map(|(module, on)| (module.name.as_str(), on))
-                    .collect::<Vec<_>>();
-                chosen_changed = rows.checks(&modules_label, &mut items);
-            }
-            if let Some(line) = line.as_deref() {
-                rows.value_mono(&creates_label, line);
-            }
-            None
+            setting_value(ui, job);
         });
+        grid.row(
+            ui,
+            &library_label,
+            Some("The design library the cells are made in."),
+            |ui| {
+                ui.add_enabled_ui(!libraries.is_empty(), |ui| {
+                    picked = select(
+                        ui,
+                        "workbench.veriloga-import.library",
+                        &library_label,
+                        &form.library,
+                        &libraries,
+                        grid.control_width(ui),
+                    );
+                });
+            },
+        );
+        if !plan.is_empty() {
+            grid.row(ui, &creates_label, None, |ui| {
+                let mut job = egui::text::LayoutJob::default();
+                for (index, (module, reference, new_cell)) in plan.iter().enumerate() {
+                    if index > 0 {
+                        job.append(", ", 0.0, text_format(sans(), t.color.text_dim));
+                    }
+                    job.append(&reference.cell, 0.0, text_format(mono(), t.color.text));
+                    if module.name != reference.cell {
+                        job.append(
+                            &format!(" for module {}", module.name),
+                            0.0,
+                            text_format(sans(), t.color.text_dim),
+                        );
+                    }
+                    if !new_cell {
+                        job.append(
+                            ", an existing cell",
+                            0.0,
+                            text_format(sans(), t.color.text_dim),
+                        );
+                    }
+                }
+                setting_value(ui, job);
+            });
+        }
+        // One module is chosen by importing at all; several are each the
+        // reader's choice.
+        if modules.len() > 1 {
+            band_header(ui, &modules_label, Some(&modules.len().to_string()));
+            let ticked = chosen.iter().filter(|on| **on).count();
+            let columns = [
+                Column::name(module_header.clone(), 200.0)
+                    .checks(CheckState::of(ticked, modules.len()))
+                    .unsortable(),
+                Column::reading(ports_header.clone(), 240.0).unsortable(),
+            ];
+            let response =
+                DataTable::new("workbench.veriloga-import.modules", &columns, modules.len())
+                    .standard_rows()
+                    .max_height(INCLUDE_LIST_HEIGHT)
+                    .show(ui, |index| {
+                        let module = &modules[index];
+                        vec![
+                            Cell::code(module.name.clone()).check(chosen[index]),
+                            Cell::runs(vec![TextRun::Muted(module.ports.join(", "))]),
+                        ]
+                    });
+            if let Some((index, on)) = response.checked
+                && let Some(chosen) = chosen.get_mut(index)
+            {
+                *chosen = on;
+                chosen_changed = true;
+            }
+            if let Some((_, on)) = response.checked_all {
+                chosen.iter_mut().for_each(|chosen| *chosen = on);
+                chosen_changed = true;
+            }
+        }
+        if !reached.is_empty() || !missing.is_empty() {
+            let count = (reached.len() + missing.len()).to_string();
+            band_header(ui, &include_header, Some(&count));
+        }
+        if !reached.is_empty() {
+            let columns = [
+                Column::name(file_header.clone(), 200.0),
+                Column::reading(source_header.clone(), 240.0),
+            ];
+            DataTable::new(
+                "workbench.veriloga-import.includes",
+                &columns,
+                reached.len(),
+            )
+            .standard_rows()
+            .max_height(INCLUDE_LIST_HEIGHT)
+            .show(ui, |index| {
+                let (path, from) = &reached[index];
+                vec![
+                    Cell::code(path.clone()),
+                    Cell::runs(vec![TextRun::Muted(from.clone())]),
+                ]
+            });
+        }
+        for (path, text) in &missing {
+            grid.row(ui, &missing_label, None, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = tokens::SP_4;
+                    let room = ui.available_width() - 96.0;
+                    ui.allocate_ui(egui::vec2(room.max(1.0), t.metrics.ctl_h), |ui| {
+                        let mut job = egui::text::LayoutJob::default();
+                        job.append(text, 0.0, text_format(sans(), t.color.warn));
+                        setting_value(ui, job);
+                    });
+                    if Button::new(&locate).show(ui).clicked() {
+                        locate_path = Some(path.clone());
+                    }
+                });
+            });
+        }
+    });
     if let Some(form) = veriloga.import_form.as_mut() {
         if let Some(index) = picked
             && let Some(library) = libraries.get(index)
@@ -432,14 +534,53 @@ pub fn publish_veriloga_import(
     })
 }
 
+/// Make the cells of the Verilog-A, Verilog or Verilog-AMS file at `path`
+/// in `library` without the dialog, with every top module it declares: Add
+/// model files has asked its questions. A dialog the engineer has open
+/// stays as it was.
+pub fn import_veriloga_file(
+    model: &mut Model,
+    veriloga: &mut VerilogAWorkbenchState,
+    path: &Path,
+    library: &str,
+) -> Result<ImportedVerilogACells, String> {
+    let name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .ok_or_else(|| format!("{} has no file name.", path.display()))?;
+    let bytes =
+        std::fs::read(path).map_err(|error| format!("{name} could not be read: {error}"))?;
+    if bytes.len() > MAX_PROJECT_CODE_SOURCE_BYTES {
+        return Err(format!(
+            "{name} is larger than the {} bytes a project keeps a source at.",
+            MAX_PROJECT_CODE_SOURCE_BYTES
+        ));
+    }
+    let contents =
+        String::from_utf8(bytes).map_err(|error| format!("{name} is not UTF-8 text: {error}"))?;
+    let open = veriloga.import_form.take();
+    let waiting = std::mem::take(&mut veriloga.import_queue);
+    let picked = PickedSource {
+        name,
+        contents,
+        folder: path.parent().map(Path::to_path_buf),
+    };
+    let result = import_dropped_veriloga_sources(model, veriloga, vec![picked]).and_then(|()| {
+        if let Some(form) = veriloga.import_form.as_mut() {
+            library.clone_into(&mut form.library);
+        }
+        publish_veriloga_import(model, veriloga)
+    });
+    veriloga.import_form = open;
+    veriloga.import_queue = waiting;
+    result
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::state::ViewType;
     use crate::workbench::code::tests::harness;
-    use crate::workbench::documents::source_editing::{
-        PickedSource, import_dropped_veriloga_sources,
-    };
 
     const COUNT: &str = "module count(clk, q);\n  input clk;\n  output reg q;\n  always @(posedge clk) q <= !q;\nendmodule\n";
     const GAIN: &str = "`include \"disciplines.vams\"\nmodule gain(a, b);\n  inout a, b;\n  electrical a, b;\n  analog I(a, b) <+ V(a, b);\nendmodule\n";
