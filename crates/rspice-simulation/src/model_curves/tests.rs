@@ -977,6 +977,7 @@ fn a_raised_abort_cancels_the_curves() {
     );
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn a_curve_job_on_the_shared_pool_answers_what_the_service_answers() {
     let request = CurveRequest {
@@ -994,6 +995,7 @@ fn a_curve_job_on_the_shared_pool_answers_what_the_service_answers() {
     assert_eq!(job.take(), None, "the answer is handed over once");
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn a_cancelled_curve_job_answers_that_it_was_cancelled() {
     let request = CurveRequest {

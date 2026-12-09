@@ -416,7 +416,14 @@ fn a_run_set_stops_at_its_plans_storage_budget_keeping_what_it_wrote() {
         budget.written
     );
     let point = budget.point.as_deref().expect("the point it reached it at");
-    assert!(point.ends_with("vstart = 0.25"), "{point}");
+    // The points share the budget and run at once: whichever writes past
+    // it first is the point named.
+    assert!(
+        ["0.25", "0.5", "0.75"]
+            .iter()
+            .any(|value| point.ends_with(&format!("vstart = {value}"))),
+        "{point}"
+    );
     let at = stop.at.expect("the time it reached");
     assert!(at > 0.0 && at < 2e-3, "{at}");
     let message = storage_stop_message(stop);

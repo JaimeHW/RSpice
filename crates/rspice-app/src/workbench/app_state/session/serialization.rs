@@ -998,7 +998,6 @@ mod tests {
     #[test]
     fn session_round_trip_preserves_unsaved_plan_drafts_and_model_catalog() {
         use rspice_app_state::simulation::plan::{AnalysisDraft, AnalysisKind};
-        use rspice_app_state::state::model_library::{DeviceModel, ModelLibrary, ModelType};
 
         let mut state = AppState::default();
         let plan = state
@@ -1029,11 +1028,24 @@ mod tests {
         })
         .expect("AC draft edit commits");
         state.model.model_library_manager.clear();
-        let mut library = ModelLibrary::new("unsaved_session_models");
-        let mut model = DeviceModel::new("nch_session", ModelType::Nmos);
-        model.add_parameter("kp", 1.25e-3);
-        library.add_model(model);
-        state.model.model_library_manager.add_library(library);
+        // A model written in the project, as Models' New model makes one.
+        let commit = state
+            .model
+            .model_library_manager
+            .create_project_model(
+                "unsaved_session_models",
+                &rspice_app_state::state::model_library::ProjectModelDefinition {
+                    name: "nch_session".to_owned(),
+                    spice_type: "NMOS".to_owned(),
+                    description: "Unsaved session model".to_owned(),
+                    numeric_parameters: std::collections::BTreeMap::from([
+                        ("level".to_owned(), 1.0),
+                        ("kp".to_owned(), 1.25e-3),
+                    ]),
+                    string_parameters: std::collections::BTreeMap::new(),
+                },
+            )
+            .expect("a project model is written");
 
         let json = serde_json::to_string(&state).expect("session serializes");
         let restored: AppState = serde_json::from_str(&json).expect("session deserializes");
@@ -1074,8 +1086,8 @@ mod tests {
             restored
                 .model
                 .model_library_manager
-                .get_library("unsaved_session_models")
-                .and_then(|library| library.get_model("nch_session"))
+                .get_library(&commit.library_name)
+                .and_then(|library| library.get_model(&commit.model_name))
                 .is_some()
         );
     }
