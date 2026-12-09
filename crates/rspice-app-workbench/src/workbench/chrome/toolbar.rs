@@ -251,17 +251,15 @@ pub fn run_control_label(app: &impl WorkbenchHost, layout: LayoutSpec) -> String
 
 /// [`run_control_label`] over the model it reads. Run says Run while a run
 /// goes too: Stop stands beside it, as [`stop_control_label_for`] names it.
+/// In the compact shell it also names the model sections the run reads,
+/// `Run · ff`, as [`sections_label`] says them.
 pub fn run_control_label_for(
     model: &crate::workbench::app_state::Model,
     layout: LayoutSpec,
 ) -> String {
-    if layout.compact_shell && !reference_processes(model).is_empty() {
-        format!(
-            "Run · {}",
-            model.sim_setup.reference_pvt.process.short_name()
-        )
-    } else {
-        "Run".to_owned()
+    match sections_label(model) {
+        Some(sections) if layout.compact_shell => format!("Run \u{00b7} {sections}"),
+        _ => "Run".to_owned(),
     }
 }
 
@@ -844,9 +842,8 @@ const REFERENCE_PROCESSES: [crate::product::ProcessCorner; 5] = [
 
 /// The processes the reference offers, fast to slow: each one the run binds
 /// its models at, and the current one, which stays offered whatever the run
-/// makes of it. Empty where the process is no choice: no source the run
-/// reads binds by it, a library's corners or a PDK's process contracts, and
-/// the run binds at the current one.
+/// makes of it. Empty where the process is no choice: no ticked model file
+/// leaves its section to it, and the run binds at the current one.
 ///
 /// What the run binds is read through the decision the run's own binding
 /// takes, so the reference never offers a process the run refuses.
@@ -854,30 +851,41 @@ pub fn reference_processes(
     model: &crate::workbench::app_state::Model,
 ) -> Vec<crate::product::ProcessCorner> {
     let current = model.sim_setup.reference_pvt.process;
-    let choice = model.reference_process_choice();
-    if !choice.selects() && choice.binds(current) {
+    let sections = model.sections_in_effect();
+    if !sections.left_to_the_process() && sections.runs_at(current) {
         return Vec::new();
     }
     REFERENCE_PROCESSES
         .into_iter()
-        .filter(|process| *process == current || choice.binds(*process))
+        .filter(|process| *process == current || sections.runs_at(*process))
         .collect()
 }
 
-/// The reference PVT as every control names it: the run chip's line, its
-/// accessibility label, the Run control's and the prompt that confirms a
-/// change. `TT · 27 °C`, or `27 °C` alone where the process is no choice,
-/// [`reference_processes`] offering none.
+/// The model sections the nominal point reads, as the toolbar names them:
+/// the one section every ticked file runs, `ff`, or how many where files run
+/// different ones, `2 sections`. `None` where no ticked file has sections.
+pub fn sections_label(model: &crate::workbench::app_state::Model) -> Option<String> {
+    match model.sections_in_effect().sections().as_slice() {
+        [] => None,
+        [section] => Some((*section).to_owned()),
+        sections => Some(format!("{} sections", sections.len())),
+    }
+}
+
+/// The reference point as every control names it in a sentence: the Run
+/// control's accessibility label and the prompt that confirms a change.
+/// `27 °C`, then the model sections the run reads where a ticked file has
+/// any: `27 °C with model section ff`, `27 °C with 2 model sections`.
 pub fn reference_pvt_label(model: &crate::workbench::app_state::Model) -> String {
     let reference = model.sim_setup.reference_pvt;
     let temperature = pvt_temperature_label(
         reference.temperature_celsius,
         model.preferences.quantity_presentation_policy(),
     );
-    if reference_processes(model).is_empty() {
-        temperature
-    } else {
-        format!("{} \u{00b7} {temperature}", reference.process.short_name())
+    match model.sections_in_effect().sections().as_slice() {
+        [] => temperature,
+        [section] => format!("{temperature} with model section {section}"),
+        sections => format!("{temperature} with {} model sections", sections.len()),
     }
 }
 

@@ -24,6 +24,7 @@ mod plan_model_files;
 mod plan_outcome;
 mod run_specifications;
 mod schematic_sync;
+mod sections_in_effect;
 mod session_start;
 mod sheet_catalog;
 mod sheet_move;
@@ -147,6 +148,9 @@ pub struct Model {
     /// Which sources in the open test's design follow each stimulus, as
     /// last read, and what they were read from. Runtime only.
     pub test_followers_memo: crate::workbench::app_state::design_history::TestFollowersMemo,
+    /// The section each ticked model file of the open test runs, as last
+    /// read, and what it was read from. Runtime only.
+    sections_in_effect_memo: sections_in_effect::SectionsInEffectMemo,
     /// The pin renames each symbol's placed instances have taken since the
     /// symbol was last saved, which Revert to saved on the symbol takes back.
     /// Runtime only: a save of the symbol, or another project replacing this

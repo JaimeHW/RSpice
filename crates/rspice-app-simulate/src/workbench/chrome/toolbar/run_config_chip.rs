@@ -21,7 +21,7 @@
 use egui::{Rect, Ui, Vec2, pos2, vec2};
 use rspice_simulation_contract::run_set::{RunMode, RunSetDimensionKind};
 
-use super::{pvt_temperature_label, reference_processes};
+use super::{pvt_temperature_label, reference_processes, sections_label};
 use crate::product::{ProcessCorner, SimulationPlanId};
 use crate::state::{PreflightIssue, PreflightRemediation, TaskProgress};
 use crate::ui::theme::{self, FontWeight};
@@ -256,7 +256,10 @@ fn run_config_chip_copy(
     let opens_popover = !matches!(state, ChipState::Finding(_));
     let kept_tail = Some(SEE_RUNS).filter(|tail| summary.ends_with(tail));
     let accessibility = match state {
-        ChipState::Idle => format!("Test {title}, {summary}; {CHOOSE}"),
+        ChipState::Idle => match sections_read(model) {
+            Some(sections) => format!("Test {title}, {summary}; {sections}; {CHOOSE}"),
+            None => format!("Test {title}, {summary}; {CHOOSE}"),
+        },
         ChipState::Finding(_) => format!("{title}: {summary}; open what to change"),
         ChipState::Failed {
             run,
@@ -513,19 +516,39 @@ fn single_run(model: &Model) -> bool {
             .is_none()
 }
 
-/// The nominal point as the chip's line says it: its temperature, then its
-/// process where the nominal offers one, `27 \u{00b0}C TT`.
+/// The nominal point as the chip's line says it: its temperature, then the
+/// model sections it reads where a ticked file has any, `27 \u{00b0}C \u{00b7}
+/// ff` or `27 \u{00b0}C \u{00b7} 2 sections`.
 fn nominal_point(model: &Model) -> String {
-    let nominal = model.sim_setup.reference_pvt;
     let temperature = pvt_temperature_label(
-        nominal.temperature_celsius,
+        model.sim_setup.reference_pvt.temperature_celsius,
         model.preferences.quantity_presentation_policy(),
     );
-    if reference_processes(model).is_empty() {
-        temperature
-    } else {
-        format!("{temperature} {}", nominal.process.short_name())
+    match sections_label(model) {
+        Some(sections) => format!("{temperature} \u{00b7} {sections}"),
+        None => temperature,
     }
+}
+
+/// Each ticked model file with sections and the section a press of Run
+/// reads from it, `process.lib section ff, design.lib section typical`, as
+/// the chip's hover lists them; `None` where no ticked file has sections, or
+/// where the run set's Model section row names each point's section.
+fn sections_read(model: &Model) -> Option<String> {
+    let run_set = &model.sim_setup.run_set;
+    if run_set
+        .enabled_dimension_of(RunSetDimensionKind::ProcessSection)
+        .is_some()
+    {
+        return None;
+    }
+    let sections = model.sections_in_effect();
+    let files = sections
+        .files()
+        .iter()
+        .map(|file| format!("{} section {}", file.file, file.section))
+        .collect::<Vec<_>>();
+    (!files.is_empty()).then(|| files.join(", "))
 }
 
 /// `words` with a capital first letter, as a row's sentence starts.
@@ -1752,6 +1775,88 @@ mod tests {
             failed.accessibility.contains(rerun),
             "{}",
             failed.accessibility
+        );
+    }
+
+    /// The test's row for the file `bytes` hold, loaded into `model`'s
+    /// catalogue as `file`, with `section` chosen on the Models card.
+    fn add_file(model: &mut Model, file: &str, bytes: &[u8], section: &str) -> String {
+        let name = model
+            .model_library_manager
+            .load_library_bytes(file, bytes.to_vec(), None)
+            .expect("the sectioned file loads");
+        let mut row = model
+            .model_library_manager
+            .catalog()
+            .simulation_plan_binding(&name)
+            .expect("the file can run");
+        row.selected_corner = Some(section.to_owned());
+        model.sim_setup.model_bindings.push(row);
+        name
+    }
+
+    /// The chip, its hover and Run name the model section a press of Run
+    /// reads, as the catalogue and the test stand: none before a file has
+    /// sections, the chosen one over a file with no section named after the
+    /// nominal process, and a count where two files run different ones.
+    #[test]
+    fn the_chip_and_run_name_the_section_the_run_reads() {
+        use super::super::reference_pvt_label;
+
+        let mut model =
+            Model::session_start(PdkConfig::default(), None, restore_model_library_manager);
+        let idle =
+            |model: &Model| run_config_chip_copy(model, &modes_runs(model), &ChipState::Idle);
+        assert_eq!(idle(&model).summary, "Single run \u{00b7} 27 \u{00b0}C");
+        assert_eq!(reference_pvt_label(&model), "27 \u{00b0}C");
+
+        let process = add_file(
+            &mut model,
+            "process.lib",
+            b".lib typical\n.model nch NMOS (LEVEL=1 KP=1e-3)\n.endl typical\n\
+              .lib ff\n.model nch NMOS (LEVEL=1 KP=2e-3)\n.endl ff\n\
+              .lib ss\n.model nch NMOS (LEVEL=1 KP=5e-4)\n.endl ss\n",
+            "ff",
+        );
+        let copy = idle(&model);
+        assert_eq!(copy.summary, "Single run \u{00b7} 27 \u{00b0}C \u{00b7} ff");
+        assert!(
+            copy.accessibility
+                .contains(&format!("; {process} section ff; {CHOOSE}")),
+            "{}",
+            copy.accessibility
+        );
+        assert_eq!(
+            reference_pvt_label(&model),
+            "27 \u{00b0}C with model section ff"
+        );
+        assert!(
+            reference_processes(&model).is_empty(),
+            "a chosen section leaves the process nothing to pick"
+        );
+
+        let design = add_file(
+            &mut model,
+            "design.lib",
+            b".lib typical\n.model rd D (IS=1e-14)\n.endl typical\n\
+              .lib slow\n.model rd D (IS=1e-15)\n.endl slow\n",
+            "typical",
+        );
+        let copy = idle(&model);
+        assert_eq!(
+            copy.summary,
+            "Single run \u{00b7} 27 \u{00b0}C \u{00b7} 2 sections"
+        );
+        assert!(
+            copy.accessibility.contains(&format!(
+                "; {process} section ff, {design} section typical; {CHOOSE}"
+            )),
+            "{}",
+            copy.accessibility
+        );
+        assert_eq!(
+            reference_pvt_label(&model),
+            "27 \u{00b0}C with 2 model sections"
         );
     }
 

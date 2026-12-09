@@ -140,13 +140,17 @@ fn type_temperature(user: &mut User, text: &str) {
     key(user, egui::Key::Enter, egui::Modifiers::NONE);
 }
 
-/// The chip's line and the Run control name the nominal point alike, Run
-/// as `reference`, `TT · 27 °C`, and the chip's single run as
-/// `27 °C TT`: the process only where the nominal offers one.
-fn assert_names_reference(user: &User, reference: &str) {
-    let point = match reference.split_once(" \u{b7} ") {
-        Some((process, temperature)) => format!("{temperature} {process}"),
-        None => reference.to_owned(),
+/// The chip's line and the Run control name the nominal point alike: its
+/// temperature, and the model section the run reads where a file has one.
+/// The chip's single run says `27 °C · tt`, Run `27 °C with model section
+/// tt`.
+fn assert_names_reference(user: &User, temperature: &str, section: Option<&str>) {
+    let (point, reference) = match section {
+        Some(section) => (
+            format!("{temperature} \u{b7} {section}"),
+            format!("{temperature} with model section {section}"),
+        ),
+        None => (temperature.to_owned(), temperature.to_owned()),
     };
     let named = chip(user).0;
     assert!(
@@ -445,13 +449,14 @@ fn a_temperature_typed_in_the_popover_is_the_one_the_next_run_uses() {
 /// The process shows only where it changes what the run binds: over a
 /// library the plan leaves to the reference process, and then it offers the
 /// corners that library defines that a reference can name. A library pinned
-/// to a section binds that section at every process.
+/// to a section binds that section at every process. Whatever picks it, the
+/// chip and Run name the section the run reads.
 #[test]
 fn the_process_shows_only_where_it_changes_what_the_run_binds() {
     let mut app = RSpiceApp::test_instance();
     without_libraries(&mut app);
     let mut user = User::new(app);
-    assert_names_reference(&user, "27 \u{b0}C");
+    assert_names_reference(&user, "27 \u{b0}C", None);
     press_chip(&mut user);
     assert!(in_popover(&user, TEMPERATURE_FIELD).is_some());
     assert!(
@@ -467,11 +472,11 @@ fn the_process_shows_only_where_it_changes_what_the_run_binds() {
 
     bind_corner_library(&mut user.app);
     user.settle();
-    assert_names_reference(&user, "27 \u{b0}C");
+    assert_names_reference(&user, "27 \u{b0}C", Some("tt"));
 
     follow_the_reference(&mut user.app);
     user.settle();
-    assert_names_reference(&user, "TT \u{b7} 27 \u{b0}C");
+    assert_names_reference(&user, "27 \u{b0}C", Some("tt"));
     press_chip(&mut user);
     assert_eq!(process_sections(&mut user), ["TT", "SS"]);
     pick_process(&mut user, "SS");
@@ -479,7 +484,7 @@ fn the_process_shows_only_where_it_changes_what_the_run_binds() {
     let reference = user.app.state.model.sim_setup.reference_pvt;
     assert_eq!(reference.process, ProcessCorner::SS);
     assert_eq!(reference.temperature_celsius, 27.0);
-    assert_names_reference(&user, "SS \u{b7} 27 \u{b0}C");
+    assert_names_reference(&user, "27 \u{b0}C", Some("ss"));
 }
 
 /// A temperature the reference refuses, or words that are none, leave the

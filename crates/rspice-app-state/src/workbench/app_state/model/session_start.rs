@@ -68,6 +68,7 @@ impl Model {
             held_projection: Default::default(),
             stimulus_uses_memo: Default::default(),
             test_followers_memo: Default::default(),
+            sections_in_effect_memo: Default::default(),
             unsaved_pin_renames: Default::default(),
             symbol_rewired_sheets: Default::default(),
             symbol_in_place_layout: None,
