@@ -35,7 +35,7 @@ pub fn standalone_connection_authority_with_directive(
     manager
         .seal_execution_sources()
         .unwrap()
-        .reference_model_library_veriloga_authority(crate::product::ProcessCorner::TT)
+        .reference_model_library_veriloga_authority()
         .map(|authority| authority.expect("the library carries Verilog-A"))
 }
 

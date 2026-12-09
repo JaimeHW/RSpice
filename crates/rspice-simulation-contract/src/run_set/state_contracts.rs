@@ -1,7 +1,5 @@
 //! Persisted run-set forecast, transaction evidence, and nominal reference.
 
-use rspice_vocabulary::product::ProcessCorner;
-
 /// What the composed space costs, exactly.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct RunSetForecast {
@@ -71,18 +69,17 @@ pub struct RunSetReceipt {
 /// the executor can run; it resolves to this, so an undeclared axis means "the
 /// plan's reference value" rather than a constant this module invented. It is
 /// the same point the workbench chrome selects and the solver's `TEMP` option
-/// carries — `ReferencePvtPoint` is this type, not a copy of it.
+/// carries — `ReferencePvtPoint` is this type, not a copy of it. The model
+/// sections it reads are the ones the test chooses on its Models card.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReferencePoint {
-    pub process: ProcessCorner,
     pub temperature_celsius: f64,
 }
 
 impl Default for ReferencePoint {
     fn default() -> Self {
         Self {
-            process: ProcessCorner::TT,
             temperature_celsius: 27.0,
         }
     }

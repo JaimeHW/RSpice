@@ -306,7 +306,7 @@ fn browser_bundle_retains_native_spectre_ahdl_dependency_without_parsing_it_as_s
         .seal_execution_sources()
         .expect("retained AHDL edge seals as part of the source closure");
     let authority = sealed
-        .reference_model_library_veriloga_authority(crate::product::ProcessCorner::TT)
+        .reference_model_library_veriloga_authority()
         .expect("sealed AHDL authority is valid")
         .expect("AHDL authority is present");
     assert_eq!(authority.roots().len(), 1);
@@ -363,7 +363,7 @@ fn native_spectre_import_captures_transitive_veriloga_preprocessor_dependencies(
         .seal_execution_sources()
         .expect("native AHDL closure seals");
     let authority = sealed
-        .reference_model_library_veriloga_authority(crate::product::ProcessCorner::TT)
+        .reference_model_library_veriloga_authority()
         .expect("native authority is valid")
         .expect("native authority is present");
     let runtimes =
@@ -420,7 +420,7 @@ fn a_definition_the_import_skipped_never_reaches_the_run() {
     assert_eq!(skipped, [("DBROKEN", Some(2)), ("HALF", Some(8))]);
 
     let cards = manager
-        .reference_process_model_cards(crate::product::ProcessCorner::TT)
+        .reference_model_cards()
         .expect("the library materializes without its skipped definitions")
         .join("\n");
     assert!(
@@ -459,7 +459,7 @@ fn scs_import_requires_and_executes_only_the_explicit_spice_interoperability_pro
     let cards = manager
         .seal_execution_sources()
         .expect("qualified interop source seals")
-        .reference_model_execution_plan(crate::product::ProcessCorner::TT)
+        .reference_model_execution_plan()
         .expect("qualified interop source materializes")
         .model_cards()
         .join("\n");
@@ -609,11 +609,11 @@ fn loaded_sections_resolve_to_exact_reference_and_corner_bindings() {
         |section: &str| crate::product::ModelSections::chosen().with(&name, &[section.to_owned()]);
 
     let reference = manager
-        .reference_process_model_cards(crate::product::ProcessCorner::TT)
+        .reference_model_cards()
         .expect("selected TT binding exists");
     // A run set's row of the file names each point's section.
     let bindings = manager
-        .corner_model_bindings(CornerProcess::TT, &[reads("TT"), reads("FF")])
+        .corner_model_bindings(&[reads("TT"), reads("FF")])
         .expect("TT and FF bindings exist");
 
     assert_eq!(reference.len(), 1);
@@ -632,7 +632,7 @@ fn loaded_sections_resolve_to_exact_reference_and_corner_bindings() {
     assert!(bindings[1].materialized_model_cards.contains("KP=2e-3"));
 
     let error = manager
-        .corner_model_bindings(CornerProcess::TT, &[reads("SS")])
+        .corner_model_bindings(&[reads("SS")])
         .expect_err("undefined SS section must fail closed");
     assert!(error.contains("has no section 'SS'"), "{error}");
     fs::remove_dir_all(directory).expect("remove model fixture directory");
@@ -649,7 +649,7 @@ fn nominal_execution_plan_honors_the_published_library_corner() {
     let tt_plan = manager
         .seal_execution_sources()
         .expect("seal TT selection")
-        .reference_model_execution_plan(crate::product::ProcessCorner::TT)
+        .reference_model_execution_plan()
         .expect("build exact TT execution plan");
     assert_eq!(
         tt_plan.selected_library_corners(),
@@ -666,7 +666,7 @@ fn nominal_execution_plan_honors_the_published_library_corner() {
     let ff_plan = manager
         .seal_execution_sources()
         .expect("seal FF selection")
-        .reference_model_execution_plan(crate::product::ProcessCorner::TT)
+        .reference_model_execution_plan()
         .expect("build exact FF execution plan for the nominal run");
 
     assert_eq!(
@@ -703,7 +703,7 @@ fn a_tests_section_choice_leaves_the_file_as_it_was() {
     let plan = manager
         .seal_execution_sources_for_plan(&[choice])
         .expect("seal the plan-owned selection")
-        .reference_model_execution_plan(crate::product::ProcessCorner::TT)
+        .reference_model_execution_plan()
         .expect("materialize the plan-owned FF section");
 
     assert_eq!(
@@ -743,7 +743,7 @@ fn files_are_read_in_the_projects_order() {
     let plan = manager
         .seal_execution_sources_for_plan(&[])
         .expect("seal in the project's order")
-        .reference_model_execution_plan(crate::product::ProcessCorner::TT)
+        .reference_model_execution_plan()
         .expect("materialize explicit precedence");
     let names = plan
         .selected_library_corners()
@@ -758,7 +758,7 @@ fn files_are_read_in_the_projects_order() {
     let plan = manager
         .seal_execution_sources_for_plan(&[])
         .expect("seal in the new order")
-        .reference_model_execution_plan(crate::product::ProcessCorner::TT)
+        .reference_model_execution_plan()
         .expect("materialize the new order");
     assert!(plan.model_cards()[0].contains("a_device"));
 }
@@ -796,7 +796,7 @@ fn a_project_model_named_like_a_file_model_is_the_one_a_run_reads() {
     let cards = manager
         .seal_execution_sources_for_plan(&[])
         .expect("both sources seal")
-        .reference_model_execution_plan(crate::product::ProcessCorner::TT)
+        .reference_model_execution_plan()
         .expect("a name defined twice runs")
         .model_cards()
         .join("\n")
@@ -838,7 +838,7 @@ fn a_model_two_files_define_runs_the_card_of_the_first_file_the_test_reads() {
         let plan = manager
             .seal_execution_sources_for_plan(&[])
             .expect("both files seal")
-            .reference_model_execution_plan(crate::product::ProcessCorner::TT)
+            .reference_model_execution_plan()
             .expect("a name defined twice runs");
         let cards = plan.model_cards().join("\n");
         let parsed = rspice_core::netlist::parse_netlist(&format!("cards\n{cards}\n.end\n"))
@@ -886,7 +886,7 @@ e1 out 0 in 0 9
     let plan = manager
         .seal_execution_sources_for_plan(&[])
         .expect("the subcircuit sources seal")
-        .reference_model_execution_plan(crate::product::ProcessCorner::TT)
+        .reference_model_execution_plan()
         .expect("a subcircuit defined twice runs");
     let cards = plan.model_cards().join("\n");
 
@@ -914,7 +914,7 @@ fn durable_validation_receipt_is_bound_to_revision_plan_catalog_and_sources() {
     let plan = manager
         .seal_execution_sources()
         .expect("seal fixture")
-        .reference_model_execution_plan(crate::product::ProcessCorner::TT)
+        .reference_model_execution_plan()
         .expect("build validation plan");
     let expected_source_count = manager.model_validation_source_identity().0;
     let receipt = manager
@@ -1009,7 +1009,7 @@ fn explicit_refresh_atomically_accepts_new_source_closure() {
         )
         .expect("replace source content");
     let cards = manager
-        .reference_process_model_cards(crate::product::ProcessCorner::TT)
+        .reference_model_cards()
         .expect("a linked file is read as it is now");
     assert!(cards.join("\n").contains("KP=7e-3"), "{cards:?}");
 
@@ -1029,7 +1029,7 @@ fn explicit_refresh_atomically_accepts_new_source_closure() {
             .expect("current source digest computes")
     );
     manager
-        .reference_process_model_cards(crate::product::ProcessCorner::TT)
+        .reference_model_cards()
         .expect("refreshed source binds");
 
     fs::remove_dir_all(directory).expect("remove model fixture directory");
@@ -1069,7 +1069,7 @@ fn transitive_include_change_blocks_until_explicit_refresh() {
     fs::write(&dependency, ".model included_nch NMOS (LEVEL=1 KP=9e-3)\n")
         .expect("change only included source");
     let cards = manager
-        .reference_process_model_cards(crate::product::ProcessCorner::TT)
+        .reference_model_cards()
         .expect("a changed include is read as it is now");
     assert!(cards.join("\n").contains("KP=9e-3"), "{cards:?}");
     let changed = manager
@@ -1092,7 +1092,7 @@ fn transitive_include_change_blocks_until_explicit_refresh() {
         .source_closure;
     assert_ne!(refreshed, &accepted);
     manager
-        .reference_process_model_cards(crate::product::ProcessCorner::TT)
+        .reference_model_cards()
         .expect("refreshed transitive source binds");
 
     fs::remove_dir_all(directory).expect("remove model fixture directory");
@@ -1200,7 +1200,7 @@ fn sealed_snapshot_survives_mutation_and_deletion_without_reopening_sources() {
     fs::remove_file(&path).expect("delete root after sealing");
 
     let cards = snapshot
-        .reference_process_model_cards(crate::product::ProcessCorner::TT)
+        .reference_model_cards()
         .expect("materialization uses only sealed bytes");
     let cards = cards.join("\n");
     assert!(cards.contains("KP=1e-3"), "{cards}");
@@ -1210,7 +1210,7 @@ fn sealed_snapshot_survives_mutation_and_deletion_without_reopening_sources() {
         .expect("self-contained sealed cards parse without source files");
 
     let fresh_error = manager
-        .reference_process_model_cards(crate::product::ProcessCorner::TT)
+        .reference_model_cards()
         .expect_err("a new run snapshot must reject the changed/deleted closure");
     assert!(
         fresh_error.contains("changed") || fresh_error.contains("unavailable"),
@@ -1238,7 +1238,7 @@ fn existing_dependency_without_authenticated_edge_is_rejected() {
         .clear();
 
     let error = manager
-        .reference_process_model_cards(crate::product::ProcessCorner::TT)
+        .reference_model_cards()
         .expect_err("filesystem presence must not substitute for a missing edge");
     assert!(
         error.contains("no authenticated resolution edge"),
@@ -1319,7 +1319,7 @@ fn captured_search_precedence_is_frozen_in_the_run_snapshot() {
     fs::remove_file(&local).expect("remove original local winner");
 
     let cards = snapshot
-        .reference_process_model_cards(crate::product::ProcessCorner::TT)
+        .reference_model_cards()
         .expect("snapshot retains captured local winner")
         .join("\n");
     assert!(cards.contains("local_n"), "{cards}");
@@ -1355,7 +1355,7 @@ fn raw_byte_digest_and_supported_encoding_decode_share_one_read() {
         crate::product::ContentDigest::from_bytes(Sha256::digest(&bytes).into())
     );
     let cards = manager
-        .reference_process_model_cards(crate::product::ProcessCorner::TT)
+        .reference_model_cards()
         .expect("verified raw bytes decode from memory")
         .join("\n");
     assert!(cards.contains("utf16_n"), "{cards}");
@@ -1531,7 +1531,7 @@ fn complete_project_revision_publishes_sections_and_executes_selected_corner() {
     );
 
     let cards = manager
-        .reference_process_model_cards(crate::product::ProcessCorner::TT)
+        .reference_model_cards()
         .expect("materialize retained TT section")
         .join("\n");
     assert!(cards.contains("VTH0=0.49"), "{cards}");
@@ -1587,7 +1587,7 @@ fn persisted_symlink_edge_survives_alias_removal_after_sealing() {
         .expect("seal symlink target bytes");
     fs::remove_file(&alias).expect("remove alias after sealing");
     let cards = snapshot
-        .reference_process_model_cards(crate::product::ProcessCorner::TT)
+        .reference_model_cards()
         .expect("authenticated edge no longer needs symlink")
         .join("\n");
     assert!(cards.contains("symlink_n"), "{cards}");

@@ -21,10 +21,10 @@ use rspice_results::specification::PreparedSpecificationPolicy;
 use rspice_simulation_contract::analysis_spec::AnalysisSpec;
 use rspice_simulation_contract::numeric_override::AnalysisNumericOverride;
 use rspice_simulation_contract::run_set::{RunSetDimensionKind, RunSetState, RunSetTargets};
+use rspice_vocabulary::product::ModelSections;
 use rspice_vocabulary::product::{
     AnalysisInstanceId, ContentDigest, ObjectRevision, SimulationPlanId,
 };
-use rspice_vocabulary::product::{ModelSections, ProcessCorner};
 // The receipt's source domain is named by `snapshot/run_receipt.rs`; the
 // snapshot suite reaches it through this module's glob.
 #[cfg(test)]
@@ -1139,7 +1139,6 @@ pub(crate) struct SnapshotParts {
     pub(crate) project_revision: u64,
     pub(crate) topology_revision: u64,
     pub(crate) source_digest: ContentDigest,
-    pub(crate) reference_process: ProcessCorner,
     pub(crate) reference_temperature_celsius: f64,
     /// Global Studio Run Set. Manual decks retain their authored `.step`,
     /// `.temp`, and corner directives and therefore leave this absent.
@@ -1519,7 +1518,6 @@ impl PreparedRunSnapshot {
                 &parts.tasks,
                 &pvt_points,
                 parts.run_set.as_ref(),
-                parts.reference_process,
                 parts.reference_temperature_celsius,
             )?;
             expand_global_run_set_tasks(

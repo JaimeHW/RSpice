@@ -492,7 +492,6 @@ fn the_nominal_point_is_a_swept_one_never_a_corners() {
     let nominal = nominal_point_key(
         &points,
         ReferencePoint {
-            process: rspice_vocabulary::product::ProcessCorner::TT,
             temperature_celsius: 27.0,
         },
     );

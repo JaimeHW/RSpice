@@ -10,7 +10,7 @@ use rspice_core::netlist::{
 };
 use rspice_core::{ResourceKind, ResourceLimitError, ResourceLimits};
 use rspice_simulation_contract::saved_output::SavedOutput;
-use rspice_vocabulary::product::{ObjectRevision, ProcessCorner};
+use rspice_vocabulary::product::ObjectRevision;
 
 use super::{
     ExecutionTargetCapabilities, HeadlessTaskRequest, PreparedRunSnapshot, PreparedTask,
@@ -54,7 +54,6 @@ pub struct HeadlessRunInput<'a> {
     pub resolver: HeadlessSourceResolver,
     pub source_revision: ObjectRevision,
     pub tasks: Vec<HeadlessTaskRequest>,
-    pub reference_process: ProcessCorner,
     pub reference_temperature_celsius: f64,
     pub veriloga_runtimes: PreparedVerilogARuntimeSet,
     /// The sealed directive for each HDL source line an included file
@@ -89,7 +88,6 @@ impl<'a> HeadlessRunInput<'a> {
             resolver: HeadlessSourceResolver::Sealed(SealedSourceBundle::default()),
             source_revision: ObjectRevision::INITIAL,
             tasks,
-            reference_process: ProcessCorner::TT,
             reference_temperature_celsius: 27.0,
             veriloga_runtimes: PreparedVerilogARuntimeSet::default(),
             included_hdl_lines: BTreeMap::new(),
@@ -354,7 +352,6 @@ pub fn prepare_headless_run(
             project_revision: input.source_revision.get(),
             topology_revision: 0,
             source_digest,
-            reference_process: input.reference_process,
             reference_temperature_celsius: input.reference_temperature_celsius,
             run_set: None,
             tasks,

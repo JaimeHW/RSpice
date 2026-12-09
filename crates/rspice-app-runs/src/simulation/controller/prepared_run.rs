@@ -746,7 +746,7 @@ impl SimulationController {
         }
         let model_library_veriloga = deck
             .sealed_models
-            .reference_model_library_veriloga_authority(model.sim_setup.reference_pvt.process)
+            .reference_model_library_veriloga_authority()
             .map_err(|error| PreparationError::new(PreparationStage::ModelBindings, error))?
             .map(|authority| rspice_simulation::veriloga::model_library_veriloga_files(&authority))
             .transpose()
@@ -867,9 +867,8 @@ impl SimulationController {
         // frame, and a PDK model's compile takes seconds. The compile starts
         // here, off the frame, so the frame that validates a manual deck or
         // queues a campaign reads the runtimes rather than compiling them.
-        let process = model.sim_setup.reference_pvt.process;
-        rspice_simulation::project_veriloga::external_runtimes::warm(&sealed_models, process);
-        for name in external_veriloga_source_names(&sealed_models, process)? {
+        rspice_simulation::project_veriloga::external_runtimes::warm(&sealed_models);
+        for name in external_veriloga_source_names(&sealed_models)? {
             rspice_simulation::netlist_preparation::append_project_veriloga_directive(
                 &mut source,
                 &name.source_key,
@@ -1527,19 +1526,18 @@ pub fn design_inspection_input_digest(model: &Model) -> crate::product::ContentD
     );
     let model_library_identity = model.model_library_manager.design_inspection_catalog_key();
     let material = format!(
-        "{}\0{}\0{}\0{}\0{}\0{:?}\0{}\0{}\0{}",
+        "{}\0{}\0{}\0{}\0{}\0{}\0{}\0{}",
         model.design_execution_epoch,
         model.workspace.content.project.revision().get(),
         model.plan_root_reference().key(),
         model.workspace.content.active_view.key(),
         plan_identity,
-        model.sim_setup.reference_pvt.process,
         model.sim_setup.reference_pvt.temperature_celsius,
         model.sim_setup.options_block(),
         model_library_identity,
     );
     content_digest(
-        "rspice.analysis-independent-design-inspection/v2",
+        "rspice.analysis-independent-design-inspection/v3",
         material.as_bytes(),
     )
 }

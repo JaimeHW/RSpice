@@ -170,8 +170,7 @@ fn process_file(
 
 /// `ff`, chosen on Simulate's Models card over a file with no `tt` section,
 /// is what runs: in a single run, and at each point of a run set of two
-/// temperatures. Neither asks the file for a section named after the
-/// nominal process, so neither is refused.
+/// temperatures. A file with sections and none chosen is refused by name.
 #[test]
 fn the_chosen_section_runs_once_and_at_every_point_of_a_run_set() {
     use rspice_simulation_contract::corner_config::CornerBaseAnalysis;
@@ -193,7 +192,7 @@ fn the_chosen_section_runs_once_and_at_every_point_of_a_run_set() {
     };
 
     let cards = sealed
-        .reference_model_execution_plan(reference.process)
+        .reference_model_execution_plan()
         .expect("a single run binds the chosen section")
         .model_cards();
     let deck = crate::analysis_preparation::apply_reference_model_bindings_to_netlist(DECK, &cards);
@@ -211,12 +210,8 @@ fn the_chosen_section_runs_once_and_at_every_point_of_a_run_set() {
         let points = run_set
             .to_corner_config(CornerBaseAnalysis::Op, reference)
             .expect("the run set states its points");
-        let contract = crate::analysis_preparation::corner_run_config_from_dialog(
-            &points,
-            &sealed,
-            reference.process,
-        )
-        .unwrap_or_else(|error| panic!("the run is refused: {error}"));
+        let contract = crate::analysis_preparation::corner_run_config_from_dialog(&points, &sealed)
+            .unwrap_or_else(|error| panic!("the run is refused: {error}"));
         for sections in &contract.section_sets {
             let point = crate::netlist_preparation::materialize_corner_process_source(
                 &deck,
@@ -228,14 +223,10 @@ fn the_chosen_section_runs_once_and_at_every_point_of_a_run_set() {
             assert!(reads_ff(&point), "{point}");
         }
         let runtimes =
-            crate::project_veriloga::preparation::prepared_model_library_veriloga_runtimes(
-                &sealed,
-                reference.process,
-            )
-            .expect("the single run's Verilog-A prepares");
+            crate::project_veriloga::preparation::prepared_model_library_veriloga_runtimes(&sealed)
+                .expect("the single run's Verilog-A prepares");
         crate::project_veriloga::preparation::prepared_corner_veriloga_runtimes(
             &sealed,
-            reference.process,
             &runtimes,
             contract.section_sets.iter().cloned(),
         )
@@ -258,12 +249,8 @@ fn the_chosen_section_runs_once_and_at_every_point_of_a_run_set() {
     let points = by_row
         .to_corner_config(CornerBaseAnalysis::Op, reference)
         .expect("the run set states its points");
-    let contract = crate::analysis_preparation::corner_run_config_from_dialog(
-        &points,
-        &sealed,
-        reference.process,
-    )
-    .unwrap_or_else(|error| panic!("the row's sections are refused: {error}"));
+    let contract = crate::analysis_preparation::corner_run_config_from_dialog(&points, &sealed)
+        .unwrap_or_else(|error| panic!("the row's sections are refused: {error}"));
     for (section, card) in [("ff", "KP=2e-3"), ("ss", "KP=5e-4")] {
         let sections = rspice_vocabulary::product::ModelSections::chosen()
             .with(&rows[0].file, &[section.to_owned()]);
@@ -276,6 +263,20 @@ fn the_chosen_section_runs_once_and_at_every_point_of_a_run_set() {
         .unwrap_or_else(|error| panic!("a point's deck is refused: {error}"));
         assert!(point.contains(card), "{point}");
     }
+
+    // With no section chosen, the single run is refused by the file's name
+    // rather than read at a section named after a process.
+    let (catalog, rows) = process_file(None);
+    let unchosen = seal_plan_execution_sources(
+        &catalog,
+        &rows,
+        rspice_model_library::NamedModelSources::new(),
+    )
+    .expect("the test's file seals");
+    let refusal = unchosen
+        .reference_model_execution_plan()
+        .expect_err("a file with sections and none chosen is refused");
+    assert_eq!(refusal, format!("Choose a section for {}", rows[0].file));
 }
 
 /// A second file, `design.lib`, whose sections are `typical` and `slow`.
@@ -307,13 +308,10 @@ fn with_design_file(
 }
 
 /// The sections the toolbar names are the ones the run reads: the chosen
-/// one, each file's where files differ, the one the nominal process names
-/// where a row chose none, and none for a file without sections or a row
-/// left out of the run.
+/// one, each file's where files differ, and none for a file whose row chose
+/// none, a file without sections or a row left out of the run.
 #[test]
 fn sections_in_effect_names_what_each_ticked_file_runs() {
-    use rspice_vocabulary::product::ProcessCorner as Process;
-
     let names = |sections: &SectionsInEffect| {
         sections
             .files()
@@ -323,35 +321,27 @@ fn sections_in_effect_names_what_each_ticked_file_runs() {
     };
 
     let (catalog, rows) = process_file(Some("ff"));
-    let chosen = sections_in_effect(&rows, Process::TT, &catalog);
+    let chosen = sections_in_effect(&rows, &catalog);
     assert_eq!(names(&chosen), ["process ff"]);
     assert_eq!(chosen.sections(), ["ff"]);
-    assert!(!chosen.left_to_the_process());
-    assert!(chosen.runs_at(Process::TT), "the chosen section runs at TT");
 
     let (mut catalog, mut rows) = process_file(Some("ff"));
     with_design_file(&mut catalog, &mut rows, Some("typical"));
-    let two = sections_in_effect(&rows, Process::TT, &catalog);
+    let two = sections_in_effect(&rows, &catalog);
     assert_eq!(names(&two), ["process ff", "design typical"]);
     assert_eq!(two.sections(), ["ff", "typical"]);
     rows[1].enabled = false;
-    let ticked = sections_in_effect(&rows, Process::TT, &catalog);
+    let ticked = sections_in_effect(&rows, &catalog);
     assert_eq!(
         names(&ticked),
         ["process ff"],
         "an unticked file runs nothing"
     );
 
-    // Left to the process: TT finds no section, so the run is refused and no
-    // section is named; FF and SS each find one.
+    // No section chosen: the run is refused, and no section is named.
     let (catalog, rows) = process_file(None);
-    let automatic = sections_in_effect(&rows, Process::TT, &catalog);
-    assert!(automatic.files().is_empty());
-    assert!(automatic.left_to_the_process());
-    assert!(!automatic.runs_at(Process::TT));
-    assert!(automatic.runs_at(Process::FF) && automatic.runs_at(Process::SS));
-    let fast = sections_in_effect(&rows, Process::FF, &catalog);
-    assert_eq!(names(&fast), ["process ff"]);
+    let unchosen = sections_in_effect(&rows, &catalog);
+    assert!(unchosen.files().is_empty());
 
     let (_, plain) = crate::model_import::import_project_source_bundle(
         "opamp.lib",
@@ -364,14 +354,12 @@ fn sections_in_effect_names_what_each_ticked_file_runs() {
     let name = plain.name.clone();
     catalog.add_library(plain);
     let rows = vec![rspice_model_library::ModelFileChoice::unchosen(&name)];
-    let none = sections_in_effect(&rows, Process::TT, &catalog);
+    let none = sections_in_effect(&rows, &catalog);
     assert!(none.files().is_empty() && none.sections().is_empty());
-    assert!(!none.left_to_the_process());
-    assert!(none.runs_at(Process::TT));
 
-    // Beside a file with sections, a file with none is read whole at every
-    // process, so it stops none of the processes the other file runs at.
-    let (mut both, mut choices) = process_file(None);
+    // Beside a file with sections, a file with none is read whole and names
+    // no section of its own.
+    let (mut both, mut choices) = process_file(Some("ff"));
     both.add_library(
         catalog
             .get_library(&name)
@@ -379,10 +367,8 @@ fn sections_in_effect_names_what_each_ticked_file_runs() {
             .clone(),
     );
     choices.push(rspice_model_library::ModelFileChoice::unchosen(&name));
-    let fast = sections_in_effect(&choices, Process::FF, &both);
+    let fast = sections_in_effect(&choices, &both);
     assert_eq!(names(&fast), ["process ff"]);
-    assert!(fast.runs_at(Process::FF) && fast.runs_at(Process::SS));
-    assert!(!fast.runs_at(Process::TT), "the sectioned file has no tt");
 }
 
 #[test]

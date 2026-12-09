@@ -2,7 +2,6 @@
 
 mod identity;
 mod model_sections;
-mod process_corner;
 
 pub use identity::{
     AnalysisInstanceId, ContentDigest, DatasetBinding, DatasetId, DerivedAnalysisIdentity,
@@ -12,4 +11,3 @@ pub use identity::{
     short_identity,
 };
 pub use model_sections::{FileSections, ModelSections};
-pub use process_corner::ProcessCorner;

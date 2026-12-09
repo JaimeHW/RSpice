@@ -25,7 +25,7 @@ impl Clone for SectionsInEffectMemo {
 
 impl Model {
     /// The section each ticked model file of the open test runs at the
-    /// nominal point, as the run decides it.
+    /// nominal point: the one the test chooses of it.
     pub fn sections_in_effect(&self) -> Arc<SectionsInEffect> {
         let key = [
             self.model_library_manager.content_stamp()[0],
@@ -38,7 +38,6 @@ impl Model {
         }
         let sections = Arc::new(sections_in_effect(
             &self.sim_setup.model_file_choices,
-            self.sim_setup.reference_pvt.process,
             self.model_library_manager.catalog(),
         ));
         *self.sections_in_effect_memo.0.borrow_mut() = Some((key, Arc::clone(&sections)));

@@ -4,7 +4,7 @@ use super::*;
 use crate::analysis_kind::AnalysisKind;
 use crate::analysis_run_at::AnalysisRunAt;
 use crate::corner_config::CornerBaseAnalysis;
-use rspice_vocabulary::product::{ModelSections, ProcessCorner};
+use rspice_vocabulary::product::ModelSections;
 
 /// The sections a point reads that names `section` of the fixture's model
 /// file.
@@ -14,7 +14,6 @@ fn reads(section: &str) -> ModelSections {
 
 fn reference() -> ReferencePoint {
     ReferencePoint {
-        process: ProcessCorner::TT,
         temperature_celsius: 27.0,
     }
 }
@@ -799,7 +798,6 @@ fn an_undeclared_axis_resolves_to_the_plan_reference_rather_than_a_constant() {
         .to_corner_config(
             CornerBaseAnalysis::Op,
             ReferencePoint {
-                process: ProcessCorner::FF,
                 temperature_celsius: -55.0,
             },
         )

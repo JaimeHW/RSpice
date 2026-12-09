@@ -830,37 +830,6 @@ pub fn pvt_temperature_label(
         .replace('-', "−")
 }
 
-/// The processes a reference can name, fast to slow, as a corner table
-/// orders them.
-const REFERENCE_PROCESSES: [crate::product::ProcessCorner; 5] = [
-    crate::product::ProcessCorner::FF,
-    crate::product::ProcessCorner::FS,
-    crate::product::ProcessCorner::TT,
-    crate::product::ProcessCorner::SF,
-    crate::product::ProcessCorner::SS,
-];
-
-/// The processes the reference offers, fast to slow: each one the run binds
-/// its models at, and the current one, which stays offered whatever the run
-/// makes of it. Empty where the process is no choice: no ticked model file
-/// leaves its section to it, and the run binds at the current one.
-///
-/// What the run binds is read through the decision the run's own binding
-/// takes, so the reference never offers a process the run refuses.
-pub fn reference_processes(
-    model: &crate::workbench::app_state::Model,
-) -> Vec<crate::product::ProcessCorner> {
-    let current = model.sim_setup.reference_pvt.process;
-    let sections = model.sections_in_effect();
-    if !sections.left_to_the_process() && sections.runs_at(current) {
-        return Vec::new();
-    }
-    REFERENCE_PROCESSES
-        .into_iter()
-        .filter(|process| *process == current || sections.runs_at(*process))
-        .collect()
-}
-
 /// The model sections the nominal point reads, as the toolbar names them:
 /// the one section every ticked file runs, `ff`, or how many where files run
 /// different ones, `2 sections`. `None` where no ticked file has sections.

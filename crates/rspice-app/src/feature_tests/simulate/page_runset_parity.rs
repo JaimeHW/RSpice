@@ -278,7 +278,7 @@ fn put_the_reference_on_a_declared_temperature(state: &mut AppState) {
     state
         .model
         .sim_setup
-        .set_reference_pvt(rspice_app_state::product::ProcessCorner::TT, 25.0)
+        .set_reference_pvt(25.0)
         .expect("25 °C is a valid reference temperature");
 }
 

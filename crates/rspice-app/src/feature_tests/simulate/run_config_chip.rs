@@ -13,7 +13,7 @@ use rspice_app_simulate::workbench::simulate::commands::SimulateCommand;
 use rspice_app_simulate::workbench::surfaces::simulate::page_models::{
     ModelFileAction, apply_model_file_action,
 };
-use rspice_app_state::product::{AnalysisInstanceId, ProcessCorner};
+use rspice_app_state::product::AnalysisInstanceId;
 use rspice_app_state::state::SimulationPage;
 use rspice_app_state::workbench::workspace::Workspace;
 use rspice_app_workbench::workbench::state::DesignDockPage;
@@ -25,7 +25,6 @@ const CHIP_TAIL: &str =
 /// The popover's foot, there while it is open.
 const EDIT_SETUP: &str = "Edit setup";
 const TEMPERATURE_FIELD: &str = "Nominal temperature in \u{b0}C";
-const PROCESS_FIELD: &str = "Nominal process";
 
 /// The chip's name in the last frame, and where it was drawn.
 fn chip(user: &User) -> (String, egui::Rect) {
@@ -170,50 +169,6 @@ fn assert_names_reference(user: &User, temperature: &str, section: Option<&str>)
     );
 }
 
-/// The sections the Process select lists, in its order, read from its list
-/// opened and closed again.
-fn process_sections(user: &mut User) -> Vec<String> {
-    let select = in_popover(user, PROCESS_FIELD).expect("the popover offers the process");
-    click_at(user, select);
-    // The list drops from the select's foot, its rows inset by its frame.
-    let under = |rect: &egui::Rect| {
-        rect.top() >= select.bottom() - 1.0 && (rect.left() - select.left()).abs() <= 16.0
-    };
-    let mut listed: Vec<(f32, String)> = user
-        .named
-        .iter()
-        .filter(|(name, rect)| {
-            under(rect) && ["FF", "FS", "TT", "SF", "SS"].contains(&name.as_str())
-        })
-        .map(|(name, rect)| (rect.top(), name.clone()))
-        .collect();
-    assert!(
-        !listed.is_empty(),
-        "the select lists the sections: {:?}",
-        user.named
-    );
-    listed.sort_by(|a, b| a.0.total_cmp(&b.0));
-    click_at(user, select);
-    listed.into_iter().map(|(_, name)| name).collect()
-}
-
-/// Pick `section` in the Process select: open its list, press the section.
-fn pick_process(user: &mut User, section: &str) {
-    let select = in_popover(user, PROCESS_FIELD).expect("the popover offers the process");
-    click_at(user, select);
-    let option = user
-        .named
-        .iter()
-        .find(|(name, rect)| {
-            name == section
-                && rect.top() >= select.bottom() - 1.0
-                && (rect.left() - select.left()).abs() <= 16.0
-        })
-        .map(|(_, rect)| *rect)
-        .unwrap_or_else(|| panic!("the list offers {section}: {:?}", user.named));
-    click_at(user, option);
-}
-
 /// The model libraries the project holds, none left.
 fn without_libraries(app: &mut RSpiceApp) {
     let manager = &mut app.state.model.model_library_manager;
@@ -227,9 +182,8 @@ fn without_libraries(app: &mut RSpiceApp) {
     }
 }
 
-/// A library whose `.lib` sections are the typical and slow corners and one
-/// whose name is none of the five a reference can name, in the project, so
-/// every test reads it, and read by the active test under typical.
+/// A library whose `.lib` sections are `tt`, `ss` and `hot_typical`, in the
+/// project, so every test reads it, and read by the active test under `tt`.
 fn bind_corner_library(app: &mut RSpiceApp) {
     app.state
         .model
@@ -252,14 +206,13 @@ fn bind_corner_library(app: &mut RSpiceApp) {
     );
 }
 
-/// The active plan's first library left to the reference process, as the
-/// Models page's Automatic choice leaves it.
-fn follow_the_reference(app: &mut RSpiceApp) {
+/// The active plan's first library read at `section`, or at none.
+fn choose_section(app: &mut RSpiceApp, section: Option<&str>) {
     apply_model_file_action(
         &mut crate::workbench::features::cx(app),
         ModelFileAction::SetCorner {
             index: 0,
-            corner: None,
+            corner: section.map(str::to_owned),
         },
     );
 }
@@ -449,23 +402,19 @@ fn a_temperature_typed_in_the_popover_is_the_one_the_next_run_uses() {
     assert!(chip(&user).0.contains("85 \u{b0}C."), "{}", chip(&user).0);
 }
 
-/// The process shows only where it changes what the run binds: over a
-/// library the plan leaves to the reference process, and then it offers the
-/// corners that library defines that a reference can name. A library pinned
-/// to a section binds that section at every process. Whatever picks it, the
-/// chip and Run name the section the run reads.
+/// The nominal point is a temperature: the popover's Nominal section has
+/// the temperature alone, and the section a file is read at is the one
+/// chosen on the test's Models page, which the chip and Run name. A file
+/// with sections and none chosen names none: the run is refused until one
+/// is chosen.
 #[test]
-fn the_process_shows_only_where_it_changes_what_the_run_binds() {
+fn the_nominal_point_reads_the_section_the_test_chooses() {
     let mut app = RSpiceApp::test_instance();
     without_libraries(&mut app);
     let mut user = User::new(app);
     assert_names_reference(&user, "27 \u{b0}C", None);
     press_chip(&mut user);
     assert!(in_popover(&user, TEMPERATURE_FIELD).is_some());
-    assert!(
-        in_popover(&user, PROCESS_FIELD).is_none(),
-        "no process to pick"
-    );
     assert!(
         in_popover(&user, "Table columns: Nominal").is_some(),
         "the Nominal head stands over the temperature alone: {:?}",
@@ -477,17 +426,22 @@ fn the_process_shows_only_where_it_changes_what_the_run_binds() {
     user.settle();
     assert_names_reference(&user, "27 \u{b0}C", Some("tt"));
 
-    follow_the_reference(&mut user.app);
+    choose_section(&mut user.app, Some("ss"));
     user.settle();
-    assert_names_reference(&user, "27 \u{b0}C", Some("tt"));
-    press_chip(&mut user);
-    assert_eq!(process_sections(&mut user), ["TT", "SS"]);
-    pick_process(&mut user, "SS");
-
-    let reference = user.app.state.model.sim_setup.reference_pvt;
-    assert_eq!(reference.process, ProcessCorner::SS);
-    assert_eq!(reference.temperature_celsius, 27.0);
     assert_names_reference(&user, "27 \u{b0}C", Some("ss"));
+    assert_eq!(
+        user.app
+            .state
+            .model
+            .sim_setup
+            .reference_pvt
+            .temperature_celsius,
+        27.0
+    );
+
+    choose_section(&mut user.app, None);
+    user.settle();
+    assert_names_reference(&user, "27 \u{b0}C", None);
 }
 
 /// A temperature the reference refuses, or words that are none, leave the

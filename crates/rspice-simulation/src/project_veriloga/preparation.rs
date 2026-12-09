@@ -235,10 +235,9 @@ fn prepared_project_veriloga_runtime(
 /// fails to compile is refused when the run is prepared.
 pub fn external_veriloga_source_names(
     sealed_models: &crate::model_sources::SealedModelExecutionSources,
-    reference_process: rspice_vocabulary::product::ProcessCorner,
 ) -> Result<Vec<crate::veriloga::VerilogASourceName>, PreparationError> {
     let Some(authority) = sealed_models
-        .reference_model_library_veriloga_authority(reference_process)
+        .reference_model_library_veriloga_authority()
         .map_err(|error| PreparationError::new(PreparationStage::ModelBindings, error))?
     else {
         return Ok(Vec::new());
@@ -255,11 +254,8 @@ pub fn external_veriloga_source_names(
 /// sections name, which the run's own deck installs.
 pub fn prepared_model_library_veriloga_runtimes(
     sealed_models: &crate::model_sources::SealedModelExecutionSources,
-    reference_process: rspice_vocabulary::product::ProcessCorner,
 ) -> Result<crate::veriloga::PreparedVerilogARuntimeSet, PreparationError> {
-    compile_model_library_authority(
-        sealed_models.reference_model_library_veriloga_authority(reference_process),
-    )
+    compile_model_library_authority(sealed_models.reference_model_library_veriloga_authority())
 }
 
 /// The model-library Verilog-A runtimes each of `section_sets` names in the
@@ -271,7 +267,6 @@ pub fn prepared_model_library_veriloga_runtimes(
 /// runtimes themselves.
 pub(crate) fn prepared_corner_veriloga_runtimes(
     sealed_models: &crate::model_sources::SealedModelExecutionSources,
-    reference_process: rspice_vocabulary::product::ProcessCorner,
     reference: &crate::veriloga::PreparedVerilogARuntimeSet,
     section_sets: impl IntoIterator<Item = rspice_vocabulary::product::ModelSections>,
 ) -> Result<crate::execution::CornerVerilogARuntimes, PreparationError> {
@@ -289,16 +284,15 @@ pub(crate) fn prepared_corner_veriloga_runtimes(
             .map_err(|error| PreparationError::new(PreparationStage::ModelBindings, error))
     };
     let (reference_digest, _) =
-        identity(sealed_models.reference_model_library_veriloga_authority(reference_process))?;
+        identity(sealed_models.reference_model_library_veriloga_authority())?;
     let mut compiled = vec![(reference_digest, reference.clone())];
     let mut by_sections = Vec::<(_, crate::veriloga::PreparedVerilogARuntimeSet)>::new();
     for sections in section_sets {
         if by_sections.iter().any(|(seen, _)| *seen == sections) {
             continue;
         }
-        let (digest, authority) = identity(
-            sealed_models.corner_model_library_veriloga_authority(reference_process, &sections),
-        )?;
+        let (digest, authority) =
+            identity(sealed_models.corner_model_library_veriloga_authority(&sections))?;
         let runtimes = match compiled.iter().find(|(seen, _)| *seen == digest) {
             Some((_, runtimes)) => runtimes.clone(),
             None => {

@@ -210,7 +210,6 @@ fn parts() -> SnapshotParts {
         project_revision: 3,
         topology_revision: 4,
         source_digest: ContentDigest::from_bytes([1; 32]),
-        reference_process: ProcessCorner::TT,
         reference_temperature_celsius: 27.0,
         run_set: None,
         tasks: vec![prepared("op", "DC Operating Point", task())],

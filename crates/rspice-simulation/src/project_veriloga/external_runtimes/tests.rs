@@ -1,7 +1,6 @@
 use crate::model_sources::SealedModelExecutionSources;
 use crate::project_veriloga::preparation::prepared_model_library_veriloga_runtimes;
 use crate::veriloga::thread_compiles;
-use rspice_vocabulary::product::ProcessCorner;
 
 /// The sealed sources of a model file whose one Verilog-A module is named
 /// after `tag`, so no other test's preparation compiles the same source, and
@@ -53,10 +52,8 @@ fn sealed_library(tag: &str) -> (SealedModelExecutionSources, String) {
 fn a_model_file_source_compiles_once_per_process() {
     let (sealed, module) = sealed_library("compiles_once");
     thread_compiles::take();
-    let first = prepared_model_library_veriloga_runtimes(&sealed, ProcessCorner::TT)
-        .expect("the source compiles");
-    let second = prepared_model_library_veriloga_runtimes(&sealed, ProcessCorner::TT)
-        .expect("the source is read");
+    let first = prepared_model_library_veriloga_runtimes(&sealed).expect("the source compiles");
+    let second = prepared_model_library_veriloga_runtimes(&sealed).expect("the source is read");
     assert_eq!(thread_compiles::take(), [module]);
     assert_eq!(first, second);
 }
@@ -68,9 +65,9 @@ fn a_model_file_source_compiles_once_per_process() {
 fn a_warmed_model_file_source_compiles_off_the_calling_thread() {
     let (sealed, _) = sealed_library("warmed");
     thread_compiles::take();
-    super::warm(&sealed, ProcessCorner::TT);
-    let warmed = prepared_model_library_veriloga_runtimes(&sealed, ProcessCorner::TT)
-        .expect("the warmed source is read");
+    super::warm(&sealed);
+    let warmed =
+        prepared_model_library_veriloga_runtimes(&sealed).expect("the warmed source is read");
     assert!(thread_compiles::take().is_empty());
     assert_eq!(warmed.len(), 1);
 }
@@ -83,27 +80,21 @@ fn a_warmed_model_file_source_compiles_off_the_calling_thread() {
 fn a_preparation_that_must_not_wait_stops_at_a_source_still_compiling() {
     let (sealed, module) = sealed_library("must_not_wait");
     let authority = sealed
-        .reference_model_library_veriloga_authority(ProcessCorner::TT)
+        .reference_model_library_veriloga_authority()
         .expect("the file's Verilog-A")
         .expect("the file has Verilog-A");
     let compile = super::native::hold_compile(super::native::Key::model_library(&authority));
     thread_compiles::take();
     assert!(
-        super::unless_compiling(|| prepared_model_library_veriloga_runtimes(
-            &sealed,
-            ProcessCorner::TT
-        ))
-        .is_none()
+        super::unless_compiling(|| prepared_model_library_veriloga_runtimes(&sealed)).is_none()
     );
     assert!(super::compiling());
     assert!(thread_compiles::take().is_empty());
 
     drop(compile);
     assert!(!super::compiling());
-    let prepared = super::unless_compiling(|| {
-        prepared_model_library_veriloga_runtimes(&sealed, ProcessCorner::TT)
-    })
-    .expect("nothing is compiling");
+    let prepared = super::unless_compiling(|| prepared_model_library_veriloga_runtimes(&sealed))
+        .expect("nothing is compiling");
     assert!(prepared.is_ok());
     assert_eq!(thread_compiles::take(), [module]);
 }

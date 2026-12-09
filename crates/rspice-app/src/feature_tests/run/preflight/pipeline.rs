@@ -854,7 +854,7 @@ fn each_input_edited_after_the_check_is_named_by_the_refused_dispatch() {
             state
                 .model
                 .sim_setup
-                .set_reference_pvt(rspice_app_state::product::ProcessCorner::TT, 125.0)
+                .set_reference_pvt(125.0)
                 .expect("a physical temperature");
         }),
     ];

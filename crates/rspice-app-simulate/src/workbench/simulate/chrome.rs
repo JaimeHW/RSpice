@@ -97,18 +97,16 @@ fn apply_run_chip_request(cx: &mut Cx<'_, SimulateFeature>, request: RunChipRequ
         RunChipRequest::ActivatePlan(id) => {
             crate::workbench::surfaces::simulate::tests_list::open_test(cx, id);
         }
-        RunChipRequest::Reference(process, celsius) => {
-            match commit_reference_pvt(cx, process, celsius) {
-                Ok(true) => {
-                    let label = reference_pvt_label(cx.model);
-                    cx.wb.prompt(format!("Nominal point changed to {label}."));
-                }
-                Ok(false) => {}
-                Err(error) => cx
-                    .wb
-                    .prompt(format!("Nominal point was not changed: {error}")),
+        RunChipRequest::Reference(celsius) => match commit_reference_pvt(cx, celsius) {
+            Ok(true) => {
+                let label = reference_pvt_label(cx.model);
+                cx.wb.prompt(format!("Nominal point changed to {label}."));
             }
-        }
+            Ok(false) => {}
+            Err(error) => cx
+                .wb
+                .prompt(format!("Nominal point was not changed: {error}")),
+        },
         RunChipRequest::Repair(remediation) => cx.model.diagnostics.request_route(
             rspice_app_state::workbench::app_state::diagnostic_store::DiagnosticRoute::Repair(
                 remediation,
@@ -372,18 +370,15 @@ fn unavailable_reason(
     reason.unwrap_or_else(|| "Command unavailable".to_owned())
 }
 
-/// Make (`process`, `temperature_celsius`) the reference PVT, as a change to
-/// the active plan's configuration with its receipt. Returns whether it
+/// Make `temperature_celsius` the nominal point's temperature, as a change
+/// to the active plan's configuration with its receipt. Returns whether it
 /// changed anything; why the plan refused it is the error.
 pub fn commit_reference_pvt(
     cx: &mut Cx<'_, SimulateFeature>,
-    process: crate::product::ProcessCorner,
     temperature_celsius: f64,
 ) -> Result<bool, String> {
     let current = cx.model.sim_setup.reference_pvt;
-    if current.process == process
-        && (current.temperature_celsius - temperature_celsius).abs() < f64::EPSILON
-    {
+    if (current.temperature_celsius - temperature_celsius).abs() < f64::EPSILON {
         return Ok(false);
     }
     let step = cx.model.setup_snapshot(
@@ -391,11 +386,10 @@ pub fn commit_reference_pvt(
             .and(crate::workbench::app_state::design_history::SetupParts::OPTIONS),
     );
     let mut setup = cx.model.sim_setup.clone();
-    setup.set_reference_pvt(process, temperature_celsius)?;
+    setup.set_reference_pvt(temperature_celsius)?;
     let receipt = setup
         .commit_active_plan_configuration_change(format!(
-            "Reference PVT changed to {} at {temperature_celsius} degrees Celsius.",
-            process.short_name()
+            "Nominal temperature changed to {temperature_celsius} degrees Celsius."
         ))
         .map_err(|error| error.to_string())?;
     cx.model.sim_setup = setup;

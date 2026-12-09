@@ -2,7 +2,6 @@
 //! listed under its page, and nothing they set alike is.
 
 use super::*;
-use crate::product::ProcessCorner;
 use crate::state::{DesignVariable, DesignVariableQuantity};
 use crate::workbench::simulate::test_host::SimulateTestHost;
 
@@ -76,10 +75,7 @@ fn every_difference_is_listed_under_its_page() {
     set_variable(&mut model, "CL", "2p");
     set_variable(&mut model, "IB", "10u");
     model.sim_setup.options.reltol = 4e-3;
-    model
-        .sim_setup
-        .set_reference_pvt(ProcessCorner::FF, 85.0)
-        .unwrap();
+    model.sim_setup.set_reference_pvt(85.0).unwrap();
 
     let differences = test_differences(&model, first, second).unwrap();
     let listed = rows(&differences);
@@ -89,15 +85,6 @@ fn every_difference_is_listed_under_its_page() {
     );
     assert!(
         listed.contains(&("Variables", "IB", None, Some("10u"))),
-        "{listed:#?}"
-    );
-    assert!(
-        listed.contains(&(
-            "Corners & sweeps",
-            "Reference process",
-            Some("TT"),
-            Some("FF")
-        )),
         "{listed:#?}"
     );
     assert!(

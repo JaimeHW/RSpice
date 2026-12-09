@@ -662,11 +662,12 @@ pub struct RunArgs {
     // =========================================================================
     // Process Corner Options
     // =========================================================================
-    /// Process corners to simulate (comma-separated: tt,ss,ff,sf,fs)
+    /// Corners to simulate, comma-separated, each named as a section of the
+    /// --corner-lib file or the deck's library
     #[arg(
         long,
         value_name = "CORNERS",
-        help = "Run simulation for each specified corner"
+        help = "Run simulation for each specified corner, named by its library section"
     )]
     pub corners: Option<String>,
 

@@ -776,7 +776,7 @@ fn restore(
     let mut setup = state.sim_setup.clone();
     // Ahead of the options, which state its temperature again.
     if let Some(point) = side.reference_pvt {
-        setup.set_reference_pvt(point.process, point.temperature_celsius)?;
+        setup.set_reference_pvt(point.temperature_celsius)?;
     }
     if let Some(options) = &side.options {
         setup.commit_options(options);

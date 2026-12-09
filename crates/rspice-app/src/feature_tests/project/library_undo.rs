@@ -279,7 +279,6 @@ fn one_step(mut app: RSpiceApp, description: &str, operation: impl FnOnce(&mut R
     assert!(
         rspice_app_simulate::workbench::simulate::chrome::commit_reference_pvt(
             &mut crate::workbench::features::cx(&mut app),
-            rspice_app_state::product::ProcessCorner::FF,
             -40.0,
         )
         .expect("the reference PVT commits")

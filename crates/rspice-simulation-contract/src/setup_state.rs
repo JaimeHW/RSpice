@@ -79,7 +79,7 @@ impl SimulationSetup {
         setup.document.analysis_plan = Some(crate::plan_model::SimulationPlan::new());
         setup.document.run_set = crate::run_set::RunSetState::default();
         setup
-            .set_reference_pvt(rspice_vocabulary::product::ProcessCorner::TT, 27.0)
+            .set_reference_pvt(27.0)
             .expect("the built-in reference PVT point is valid");
         setup
     }
@@ -105,11 +105,7 @@ impl SimulationSetup {
     }
 
     /// Select the nominal/reference PVT point consumed by subsequent runs.
-    pub fn set_reference_pvt(
-        &mut self,
-        process: rspice_vocabulary::product::ProcessCorner,
-        temperature_celsius: f64,
-    ) -> Result<(), String> {
+    pub fn set_reference_pvt(&mut self, temperature_celsius: f64) -> Result<(), String> {
         if !temperature_celsius.is_finite() {
             return Err("Reference temperature must be finite".to_owned());
         }
@@ -118,7 +114,6 @@ impl SimulationSetup {
         }
 
         self.reference_pvt = ReferencePvtPoint {
-            process,
             temperature_celsius,
         };
         Ok(())

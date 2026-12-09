@@ -12,12 +12,8 @@ use crate::workbench::simulate::test_host::SimulateTestHost;
 #[test]
 fn a_preset_sets_what_it_decides_and_leaves_the_temperature_alone() {
     let mut harness = SimulateTestHost::harness();
-    crate::workbench::simulate::chrome::commit_reference_pvt(
-        &mut harness.cx(),
-        crate::product::ProcessCorner::TT,
-        85.0,
-    )
-    .expect("the run set takes 85 degrees");
+    crate::workbench::simulate::chrome::commit_reference_pvt(&mut harness.cx(), 85.0)
+        .expect("the run set takes 85 degrees");
     page_solver::commit_field(&mut harness.cx(), page_solver::Field::Tnom, "25")
         .expect("TNOM takes 25");
     page_solver::commit_field(&mut harness.cx(), page_solver::Field::Seed, "42")
@@ -150,12 +146,8 @@ fn a_plan_states_no_step_ceiling_until_one_is_typed() {
 #[test]
 fn the_plan_temperature_is_the_run_sets_reference_alone() {
     let mut harness = SimulateTestHost::harness();
-    crate::workbench::simulate::chrome::commit_reference_pvt(
-        &mut harness.cx(),
-        crate::product::ProcessCorner::TT,
-        85.0,
-    )
-    .expect("the run set takes 85 degrees");
+    crate::workbench::simulate::chrome::commit_reference_pvt(&mut harness.cx(), 85.0)
+        .expect("the run set takes 85 degrees");
     harness.model.sim_setup.session.options_draft.itl1 = "73".to_owned();
     page_solver::commit_draft(&mut harness.cx());
 
@@ -184,12 +176,8 @@ fn the_plan_temperature_is_the_run_sets_reference_alone() {
 fn solver_options_iteration_edit_preserves_precise_temperatures() {
     const REFERENCE: f64 = 27.123_456_789;
     let mut harness = SimulateTestHost::harness();
-    crate::workbench::simulate::chrome::commit_reference_pvt(
-        &mut harness.cx(),
-        crate::product::ProcessCorner::TT,
-        REFERENCE,
-    )
-    .expect("the run set takes a precise reference");
+    crate::workbench::simulate::chrome::commit_reference_pvt(&mut harness.cx(), REFERENCE)
+        .expect("the run set takes a precise reference");
     let options = SimulationOptions {
         tnom: -40.123_456_789,
         ..harness.model.sim_setup.options.clone()

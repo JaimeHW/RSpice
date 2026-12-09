@@ -40,8 +40,6 @@ use super::{ModelLevel, ModelSourceEdge, ModelSourcePin};
 use crate::product::{ContentDigest, ModelSourceId, ObjectRevision};
 #[cfg(test)]
 use rspice_model_library::CornerModelBinding;
-#[cfg(test)]
-use rspice_vocabulary::product::ProcessCorner as CornerProcess;
 
 pub use rspice_model_library::ProjectModelCommit;
 
@@ -274,22 +272,6 @@ impl ModelLibraryManager {
         Ok(())
     }
 
-    /// Libraries that declare `process`, in sorted order.
-    ///
-    /// The keyword is the one [`Self::reference_model_execution_plan`] looks a
-    /// process section up by, so a route offered here lands on a library that
-    /// plan would actually read. Answers "which library is this binding failure
-    /// about" when the failure sentence itself names only the process.
-    #[must_use]
-    pub fn libraries_declaring_process(&self, process: crate::product::ProcessCorner) -> Vec<&str> {
-        let keyword = process.short_name();
-        self.libraries_sorted()
-            .into_iter()
-            .filter(|library| library.declares_process(keyword))
-            .map(|library| library.name.as_str())
-            .collect()
-    }
-
     /// Get current library
     pub fn current_library(&self) -> Option<&ModelLibrary> {
         self.selected_library
@@ -463,27 +445,21 @@ impl ModelLibraryManager {
         Ok(lib_name)
     }
 
-    /// Every executable library's cards for the nominal process.
+    /// Every executable library's cards at its chosen section.
     #[cfg(test)]
-    pub fn reference_process_model_cards(
-        &self,
-        process: crate::product::ProcessCorner,
-    ) -> Result<Vec<String>, String> {
-        self.seal_execution_sources()?
-            .reference_process_model_cards(process)
+    pub fn reference_model_cards(&self) -> Result<Vec<String>, String> {
+        self.seal_execution_sources()?.reference_model_cards()
     }
 
     /// Resolve every source the points reading each of `section_sets`
-    /// read, the reference `process` naming the sections of a file no set
-    /// names and the test chooses none of.
+    /// read, every file no set names at its chosen section.
     #[cfg(test)]
     pub fn corner_model_bindings(
         &self,
-        process: CornerProcess,
         section_sets: &[crate::product::ModelSections],
     ) -> Result<Vec<CornerModelBinding>, String> {
         self.seal_execution_sources()?
-            .corner_model_bindings(process, section_sets)
+            .corner_model_bindings(section_sets)
     }
 
     /// Atomically replace the exact external libraries governed by a PDK

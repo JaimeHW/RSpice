@@ -1103,43 +1103,14 @@ fn collect(model: &Model, facts: SlotFacts) -> Option<PreflightReport> {
     // A model file that stops the run has said why on its own row, and the
     // sources it leaves unsealed would only say it again.
     if !files_stop_the_run && let Err(error) = model.run_reference_model_cards() {
-        let process = model.sim_setup.reference_pvt.process;
-        // The check is asked of the libraries the test binds and its answer
-        // is a sentence about them, so the library is resolved from what the
-        // failure *names* — the process — rather than parsed back out of that
-        // sentence. The finding opens the test's Models page, where it picks
-        // each library's section; a process exactly one of them declares
-        // names that library, and anything else says what to pick.
-        let choices = &model.sim_setup.model_file_choices;
-        let providers = model
-            .model_library_manager
-            .libraries_declaring_process(process)
-            .into_iter()
-            .filter(|library| {
-                rspice_app_state::state::model_library::reads_model_file(choices, library)
-            })
-            .collect::<Vec<_>>();
-        let (required, remediation) = match providers.as_slice() {
-            [library] => (
-                format!("Bind the {} section of {library}", process.short_name()),
-                PreflightRemediation::PlanModels {
-                    library: Some((*library).to_owned()),
-                },
-            ),
-            _ => (
-                format!(
-                    "Bind a library that declares a {} section",
-                    process.short_name()
-                ),
-                PreflightRemediation::PlanModels { library: None },
-            ),
-        };
+        // The sentence names the file; the finding opens the test's Models
+        // page, where each file's section is chosen.
         blockers.push(PreflightIssue {
             check: "Models".to_owned(),
             headline: None,
             observed: error,
-            required,
-            remediation,
+            required: "Choose a section for each model file on the test's Models page".to_owned(),
+            remediation: PreflightRemediation::PlanModels { library: None },
         });
     }
 
@@ -1217,10 +1188,9 @@ fn model_file_findings(
             // A linked file is read as it is now, and the run log says it
             // changed; nothing stops the run.
             PlanModelProblem::Changed => continue,
-            // A ticked file's section is the reference section's check: the
-            // run's process names the section it reads, and that check says
-            // which library declares it.
-            PlanModelProblem::SectionMissing(_) => continue,
+            PlanModelProblem::SectionMissing(_) => {
+                "Choose a section the file declares on the test's Models page"
+            }
         };
         stops = true;
         blockers.push(PreflightIssue {

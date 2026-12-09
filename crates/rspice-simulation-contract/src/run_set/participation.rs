@@ -146,9 +146,8 @@ pub fn participating_point_keys(
                 orphaned_keys: Vec::new(),
                 message: format!(
                     "This analysis runs at the nominal point only, but the declared space contains \
-                     no point on the run's reference condition ({} · {} °C). Widen its \
+                     no point on the run's reference condition ({} °C). Widen its \
                      participation, or move an axis onto the reference.",
-                    reference.process.short_name(),
                     reference.temperature_celsius,
                 ),
             }),

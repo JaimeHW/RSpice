@@ -4,7 +4,7 @@
 //! what the run fails.
 
 use rspice_core::NoAbort;
-use rspice_vocabulary::product::{ModelSections, ProcessCorner};
+use rspice_vocabulary::product::ModelSections;
 
 use crate::execution::{PreparedRunSnapshot, SavePolicy};
 use crate::model_sources::SealedModelExecutionSources;
@@ -78,15 +78,12 @@ fn prepare(sealed: &SealedModelExecutionSources) -> Result<PreparedRunSnapshot, 
     use crate::project_veriloga::preparation::{
         prepared_corner_veriloga_runtimes, prepared_model_library_veriloga_runtimes,
     };
-    let reference = prepared_model_library_veriloga_runtimes(sealed, ProcessCorner::TT)
-        .map_err(|error| error.to_string())?;
+    let reference =
+        prepared_model_library_veriloga_runtimes(sealed).map_err(|error| error.to_string())?;
     // The run set's row of the library names each point's section.
-    let corners =
-        prepared_corner_veriloga_runtimes(sealed, ProcessCorner::TT, &reference, section_sets())
-            .map_err(|error| error.to_string())?;
-    let cards = sealed
-        .reference_model_execution_plan(ProcessCorner::TT)?
-        .model_cards();
+    let corners = prepared_corner_veriloga_runtimes(sealed, &reference, section_sets())
+        .map_err(|error| error.to_string())?;
+    let cards = sealed.reference_model_execution_plan()?.model_cards();
     let mut deck =
         crate::analysis_preparation::apply_reference_model_bindings_to_netlist(DECK, &cards);
     for source in reference.sources() {
@@ -104,7 +101,7 @@ fn prepare(sealed: &SealedModelExecutionSources) -> Result<PreparedRunSnapshot, 
         full_matrix: true,
         nominal_voltage: Some(1.0),
         base_mode: CornerBaseMode::Op,
-        model_bindings: sealed.corner_model_bindings(ProcessCorner::TT, &section_sets())?,
+        model_bindings: sealed.corner_model_bindings(&section_sets())?,
         points: Vec::new(),
     };
     prepare_process_run_set(

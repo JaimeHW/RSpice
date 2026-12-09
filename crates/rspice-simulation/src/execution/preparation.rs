@@ -398,18 +398,14 @@ where
         .map_err(|error| PreparationError::new(PreparationStage::AnalysisPlan, error))?;
     // Every point reads the sections the single run reads, save the files
     // whose sections a model file's row of the run set names point by point.
-    let reference_process = inputs.analysis.sim_setup.reference_pvt.process;
-    let run_set_contract = crate::analysis_preparation::corner_run_config_from_dialog(
-        &run_set_config,
-        &sealed_models,
-        reference_process,
-    )
-    .map_err(|error| {
-        PreparationError::new(
-            PreparationStage::ModelBindings,
-            format!("The model sections cannot be matched to models: {error}"),
-        )
-    })?;
+    let run_set_contract =
+        crate::analysis_preparation::corner_run_config_from_dialog(&run_set_config, &sealed_models)
+            .map_err(|error| {
+                PreparationError::new(
+                    PreparationStage::ModelBindings,
+                    format!("The model sections cannot be matched to models: {error}"),
+                )
+            })?;
     // Every choice of sections a deck of this run may be materialized for.
     let corner_section_sets = run_set_contract.section_sets.clone();
     let prepared_run_set = super::PreparedRunSet::new(
@@ -443,11 +439,9 @@ where
         .filter(|task| !task.reads_transient_state())
         .map(|task| task.queued_analysis().analysis_line.clone())
         .collect::<Vec<_>>();
-    let external_veriloga_runtimes =
-        prepared_model_library_veriloga_runtimes(&sealed_models, reference_process)?;
+    let external_veriloga_runtimes = prepared_model_library_veriloga_runtimes(&sealed_models)?;
     let corner_veriloga_runtimes = prepared_corner_veriloga_runtimes(
         &sealed_models,
-        reference_process,
         &external_veriloga_runtimes,
         corner_section_sets,
     )?;
@@ -524,7 +518,7 @@ where
 
     PreparationError::check_abort(abort)?;
     let model_execution_plan = sealed_models
-        .reference_model_execution_plan(inputs.analysis.sim_setup.reference_pvt.process)
+        .reference_model_execution_plan()
         .map_err(|error| PreparationError::new(PreparationStage::ModelBindings, error))?;
     let model_cards = model_execution_plan.model_cards();
     let generated_source = rspice_design::netlist_document::bind_generated_netlist_provenance(
@@ -721,7 +715,6 @@ where
             project_revision: inputs.project.revision().get(),
             topology_revision: root_schematic.topology_version(),
             source_digest,
-            reference_process: inputs.analysis.sim_setup.reference_pvt.process,
             reference_temperature_celsius: inputs
                 .analysis
                 .sim_setup
@@ -875,10 +868,7 @@ fn expand_manual_deck<R, A>(
     .map_err(|error| PreparationError::new(PreparationStage::ModelBindings, error))?;
     let mut composed = manual_deck::compose_manual_deck_file_source(source, manual.origin);
     PreparationError::check_abort(abort)?;
-    let external_veriloga_runtimes = prepared_model_library_veriloga_runtimes(
-        &sealed_models,
-        inputs.analysis.sim_setup.reference_pvt.process,
-    )?;
+    let external_veriloga_runtimes = prepared_model_library_veriloga_runtimes(&sealed_models)?;
     for runtime in external_veriloga_runtimes.sources() {
         crate::netlist_preparation::append_project_veriloga_directive(
             &mut composed,
@@ -1185,7 +1175,6 @@ pub fn build_prepared_manual_deck_with_abort<R, A>(
             project_revision: inputs.project.revision().get(),
             topology_revision: inputs.schematic_topology_revision,
             source_digest,
-            reference_process: inputs.analysis.sim_setup.reference_pvt.process,
             reference_temperature_celsius: inputs
                 .analysis
                 .sim_setup

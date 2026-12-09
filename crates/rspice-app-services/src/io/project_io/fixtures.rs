@@ -70,7 +70,7 @@ pub fn project_with_execution_context() -> ProjectSnapshot {
 
     let mut setup = rspice_app_state::workbench::app_state::sim_setup::SimSetupState::new();
     setup
-        .set_reference_pvt(crate::product::ProcessCorner::FF, -40.0)
+        .set_reference_pvt(-40.0)
         .expect("fixture PVT is valid");
     let tran = rspice_simulation_contract::drafts::TranSetup {
         stop: "25u".to_owned(),

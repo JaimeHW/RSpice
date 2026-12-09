@@ -24,7 +24,6 @@ use rspice_results::provenance::AnalysisResultSourceDomain;
 use rspice_results::run::SimulationRun;
 use rspice_results::run_receipt::SimulationRunProvenance;
 use rspice_simulation_contract::analysis_spec::AnalysisSpec;
-use rspice_vocabulary::product::ProcessCorner;
 use rspice_vocabulary::product::{ContentDigest, ObjectRevision, SimulationPlanId};
 
 use crate::error::SimulationError;
@@ -289,7 +288,6 @@ fn prepare_declaration(
         // Nothing in the expansion reads this beyond snapshot identity, and
         // the fixture prepares one deck, so a constant keeps the run stable.
         source_digest: ContentDigest::from_bytes([9; 32]),
-        reference_process: ProcessCorner::TT,
         reference_temperature_celsius,
         run_set,
         tasks: vec![

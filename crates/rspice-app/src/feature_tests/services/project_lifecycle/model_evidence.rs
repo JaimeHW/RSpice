@@ -26,7 +26,7 @@ fn model_validation_receipt_is_dirty_and_survives_save_reload_and_revert() {
             .model_library_manager
             .seal_execution_sources()
             .unwrap()
-            .reference_model_execution_plan(rspice_app_state::product::ProcessCorner::TT)
+            .reference_model_execution_plan()
             .unwrap();
         let receipt = state
             .model

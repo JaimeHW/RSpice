@@ -6,9 +6,6 @@ pub use named_sources::{PartNamedSources, model_sources_named_by_parts, named_mo
 mod catalog_sealing;
 pub use catalog_sealing::{seal_catalog_execution_sources, seal_plan_execution_sources};
 
-mod process_binding;
-use process_binding::{ProcessRefusal, library_corners, seals};
-
 mod sections_in_effect;
 pub use sections_in_effect::{FileSection, SectionsInEffect, sections_in_effect};
 
@@ -27,7 +24,7 @@ use rspice_model_library::{
     ModelSourceAuthority, NamedModelSources, ProcessCorner, first_unreachable_source,
     is_portable_absolute_path, resolve_materialized_definition_namespace,
 };
-use rspice_vocabulary::product::{ContentDigest, ModelSections, ProcessCorner as CornerProcess};
+use rspice_vocabulary::product::{ContentDigest, ModelSections};
 use sha2::{Digest as _, Sha256};
 
 /// One immutable, authenticated model-source snapshot for a simulation run.
@@ -291,60 +288,39 @@ impl SealedModelExecutionSources {
         Ok((expanded, lines, processor.resolved_dependencies().to_vec()))
     }
 
-    /// Freeze the exact model namespace for the nominal/reference run.
-    ///
-    /// An explicit per-library selection is authoritative for that library.
-    /// The reference process supplies the conventional fallback. A run set's
-    /// points read through [`Self::corner_model_bindings`], which keeps the
-    /// same selection for every file no section row of the point names.
-    pub fn reference_model_execution_plan(
-        &self,
-        process: CornerProcess,
-    ) -> Result<ModelExecutionPlan, String> {
-        let materialized = self
-            .bindings_for(process, &[ModelSections::chosen()])?
-            .bindings;
+    /// Freeze the exact model namespace for the nominal run: each file with
+    /// sections at the section the test chose of it, every other file whole.
+    /// A run set's points read through [`Self::corner_model_bindings`], which
+    /// keeps the same choice for every file no section row of the point
+    /// names.
+    pub fn reference_model_execution_plan(&self) -> Result<ModelExecutionPlan, String> {
+        let materialized = self.bindings_for(&[ModelSections::chosen()])?.bindings;
         let selected_library_corners = self
             .libraries
             .iter()
-            .map(|library| {
-                let selected = library.selected_corner.clone().or_else(|| {
-                    library
-                        .corners
-                        .iter()
-                        .find(|corner| corner.name.eq_ignore_ascii_case(process.short_name()))
-                        .map(|corner| corner.name.clone())
-                });
-                (library.name.clone(), selected)
-            })
+            .map(|library| (library.name.clone(), library.selected_corner.clone()))
             .collect::<Vec<_>>();
 
         ModelExecutionPlan::try_new(selected_library_corners, materialized, &self.named_sources)
     }
 
-    /// Materialize the exact model cards for the nominal/reference process.
-    pub fn reference_process_model_cards(
-        &self,
-        process: CornerProcess,
-    ) -> Result<Vec<String>, String> {
-        self.reference_model_execution_plan(process)
+    /// Materialize the exact model cards the nominal run reads.
+    pub fn reference_model_cards(&self) -> Result<Vec<String>, String> {
+        self.reference_model_execution_plan()
             .map(|plan| plan.model_cards())
     }
 
     /// Materialize every model section the points of a run set read, from
     /// this same immutable snapshot: for each of `section_sets`, the
     /// sections it names of the files it names, and of every other file the
-    /// section its row chose, or the one the reference `process` names.
+    /// section the test chose of it.
     pub fn corner_model_bindings(
         &self,
-        process: CornerProcess,
         section_sets: &[ModelSections],
     ) -> Result<Vec<CornerModelBinding>, String> {
         let mut resolved = Vec::new();
         for sections in section_sets {
-            let materialized = self
-                .bindings_for(process, std::slice::from_ref(sections))?
-                .bindings;
+            let materialized = self.bindings_for(std::slice::from_ref(sections))?.bindings;
             let bindings =
                 resolve_materialized_definition_namespace(materialized, &self.named_sources)?;
             resolved.extend(bindings);
@@ -355,44 +331,12 @@ impl SealedModelExecutionSources {
     /// The section each library entry is read at for the points that read
     /// `sections`, in library order: the sections `sections` names for its
     /// files, each file's entries replaced by one entry per section at the
-    /// place of its first, and for every other file the section its row
-    /// chose, or the one `process` names. `None` reads an entry whole.
+    /// place of its first, and for every other file with sections the
+    /// section the test chose of it. `None` reads an entry whole.
     fn entries_for<'s>(
         &'s self,
-        process: CornerProcess,
         sections: &ModelSections,
     ) -> Result<Vec<(&'s SealedExecutionLibrary, Option<&'s ProcessCorner>)>, String> {
-        // Every test reads every model file of the project, so a file with no
-        // sections is read whole whatever the point, and only the files with
-        // sections take part in choosing one.
-        let left = self
-            .libraries
-            .iter()
-            .enumerate()
-            .filter(|(_, library)| !reads_whole(library) && sections.of(&library.name).is_none())
-            .map(|(index, _)| index)
-            .collect::<Vec<_>>();
-        let chosen = library_corners(
-            left.iter().map(|index| {
-                let library = &self.libraries[*index];
-                (&library.corners, library.selected_corner.as_deref())
-            }),
-            process,
-            true,
-        )
-        .map_err(|refusal| {
-            let refusal = match refusal {
-                ProcessRefusal::MissingCorner { library, corner } => {
-                    ProcessRefusal::MissingCorner {
-                        library: left[library],
-                        corner,
-                    }
-                }
-                other => other,
-            };
-            self.process_refusal(refusal, process)
-        })?;
-        let mut chosen = chosen.into_iter();
         let mut entries = Vec::with_capacity(self.libraries.len());
         let mut named: Vec<&str> = Vec::new();
         for library in &self.libraries {
@@ -415,9 +359,11 @@ impl SealedModelExecutionSources {
                     entries.push((library, Some(corner)));
                 }
             } else if reads_whole(library) {
+                // Every test reads every model file of the project, so a file
+                // with no sections is read whole whatever the point.
                 entries.push((library, None));
             } else {
-                entries.push((library, chosen.next().flatten()));
+                entries.push((library, Some(chosen_section(library)?)));
             }
         }
         if let Some(file) = sections.files().iter().find(|file| {
@@ -435,13 +381,12 @@ impl SealedModelExecutionSources {
 
     fn bindings_for(
         &self,
-        process: CornerProcess,
         section_sets: &[ModelSections],
     ) -> Result<MaterializedSelection, String> {
         let mut bindings = Vec::new();
         let mut veriloga = Vec::new();
         for point_sections in section_sets {
-            for (library, corner) in self.entries_for(process, point_sections)? {
+            for (library, corner) in self.entries_for(point_sections)? {
                 match corner {
                     Some(corner) => {
                         let (sections, section_veriloga) =
@@ -498,21 +443,6 @@ impl SealedModelExecutionSources {
             }
         }
         Ok(MaterializedSelection { bindings, veriloga })
-    }
-
-    /// Why this snapshot binds no models for `process`, said as a run's
-    /// refusal. A `MissingCorner` index is into this snapshot's libraries.
-    fn process_refusal(&self, refusal: ProcessRefusal<'_>, process: CornerProcess) -> String {
-        let keyword = process.short_name();
-        match refusal {
-            ProcessRefusal::NoProcessSource => {
-                format!("{keyword} requires a PDK model library with an explicit process section")
-            }
-            ProcessRefusal::MissingCorner { library, corner } => format!(
-                "Model library '{}' does not define selected corner '{corner}' for the {keyword} reference process",
-                self.libraries[library].name
-            ),
-        }
     }
 
     fn materialize_library_corner(
@@ -1033,9 +963,8 @@ impl SealedModelExecutionSources {
     /// different sections.
     pub fn reference_model_library_veriloga_authority(
         &self,
-        process: CornerProcess,
     ) -> Result<Option<SealedModelLibraryVerilogAAuthority>, String> {
-        let selection = self.bindings_for(process, &[ModelSections::chosen()])?;
+        let selection = self.bindings_for(&[ModelSections::chosen()])?;
         self.model_library_veriloga_authority(selection.veriloga)
     }
 
@@ -1049,10 +978,9 @@ impl SealedModelExecutionSources {
     /// another corner's in one deck.
     pub(crate) fn corner_model_library_veriloga_authority(
         &self,
-        process: CornerProcess,
         sections: &ModelSections,
     ) -> Result<Option<SealedModelLibraryVerilogAAuthority>, String> {
-        let selection = self.bindings_for(process, std::slice::from_ref(sections))?;
+        let selection = self.bindings_for(std::slice::from_ref(sections))?;
         self.model_library_veriloga_authority(selection.veriloga)
     }
 
@@ -1201,10 +1129,30 @@ impl SealedModelExecutionSources {
     }
 }
 
-/// Whether a library a run reads is read whole at every process: it has no
+/// Whether a library a run reads is read whole at every point: it has no
 /// section to bind and the test picks none.
 fn reads_whole(library: &SealedExecutionLibrary) -> bool {
     library.corners.is_empty() && library.selected_corner.is_none()
+}
+
+/// The section the test chose of `library`, which every point that names
+/// none of the file's sections reads, or why there is none to read.
+fn chosen_section(library: &SealedExecutionLibrary) -> Result<&ProcessCorner, String> {
+    let chosen = library
+        .selected_corner
+        .as_deref()
+        .ok_or_else(|| format!("Choose a section for {}", library.name))?;
+    library
+        .corners
+        .iter()
+        .find(|corner| corner.name.eq_ignore_ascii_case(chosen))
+        .ok_or_else(|| format!("Model file '{}' has no section '{chosen}'", library.name))
+}
+
+/// Whether sealing keeps `corner`. A corner with no source and no section
+/// materializes nothing, so a run never binds it.
+fn seals(corner: &ProcessCorner) -> bool {
+    corner.file_path.is_some() || !corner.section_bindings.is_empty()
 }
 
 #[cfg(test)]

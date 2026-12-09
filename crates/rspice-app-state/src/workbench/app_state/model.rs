@@ -219,12 +219,12 @@ impl Model {
             .log_anchored(severity, source, text, Some(anchor))
     }
 
-    /// The reference-process cards a run of the active test reads: those of
-    /// the model files the test reads.
+    /// The cards a run of the active test reads at its nominal point: those
+    /// of the model files the test reads, at the sections it chooses.
     pub fn run_reference_model_cards(&self) -> Result<Vec<String>, String> {
         self.model_library_manager
             .seal_execution_sources_for_plan(&self.sim_setup.model_file_choices)?
-            .reference_process_model_cards(self.sim_setup.reference_pvt.process)
+            .reference_model_cards()
     }
 
     /// The project's source data, as every netlist generator reads it: the

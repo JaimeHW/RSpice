@@ -43,14 +43,11 @@ pub(crate) fn model_library_runtimes(
 /// run of `sealed_models` installs that this process has not compiled, and
 /// forget every other source. Returns at once, and copies no
 /// source when every one is compiled or compiling.
-pub fn warm(
-    sealed_models: &SealedModelExecutionSources,
-    reference_process: rspice_vocabulary::product::ProcessCorner,
-) {
+pub fn warm(sealed_models: &SealedModelExecutionSources) {
     #[cfg(not(target_arch = "wasm32"))]
-    native::warm(sealed_models, reference_process);
+    native::warm(sealed_models);
     #[cfg(target_arch = "wasm32")]
-    let _ = (sealed_models, reference_process);
+    let _ = sealed_models;
 }
 
 /// Whether a source this thread's preparations read is compiling on another
@@ -300,12 +297,9 @@ mod native {
         result
     }
 
-    pub(super) fn warm(
-        sealed_models: &SealedModelExecutionSources,
-        reference_process: rspice_vocabulary::product::ProcessCorner,
-    ) {
+    pub(super) fn warm(sealed_models: &SealedModelExecutionSources) {
         let library = sealed_models
-            .reference_model_library_veriloga_authority(reference_process)
+            .reference_model_library_veriloga_authority()
             .ok()
             .flatten();
         let named = library.as_ref().map(Key::model_library);

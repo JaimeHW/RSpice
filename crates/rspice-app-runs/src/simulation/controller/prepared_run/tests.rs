@@ -108,15 +108,13 @@ fn spectre_model_library_ahdl_is_compiled_and_emitted_as_a_sealed_runtime_direct
         .expect("model-library sources seal");
 
     rspice_simulation::veriloga::thread_compiles::take();
-    let names = external_veriloga_source_names(&sealed, crate::product::ProcessCorner::TT)
-        .expect("the library's Verilog-A is named");
+    let names = external_veriloga_source_names(&sealed).expect("the library's Verilog-A is named");
     assert!(
         rspice_simulation::veriloga::thread_compiles::take().is_empty(),
         "naming the sources compiles none"
     );
-    let runtimes =
-        prepared_model_library_veriloga_runtimes(&sealed, crate::product::ProcessCorner::TT)
-            .expect("prepared-run compilation succeeds");
+    let runtimes = prepared_model_library_veriloga_runtimes(&sealed)
+        .expect("prepared-run compilation succeeds");
     assert_eq!(
         names
             .iter()

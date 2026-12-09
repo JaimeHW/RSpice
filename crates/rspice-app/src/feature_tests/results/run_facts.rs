@@ -182,11 +182,7 @@ fn add_design_variable(
 /// relative tolerance tighter than the default.
 fn plan_run_at_85_c() -> SimulationRun {
     let mut state = divider();
-    state
-        .model
-        .sim_setup
-        .set_reference_pvt(rspice_vocabulary::product::ProcessCorner::TT, 85.0)
-        .unwrap();
+    state.model.sim_setup.set_reference_pvt(85.0).unwrap();
     state.model.sim_setup.options.reltol = 1e-4;
     for (name, value) in [("rload", "2k"), ("cl", "1p")] {
         add_design_variable(&mut state, name, value);

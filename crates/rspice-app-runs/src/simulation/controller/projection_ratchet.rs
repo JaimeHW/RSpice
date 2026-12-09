@@ -999,7 +999,7 @@ fn every_run_set_participation_moves_the_dispatched_task_set() {
     state
         .model
         .sim_setup
-        .set_reference_pvt(crate::product::ProcessCorner::TT, 25.0)
+        .set_reference_pvt(25.0)
         .expect("25 °C is a valid reference temperature");
 
     let points: Vec<String> =

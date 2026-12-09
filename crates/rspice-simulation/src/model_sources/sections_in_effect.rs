@@ -2,16 +2,12 @@
 //!
 //! Read from the test's choices on Simulate's Models card and the catalogue
 //! alone: nothing is sealed and no file is read, so the toolbar can say what a
-//! run reads without preparing one. Each file is decided by the run's own
-//! decision, [`library_corners`], so what the toolbar names is what the run
-//! reads.
+//! run reads without preparing one. Each file with sections runs the section
+//! the test chose of it, as the run reads it.
 
 use std::path::Path;
 
-use rspice_model_library::{ModelCatalog, ModelFileChoice, ModelLibrary, ProcessCorner};
-use rspice_vocabulary::product::ProcessCorner as CornerProcess;
-
-use super::process_binding::{PROCESSES, library_corners, seals};
+use rspice_model_library::{ModelCatalog, ModelFileChoice, ModelLibrary};
 
 /// A ticked file with sections, and the section a run at the nominal point
 /// reads from it.
@@ -27,17 +23,12 @@ pub struct FileSection {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SectionsInEffect {
     files: Vec<FileSection>,
-    /// Some ticked file with sections has none chosen, so the nominal
-    /// process names the one it runs.
-    left_to_the_process: bool,
-    /// The processes at which every ticked file has what a run reads.
-    runs_at: Vec<CornerProcess>,
 }
 
 impl SectionsInEffect {
     /// Each ticked file with sections and the section it runs, in the rows'
-    /// order. A file whose section the run cannot find is left out: the run
-    /// is refused before it reads any.
+    /// order. A file whose section the run cannot find, or of which the test
+    /// chose none, is left out: the run is refused before it reads any.
     #[must_use]
     pub fn files(&self) -> &[FileSection] {
         &self.files
@@ -58,77 +49,30 @@ impl SectionsInEffect {
         }
         sections
     }
-
-    /// Whether the nominal process picks the section of some ticked file: a
-    /// file with sections whose row chose none.
-    #[must_use]
-    pub fn left_to_the_process(&self) -> bool {
-        self.left_to_the_process
-    }
-
-    /// Whether a run at `process` finds what it reads in every ticked file.
-    #[must_use]
-    pub fn runs_at(&self, process: CornerProcess) -> bool {
-        self.runs_at.contains(&process)
-    }
 }
 
-/// What a test making `choices` runs at the nominal `process`, read from
+/// What a test making `choices` runs at the nominal point, read from
 /// `catalog`: each file the test reads, in lookup order, with the section
-/// its choice names, or none where the process names it.
+/// its choice names.
 #[must_use]
-pub fn sections_in_effect(
-    choices: &[ModelFileChoice],
-    process: CornerProcess,
-    catalog: &ModelCatalog,
-) -> SectionsInEffect {
-    let read = catalog.sources_read(choices);
-    let ticked = read
-        .iter()
-        .map(|(library, chosen)| (*library, chosen.as_deref()))
-        .collect::<Vec<_>>();
-    let files = ticked
+pub fn sections_in_effect(choices: &[ModelFileChoice], catalog: &ModelCatalog) -> SectionsInEffect {
+    let files = catalog
+        .sources_read(choices)
         .iter()
         .filter_map(|(library, chosen)| {
-            let read = library_corners([(sections(library), *chosen)], process, true).ok()?;
-            let corner = read.into_iter().next().flatten()?;
+            let chosen = chosen.as_deref()?;
+            let section = library
+                .corners
+                .values()
+                .filter(|section| super::seals(section))
+                .find(|section| section.name.eq_ignore_ascii_case(chosen))?;
             Some(FileSection {
                 file: shown_name(library),
-                section: corner.name.clone(),
+                section: section.name.clone(),
             })
         })
         .collect();
-    let left_to_the_process = ticked
-        .iter()
-        .any(|(library, chosen)| chosen.is_none() && sections(library).next().is_some());
-    // A file with no sections is read whole at every process, as the run
-    // reads it, so only the files with sections decide where a run goes.
-    let runs_at = PROCESSES
-        .into_iter()
-        .filter(|process| {
-            library_corners(
-                ticked
-                    .iter()
-                    .filter(|(library, chosen)| {
-                        chosen.is_some() || sections(library).next().is_some()
-                    })
-                    .map(|(library, chosen)| (sections(library), *chosen)),
-                *process,
-                true,
-            )
-            .is_ok()
-        })
-        .collect();
-    SectionsInEffect {
-        files,
-        left_to_the_process,
-        runs_at,
-    }
-}
-
-/// The sections of `library` a run can read.
-fn sections(library: &ModelLibrary) -> impl Iterator<Item = &ProcessCorner> + Clone {
-    library.corners.values().filter(|corner| seals(corner))
+    SectionsInEffect { files }
 }
 
 /// `library` as a reader knows it: the name of its file, or its own name

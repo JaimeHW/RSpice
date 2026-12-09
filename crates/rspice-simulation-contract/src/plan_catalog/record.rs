@@ -149,7 +149,7 @@ impl StoredSimulationPlan {
         &self.analysis_plan
     }
 
-    /// The corner and temperature this plan resolves an undeclared axis to.
+    /// The temperature this plan resolves an undeclared axis to.
     ///
     /// Every stored plan carries one, so a catalog projection that could not
     /// read it reported the corner as unknown for every inactive plan — a fact

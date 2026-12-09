@@ -125,15 +125,12 @@ impl SimSetupState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::product::ProcessCorner;
 
     #[test]
     fn solver_options_reference_pvt_preserves_full_precision() {
         let mut setup = SimSetupState::new();
         for temperature in [27.123_456_789, -40.123_456_789, 27.0_f64.next_up()] {
-            setup
-                .set_reference_pvt(ProcessCorner::FF, temperature)
-                .unwrap();
+            setup.set_reference_pvt(temperature).unwrap();
             assert_eq!(
                 setup.reference_pvt.temperature_celsius.to_bits(),
                 temperature.to_bits()
@@ -154,10 +151,9 @@ mod tests {
         let mut setup = SimSetupState::new();
 
         setup
-            .set_reference_pvt(ProcessCorner::FF, -40.0)
+            .set_reference_pvt(-40.0)
             .expect("reference point is valid");
 
-        assert_eq!(setup.reference_pvt.process, ProcessCorner::FF);
         assert_eq!(setup.reference_pvt.temperature_celsius, -40.0);
         assert!(setup.options_block().contains("+ TEMP=-40"));
     }
@@ -168,7 +164,7 @@ mod tests {
         let before = setup.reference_pvt;
 
         let error = setup
-            .set_reference_pvt(ProcessCorner::SS, -273.15)
+            .set_reference_pvt(-273.15)
             .expect_err("absolute zero itself must fail");
 
         assert!(error.contains("absolute zero"));

@@ -962,7 +962,7 @@ fn validate_current_model_execution_plan(
         );
     }
     let sealed = app.model.model_library_manager.seal_execution_sources()?;
-    let plan = sealed.reference_model_execution_plan(app.model.sim_setup.reference_pvt.process)?;
+    let plan = sealed.reference_model_execution_plan()?;
     let findings = vec![
         crate::state::model_library::ModelValidationFinding {
             code: "SOURCE_CLOSURE_AUTHENTICATED".to_owned(),

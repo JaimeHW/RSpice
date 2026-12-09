@@ -21,16 +21,16 @@
 use egui::{Rect, Ui, Vec2, pos2, vec2};
 use rspice_simulation_contract::run_set::{RunMode, RunSetDimensionKind};
 
-use super::{pvt_temperature_label, reference_processes, sections_label};
-use crate::product::{ProcessCorner, SimulationPlanId};
+use super::{pvt_temperature_label, sections_label};
+use crate::product::SimulationPlanId;
 use crate::state::{PreflightIssue, PreflightRemediation, TaskProgress};
 use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
 use crate::ui::widgets::table::{Column, DataTable, LineHeights, TABLE_EDGE_INSET};
 use crate::ui::widgets::{
     Button, CHECK_BOX_SIDE, PROBLEM_MARK_SIDE, Problem, compact_height,
-    compact_mono_input_with_unit, compact_select_with_response, menu_popup_at, menu_scroll_area,
-    paint_accent_radio_mark, paint_busy_mark, paint_problem_mark,
+    compact_mono_input_with_unit, menu_popup_at, menu_scroll_area, paint_accent_radio_mark,
+    paint_busy_mark, paint_problem_mark,
 };
 use crate::workbench::app_state::Model;
 use crate::workbench::design_system::{WorkbenchIcon, elide_middle, elide_text};
@@ -56,8 +56,8 @@ pub(in crate::workbench) enum RunChipRequest {
     EditSetup,
     /// Make this plan the one Run runs.
     ActivatePlan(SimulationPlanId),
-    /// Make (process, temperature in °C) the reference a plain Run runs at.
-    Reference(ProcessCorner, f64),
+    /// Make this temperature in °C the reference a plain Run runs at.
+    Reference(f64),
     /// What the reader typed for the reference temperature is not one: why.
     Unreadable(String),
     /// Open the row a check's finding is about, where it is changed.
@@ -112,14 +112,12 @@ const PLAN_HEAD: &str = "Test";
 /// The point a plain Run runs at, as ADE names it.
 const NOMINAL_HEAD: &str = "Nominal";
 /// What the Nominal head adds while Run uses Monte Carlo: every trial loads
-/// the nominal process's models at the nominal temperature and draws its
+/// the sections the test chooses at the nominal temperature and draws its
 /// statistics there.
 const NOMINAL_NOTE: &str = "trials vary around it";
 const TEMPERATURE: &str = "Temperature";
-const PROCESS: &str = "Process";
-/// The Nominal fields' names, as a reader's screen reader says them.
+/// The Nominal field's name, as a reader's screen reader says it.
 const TEMPERATURE_FIELD: &str = "Nominal temperature in \u{00b0}C";
-const PROCESS_FIELD: &str = "Nominal process";
 const CELSIUS: &str = "\u{00b0}C";
 /// The chip's line where Run would run no analysis.
 const NO_ANALYSIS_INCLUDED: &str = "No analysis included";
@@ -816,13 +814,10 @@ struct ModeRow {
     fix: Option<String>,
 }
 
-/// What a plain Run runs at, in the popover.
+/// What a plain Run runs at, in the popover: the temperature, and the
+/// sections the test chooses on its Models card.
 struct ReferenceRow {
-    process: ProcessCorner,
     celsius: f64,
-    /// The processes the reader can pick among, fast to slow; empty where
-    /// no model library defines a corner, and the popover shows no process.
-    processes: Vec<ProcessCorner>,
 }
 
 /// What the popover lists: the run modes, the plans Run can run, and the
@@ -871,9 +866,7 @@ impl PopoverRows {
             modes,
             plans,
             reference: ReferenceRow {
-                process: reference.process,
                 celsius: reference.temperature_celsius,
-                processes: reference_processes(model),
             },
             monte_carlo: setup.run_set.mode == RunMode::MonteCarlo,
         }
@@ -907,11 +900,7 @@ impl PopoverRows {
 
     /// The Nominal rows' labels, whole.
     fn reference_labels(&self) -> &'static [&'static str] {
-        if self.reference.processes.is_empty() {
-            &[TEMPERATURE]
-        } else {
-            &[TEMPERATURE, PROCESS]
-        }
+        &[TEMPERATURE]
     }
 
     /// The Nominal labels' column: the design's, or the widest label where
@@ -1355,28 +1344,17 @@ fn mode_fix(
 }
 
 /// The Nominal section, what a plain Run runs at, under the Nominal head:
-/// its temperature, and its process where a model library defines corners
-/// to pick among. Returns the nominal the reader asked for, or why what
+/// its temperature. The sections it reads are the ones the test chooses on
+/// its Models card. Returns the nominal the reader asked for, or why what
 /// they typed is not one.
 fn reference_section(ui: &mut Ui, rows: &PopoverRows, opening: bool) -> Option<RunChipRequest> {
     let reference = &rows.reference;
     section_head(ui, "workbench.run_chip.reference", rows.nominal_column());
     let label_width = rows.reference_label_width(ui);
     let field = reference_row(ui, TEMPERATURE, label_width);
-    let typed = temperature_field(ui, field, reference.celsius, opening);
-    let picked = if reference.processes.is_empty() {
-        None
-    } else {
-        let field = reference_row(ui, PROCESS, label_width);
-        process_choice(ui, field, reference)
-    };
-    match (typed, picked) {
-        (Some(Err(words)), _) => Some(RunChipRequest::Unreadable(words)),
-        (None, None) => None,
-        (typed, picked) => Some(RunChipRequest::Reference(
-            picked.unwrap_or(reference.process),
-            typed.and_then(Result::ok).unwrap_or(reference.celsius),
-        )),
+    match temperature_field(ui, field, reference.celsius, opening)? {
+        Err(words) => Some(RunChipRequest::Unreadable(words)),
+        Ok(celsius) => Some(RunChipRequest::Reference(celsius)),
     }
 }
 
@@ -1492,36 +1470,6 @@ fn read_celsius(text: &str) -> Result<f64, String> {
         .replace('\u{2212}', "-");
     rspice_app_state::quantity::parse_engineering_value(&number)
         .map_err(|_| format!("\u{201c}{trimmed}\u{201d} is not a temperature in \u{00b0}C"))
-}
-
-/// The nominal process as a select filling `rect`, showing the chosen
-/// section and listing those the libraries define. Returns the process the
-/// reader picked, when it is another.
-fn process_choice(ui: &mut Ui, rect: Rect, reference: &ReferenceRow) -> Option<ProcessCorner> {
-    let options: Vec<String> = reference
-        .processes
-        .iter()
-        .map(|process| process.short_name().to_owned())
-        .collect();
-    let mut field = ui.new_child(
-        egui::UiBuilder::new()
-            .max_rect(rect)
-            .layout(egui::Layout::left_to_right(egui::Align::Center)),
-    );
-    let picked = compact_select_with_response(
-        &mut field,
-        "workbench.run_chip.process",
-        PROCESS_FIELD,
-        reference.process.short_name(),
-        &options,
-        rect.width(),
-    )
-    .picked?;
-    reference
-        .processes
-        .get(picked)
-        .copied()
-        .filter(|process| *process != reference.process)
 }
 
 /// The foot under the sections' last rule: New test, then Edit setup, each
@@ -1860,10 +1808,6 @@ mod tests {
         assert_eq!(
             reference_pvt_label(&model),
             "27 \u{00b0}C with model section ff"
-        );
-        assert!(
-            reference_processes(&model).is_empty(),
-            "a chosen section leaves the process nothing to pick"
         );
 
         let design = add_file(

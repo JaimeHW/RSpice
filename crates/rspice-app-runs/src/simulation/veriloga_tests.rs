@@ -109,7 +109,7 @@ mod tests {
             ).unwrap();
             let sealed = manager.seal_execution_sources().unwrap();
             sealed
-                .reference_model_library_veriloga_authority(crate::product::ProcessCorner::TT)
+                .reference_model_library_veriloga_authority()
                 .unwrap()
                 .unwrap()
         }

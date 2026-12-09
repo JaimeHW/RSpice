@@ -4,11 +4,9 @@ use rspice_simulation_contract::corner_config::CornerBaseAnalysis;
 use rspice_simulation_contract::run_set::{
     ReferencePoint, RunSetAction, RunSetDimensionKind, RunSetState, compose, dispatch, resolve,
 };
-use rspice_vocabulary::product::ProcessCorner;
 
 fn reference() -> ReferencePoint {
     ReferencePoint {
-        process: ProcessCorner::TT,
         temperature_celsius: 27.0,
     }
 }

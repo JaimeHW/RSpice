@@ -541,16 +541,10 @@ fn outputs(payload: &SimulationPlanPayload) -> Vec<Record> {
 
 fn sweeps(setup: &TestSetup) -> Vec<Record> {
     let document = &setup.document;
-    let mut records = vec![
-        Record::plain(
-            "Reference process",
-            format!("{:?}", document.reference_pvt.process),
-        ),
-        Record::plain(
-            "Reference temperature",
-            format!("{} °C", document.reference_pvt.temperature_celsius),
-        ),
-    ];
+    let mut records = vec![Record::plain(
+        "Reference temperature",
+        format!("{} °C", document.reference_pvt.temperature_celsius),
+    )];
     let state = &document.run_set;
     records.push(Record::plain("Run", state.mode.label()));
     records.push(Record::plain(

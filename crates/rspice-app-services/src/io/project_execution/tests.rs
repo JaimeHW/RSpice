@@ -104,7 +104,7 @@ fn a_validation_receipt_over_a_name_two_libraries_define_round_trips() {
     let plan = manager
         .seal_execution_sources()
         .expect("both sources seal")
-        .reference_model_execution_plan(crate::product::ProcessCorner::TT)
+        .reference_model_execution_plan()
         .expect("a name defined twice produces one plan");
     let validation = manager
         .issue_model_validation_receipt(
@@ -385,7 +385,7 @@ fn retained_import_round_trip_executes_from_authenticated_bytes_after_source_dis
     assert!(!restored_library.source_contents.is_empty());
     let cards = restored
         .seal_execution_sources()
-        .and_then(|sealed| sealed.reference_process_model_cards(crate::product::ProcessCorner::TT))
+        .and_then(|sealed| sealed.reference_model_cards())
         .expect("retained bytes execute without live file");
     assert!(cards.join("\n").to_ascii_lowercase().contains(".model nch"));
 }
@@ -780,7 +780,7 @@ fn model_source_and_section_bindings_round_trip_without_substitution() {
     }
     let expected = manager
         .seal_execution_sources()
-        .and_then(|sealed| sealed.reference_process_model_cards(crate::product::ProcessCorner::FF))
+        .and_then(|sealed| sealed.reference_model_cards())
         .expect("source FF binding");
     let context = context_from_state(&SimSetupState::new(), &manager).expect("context validates");
     let canonical_root = context.model_libraries[0]
@@ -798,9 +798,7 @@ fn model_source_and_section_bindings_round_trip_without_substitution() {
     assert_eq!(
         restored_manager
             .seal_execution_sources()
-            .and_then(
-                |sealed| sealed.reference_process_model_cards(crate::product::ProcessCorner::FF,)
-            )
+            .and_then(|sealed| sealed.reference_model_cards())
             .expect("restored FF binding"),
         expected
     );
@@ -895,7 +893,7 @@ fn unavailable_or_changed_model_source_is_retained_warned_and_run_blocked() {
     );
     let unavailable = retained
         .seal_execution_sources()
-        .and_then(|sealed| sealed.reference_process_model_cards(crate::product::ProcessCorner::TT))
+        .and_then(|sealed| sealed.reference_model_cards())
         .expect_err("missing source must block binding");
     assert!(unavailable.contains("is unavailable"));
 
@@ -916,7 +914,7 @@ fn unavailable_or_changed_model_source_is_retained_warned_and_run_blocked() {
         .expect("a changed linked file is read as it is now");
     assert_eq!(sealed.changed_model_files().len(), 1);
     let cards = sealed
-        .reference_process_model_cards(crate::product::ProcessCorner::TT)
+        .reference_model_cards()
         .expect("the changed file's cards bind");
     assert!(cards.join("\n").contains("KP=9e-3"), "{cards:?}");
 

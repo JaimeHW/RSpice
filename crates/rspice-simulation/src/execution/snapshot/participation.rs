@@ -462,7 +462,6 @@ pub(super) fn resolve_run_set_participation(
     tasks: &[PreparedTask],
     pvt_points: &[PreparedPvtPoint],
     run_set: Option<&PreparedRunSet>,
-    reference_process: ProcessCorner,
     reference_temperature_celsius: f64,
 ) -> Result<RunSetParticipation, PreparationError> {
     let run_set = run_set.ok_or_else(|| {
@@ -483,7 +482,6 @@ pub(super) fn resolve_run_set_participation(
         .filter_map(|(index, point)| point.run_set_point_key.as_deref().map(|key| (key, index)))
         .collect();
     let reference = rspice_simulation_contract::run_set::ReferencePoint {
-        process: reference_process,
         temperature_celsius: reference_temperature_celsius,
     };
 

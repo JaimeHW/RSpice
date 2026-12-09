@@ -1353,7 +1353,6 @@ pub(crate) mod veriloga_flow_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rspice_app_state::product::ProcessCorner;
     use rspice_app_state::state::{
         CellViewRef, ComponentType, ConfigurationBlackBoxPolicy, ConfigurationModelProfile,
         ConfigurationSetCatalog, ConfigurationSetDefinition, Point, SchematicState,
@@ -1918,7 +1917,7 @@ mod tests {
     }
 
     #[test]
-    fn run_readiness_refuses_a_reference_process_no_bound_library_declares() {
+    fn run_readiness_refuses_a_file_with_sections_and_none_chosen() {
         let mut state = runnable_state();
         assert_eq!(
             state.simulation_run_preflight_block_reason(),
@@ -1927,16 +1926,23 @@ mod tests {
         );
         assert!(state.simulation_run_block_reason().is_none());
 
-        state
+        let file = state
             .model
-            .sim_setup
-            .set_reference_pvt(ProcessCorner::SS, 27.0)
-            .expect("the reference point is valid");
+            .model_library_manager
+            .load_library_bytes(
+                "corners.lib",
+                b".lib typical\n.model dx d(is=1e-14)\n.endl typical\n".to_vec(),
+                None,
+            )
+            .expect("the corner file loads");
 
         let reason = state
             .simulation_run_preflight_block_reason()
-            .expect("no bound library declares the SS section");
-        assert!(reason.contains("SS"), "{reason}");
+            .expect("the file's section is not chosen");
+        assert!(
+            reason.contains(&format!("Choose a section for {file}")),
+            "{reason}"
+        );
         assert!(state.simulation_run_block_reason().is_some());
     }
 

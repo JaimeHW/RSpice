@@ -257,7 +257,6 @@ fn reference_pvt_commit_advances_the_plan_and_invalidates_preflight() {
     assert!(
         rspice_app_simulate::workbench::simulate::chrome::commit_reference_pvt(
             &mut crate::workbench::features::cx(&mut app),
-            rspice_app_state::product::ProcessCorner::FF,
             -40.0,
         )
         .expect("PVT selection commits")

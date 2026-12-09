@@ -368,7 +368,6 @@ fn a_reference_pvt_chosen_is_one_step_put_back_exactly() {
     one_step(&mut app, "reference PVT", reference_pvt, |app| {
         rspice_app_simulate::workbench::simulate::chrome::commit_reference_pvt(
             &mut crate::workbench::features::cx(app),
-            rspice_app_state::product::ProcessCorner::FF,
             -40.0,
         )
         .expect("the reference PVT commits");

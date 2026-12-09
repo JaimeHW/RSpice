@@ -555,7 +555,7 @@ fn a_reference_process_no_bound_file_declares_is_one_models_row() {
     state
         .model
         .sim_setup
-        .set_reference_pvt(rspice_app_state::product::ProcessCorner::SS, 27.0)
+        .set_reference_pvt(27.0)
         .expect("the reference point is valid");
 
     let report = collect_report(&state);
@@ -1509,9 +1509,8 @@ fn a_model_binding_blocker_opens_the_tests_models_page() {
         expected
     );
 
-    // A library whose selected corner it does not define fails to
-    // materialize the reference process, which is the row the other site
-    // files.
+    // A file with sections and none chosen cannot be read at the nominal
+    // point: the run's own sentence names the file.
     let mut state = AppState::default();
     disable_global_process_axis(&mut state);
     let name = state
@@ -1523,50 +1522,18 @@ fn a_model_binding_blocker_opens_the_tests_models_page() {
             None,
         )
         .expect("the fixture source parses");
-    state
-        .model
-        .model_library_manager
-        .get_library_mut(&name)
-        .expect("the fixture library is retained")
-        .selected_corner = Some("zz".to_owned());
-    // A second declarer, authored rather than assumed: a library declares TT
-    // only by carrying a TT section, so the ambiguity this case is about has to
-    // be built from a source that has one. The test reads both, and the check
-    // judges what the run will read.
-    state
-        .model
-        .model_library_manager
-        .load_library_bytes(
-            "second-declarer.lib",
-            b".lib TT\n.model pch PMOS (LEVEL=1 KP=1e-3)\n.endl TT\n".to_vec(),
-            None,
-        )
-        .expect("the second fixture source parses");
     let report = collect_report(&state);
     let binding = report
         .blockers
         .iter()
         .find(|issue| issue.check == "Models")
-        .unwrap_or_else(|| panic!("an unresolvable reference section is a blocker: {report:?}"));
-    // Several libraries in this project declare TT, so the failure — whose
-    // sentence names only the process — names no single library. The page
-    // is still where a binding is repaired, and the requirement line says
-    // what the reader has to pick.
+        .unwrap_or_else(|| panic!("a file with no section chosen is a blocker: {report:?}"));
     assert_eq!(binding.remediation, expected, "{binding:?}");
     assert!(
         binding
-            .required
-            .contains("Bind a library that declares a TT section"),
-        "the requirement must name what the route could not choose: {binding:?}"
-    );
-    assert!(
-        state
-            .model
-            .model_library_manager
-            .libraries_declaring_process(rspice_app_state::product::ProcessCorner::TT)
-            .len()
-            > 1,
-        "the ambiguity is what this case is about; the fixture library is {name}"
+            .observed
+            .contains(&format!("Choose a section for {name}")),
+        "the sentence names the file: {binding:?}"
     );
 
     let mut app = RSpiceApp::test_instance();
@@ -1577,13 +1544,10 @@ fn a_model_binding_blocker_opens_the_tests_models_page() {
     assert_eq!(app.state.simulate.simulation_page, SimulationPage::Models);
 }
 
-/// One library declaring the reference process is named.
-///
-/// The blocker's own sentence names only the process; the library is resolved
-/// from it rather than parsed back out of it, so the finding names the row of
-/// the test's Models page the reader has to change.
+/// A section the file does not declare is a finding on the file's own row
+/// of the test's Models page.
 #[test]
-fn a_model_binding_blocker_names_the_only_library_that_declares_the_process() {
+fn a_section_the_file_lacks_is_a_blocker_on_its_row() {
     let mut state = AppState::default();
     disable_global_process_axis(&mut state);
     state.model.model_library_manager.clear();
@@ -1616,7 +1580,10 @@ fn a_model_binding_blocker_names_the_only_library_that_declares_the_process() {
         },
         "{binding:?}"
     );
-    assert!(binding.required.contains(&name), "{binding:?}");
+    assert!(
+        binding.observed.contains("Section zz is not in this file"),
+        "{binding:?}"
+    );
 
     let mut app = RSpiceApp::test_instance();
     app.state.model.model_library_manager = state.model.model_library_manager.clone();
@@ -1627,17 +1594,14 @@ fn a_model_binding_blocker_names_the_only_library_that_declares_the_process() {
     assert_eq!(app.state.simulate.simulation_page, SimulationPage::Models);
 }
 
-/// With several candidates and no single library to land on, the blocker says
-/// which one to pick.
-///
-/// The destination is the page either way. Where the finding cannot choose,
-/// the requirement line says what the reader has to choose — naming the
-/// process, which is the only identity the failure itself carries.
+/// Each file whose chosen section it does not declare is its own finding,
+/// each opening its own row.
 #[test]
-fn a_model_binding_blocker_with_no_single_library_names_what_to_select() {
+fn each_file_lacking_its_section_is_its_own_blocker() {
     let mut state = AppState::default();
     disable_global_process_axis(&mut state);
     state.model.model_library_manager.clear();
+    let mut names = Vec::new();
     for source in ["first-tt.lib", "second-tt.lib"] {
         let name = state
             .model
@@ -1654,24 +1618,25 @@ fn a_model_binding_blocker_with_no_single_library_names_what_to_select() {
             .get_library_mut(&name)
             .expect("the fixture library is retained")
             .selected_corner = Some("zz".to_owned());
+        names.push(name);
     }
 
     let report = collect_report(&state);
-    let binding = report
+    let mut opened = report
         .blockers
         .iter()
-        .find(|issue| issue.check == "Models")
-        .unwrap_or_else(|| panic!("an unresolvable reference section is a blocker: {report:?}"));
-
-    assert_eq!(
-        binding.remediation,
-        PreflightRemediation::PlanModels { library: None },
-        "two candidates is not a library"
-    );
-    assert!(
-        binding.required.contains("Bind a library that declares"),
-        "the requirement must name what the route could not choose: {binding:?}"
-    );
+        .filter(|issue| issue.check == "Models")
+        .map(|issue| issue.remediation.clone())
+        .collect::<Vec<_>>();
+    opened.sort_by_key(|remediation| format!("{remediation:?}"));
+    let mut expected = names
+        .into_iter()
+        .map(|name| PreflightRemediation::PlanModels {
+            library: Some(name),
+        })
+        .collect::<Vec<_>>();
+    expected.sort_by_key(|remediation| format!("{remediation:?}"));
+    assert_eq!(opened, expected, "{report:?}");
 }
 
 /// A route to a library that has since gone says so rather than landing on
