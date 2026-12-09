@@ -175,6 +175,10 @@ impl ModelsFeature {
         if std::mem::take(&mut cx.state.model_files.pick_requested) {
             Self::start_model_source_import(cx, ctx);
         }
+        // A frame without the sheet sorts no library.
+        if !cx.state.model_files.is_open() {
+            return;
+        }
         let writable = writable_libraries(cx.model);
         let state = &mut cx.state.model_files;
         if let Some(reading) = &state.reading
