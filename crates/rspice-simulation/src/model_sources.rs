@@ -4,9 +4,7 @@ mod named_sources;
 pub use named_sources::named_model_sources;
 
 mod catalog_sealing;
-pub use catalog_sealing::{
-    seal_catalog_execution_sources, seal_plan_execution_sources, verify_plan_external_model_sources,
-};
+pub use catalog_sealing::{seal_catalog_execution_sources, seal_plan_execution_sources};
 
 mod process_binding;
 pub use process_binding::ReferenceProcessChoice;
@@ -45,6 +43,9 @@ pub struct SealedModelExecutionSources {
     libraries: Vec<SealedExecutionLibrary>,
     /// The source each component names for a definition.
     named_sources: NamedModelSources,
+    /// The linked files whose bytes are not the ones read when they were
+    /// added: the run reads them as they are now, and its log says so.
+    changed_files: Vec<PathBuf>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -648,7 +649,8 @@ where
     // The final flag selects retained project bytes (`true`) or a live,
     // re-authenticated external read (`false`). A path can never mix the
     // two authorities across libraries.
-    let mut expected_sources = BTreeMap::<PathBuf, (ContentDigest, Vec<String>, bool)>::new();
+    let mut expected_sources =
+        BTreeMap::<PathBuf, (Option<ContentDigest>, Vec<String>, bool)>::new();
     let mut retained_sources = BTreeMap::<PathBuf, Vec<u8>>::new();
     let mut expected_edges = BTreeMap::<(PathBuf, String), PathBuf>::new();
     let mut sealed_libraries = Vec::with_capacity(libraries.len());
@@ -664,13 +666,20 @@ where
         // from a host path that may not exist here.
         let retained = library.source_authority.uses_retained_bytes();
         if library.source_closure.is_empty() {
-            return Err(format!(
-                "Model library '{}' is not content-pinned; refresh or re-import '{}' before simulation",
-                library.name,
-                root_path.display()
-            ));
-        }
-        if !library
+            // A linked file with nothing read when it was added is read as
+            // it is now. A kept file is its bytes, so it has them.
+            if retained {
+                return Err(format!(
+                    "The project keeps no text for model file '{}'; add the file again",
+                    library.name
+                ));
+            }
+            expected_sources
+                .entry(root_path.clone())
+                .or_insert((None, Vec::new(), false))
+                .1
+                .push(library.name.clone());
+        } else if !library
             .source_closure
             .iter()
             .any(|source| source.path == *root_path)
@@ -706,10 +715,12 @@ where
             }
             match expected_sources.entry(source.path.clone()) {
                 std::collections::btree_map::Entry::Vacant(entry) => {
-                    entry.insert((source.digest, vec![library.name.clone()], retained));
+                    entry.insert((Some(source.digest), vec![library.name.clone()], retained));
                 }
                 std::collections::btree_map::Entry::Occupied(mut entry) => {
-                    if entry.get().0 != source.digest {
+                    // Two linked files read one dependency as it is now, so
+                    // the bytes each read when it was added do not matter.
+                    if retained && entry.get().0.is_some_and(|digest| digest != source.digest) {
                         return Err(format!(
                             "Model libraries disagree on the accepted SHA-256 for shared dependency '{}'",
                             source.path.display()
@@ -899,6 +910,7 @@ where
     }
 
     let mut authenticated_sources = Vec::with_capacity(expected_sources.len());
+    let mut changed_files = Vec::new();
     for (path, (expected_digest, owners, retained)) in expected_sources {
         let bytes = if retained {
             retained_sources.remove(&path).ok_or_else(|| {
@@ -918,18 +930,18 @@ where
             })?
         };
         let actual_digest = ContentDigest::from_bytes(Sha256::digest(&bytes).into());
-        if actual_digest != expected_digest {
-            return Err(if retained {
-                format!(
+        if let Some(expected_digest) = expected_digest
+            && actual_digest != expected_digest
+        {
+            // A linked file is read as it is now; the log says it changed.
+            if !retained {
+                changed_files.push(path.clone());
+            } else {
+                return Err(format!(
                     "Project-owned model dependency changed at '{}'; the retained bytes no longer match the accepted SHA-256 identity",
                     path.display()
-                )
-            } else {
-                format!(
-                    "Model library dependency changed at '{}'; refresh or re-import the library to explicitly accept the new source closure before simulation",
-                    path.display()
-                )
-            });
+                ));
+            }
         }
         let content = rspice_core::netlist::decode_source_bytes(&bytes).map_err(|error| {
             format!(
@@ -965,10 +977,17 @@ where
         edges,
         libraries: sealed_libraries,
         named_sources,
+        changed_files,
     })
 }
 
 impl SealedModelExecutionSources {
+    /// The linked model files whose bytes changed since they were added,
+    /// which the run reads as they are now.
+    pub fn changed_model_files(&self) -> &[PathBuf] {
+        &self.changed_files
+    }
+
     /// The model-library Verilog-A the reference selection's sections name:
     /// what a deck carrying the reference model cards installs.
     ///

@@ -835,13 +835,12 @@ impl RetainedRunInputs {
     }
 
     /// Refuse unless nothing `snapshot` was prepared from has moved: the
-    /// session's inputs, the external model files its seal read, the files
-    /// its includes spliced in, and the data files its sources were routed
-    /// to. Nothing is prepared.
+    /// session's inputs, the files its includes spliced in, and the data
+    /// files its sources were routed to. Nothing is prepared. A linked model
+    /// file is read as it is when the run is prepared, so it is not one of
+    /// them.
     ///
-    /// A model file that no longer seals is refused at the stage that seals
-    /// it, as preparing the run again would refuse it; anything else that
-    /// moved leaves a run whose authorization has expired.
+    /// Anything that moved leaves a run whose authorization has expired.
     pub(super) fn still_current(
         &self,
         state: &impl RunHost,
@@ -856,7 +855,6 @@ impl RetainedRunInputs {
                     return Err(unaccounted_run());
                 }
                 refused_if_moved(
-                    state.model(),
                     identity.refusal(),
                     identity.moved_in(state),
                     snapshot.sealed_source_dependencies(),
@@ -868,7 +866,6 @@ impl RetainedRunInputs {
                     return Err(unaccounted_run());
                 }
                 refused_if_moved(
-                    state.model(),
                     DECK_CHANGED_SINCE_CHECK,
                     None,
                     snapshot.sealed_source_dependencies(),
@@ -880,12 +877,10 @@ impl RetainedRunInputs {
 }
 
 /// Refuse, saying `refused` first, when `moved` names a session input that
-/// moved, or when a host file the run was prepared from has: the external
-/// model files its seal read, `dependencies`, the files its includes spliced
-/// in, and the data files its sources were routed to, as `source_files`
-/// recorded them.
+/// moved, or when a host file the run was prepared from has: `dependencies`,
+/// the files its includes spliced in, and the data files its sources were
+/// routed to, as `source_files` recorded them.
 fn refused_if_moved(
-    model: &Model,
     refused: &str,
     moved: Option<&'static str>,
     dependencies: &[rspice_core::netlist::ResolvedIncludeDependency],
@@ -896,12 +891,6 @@ fn refused_if_moved(
     };
     if let Some(input) = moved {
         return refuse(PreparationStage::Authorization, &format!("{input} changed"));
-    }
-    if let Err(error) = rspice_simulation::model_sources::verify_plan_external_model_sources(
-        model.model_library_manager.catalog(),
-        &model.sim_setup.model_bindings,
-    ) {
-        return refuse(PreparationStage::ModelBindings, &error);
     }
     if let Err(error) =
         rspice_simulation::netlist_preparation::dependencies::verify_host_dependencies(dependencies)

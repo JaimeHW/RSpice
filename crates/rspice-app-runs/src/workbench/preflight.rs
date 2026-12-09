@@ -1215,9 +1215,9 @@ fn model_file_findings(
             PlanModelProblem::FileNotFound | PlanModelProblem::IncludeNotFound(_) => {
                 "Point the row at the file with Locate file\u{2026}, or untick the row"
             }
-            PlanModelProblem::Changed => {
-                "Read the file again with Locate file\u{2026}, or untick the row"
-            }
+            // A linked file is read as it is now, and the run log says it
+            // changed; nothing stops the run.
+            PlanModelProblem::Changed => continue,
             // A ticked file's section is the reference section's check: the
             // run's process names the section it reads, and that check says
             // which library declares it.

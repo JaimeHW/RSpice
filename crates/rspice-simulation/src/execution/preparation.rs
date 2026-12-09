@@ -694,6 +694,12 @@ where
     append_model_execution_plan_identity(&model_execution_plan, &mut model_identities);
 
     let mut advisories = generated.warnings;
+    advisories.extend(sealed_models.changed_model_files().iter().map(|path| {
+        format!(
+            "Model file {} changed since it was added; the run reads it as it is now.",
+            path.display()
+        )
+    }));
     advisories.extend(
         drc.warnings()
             .into_iter()

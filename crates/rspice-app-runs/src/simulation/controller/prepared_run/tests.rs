@@ -1287,47 +1287,6 @@ fn a_schematic_edit_a_manual_deck_does_not_read_leaves_it_to_run() {
 }
 
 #[test]
-fn accepted_model_file_mutation_after_prepare_fails_closed() {
-    let directory = fixture_dir("model-mutation");
-    let model = directory.join("foundry.lib");
-    fs::write(
-        &model,
-        ".lib TT\n.model nch NMOS (LEVEL=1 KP=1e-3)\n.endl TT\n",
-    )
-    .expect("write model");
-    let mut state = runnable_state();
-    let library_name = state
-        .model
-        .model_library_manager
-        .load_library_file(&model, None)
-        .expect("load model library");
-    state.model.sim_setup.model_bindings.push(
-        state
-            .model
-            .model_library_manager
-            .simulation_plan_binding(&library_name)
-            .expect("explicitly bind the loaded library to this plan"),
-    );
-    let mut controller = SimulationController::new();
-    controller
-        .preflight_run_set(&state)
-        .expect("prepare model-bound run");
-
-    fs::write(
-        &model,
-        ".lib TT\n.model nch NMOS (LEVEL=1 KP=2e-3)\n.endl TT\n",
-    )
-    .expect("mutate model");
-    let error = controller
-        .consume_snapshot_for_dispatch(&state)
-        .expect_err("changed accepted model bytes must block dispatch");
-    assert_eq!(error.stage(), PreparationStage::ModelBindings);
-    assert!(error.message().contains("changed"));
-
-    fs::remove_dir_all(directory).expect("remove model fixture");
-}
-
-#[test]
 fn rebuilt_prepared_snapshots_are_deterministic() {
     let state = runnable_state();
     let first =

@@ -762,13 +762,6 @@ fn simulation_plan_binding_order_is_preserved_and_stale_digest_is_refused() {
     assert_eq!(names, vec![late.as_str(), early.as_str()]);
     assert!(plan.model_cards()[0].contains("z_device"));
     assert!(plan.model_cards()[1].contains("a_device"));
-
-    let mut stale = bindings;
-    stale[0].source_digest = crate::product::ContentDigest::from_bytes([0; 32]);
-    let error = manager
-        .seal_execution_sources_for_plan(&stale)
-        .expect_err("a stale plan binding must not redirect to current content");
-    assert!(error.contains("accepted source digest changed"), "{error}");
 }
 
 #[test]
@@ -994,10 +987,10 @@ fn explicit_refresh_atomically_accepts_new_source_closure() {
             ".lib TT\n.model nch NMOS (LEVEL=1 KP=7e-3)\n.endl TT\n.lib FF\n.model nch NMOS (LEVEL=1 KP=8e-3)\n.endl FF\n",
         )
         .expect("replace source content");
-    let blocked = manager
+    let cards = manager
         .reference_process_model_cards(crate::product::ProcessCorner::TT)
-        .expect_err("unaccepted source change must block");
-    assert!(blocked.contains("dependency changed at"));
+        .expect("a linked file is read as it is now");
+    assert!(cards.join("\n").contains("KP=7e-3"), "{cards:?}");
 
     manager
         .load_library_file(&path, Some("TT"))
@@ -1054,11 +1047,20 @@ fn transitive_include_change_blocks_until_explicit_refresh() {
 
     fs::write(&dependency, ".model included_nch NMOS (LEVEL=1 KP=9e-3)\n")
         .expect("change only included source");
-    let blocked = manager
+    let cards = manager
         .reference_process_model_cards(crate::product::ProcessCorner::TT)
-        .expect_err("changed transitive dependency must block");
-    assert!(blocked.contains("device.inc"));
-    assert!(blocked.contains("dependency changed"));
+        .expect("a changed include is read as it is now");
+    assert!(cards.join("\n").contains("KP=9e-3"), "{cards:?}");
+    let changed = manager
+        .seal_execution_sources()
+        .expect("the changed include seals");
+    assert!(
+        changed
+            .changed_model_files()
+            .iter()
+            .any(|path| path.ends_with("device.inc")),
+        "the run log names the changed include"
+    );
 
     manager
         .load_library_file(&path, Some("TT"))
@@ -1106,11 +1108,25 @@ fn external_lib_section_dependency_is_part_of_the_pinned_closure() {
         ".lib TT\n.model child_nch NMOS (LEVEL=1 KP=8e-3)\n.endl TT\n",
     )
     .expect("change external library dependency");
-    let blocked = manager
-        .reference_process_model_cards(crate::product::ProcessCorner::TT)
-        .expect_err("changed external .lib dependency must block");
-    assert!(blocked.contains("sectioned models.lib"));
-    assert!(blocked.contains("dependency changed"));
+    let sealed = manager
+        .seal_execution_sources()
+        .expect("a changed .lib dependency is read as it is now");
+    assert!(
+        sealed
+            .changed_model_files()
+            .iter()
+            .any(|path| path.ends_with("sectioned models.lib")),
+        "the run log names the changed file"
+    );
+    let deck = directory.join("deck.cir");
+    let (expanded, _) = sealed
+        .expand_root_dependencies(
+            &deck,
+            "deck\n.include \"foundry.lib\"\n.end\n",
+            &rspice_core::abort_signal::NoAbort,
+        )
+        .expect("expand through the sealed files");
+    assert!(expanded.contains("KP=8e-3"), "{expanded}");
 
     fs::remove_dir_all(directory).expect("remove model fixture directory");
 }

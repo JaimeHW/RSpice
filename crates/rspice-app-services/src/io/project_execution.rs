@@ -58,7 +58,7 @@ fn model_source_warnings(libraries: &[ProjectModelLibrary]) -> Vec<String> {
         };
         if library.source_closure.is_empty() {
             warnings.push(format!(
-                "Model library '{}' was restored with its persisted catalog and source binding, but the legacy binding is not content-pinned; refresh or re-import '{}' before simulation",
+                "Model file '{}' was saved with no copy of what it read; each run reads '{}' as it is then.",
                 library.name,
                 path.display()
             ));
@@ -109,7 +109,7 @@ fn model_source_warnings(libraries: &[ProjectModelLibrary]) -> Vec<String> {
                 Ok(actual_digest) if actual_digest == source.digest => {}
                 Ok(_) => {
                     warnings.push(format!(
-                        "Model library '{}' was restored with its persisted catalog, but dependency '{}' differs from the explicitly accepted SHA-256 identity; simulation remains blocked until an explicit refresh or re-import accepts the new source closure",
+                        "Model file '{}' changed since it was added: '{}' is not what it was. Runs read it as it is now.",
                         library.name,
                         source.path.display()
                     ));

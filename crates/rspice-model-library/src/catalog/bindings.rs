@@ -86,13 +86,6 @@ impl ModelCatalog {
                     binding.library_name
                 ));
             }
-            let actual_digest = model_library_source_digest(library);
-            if actual_digest != binding.source_digest && !library.source_closure.is_empty() {
-                return Err(format!(
-                    "Simulation-plan model binding '{}' is stale because its accepted source digest changed; review and reattach the library",
-                    binding.library_name
-                ));
-            }
             if let Some(selected) = binding.selected_corner.as_deref()
                 && !library
                     .corners

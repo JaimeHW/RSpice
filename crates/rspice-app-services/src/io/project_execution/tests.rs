@@ -135,7 +135,7 @@ fn a_validation_receipt_over_a_name_two_libraries_define_round_trips() {
 }
 
 #[test]
-fn retained_subcircuit_interfaces_round_trip_and_reject_tampering() {
+fn retained_subcircuit_interfaces_round_trip_and_are_read_again_from_the_bytes() {
     let mut manager = ModelLibraryManager::new();
     manager
         .load_library_bytes(
@@ -176,17 +176,20 @@ fn retained_subcircuit_interfaces_round_trip_and_reject_tampering() {
         serde_json::json!("forged_terminal");
     let tampered: ProjectExecutionContext =
         serde_json::from_value(tampered).expect("tampered shape deserializes");
-    let error = tampered
-        .validate()
-        .expect_err("interface metadata cannot diverge from authenticated source");
-    assert!(
-        error.contains("not the exact interface projection"),
-        "{error}"
+    let (_, reread, _) = crate::io::restore_execution_context(tampered)
+        .expect("a kept file's interfaces are read again when it opens");
+    assert_eq!(
+        reread
+            .get_library("browser-subcircuits")
+            .and_then(|library| library.subcircuits.get("AMP"))
+            .map(|interface| interface.ports.clone()),
+        Some(vec!["inp".to_owned(), "inn".to_owned(), "out".to_owned()]),
+        "the ports come from the kept bytes, not from what was saved beside them"
     );
 }
 
 #[test]
-fn active_model_section_provenance_round_trips_and_rejects_tampering() {
+fn active_model_section_provenance_round_trips_and_is_read_again_from_the_bytes() {
     let mut manager = ModelLibraryManager::new();
     manager
         .load_library_bytes(
@@ -243,20 +246,35 @@ fn active_model_section_provenance_round_trips_and_rejects_tampering() {
         .remove("section");
     let tampered: ProjectExecutionContext =
         serde_json::from_value(tampered).expect("tampered shape deserializes");
-    let error = tampered
-        .validate()
-        .expect_err("current schema cannot discard active-card section provenance");
-    assert!(error.contains("not an exact projection"), "{error}");
+    let (_, reread, _) = crate::io::restore_execution_context(tampered)
+        .expect("a kept file's models are read again when it opens");
+    assert!(
+        reread
+            .get_library("sectioned-cards")
+            .expect("the library")
+            .models["nch"]
+            .section
+            .is_some(),
+        "the section comes from the kept bytes"
+    );
 
     let mut tampered_section = value.clone();
     tampered_section["model_libraries"][0]["section_models"]["FF"]["nch"]["parameters"]["kp"] =
         serde_json::json!(9.0e-3);
     let tampered_section: ProjectExecutionContext = serde_json::from_value(tampered_section)
         .expect("tampered complete section catalog deserializes");
-    let error = tampered_section
-        .validate()
-        .expect_err("complete section catalog cannot diverge from retained source bytes");
-    assert!(error.contains("section_models is not the exact"), "{error}");
+    let (_, reread, _) = crate::io::restore_execution_context(tampered_section)
+        .expect("a kept file's sections are read again when it opens");
+    assert_ne!(
+        reread
+            .get_library("sectioned-cards")
+            .expect("the library")
+            .section_models["FF"]["nch"]
+            .parameters
+            .get("kp"),
+        Some(&9.0e-3),
+        "the section's cards come from the kept bytes"
+    );
 
     let mut duplicate = value;
     let mut alias = duplicate["model_libraries"][0]["models"]["nch"].clone();
@@ -591,10 +609,14 @@ fn project_owned_load_rejects_a_tampered_serialized_model_projection() {
         .parameters
         .insert("kp".to_owned(), 0.75);
 
-    let error = context
-        .validate()
-        .expect_err("serialized projection cannot diverge from retained model cards");
-    assert!(error.contains("not an exact projection"), "{error}");
+    let (_, reread, _) = crate::io::restore_execution_context(context)
+        .expect("a kept file's models are read again when it opens");
+    let library = reread.libraries_sorted()[0];
+    assert_ne!(
+        library.models["helper"].parameters.get("kp"),
+        Some(&0.75),
+        "the model comes from the kept bytes, not from what was saved beside them"
+    );
 }
 
 #[test]
@@ -885,12 +907,18 @@ fn unavailable_or_changed_model_source_is_retained_warned_and_run_blocked() {
     let (_, retained, warnings) = crate::io::restore_execution_context(context)
         .expect("changed source must not discard persisted catalog");
     assert_eq!(warnings.len(), 1);
-    assert!(warnings[0].contains("differs from the explicitly accepted SHA-256"));
-    let changed = retained
+    assert!(
+        warnings[0].contains("changed since it was added"),
+        "{warnings:?}"
+    );
+    let sealed = retained
         .seal_execution_sources()
-        .and_then(|sealed| sealed.reference_process_model_cards(crate::product::ProcessCorner::TT))
-        .expect_err("changed source must block binding");
-    assert!(changed.contains("dependency changed at"));
+        .expect("a changed linked file is read as it is now");
+    assert_eq!(sealed.changed_model_files().len(), 1);
+    let cards = sealed
+        .reference_process_model_cards(crate::product::ProcessCorner::TT)
+        .expect("the changed file's cards bind");
+    assert!(cards.join("\n").contains("KP=9e-3"), "{cards:?}");
 
     std::fs::remove_dir_all(directory).expect("remove model fixture");
 }

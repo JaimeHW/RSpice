@@ -396,3 +396,31 @@ fn materialized_cards_leave_their_veriloga_directives_to_the_sealed_runtimes() {
         None
     );
 }
+
+/// A linked file saved with no copy of what it read is read as it is now,
+/// rather than refused.
+#[test]
+fn a_linked_file_with_nothing_read_when_it_was_added_is_read_as_it_is_now() {
+    let root = if cfg!(windows) {
+        PathBuf::from(r"C:\models\linked.lib")
+    } else {
+        PathBuf::from("/models/linked.lib")
+    };
+    let mut library = rspice_model_library::ModelLibrary::new("linked");
+    library.source_authority = ModelSourceAuthority::External;
+    library.root_path = Some(root.clone());
+    let mut catalog = rspice_model_library::ModelCatalog::default();
+    catalog.add_library(library);
+
+    let sealed = seal(&catalog, |path| {
+        assert_eq!(path, root.as_path());
+        Ok(b".model linked_nch NMOS (LEVEL=1 KP=3e-3)\n".to_vec())
+    })
+    .expect("an unpinned linked file seals from its bytes now");
+    assert_eq!(sealed.sources.len(), 1);
+    assert!(sealed.sources[0].1.contains("KP=3e-3"));
+    assert!(
+        sealed.changed_model_files().is_empty(),
+        "nothing was read before, so nothing changed"
+    );
+}

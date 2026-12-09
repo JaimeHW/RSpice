@@ -123,6 +123,12 @@ impl ProjectExecutionContext {
             return Err(saved_in_another_format(self.schema_version));
         }
         self.simulation_plan.prepare_after_restore();
+        // A kept file is kept as its bytes: its models, sections and
+        // subcircuits are read from them again, so a project saved before
+        // the reader changed opens with what this build reads.
+        for (index, library) in self.model_libraries.iter_mut().enumerate() {
+            reread_kept_library(&format!("model_libraries[{index}]"), library)?;
+        }
         Ok(())
     }
 
@@ -1110,6 +1116,42 @@ fn validate_authenticated_source_projection(
     // section-catalog maps. Diagnose an invented record first even if the
     // same tampered draft also changed the canonical source projection.
     validate_model_authoring_records(context, library)?;
+    let parsed = parse_kept_closure(context, library)?;
+    let observed_sources = parsed
+        .resolved_sources
+        .iter()
+        .map(|source| &source.path)
+        .collect::<BTreeSet<_>>();
+    let expected_sources = source_paths.iter().copied().collect::<BTreeSet<_>>();
+    if observed_sources != expected_sources {
+        return Err(format!(
+            "{context}.source_closure contains retained members that are not consumed by the authenticated parse"
+        ));
+    }
+    let observed_dependencies = parsed
+        .resolved_dependencies
+        .iter()
+        .map(|edge| (&edge.owner, edge.requested_path.as_str(), &edge.target))
+        .collect::<BTreeSet<_>>();
+    let expected_dependencies = library
+        .source_edges
+        .iter()
+        .map(|edge| (&edge.owner, edge.requested_path.as_str(), &edge.target))
+        .collect::<BTreeSet<_>>();
+    if observed_dependencies != expected_dependencies {
+        return Err(format!(
+            "{context}.source_edges do not exactly describe the dependencies consumed by the authenticated parse"
+        ));
+    }
+
+    Ok(())
+}
+
+/// Parse the closure a library keeps as bytes, as it opens.
+fn parse_kept_closure(
+    context: &str,
+    library: &ProjectModelLibrary,
+) -> Result<rspice_core::library::LibParseResult, String> {
     let root = library
         .root_path
         .as_ref()
@@ -1146,77 +1188,28 @@ fn validate_authenticated_source_projection(
         ));
     }
 
-    let observed_sources = parsed
-        .resolved_sources
-        .iter()
-        .map(|source| &source.path)
-        .collect::<BTreeSet<_>>();
-    let expected_sources = source_paths.iter().copied().collect::<BTreeSet<_>>();
-    if observed_sources != expected_sources {
-        return Err(format!(
-            "{context}.source_closure contains retained members that are not consumed by the authenticated parse"
-        ));
-    }
-    let observed_dependencies = parsed
-        .resolved_dependencies
-        .iter()
-        .map(|edge| (&edge.owner, edge.requested_path.as_str(), &edge.target))
-        .collect::<BTreeSet<_>>();
-    let expected_dependencies = library
-        .source_edges
-        .iter()
-        .map(|edge| (&edge.owner, edge.requested_path.as_str(), &edge.target))
-        .collect::<BTreeSet<_>>();
-    if observed_dependencies != expected_dependencies {
-        return Err(format!(
-            "{context}.source_edges do not exactly describe the dependencies consumed by the authenticated parse"
-        ));
-    }
+    Ok(parsed)
+}
 
-    let parsed_subcircuits = parsed_subcircuit_projection(&parsed, root)
-        .map_err(|error| format!("{context}.subcircuits cannot be projected: {error}"))?;
-    if library.subcircuits != parsed_subcircuits {
-        return Err(format!(
-            "{context}.subcircuits is not the exact interface projection of the authenticated source closure"
-        ));
+/// Read a kept library's models, sections and subcircuits from its bytes.
+fn reread_kept_library(context: &str, library: &mut ProjectModelLibrary) -> Result<(), String> {
+    if library.source_contents.is_empty() || library.root_path.is_none() {
+        return Ok(());
     }
-
-    let parsed_models = parsed_model_projection(library, &parsed, root)
-        .map_err(|error| format!("{context}.models cannot be projected: {error}"))?;
-    if library.models.len() != parsed_models.len() {
-        return Err(format!(
-            "{context}.models does not exactly cover the top-level and selected-section model cards in the authenticated source closure"
-        ));
-    }
-    for (model_name, model) in &library.models {
-        let Some(candidate) = parsed_models.get(model_name) else {
-            return Err(format!(
-                "{context}.models['{model_name}'] is absent from the authenticated active model cards"
-            ));
-        };
-        if !parsed_model_projection_matches(model, candidate) {
-            return Err(format!(
-                "{context}.models['{model_name}'] is not an exact projection of its authenticated active model card"
-            ));
-        }
-    }
-    let (parsed_top_level, parsed_sections) = parsed_complete_model_catalog(&parsed, root);
-    if !model_projection_maps_match(&library.top_level_models, &parsed_top_level) {
-        return Err(format!(
-            "{context}.top_level_models is not the exact complete top-level projection of the authenticated source closure"
-        ));
-    }
-    if library.section_models.len() != parsed_sections.len()
-        || library.section_models.iter().any(|(section, models)| {
-            parsed_sections
-                .get(section)
-                .is_none_or(|parsed| !model_projection_maps_match(models, parsed))
-        })
-    {
-        return Err(format!(
-            "{context}.section_models is not the exact complete section projection of the authenticated source closure"
-        ));
-    }
+    let parsed = parse_kept_closure(context, library)?;
+    let root = library
+        .root_path
+        .clone()
+        .expect("a kept library has a root path");
+    let subcircuits = parsed_subcircuit_projection(&parsed, &root)
+        .map_err(|error| format!("{context}.subcircuits cannot be read: {error}"))?;
+    let models = parsed_model_projection(library, &parsed, &root)
+        .map_err(|error| format!("{context}.models cannot be read: {error}"))?;
+    let (top_level_models, section_models) = parsed_complete_model_catalog(&parsed, &root);
+    library.subcircuits = subcircuits;
+    library.models = models;
+    library.top_level_models = top_level_models;
+    library.section_models = section_models;
     Ok(())
 }
 
@@ -1236,49 +1229,6 @@ fn validate_retained_model_source_dialects(
             .map_err(|error| format!("{context} rejects source dialect: {error}"))?;
     }
     Ok(())
-}
-
-fn model_projection_maps_match(
-    persisted: &HashMap<String, DeviceModel>,
-    parsed: &HashMap<String, DeviceModel>,
-) -> bool {
-    persisted.len() == parsed.len()
-        && persisted.iter().all(|(name, model)| {
-            parsed
-                .get(name)
-                .is_some_and(|candidate| parsed_model_projection_matches(model, candidate))
-        })
-}
-
-fn parsed_model_projection_matches(persisted: &DeviceModel, parsed: &DeviceModel) -> bool {
-    persisted.section == parsed.section
-        && parsed_model_projection_matches_without_section(persisted, parsed)
-}
-
-fn parsed_model_projection_matches_without_section(
-    persisted: &DeviceModel,
-    parsed: &DeviceModel,
-) -> bool {
-    persisted.name == parsed.name
-        && persisted.model_type == parsed.model_type
-        && persisted.spice_type == parsed.spice_type
-        && persisted.level == parsed.level
-        && persisted.spice_level == parsed.spice_level
-        && persisted.model_version.map(f64::to_bits) == parsed.model_version.map(f64::to_bits)
-        && persisted.l_min.map(f64::to_bits) == parsed.l_min.map(f64::to_bits)
-        && persisted.l_max.map(f64::to_bits) == parsed.l_max.map(f64::to_bits)
-        && persisted.w_min.map(f64::to_bits) == parsed.w_min.map(f64::to_bits)
-        && persisted.w_max.map(f64::to_bits) == parsed.w_max.map(f64::to_bits)
-        && persisted.file_path == parsed.file_path
-        && persisted.parameters.len() == parsed.parameters.len()
-        && persisted.parameters.iter().all(|(name, value)| {
-            parsed
-                .parameters
-                .get(name)
-                .is_some_and(|candidate| candidate.to_bits() == value.to_bits())
-        })
-        && persisted.string_parameters == parsed.string_parameters
-        && persisted.source_line == parsed.source_line
 }
 
 fn validate_model_authoring_records(
