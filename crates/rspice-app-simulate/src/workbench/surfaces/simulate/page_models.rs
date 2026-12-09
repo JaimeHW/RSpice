@@ -175,10 +175,18 @@ impl Row {
                 },
             )
         });
-        // A library held without a file is named, with where it came from.
+        // A library held without a file is named, with where it came from. A
+        // file is named alone, and says where it is under the pointer.
         let file = match self.origin {
             Some(origin) => Cell::code(self.file.clone()).suffix(origin.words()),
-            None => Cell::code(self.file.clone()),
+            None => {
+                let name = file_name(&self.file);
+                if name == self.file {
+                    Cell::code(name)
+                } else {
+                    Cell::code(name).hint(self.file.clone())
+                }
+            }
         };
         vec![
             Cell::runs(vec![TextRun::Muted((order + 1).to_string())]).check(self.enabled),
@@ -187,6 +195,11 @@ impl Row {
             status,
         ]
     }
+}
+
+/// The name of the file at `path`, as written on either host.
+fn file_name(path: &str) -> &str {
+    path.rsplit(['/', '\\']).next().unwrap_or(path)
 }
 
 fn rows(model: &Model) -> Vec<Row> {
