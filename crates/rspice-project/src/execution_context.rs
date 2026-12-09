@@ -556,11 +556,9 @@ fn parsed_model_projection(
             .map(move |model| (model, Some(section.name.as_str())))
     });
     let read = sectioned.chain(parsed.top_level_models.iter().map(|model| (model, None)));
+    let mut names = HashSet::new();
     for (parsed_model, section) in read {
-        if projection
-            .keys()
-            .any(|name| name.eq_ignore_ascii_case(&parsed_model.name))
-        {
+        if !names.insert(parsed_model.name.to_ascii_lowercase()) {
             continue;
         }
         let model = DeviceModel::from_parsed(parsed_model, root, section);

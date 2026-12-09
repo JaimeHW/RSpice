@@ -554,30 +554,37 @@ impl ModelLibrary {
         if self.top_level_models.is_empty() && self.section_models.is_empty() {
             return self.models.values().collect();
         }
-        let mut seen: Vec<&DeviceModel> = Vec::new();
-        let read = sections
-            .iter()
-            .filter_map(|section| self.section_named(section))
-            .flat_map(HashMap::values)
-            .chain(self.top_level_models.values());
-        for model in read {
-            if !seen
-                .iter()
-                .any(|held| held.name.eq_ignore_ascii_case(&model.name))
-            {
-                seen.push(model);
-            }
-        }
-        seen
+        let mut names = HashSet::new();
+        self.definitions_read(sections)
+            .filter(|model| names.insert(model.name.to_ascii_lowercase()))
+            .collect()
     }
 
     /// The definition named `name` a test reading `sections` of the file
     /// sees, found ignoring case.
     #[must_use]
     pub fn model_reading(&self, name: &str, sections: &[String]) -> Option<&DeviceModel> {
-        self.models_reading(sections)
-            .into_iter()
+        if self.top_level_models.is_empty() && self.section_models.is_empty() {
+            return self
+                .models
+                .values()
+                .find(|model| model.name.eq_ignore_ascii_case(name));
+        }
+        self.definitions_read(sections)
             .find(|model| model.name.eq_ignore_ascii_case(name))
+    }
+
+    /// Every definition of the sections `sections` in turn, then of the top
+    /// level: a name more than one of them defines comes once from each.
+    fn definitions_read<'a>(
+        &'a self,
+        sections: &[String],
+    ) -> impl Iterator<Item = &'a DeviceModel> {
+        sections
+            .iter()
+            .filter_map(|section| self.section_named(section))
+            .flat_map(HashMap::values)
+            .chain(self.top_level_models.values())
     }
 
     /// Whether a definition declared in `section`, `None` at the top level,
