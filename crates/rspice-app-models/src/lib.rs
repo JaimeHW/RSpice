@@ -119,6 +119,6 @@ pub mod workbench {
         pub(crate) mod model_curves;
         pub mod model_editor;
         pub mod models;
-        pub mod workspace;
+        pub(crate) mod workspace;
     }
 }

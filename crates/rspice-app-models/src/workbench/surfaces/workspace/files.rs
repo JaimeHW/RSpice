@@ -80,6 +80,7 @@ fn remove_file(ctx: &Context, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog)
     };
     let title = format!("Remove {}?", source.name);
     let choice = Dialog::new(title, "Remove")
+        .description("The project stops reading the file; the file itself stays where it is.")
         .size(DialogSize::Confirmation)
         .destructive()
         .secondary("Cancel")
@@ -136,11 +137,6 @@ fn remove_file(ctx: &Context, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog)
                     words(ui, &format!("{line} instead."));
                 }
             }
-            ui.add_space(6.0);
-            words(
-                ui,
-                "The file itself stays where it is; only the project stops reading it.",
-            );
         });
     match choice {
         DialogChoice::Primary => {
@@ -164,16 +160,14 @@ fn new_model(ctx: &Context, cx: &mut Cx<'_, ModelsFeature>) {
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || "_-.".contains(c));
     let choice = Dialog::new("New model", "Create")
+        .description(
+            "It starts with every parameter at the engine's default, and is written into the \
+             project's own models, which a run reads first.",
+        )
         .size(DialogSize::Confirmation)
         .primary_enabled(valid)
         .secondary("Cancel")
         .show(ctx, |ui| {
-            words(
-                ui,
-                "It starts with every parameter at the engine's default, and is written into the \
-                 project's own models, which a run reads first.",
-            );
-            ui.add_space(10.0);
             property_row_input(ui, "Name", &mut creating.name, !valid && !name.is_empty());
             let shown = NEW_TYPES
                 .iter()

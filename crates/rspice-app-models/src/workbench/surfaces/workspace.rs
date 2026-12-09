@@ -10,7 +10,7 @@
 //! for editing is a document tab of its own.
 
 pub(crate) mod card;
-pub mod catalog;
+pub(crate) mod catalog;
 mod detail;
 mod editor;
 mod files;
@@ -26,7 +26,7 @@ use crate::workbench::framework::feature::Cx;
 use crate::workbench::models::ModelsFeature;
 
 pub use catalog::{Catalog, DeviceClass, SourceKey};
-pub use editor::{ModelDocument, open_new_card, open_part};
+pub use editor::ModelDocument;
 
 /// The page the part in hand shows under its facts.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
