@@ -431,18 +431,7 @@ fn file_detail(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog, s
     });
     ui.add_space(10.0);
     if !source.sections.is_empty() {
-        let read = source
-            .sections
-            .iter()
-            .filter(|section| section.read)
-            .count();
-        let meta = match read {
-            0 => format!("{} sections", source.sections.len()),
-            _ => format!(
-                "{} sections \u{b7} runs read the first",
-                source.sections.len()
-            ),
-        };
+        let meta = source.sections.len().to_string();
         section_header(ui, "Sections", Some(&meta));
         let columns = [
             Column::name("Section", 120.0),
@@ -539,19 +528,25 @@ fn model_files(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog) {
         .collect::<Vec<_>>();
     if files.is_empty() {
         let mut add = false;
-        empty_state_with_actions(
-            ui,
-            WorkbenchIcon::Models,
-            "No model files yet",
-            "The parts listed come with RSpice and run at SPICE's defaults. Add a vendor's or a \
-             foundry's model files to use their parts; they are read before RSpice's own.",
-            |ui| {
-                add = Button::new("Add model files\u{2026}")
-                    .accent()
-                    .show(ui)
-                    .clicked();
-            },
-        );
+        let pad = (ui.available_width() * 0.1).clamp(24.0, 96.0) as i8;
+        egui::Frame::new()
+            .inner_margin(egui::Margin::symmetric(pad, 0))
+            .show(ui, |ui| {
+                empty_state_with_actions(
+                    ui,
+                    WorkbenchIcon::Models,
+                    "No model files yet",
+                    "The parts listed come with RSpice and run at SPICE's defaults. Add a \
+                     vendor's or a foundry's model files to use their parts; they are read \
+                     before RSpice's own.",
+                    |ui| {
+                        add = Button::new("Add model files\u{2026}")
+                            .accent()
+                            .show(ui)
+                            .clicked();
+                    },
+                );
+            });
         if add {
             cx.state.workspace.adding = Some(super::files::AddFiles::default());
         }
@@ -585,7 +580,7 @@ fn model_files(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog) {
         });
     let columns = [
         Column::number("#", 28.0),
-        Column::name("File", 140.0),
+        Column::reading("File", 140.0),
         Column::words("Kept", 110.0),
         Column::number("Parts", 52.0),
         Column::number("Used", 48.0),

@@ -152,10 +152,7 @@ fn table(
         no_parts(ui, workspace);
         return;
     }
-    let several = !matches!(
-        workspace.scope,
-        SourceKey::File(_) | SourceKey::RSpiceLibrary
-    );
+    let several = shown.iter().any(|part| part.source != shown[0].source);
     let sections = shown.iter().any(|part| part.section.is_some());
     let ratings = rating_heads(workspace.class);
     let narrow = width < 560.0;
