@@ -29,6 +29,9 @@ const POINT_R: f32 = 3.0;
 struct Drawn<'a> {
     label: String,
     ink: Color32,
+    /// The dash that tells its temperature from the others'; `None` draws
+    /// it solid.
+    dash: Option<usize>,
     curve: &'a Curve,
 }
 
@@ -106,18 +109,50 @@ fn show_pane(
     several_temperatures: bool,
 ) {
     let t = Tokens::get(ui.ctx());
+    // A curve's colour follows its series and step; its temperature is told
+    // by its dash, so a family at three temperatures reads as three dashes
+    // of each colour, not nine colours.
+    let mut keys: Vec<(Option<&str>, Option<u64>)> = Vec::new();
+    let mut temperatures: Vec<u64> = Vec::new();
+    for curve in &pane.curves {
+        let key = (
+            curve.label.series.as_deref(),
+            curve.label.step.map(f64::to_bits),
+        );
+        if !keys.contains(&key) {
+            keys.push(key);
+        }
+        if let Some(temperature) = curve.label.temperature.map(f64::to_bits)
+            && !temperatures.contains(&temperature)
+        {
+            temperatures.push(temperature);
+        }
+    }
     let drawn = pane
         .curves
         .iter()
-        .enumerate()
-        .map(|(at, curve)| Drawn {
-            label: curve_label(pane, curve, several_temperatures),
-            ink: if curve.outcome.is_ok() {
-                t.color.traces[at % t.color.traces.len()]
-            } else {
-                t.color.err
-            },
-            curve,
+        .map(|curve| {
+            let key = (
+                curve.label.series.as_deref(),
+                curve.label.step.map(f64::to_bits),
+            );
+            let at = keys.iter().position(|held| *held == key).unwrap_or(0);
+            let dash = curve
+                .label
+                .temperature
+                .map(f64::to_bits)
+                .and_then(|temperature| temperatures.iter().position(|held| *held == temperature))
+                .filter(|at| *at > 0);
+            Drawn {
+                label: curve_label(pane, curve, several_temperatures),
+                ink: if curve.outcome.is_ok() {
+                    t.color.traces[at % t.color.traces.len()]
+                } else {
+                    t.color.err
+                },
+                dash,
+                curve,
+            }
         })
         .collect::<Vec<_>>();
     let fits = sheet
@@ -170,7 +205,11 @@ fn show_pane(
         spec = spec.with_log_y();
     }
     for (drawn, data) in &data {
-        spec.traces.push(Trace::new(&data.x, &data.y, drawn.ink));
+        let trace = Trace::new(&data.x, &data.y, drawn.ink);
+        spec.traces.push(match drawn.dash {
+            Some(dash) => trace.dash_style(dash),
+            None => trace,
+        });
     }
     let failures = drawn
         .iter()
@@ -180,7 +219,7 @@ fn show_pane(
                 .outcome
                 .as_ref()
                 .err()
-                .map(|message| format!("{}: {message}", drawn.label))
+                .map(|message| format!("{}: {}", drawn.label, plain_cause(message)))
         })
         .collect::<Vec<_>>();
     let rings = sheet
@@ -320,8 +359,8 @@ fn axis(axis: &CurveAxis, span: (f64, f64), value: bool) -> Axis {
     built.with_label(axis.quantity.clone())
 }
 
-/// The legend row: each curve's swatch and words, then the datasheet's,
-/// from the pane's inset; what does not fit is counted at the row's end.
+/// The legend: each curve's swatch and words, then the datasheet's, from
+/// the pane's inset, on as many rows as they need.
 fn legend(
     ui: &mut Ui,
     drawn: &[Drawn<'_>],
@@ -329,11 +368,7 @@ fn legend(
     fits: &[Option<(Color32, f64)>],
 ) {
     let t = Tokens::get(ui.ctx());
-    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), LEGEND_H), Sense::hover());
-    let painter = ui.painter().with_clip_rect(row);
     let font = theme::mono(tokens::FS_0, FontWeight::Regular);
-    let middle = row.center().y;
-    let mut x = row.left() + 8.0;
     let mut entries = drawn
         .iter()
         .map(|drawn| {
@@ -342,7 +377,7 @@ fn legend(
             } else {
                 format!("{} \u{2014} not drawn", drawn.label)
             };
-            (Swatch::Line(drawn.ink), words)
+            (Swatch::Line(drawn.ink, drawn.dash), words)
         })
         .collect::<Vec<_>>();
     for fit in fits.iter().take(sheet.len()) {
@@ -353,41 +388,49 @@ fn legend(
         };
         entries.push((Swatch::Ring(ink), words));
     }
-    let total = entries.len();
-    for (shown, (swatch, words)) in entries.into_iter().enumerate() {
-        let galley = painter.layout_no_wrap(words, font.clone(), t.color.text_dim);
-        let width = SWATCH_W + 4.0 + galley.size().x;
-        let rest = total - shown;
-        let more = (rest > 1).then(|| {
-            painter.layout_no_wrap(format!("+{}", rest), font.clone(), t.color.text_faint)
-        });
-        let reserve = more.as_ref().map_or(0.0, |more| more.size().x + 12.0);
-        if x + width + reserve > row.right() - 8.0 && shown > 0 {
-            let more = painter.layout_no_wrap(format!("+{rest}"), font.clone(), t.color.text_faint);
-            painter.galley(
-                pos2(x, middle - more.size().y * 0.5),
-                more,
-                t.color.text_faint,
-            );
-            break;
+    let width = ui.available_width();
+    let galleys = entries
+        .into_iter()
+        .map(|(swatch, words)| {
+            (
+                swatch,
+                ui.painter()
+                    .layout_no_wrap(words, font.clone(), t.color.text_dim),
+            )
+        })
+        .collect::<Vec<_>>();
+    // Each entry where it stands: its row and its left edge.
+    let mut placed = Vec::with_capacity(galleys.len());
+    let (mut x, mut row) = (8.0, 0usize);
+    for (_, galley) in &galleys {
+        let entry = SWATCH_W + 4.0 + galley.size().x;
+        if x > 8.0 && x + entry > width - 8.0 {
+            x = 8.0;
+            row += 1;
         }
-        let swatch_rect = Rect::from_min_size(pos2(x, middle - 4.0), vec2(SWATCH_W, 8.0));
-        swatch.paint(&painter, swatch_rect);
-        x += SWATCH_W + 4.0;
-        painter.galley(
-            pos2(x, middle - galley.size().y * 0.5),
-            galley.clone(),
-            t.color.text_dim,
+        placed.push((row, x));
+        x += entry + 12.0;
+    }
+    let rows = row + 1;
+    let (rect, _) = ui.allocate_exact_size(vec2(width, LEGEND_H * rows as f32), Sense::hover());
+    let painter = ui.painter().with_clip_rect(rect);
+    for ((swatch, galley), (row, x)) in galleys.into_iter().zip(placed) {
+        let middle = rect.top() + LEGEND_H * (row as f32 + 0.5);
+        let left = rect.left() + x;
+        swatch.paint(
+            &painter,
+            Rect::from_min_size(pos2(left, middle - 4.0), vec2(SWATCH_W, 8.0)),
         );
-        x += galley.size().x + 12.0;
+        let at = pos2(left + SWATCH_W + 4.0, middle - galley.size().y * 0.5);
+        painter.galley(at, galley, t.color.text_dim);
     }
 }
 
 /// What a legend entry's swatch draws.
 #[derive(Debug, Clone, Copy)]
 enum Swatch {
-    /// A curve's line.
-    Line(Color32),
+    /// A curve's line, dashed as its curve is.
+    Line(Color32, Option<usize>),
     /// A datasheet point's ring.
     Ring(Color32),
 }
@@ -395,8 +438,21 @@ enum Swatch {
 impl Swatch {
     fn paint(self, painter: &egui::Painter, rect: Rect) {
         match self {
-            Self::Line(ink) => {
+            Self::Line(ink, None) => {
                 painter.hline(rect.x_range(), rect.center().y, Stroke::new(1.8, ink));
+            }
+            Self::Line(ink, Some(dash)) => {
+                let (on, off) = if dash % 2 == 1 {
+                    (4.0, 3.0)
+                } else {
+                    (1.5, 2.5)
+                };
+                let mut x = rect.left();
+                while x < rect.right() {
+                    let end = (x + on).min(rect.right());
+                    painter.hline(x..=end, rect.center().y, Stroke::new(1.8, ink));
+                    x = end + off;
+                }
             }
             Self::Ring(ink) => {
                 painter.circle_stroke(rect.center(), POINT_R, Stroke::new(1.2, ink));
@@ -406,16 +462,38 @@ impl Swatch {
 }
 
 /// Why `curves` were not drawn, each cause once.
-fn causes<'a>(curves: impl Iterator<Item = &'a Curve>) -> Vec<&'a str> {
+fn causes<'a>(curves: impl Iterator<Item = &'a Curve>) -> Vec<String> {
     let mut causes = Vec::new();
     for curve in curves {
-        if let Err(cause) = &curve.outcome
-            && !causes.contains(&cause.as_str())
-        {
-            causes.push(cause.as_str());
+        if let Err(cause) = &curve.outcome {
+            let said = plain_cause(cause);
+            if !causes.contains(&said) {
+                causes.push(said);
+            }
         }
     }
     causes
+}
+
+/// What the engine said about a curve it could not draw, as a reader
+/// needs it: a subcircuit no file defines is named, with what to do.
+fn plain_cause(cause: &str) -> String {
+    if let Some(at) = cause.find("Subcircuit ")
+        && let Some(name) = cause[at + "Subcircuit ".len()..].split_whitespace().next()
+        && cause.contains("has not been defined")
+    {
+        return format!(
+            "This part uses a subcircuit, {name}, that none of the project's model files \n             defines. Add the file that holds {name} to draw its curves."
+        );
+    }
+    let mut said = cause;
+    for prefix in ["Parse error: ", "subcircuit flattening error: "] {
+        said = said.strip_prefix(prefix).unwrap_or(said);
+    }
+    let mut chars = said.chars();
+    chars.next().map_or_else(String::new, |first| {
+        first.to_uppercase().chain(chars).collect()
+    })
 }
 
 /// `text` where the panes would be, for an answer with nothing to draw: in
