@@ -631,9 +631,9 @@ fn malformed_execution_context_is_never_silently_defaulted() {
     invalid_model["execution_context"]["model_libraries"][0]["selected_corner"] =
         serde_json::json!("missing");
     let error = load_project_text(&invalid_model.to_string(), None)
-        .expect_err("invalid model binding must fail")
+        .expect_err("a stored mark on a model file must not be ignored")
         .console_text();
-    assert!(error.contains("selected_corner 'missing' does not exist"));
+    assert!(error.contains("unknown field `selected_corner`"), "{error}");
 
     let mut invalid_digest = serde_json::from_str::<serde_json::Value>(&json).expect("valid JSON");
     let absolute_source = std::env::temp_dir().join("rspice-digest-shape.lib");
