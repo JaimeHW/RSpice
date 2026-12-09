@@ -277,6 +277,63 @@ fn five_corners_naming_sections_of_one_file_run_as_one_set() {
     }
 }
 
+/// A file whose `zener` section alone defines `dz`, after a `typical` that
+/// does not.
+const ZENER: &str = "* A diode only the zener section defines.\n\
+                     .lib typical\n.model dx d(is=1e-14)\n.endl typical\n\
+                     .lib zener\n.model dz d(is=1e-12)\n.endl zener\n";
+
+/// A part whose model only one section of a file defines, a section the
+/// test chooses nothing of but its run set's row names: Check finds the
+/// model where the run does, and the run reads that section's card at its
+/// nominal point.
+#[test]
+fn a_model_only_a_rows_section_defines_passes_check_and_runs() {
+    use rspice_simulation_contract::run_set::{
+        RunSetAction, RunSetDimensionKind, RunSetState, dispatch,
+    };
+
+    let file = Scratch::new("zener.lib", ZENER);
+    let mut e = Engineer::new_project("zener");
+    let name = e.add_model_file(&file.0).expect("the file is listed");
+
+    let run_set = &mut e.replay.app.state.model.sim_setup.run_set;
+    let apply = |run_set: &mut RunSetState, action: RunSetAction| {
+        let transaction = dispatch(run_set, action);
+        assert!(transaction.was_adopted(), "{:?}", transaction.receipt);
+    };
+    apply(
+        run_set,
+        RunSetAction::AddDimension(RunSetDimensionKind::ModelSection),
+    );
+    let row = run_set
+        .dimensions
+        .last()
+        .expect("the file's row")
+        .id
+        .clone();
+    for action in [
+        RunSetAction::SetTarget {
+            id: row.clone(),
+            text: name.clone(),
+        },
+        RunSetAction::SetValues {
+            id: row.clone(),
+            text: "zener".to_owned(),
+        },
+    ] {
+        apply(run_set, action);
+    }
+    diode_of_on_its_anode(&mut e, "dz");
+
+    let held = held_at(&e.run(), "a", 50e-9);
+    assert!(
+        (held - anode(1e-12)).abs() <= 1e-3,
+        "zener: V(a) {held} against {}",
+        anode(1e-12)
+    );
+}
+
 /// A model file whose include is not there is refused by its name and why,
 /// and the project neither holds nor lists it.
 #[test]
@@ -482,6 +539,12 @@ const BARE: &str = "* One diode.\n.model dx d(is=1e-14)\n";
 /// The diode of `dx` on its anode's net, fed from 5 V through 1 kΩ, and a
 /// transient over it.
 fn diode_on_its_anode(e: &mut Engineer) {
+    diode_of_on_its_anode(e, "dx");
+}
+
+/// The diode of `model` on its anode's net, fed from 5 V through 1 kΩ, and
+/// a transient over it.
+fn diode_of_on_its_anode(e: &mut Engineer, model: &str) {
     e.top_sheet();
     let source = e.place(
         "voltage source",
@@ -501,7 +564,7 @@ fn diode_on_its_anode(e: &mut Engineer) {
         "diode",
         "Diode",
         (400, 100),
-        &[("Name", "d1"), ("Model", "dx")],
+        &[("Name", "d1"), ("Model", model)],
     );
     e.connect(&diode, &["a", "0"]);
     e.transient("10n", "100n");
