@@ -25,7 +25,6 @@ fn sealed_library(tag: &str) -> (SealedModelExecutionSources, String) {
         ],
         None,
         rspice_model_library::source_bundle::ImportLimits {
-            max_files: MAX_PROJECT_SOURCE_FILES,
             max_total_bytes: MAX_PROJECT_SOURCE_BUNDLE_BYTES,
         },
         rspice_veriloga::VirtualCompileLimits {

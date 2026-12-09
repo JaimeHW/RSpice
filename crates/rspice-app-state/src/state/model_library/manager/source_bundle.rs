@@ -9,11 +9,13 @@ pub(super) fn capture_external_hdl_sources(
     root: &std::path::Path,
 ) -> Result<rspice_model_library::CapturedHdlSources, String> {
     let import_limits = limits();
+    // How many files it reads is bounded by their bytes; an include cycle
+    // stops the reader.
     let provider_limits = rspice_veriloga::SourceProviderLimits {
-        max_dependencies: import_limits.max_files.saturating_add(64),
         max_total_source_bytes: import_limits.max_total_bytes.saturating_mul(2),
         max_include_depth: crate::state::MAX_PROJECT_SOURCE_DEPENDENCY_DEPTH,
         max_expanded_bytes: import_limits.max_total_bytes.saturating_mul(2),
+        ..rspice_veriloga::SourceProviderLimits::UNBOUNDED
     };
     let mut preprocessor = rspice_veriloga::Preprocessor::new();
     preprocessor

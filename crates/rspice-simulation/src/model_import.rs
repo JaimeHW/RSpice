@@ -52,7 +52,6 @@ pub fn import_project_source_bundle(
 
 pub const fn project_import_limits() -> ImportLimits {
     ImportLimits {
-        max_files: rspice_design::project_sources::MAX_PROJECT_SOURCE_FILES,
         max_total_bytes: rspice_design::project_sources::MAX_PROJECT_SOURCE_BUNDLE_BYTES,
     }
 }

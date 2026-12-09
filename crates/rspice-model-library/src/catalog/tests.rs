@@ -25,7 +25,6 @@ fn external_refresh_keeps_the_catalog_on_projection_limits_or_name_failure() {
     let root = Path::new("/models/owned.lib");
     let parsed = captured_parse(root, ".model nch NMOS (LEVEL=1 VTH0=0.4)\n");
     let limits = ImportLimits {
-        max_files: 10,
         max_total_bytes: 4096,
     };
     let mut catalog = ModelCatalog::default();
@@ -49,14 +48,11 @@ fn external_refresh_keeps_the_catalog_on_projection_limits_or_name_failure() {
                 root,
                 parsed.clone(),
                 None,
-                ImportLimits {
-                    max_files: 0,
-                    ..limits
-                },
+                ImportLimits { max_total_bytes: 0 },
                 |_| panic!("no HDL root")
             )
             .unwrap_err()
-            .contains("exceeds the project limit")
+            .contains("over the project limit")
     );
     assert_eq!(serde_json::to_value(&catalog).unwrap(), before);
     let other = Path::new("/other/owned.lib");
@@ -93,7 +89,6 @@ fn hdl_capture_rejection_does_not_publish_a_partial_import() {
     catalog.add_library(ModelLibrary::new("retained"));
     let before = serde_json::to_value(&catalog).unwrap();
     let limits = ImportLimits {
-        max_files: 10,
         max_total_bytes: 4096,
     };
     let error = catalog
@@ -227,7 +222,6 @@ fn captured_parse_with_errors(root: &Path, source: &str) -> LibParseResult {
 }
 
 const LIMITS: ImportLimits = ImportLimits {
-    max_files: 10,
     max_total_bytes: 1 << 20,
 };
 

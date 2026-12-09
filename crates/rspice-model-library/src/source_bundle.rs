@@ -32,10 +32,11 @@ use crate::{
 use rspice_core_netlist::library::{LibParser, ResolvedLibDependency};
 use rspice_vocabulary::product::ContentDigest;
 
-/// Bounds supplied by the importing project or host.
+/// Bounds supplied by the importing project or host. How many files an
+/// import reads is not bounded: their bytes are, and an include cycle stops
+/// the reader.
 #[derive(Debug, Clone, Copy)]
 pub struct ImportLimits {
-    pub max_files: usize,
     pub max_total_bytes: usize,
 }
 
@@ -289,13 +290,6 @@ pub fn prepare<'a>(
 ) -> Result<SourceBundlePreparation<'a>, String> {
     if files.is_empty() {
         return Err("Model source bundle contains no files".to_owned());
-    }
-    if files.len() > limits.max_files {
-        return Err(format!(
-            "Model source bundle contains {} files; the limit is {}",
-            files.len(),
-            limits.max_files
-        ));
     }
     let total_bytes = files.iter().try_fold(0usize, |total, (_, bytes)| {
         total

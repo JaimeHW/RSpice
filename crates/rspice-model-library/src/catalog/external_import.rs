@@ -54,11 +54,10 @@ impl ModelCatalog {
                 total.checked_add(source.bytes.len())
             })
             .ok_or_else(|| "Model source closure size overflowed".to_owned())?;
-        if result.resolved_sources.len() > limits.max_files || total_bytes > limits.max_total_bytes
-        {
+        if total_bytes > limits.max_total_bytes {
             return Err(format!(
-                "Model source closure including Verilog-A dependencies exceeds the project limit ({} files / {} bytes)",
-                limits.max_files, limits.max_total_bytes
+                "The model file and the files it includes come to {total_bytes} bytes, over the project limit of {} bytes",
+                limits.max_total_bytes
             ));
         }
         let mut source_closure = result
