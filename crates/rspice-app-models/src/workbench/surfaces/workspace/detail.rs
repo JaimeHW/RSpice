@@ -548,7 +548,7 @@ fn model_files(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog) {
                 );
             });
         if add {
-            cx.state.workspace.adding = Some(super::files::AddFiles::default());
+            crate::workbench::models::ModelsFeature::add_model_files(cx);
         }
         return;
     }

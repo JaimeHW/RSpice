@@ -129,7 +129,6 @@ pub fn open_new_card(workspace: &mut super::ModelsWorkspace, name: &str, spice_t
 
 /// Ask for a new model's name and type.
 pub(super) fn open_new(workspace: &mut super::ModelsWorkspace) {
-    workspace.adding = None;
     workspace.creating = Some(super::files::NewModel::default());
 }
 

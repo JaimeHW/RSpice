@@ -699,7 +699,7 @@ pub struct Section {
 /// What one `.lib` section of a file holds, or, with no section, what sits
 /// outside every section, which a run always reads.
 #[derive(Debug, Clone, Default)]
-pub(super) struct Held {
+struct Held {
     pub section: Option<String>,
     /// The names of the cards and subcircuits written in it.
     pub names: Vec<String>,
@@ -708,7 +708,7 @@ pub(super) struct Held {
 }
 
 /// `text`'s parts, section by section, the parts outside every section first.
-pub(super) fn held_by_section(text: &str) -> Vec<Held> {
+fn held_by_section(text: &str) -> Vec<Held> {
     let mut held = vec![Held::default()];
     let mut open = 0;
     for line in text.lines() {
@@ -734,16 +734,6 @@ pub(super) fn held_by_section(text: &str) -> Vec<Held> {
         }
     }
     held
-}
-
-/// Every part `held` writes, whichever section it is in, size bins counted
-/// once.
-pub(super) fn parts_written(held: &[Held]) -> Vec<String> {
-    let names = held
-        .iter()
-        .flat_map(|held| held.names.iter().cloned())
-        .collect::<Vec<_>>();
-    distinct_parts(&names)
 }
 
 /// `section` and every section it reads in turn, by name.

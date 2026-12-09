@@ -27,7 +27,6 @@ use crate::workbench::models::ModelsFeature;
 
 pub use catalog::{Catalog, DeviceClass, SourceKey};
 pub use editor::{ModelDocument, open_new_card, open_part};
-pub use files::{AddFiles, Keep};
 
 /// The page the part in hand shows under its facts.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -58,8 +57,6 @@ pub struct ModelsWorkspace {
     pub documents: Vec<ModelDocument>,
     /// The document in front, by its key; `None` puts the parts in front.
     pub front: Option<String>,
-    /// The Add model files dialog, while it is up.
-    pub adding: Option<AddFiles>,
     /// The model file the Remove dialog asks about, by its library.
     pub removing: Option<String>,
     /// The New model dialog, while it is up.

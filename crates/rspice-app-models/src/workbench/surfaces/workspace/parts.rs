@@ -13,7 +13,7 @@ use crate::workbench::framework::feature::Cx;
 use crate::workbench::models::ModelsFeature;
 
 use super::catalog::{Catalog, DeviceClass, PartRow, SourceKey, rating_heads};
-use super::{ModelsWorkspace, detail, files};
+use super::{ModelsWorkspace, detail};
 
 const TABLE_ID: &str = "workbench.models.parts";
 
@@ -132,7 +132,7 @@ fn bar(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog, count: us
         workspace.table = Default::default();
     }
     match asked {
-        Some(BarAction::Add) => workspace.adding = Some(files::AddFiles::default()),
+        Some(BarAction::Add) => crate::workbench::models::ModelsFeature::add_model_files(cx),
         Some(BarAction::New) => super::editor::open_new(workspace),
         None => {}
     }
