@@ -80,6 +80,7 @@ mod pane;
 mod searchable_select;
 mod segmented;
 mod select;
+mod setting_grid;
 mod size_field;
 mod status_mark;
 mod switch;
@@ -151,6 +152,7 @@ pub use select::{
     select_with_switch,
 };
 pub use select::{SelectOutput, select, select_panel, squeezing_row};
+pub use setting_grid::{SETTING_CONTROL_WIDTH, SETTING_GRID_GAP, SettingGrid, setting_value};
 pub use size_field::{SizeEdit, SizeField, SizeFieldOutput, SizeUnit, parse_size, size_number};
 pub use status_mark::{
     Outcome, PROBLEM_MARK_ADVANCE, PROBLEM_MARK_GAP, PROBLEM_MARK_SIDE, Problem, StatusMark,
