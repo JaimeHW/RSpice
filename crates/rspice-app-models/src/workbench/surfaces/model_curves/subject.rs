@@ -88,6 +88,16 @@ fn card_of<'a>(
         .filter(|(_, cards)| cards.contains_key(part_id))
         .collect::<Vec<_>>();
     sections.sort_by_key(|(section, _)| (Some(section.as_str()) != chosen, section.as_str()));
+    // A foundry's corner reads its devices' sections in turn, with the
+    // parameters they share: a deck reads the corner, as a run does.
+    let run = super::super::workspace::catalog::sections_run(library);
+    if let Some(chosen) = chosen
+        && let Some((_, cards)) = sections
+            .iter()
+            .find(|(section, _)| run.iter().any(|known| known.eq_ignore_ascii_case(section)))
+    {
+        return Some((&cards[part_id], Some(chosen.to_owned())));
+    }
     if let Some((section, cards)) = sections.first() {
         return Some((&cards[part_id], Some((*section).clone())));
     }
@@ -251,35 +261,22 @@ pub fn curve_model_of_text(
     if let Some(library) = library
         && let Ok(mut model) = curve_model_of_part(library, part_id, kind)
     {
-        match kind {
-            LibraryPartKind::Model => {
-                model.sources = vec![ModelSourceFile {
-                    name: "card.lib".to_owned(),
-                    text: text.to_owned(),
-                }];
-                model.section = None;
+        // The text stands where the part's file writes it, so the parameters
+        // and sections around it still read as they do in the file.
+        let subcircuit = kind == LibraryPartKind::Subcircuit;
+        let mut placed = false;
+        for file in &mut model.sources {
+            if let Some(spliced) = splice(&file.text, part_id, subcircuit, text) {
+                file.text = spliced;
+                placed = true;
             }
-            LibraryPartKind::Subcircuit => {
-                for file in &mut model.sources {
-                    if let Some(old) =
-                        super::super::workspace::card::part_text(&file.text, part_id, true)
-                    {
-                        let lines = file.text.lines().collect::<Vec<_>>();
-                        let last = old.first_line + old.text.lines().count();
-                        let mut joined = lines[..old.first_line].join("\n");
-                        if !joined.is_empty() {
-                            joined.push('\n');
-                        }
-                        joined.push_str(text);
-                        for line in &lines[last.min(lines.len())..] {
-                            joined.push('\n');
-                            joined.push_str(line);
-                        }
-                        file.text = joined;
-                        break;
-                    }
-                }
-            }
+        }
+        if !placed && !subcircuit {
+            model.sources = vec![ModelSourceFile {
+                name: "card.lib".to_owned(),
+                text: text.to_owned(),
+            }];
+            model.section = None;
         }
         return Ok(model);
     }
@@ -303,4 +300,22 @@ pub fn curve_model_of_text(
         }
     };
     Ok(CurveModel::card(part_id, device, text))
+}
+
+/// `file` with the part `name` writes replaced by `text`, or `None` when the
+/// file does not write it.
+fn splice(file: &str, name: &str, subcircuit: bool, text: &str) -> Option<String> {
+    let old = super::super::workspace::card::part_text(file, name, subcircuit)?;
+    let lines = file.lines().collect::<Vec<_>>();
+    let last = (old.first_line + old.text.lines().count()).min(lines.len());
+    let mut joined = lines[..old.first_line].join("\n");
+    if !joined.is_empty() {
+        joined.push('\n');
+    }
+    joined.push_str(text);
+    for line in &lines[last..] {
+        joined.push('\n');
+        joined.push_str(line);
+    }
+    Some(joined)
 }

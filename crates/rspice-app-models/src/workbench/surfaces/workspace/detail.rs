@@ -76,6 +76,15 @@ fn head(ui: &mut Ui, name: &str, mono: bool, line: &str, commands: impl FnOnce(&
         });
 }
 
+/// `path` as a reader writes it, without the `\\?\` a canonical Windows
+/// path carries.
+pub(super) fn shown_path(path: &std::path::Path) -> String {
+    let shown = path.display().to_string();
+    shown
+        .strip_prefix(r"\\?\")
+        .map_or_else(|| shown.clone(), str::to_owned)
+}
+
 /// Where a part is written, as a reader says it: its file and line.
 fn written_at(part: &PartRow) -> String {
     match (&part.source, part.line) {
@@ -100,6 +109,11 @@ fn part_detail(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog, p
     let placement = library
         .as_ref()
         .map(|library| crate::state::part_placement::plan_library_placement(library, &part.name));
+    let runs_from = catalog
+        .parts
+        .iter()
+        .find(|other| other.runs && other.name.eq_ignore_ascii_case(&part.name))
+        .map(|other| other.source_name.clone());
     let line = match part.bins {
         1 => format!("{} \u{b7} {}", part.kind, written_at(part)),
         bins => format!(
@@ -116,6 +130,10 @@ fn part_detail(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog, p
         };
         edit = Button::new(edit_label).show(ui).clicked();
         let refusal = match &placement {
+            _ if !part.runs => Some(format!(
+                "A run reads the copy in {}, so the design places that one.",
+                runs_from.as_deref().unwrap_or("a file read earlier")
+            )),
             Some(Ok(_)) => None,
             Some(Err(why)) => Some(why.clone()),
             None => {
@@ -129,13 +147,13 @@ fn part_detail(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog, p
             .clicked();
     });
     let mut facts = Vec::new();
-    let path = part.path.as_ref().map(|path| path.display().to_string());
+    let path = part.path.as_deref().map(shown_path);
     if let Some(path) = path.as_deref() {
         facts.push(Fact::path("File", path));
     }
     let section;
     if let Some(name) = part.section.as_deref() {
-        section = format!("{name}, the section the project reads");
+        section = name.to_owned();
         facts.push(Fact::new("Section", &section));
     }
     let used = if part.used_by.is_empty() {
@@ -144,22 +162,16 @@ fn part_detail(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog, p
         part.used_by.join(", ")
     };
     facts.push(Fact::new("Used by", &used));
-    let runs_from = catalog
-        .parts
-        .iter()
-        .find(|other| other.runs && other.name.eq_ignore_ascii_case(&part.name))
-        .map(|other| other.source_name.clone());
     let also = if part.also_in.is_empty() {
         None
     } else if part.runs {
         Some(format!(
-            "{} too; a run reads this copy, which comes first",
+            "{}, read later, so a run uses this copy",
             part.also_in.join(", ")
         ))
     } else {
         Some(format!(
-            "{}; a run reads the copy in {}, which comes first, so this one is not used",
-            part.also_in.join(", "),
+            "{}, read first, so a run uses that copy and not this one",
             runs_from.as_deref().unwrap_or("another file")
         ))
     };
@@ -171,7 +183,7 @@ fn part_detail(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog, p
             fact.problem(Problem::Warning)
         });
     }
-    if !part.description.is_empty() && part.form != PartForm::Generic {
+    if !part.description.is_empty() && part.form == PartForm::Subcircuit {
         facts.push(Fact::new("Description", &part.description));
     }
     ui.scope(|ui| {
@@ -261,7 +273,7 @@ pub(super) fn parameter_table(
         Column::number("Value", 84.0),
         Column::number("Default", 76.0),
         Column::words("Unit", 44.0),
-        Column::words("Meaning", 200.0),
+        Column::reading("Meaning", 160.0),
     ];
     let mut groups = Vec::new();
     let mut last = None;
@@ -373,7 +385,7 @@ fn file_detail(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog, s
             }
         }
     });
-    let path = source.path.as_ref().map(|path| path.display().to_string());
+    let path = source.path.as_deref().map(shown_path);
     let mut facts = Vec::new();
     let status = match source.status {
         FileStatus::Found => None,
@@ -398,6 +410,9 @@ fn file_detail(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog, s
             _ => Problem::Warning,
         }));
     }
+    if !source.about.is_empty() {
+        facts.push(Fact::new("About", &source.about));
+    }
     let includes = source.includes.join(", ");
     if !includes.is_empty() {
         facts.push(Fact::new("Includes", &includes));
@@ -416,10 +431,23 @@ fn file_detail(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog, s
     });
     ui.add_space(10.0);
     if !source.sections.is_empty() {
-        section_header(ui, "Sections", Some(&source.sections.len().to_string()));
+        let read = source
+            .sections
+            .iter()
+            .filter(|section| section.read)
+            .count();
+        let meta = match read {
+            0 => format!("{} sections", source.sections.len()),
+            _ => format!(
+                "{} sections \u{b7} runs read the first",
+                source.sections.len()
+            ),
+        };
+        section_header(ui, "Sections", Some(&meta));
         let columns = [
             Column::name("Section", 120.0),
-            Column::number("Parts", 60.0),
+            Column::number("Parts", 52.0),
+            Column::reading("Reads", 160.0),
         ];
         let rows = &source.sections;
         let mut state = crate::ui::widgets::table::TableState::default();
@@ -428,8 +456,23 @@ fn file_detail(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog, s
             .standard_rows()
             .max_height(ui.available_height())
             .show(ui, |index| {
-                rows.get(index).map_or_else(Vec::new, |(name, count)| {
-                    vec![Cell::code(name), Cell::number(count.to_string())]
+                rows.get(index).map_or_else(Vec::new, |section| {
+                    let mut name = Cell::code(&section.name);
+                    if section.read {
+                        name = name.suffix("read by runs");
+                    }
+                    vec![
+                        name,
+                        match section.parts {
+                            0 => Cell::absent(),
+                            parts => Cell::number(parts.to_string()),
+                        },
+                        if section.reads.is_empty() {
+                            Cell::empty()
+                        } else {
+                            Cell::faint(section.reads.join(", "))
+                        },
+                    ]
                 })
             });
     }
@@ -453,7 +496,7 @@ fn file_line(source: &SourceRow, catalog: &Catalog) -> String {
         Kept::Project => "Written in this project",
         Kept::Copied => "Copied into the project",
         Kept::Linked => "Linked where it is",
-        Kept::Library => "Ships with RSpice",
+        Kept::Library => "Built into RSpice",
     };
     let parts = match source.parts {
         1 => "1 part".to_owned(),
@@ -578,7 +621,7 @@ fn model_files(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog) {
                     Kept::Project => "In the project",
                     Kept::Copied => "Copied",
                     Kept::Linked => "Linked",
-                    Kept::Library => "Ships with RSpice",
+                    Kept::Library => "Built in",
                 }),
                 Cell::number(source.parts.to_string()),
                 match source.used {

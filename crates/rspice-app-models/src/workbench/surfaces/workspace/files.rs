@@ -88,7 +88,8 @@ const NEW_TYPES: [(&str, &str); 10] = [
     ("R", "Resistor"),
 ];
 
-/// Read `path` far enough to say what it holds.
+/// Read `path` far enough to say what it holds: its parts, its sections and
+/// the section a run would read.
 fn scan(path: &Path, catalog: &Catalog) -> ChosenFile {
     let mut chosen = ChosenFile {
         path: path.to_owned(),
@@ -98,6 +99,16 @@ fn scan(path: &Path, catalog: &Catalog) -> ChosenFile {
         clashes: Vec::new(),
         problem: None,
     };
+    let canonical = path.canonicalize().unwrap_or_else(|_| path.to_owned());
+    let added = catalog.sources.iter().find(|source| {
+        source.path.as_ref().is_some_and(|known| {
+            known.canonicalize().unwrap_or_else(|_| known.clone()) == canonical
+        })
+    });
+    if let Some(source) = added {
+        chosen.problem = Some(format!("The project reads it already, as {}.", source.name));
+        return chosen;
+    }
     let text = match std::fs::read(path) {
         Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
         Err(error) => {
@@ -105,35 +116,10 @@ fn scan(path: &Path, catalog: &Catalog) -> ChosenFile {
             return chosen;
         }
     };
-    let mut names = Vec::new();
-    for line in text.lines() {
-        let mut words = line.split_whitespace();
-        let Some(first) = words.next() else {
-            continue;
-        };
-        let first = first.to_ascii_lowercase();
-        if first == ".model" || first == ".subckt" {
-            if let Some(name) = words.next() {
-                names.push(name.to_owned());
-            }
-        } else if first == ".lib"
-            && let Some(section) = words.next()
-            && words.next().is_none()
-            && !section.contains(['.', '/', '\\', '"', '\''])
-        {
-            chosen.sections.push(section.to_owned());
-        }
-    }
-    names.sort_by_key(|name| name.to_ascii_uppercase());
-    names.dedup_by(|left, right| left.eq_ignore_ascii_case(right));
-    chosen.parts = names.len();
-    chosen.clashes = names
-        .into_iter()
-        .filter(|name| {
-            catalog.parts.iter().any(|part| {
-                part.source != SourceKey::RSpiceLibrary && part.name.eq_ignore_ascii_case(name)
-            })
-        })
+    let held = super::catalog::held_by_section(&text);
+    chosen.sections = held
+        .iter()
+        .filter_map(|held| held.section.clone())
         .collect();
     chosen.section = chosen
         .sections
@@ -143,8 +129,24 @@ fn scan(path: &Path, catalog: &Catalog) -> ChosenFile {
         })
         .or_else(|| chosen.sections.first())
         .cloned();
-    if chosen.parts == 0 && chosen.problem.is_none() {
-        chosen.problem = Some("It holds no .model card and no .subckt.".to_owned());
+    let names = super::catalog::parts_written(&held);
+    chosen.parts = names.len();
+    chosen.clashes = names
+        .into_iter()
+        .filter(|name| {
+            catalog.parts.iter().any(|part| {
+                part.source != SourceKey::RSpiceLibrary && part.name.eq_ignore_ascii_case(name)
+            })
+        })
+        .collect();
+    // A file of `.param` settings, as a foundry's kit has beside its
+    // models, holds no part and is still read.
+    if chosen.parts == 0
+        && !text
+            .lines()
+            .any(|line| line.trim_start().to_ascii_lowercase().starts_with(".param"))
+    {
+        chosen.problem = Some("It holds no .model card, no .subckt and no .param.".to_owned());
     }
     chosen
 }
@@ -199,10 +201,23 @@ fn add_files(ctx: &Context, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog) {
             let columns = [
                 Column::name("File", 150.0),
                 Column::number("Parts", 48.0),
-                Column::words("Section read", 110.0),
-                Column::words("Folder", 160.0),
+                Column::name("Section read", 90.0),
+                Column::reading("Folder", 160.0),
             ];
             let rows = &adding.chosen;
+            let folders = rows
+                .iter()
+                .map(|chosen| {
+                    chosen.path.parent().map_or_else(String::new, |folder| {
+                        crate::ui::panels::elide_path_front(
+                            ui,
+                            &super::detail::shown_path(folder),
+                            &theme::sans(tokens::FS_2, FontWeight::Regular),
+                            240.0,
+                        )
+                    })
+                })
+                .collect::<Vec<_>>();
             DataTable::new("workbench.models.add.files", &columns, rows.len())
                 .state(&mut adding.table)
                 .standard_rows()
@@ -215,24 +230,23 @@ fn add_files(ctx: &Context, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog) {
                         .path
                         .file_name()
                         .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
-                    let folder = chosen
-                        .path
-                        .parent()
-                        .map_or_else(String::new, |folder| folder.display().to_string());
-                    let mut file = Cell::text(name);
-                    if let Some(problem) = &chosen.problem {
-                        file = file.marked(Problem::Failure).hint(problem.clone());
-                    }
+                    let folder = folders.get(index).cloned().unwrap_or_default();
+                    let Some(problem) = &chosen.problem else {
+                        return vec![
+                            Cell::text(name),
+                            Cell::number(chosen.parts.to_string()),
+                            chosen
+                                .section
+                                .as_ref()
+                                .map_or_else(Cell::absent, Cell::code),
+                            Cell::faint(folder),
+                        ];
+                    };
                     vec![
-                        file,
-                        Cell::number(chosen.parts.to_string()),
-                        match &chosen.section {
-                            Some(section) => {
-                                Cell::code(section).suffix(format!("of {}", chosen.sections.len()))
-                            }
-                            None => Cell::absent(),
-                        },
-                        Cell::faint(folder),
+                        Cell::text(name).marked(Problem::Warning).dimmed(),
+                        Cell::empty(),
+                        Cell::empty(),
+                        Cell::faint(problem.clone()),
                     ]
                 });
             ui.add_space(6.0);

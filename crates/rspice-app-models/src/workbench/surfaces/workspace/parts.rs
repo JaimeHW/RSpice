@@ -161,10 +161,10 @@ fn table(
     let narrow = width < 560.0;
     let mut columns = vec![
         Column::name("Name", 120.0),
-        Column::words("What it is", 180.0),
+        Column::reading("What it is", 160.0),
     ];
     if sections && !narrow {
-        columns.push(Column::words("Section", 70.0));
+        columns.push(Column::name("Section", 70.0));
     }
     for head in ratings.iter().filter(|_| !narrow) {
         columns.push(Column::number(*head, 64.0));

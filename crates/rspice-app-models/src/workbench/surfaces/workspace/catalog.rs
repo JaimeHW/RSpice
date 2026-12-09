@@ -60,8 +60,10 @@ pub struct SourceRow {
     pub kept: Kept,
     pub status: FileStatus,
     pub path: Option<PathBuf>,
-    /// The file's `.lib` sections, each with how many parts it holds.
-    pub sections: Vec<(String, usize)>,
+    /// The file's `.lib` sections.
+    pub sections: Vec<Section>,
+    /// What the file says of itself in the comment it opens with.
+    pub about: String,
     /// The other files it includes.
     pub includes: Vec<String>,
     /// How many of the design's parts read a model from it.
@@ -228,32 +230,35 @@ pub fn build(model: &Model) -> Catalog {
         let mut parts = library_parts(library, &key, &name);
         for part in &mut parts {
             let upper = part.name.to_ascii_uppercase();
-            part.used_by = used.get(&upper).cloned().unwrap_or_default();
             definitions
                 .entry(upper.clone())
                 .or_default()
                 .push(name.clone());
             part.runs = !first_source.contains_key(&upper);
+            // A design's part uses the copy a run reads, never one shadowed.
+            if part.runs {
+                part.used_by = used.get(&upper).cloned().unwrap_or_default();
+            }
             first_source
                 .entry(upper)
                 .or_insert_with(|| part.key.clone());
         }
-        let mut sections = library
-            .section_models
+        let root_text = library
+            .source_contents
             .iter()
-            .map(|(section, cards)| (section.clone(), cards.len()))
-            .collect::<Vec<_>>();
-        sections.sort();
+            .find(|content| Some(&content.path) == library.root_path.as_ref())
+            .map(|content| String::from_utf8_lossy(&content.bytes).into_owned())
+            .unwrap_or_default();
+        let sections = sections_of(&root_text, library.first_section().as_deref());
+        let about = header_of(&root_text);
+        // A file that reads its own sections through `.lib` includes nothing.
+        let root_name = library.root_path.as_ref().and_then(|path| path.file_name());
         let includes = library
             .source_contents
             .iter()
-            .filter(|content| Some(&content.path) != library.root_path.as_ref())
-            .map(|content| {
-                content
-                    .path
-                    .file_name()
-                    .map_or_else(String::new, |name| name.to_string_lossy().into_owned())
-            })
+            .filter_map(|content| content.path.file_name())
+            .filter(|name| Some(*name) != root_name)
+            .map(|name| name.to_string_lossy().into_owned())
             .collect();
         catalog.sources.push(SourceRow {
             key,
@@ -265,6 +270,7 @@ pub fn build(model: &Model) -> Catalog {
             path: library.root_path.clone(),
             sections,
             includes,
+            about,
             used: parts.iter().map(|part| part.used_by.len()).sum(),
         });
         catalog.parts.extend(parts);
@@ -313,6 +319,8 @@ pub fn build(model: &Model) -> Catalog {
         path: None,
         sections: Vec::new(),
         includes: Vec::new(),
+        about: "The devices SPICE defines, each at the engine's defaults, for a part no model file defines."
+            .to_owned(),
         used: generic.iter().map(|part| part.used_by.len()).sum(),
     });
     catalog.parts.extend(generic);
@@ -424,34 +432,46 @@ fn library_parts(library: &ModelLibrary, key: &SourceKey, source_name: &str) -> 
             .map(|card| (card, card.section.clone()))
             .collect();
     }
+    // A card outside every section first, then one in a section a run
+    // reads, so a part shows the copy the project's corner reads.
+    let run = sections_run(library);
+    let order = |section: &Option<String>| match section {
+        None => 0,
+        Some(name) if run.iter().any(|known| known.eq_ignore_ascii_case(name)) => 1,
+        Some(_) => 2,
+    };
     cards.sort_by(|left, right| {
         (
-            left.1.is_some(),
+            order(&left.1),
             left.1.as_deref(),
             left.0.name.to_ascii_lowercase(),
         )
             .cmp(&(
-                right.1.is_some(),
+                order(&right.1),
                 right.1.as_deref(),
                 right.0.name.to_ascii_lowercase(),
             ))
     });
     // A foundry writes one device as size bins, `nmos_3p3.0` to `.15`: the
     // bins are one part, under the name a design gives it.
-    let mut bins = BTreeMap::<String, usize>::new();
-    for (card, _) in &cards {
+    let mut bins = BTreeMap::<(Option<String>, String), usize>::new();
+    for (card, section) in &cards {
         if let Some(base) = bin_base(&card.name) {
-            *bins.entry(base.to_ascii_uppercase()).or_default() += 1;
+            *bins
+                .entry((section.clone(), base.to_ascii_uppercase()))
+                .or_default() += 1;
         }
     }
-    let binned = |name: &str| {
+    let binned = |name: &str, section: &Option<String>| {
         bin_base(name).and_then(|base| {
-            let count = bins.get(&base.to_ascii_uppercase()).copied()?;
+            let count = bins
+                .get(&(section.clone(), base.to_ascii_uppercase()))
+                .copied()?;
             (count > 1).then(|| (base.to_owned(), count))
         })
     };
     for (card, section) in cards {
-        let (name, count) = binned(&card.name).unwrap_or_else(|| (card.name.clone(), 1));
+        let (name, count) = binned(&card.name, &section).unwrap_or_else(|| (card.name.clone(), 1));
         if !seen.insert(name.to_ascii_uppercase()) {
             continue;
         }
@@ -649,4 +669,158 @@ fn ratings(card: &DeviceModel) -> Vec<(&'static str, String)> {
 fn bin_base(name: &str) -> Option<&str> {
     let (base, bin) = name.rsplit_once('.')?;
     (!base.is_empty() && !bin.is_empty() && bin.chars().all(|c| c.is_ascii_digit())).then_some(base)
+}
+
+/// One `.lib` section of a model file.
+#[derive(Debug, Clone)]
+pub struct Section {
+    pub name: String,
+    /// The cards and subcircuits written in it.
+    pub parts: usize,
+    /// The other sections it reads, by name.
+    pub reads: Vec<String>,
+    /// The section the project's runs read.
+    pub read: bool,
+}
+
+/// What one `.lib` section of a file holds, or, with no section, what sits
+/// outside every section, which a run always reads.
+#[derive(Debug, Clone, Default)]
+pub(super) struct Held {
+    pub section: Option<String>,
+    /// The names of the cards and subcircuits written in it.
+    pub names: Vec<String>,
+    /// The sections it reads in turn.
+    pub reads: Vec<String>,
+}
+
+/// `text`'s parts, section by section, the parts outside every section first.
+pub(super) fn held_by_section(text: &str) -> Vec<Held> {
+    let mut held = vec![Held::default()];
+    let mut open = 0;
+    for line in text.lines() {
+        let words = line.split_whitespace().collect::<Vec<_>>();
+        let Some(first) = words.first().map(|word| word.to_ascii_lowercase()) else {
+            continue;
+        };
+        match (first.as_str(), words.len()) {
+            (".model" | ".subckt", 2..) => held[open].names.push(words[1].to_owned()),
+            (".lib", 2) => {
+                held.push(Held {
+                    section: Some(words[1].to_owned()),
+                    ..Held::default()
+                });
+                open = held.len() - 1;
+            }
+            (".lib", 3) if open > 0 => held[open].reads.push(words[2].to_owned()),
+            (".endl", _) => open = 0,
+            _ => {}
+        }
+    }
+    held
+}
+
+/// Every part `held` writes, whichever section it is in, size bins counted
+/// once.
+pub(super) fn parts_written(held: &[Held]) -> Vec<String> {
+    let names = held
+        .iter()
+        .flat_map(|held| held.names.iter().cloned())
+        .collect::<Vec<_>>();
+    distinct_parts(&names)
+}
+
+/// `section` and every section it reads in turn, by name.
+fn reach(held: &[Held], section: Option<&str>) -> Vec<String> {
+    let mut reached: Vec<String> = Vec::new();
+    let mut queue = section.map(str::to_owned).into_iter().collect::<Vec<_>>();
+    while let Some(next) = queue.pop() {
+        if reached
+            .iter()
+            .any(|known| known.eq_ignore_ascii_case(&next))
+        {
+            continue;
+        }
+        for found in held.iter().filter(|held| {
+            held.section
+                .as_deref()
+                .is_some_and(|name| name.eq_ignore_ascii_case(&next))
+        }) {
+            queue.extend(found.reads.iter().cloned());
+        }
+        reached.push(next);
+    }
+    reached
+}
+
+/// The sections a run reads from `library`: the one it runs and every
+/// section that one reads in turn, by name, from the file's own text.
+pub(crate) fn sections_run(library: &ModelLibrary) -> Vec<String> {
+    let Some(corner) = library.first_section() else {
+        return Vec::new();
+    };
+    let held = library
+        .source_contents
+        .iter()
+        .flat_map(|content| held_by_section(&String::from_utf8_lossy(&content.bytes)))
+        .collect::<Vec<_>>();
+    reach(&held, Some(&corner))
+}
+
+/// `names` with each device's size bins counted once, by the device.
+fn distinct_parts(names: &[String]) -> Vec<String> {
+    let mut parts = names
+        .iter()
+        .map(|name| {
+            bin_base(name)
+                .filter(|base| {
+                    names
+                        .iter()
+                        .filter(|other| bin_base(other) == Some(*base))
+                        .count()
+                        > 1
+                })
+                .unwrap_or(name)
+                .to_owned()
+        })
+        .collect::<Vec<_>>();
+    parts.sort_by_key(|name| name.to_ascii_uppercase());
+    parts.dedup_by(|left, right| left.eq_ignore_ascii_case(right));
+    parts
+}
+
+/// The `.lib` sections `text` defines: the one runs read first, then those
+/// that read others (a foundry's corners), then the rest, each by name.
+fn sections_of(text: &str, chosen: Option<&str>) -> Vec<Section> {
+    let mut sections = held_by_section(text)
+        .into_iter()
+        .filter_map(|held| {
+            let name = held.section?;
+            Some(Section {
+                read: chosen.is_some_and(|chosen| chosen.eq_ignore_ascii_case(&name)),
+                parts: distinct_parts(&held.names).len(),
+                reads: held.reads,
+                name,
+            })
+        })
+        .collect::<Vec<_>>();
+    sections.sort_by_key(|section| {
+        (
+            !section.read,
+            section.reads.is_empty(),
+            section.name.to_ascii_lowercase(),
+        )
+    });
+    sections
+}
+
+/// What a file says of itself: the first line of the comment it opens with.
+fn header_of(text: &str) -> String {
+    text.lines()
+        .map(str::trim)
+        .take_while(|line| line.is_empty() || line.starts_with('*'))
+        .map(|line| line.trim_start_matches('*').trim())
+        .find(|line| !line.is_empty())
+        .unwrap_or_default()
+        .to_owned()
 }
