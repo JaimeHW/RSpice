@@ -9,7 +9,7 @@
 use egui::{Key, Modifiers, Pos2, Rect, Sense, Ui, pos2, vec2};
 
 use crate::icons::Icon;
-use crate::panels::elide_text;
+use crate::panels::{elide_path_front, elide_text};
 use crate::theme::{self, FontWeight};
 use crate::tokens::{self, Tokens};
 use crate::widgets::tree::{TREE_INDENT, TWIST_ROOM, paint_twist};
@@ -255,6 +255,10 @@ pub(super) fn whole_width(ui: &Ui, cell: &Cell, size: f32) -> f32 {
             0.0
         }
     };
+    if cell.button {
+        let button = crate::widgets::Button::new(&cell.text).compact();
+        return button.measured_width(ui).ceil() + 2.0 * CELL_PAD;
+    }
     if let Some(progress) = cell.progress {
         let room = progress_room(ui, cell, progress, &font);
         let figures = if room > 0.0 { PROGRESS_GAP + room } else { 0.0 };
@@ -335,6 +339,9 @@ pub(super) struct RowResponse {
     /// The reader clicked a check box in the row: its column, in the shown
     /// order, and whether it should now be ticked.
     pub(super) check: Option<(usize, bool)>,
+    /// The reader pressed a button cell in the row: its column, in the
+    /// shown order.
+    pub(super) pressed: Option<usize>,
     /// A press held still on the row past the longest click, under a coarse
     /// pointer: when it began and where.
     pub(super) held: Option<(f64, Pos2)>,
@@ -497,7 +504,7 @@ impl DataTable<'_> {
                 .columns
                 .iter()
                 .zip(cells)
-                .filter(|(_, cell)| !cell.text.is_empty())
+                .filter(|(_, cell)| !cell.text.is_empty() && !cell.button)
                 .map(|(column, cell)| {
                     let mut words = match cell.ink {
                         Ink::Problem(problem) => problem.announce(&cell.text),
@@ -597,6 +604,7 @@ impl DataTable<'_> {
             marked: false,
             twist: None,
             check: None,
+            pressed: None,
             held: None,
             dropped: None,
         };
@@ -770,6 +778,34 @@ impl DataTable<'_> {
             );
             answered.twist = answered.twist.or(twist);
             answered.check = answered.check.or(check.map(|on| (column_index, on)));
+            // A button cell holds a kit button on its column's edge, in place
+            // of its words; the button names itself.
+            if cell.button {
+                let button = crate::widgets::Button::new(&cell.text).compact();
+                let width = button.measured_width(ui).min(span.span());
+                let left = match column.align {
+                    Align::Right => span.max - width,
+                    _ => span.min,
+                };
+                let room = Rect::from_x_y_ranges(left..=left + width, cell_rect.y_range());
+                let mut holder = ui.new_child(
+                    egui::UiBuilder::new()
+                        .id_salt((self.id, "button", index, column_index))
+                        .max_rect(room)
+                        .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                );
+                holder.set_clip_rect(clip);
+                #[cfg(any(test, feature = "test-support"))]
+                crate::probe::probe(
+                    ui,
+                    &format!("table.button.{index}.{}", self.page_column(column_index)),
+                    room,
+                );
+                if button.show(&mut holder).clicked() {
+                    answered.pressed = Some(column_index);
+                }
+                continue;
+            }
             // The cell after what stands before its words: where a click
             // opens it, and where its field goes.
             let after_lead = cell_rect.with_min_x(cell_rect.min.x + span.min - words_start);
@@ -892,8 +928,19 @@ impl DataTable<'_> {
             } else {
                 (color, t.color.text_dim)
             };
+            // A path gives way from its front, so the end that names what it
+            // points at shows.
+            let shortened = cell.path.then(|| {
+                let mark = if problem.is_some() {
+                    crate::widgets::PROBLEM_MARK_ADVANCE
+                } else {
+                    0.0
+                };
+                elide_path_front(ui, &cell.text, &font, (span.span() - mark).max(0.0))
+            });
+            let path_cut = shortened.as_deref().is_some_and(|shown| shown != cell.text);
             let words = Words {
-                text: &cell.text,
+                text: shortened.as_deref().unwrap_or(&cell.text),
                 font: font.clone(),
                 align: column.align,
                 color,
@@ -1000,7 +1047,10 @@ impl DataTable<'_> {
             }
             // Words cut short show in full where the reader points, and under
             // a finger held on them, beside any hint the cell gives.
-            let elided = painted.is_some_and(|painted| painted.elided) || suffix_cut || state_cut;
+            let elided = painted.is_some_and(|painted| painted.elided)
+                || suffix_cut
+                || state_cut
+                || path_cut;
             let whole = || {
                 let mut whole = cell.text.clone();
                 if let Some(suffix) = &cell.suffix {

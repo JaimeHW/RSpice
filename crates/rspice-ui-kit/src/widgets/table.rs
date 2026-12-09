@@ -668,6 +668,10 @@ pub struct Cell {
     progress: Option<Progress>,
     /// What the page paints in the cell in place of its words.
     painting: Option<CellPainting>,
+    /// The words are a button's: an action on what the row names.
+    button: bool,
+    /// The words are a path, shortened from the front.
+    path: bool,
 }
 
 /// A drawing a page paints in a cell itself, a small plot of the values the
@@ -750,6 +754,8 @@ impl Cell {
             meter: None,
             progress: None,
             painting: None,
+            button: false,
+            path: false,
         }
     }
 
@@ -779,6 +785,16 @@ impl Cell {
     /// of a deck or a module, whose characters line up from row to row.
     pub fn code(text: impl Into<String>) -> Self {
         Self::with(text, true, Ink::Plain)
+    }
+
+    /// A file's or a folder's path in sans, shortened from the front where
+    /// its column cannot hold it, so the end that names what it points at
+    /// shows: its folders give way first, then the ellipsis before its name.
+    /// The whole path shows under the pointer.
+    pub fn path(text: impl Into<String>) -> Self {
+        let mut cell = Self::with(text, false, Ink::Plain);
+        cell.path = true;
+        cell
     }
 
     /// Words in sans in the faint register: what a row inherits rather
@@ -822,6 +838,16 @@ impl Cell {
     pub fn toned(mut self, tone: Tone) -> Self {
         self.ink = Ink::Toned(tone);
         self
+    }
+
+    /// A compact bordered button named by `text`, on its column's edge: an
+    /// action on what the row names, such as Locate… on a file that is not
+    /// found. A press is reported in [`TableResponse::pressed`], not as a
+    /// click on the row, and the row's name leaves the button out.
+    pub fn button(text: impl Into<String>) -> Self {
+        let mut cell = Self::with(text, false, Ink::Plain);
+        cell.button = true;
+        cell
     }
 
     /// Neutral words behind a problem's mark.
@@ -1181,6 +1207,9 @@ pub struct TableResponse {
     /// The column, in the page's order, whose head box asked to tick (true)
     /// or clear (false) every row; the page changes them all.
     pub checked_all: Option<(usize, bool)>,
+    /// The button cell ([`Cell::button`]) the reader pressed, as (row,
+    /// column).
+    pub pressed: Option<(usize, usize)>,
     /// Left (-1) or Right (1) while the table has the keyboard, when the key
     /// neither opens, closes nor moves within it: a page whose lists stand
     /// side by side, as a column browser's do, moves to the neighbouring one.
@@ -2943,6 +2972,9 @@ impl<'a> DataTable<'a> {
             if let Some((_, column)) = response.edit.as_mut() {
                 *column = page(*column);
             }
+            if let Some((_, column)) = response.pressed.as_mut() {
+                *column = page(*column);
+            }
             response.checked_column = response.checked_column.map(page);
             if let Some((column, _)) = response.checked_all.as_mut() {
                 *column = page(*column);
@@ -3055,6 +3087,9 @@ impl<'a> DataTable<'a> {
         if let Some((column, on)) = row.check {
             response.checked = Some((index, on));
             response.checked_column = Some(column);
+        }
+        if let Some(column) = row.pressed {
+            response.pressed = Some((index, column));
         }
         if row.double_clicked {
             response.double_clicked = Some(CellRef {

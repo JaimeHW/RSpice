@@ -1740,3 +1740,34 @@ fn a_band_states_the_count_its_page_gives_or_its_rows() {
     assert!(slow.y_range().contains(two.center().y));
     assert!(painted_at(&output, "3").is_none());
 }
+
+/// A button cell answers a press itself, by its row and column: the press
+/// is not a click on the row.
+#[test]
+fn a_button_cell_reports_its_press_and_not_the_rows() {
+    let ctx = context();
+    let columns = [
+        Column::name("File", 160.0),
+        Column::name("", 120.0).unsortable(),
+    ];
+    let draw = |ui: &mut egui::Ui| {
+        DataTable::new("files", &columns, 3)
+            .standard_rows()
+            .show(ui, |row| {
+                vec![
+                    Cell::text(format!("f{row}.va")),
+                    if row == 1 {
+                        Cell::button("Locate\u{2026}")
+                    } else {
+                        Cell::empty()
+                    },
+                ]
+            })
+    };
+    let (_, geometry, _) = frame(&ctx, WIDTH, Vec::new(), draw);
+    let buttons = geometry.all("table.button.1.1");
+    assert_eq!(buttons.len(), 1, "row 1's button is drawn once");
+    let (response, _, _) = frame(&ctx, WIDTH, click(buttons[0].center()), draw);
+    assert_eq!(response.pressed, Some((1, 1)));
+    assert_eq!(response.clicked, None, "the button is not the row");
+}
