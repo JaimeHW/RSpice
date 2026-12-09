@@ -16,6 +16,7 @@ pub mod execution_options;
 pub mod live_transient;
 pub mod manual_deck;
 pub mod measurement_references;
+pub mod model_curves;
 pub mod model_import;
 pub mod model_sources;
 pub mod monte_carlo;
