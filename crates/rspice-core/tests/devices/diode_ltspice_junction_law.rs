@@ -220,3 +220,27 @@ fn the_default_diode_scales_bv_with_tbv1_and_tbv2_as_ltspice_does() {
         );
     }
 }
+
+/// LTspice has no LEVEL=3 diode, so a LEVEL=3 card keeps ngspice's law in
+/// the default dialect: its breakdown knee is matched to IBV, which scales
+/// with AREA. GF180MCU's dnwps card (typical corner) on 100 um^2 and 40 um
+/// at 125 C draws 1.1185718e-4 A at -30.98 V in ngspice-46
+/// (tests/gf180mcu/cases/diode_iv/dnwps_typical_A100_P40_T125.tsv), held
+/// here to the reference's eight figures. Under LTspice's unmatched knee
+/// the default dialect drew 2.13e-7 A there.
+#[test]
+fn a_level_3_diode_keeps_ngspices_breakdown_in_the_default_dialect() {
+    let dnwps = "level=3 tref=25 is=2e-6 jsw=1e-12 ik=229050 vb=30.48 ibv=1e-3 ikr=0 \
+                 n=0.99335 rs=2e-10 cj=2.2998e-4 cjp=7.2369e-10 pb=0.35175 php=0.37806 \
+                 mj=0.14716 mjsw=0.19821 tlev=1 tlevc=1 trs=2.6028e-3 xti=3 cta=1.2309e-3 \
+                 ctp=1.2111e-3 tpb=1.9414e-3 tphp=1.7152e-3 eg=1.17";
+    for dialect in [SpiceDialect::BestAvailable, SpiceDialect::Ngspice] {
+        let current = diode_current_at(dialect, 125.0, -30.98, "area=100p pj=40u", dnwps);
+        assert_rel_close(
+            &format!("{dialect:?} dnwps at -30.98 V and 125 C"),
+            current,
+            -1.1185718e-4,
+            1e-7,
+        );
+    }
+}
