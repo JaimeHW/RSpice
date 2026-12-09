@@ -39,6 +39,7 @@ pub use part_index::{LibraryPart, LibraryPartKind, library_part_index};
 pub use rspice_core::netlist::MODEL_SOURCE_EXTENSIONS;
 pub use rspice_model_library::DeviceModel;
 pub use rspice_model_library::ProjectModelRevisionDefinition;
+pub use rspice_model_library::envelope_is_invalid;
 pub use rspice_model_library::first_unreachable_source;
 #[cfg(not(target_arch = "wasm32"))]
 pub use rspice_model_library::is_foreign_platform_absolute_path;
@@ -46,7 +47,6 @@ pub use rspice_model_library::is_foreign_platform_absolute_path;
 pub use rspice_model_library::is_portable_absolute_path;
 pub use rspice_model_library::lookup::{DefinitionKind, ModelLookup, ModelSource};
 pub use rspice_model_library::{BinFamily, BindableModel, model_bin_family};
-pub use rspice_model_library::{ClosureFacts, closure_facts, envelope_is_invalid};
 pub use rspice_model_library::{
     ModelFileChoice, ModelValidationFinding, ModelValidationFindingSeverity, corners_read,
     model_file_choice, reads_model_file,

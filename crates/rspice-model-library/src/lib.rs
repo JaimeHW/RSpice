@@ -41,7 +41,7 @@ pub use model_files::*;
 pub use types::*;
 
 pub use corner_expansion::RetainedClosure;
-pub use facts::{ClosureFacts, closure_facts, envelope_is_invalid};
+pub use facts::envelope_is_invalid;
 pub use library::*;
 pub use project_revision::*;
 
