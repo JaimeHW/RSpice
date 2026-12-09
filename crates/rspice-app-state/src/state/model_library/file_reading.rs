@@ -453,6 +453,51 @@ mod tests {
         assert!(reading.is_cancelled());
     }
 
+    /// A linked op-amp file and the file it includes, copied into the
+    /// project, keep their name and subcircuit, and the lookup finds the
+    /// subcircuit in the copy, which reads no file on disk.
+    #[test]
+    fn a_copied_file_keeps_its_name_and_its_subcircuits_resolve() {
+        let folder = std::env::temp_dir().join(format!(
+            "rspice-copied-model-file-{}-{}",
+            std::process::id(),
+            crate::time_compat::unix_epoch().as_nanos()
+        ));
+        std::fs::create_dir_all(folder.join("parts")).unwrap();
+        let root = folder.join("opa.lib");
+        std::fs::write(
+            &root,
+            ".include 'parts/stage.inc'\n.subckt OPA_FAST INP INN OUT\nX1 INP OUT STAGE\n.ends OPA_FAST\n",
+        )
+        .unwrap();
+        std::fs::write(
+            folder.join("parts/stage.inc"),
+            ".subckt STAGE A B\nR1 A B 1k\n.ends STAGE\n",
+        )
+        .unwrap();
+        let mut manager = ModelLibraryManager::new();
+        let name = manager.load_library_file(&root, None).unwrap();
+
+        manager.copy_library_into_project(&name).unwrap();
+        std::fs::remove_dir_all(&folder).ok();
+
+        let library = manager.get_library(&name).expect("the copy keeps the name");
+        assert!(library.source_authority.uses_retained_bytes());
+        assert!(library.subcircuits.contains_key("OPA_FAST"));
+        assert_eq!(library.source_contents.len(), 2, "both files are kept");
+        let lookup = manager.find_definition(
+            &[],
+            &rspice_vocabulary::product::ModelSections::chosen(),
+            rspice_model_library::lookup::DefinitionKind::Subcircuit,
+            "OPA_FAST",
+            None,
+        );
+        let found = manager
+            .library_found(&lookup)
+            .expect("the copy defines the subcircuit");
+        assert_eq!(found.name, name);
+    }
+
     #[test]
     fn veriloga_modules_are_named_outside_comments() {
         let text = "// module commented\n/* module hidden */\n`include \"disciplines.vams\"\nmodule opamp(inp, inn, out);\nendmodule\nmacromodule buf(a, b);\nendmodule\n";
