@@ -109,6 +109,23 @@ fn card_device(card: &DeviceModel) -> Option<CurveDevice> {
         ModelType::Pmos if soi => CurveDevice::SoiMosfet(Polarity::P),
         ModelType::Nmos | ModelType::NVdmos => CurveDevice::Mosfet(Polarity::N),
         ModelType::Pmos | ModelType::PVdmos => CurveDevice::Mosfet(Polarity::P),
+        // A bare VDMOS card states its channel as a flag, n unless it says p,
+        // as the engine reads it.
+        ModelType::Other if card.level == ModelLevel::Vdmos => {
+            let flagged = |names: &[&str]| {
+                card.parameters.iter().any(|(name, value)| {
+                    *value != 0.0 && names.iter().any(|flag| name.eq_ignore_ascii_case(flag))
+                }) || card
+                    .string_parameters
+                    .keys()
+                    .any(|name| names.iter().any(|flag| name.eq_ignore_ascii_case(flag)))
+            };
+            CurveDevice::Mosfet(if flagged(&["PCHAN", "PCHANNEL", "PMOS"]) {
+                Polarity::P
+            } else {
+                Polarity::N
+            })
+        }
         ModelType::Resistor
         | ModelType::Capacitor
         | ModelType::Inductor

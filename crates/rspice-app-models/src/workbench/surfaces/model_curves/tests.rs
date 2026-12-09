@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 use rspice_core::library::GenericDeviceFamily;
 use rspice_simulation::model_curves::{
     BiasValue, Biases, CurveDevice, CurveModel, CurveModelForm, CurveRequest, CurveRunError,
-    Fixture, Terminal,
+    Fixture, Polarity, Terminal,
 };
 
 use super::solving::Solving;
@@ -177,6 +177,7 @@ fn an_op_amp_subcircuits_pins_name_its_curves_bench_terminals() {
 #[test]
 fn a_loaded_librarys_part_is_measured_from_the_librarys_own_text() {
     let text = "* vendor diodes\n.model DVENDOR D(IS=2.5n N=1.75 RS=0.6 CJO=4p)\n\
+                .model MPOWER VDMOS(VTO=3 KP=5)\n.model MPPOWER VDMOS(VTO=-3 KP=5 PCHAN=1)\n\
                 .subckt OPV inp inm vcc vee out\nE1 out 0 inp inm 1e5\n.ends OPV\n";
     let mut manager = ModelLibraryManager::new();
     let name = manager
@@ -190,6 +191,13 @@ fn a_loaded_librarys_part_is_measured_from_the_librarys_own_text() {
     assert_eq!(diode.form, CurveModelForm::Card);
     assert_eq!(diode.sources.len(), 1);
     assert!(diode.sources[0].text.contains("DVENDOR"));
+
+    // A power MOSFET's card states its channel as a flag.
+    for (part, polarity) in [("MPOWER", Polarity::N), ("MPPOWER", Polarity::P)] {
+        let mosfet = curve_model_of_part(library, part, LibraryPartKind::Model)
+            .expect("a VDMOS card has a bench");
+        assert_eq!(mosfet.device, CurveDevice::Mosfet(polarity), "{part}");
+    }
 
     let op_amp = curve_model_of_part(library, "OPV", LibraryPartKind::Subcircuit)
         .expect("an op-amp subcircuit has a bench");
