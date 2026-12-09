@@ -152,6 +152,8 @@ impl ModelsFeature {
                             .is_ok_and(|read| read.contents.copied_by_default())
                     })
                     .collect();
+                // The contents below are the selected file's, so one is.
+                state.files.select(0, None);
                 state.read = Some(read);
             }
         }
@@ -302,7 +304,7 @@ fn sheet_body(ui: &mut Ui, state: &mut ModelFilesState) {
         empty_state(
             ui,
             WorkbenchIcon::Refresh,
-            "Reading model files",
+            "No file read yet",
             "Each file is listed here once it is read.",
         );
         return;
@@ -310,7 +312,7 @@ fn sheet_body(ui: &mut Ui, state: &mut ModelFilesState) {
     let file_columns = [
         Column::name("File", 180.0),
         Column::reading("Holds", 260.0),
-        Column::words("Kept", 140.0),
+        Column::words("Kept", 150.0),
     ];
     let summaries = read.iter().map(summary).collect::<Vec<_>>();
     let copied = &mut state.copied;
@@ -322,12 +324,13 @@ fn sheet_body(ui: &mut Ui, state: &mut ModelFilesState) {
             let kept = match &read[index].outcome {
                 Ok(file) if file.library.is_some() => {
                     if copied.get(index).copied().unwrap_or(false) {
-                        "Copied into the project"
+                        "Copied"
                     } else {
-                        "Linked to its file"
+                        "Linked"
                     }
                 }
-                _ => "",
+                Ok(_) => "Made into a cell",
+                Err(_) => "Not added",
             };
             vec![
                 Cell::text(file_name(&read[index].path)),
