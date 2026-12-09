@@ -7,7 +7,6 @@ mod catalog_sealing;
 pub use catalog_sealing::{seal_catalog_execution_sources, seal_plan_execution_sources};
 
 mod process_binding;
-pub use process_binding::ReferenceProcessChoice;
 use process_binding::{ProcessRefusal, library_corners, seals};
 
 mod sections_in_effect;

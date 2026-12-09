@@ -227,31 +227,6 @@ impl Model {
             .reference_process_model_cards(self.sim_setup.reference_pvt.process)
     }
 
-    /// What the reference process decides in a run of the active test, read
-    /// from the model files the test reads, each with the sections its
-    /// choice names. A file with no sections is read whole at every process,
-    /// so only the files with sections decide what the process binds.
-    #[must_use]
-    pub fn reference_process_choice(
-        &self,
-    ) -> rspice_simulation::model_sources::ReferenceProcessChoice {
-        let read = self
-            .model_library_manager
-            .catalog()
-            .sources_read(&self.sim_setup.model_file_choices);
-        let libraries = read
-            .iter()
-            .filter(|(library, corner)| {
-                corner.is_some()
-                    || library.corners.values().any(|section| {
-                        section.file_path.is_some() || !section.section_bindings.is_empty()
-                    })
-            })
-            .map(|(library, corner)| (*library, corner.as_deref()))
-            .collect::<Vec<_>>();
-        rspice_simulation::model_sources::ReferenceProcessChoice::of(&libraries)
-    }
-
     /// The project's source data, as every netlist generator reads it: the
     /// stimuli its sources follow and the folder its data files resolve in.
     pub fn source_data(&self) -> rspice_simulation::netlist_gen::NetlistSourceData<'_> {

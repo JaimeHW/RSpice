@@ -4,7 +4,7 @@
 //! that offers the reference process, so the editor never offers a process
 //! the run refuses, nor hides one that changes what the run binds.
 
-use rspice_model_library::{ModelLibrary, ProcessCorner};
+use rspice_model_library::ProcessCorner;
 use rspice_vocabulary::product::ProcessCorner as CornerProcess;
 
 /// The five processes a reference names.
@@ -81,53 +81,4 @@ where
         }
     }
     Ok(bound)
-}
-
-/// What the reference process decides in a run: whether any source the run
-/// reads binds by it, and which processes the run binds at all.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ReferenceProcessChoice {
-    selects: bool,
-    binds: Vec<CornerProcess>,
-}
-
-impl ReferenceProcessChoice {
-    /// What the reference process decides in a reference run over
-    /// `libraries`, each with the corner its plan binding selects.
-    #[must_use]
-    pub fn of(libraries: &[(&ModelLibrary, Option<&str>)]) -> Self {
-        let selects = libraries
-            .iter()
-            .any(|(library, selected)| selected.is_none() && library.corners.values().any(seals));
-        let binds = PROCESSES
-            .into_iter()
-            .filter(|process| {
-                library_corners(
-                    libraries.iter().map(|(library, selected)| {
-                        (
-                            library.corners.values().filter(|corner| seals(corner)),
-                            *selected,
-                        )
-                    }),
-                    *process,
-                    true,
-                )
-                .is_ok()
-            })
-            .collect();
-        Self { selects, binds }
-    }
-
-    /// Whether some source the run reads binds by the reference process: a
-    /// library its plan binding leaves to the process, with corners to bind.
-    #[must_use]
-    pub fn selects(&self) -> bool {
-        self.selects
-    }
-
-    /// Whether the run binds its models at `process`.
-    #[must_use]
-    pub fn binds(&self, process: CornerProcess) -> bool {
-        self.binds.contains(&process)
-    }
 }
