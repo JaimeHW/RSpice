@@ -313,7 +313,7 @@ impl ProcessCorner {
     ///
     /// Source existence, content digests, and section presence are checked by
     /// the sealed model-execution plan. This method additionally requires each
-    /// declared domain to have one explicit binding.
+    /// declared domain to have at least one explicit binding.
     pub fn validate_contract(&self) -> Result<(), Vec<String>> {
         self.validate_contract_completeness(true)
     }
@@ -375,15 +375,10 @@ impl ProcessCorner {
             ),
         }
 
+        // A device group may read several sections of its file, as a corner's
+        // value on a model file's row is a set of its sections.
         let bindings = self.effective_section_bindings();
-        let mut seen_domains = std::collections::BTreeSet::new();
         for binding in &bindings {
-            if !seen_domains.insert(binding.domain) {
-                errors.push(format!(
-                    "{} has more than one section binding",
-                    binding.domain.label()
-                ));
-            }
             let section = binding.section.trim();
             if section.is_empty() {
                 errors.push(format!(
