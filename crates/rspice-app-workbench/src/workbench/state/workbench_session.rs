@@ -93,6 +93,8 @@ pub enum WorkspaceDocumentId {
     VisualizationDocument(crate::product::ResultDocumentId),
     Verification,
     Models,
+    /// A model open for editing in the Models workspace, by its key there.
+    ModelDocument(String),
     NetlistGenerated(crate::state::NetlistDocumentId),
     /// The lines the plan's root design adds to its generated netlist.
     NetlistAddedLines,
@@ -121,7 +123,7 @@ impl WorkspaceDocumentId {
             Self::SimulationPlan => Workspace::Simulate,
             Self::ResultDataset(_) | Self::VisualizationDocument(_) => Workspace::Results,
             Self::Verification => Workspace::Verify,
-            Self::Models => Workspace::Models,
+            Self::Models | Self::ModelDocument(_) => Workspace::Models,
             Self::NetlistGenerated(_)
             | Self::NetlistAddedLines
             | Self::NetlistOwned(_)
