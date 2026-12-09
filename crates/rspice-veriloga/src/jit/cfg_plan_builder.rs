@@ -2690,7 +2690,8 @@ endmodule
         );
 
         // Not vacuous: the module really does carry an entry of each kind.
-        assert_eq!(plan.stamp_values.len(), 3);
+        // Its three statements write one branch, so they are one equation.
+        assert_eq!(plan.stamp_values.len(), 1);
         assert!(plan.jacobians.iter().flatten().count() > 0);
         assert!(plan.reactive_jacobians.iter().flatten().count() > 0);
         assert_eq!(plan.noise_psd.len(), 1);

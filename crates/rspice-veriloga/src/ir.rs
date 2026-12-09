@@ -1273,7 +1273,7 @@ impl DeviceIR {
             // open, not short it to zero volts.
             let members = contrib.statements();
             let terms: Vec<NodeId> = converted_members.by_ref().take(members.len()).collect();
-            let (static_condition, expr) =
+            let (static_condition, expr, member_values) =
                 Self::peel_static_conditions(exprs, members, &terms, &static_vars);
 
             let (branch_ref, expr, branch_ordinal) = if contrib.indirect {
@@ -1353,33 +1353,47 @@ impl DeviceIR {
 
             // Extract small-signal noise sources (white_noise /
             // flicker_noise terms) for noise analysis; they evaluate to
-            // zero in the large-signal programs
+            // zero in the large-signal programs.
+            //
+            // An equation that sums several statements injects a process
+            // once per statement, as the statements did apart: the noise
+            // analysis adds a process's injections with compensation, so a
+            // small gain between two large opposite ones is kept, where one
+            // derivative of their sum would round it away. Only current
+            // statements merge, so a member's value needs no reorienting.
+            let noise_terms: &[NodeId] = if member_values.len() > 1 {
+                &member_values
+            } else {
+                std::slice::from_ref(&expr)
+            };
             let equation_index = out_equations.len();
             let span = crate::metrics::FineSpan::new("ir.equation_noise_gains");
             for process in noise_sources.iter_mut() {
-                let gain = autodiff::differentiate_with_shadows(
-                    exprs,
-                    expr,
-                    &DerivativeWrt::Noise(process.process_id),
-                    &shadows,
-                );
-                if Self::is_zero(exprs, gain) {
-                    continue;
+                for &term in noise_terms {
+                    let gain = autodiff::differentiate_with_shadows(
+                        exprs,
+                        term,
+                        &DerivativeWrt::Noise(process.process_id),
+                        &shadows,
+                    );
+                    if Self::is_zero(exprs, gain) {
+                        continue;
+                    }
+                    let injection = NoiseInjectionDef {
+                        branch: branch_ref.clone(),
+                        is_current: contrib.is_current,
+                        branch_ordinal,
+                        equation_index,
+                        gain,
+                    };
+                    if process.injections.is_empty() {
+                        process.branch = injection.branch.clone();
+                        process.is_current = injection.is_current;
+                        process.branch_ordinal = injection.branch_ordinal;
+                        process.equation_index = injection.equation_index;
+                    }
+                    process.injections.push(injection);
                 }
-                let injection = NoiseInjectionDef {
-                    branch: branch_ref.clone(),
-                    is_current: contrib.is_current,
-                    branch_ordinal,
-                    equation_index,
-                    gain,
-                };
-                if process.injections.is_empty() {
-                    process.branch = injection.branch.clone();
-                    process.is_current = injection.is_current;
-                    process.branch_ordinal = injection.branch_ordinal;
-                    process.equation_index = injection.equation_index;
-                }
-                process.injections.push(injection);
             }
             noise_gain_elapsed += span.elapsed();
 
@@ -1780,8 +1794,9 @@ impl DeviceIR {
         }
     }
 
-    /// The instance-static condition of a contribution's statements, and the
-    /// value they contribute under it: their sum.
+    /// The instance-static condition of a contribution's statements, the
+    /// value they contribute under it, their sum, and each statement's own
+    /// value under it, which the sum adds.
     ///
     /// The statements of one equation share their activation (see
     /// `semantic::branch_equations`), so each peels to the same condition and
@@ -1792,7 +1807,7 @@ impl DeviceIR {
         members: &[crate::semantic::AnalyzedContribution],
         terms: &[NodeId],
         static_vars: &HashSet<SmolStr>,
-    ) -> (Option<NodeId>, NodeId) {
+    ) -> (Option<NodeId>, NodeId, Vec<NodeId>) {
         debug_assert_eq!(members.len(), terms.len());
         let peeled: Vec<(Option<NodeId>, NodeId)> = members
             .iter()
@@ -1814,10 +1829,10 @@ impl DeviceIR {
             })
         };
         if shared {
-            let value = sum(arena, &mut peeled.iter().map(|(_, value)| *value));
-            (condition, value)
+            let values: Vec<NodeId> = peeled.iter().map(|(_, value)| *value).collect();
+            (condition, sum(arena, &mut values.iter().copied()), values)
         } else {
-            (None, sum(arena, &mut terms.iter().copied()))
+            (None, sum(arena, &mut terms.iter().copied()), terms.to_vec())
         }
     }
 

@@ -585,7 +585,12 @@ use super::*;
 // and its integrating lanes are those of its branches. An earlier record
 // holds one program per statement, which the merged canonical IR no longer
 // pairs with.
-pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 188;
+//
+// Version 189 injects a merged equation's noise once per statement, as the
+// statements did apart, so the noise analysis adds them with compensation.
+// An earlier record holds one injection per equation, whose single gain
+// rounds away a small term between two large opposite ones.
+pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 189;
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
 pub(super) const VERILOGA_CACHE_RECORD_EXTENSION: &str = "record";
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]

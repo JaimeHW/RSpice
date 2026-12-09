@@ -12706,7 +12706,13 @@ module transactional_stamp_failure(p, n);
     end
 endmodule
 "#;
-        let compiler = VerilogACompiler::new(CompilerOptions::default());
+        // Each statement its own equation, as the built-in generator compiles
+        // them: merged, the valid statement and the failing one would be one
+        // equation, and nothing would stand before the failure.
+        let compiler = VerilogACompiler::new(CompilerOptions {
+            equation_per_statement: true,
+            ..CompilerOptions::default()
+        });
         let model = compiler
             .compile(source)
             .expect("compile transactional stamp fixture");
