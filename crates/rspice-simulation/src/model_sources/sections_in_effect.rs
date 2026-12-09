@@ -90,7 +90,7 @@ pub fn sections_in_effect(
     let files = ticked
         .iter()
         .filter_map(|(library, chosen)| {
-            let read = library_corners([(sections(library), *chosen)], &[], process, true).ok()?;
+            let read = library_corners([(sections(library), *chosen)], process, true).ok()?;
             let corner = read.into_iter().next().flatten()?;
             Some(FileSection {
                 file: shown_name(library),
@@ -101,14 +101,18 @@ pub fn sections_in_effect(
     let left_to_the_process = ticked
         .iter()
         .any(|(library, chosen)| chosen.is_none() && sections(library).next().is_some());
+    // A file with no sections is read whole at every process, as the run
+    // reads it, so only the files with sections decide where a run goes.
     let runs_at = PROCESSES
         .into_iter()
         .filter(|process| {
             library_corners(
                 ticked
                     .iter()
+                    .filter(|(library, chosen)| {
+                        chosen.is_some() || sections(library).next().is_some()
+                    })
                     .map(|(library, chosen)| (sections(library), *chosen)),
-                &[],
                 *process,
                 true,
             )

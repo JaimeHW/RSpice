@@ -395,15 +395,49 @@ impl SealedModelExecutionSources {
     ) -> Result<MaterializedSelection, String> {
         let mut bindings = Vec::new();
         let mut veriloga = Vec::new();
+        // Every test reads every model file of the project, so a file with no
+        // sections is read whole whatever the process, and only the files
+        // with sections take part in choosing one.
+        let sectioned = self
+            .libraries
+            .iter()
+            .enumerate()
+            .filter(|(_, library)| !reads_whole(library))
+            .map(|(index, _)| index)
+            .collect::<Vec<_>>();
         for process in processes {
-            let corners = library_corners(
-                self.libraries
-                    .iter()
-                    .map(|library| (&library.corners, library.selected_corner.as_deref())),
+            let chosen = library_corners(
+                sectioned.iter().map(|index| {
+                    let library = &self.libraries[*index];
+                    (&library.corners, library.selected_corner.as_deref())
+                }),
                 *process,
                 honor_nominal_selection,
             )
-            .map_err(|refusal| self.process_refusal(refusal, *process))?;
+            .map_err(|refusal| {
+                let refusal = match refusal {
+                    ProcessRefusal::MissingCorner { library, corner } => {
+                        ProcessRefusal::MissingCorner {
+                            library: sectioned[library],
+                            corner,
+                        }
+                    }
+                    other => other,
+                };
+                self.process_refusal(refusal, *process)
+            })?;
+            let mut chosen = chosen.into_iter();
+            let corners = self
+                .libraries
+                .iter()
+                .map(|library| {
+                    if reads_whole(library) {
+                        None
+                    } else {
+                        chosen.next().flatten()
+                    }
+                })
+                .collect::<Vec<_>>();
             for (library, corner) in self.libraries.iter().zip(corners) {
                 match corner {
                     Some(corner) => {
@@ -464,7 +498,7 @@ impl SealedModelExecutionSources {
     }
 
     /// Why this snapshot binds no models for `process`, said as a run's
-    /// refusal.
+    /// refusal. A `MissingCorner` index is into this snapshot's libraries.
     fn process_refusal(&self, refusal: ProcessRefusal<'_>, process: CornerProcess) -> String {
         let keyword = process.short_name();
         match refusal {
@@ -1163,6 +1197,12 @@ impl SealedModelExecutionSources {
             roots,
         }))
     }
+}
+
+/// Whether a library a run reads is read whole at every process: it has no
+/// section to bind and the test picks none.
+fn reads_whole(library: &SealedExecutionLibrary) -> bool {
+    library.corners.is_empty() && library.selected_corner.is_none()
 }
 
 #[cfg(test)]

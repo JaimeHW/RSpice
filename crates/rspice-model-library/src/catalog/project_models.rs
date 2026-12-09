@@ -130,8 +130,7 @@ impl ModelCatalog {
             definition,
         )?;
         let model_name = definition.base.name.clone();
-        self.libraries
-            .insert(library_name.to_owned(), after.clone());
+        self.add_library(after.clone());
         Ok(ProjectModelCommit {
             library_name: library_name.to_owned(),
             model_name,

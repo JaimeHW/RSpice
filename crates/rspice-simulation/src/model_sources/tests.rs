@@ -365,7 +365,10 @@ fn sections_in_effect_names_what_each_ticked_file_runs() {
     let none = sections_in_effect(&rows, Process::TT, &catalog);
     assert!(none.files().is_empty() && none.sections().is_empty());
     assert!(!none.left_to_the_process());
-    assert!(none.runs_at(Process::TT));
+    assert!(
+        none.runs_at(Process::TT) && none.runs_at(Process::SS),
+        "a file with no sections is read whole at every process"
+    );
 }
 
 #[test]

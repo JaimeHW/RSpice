@@ -228,7 +228,8 @@ impl Model {
 
     /// What the reference process decides in a run of the active test, read
     /// from the model files the test reads, each with the sections its
-    /// choice names.
+    /// choice names. A file with no sections is read whole at every process,
+    /// so only the files with sections decide what the process binds.
     #[must_use]
     pub fn reference_process_choice(
         &self,
@@ -239,6 +240,12 @@ impl Model {
             .sources_read(&self.sim_setup.model_file_choices);
         let libraries = read
             .iter()
+            .filter(|(library, corner)| {
+                corner.is_some()
+                    || library.corners.values().any(|section| {
+                        section.file_path.is_some() || !section.section_bindings.is_empty()
+                    })
+            })
             .map(|(library, corner)| (*library, corner.as_deref()))
             .collect::<Vec<_>>();
         rspice_simulation::model_sources::ReferenceProcessChoice::of(&libraries)
