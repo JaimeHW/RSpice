@@ -20,8 +20,9 @@ pub(super) struct ForwardParameters {
 #[derive(Debug, Default)]
 pub(super) struct ForwardParameterNames {
     declared: rustc_hash::FxHashSet<String>,
-    /// Root URC model cards, which make a `U` card a distributed RC line
-    /// wherever they sit.
+    /// The URC model cards the deck declares, in its root or in any
+    /// subcircuit, which make a `U` card naming one a distributed RC line
+    /// wherever either card sits.
     urc_models: rustc_hash::FxHashSet<String>,
 }
 
@@ -73,9 +74,7 @@ impl ForwardParameterNames {
                 // `.global_param` values are runtime values an element
                 // already keeps as an expression, so they need no deferral.
                 declared.extend(declared_parameter_names(&card[head.len()..]));
-            } else if *depth == 0
-                && let Some(name) = urc::is_urc_model_card(card)
-            {
+            } else if let Some(name) = urc::is_urc_model_card(card) {
                 urc_models.insert(name);
             }
             card.clear();
@@ -107,6 +106,11 @@ impl ForwardParameterNames {
             urc_models,
         })
     }
+
+    /// Whether the deck declares a URC model card named `name` anywhere.
+    pub(super) fn declares_urc_model(&self, name: &str) -> bool {
+        self.urc_models.contains(&name.to_ascii_uppercase())
+    }
 }
 
 /// Postpones a root element card that names a root parameter no card has
@@ -126,13 +130,8 @@ pub(super) fn postpone_forward_reference(
     let plan = &state.forward_parameters;
     let names = &plan.names;
     let designator = line.trim_start().chars().next();
-    // A `U` card whose URC model card comes later is read once that card is.
-    let urc_model_ahead = designator.is_some_and(|c| c.eq_ignore_ascii_case(&'U'))
-        && urc::model_field(line)
-            .is_some_and(|model| names.urc_models.contains(&model.to_ascii_uppercase()))
-        && !urc::names_urc_model(line, &state.models);
     if plan.replaying
-        || (names.declared.is_empty() && !urc_model_ahead)
+        || names.declared.is_empty()
         || !state.subckt_stack.is_empty()
         || state.open_machine.is_some()
         || !designator.is_some_and(char::is_alphabetic)
@@ -144,21 +143,19 @@ pub(super) fn postpone_forward_reference(
     words.next();
     // One buffer for every name's declared spelling, not one string each.
     let mut key = String::new();
-    let names_unbound = urc_model_ahead
-        || words.any(|word| {
-            word.split(|c: char| !(c.is_alphanumeric() || c == '_'))
-                .filter(|name| name.starts_with(|c: char| c.is_alphabetic() || c == '_'))
-                .any(|name| {
-                    key.clear();
-                    key.push_str(name);
-                    key.make_ascii_uppercase();
-                    // An ASCII name's buffer is its uppercase already, which
-                    // the binding lookup then reads without spelling it again.
-                    let spelled = if name.is_ascii() { key.as_str() } else { name };
-                    names.declared.contains(&key)
-                        && !state.params.has_any_parameter_binding(spelled)
-                })
-        });
+    let names_unbound = words.any(|word| {
+        word.split(|c: char| !(c.is_alphanumeric() || c == '_'))
+            .filter(|name| name.starts_with(|c: char| c.is_alphabetic() || c == '_'))
+            .any(|name| {
+                key.clear();
+                key.push_str(name);
+                key.make_ascii_uppercase();
+                // An ASCII name's buffer is its uppercase already, which
+                // the binding lookup then reads without spelling it again.
+                let spelled = if name.is_ascii() { key.as_str() } else { name };
+                names.declared.contains(&key) && !state.params.has_any_parameter_binding(spelled)
+            })
+    });
     if names_unbound {
         let position = state.elements.len();
         state.forward_parameters.postponed.push(PostponedElement {

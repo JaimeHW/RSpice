@@ -651,6 +651,7 @@ pub(super) fn process_line_with_abort(
                     origin,
                     spice_dialect: state.spice_dialect,
                     deferred_body_params: Some(&mut frame.def.body_expr_params),
+                    urc_lines: &mut state.urc_lines,
                 },
             )?;
             let scope = format!("SUBCIRCUIT:{}", frame.qualified_name.to_ascii_uppercase());
@@ -734,6 +735,7 @@ pub(super) fn process_line_with_abort(
             origin,
             spice_dialect: state.spice_dialect,
             deferred_body_params: None,
+            urc_lines: &mut state.urc_lines,
         },
     )?;
     state.element_names.register(
@@ -831,6 +833,7 @@ pub(super) fn parse_line(
         model_bare_ident_deferrals,
         pending_xyce_diode_model_warnings,
         pending_ako_models,
+        urc_lines,
     } = context;
 
     // Tokenize the line
@@ -1121,8 +1124,15 @@ pub(super) fn parse_line(
         },
         // ngspice's distributed RC line when its model card is a URC card,
         // otherwise a PSpice digital primitive.
-        'U' if urc::names_urc_model(line, models) => {
-            urc::parse_urc(&mut stream, line_num, elements, models, params)
+        'U' if urc_lines.names_urc_model(line, models) => {
+            let scope = match &startup_scope {
+                StartupDirectiveScope::Subcircuit {
+                    qualified_definition,
+                    ..
+                } => Some(qualified_definition.as_str()),
+                StartupDirectiveScope::TopLevel => None,
+            };
+            urc::read_line(&mut stream, line_num, scope, elements, urc_lines, params)
         }
         'U' => parse_pspice_u_device(line, line_num, elements, params, defer_simple_param_refs),
         _ => Err(ParseError::Syntax {

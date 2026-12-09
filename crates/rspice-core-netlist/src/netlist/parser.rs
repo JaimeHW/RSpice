@@ -1105,6 +1105,7 @@ fn parse_netlist_impl(
             std::mem::take(&mut state.pending_ako_models),
             &mut state.pending_xyce_diode_model_warnings,
         )?;
+        urc::expand_held_lines(&mut state, abort)?;
         state.temperature_options.resolve_scope(
             &mut state.scopes,
             &mut state.params,

@@ -176,6 +176,8 @@ pub(super) struct ParseState {
     pub(super) machine_count: usize,
     /// Root element cards that name a `.param` declared later in the deck.
     pub(super) forward_parameters: super::forward_params::ForwardParameters,
+    /// URC lines held in place until every model card is read.
+    pub(super) urc_lines: super::urc::UrcLines,
     /// The `.model` cards nothing names, when the parse skips them.
     pub(super) unreferenced_models:
         Option<std::sync::Arc<super::model_references::UnreferencedModels>>,
@@ -238,6 +240,7 @@ impl ParseState {
             open_machine: None,
             machine_count: 0,
             forward_parameters: Default::default(),
+            urc_lines: Default::default(),
             unreferenced_models: None,
             skipped_model_cards: 0,
         }
@@ -642,6 +645,7 @@ pub(super) struct ParseLineContext<'a> {
     pub(super) model_bare_ident_deferrals: &'a mut Vec<PendingModelParameterReference>,
     pub(super) pending_xyce_diode_model_warnings: &'a mut Vec<PendingXyceDiodeModelWarning>,
     pub(super) pending_ako_models: &'a mut Vec<PendingAkoModel>,
+    pub(super) urc_lines: &'a mut super::urc::UrcLines,
 }
 
 pub(super) struct ParseCommandContext<'a> {

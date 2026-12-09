@@ -33,6 +33,8 @@ pub(super) fn parse(
     state.forward_parameters = super::forward_params::ForwardParameters::new(
         std::sync::Arc::clone(&scans.forward_parameter_names),
     );
+    state.urc_lines =
+        super::urc::UrcLines::new(std::sync::Arc::clone(&scans.forward_parameter_names));
     // Any line that starts with a letter may be an element card. Sizing the
     // element column and the maps keyed by element for them up front spares a
     // large flat deck their repeated regrowth, each of which moved or rehashed

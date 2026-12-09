@@ -1394,6 +1394,45 @@ R3 o3 0 1k
     assert_close("V(o3)", op_voltage(&netlist, "o3"), 0.396004, 2e-6);
 }
 
+// ngspice builds a URC ladder once every card is read, so a line binds its
+// card wherever either sits, and a card inside a subcircuit serves its lines
+// ahead of a root card of the same name. L = 1 mm of K = 2, FMAX = 100 GHz,
+// RPERL = 1 Meg, CPERL = 1 n is seven sections; Xyce 7.10 running the ladder
+// ngspice's urcsetup.c builds for it into 10k gives |V(out)| = 0.8836837 at
+// 100 MHz and 0.3318131 at 1 GHz.
+#[test]
+fn a_urc_line_binds_its_card_wherever_either_sits() {
+    let card = ".model umod URC(K=2 FMAX=100G RPERL=1meg CPERL=1n)";
+    let hidden = ".model umod URC(RPERL=1)";
+    let decks = [
+        format!("U1 in out 0 umod L=1m\n{card}\n"),
+        format!("{card}\nU1 in out 0 umod L=1m\n"),
+        format!("X1 in out line\n.subckt line a b\nU1 a b 0 umod L=1m\n.ends\n{card}\n"),
+        format!("{hidden}\nX1 in out line\n.subckt line a b\nU1 a b 0 umod L=1m\n{card}\n.ends\n"),
+    ];
+    for deck in decks {
+        let netlist = parse(&format!(
+            "* urc card order\nV1 in 0 AC 1\n{deck}RL out 0 10k\n.ac dec 1 100meg 1g\n.end\n"
+        ));
+        let points = Engine::default()
+            .run_ac(&netlist, &[1e8, 1e9])
+            .expect("AC solves");
+        for (point, expected) in points.iter().zip([0.8836837, 0.3318131]) {
+            let out = point
+                .node_names
+                .iter()
+                .position(|name| name.eq_ignore_ascii_case("out"))
+                .expect("node out");
+            assert_close(
+                &format!("|V(out)| at {} Hz with\n{deck}", point.frequency),
+                point.voltages[out].norm(),
+                expected,
+                1e-6,
+            );
+        }
+    }
+}
+
 // A URC card that gives ISPERL, even as zero, shunts each section with a
 // diode, as ngspice's does; ngspice-46, LTspice and QSPICE all run such a
 // line, and V(out) = 0.5 in ngspice-46.
