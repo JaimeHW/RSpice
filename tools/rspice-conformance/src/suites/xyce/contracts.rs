@@ -45,6 +45,14 @@ pub(super) const XYCE_DECK_DISPOSITIONS: &[XyceDeckDisposition] = &[
                  copy; the unmodified 103.4.0 release names it white_NOI_gnd_igig",
     },
     XyceDeckDisposition {
+        deck: "Netlists/VANOISE/ekv_150nm_nmos_noise.cir",
+        contract: "unsupported_xyce_contract",
+        reason: "deck prints flicker_b_gnd, white_d_di and \
+                 flicker_di_si_flicker_noise_in_channel_internal_nodes_#2, noise sources of \
+                 Xyce's modified EKV3 copy; the 302.00 release labels them INDUCED BULK NOISE \
+                 (NQS_NOI=1), rd and FLICKER NOISE IN CHANNEL",
+    },
+    XyceDeckDisposition {
         deck: "Netlists/BSIMCMG_110/gummel_n_outvars.cir",
         contract: "unsupported_xyce_contract",
         reason: "deck prints N(M1:vds), N(M1:vgs), N(M1:vbs) and N(M1:vdsat), outputs \
