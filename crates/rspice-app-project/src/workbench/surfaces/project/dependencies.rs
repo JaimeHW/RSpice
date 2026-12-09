@@ -1209,17 +1209,25 @@ fn copy_model_library_into_project(cx: &mut Cx<'_, ProjectFeature>, name: &str) 
     }
 }
 
-/// How many components of the open schematic read a model or subcircuit
-/// from model library `name`.
+/// How many components, across every schematic of the project, read a
+/// model or subcircuit from model library `name`. The open schematic is
+/// counted as it is drawn, edits not yet in its buffer included.
 fn components_using(model: &crate::workbench::app_state::model::Model, name: &str) -> usize {
-    let Some(schematic) = model.workspace.active_schematic() else {
-        return 0;
-    };
     let manager = &model.model_library_manager;
-    schematic
-        .document()
-        .components
+    let active = model.workspace.content.active_key();
+    model
+        .workspace
+        .content
+        .schematic_buffers
         .iter()
+        .map(|(key, schematic)| {
+            if *key == active {
+                model.schematic.document()
+            } else {
+                schematic.document()
+            }
+        })
+        .flat_map(|document| document.components.iter())
         .filter(|component| {
             let Some(definition) = crate::state::explicit_component_model(component) else {
                 return false;
@@ -1247,7 +1255,7 @@ fn components_using(model: &crate::workbench::app_state::model::Model, name: &st
 }
 
 /// What Remove… says it did to model library `name`, which `used` components
-/// of the open schematic read.
+/// of the project read.
 fn removed_model_library(name: &str, used: usize) -> String {
     match used {
         0 => format!("Removed model library '{name}'. No component used it."),
@@ -1282,6 +1290,7 @@ fn remove_model_library(cx: &mut Cx<'_, ProjectFeature>, name: &str) {
     };
     match result {
         Ok(message) => {
+            cx.wb.prompt(message.clone());
             cx.model
                 .record(LogSeverity::Info, LogSource::Studio, message);
         }

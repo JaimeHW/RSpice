@@ -15,8 +15,10 @@ use rspice_app_project::workbench::project::DependencyLibrary;
 use rspice_app_project::workbench::project::library_dialogs::library_files::answer_next_folder_pick;
 use rspice_app_project::workbench::project::workspace_state::ProjectPage;
 use rspice_app_services::workbench::lifecycle::recovery::unique_temp_dir;
-use rspice_app_state::state::Library;
 use rspice_app_state::state::model_library::{ModelLibrary, ModelSourceAuthority};
+use rspice_app_state::state::{
+    CellViewRef, ComponentType, Library, Point, SchematicState, View, ViewType,
+};
 use rspice_app_state::workbench::workspace::Workspace;
 use rspice_app_workbench::workbench::framework::command_registry::ids;
 
@@ -819,13 +821,41 @@ fn a_missing_model_library_is_relinked_from_its_row() {
     let _ = std::fs::remove_dir_all(libraries.folder);
 }
 
-/// Removing a model library from the page is one step of Undo.
+/// A transistor of `card` at `at` in `schematic`.
+fn transistor(schematic: &mut SchematicState, card: &str, at: Point) {
+    let placed = schematic.add_component(ComponentType::Nmos, at);
+    schematic
+        .document_mut_for_test()
+        .components
+        .iter_mut()
+        .find(|component| component.id == placed)
+        .expect("the placed transistor is kept")
+        .value = card.to_owned();
+}
+
+/// Removing a model library from the page is one step of Undo, and says
+/// how many components of the project used it: in the open schematic and
+/// in a cell that is not open alike.
 #[test]
 fn a_model_library_removed_from_its_row_comes_back_with_undo() {
     let (mut app, root) = saved_project("dependency-remove");
     app.state.workbench.activate(Workspace::Project);
     app.state.project.project_page = ProjectPage::Dependencies;
     let (name, _) = import_file(&mut app, &root, "spare.lib", "nspare");
+    transistor(&mut app.state.model.schematic, "nspare", Point::new(0, 0));
+    let libraries = &mut app.state.model.library_manager;
+    libraries.add_library(Library::new("lab"));
+    libraries
+        .get_library_mut("lab")
+        .expect("the library was added")
+        .get_or_create_cell("amp")
+        .add_view(View::new("schematic", ViewType::Schematic));
+    let mut amp = SchematicState::default();
+    transistor(&mut amp, "nspare", Point::new(0, 0));
+    app.state
+        .model
+        .workspace
+        .insert_schematic_editor(CellViewRef::new("lab", "amp", "schematic").key(), amp);
     let ctx = offscreen();
     let menu = open_menu(&ctx, &mut app, &name, "Model library");
     app_frame(&ctx, &mut app, click_on(&menu, "Remove\u{2026}"));
@@ -837,10 +867,15 @@ fn a_model_library_removed_from_its_row_comes_back_with_undo() {
             .is_none()
     );
     assert!(
-        app.state.model.log_buffer.entries().any(|entry| entry
-            .message
-            .starts_with(&format!("Removed model library '{name}'"))),
-        "the Console records it"
+        app.state
+            .model
+            .log_buffer
+            .entries()
+            .any(|entry| entry.message
+                == format!(
+                    "Removed model library '{name}'. 2 components used it; Undo puts it back."
+                )),
+        "the Console records it with the components of both cells"
     );
     assert!(app.command_key_enabled(ids::UNDO));
     app.execute_command_key(ids::UNDO);
