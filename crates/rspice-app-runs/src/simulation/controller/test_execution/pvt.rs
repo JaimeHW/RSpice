@@ -143,7 +143,7 @@ pub fn from_corner_config(config: &CornerConfig) -> RunSetState {
             }
         }
         let mut row = RunSetDimension::new(
-            &format!("dimension-sections-{file}"),
+            format!("dimension-sections-{file}"),
             RunSetDimensionKind::ModelSection,
             &values.iter().map(String::as_str).collect::<Vec<_>>(),
         );

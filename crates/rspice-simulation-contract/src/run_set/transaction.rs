@@ -385,16 +385,15 @@ pub fn dispatch_for_plan(
                             .map(|file| file.sections)
                             .filter(|sections| !sections.is_empty());
                         dimension.target = target;
-                        if let Some(sections) = sections {
-                            if let Err(reason) =
+                        if let Some(sections) = sections
+                            && let Err(reason) =
                                 dimension.set_values_for(&sections.join("\n"), targets)
-                            {
-                                return Some(RunSetError::about(
-                                    "RUNSET-VALUE-SOURCE",
-                                    &dimension.id,
-                                    format!("{}: {reason}", dimension.name),
-                                ));
-                            }
+                        {
+                            return Some(RunSetError::about(
+                                "RUNSET-VALUE-SOURCE",
+                                &dimension.id,
+                                format!("{}: {reason}", dimension.name),
+                            ));
                         }
                         None
                     }

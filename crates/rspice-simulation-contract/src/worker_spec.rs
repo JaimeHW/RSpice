@@ -1087,6 +1087,10 @@ impl From<WorkerAnalysisSpec> for AnalysisSpec {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "one is built per task and sent once to its worker; a box per task buys nothing"
+)]
 pub enum WorkerAnalysisConfig {
     #[serde(rename = "DcOp")]
     LegacyDcOp,
