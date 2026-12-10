@@ -1,13 +1,15 @@
 //! The Models workspace: every part the project can place, found by name or
 //! by kind across the project's model files and the RSpice library, each
 //! with what it is, where it is written, what uses it and its curves; the
-//! model files themselves, in the order a run reads them; and a document
-//! per model being edited.
+//! model files themselves, in the order a run reads them; and the one
+//! model being edited.
 //!
 //! The navigator lists where parts come from, first to last as a run looks
 //! a name up. The stage is one page: a bar with the filter and the type,
-//! the parts on the left and the part in hand on the right. A model opened
-//! for editing is a document tab of its own.
+//! the parts on the left and the part in hand on the right. Editing a model
+//! turns the page to its editor; Parts on the editor's bar, or Escape, turns
+//! it back to the parts as they were left, and the model's changes wait on
+//! its row until they are saved or let go.
 
 pub(crate) mod card;
 pub(crate) mod catalog;
@@ -26,7 +28,7 @@ use crate::workbench::framework::feature::Cx;
 use crate::workbench::models::ModelsFeature;
 
 pub use catalog::{Catalog, DeviceClass, SourceKey};
-pub use editor::ModelDocument;
+pub use editor::ModelEdit;
 
 /// The page the part in hand shows under its facts.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -53,10 +55,14 @@ pub struct ModelsWorkspace {
     pub parameters: TableState,
     /// The model files table on the first page.
     pub files_table: TableState,
-    /// The models open for editing, in their tabs' order.
-    pub documents: Vec<ModelDocument>,
-    /// The document in front, by its key; `None` puts the parts in front.
-    pub front: Option<String>,
+    /// The one model being edited. It is kept while the parts are in
+    /// front, so its changes wait until they are saved or let go.
+    pub editing: Option<ModelEdit>,
+    /// The page shows the model being edited rather than the parts.
+    pub editor_shown: bool,
+    /// What the save prompt goes on to once it is answered: asked for while
+    /// the model being edited has changes not saved.
+    pub switching: Option<Switch>,
     /// The model file the Remove dialog asks about, by its library.
     pub removing: Option<String>,
     /// The New model dialog, while it is up.
@@ -64,24 +70,28 @@ pub struct ModelsWorkspace {
     catalog: Option<(u64, Arc<Catalog>)>,
 }
 
+/// Where the page goes once the model being edited is saved or let go.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Switch {
+    /// A part of the catalog, by its key: as a copy in this project when
+    /// `copy`, else as its file has it.
+    Part { key: String, copy: bool },
+    /// A new model, by its name and card type.
+    New { name: String, spice_type: String },
+    /// The parts: a model written from nothing has no row to wait on.
+    Parts,
+}
+
 impl ModelsWorkspace {
-    /// The open document `key` names.
-    pub fn document_mut(&mut self, key: &str) -> Option<&mut ModelDocument> {
-        self.documents
-            .iter_mut()
-            .find(|document| document.key == key)
-    }
-
-    /// Put the parts in front.
+    /// Turn the page back to the parts. A model with changes keeps them on
+    /// its row; one written from nothing and never saved has no row, so
+    /// leaving it asks first.
     pub fn show_parts(&mut self) {
-        self.front = None;
-    }
-
-    /// Close the document `key` names; the parts come in front when it was.
-    pub fn close(&mut self, key: &str) {
-        self.documents.retain(|document| document.key != key);
-        if self.front.as_deref() == Some(key) {
-            self.front = None;
+        match &self.editing {
+            Some(edit) if self.editor_shown && edit.is_from_scratch() && edit.unsaved() => {
+                self.switching = Some(Switch::Parts);
+            }
+            _ => self.editor_shown = false,
         }
     }
 }
@@ -100,25 +110,15 @@ fn catalog_of(cx: &mut Cx<'_, ModelsFeature>) -> Arc<Catalog> {
     }
 }
 
-/// The workspace's stage: the document in front, or the parts.
+/// The workspace's stage: the model being edited, or the parts.
 pub(crate) fn show(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>) {
     let catalog = catalog_of(cx);
-    let front = cx.state.workspace.front.clone();
-    match front {
-        Some(key)
-            if cx
-                .state
-                .workspace
-                .documents
-                .iter()
-                .any(|document| document.key == key) =>
-        {
-            editor::show(ui, cx, &catalog, &key);
-        }
-        _ => {
-            cx.state.workspace.front = None;
-            parts::show(ui, cx, &catalog);
-        }
+    let workspace = &mut cx.state.workspace;
+    workspace.editor_shown &= workspace.editing.is_some();
+    if workspace.editor_shown {
+        editor::show(ui, cx, &catalog);
+    } else {
+        parts::show(ui, cx, &catalog);
     }
     files::show_dialogs(ui.ctx(), cx, &catalog);
 }

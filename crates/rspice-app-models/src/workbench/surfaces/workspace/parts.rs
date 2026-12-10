@@ -32,13 +32,16 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalo
     let shown = shown(&cx.state.workspace, catalog);
     bar(ui, cx, catalog, shown.len());
     let body = ui.available_rect_before_wrap();
-    ui.painter().rect_filled(body, 0.0, t.color.bg_panel);
     let detail_width = (body.width() * 0.46)
         .clamp(DETAIL_MIN, 820.0)
         .min(body.width() * 0.6);
     let split = (body.right() - detail_width).round();
     let left = Rect::from_min_max(body.min, pos2(split, body.bottom()));
     let right = Rect::from_min_max(pos2(split + 1.0, body.top()), body.max);
+    // The parts stand on the body's ground, a step below the sources beside
+    // them and the part in hand, which share the panel's.
+    ui.painter().rect_filled(left, 0.0, t.color.bg_app);
+    ui.painter().rect_filled(right, 0.0, t.color.bg_panel);
     ui.painter().vline(
         split + 0.5,
         body.y_range(),
@@ -133,7 +136,7 @@ fn bar(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog, count: us
     }
     match asked {
         Some(BarAction::Add) => crate::workbench::models::ModelsFeature::add_model_files(cx),
-        Some(BarAction::New) => super::editor::open_new(workspace),
+        Some(BarAction::New) => super::editor::ask_new(workspace),
         None => {}
     }
 }
@@ -153,6 +156,12 @@ fn table(
         return;
     }
     let several = shown.iter().any(|part| part.source != shown[0].source);
+    // The part being edited marks its row while its changes are not saved.
+    let held = workspace
+        .editing
+        .as_ref()
+        .filter(|edit| edit.unsaved() && !edit.is_from_scratch())
+        .map(|edit| edit.key.clone());
     let sections = shown.iter().any(|part| part.section.is_some());
     let ratings = rating_heads(workspace.class);
     let narrow = width < 560.0;
@@ -209,12 +218,15 @@ fn table(
             if !part.runs {
                 name = name.suffix("not used").dimmed();
             }
-            let mut cells = vec![name, Cell::text(&part.kind)];
+            if held.as_deref() == Some(part.key.as_str()) {
+                name = name.unsaved();
+            }
+            let mut cells = vec![name, Cell::text(&part.kind).secondary()];
             if sections && !narrow {
                 cells.push(
                     part.section
                         .as_deref()
-                        .map_or_else(Cell::absent, Cell::text),
+                        .map_or_else(Cell::absent, |section| Cell::code(section).secondary()),
                 );
             }
             for head in ratings.iter().filter(|_| !narrow) {
@@ -247,7 +259,7 @@ fn table(
     if let Some(row) = response.activate
         && let Some(part) = shown.get(row)
     {
-        super::editor::open_part(workspace, catalog, part);
+        super::editor::open_part(workspace, catalog, part, false);
     }
 }
 

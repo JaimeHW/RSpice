@@ -32,7 +32,7 @@ pub(super) fn show(ui: &mut Ui, workspace: &mut ModelsWorkspace, catalog: &Catal
         let row = ListRow::new(label)
             .glyph(glyph)
             .meta(count)
-            .open(workspace.scope == key && workspace.front.is_none())
+            .open(workspace.scope == key && !workspace.editor_shown)
             .show(ui);
         if row.response.clicked() {
             asked = Some(key);
@@ -55,7 +55,7 @@ pub(super) fn show(ui: &mut Ui, workspace: &mut ModelsWorkspace, catalog: &Catal
             .glyph(glyph)
             .meta(&count)
             .problem(problem)
-            .open(workspace.scope == source.key && workspace.front.is_none())
+            .open(workspace.scope == source.key && !workspace.editor_shown)
             .show(ui);
         if row.response.clicked() {
             asked = Some(source.key.clone());

@@ -1098,7 +1098,7 @@ fn reconcile_document_registry(state: &mut impl DocumentSession) {
 /// "+" is where a new result document is made.
 pub fn document_strip_visible(workspace: Workspace, document_count: usize) -> bool {
     match workspace {
-        Workspace::Design | Workspace::Models | Workspace::Results => document_count > 0,
+        Workspace::Design | Workspace::Results => document_count > 0,
         _ => document_count > 1,
     }
 }

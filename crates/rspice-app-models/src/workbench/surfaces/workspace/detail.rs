@@ -45,11 +45,13 @@ fn inset(ui: &Ui) -> f32 {
     panel_inset(ui).max(12.0)
 }
 
-/// The head of the pane: a name, the line under it, and its commands.
+/// The head of the pane: a name, the line under it, and its commands, on a
+/// band of the panel's second tone ruled off from the facts under it.
 fn head(ui: &mut Ui, name: &str, mono: bool, line: &str, commands: impl FnOnce(&mut Ui)) {
     let t = Tokens::get(ui.ctx());
     let pad = inset(ui);
-    egui::Frame::new()
+    let band = egui::Frame::new()
+        .fill(t.color.bg_panel_2)
         .inner_margin(egui::Margin {
             left: pad as i8,
             right: pad as i8,
@@ -74,6 +76,13 @@ fn head(ui: &mut Ui, name: &str, mono: bool, line: &str, commands: impl FnOnce(&
                     .color(t.color.text_dim),
             );
         });
+    let rect = band.response.rect;
+    ui.painter().hline(
+        rect.x_range(),
+        rect.bottom() - 0.5,
+        egui::Stroke::new(1.0, t.color.border),
+    );
+    ui.add_space(4.0);
 }
 
 /// `path` as a reader writes it, without the `\\?\` a canonical Windows
@@ -104,6 +113,14 @@ fn part_detail(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog, p
     let project_owned = catalog
         .source(&part.source)
         .is_some_and(|source| source.kept == Kept::Project);
+    // The part's own edit, waiting with changes not saved: Edit picks it
+    // up where it was left.
+    let waiting = cx
+        .state
+        .workspace
+        .editing
+        .as_ref()
+        .is_some_and(|edit| edit.key == part.key && edit.unsaved());
     let mut place = false;
     let mut edit = false;
     let placement = library
@@ -123,7 +140,7 @@ fn part_detail(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog, p
         ),
     };
     head(ui, &part.name, true, &line, |ui| {
-        let edit_label = if project_owned {
+        let edit_label = if project_owned || waiting {
             "Edit"
         } else {
             "Edit a copy in this project"
@@ -162,6 +179,9 @@ fn part_detail(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog, p
         part.used_by.join(", ")
     };
     facts.push(Fact::new("Used by", &used));
+    if waiting {
+        facts.push(Fact::new("Changes", "Not saved yet"));
+    }
     let also = if part.also_in.is_empty() {
         None
     } else if part.runs {
@@ -202,25 +222,36 @@ fn part_detail(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog, p
         .iter()
         .filter(|row| row.written.is_some())
         .count();
-    let tabs = [
-        StripTab::new("Curves"),
-        StripTab::new("Parameters").count(set),
-        StripTab::new("Text"),
-    ];
-    let current = match cx.state.workspace.tab {
-        DetailTab::Curves => 0,
-        DetailTab::Parameters => 1,
-        DetailTab::Text => 2,
+    // A part that takes no parameters has no Parameters view.
+    let views: &[DetailTab] = if parameters.is_empty() {
+        &[DetailTab::Curves, DetailTab::Text]
+    } else {
+        &[DetailTab::Curves, DetailTab::Parameters, DetailTab::Text]
     };
+    if !views.contains(&cx.state.workspace.tab) {
+        cx.state.workspace.tab = DetailTab::Curves;
+    }
+    let tabs = views
+        .iter()
+        .map(|view| match view {
+            DetailTab::Curves => StripTab::new("Curves"),
+            DetailTab::Parameters => StripTab::new("Parameters").count(set),
+            DetailTab::Text => StripTab::new("Text"),
+        })
+        .collect::<Vec<_>>();
+    let current = views
+        .iter()
+        .position(|view| *view == cx.state.workspace.tab)
+        .unwrap_or(0);
     let asked = DockStrip::new("workbench.models.detail.tabs", "Part pages", &tabs)
         .current(current, true)
         .show(ui)
         .tab;
-    if let Some(tab) = asked {
-        cx.state.workspace.tab = [DetailTab::Curves, DetailTab::Parameters, DetailTab::Text][tab];
+    if let Some(tab) = asked.and_then(|tab| views.get(tab)) {
+        cx.state.workspace.tab = *tab;
     }
     let body = ui.available_rect_before_wrap();
-    ui.painter().rect_filled(body, 0.0, t.color.bg_panel);
+    ui.painter().rect_filled(body, 0.0, t.color.bg_app);
     match cx.state.workspace.tab {
         DetailTab::Curves => {
             let kind = if part.form == PartForm::Subcircuit {
@@ -240,7 +271,13 @@ fn part_detail(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog, p
             );
         }
         DetailTab::Parameters => {
-            parameter_table(ui, &parameters, &mut cx.state.workspace.parameters, None);
+            parameter_table(
+                ui,
+                &parameters,
+                &mut cx.state.workspace.parameters,
+                None,
+                part.form == PartForm::Subcircuit,
+            );
         }
         DetailTab::Text => {
             let text = part.text.clone().unwrap_or_default();
@@ -256,25 +293,38 @@ fn part_detail(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog, p
         rspice_schematic_editor::view::canvas::request_focus(ui.ctx());
     }
     if edit {
-        super::editor::open_part(&mut cx.state.workspace, catalog, part);
+        super::editor::open_part(&mut cx.state.workspace, catalog, part, !project_owned);
     }
 }
 
-/// A part's parameters, grouped by what they govern: what the card sets,
-/// then what it leaves at the engine's default.
+/// A part's parameters, grouped by what they govern. A value the card sets
+/// stands bright and semibold by its bright name; a parameter left at the
+/// engine's default has its name in the secondary text and a faint dash
+/// for its value. Meanings and units stand a step back, defaults fainter.
+/// A subcircuit's parameters are its names and the values it gives them.
 pub(super) fn parameter_table(
     ui: &mut Ui,
     rows: &[card::ParameterRow],
     state: &mut crate::ui::widgets::table::TableState,
     editor: Option<crate::ui::widgets::table::CellEditor<'_>>,
+    subcircuit: bool,
 ) -> crate::ui::widgets::table::TableResponse {
-    let columns = [
+    let device_columns = [
         Column::name("Parameter", 84.0),
         Column::number("Value", 84.0),
         Column::number("Default", 76.0),
-        Column::words("Unit", 44.0),
+        Column::words("Unit", 56.0),
         Column::reading("Meaning", 160.0),
     ];
+    let subcircuit_columns = [
+        Column::name("Parameter", 120.0),
+        Column::reading("Value", 160.0),
+    ];
+    let columns: &[Column] = if subcircuit {
+        &subcircuit_columns
+    } else {
+        &device_columns
+    };
     let mut groups = Vec::new();
     let mut last = None;
     for (index, row) in rows.iter().enumerate() {
@@ -283,11 +333,15 @@ pub(super) fn parameter_table(
             groups.push(Group::new(row.governs.label(), index));
         }
     }
+    // One group says nothing the section's band does not.
+    if groups.len() == 1 {
+        groups.clear();
+    }
     let keys = rows
         .iter()
         .map(|row| RowKey::Text(row.name.clone()))
         .collect::<Vec<_>>();
-    DataTable::new("workbench.models.parameters", &columns, rows.len())
+    DataTable::new("workbench.models.parameters", columns, rows.len())
         .state(state)
         .keys(&keys)
         .groups(&groups)
@@ -298,9 +352,14 @@ pub(super) fn parameter_table(
             let Some(row) = rows.get(index) else {
                 return Vec::new();
             };
+            let set = row.written.is_some();
             let mut name = Cell::code(&row.name);
+            if !set {
+                name = name.secondary();
+            }
             let mut value = match &row.value {
-                Some(value) => Cell::quantity(value),
+                Some(value) if subcircuit => Cell::code(value).strong(),
+                Some(value) => Cell::quantity(value).strong(),
                 None => Cell::absent(),
             };
             if let Some(problem) = &row.problem {
@@ -309,8 +368,8 @@ pub(super) fn parameter_table(
             if row.unread {
                 name = name.marked(Problem::Warning);
             }
-            if row.written.is_none() {
-                name = name.dimmed();
+            if subcircuit {
+                return vec![name, value.editable()];
             }
             vec![
                 name,
@@ -319,47 +378,60 @@ pub(super) fn parameter_table(
                     .as_deref()
                     .map_or_else(Cell::absent, Cell::faint),
                 if row.unit.is_empty() {
-                    Cell::absent()
+                    Cell::empty()
                 } else {
-                    Cell::faint(&row.unit)
+                    Cell::text(&row.unit).secondary()
                 },
                 if row.meaning.is_empty() {
-                    Cell::absent()
-                } else if row.written.is_none() {
-                    Cell::text(&row.meaning).dimmed()
+                    Cell::empty()
                 } else {
-                    Cell::text(&row.meaning)
+                    Cell::text(&row.meaning).secondary()
                 },
             ]
         })
 }
 
-/// A part's text as its file writes it, numbered from its first line.
+/// A part's text as its file writes it, numbered from its first line, set
+/// at the text editor's size and line pitch so it reads as the editor will.
 fn card_text(ui: &mut Ui, text: &str, first_line: usize) {
+    use rspice_app_workbench::workbench::text_editor::editor_font;
     let t = Tokens::get(ui.ctx());
     let body = ui.available_rect_before_wrap();
     ui.painter().rect_filled(body, 0.0, t.color.bg_inset);
-    let font = theme::mono(tokens::FS_1, FontWeight::Regular);
-    let gutter = 8.0 * 7.0;
+    let size = editor_font::text_size(ui.ctx());
+    let pitch = editor_font::line_height(size);
+    let gutter = editor_font::gutter_width(size);
+    let font = theme::mono(size, FontWeight::Regular);
     ScrollArea::both()
         .id_salt("workbench.models.detail.text")
         .auto_shrink([false, false])
         .show(ui, |ui| {
+            ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
             ui.add_space(6.0);
             for (at, line) in text.lines().enumerate() {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 0.0;
-                    let (rect, _) =
-                        ui.allocate_exact_size(vec2(gutter, 18.0), egui::Sense::hover());
-                    ui.painter().text(
-                        rect.right_center() - vec2(12.0, 0.0),
-                        egui::Align2::RIGHT_CENTER,
-                        (first_line + at + 1).to_string(),
-                        font.clone(),
-                        t.color.text_faint,
-                    );
-                    ui.label(super::editor::card_job(line, font.clone(), &t.color));
-                });
+                let galley =
+                    ui.painter()
+                        .layout_job(super::editor::card_job(line, font.clone(), &t.color));
+                let (rect, row) = ui.allocate_exact_size(
+                    vec2(gutter + 8.0 + galley.size().x + 12.0, pitch),
+                    egui::Sense::hover(),
+                );
+                row.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, line));
+                ui.painter().text(
+                    egui::pos2(rect.left() + gutter - 10.0, rect.center().y),
+                    egui::Align2::RIGHT_CENTER,
+                    (first_line + at + 1).to_string(),
+                    font.clone(),
+                    t.color.text_faint,
+                );
+                ui.painter().galley(
+                    egui::pos2(
+                        rect.left() + gutter + 8.0,
+                        rect.center().y - galley.size().y * 0.5,
+                    ),
+                    galley,
+                    t.color.text,
+                );
             }
         });
 }
@@ -433,6 +505,9 @@ fn file_detail(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog, s
     if !source.sections.is_empty() {
         let meta = source.sections.len().to_string();
         section_header(ui, "Sections", Some(&meta));
+        let t = Tokens::get(ui.ctx());
+        ui.painter()
+            .rect_filled(ui.available_rect_before_wrap(), 0.0, t.color.bg_app);
         let columns = [
             Column::name("Section", 120.0),
             Column::number("Parts", 52.0),
@@ -459,7 +534,7 @@ fn file_detail(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog, s
                         if section.reads.is_empty() {
                             Cell::empty()
                         } else {
-                            Cell::faint(section.reads.join(", "))
+                            Cell::code(section.reads.join(", ")).secondary()
                         },
                     ]
                 })
@@ -578,6 +653,8 @@ fn model_files(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog) {
                 .color(t.color.text_dim),
             );
         });
+    ui.painter()
+        .rect_filled(ui.available_rect_before_wrap(), 0.0, t.color.bg_app);
     let columns = [
         Column::number("#", 28.0),
         Column::reading("File", 140.0),
@@ -610,14 +687,16 @@ fn model_files(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog) {
                     source
                         .order
                         .map_or_else(String::new, |order| order.to_string()),
-                ),
+                )
+                .secondary(),
                 name,
                 Cell::text(match source.kept {
                     Kept::Project => "In the project",
                     Kept::Copied => "Copied",
                     Kept::Linked => "Linked",
                     Kept::Library => "Built in",
-                }),
+                })
+                .secondary(),
                 Cell::number(source.parts.to_string()),
                 match source.used {
                     0 => Cell::absent(),

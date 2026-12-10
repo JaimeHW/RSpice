@@ -1,6 +1,7 @@
-//! A model open for editing, in a document tab of its own: its text over
-//! its parameters on the left, kept in step both ways, and its curves on
-//! the right, drawn from the text as it stands.
+//! The one model being edited, on the page in place of the parts: its text
+//! over its parameters on the left, kept in step both ways, and its curves
+//! on the right, drawn from the text as it stands. A pane is drawn only for
+//! what there is: a subcircuit that takes no parameters is its text alone.
 
 use std::path::PathBuf;
 
@@ -11,9 +12,9 @@ use crate::state::TextSnapshot;
 use crate::state::model_library::LibraryPartKind;
 use crate::ui::palette::Palette;
 use crate::ui::theme::{self, FontWeight};
-use crate::ui::tokens::Tokens;
-use crate::ui::widgets::table::{CellEditor, EditOutcome, TableState};
-use crate::ui::widgets::{ActionPlace, PageBar, Problem, bar_actions, bar_button};
+use crate::ui::tokens::{self, Tokens};
+use crate::ui::widgets::table::{CellEditor, EditOutcome, LineHeights, TableState};
+use crate::ui::widgets::{ActionPlace, Button, PageBar, Problem, bar_actions, bar_button};
 use crate::workbench::design_system::section_header;
 use crate::workbench::framework::feature::Cx;
 use crate::workbench::models::ModelsFeature;
@@ -25,12 +26,21 @@ use rspice_app_workbench::workbench::text_editor::virtual_text_editor::{
 
 use super::card::{self, ParameterRow};
 use super::catalog::{Catalog, Kept, PartForm, PartRow};
+use super::{ModelsWorkspace, Switch};
 
-/// One model open for editing.
+/// The key a model written from nothing is held under: the catalog has no
+/// row for it until it is saved.
+const NEW_KEY: &str = "new\u{1f}";
+
+/// A subcircuit with this many parameters or fewer states them on one fact
+/// row over its text, not in a table of their own.
+const FACT_ROW_PARAMETERS: usize = 3;
+
+/// The model being edited.
 #[derive(Debug, Clone)]
-pub struct ModelDocument {
-    /// The catalog key of the part it was opened from, or its own for a new
-    /// model.
+pub struct ModelEdit {
+    /// The catalog key of the part it was opened from, or its own for a
+    /// model written from nothing.
     pub key: String,
     pub name: String,
     /// The card its curves are drawn from: its own name, or its first size
@@ -38,7 +48,7 @@ pub struct ModelDocument {
     pub card: String,
     /// The library the part was read from.
     pub library: Option<String>,
-    /// Where the model is written, as its tab's line says it.
+    /// Where the model is written, as the Text band says it.
     pub source_name: String,
     pub path: Option<PathBuf>,
     pub subcircuit: bool,
@@ -57,10 +67,15 @@ pub struct ModelDocument {
     pub table: TableState,
 }
 
-impl ModelDocument {
-    /// The text has changes not saved.
-    pub fn dirty(&self) -> bool {
-        !self.text.equals_str(&self.saved)
+impl ModelEdit {
+    /// The text has changes not saved, or the model was never saved.
+    pub fn unsaved(&self) -> bool {
+        !self.read_only && (self.new || !self.text.equals_str(&self.saved))
+    }
+
+    /// Written here from nothing: the parts list has no row for it.
+    pub fn is_from_scratch(&self) -> bool {
+        self.key.starts_with(NEW_KEY)
     }
 
     fn replace(&mut self, text: String) {
@@ -70,45 +85,42 @@ impl ModelDocument {
     }
 }
 
-/// Open `part` in its own document, or bring its document forward.
-pub fn open_part(workspace: &mut super::ModelsWorkspace, catalog: &Catalog, part: &PartRow) {
-    if !workspace
-        .documents
-        .iter()
-        .any(|document| document.key == part.key)
-    {
-        let text = part.text.clone().unwrap_or_default();
-        let owned = catalog
-            .source(&part.source)
-            .is_some_and(|source| source.kept == Kept::Project);
-        workspace.documents.push(ModelDocument {
-            key: part.key.clone(),
-            name: part.name.clone(),
-            card: part.card.clone(),
-            library: part.library.clone(),
-            source_name: part.source_name.clone(),
-            path: part.path.clone(),
-            subcircuit: part.form == PartForm::Subcircuit,
-            read_only: !owned,
-            new: false,
-            saved: text.clone(),
-            text: TextSnapshot::from(text),
-            undo: Vec::new(),
-            redo: Vec::new(),
-            editing: None,
-            table: TableState::default(),
-        });
+/// `part` as it opens for editing: as a copy in this project when `copy`
+/// and the project does not own it, else read-only where it does not.
+fn edit_of(catalog: &Catalog, part: &PartRow, copy: bool) -> ModelEdit {
+    let text = part.text.clone().unwrap_or_default();
+    let owned = catalog
+        .source(&part.source)
+        .is_some_and(|source| source.kept == Kept::Project);
+    let copied = copy && !owned;
+    ModelEdit {
+        key: part.key.clone(),
+        name: part.name.clone(),
+        card: part.card.clone(),
+        library: part.library.clone(),
+        source_name: if copied {
+            "this project".to_owned()
+        } else {
+            part.source_name.clone()
+        },
+        path: part.path.clone(),
+        subcircuit: part.form == PartForm::Subcircuit,
+        read_only: !owned && !copied,
+        new: copied,
+        saved: text.clone(),
+        text: TextSnapshot::from(text),
+        undo: Vec::new(),
+        redo: Vec::new(),
+        editing: None,
+        table: TableState::default(),
     }
-    workspace.front = Some(part.key.clone());
 }
 
-/// Open a new model of `spice_type` named `name`, every parameter at the
-/// engine's default.
-pub fn open_new_card(workspace: &mut super::ModelsWorkspace, name: &str, spice_type: &str) {
-    let key = format!("new\u{1f}{name}");
-    let text = format!(".model {name} {spice_type}()");
-    workspace.documents.push(ModelDocument {
-        key: key.clone(),
+/// A new model `name` of `spice_type`, every parameter at the engine's
+/// default.
+fn new_card(name: &str, spice_type: &str) -> ModelEdit {
+    ModelEdit {
+        key: format!("{NEW_KEY}{name}"),
         name: name.to_owned(),
         card: name.to_owned(),
         library: None,
@@ -118,17 +130,74 @@ pub fn open_new_card(workspace: &mut super::ModelsWorkspace, name: &str, spice_t
         read_only: false,
         new: true,
         saved: String::new(),
-        text: TextSnapshot::from(text),
+        text: TextSnapshot::from(format!(".model {name} {spice_type}()")),
         undo: Vec::new(),
         redo: Vec::new(),
         editing: None,
         table: TableState::default(),
-    });
-    workspace.front = Some(key);
+    }
+}
+
+/// Edit `part`: as a copy in this project when `copy`. Its own changes are
+/// picked up where they were left; another model's changes not saved are
+/// asked about first.
+pub fn open_part(workspace: &mut ModelsWorkspace, catalog: &Catalog, part: &PartRow, copy: bool) {
+    if let Some(held) = workspace.editing.as_mut()
+        && held.key == part.key
+    {
+        if copy && held.read_only {
+            held.read_only = false;
+            held.new = true;
+            held.source_name = "this project".to_owned();
+        }
+        workspace.editor_shown = true;
+        return;
+    }
+    if workspace.editing.as_ref().is_some_and(ModelEdit::unsaved) {
+        workspace.switching = Some(Switch::Part {
+            key: part.key.clone(),
+            copy,
+        });
+        return;
+    }
+    workspace.editing = Some(edit_of(catalog, part, copy));
+    workspace.editor_shown = true;
+}
+
+/// Edit a new model `name` of `spice_type`, every parameter at the engine's
+/// default; another model's changes not saved are asked about first.
+pub fn open_new_card(workspace: &mut ModelsWorkspace, name: &str, spice_type: &str) {
+    if workspace.editing.as_ref().is_some_and(ModelEdit::unsaved) {
+        workspace.switching = Some(Switch::New {
+            name: name.to_owned(),
+            spice_type: spice_type.to_owned(),
+        });
+        return;
+    }
+    workspace.editing = Some(new_card(name, spice_type));
+    workspace.editor_shown = true;
+}
+
+/// Go on to `switch` once the model being edited is saved or let go.
+pub(super) fn go_on(workspace: &mut ModelsWorkspace, catalog: &Catalog, switch: Switch) {
+    match switch {
+        Switch::Part { key, copy } => match catalog.part(&key) {
+            Some(part) => {
+                workspace.editing = Some(edit_of(catalog, part, copy));
+                workspace.editor_shown = true;
+            }
+            None => workspace.editor_shown = false,
+        },
+        Switch::New { name, spice_type } => {
+            workspace.editing = Some(new_card(&name, &spice_type));
+            workspace.editor_shown = true;
+        }
+        Switch::Parts => workspace.editor_shown = false,
+    }
 }
 
 /// Ask for a new model's name and type.
-pub(super) fn open_new(workspace: &mut super::ModelsWorkspace) {
+pub(super) fn ask_new(workspace: &mut ModelsWorkspace) {
     workspace.creating = Some(super::files::NewModel::default());
 }
 
@@ -136,99 +205,171 @@ pub(super) fn open_new(workspace: &mut super::ModelsWorkspace) {
 enum EditorAction {
     Undo,
     Redo,
+    Discard,
     Save,
     Copy,
 }
 
-pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, _catalog: &Catalog, key: &str) {
+/// What the left column holds under the text, as the model's parameters
+/// need.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Lower {
+    /// Nothing: a subcircuit that takes no parameters, or one whose few
+    /// stand on the fact row over the text.
+    Nothing,
+    /// A table as tall as its rows: a subcircuit's parameters.
+    Fitted,
+    /// A table to the page's foot: every parameter a device reads.
+    ToTheFoot,
+}
+
+pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, _catalog: &Catalog) {
     let t = Tokens::get(ui.ctx());
     ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
-    let Some(document) = cx.state.workspace.document_mut(key) else {
+    let Some(edit) = cx.state.workspace.editing.as_ref() else {
         return;
     };
-    let text = document.text.to_string();
-    let read = card::read_card(&text, document.subcircuit);
-    let rows = card::parameter_rows(&read, document.subcircuit);
-    let kind_line = card_kind_line(document, &read);
-    let report = report(document, &read);
-    let actions: &[EditorAction] = if document.read_only {
+    let text = edit.text.to_string();
+    let read = card::read_card(&text, edit.subcircuit);
+    let rows = card::parameter_rows(&read, edit.subcircuit);
+    let kind_line = card_kind_line(edit, &read);
+    let (said, problem) = report(edit, &read);
+    let actions: &[EditorAction] = if edit.read_only {
         &[EditorAction::Copy]
     } else {
-        &[EditorAction::Undo, EditorAction::Redo, EditorAction::Save]
+        &[
+            EditorAction::Undo,
+            EditorAction::Redo,
+            EditorAction::Discard,
+            EditorAction::Save,
+        ]
     };
+    let (undo, redo, unsaved) = (!edit.undo.is_empty(), !edit.redo.is_empty(), edit.unsaved());
+    let name = edit.name.clone();
+    let subcircuit = edit.subcircuit;
     let mut asked = None;
-    let (undo, redo, dirty) = (
-        !document.undo.is_empty(),
-        !document.redo.is_empty(),
-        document.dirty() || document.new,
-    );
-    PageBar::new()
-        .title(document.name.clone())
-        .count(kind_line)
-        .report(report.0, report.1)
-        .show(ui, |ui| {
-            bar_actions(
-                ui,
-                "workbench.models.editor.bar",
-                actions,
-                |ui, action, place: ActionPlace| {
-                    let (label, refusal) = match action {
-                        EditorAction::Undo => ("Undo", (!undo).then_some("Nothing to undo.")),
-                        EditorAction::Redo => ("Redo", (!redo).then_some("Nothing to redo.")),
-                        EditorAction::Save => ("Save", (!dirty).then_some("No changes to save.")),
-                        EditorAction::Copy => ("Edit a copy in this project", None),
-                    };
-                    if bar_button(ui, place, label, refusal).clicked() {
-                        asked = Some(action);
+    let mut back = false;
+    PageBar::new().report(said, problem).show(ui, |ui| {
+        back = Button::new("Parts").show(ui).clicked();
+        crumb(ui, &name, &kind_line);
+        bar_actions(
+            ui,
+            "workbench.models.editor.bar",
+            actions,
+            |ui, action, place: ActionPlace| {
+                let (label, refusal) = match action {
+                    EditorAction::Undo => ("Undo", (!undo).then_some("Nothing to undo.")),
+                    EditorAction::Redo => ("Redo", (!redo).then_some("Nothing to redo.")),
+                    EditorAction::Discard => {
+                        ("Discard", (!unsaved).then_some("No changes to discard."))
                     }
-                },
-            );
-        });
-    let library = document
+                    EditorAction::Save => ("Save", (!unsaved).then_some("No changes to save.")),
+                    EditorAction::Copy => ("Edit a copy in this project", None),
+                };
+                if bar_button(ui, place, label, refusal).clicked() {
+                    asked = Some(action);
+                }
+            },
+        );
+    });
+    // Escape turns back to the parts, once nothing else on the page holds
+    // the keyboard: a first Escape in the text leaves the text.
+    let workspace = &cx.state.workspace;
+    if workspace.switching.is_none()
+        && workspace.creating.is_none()
+        && workspace.removing.is_none()
+        && ui.ctx().memory(|memory| memory.focused().is_none())
+        && ui.input(|input| input.key_pressed(egui::Key::Escape))
+    {
+        back = true;
+    }
+    let Some(edit) = cx.state.workspace.editing.as_ref() else {
+        return;
+    };
+    let library = edit
         .library
         .as_deref()
         .and_then(|name| cx.model.model_library_manager.get_library(name))
         .cloned();
+    let kind = if subcircuit {
+        LibraryPartKind::Subcircuit
+    } else {
+        LibraryPartKind::Model
+    };
+    let card_name = edit.card.clone();
+    let spice_type = read.spice_type.clone();
+    // A part no bench draws, such as a subcircuit whose pins name no
+    // op-amp, gives its text and parameters the whole page.
+    let curves = !read.problems.is_empty()
+        || super::super::model_curves::text_has_bench(
+            library.as_ref(),
+            &card_name,
+            kind,
+            spice_type.as_deref(),
+            &text,
+            &mut cx.state.model_curves,
+        );
     let body = ui.available_rect_before_wrap();
-    ui.painter().rect_filled(body, 0.0, t.color.bg_panel);
-    let curves_width = (body.width() * 0.42)
-        .clamp(360.0, 760.0)
-        .min(body.width() - 420.0)
-        .max(0.0);
+    let curves_width = if curves {
+        (body.width() * 0.42)
+            .clamp(360.0, 760.0)
+            .min(body.width() - 420.0)
+            .max(0.0)
+    } else {
+        0.0
+    };
     let split = (body.right() - curves_width).round();
     let left = Rect::from_min_max(body.min, pos2(split, body.bottom()));
     let right = Rect::from_min_max(pos2(split + 1.0, body.top()), body.max);
+    ui.painter().rect_filled(left, 0.0, t.color.bg_app);
     if curves_width > 0.0 {
+        ui.painter().rect_filled(right, 0.0, t.color.bg_panel);
         ui.painter().vline(
             split + 0.5,
             body.y_range(),
             egui::Stroke::new(1.0, t.color.border),
         );
     }
+    let lower = if !subcircuit {
+        Lower::ToTheFoot
+    } else if rows.len() > FACT_ROW_PARAMETERS {
+        Lower::Fitted
+    } else {
+        Lower::Nothing
+    };
     let messages = cx.wb.messages();
-    let mut left_ui = ui.new_child(
-        UiBuilder::new()
-            .max_rect(left)
-            .id_salt(("model-editor-left", key)),
-    );
+    let mut left_ui = ui.new_child(UiBuilder::new().max_rect(left).id_salt("model-editor-left"));
     left_ui.set_clip_rect(left.intersect(ui.clip_rect()));
     left_ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
-    let Some(document) = cx.state.workspace.document_mut(key) else {
+    let Some(edit) = cx.state.workspace.editing.as_mut() else {
         return;
     };
-    // The text, as tall as it needs up to two fifths of the page.
-    let where_line = match (&document.path, document.new) {
-        (_, true) => None,
-        (Some(_), false) => Some(document.source_name.clone()),
-        (None, false) => Some("Built into RSpice".to_owned()),
+    if subcircuit && lower == Lower::Nothing && !rows.is_empty() {
+        parameter_line(&mut left_ui, &rows);
+    }
+    let where_line = if edit.new || edit.path.is_some() {
+        edit.source_name.clone()
+    } else {
+        "Built into RSpice".to_owned()
     };
-    section_header(&mut left_ui, "Text", where_line.as_deref());
+    section_header(&mut left_ui, "Text", Some(&where_line));
     let text_size = editor_font::text_size(left_ui.ctx());
     let line_height = editor_font::line_height(text_size);
     let lines = text.lines().count().max(1) as f32;
     let room = left_ui.available_height();
-    let text_height =
-        (lines * line_height + 16.0).clamp(4.0 * line_height, (room * 0.42).max(4.0 * line_height));
+    let heights = LineHeights::standard(&t);
+    let fitted = rspice_ui_kit::panels::PANEL_SECTION_H
+        + heights.head
+        + rows.len() as f32 * heights.row
+        + 1.0;
+    let text_height = match lower {
+        // The text as tall as its lines, up to two fifths of the page; the
+        // table under it runs to the page's foot.
+        Lower::ToTheFoot => (lines * line_height + 16.0)
+            .clamp(4.0 * line_height, (room * 0.42).max(4.0 * line_height)),
+        Lower::Fitted => (room - fitted.min(room * 0.5)).max(4.0 * line_height),
+        Lower::Nothing => room,
+    };
     let marks = read
         .problems
         .iter()
@@ -246,7 +387,7 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, _catalog: &Catal
     let edited = std::collections::HashSet::new();
     let font = theme::mono(text_size, FontWeight::Regular);
     let c = t.color;
-    let accessible = format!("Text of {}", document.name);
+    let accessible = format!("Text of {}", edit.name);
     let style = VirtualEditorStyle {
         accessible_label: &accessible,
         messages,
@@ -275,15 +416,16 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, _catalog: &Catal
         left_ui.next_widget_position(),
         vec2(left.width(), text_height),
     );
-    let mut snapshot = document.text.clone();
+    let mut snapshot = edit.text.clone();
+    let read_only = edit.read_only;
     let output = left_ui
         .scope_builder(UiBuilder::new().max_rect(text_rect), |ui| {
             ui.set_min_size(text_rect.size());
             show_virtual_text_editor(
                 ui,
-                egui::Id::new(("workbench.models.editor.text", key)),
+                egui::Id::new(("workbench.models.editor.text", &edit.key)),
                 &mut snapshot,
-                !document.read_only,
+                !read_only,
                 EditorSyntax::Spice,
                 None,
                 &style,
@@ -298,76 +440,79 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, _catalog: &Catal
         })
         .inner;
     if output.changed {
-        let before = document.text.to_string();
-        document.undo.push(before);
-        document.redo.clear();
-        document.text = snapshot;
+        let before = edit.text.to_string();
+        edit.undo.push(before);
+        edit.redo.clear();
+        edit.text = snapshot;
     }
-    left_ui.painter().hline(
-        left.x_range(),
-        text_rect.bottom() + 0.5,
-        egui::Stroke::new(1.0, t.color.border),
-    );
-    left_ui.add_space(1.0);
-    // The parameters, every one the device reads, in step with the text.
-    let set = rows.iter().filter(|row| row.written.is_some()).count();
-    let left_out = rows.len() - set;
-    let meta = if document.subcircuit {
-        format!("{set} parameters")
-    } else {
-        format!("{set} set \u{b7} {left_out} at their defaults")
-    };
-    section_header(&mut left_ui, "Parameters", Some(&meta));
-    let editor = match document.editing.as_mut() {
-        Some((row, typed, focus)) if !document.read_only => {
-            let opened = CellEditor {
-                row: *row,
-                column: 1,
-                text: typed,
-                focus: *focus,
-            };
-            *focus = false;
-            Some(opened)
+    if lower != Lower::Nothing {
+        left_ui.painter().hline(
+            left.x_range(),
+            text_rect.bottom() + 0.5,
+            egui::Stroke::new(1.0, t.color.border),
+        );
+        left_ui.add_space(1.0);
+        let set = rows.iter().filter(|row| row.written.is_some()).count();
+        let meta = if subcircuit {
+            format!("{} parameters", rows.len())
+        } else {
+            format!("{set} set \u{b7} {} at their defaults", rows.len() - set)
+        };
+        section_header(&mut left_ui, "Parameters", Some(&meta));
+        let editor = match edit.editing.as_mut() {
+            Some((row, typed, focus)) if !edit.read_only => {
+                let opened = CellEditor {
+                    row: *row,
+                    column: 1,
+                    text: typed,
+                    focus: *focus,
+                };
+                *focus = false;
+                Some(opened)
+            }
+            _ => None,
+        };
+        let response = super::detail::parameter_table(
+            &mut left_ui,
+            &rows,
+            &mut edit.table,
+            editor,
+            subcircuit,
+        );
+        if let Some((row, 1)) = response.edit
+            && !edit.read_only
+            && let Some(parameter) = rows.get(row)
+        {
+            let typed = parameter
+                .value
+                .clone()
+                .or_else(|| parameter.default.clone())
+                .unwrap_or_default();
+            edit.editing = Some((row, typed, true));
         }
-        _ => None,
-    };
-    let response = super::detail::parameter_table(&mut left_ui, &rows, &mut document.table, editor);
-    if let Some((row, 1)) = response.edit
-        && !document.read_only
-        && let Some(parameter) = rows.get(row)
-    {
-        let typed = parameter
-            .value
-            .clone()
-            .or_else(|| parameter.default.clone())
-            .unwrap_or_default();
-        document.editing = Some((row, typed, true));
-    }
-    match response.edited {
-        Some(EditOutcome::Commit | EditOutcome::Left) => {
-            if let Some((row, typed, _)) = document.editing.take()
-                && let Some(parameter) = rows.get(row)
-            {
-                let text = document.text.to_string();
-                let changed = set_parameter(&text, parameter, typed.trim());
-                if changed != text {
-                    document.replace(changed);
+        match response.edited {
+            Some(EditOutcome::Commit | EditOutcome::Left) => {
+                if let Some((row, typed, _)) = edit.editing.take()
+                    && let Some(parameter) = rows.get(row)
+                {
+                    let text = edit.text.to_string();
+                    let changed = set_parameter(&text, parameter, typed.trim());
+                    if changed != text {
+                        edit.replace(changed);
+                    }
                 }
             }
+            Some(EditOutcome::Cancel) => edit.editing = None,
+            None => {}
         }
-        Some(EditOutcome::Cancel) => document.editing = None,
-        None => {}
     }
     // The curves, from the text as it stands.
-    let now = document.text.to_string();
-    let name = document.card.clone();
-    let subcircuit = document.subcircuit;
-    let spice_type = read.spice_type.clone();
+    let now = edit.text.to_string();
     if curves_width > 0.0 {
         let mut right_ui = ui.new_child(
             UiBuilder::new()
                 .max_rect(right)
-                .id_salt(("model-editor-right", key)),
+                .id_salt("model-editor-right"),
         );
         right_ui.set_clip_rect(right.intersect(ui.clip_rect()));
         if let Some(problem) = read.problems.first() {
@@ -381,12 +526,8 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, _catalog: &Catal
             super::super::model_curves::show_text_curves(
                 &mut right_ui,
                 library.as_ref(),
-                &name,
-                if subcircuit {
-                    LibraryPartKind::Subcircuit
-                } else {
-                    LibraryPartKind::Model
-                },
+                &card_name,
+                kind,
                 spice_type.as_deref(),
                 &now,
                 &mut cx.state.model_curves,
@@ -394,38 +535,164 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, _catalog: &Catal
         }
     }
     ui.allocate_rect(body, egui::Sense::hover());
-    let Some(document) = cx.state.workspace.document_mut(key) else {
+    let workspace = &mut cx.state.workspace;
+    if back {
+        workspace.show_parts();
+    }
+    let Some(edit) = workspace.editing.as_mut() else {
         return;
     };
     match asked {
         Some(EditorAction::Undo) => {
-            if let Some(text) = document.undo.pop() {
-                document.redo.push(document.text.to_string());
-                document.text = TextSnapshot::from(text);
+            if let Some(text) = edit.undo.pop() {
+                edit.redo.push(edit.text.to_string());
+                edit.text = TextSnapshot::from(text);
             }
         }
         Some(EditorAction::Redo) => {
-            if let Some(text) = document.redo.pop() {
-                document.undo.push(document.text.to_string());
-                document.text = TextSnapshot::from(text);
+            if let Some(text) = edit.redo.pop() {
+                edit.undo.push(edit.text.to_string());
+                edit.text = TextSnapshot::from(text);
             }
         }
+        // A model never saved goes; one saved goes back to its saved text,
+        // which Undo can still take back.
+        Some(EditorAction::Discard) if edit.new => {
+            workspace.editing = None;
+            workspace.editor_shown = false;
+        }
+        Some(EditorAction::Discard) => {
+            let saved = edit.saved.clone();
+            edit.replace(saved);
+        }
         Some(EditorAction::Save) => {
-            document.saved = document.text.to_string();
-            document.new = false;
+            edit.saved = edit.text.to_string();
+            edit.new = false;
         }
         Some(EditorAction::Copy) => {
-            document.read_only = false;
-            document.new = true;
-            document.source_name = "this project".to_owned();
+            edit.read_only = false;
+            edit.new = true;
+            edit.source_name = "this project".to_owned();
         }
         None => {}
     }
 }
 
-/// The line after the document's name: what the model is.
-fn card_kind_line(document: &ModelDocument, read: &card::ReadCard) -> String {
-    if document.subcircuit {
+/// The bar's path after Parts: the model's name, then what it is.
+fn crumb(ui: &mut Ui, name: &str, kind: &str) {
+    let t = Tokens::get(ui.ctx());
+    let mut job = LayoutJob::default();
+    let mut put = |text: &str, font: FontId, color| {
+        job.append(
+            text,
+            0.0,
+            TextFormat {
+                font_id: font,
+                color,
+                valign: egui::Align::Center,
+                ..Default::default()
+            },
+        );
+    };
+    put(
+        "\u{203a}  ",
+        theme::sans(tokens::FS_1, FontWeight::Regular),
+        t.color.text_faint,
+    );
+    put(
+        name,
+        theme::mono(tokens::FS_1, FontWeight::SemiBold),
+        t.color.text,
+    );
+    put(
+        "  \u{b7}  ",
+        theme::sans(tokens::FS_1, FontWeight::Regular),
+        t.color.text_faint,
+    );
+    put(
+        kind,
+        theme::sans(tokens::FS_1, FontWeight::Regular),
+        t.color.text_dim,
+    );
+    ui.add(egui::Label::new(job).selectable(false));
+}
+
+/// A subcircuit's few parameters on one fact row over its text: each name,
+/// and the value it is given.
+fn parameter_line(ui: &mut Ui, rows: &[ParameterRow]) {
+    let t = Tokens::get(ui.ctx());
+    let pad = rspice_ui_kit::panels::PANEL_INSET;
+    let mut job = LayoutJob::default();
+    let mut put = |text: &str, font: FontId, color| {
+        job.append(
+            text,
+            0.0,
+            TextFormat {
+                font_id: font,
+                color,
+                valign: egui::Align::Center,
+                ..Default::default()
+            },
+        );
+    };
+    for (index, row) in rows.iter().enumerate() {
+        if index > 0 {
+            put(
+                "     ",
+                theme::mono(tokens::FS_1, FontWeight::Regular),
+                t.color.text_faint,
+            );
+        }
+        put(
+            &row.name,
+            theme::mono(tokens::FS_1, FontWeight::Regular),
+            t.color.text_dim,
+        );
+        put(
+            " = ",
+            theme::mono(tokens::FS_1, FontWeight::Regular),
+            t.color.text_faint,
+        );
+        put(
+            row.value.as_deref().unwrap_or("\u{2014}"),
+            theme::mono(tokens::FS_1, FontWeight::SemiBold),
+            t.color.text,
+        );
+    }
+    let height = t.metrics.row_h + 8.0;
+    let (rect, _) =
+        ui.allocate_exact_size(vec2(ui.available_width(), height), egui::Sense::hover());
+    ui.painter().rect_filled(rect, 0.0, t.color.bg_panel);
+    ui.painter().hline(
+        rect.x_range(),
+        rect.bottom() - 0.5,
+        egui::Stroke::new(1.0, t.color.border),
+    );
+    let label = ui.painter().layout_no_wrap(
+        "Parameters".to_owned(),
+        theme::sans(tokens::FS_1, FontWeight::Regular),
+        t.color.text_dim,
+    );
+    let label_width = label.size().x;
+    ui.painter().galley(
+        pos2(rect.left() + pad, rect.center().y - label.size().y * 0.5),
+        label,
+        t.color.text_dim,
+    );
+    let galley = ui.painter().layout_job(job);
+    ui.painter().galley(
+        pos2(
+            rect.left() + pad + label_width + 16.0,
+            rect.center().y - galley.size().y * 0.5,
+        ),
+        galley,
+        t.color.text,
+    );
+}
+
+/// What the model is, after its name on the bar.
+fn card_kind_line(edit: &ModelEdit, read: &card::ReadCard) -> String {
+    if edit.subcircuit {
         return "Subcircuit".to_owned();
     }
     read.spice_type
@@ -443,7 +710,7 @@ fn card_kind_line(document: &ModelDocument, read: &card::ReadCard) -> String {
 
 /// What the bar reports at its right end: a problem first, then whether
 /// the text is saved.
-fn report(document: &ModelDocument, read: &card::ReadCard) -> (String, Option<Problem>) {
+fn report(edit: &ModelEdit, read: &card::ReadCard) -> (String, Option<Problem>) {
     if let Some(problem) = read.problems.first() {
         let more = match read.problems.len() {
             1 => String::new(),
@@ -455,13 +722,13 @@ fn report(document: &ModelDocument, read: &card::ReadCard) -> (String, Option<Pr
             Some(Problem::Failure),
         );
     }
-    if document.read_only {
+    if edit.read_only {
         return ("Read-only".to_owned(), None);
     }
-    if document.new {
+    if edit.new {
         return ("Not saved yet".to_owned(), None);
     }
-    if document.dirty() {
+    if edit.unsaved() {
         ("Unsaved changes".to_owned(), None)
     } else {
         ("Saved".to_owned(), None)

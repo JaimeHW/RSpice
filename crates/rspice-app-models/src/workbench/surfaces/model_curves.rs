@@ -169,6 +169,23 @@ pub fn show_part_curves(
     }
 }
 
+/// Whether a bench draws curves of `part_id` as `text` writes it: a
+/// subcircuit whose pins name no op-amp has none, so its editor gives the
+/// curves no room.
+pub fn text_has_bench(
+    library: Option<&ModelLibrary>,
+    part_id: &str,
+    kind: LibraryPartKind,
+    spice_type: Option<&str>,
+    text: &str,
+    state: &mut ModelCurvesState,
+) -> bool {
+    matches!(
+        text_subject(library, part_id, kind, spice_type, text, state),
+        Some(Ok(_))
+    )
+}
+
 /// The curves of `part_id` as `text` writes it, read in place of what its
 /// file holds, so they follow the text as it is edited.
 pub fn show_text_curves(
@@ -180,6 +197,30 @@ pub fn show_text_curves(
     text: &str,
     state: &mut ModelCurvesState,
 ) {
+    match text_subject(library, part_id, kind, spice_type, text, state) {
+        Some(Ok(subject)) => show_model_curves(ui, &subject, state),
+        Some(Err(NoBench(why))) => {
+            rspice_ui_kit::panels::empty_state(
+                ui,
+                rspice_ui_kit::panels::WorkbenchIcon::Results,
+                "No curves for this part",
+                &why,
+            );
+        }
+        None => {}
+    }
+}
+
+/// What the bench reads of `part_id` as `text` writes it, read again only
+/// when the text or the part changed.
+fn text_subject(
+    library: Option<&ModelLibrary>,
+    part_id: &str,
+    kind: LibraryPartKind,
+    spice_type: Option<&str>,
+    text: &str,
+    state: &mut ModelCurvesState,
+) -> Option<Result<CurveSubject, NoBench>> {
     let key = {
         use std::hash::{Hash, Hasher};
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
@@ -195,18 +236,7 @@ pub fn show_text_curves(
             .map(CurveSubject::new);
         state.part = Some((key, subject));
     }
-    match state.part.as_ref().map(|(_, subject)| subject.clone()) {
-        Some(Ok(subject)) => show_model_curves(ui, &subject, state),
-        Some(Err(NoBench(why))) => {
-            rspice_ui_kit::panels::empty_state(
-                ui,
-                rspice_ui_kit::panels::WorkbenchIcon::Results,
-                "No curves for this part",
-                &why,
-            );
-        }
-        None => {}
-    }
+    state.part.as_ref().map(|(_, subject)| subject.clone())
 }
 
 /// Whether a subcircuit's pins name an op-amp's inputs, supplies and output.
@@ -314,7 +344,22 @@ pub fn show_model_curves(ui: &mut Ui, subject: &CurveSubject, state: &mut ModelC
         }
         return;
     }
-    // The panes stand clear of the pane's edges.
+    // The panes stand clear of the pane's edges, on the ground every plot
+    // in Results stands on; where no curve drew there is no plot, and the
+    // reason stands on the pane's own ground.
+    let plotted = drawn.as_deref().is_some_and(|answer| {
+        answer.as_ref().is_ok_and(|set| {
+            set.panes
+                .iter()
+                .flat_map(|pane| &pane.curves)
+                .any(|curve| curve.outcome.is_ok())
+        })
+    });
+    if plotted {
+        let t = rspice_ui_kit::tokens::Tokens::get(ui.ctx());
+        ui.painter()
+            .rect_filled(ui.available_rect_before_wrap(), 0.0, t.color.canvas_bg);
+    }
     egui::Frame::NONE
         .inner_margin(egui::Margin {
             left: 0,

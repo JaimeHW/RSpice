@@ -1,4 +1,5 @@
-//! The workspace's dialogs: removing a model file and starting a new model.
+//! The workspace's dialogs: removing a model file, starting a new model,
+//! and saving the model being edited before another takes its place.
 //! Adding model files is the Add model files sheet's.
 
 use egui::{Context, RichText, Ui};
@@ -10,6 +11,7 @@ use crate::workbench::design_system::{property_row_choice, property_row_input};
 use crate::workbench::framework::feature::Cx;
 use crate::workbench::models::ModelsFeature;
 
+use super::Switch;
 use super::catalog::{Catalog, SourceKey};
 
 /// What the New model dialog keeps while it is up.
@@ -45,6 +47,67 @@ const NEW_TYPES: [(&str, &str); 10] = [
 pub(super) fn show_dialogs(ctx: &Context, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog) {
     remove_file(ctx, cx, catalog);
     new_model(ctx, cx);
+    save_first(ctx, cx, catalog);
+}
+
+/// One model is edited at a time: before another takes its place, or
+/// before one written from nothing is left, the changes are saved or let
+/// go, in the words every save prompt in the application uses.
+fn save_first(ctx: &Context, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog) {
+    let Some(switch) = cx.state.workspace.switching.clone() else {
+        return;
+    };
+    let Some(edit) = cx.state.workspace.editing.as_ref() else {
+        cx.state.workspace.switching = None;
+        return;
+    };
+    let name = edit.name.clone();
+    let next = match &switch {
+        Switch::Part { key, .. } => catalog.part(key).map(|part| part.name.clone()),
+        Switch::New { name, .. } => Some(name.clone()),
+        Switch::Parts => None,
+    };
+    let (title, consequence) = match next {
+        Some(next) => (
+            format!("Save changes to {name}?"),
+            format!(
+                "One model is edited at a time, and {next} takes its place. Your changes to \
+                 {name} are lost if you don't save them."
+            ),
+        ),
+        None => (
+            format!("Save {name}?"),
+            format!(
+                "{name} has never been saved, so the parts list has no row for it. It is lost \
+                 if you don't save it."
+            ),
+        ),
+    };
+    let choice = Dialog::new(title, "Save")
+        .description(consequence.clone())
+        .size(DialogSize::Confirmation)
+        .secondary("Don't save")
+        .secondary_leading()
+        .ghost("Cancel")
+        .show(ctx, |ui| words(ui, &consequence));
+    let workspace = &mut cx.state.workspace;
+    match choice {
+        DialogChoice::Primary => {
+            if let Some(edit) = workspace.editing.as_mut() {
+                edit.saved = edit.text.to_string();
+                edit.new = false;
+            }
+            workspace.switching = None;
+            super::editor::go_on(workspace, catalog, switch);
+        }
+        DialogChoice::Secondary => {
+            workspace.editing = None;
+            workspace.switching = None;
+            super::editor::go_on(workspace, catalog, switch);
+        }
+        DialogChoice::None => {}
+        DialogChoice::Ghost | DialogChoice::Cancelled => workspace.switching = None,
+    }
 }
 
 fn words(ui: &mut Ui, text: &str) {

@@ -1290,7 +1290,6 @@ impl DocumentHost for AppState {
         use rspice_app_code::workbench::chrome::document_bar::code::netlist_workspace_documents;
         use rspice_app_design::workbench::chrome::document_bar::design::design_documents;
         use rspice_app_models::workbench::chrome::document_bar::models::models_documents;
-        let models = &self.models;
         use rspice_app_project::workbench::chrome::document_bar::project::project_documents;
         use rspice_app_results::workbench::chrome::document_bar::results::result_documents;
         use rspice_app_simulate::workbench::chrome::document_bar::simulate::verification_documents;
@@ -1310,7 +1309,7 @@ impl DocumentHost for AppState {
             Workspace::Stimulus => Vec::new(),
             Workspace::Results => result_documents(state.results_reads()),
             Workspace::Verify => verification_documents(),
-            Workspace::Models => models_documents(models),
+            Workspace::Models => models_documents(),
             Workspace::Netlist => netlist_workspace_documents(
                 state
                     .code
@@ -1324,11 +1323,6 @@ impl DocumentHost for AppState {
 
         match workspace {
             Workspace::Netlist => active_netlist_document_id(&self.model, &self.code.netlist),
-            Workspace::Models => Some(
-                rspice_app_models::workbench::chrome::document_bar::models::models_page_document(
-                    &self.models,
-                ),
-            ),
             _ => None,
         }
     }
@@ -1390,17 +1384,10 @@ impl DocumentHost for AppState {
                 *run,
                 *point,
             ),
-            WorkspaceDocumentId::Models => {
-                state.models.workspace.show_parts();
-                true
-            }
-            WorkspaceDocumentId::ModelDocument(key) => {
-                state.models.workspace.front = Some(key.clone());
-                true
-            }
             WorkspaceDocumentId::Project
             | WorkspaceDocumentId::SimulationPlan
             | WorkspaceDocumentId::Verification
+            | WorkspaceDocumentId::Models
             | WorkspaceDocumentId::NetlistSource => true,
         }
     }
@@ -1442,10 +1429,6 @@ impl DocumentHost for AppState {
                     &mut state.model,
                     &mut state.code.netlist,
                 );
-                None
-            }
-            WorkspaceDocumentId::ModelDocument(key) => {
-                state.models.workspace.close(key);
                 None
             }
             _ => None,

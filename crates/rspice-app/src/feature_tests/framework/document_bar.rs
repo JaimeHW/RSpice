@@ -87,10 +87,12 @@ fn design_strip_retains_the_single_active_cell_view() {
     assert!(document_strip_visible(Workspace::Design, 2));
 }
 
+/// Models is one page, so its strip, which would hold that page's tab
+/// alone, is not drawn.
 #[test]
-fn models_strip_retains_its_single_pinned_root_document() {
+fn models_draws_no_strip_for_its_one_page() {
     assert!(!document_strip_visible(Workspace::Models, 0));
-    assert!(document_strip_visible(Workspace::Models, 1));
+    assert!(!document_strip_visible(Workspace::Models, 1));
 
     let mut state = AppState::default();
     state.workbench.workspace = Workspace::Models;
