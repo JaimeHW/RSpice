@@ -126,13 +126,22 @@ fn head(ui: &mut Ui, name: &str, mono: bool, line: &str, commands: impl FnOnce(&
     ui.add_space(4.0);
 }
 
-/// `path` as a reader writes it, without the `\\?\` a canonical Windows
-/// path carries.
-pub(super) fn shown_path(path: &std::path::Path) -> String {
-    let shown = path.display().to_string();
-    shown
-        .strip_prefix(r"\\?\")
-        .map_or_else(|| shown.clone(), str::to_owned)
+/// `path` as a reader writes it: a file inside the project's folder from
+/// that folder, `models\xdiscretes.lib`, any other in full, each without the
+/// `\\?\` a canonical Windows path carries.
+pub(super) fn shown_path(path: &std::path::Path, project: Option<&std::path::Path>) -> String {
+    let plain = |path: &std::path::Path| {
+        let shown = path.display().to_string();
+        std::path::PathBuf::from(shown.strip_prefix(r"\\?\").unwrap_or(&shown))
+    };
+    let full = plain(path);
+    if let Some(folder) = project.map(plain)
+        && let Ok(inside) = full.strip_prefix(&folder)
+        && !inside.as_os_str().is_empty()
+    {
+        return inside.display().to_string();
+    }
+    full.display().to_string()
 }
 
 /// Where a part is written, as a reader says it: its file and line.
@@ -205,7 +214,18 @@ fn part_detail(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog, p
             .clicked();
     });
     let mut facts = Vec::new();
-    let path = part.path.as_deref().map(shown_path);
+    // A file copied into the project is kept in it under no path a reader
+    // knows: it is named by its file's name.
+    let copied = catalog
+        .source(&part.source)
+        .is_some_and(|source| source.kept == Kept::Copied);
+    let path = if copied {
+        Some(part.source_name.clone())
+    } else {
+        part.path
+            .as_deref()
+            .map(|path| shown_path(path, catalog.project_folder.as_deref()))
+    };
     if let Some(path) = path.as_deref() {
         facts.push(Fact::path("File", path));
     }
@@ -498,7 +518,13 @@ fn file_detail(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog, s
             }
         }
     });
-    let path = source.path.as_deref().map(shown_path);
+    // A file copied into the project has no path a reader knows: its bytes
+    // are kept in the project, and its head says so.
+    let path = source
+        .path
+        .as_deref()
+        .filter(|_| source.kept != Kept::Copied)
+        .map(|path| shown_path(path, catalog.project_folder.as_deref()));
     let mut facts = Vec::new();
     let status = match source.status {
         FileStatus::Found => None,

@@ -168,6 +168,9 @@ pub struct Catalog {
     pub parts: Vec<PartRow>,
     /// Names the design's components give that no source defines.
     pub unresolved: Vec<(String, Vec<String>)>,
+    /// The folder the project file is in, which a file inside it is named
+    /// from.
+    pub project_folder: Option<PathBuf>,
 }
 
 impl Catalog {
@@ -207,6 +210,7 @@ pub fn revision(model: &Model) -> u64 {
         library.subcircuits.len().hash(&mut hasher);
         library.root_path.hash(&mut hasher);
     }
+    model.workspace.content.project.path.hash(&mut hasher);
     let components = &model.schematic.document().components;
     components.len().hash(&mut hasher);
     for component in components {
@@ -227,7 +231,17 @@ pub fn build(model: &Model) -> Catalog {
                 .push(component.name.clone());
         }
     }
-    let mut catalog = Catalog::default();
+    let mut catalog = Catalog {
+        project_folder: model
+            .workspace
+            .content
+            .project
+            .path
+            .as_deref()
+            .and_then(std::path::Path::parent)
+            .map(std::path::Path::to_path_buf),
+        ..Catalog::default()
+    };
     let mut first_source: BTreeMap<String, String> = BTreeMap::new();
     let mut definitions: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let libraries = model.model_library_manager.lookup_order();
