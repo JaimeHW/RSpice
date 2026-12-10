@@ -12,7 +12,7 @@
 
 use std::collections::HashMap;
 
-use rspice_core::engine::{ModelBinCardInspection, ModelBinCoverageGap};
+use rspice_core::engine::{ModelBinCardInspection, ModelBinCoverageGap, ModelBinDecisions};
 use rspice_vocabulary::hierarchy_path::{InstancePath, ProbeTarget};
 
 use crate::simulation::controller::SimulationController;
@@ -39,15 +39,17 @@ pub struct DesignBins {
 
 impl DesignBins {
     /// The engine's bin decisions over the inspected design deck of `model`,
-    /// read back to the drawings. The reason, when the deck does not build or
-    /// the engine refuses its cards.
+    /// read back to the drawings, each card named as the deck spells it. The
+    /// reason, when the deck does not build or the engine refuses its cards.
     pub fn of(model: &Model) -> Result<Self, String> {
-        let source = SimulationController::prepare_design_netlist_for_inspection(model)
-            .map_err(|error| error.to_string())?;
-        let netlist = rspice_core::Netlist::parse(&source).map_err(|error| error.to_string())?;
-        let decisions = rspice_core::Engine::new(rspice_core::SimulationConfig::default())
-            .inspect_model_bin_decisions(&netlist)
-            .map_err(|error| error.to_string())?;
+        let (source, decisions) = decided(model)?;
+        let spelled = spelled_cards(&source);
+        let spell = |name: &str| {
+            spelled
+                .get(&name.to_ascii_lowercase())
+                .cloned()
+                .unwrap_or_else(|| name.to_owned())
+        };
         let projection = model.plan_execution_projection().ok();
         let place = |element: &str| drawn_place(projection.as_ref(), element);
         let cards: HashMap<String, &ModelBinCardInspection> = decisions
@@ -64,15 +66,24 @@ impl DesignBins {
             ) else {
                 continue;
             };
+            let mut card = (*card).clone();
+            card.model = spell(&card.model);
             drawn
                 .entry((key, leaf))
                 .or_default()
-                .push((path, InstanceBin::Runs((*card).clone())));
+                .push((path, InstanceBin::Runs(card)));
         }
-        for gap in decisions.gaps {
+        for mut gap in decisions.gaps {
             let Some((path, key, leaf)) = place(&gap.element) else {
                 continue;
             };
+            gap.nearest.model = spell(&gap.nearest.model);
+            // The family is spelled as its bins are: `nch` of `nch.1`.
+            if let Some(family) = gap.nearest.model.get(..gap.family.len())
+                && family.eq_ignore_ascii_case(&gap.family)
+            {
+                gap.family = family.to_owned();
+            }
             drawn
                 .entry((key, leaf))
                 .or_default()
@@ -104,6 +115,39 @@ impl DesignBins {
             .map(|(path, bin)| (path, bin))
             .collect()
     }
+}
+
+/// The engine's bin decisions over the inspected design deck of `model`, the
+/// run's own deck: what each transistor runs as, and each one no bin of its
+/// family holds, in the engine's names. The reason, when the deck does not
+/// build or the engine refuses its cards.
+pub fn design_bin_decisions(model: &Model) -> Result<ModelBinDecisions, String> {
+    decided(model).map(|(_, decisions)| decisions)
+}
+
+/// [`design_bin_decisions`], with the deck they were made over.
+fn decided(model: &Model) -> Result<(String, ModelBinDecisions), String> {
+    let source = SimulationController::prepare_design_netlist_for_inspection(model)
+        .map_err(|error| error.to_string())?;
+    let netlist = rspice_core::Netlist::parse(&source).map_err(|error| error.to_string())?;
+    let decisions = rspice_core::Engine::new(rspice_core::SimulationConfig::default())
+        .inspect_model_bin_decisions(&netlist)
+        .map_err(|error| error.to_string())?;
+    Ok((source, decisions))
+}
+
+/// Every `.model` card of `deck` by its name folded to lower case, as the
+/// deck spells it: the engine folds the names it reads to upper case.
+fn spelled_cards(deck: &str) -> HashMap<String, String> {
+    deck.lines()
+        .filter_map(|line| {
+            let mut tokens = line.split(|c: char| c.is_whitespace() || c == '(');
+            let directive = tokens.next()?;
+            directive.eq_ignore_ascii_case(".model").then_some(())?;
+            let name = tokens.find(|token| !token.is_empty())?;
+            Some((name.to_ascii_lowercase(), name.to_owned()))
+        })
+        .collect()
 }
 
 /// Where the engine's element `element` is drawn: the occurrence's path, the

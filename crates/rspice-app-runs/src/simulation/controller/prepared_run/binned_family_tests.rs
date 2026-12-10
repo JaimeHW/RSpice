@@ -282,7 +282,7 @@ fn the_design_bins_name_the_bin_each_drawn_transistor_runs() {
         panic!("the pull-down runs one bin: {pull_down:?}");
     };
     assert!(path.is_root());
-    assert!(card.model.eq_ignore_ascii_case("nch.2"), "{card:?}");
+    assert_eq!(card.model, "nch.2", "the card as the file spells it");
     assert_eq!(card.geometry.length.min, Some(1e-6));
     assert_eq!(card.geometry.length.max, Some(10e-6));
 
@@ -290,6 +290,9 @@ fn the_design_bins_name_the_bin_each_drawn_transistor_runs() {
     let [(_, InstanceBin::Outside(gap))] = pull_down.as_slice() else {
         panic!("the pull-down is outside every bin: {pull_down:?}");
     };
-    assert!(gap.nearest.model.eq_ignore_ascii_case("nch.2"), "{gap:?}");
+    assert_eq!(
+        (gap.family.as_str(), gap.nearest.model.as_str()),
+        ("nch", "nch.2")
+    );
     assert_eq!(gap.length, Some(25e-6));
 }

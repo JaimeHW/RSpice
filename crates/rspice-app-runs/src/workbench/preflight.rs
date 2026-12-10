@@ -476,7 +476,21 @@ pub fn poll(state: &mut impl RunHost, controller: &mut SimulationController) {
     match verdict {
         PreflightVerdict::Blocked => {}
         PreflightVerdict::NotPrepared(error) => {
-            report.blockers.push(preparation_issue(state, &error));
+            // A transistor no bin holds refuses the test as it is prepared,
+            // before the engine pass could state it on the drawn device; the
+            // engine's decisions over the design deck name each one.
+            let uncovered = if error.stage()
+                == rspice_simulation::preparation::PreparationStage::ModelBindings
+            {
+                engine_refusals::uncovered_design_bins(state.model())
+            } else {
+                Vec::new()
+            };
+            if uncovered.is_empty() {
+                report.blockers.push(preparation_issue(state, &error));
+            } else {
+                report.blockers.extend(uncovered);
+            }
         }
         PreflightVerdict::Checked {
             mut metadata,

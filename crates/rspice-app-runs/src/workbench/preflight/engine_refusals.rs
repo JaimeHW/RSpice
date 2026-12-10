@@ -178,40 +178,11 @@ fn issues_for(refusal: &EngineRefusal, drawing: &DrawnDesign<'_>) -> Vec<Preflig
                 remediation: closing,
             }]
         }
-        EngineRefusalKind::UncoveredModelBin(gap) => {
-            let (named, remediation) = drawing.element(&gap.element);
-            let nearest = &gap.nearest.geometry;
-            let mut evaluated = vec![
-                format!("L={}", length(gap.length)),
-                format!("W={}", length(gap.width)),
-            ];
-            let mut covered = vec![
-                format!("L {}", span(nearest.length.min, nearest.length.max)),
-                format!("W {}", span(nearest.width.min, nearest.width.max)),
-            ];
-            if gap.nfin.is_some() || nearest.nfin.min.is_some() || nearest.nfin.max.is_some() {
-                evaluated.push(format!("NFIN={}", count(gap.nfin)));
-                covered.push(format!(
-                    "NFIN {}–{}",
-                    count(nearest.nfin.min),
-                    count(nearest.nfin.max)
-                ));
-            }
-            vec![PreflightIssue {
-                check: BIN_CHECK.to_owned(),
-                headline: None,
-                observed: format!(
-                    "{named} at {} falls in no bin of model {}; the nearest bin, {}, covers \
-                     {}. Refused by {refused_by}.",
-                    evaluated.join(", "),
-                    gap.family,
-                    gap.nearest.model,
-                    covered.join(", ")
-                ),
-                required: "Size the device inside a bin of its model at every point".to_owned(),
-                remediation,
-            }]
-        }
+        EngineRefusalKind::UncoveredModelBin(gap) => vec![uncovered_bin_issue(
+            gap,
+            &format!("Refused by {refused_by}."),
+            drawing,
+        )],
         // A boundary is shown on the instance whose port it is; a refusal
         // about the rules themselves on the page where the block is named.
         // Either way the setting is named, because naming a block is the
@@ -299,6 +270,68 @@ fn refused_by(tasks: &[RefusedTask]) -> String {
     match tasks.len().saturating_sub(QUOTED_TASK_LIMIT) {
         0 => quoted,
         remaining => format!("{quoted} (and {remaining} more)"),
+    }
+}
+
+/// The blockers for a design whose transistors no bin of their family holds,
+/// when preparing the test refused it before any deck was built: one on each
+/// transistor as drawn, as the engine pass states it for a deck it refuses.
+/// None when the engine's decisions over the design deck name no such
+/// transistor, and the refusal is stated as preparation failed.
+pub(super) fn uncovered_design_bins(model: &Model) -> Vec<PreflightIssue> {
+    let Ok(decisions) = crate::workbench::model_bins::design_bin_decisions(model) else {
+        return Vec::new();
+    };
+    if decisions.gaps.is_empty() {
+        return Vec::new();
+    }
+    let drawing = DrawnDesign::configured(model);
+    decisions
+        .gaps
+        .iter()
+        .map(|gap| uncovered_bin_issue(gap, "Every point of the test is refused.", &drawing))
+        .collect()
+}
+
+/// The blocker on a transistor no bin of its family holds: its size, the
+/// family, and the nearest bin's window, then `refused`, which says what the
+/// run cannot do.
+fn uncovered_bin_issue(
+    gap: &rspice_core::engine::ModelBinCoverageGap,
+    refused: &str,
+    drawing: &DrawnDesign<'_>,
+) -> PreflightIssue {
+    let (named, remediation) = drawing.element(&gap.element);
+    let nearest = &gap.nearest.geometry;
+    let mut evaluated = vec![
+        format!("L={}", length(gap.length)),
+        format!("W={}", length(gap.width)),
+    ];
+    let mut covered = vec![
+        format!("L {}", span(nearest.length.min, nearest.length.max)),
+        format!("W {}", span(nearest.width.min, nearest.width.max)),
+    ];
+    if gap.nfin.is_some() || nearest.nfin.min.is_some() || nearest.nfin.max.is_some() {
+        evaluated.push(format!("NFIN={}", count(gap.nfin)));
+        covered.push(format!(
+            "NFIN {}–{}",
+            count(nearest.nfin.min),
+            count(nearest.nfin.max)
+        ));
+    }
+    PreflightIssue {
+        check: BIN_CHECK.to_owned(),
+        headline: None,
+        observed: format!(
+            "{named} at {} falls in no bin of model {}; the nearest bin, {}, covers {}. \
+             {refused}",
+            evaluated.join(", "),
+            gap.family,
+            gap.nearest.model,
+            covered.join(", ")
+        ),
+        required: "Size the device inside a bin of its model at every point".to_owned(),
+        remediation,
     }
 }
 
