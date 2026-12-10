@@ -1,7 +1,8 @@
 //! The right of the parts page: the part in hand, or, with none, the file
 //! the navigator chose, or the project's model files in lookup order.
 
-use egui::{Align, Layout, RichText, ScrollArea, Ui, vec2};
+use egui::text::{LayoutJob, TextFormat};
+use egui::{Align, Layout, Rect, RichText, ScrollArea, Sense, Stroke, Ui, UiBuilder, pos2, vec2};
 
 use crate::state::model_library::LibraryPartKind;
 use crate::ui::theme::{self, FontWeight};
@@ -50,38 +51,77 @@ fn inset(ui: &Ui) -> f32 {
 fn head(ui: &mut Ui, name: &str, mono: bool, line: &str, commands: impl FnOnce(&mut Ui)) {
     let t = Tokens::get(ui.ctx());
     let pad = inset(ui);
-    let band = egui::Frame::new()
-        .fill(t.color.bg_panel_2)
-        .inner_margin(egui::Margin {
-            left: pad as i8,
-            right: pad as i8,
-            top: 12,
-            bottom: 10,
-        })
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.spacing_mut().item_spacing = vec2(8.0, 4.0);
-            ui.horizontal(|ui| {
-                let font = if mono {
-                    theme::mono(tokens::FS_4, FontWeight::SemiBold)
-                } else {
-                    theme::sans(tokens::FS_4, FontWeight::SemiBold)
-                };
-                ui.label(RichText::new(name).font(font).color(t.color.text));
-                ui.with_layout(Layout::right_to_left(Align::Center), commands);
-            });
-            ui.label(
-                RichText::new(line)
-                    .font(theme::sans(tokens::FS_1, FontWeight::Regular))
-                    .color(t.color.text_dim),
-            );
-        });
-    let rect = band.response.rect;
+    // One row tall, as the page's bars are, so the bar over the parts and
+    // the head beside it stand one height; its commands at the compact
+    // height those bars give their controls.
+    let height = rspice_ui_kit::widgets::compact_page_bar_height(ui);
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
+    ui.painter().rect_filled(rect, 0.0, t.color.bg_panel_2);
     ui.painter().hline(
         rect.x_range(),
         rect.bottom() - 0.5,
-        egui::Stroke::new(1.0, t.color.border),
+        Stroke::new(1.0, t.color.border),
     );
+    let inner = Rect::from_min_max(
+        pos2(rect.left() + pad, rect.top()),
+        pos2(rect.right() - pad, rect.bottom() - 1.0),
+    );
+    // The commands first, from the right, so the name and what it is give
+    // way to them and never run under them.
+    let mut end = ui.new_child(
+        UiBuilder::new()
+            .max_rect(inner)
+            .layout(Layout::right_to_left(Align::Center)),
+    );
+    end.spacing_mut().item_spacing.x = rspice_ui_kit::widgets::PAGE_BAR_GAP;
+    end.spacing_mut().interact_size.y = crate::ui::widgets::compact_height(&t.metrics);
+    commands(&mut end);
+    let used = end.min_rect().width();
+    let words = Rect::from_min_max(
+        inner.min,
+        pos2(
+            (inner.right() - used - rspice_ui_kit::widgets::PAGE_BAR_GAP).max(inner.left()),
+            inner.bottom(),
+        ),
+    );
+    let mut job = LayoutJob::default();
+    let mut put = |text: &str, font: egui::FontId, color| {
+        job.append(
+            text,
+            0.0,
+            TextFormat {
+                font_id: font,
+                color,
+                valign: Align::Center,
+                ..Default::default()
+            },
+        );
+    };
+    let name_font = if mono {
+        theme::mono(tokens::FS_3, FontWeight::SemiBold)
+    } else {
+        theme::sans(tokens::FS_3, FontWeight::SemiBold)
+    };
+    put(name, name_font, t.color.text);
+    if !line.is_empty() {
+        put(
+            "  \u{b7}  ",
+            theme::sans(tokens::FS_1, FontWeight::Regular),
+            t.color.text_faint,
+        );
+        put(
+            line,
+            theme::sans(tokens::FS_1, FontWeight::Regular),
+            t.color.text_dim,
+        );
+    }
+    let mut text = ui.new_child(
+        UiBuilder::new()
+            .max_rect(words)
+            .layout(Layout::left_to_right(Align::Center)),
+    );
+    text.set_clip_rect(words.intersect(ui.clip_rect()));
+    text.add(egui::Label::new(job).truncate());
     ui.add_space(4.0);
 }
 
@@ -629,21 +669,16 @@ fn model_files(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog) {
     }
     let t = Tokens::get(ui.ctx());
     let pad = inset(ui);
+    head(ui, "Model files", false, "", |_| {});
     egui::Frame::new()
         .inner_margin(egui::Margin {
             left: pad as i8,
             right: pad as i8,
-            top: 12,
+            top: 4,
             bottom: 12,
         })
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.label(
-                RichText::new("Model files")
-                    .font(theme::sans(tokens::FS_4, FontWeight::SemiBold))
-                    .color(t.color.text),
-            );
-            ui.add_space(4.0);
             ui.label(
                 RichText::new(
                     "A run looks each model name up in this order and reads the first copy it \

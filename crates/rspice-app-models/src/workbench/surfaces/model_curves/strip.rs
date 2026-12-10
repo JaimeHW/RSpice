@@ -167,14 +167,27 @@ pub(super) fn bias_strip(
         drafts.fill(bench, fixture, shown);
     }
     let t = Tokens::get(ui.ctx());
-    let row_h = crate::ui::widgets::control_height(ui) + 8.0;
+    // One row tall, as every bar on the Models page is: the compact wells
+    // with an equal gap above and below, then the rule.
+    let control = crate::ui::widgets::compact_height(&t.metrics);
+    let gap = ((rspice_ui_kit::widgets::compact_page_bar_height(ui) - 1.0 - control) * 0.5)
+        .floor()
+        .max(0.0);
     let mut committed = false;
     let strip = egui::Frame::NONE
         .fill(t.color.bg_panel)
-        .inner_margin(egui::Margin::symmetric(8, 4))
+        .inner_margin(egui::Margin {
+            left: 8,
+            right: 8,
+            top: gap as i8,
+            bottom: (gap + 1.0) as i8,
+        })
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            ui.set_min_height(row_h - 8.0);
+            ui.set_min_height(control);
+            // A row takes the control height as its least: the strip's rows
+            // stand at the compact wells' height.
+            ui.spacing_mut().interact_size.y = control;
             ui.horizontal_wrapped(|ui| {
                 // A bias's name and its wells wrap as one, twelve points
                 // from the next.

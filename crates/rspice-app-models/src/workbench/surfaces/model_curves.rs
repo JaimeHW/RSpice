@@ -400,7 +400,9 @@ fn bench_band(
         cancel: false,
         defaults: false,
     };
-    let height = crate::ui::widgets::control_height(ui) + 8.0;
+    // One row tall, as every bar on the Models page is, its choices and
+    // buttons at the compact height.
+    let height = rspice_ui_kit::widgets::compact_page_bar_height(ui);
     let (band, _) =
         ui.allocate_exact_size(vec2(ui.available_width(), height), egui::Sense::hover());
     ui.painter().rect_filled(band, 0.0, t.color.bg_panel_2);
@@ -411,10 +413,14 @@ fn bench_band(
     );
     let mut row = ui.new_child(
         egui::UiBuilder::new()
-            .max_rect(band.shrink2(vec2(8.0, 4.0)))
+            .max_rect(egui::Rect::from_min_max(
+                band.min + vec2(8.0, 0.0),
+                band.max - vec2(8.0, 1.0),
+            ))
             .layout(Layout::left_to_right(Align::Center)),
     );
     row.spacing_mut().item_spacing.x = 4.0;
+    row.spacing_mut().interact_size.y = crate::ui::widgets::compact_height(&t.metrics);
     let titles = fixtures
         .iter()
         .map(|fixture| fixture.title())

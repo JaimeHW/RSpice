@@ -249,29 +249,32 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, _catalog: &Catal
     let subcircuit = edit.subcircuit;
     let mut asked = None;
     let mut back = false;
-    PageBar::new().report(said, problem).show(ui, |ui| {
-        back = Button::new("Parts").show(ui).clicked();
-        crumb(ui, &name, &kind_line);
-        bar_actions(
-            ui,
-            "workbench.models.editor.bar",
-            actions,
-            |ui, action, place: ActionPlace| {
-                let (label, refusal) = match action {
-                    EditorAction::Undo => ("Undo", (!undo).then_some("Nothing to undo.")),
-                    EditorAction::Redo => ("Redo", (!redo).then_some("Nothing to redo.")),
-                    EditorAction::Discard => {
-                        ("Discard", (!unsaved).then_some("No changes to discard."))
+    PageBar::new()
+        .compact()
+        .report(said, problem)
+        .show(ui, |ui| {
+            back = Button::new("Parts").show(ui).clicked();
+            crumb(ui, &name, &kind_line);
+            bar_actions(
+                ui,
+                "workbench.models.editor.bar",
+                actions,
+                |ui, action, place: ActionPlace| {
+                    let (label, refusal) = match action {
+                        EditorAction::Undo => ("Undo", (!undo).then_some("Nothing to undo.")),
+                        EditorAction::Redo => ("Redo", (!redo).then_some("Nothing to redo.")),
+                        EditorAction::Discard => {
+                            ("Discard", (!unsaved).then_some("No changes to discard."))
+                        }
+                        EditorAction::Save => ("Save", (!unsaved).then_some("No changes to save.")),
+                        EditorAction::Copy => ("Edit a copy in this project", None),
+                    };
+                    if bar_button(ui, place, label, refusal).clicked() {
+                        asked = Some(action);
                     }
-                    EditorAction::Save => ("Save", (!unsaved).then_some("No changes to save.")),
-                    EditorAction::Copy => ("Edit a copy in this project", None),
-                };
-                if bar_button(ui, place, label, refusal).clicked() {
-                    asked = Some(action);
-                }
-            },
-        );
-    });
+                },
+            );
+        });
     // Escape turns back to the parts, once nothing else on the page holds
     // the keyboard: a first Escape in the text leaves the text.
     let workspace = &cx.state.workspace;
@@ -659,7 +662,7 @@ fn parameter_line(ui: &mut Ui, rows: &[ParameterRow]) {
             t.color.text,
         );
     }
-    let height = t.metrics.row_h + 8.0;
+    let height = rspice_ui_kit::widgets::compact_page_bar_height(ui);
     let (rect, _) =
         ui.allocate_exact_size(vec2(ui.available_width(), height), egui::Sense::hover());
     ui.painter().rect_filled(rect, 0.0, t.color.bg_panel);

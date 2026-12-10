@@ -98,6 +98,7 @@ fn bar(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog, count: us
     let mut class = workspace.class;
     let mut asked = None;
     PageBar::new()
+        .compact()
         .title(title)
         .count(count)
         .filter(filter, &mut query)
