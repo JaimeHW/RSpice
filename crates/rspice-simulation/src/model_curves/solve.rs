@@ -187,19 +187,27 @@ pub(super) fn run(
         solve_job(job, &bench, &title, &model_text, abort)
     });
 
+    // A pane is named by the analysis of the runs that drew it; one no run
+    // drew, by the bench's first.
+    let first = bench.runs.first().map_or(
+        rspice_results::analysis_type::AnalysisType::DcSweep,
+        |run| run.analysis.kind(),
+    );
     let mut panes = bench
         .panes
         .iter()
         .map(|shape| CurvePane {
             x: shape.x.clone(),
             y: shape.y.clone(),
+            analysis: first,
             step: shape.step.clone(),
             curves: Vec::new(),
         })
         .collect::<Vec<_>>();
-    for job in drawn {
-        for (pane, curve) in job? {
+    for (job, curves) in jobs.iter().zip(drawn) {
+        for (pane, curve) in curves? {
             if let Some(pane) = panes.get_mut(pane) {
+                pane.analysis = job.run.analysis.kind();
                 pane.curves.push(curve);
             }
         }

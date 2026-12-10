@@ -592,6 +592,20 @@ pub(super) enum Analysis {
     Tran { stop: f64, max_step: f64 },
 }
 
+impl Analysis {
+    /// The analysis a run of this kind is, as Results names a run's.
+    pub(super) fn kind(&self) -> rspice_results::analysis_type::AnalysisType {
+        use rspice_results::analysis_type::AnalysisType;
+        match self {
+            Self::Dc { .. } | Self::DcList { .. } | Self::DcTemperature { .. } => {
+                AnalysisType::DcSweep
+            }
+            Self::AcPoints { .. } | Self::Ac { .. } => AnalysisType::Ac,
+            Self::Tran { .. } => AnalysisType::Transient,
+        }
+    }
+}
+
 /// A parameter a family steps through, one solve per value.
 pub(super) struct Family {
     pub(super) parameter: &'static str,

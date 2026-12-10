@@ -397,14 +397,25 @@ pub struct Curve {
 }
 
 /// One plot of a fixture's answer: its axes, the quantity its family steps,
-/// and its curves.
+/// the analysis that drew it and its curves.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CurvePane {
     pub x: CurveAxis,
     pub y: CurveAxis,
+    /// The analysis its curves were solved by, as Results names a run's:
+    /// a DC sweep, a small-signal sweep or a transient.
+    pub analysis: rspice_results::analysis_type::AnalysisType,
     /// The quantity and unit a family's curves step through: `VGS`, `V`.
     pub step: Option<(String, String)>,
     pub curves: Vec<Curve>,
+}
+
+impl CurvePane {
+    /// The tag Results names the pane's analysis by: `DCS`, `AC`, `TR`.
+    #[must_use]
+    pub fn analysis_tag(&self) -> &'static str {
+        self.analysis.short_label()
+    }
 }
 
 /// A fixture's answer: the biases it ran at and the panes it drew. Panes
