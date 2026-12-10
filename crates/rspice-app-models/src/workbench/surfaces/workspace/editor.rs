@@ -366,10 +366,12 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, _catalog: &Catal
         + rows.len() as f32 * heights.row
         + 1.0;
     let text_height = match lower {
-        // The text as tall as its lines, up to two fifths of the page; the
-        // table under it runs to the page's foot.
-        Lower::ToTheFoot => (lines * line_height + 16.0)
-            .clamp(4.0 * line_height, (room * 0.42).max(4.0 * line_height)),
+        // The text as tall as its lines and one more, the line the reader
+        // writes next, up to two fifths of the page; the table under it runs
+        // to the page's foot.
+        Lower::ToTheFoot => {
+            ((lines + 1.0) * line_height + 16.0).min((room * 0.42).max(2.0 * line_height + 16.0))
+        }
         Lower::Fitted => (room - fitted.min(room * 0.5)).max(4.0 * line_height),
         Lower::Nothing => room,
     };
@@ -421,27 +423,31 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, _catalog: &Catal
     );
     let mut snapshot = edit.text.clone();
     let read_only = edit.read_only;
-    let output = left_ui
-        .scope_builder(UiBuilder::new().max_rect(text_rect), |ui| {
-            ui.set_min_size(text_rect.size());
-            show_virtual_text_editor(
-                ui,
-                egui::Id::new(("workbench.models.editor.text", &edit.key)),
-                &mut snapshot,
-                !read_only,
-                EditorSyntax::Spice,
-                None,
-                &style,
-                |ui: &Ui, row: &rspice_app_workbench::workbench::text_editor::virtual_text_editor::LayoutRow<'_>, font: FontId| {
-                    let line = row.line();
-                    let _ = ui;
-                    row.shown_part(&line, card_job(&line, font, &c))
-                },
-                |line| problem_lines.contains(&line).then_some(Problem::Failure),
-                |_| None,
-            )
-        })
-        .inner;
+    // The text takes its box and the page goes on under it: the editor's
+    // scroll area keeps a least height of its own, which under a short card
+    // left empty ground between the box and the table.
+    let mut text_ui = left_ui.new_child(UiBuilder::new().max_rect(text_rect));
+    text_ui.set_clip_rect(text_rect.intersect(left_ui.clip_rect()));
+    text_ui.set_min_size(text_rect.size());
+    let output = show_virtual_text_editor(
+        &mut text_ui,
+        egui::Id::new(("workbench.models.editor.text", &edit.key)),
+        &mut snapshot,
+        !read_only,
+        EditorSyntax::Spice,
+        None,
+        &style,
+        |ui: &Ui,
+         row: &rspice_app_workbench::workbench::text_editor::virtual_text_editor::LayoutRow<'_>,
+         font: FontId| {
+            let line = row.line();
+            let _ = ui;
+            row.shown_part(&line, card_job(&line, font, &c))
+        },
+        |line| problem_lines.contains(&line).then_some(Problem::Failure),
+        |_| None,
+    );
+    left_ui.advance_cursor_after_rect(text_rect);
     if output.changed {
         let before = edit.text.to_string();
         edit.undo.push(before);
