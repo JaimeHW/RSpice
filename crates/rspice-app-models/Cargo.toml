@@ -23,6 +23,7 @@ rspice-app-runs.workspace = true
 rspice-app-workbench.workspace = true
 rspice-vocabulary.workspace = true
 rspice-ui-kit = { workspace = true, features = ["plot"] }
+rspice-results-ui.workspace = true
 rspice-schematic-editor.workspace = true
 rspice-model-library.workspace = true
 rspice-formats = { workspace = true, features = ["result-csv"] }

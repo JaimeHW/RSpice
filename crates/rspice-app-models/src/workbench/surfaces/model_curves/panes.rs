@@ -1,41 +1,48 @@
-//! The panes of an answer: for each plot the bench draws, a legend on a row
-//! of its own and the plot under it, in the look every Results plot has.
+//! The panes of an answer: for each plot the bench draws, the legend row a
+//! Results pane names its curves on, and the plot under it.
 //! A curve the engine could not solve is said in the plot, where it would
 //! have been drawn; datasheet points are drawn over the curve they plot,
 //! with how far the curve lies from them.
 
-use egui::{Color32, Pos2, Rect, Sense, Stroke, Ui, UiBuilder, pos2, vec2};
+use std::collections::BTreeSet;
+
+use egui::{Color32, Pos2, Sense, Stroke, Ui, UiBuilder, pos2, vec2};
+use rspice_results_ui::waves::header::{LegendCurve, curve_legend_row};
 use rspice_simulation::model_curves::{
     Curve, CurveAxis, CurveData, CurvePane, CurveSet, DatasheetPoints, fit_error_percent,
 };
 use rspice_ui_kit::plot::{
-    self, Axis, DecimationCache, InteractionMode, PlotSpec, ReadoutRow, Trace, XScale, fmt_reading,
+    self, Axis, DecimationCache, InteractionMode, PlotSpec, ReadoutRow, Trace, TraceLook,
+    TraceMarkerShape, XScale, fmt_reading,
 };
 
 use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
 
-/// The legend row's height.
-const LEGEND_H: f32 = 22.0;
-/// A legend swatch's length.
-const SWATCH_W: f32 = 14.0;
 /// The figures a reading is given to.
 const DIGITS: usize = 4;
 /// The radius of a datasheet point's ring.
 const POINT_R: f32 = 3.0;
 
-/// One curve of a pane as it is drawn: its words, its ink, its values or
-/// why it has none.
+/// One curve of a pane as it is drawn: its words, its ink, its place in
+/// the palette, its values or why it has none.
 struct Drawn<'a> {
     label: String,
     ink: Color32,
+    /// The palette slot its ink was taken from, which keeps its look while
+    /// others are hidden.
+    slot: usize,
     /// The dash that tells its temperature from the others'; `None` draws
     /// it solid.
     dash: Option<usize>,
     curve: &'a Curve,
 }
 
-/// Every pane of `set`, sharing the room left in `ui` equally.
+/// Every pane of `set`, sharing the room left in `ui` equally. A pane's
+/// legend row starts with its analysis' tag where the pane above is of
+/// another analysis, as a strip's first pane does in Results. The panes share
+/// one X axis, as the panes of a Results strip do: its row stands once, under
+/// the last pane, which takes what is left of the room down to the dock.
 pub(super) fn show_panes(ui: &mut Ui, set: &CurveSet, datasheet: &[DatasheetPoints]) {
     let mut temperatures = set
         .panes
@@ -53,32 +60,72 @@ pub(super) fn show_panes(ui: &mut Ui, set: &CurveSet, datasheet: &[DatasheetPoin
     // Where nothing drew, each cause is said once, not once a pane.
     let curves = set.panes.iter().flat_map(|pane| &pane.curves);
     if curves.clone().next().is_some() && curves.clone().all(|curve| curve.outcome.is_err()) {
-        message(
-            ui,
-            &causes(curves).join(
-                "
-",
-            ),
-            true,
-        );
+        message(ui, &causes(curves).join("\n"), true);
         return;
     }
-    let count = set.panes.len().max(1) as f32;
-    let height = (ui.available_height() / count).floor();
+    let x_span = span(
+        set.panes
+            .iter()
+            .flat_map(|pane| &pane.curves)
+            .filter_map(|curve| curve.outcome.as_ref().ok())
+            .flat_map(|data| data.x.iter().copied())
+            .chain(
+                datasheet
+                    .iter()
+                    .filter(|points| points.fixture == set.fixture)
+                    .flat_map(|points| points.x.iter().copied()),
+            ),
+        set.panes.first().is_some_and(|pane| pane.x.log),
+    );
+    let count = set.panes.len().max(1);
+    let room = ui.available_height();
+    let ruler = if count > 1 {
+        plot::X_AXIS_ROW_HEIGHT
+    } else {
+        0.0
+    };
+    let height = ((room - ruler) / count as f32).floor();
     for (index, pane) in set.panes.iter().enumerate() {
         let sheet = datasheet
             .iter()
             .filter(|points| points.fixture == set.fixture && points.pane == index)
             .collect::<Vec<_>>();
+        let last = index + 1 == set.panes.len();
+        let height = if last {
+            room - height * index as f32
+        } else {
+            height
+        };
         let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
+        // Each pane its own id, so the controls of the panes' legend rows
+        // stay apart.
         let mut child = ui.new_child(
             UiBuilder::new()
+                .id_salt(("curve-pane", index))
                 .max_rect(rect)
                 .layout(egui::Layout::top_down(egui::Align::Min)),
         );
         child.set_clip_rect(ui.clip_rect().intersect(rect));
-        show_pane(&mut child, pane, &sheet, several_temperatures);
+        let tag = (index == 0 || set.panes[index - 1].analysis != pane.analysis)
+            .then(|| pane.analysis_tag());
+        let place = Place {
+            tag,
+            hidden: egui::Id::new(("workbench.models.curves.hidden", set.fixture, index)),
+            x_span,
+            x_row: last,
+        };
+        show_pane(&mut child, pane, &sheet, several_temperatures, place);
     }
+}
+
+/// Where a pane stands among its answer's panes: the tag its legend row
+/// starts with, where the curves the reader hid in it are kept, the X span
+/// the panes share and whether it carries their X row.
+struct Place<'a> {
+    tag: Option<&'a str>,
+    hidden: egui::Id,
+    x_span: (f64, f64),
+    x_row: bool,
 }
 
 /// What a curve is called in its legend: the quantity it plots where the
@@ -107,8 +154,14 @@ fn show_pane(
     pane: &CurvePane,
     sheet: &[&DatasheetPoints],
     several_temperatures: bool,
+    place: Place<'_>,
 ) {
     let t = Tokens::get(ui.ctx());
+    // The curves the reader hid, by their legend words.
+    let mut hidden = ui
+        .ctx()
+        .data(|data| data.get_temp::<BTreeSet<String>>(place.hidden))
+        .unwrap_or_default();
     // A curve's colour follows its series and step; its temperature is told
     // by its dash, so a family at three temperatures reads as three dashes
     // of each colour, not nine colours.
@@ -150,6 +203,7 @@ fn show_pane(
                 } else {
                     t.color.err
                 },
+                slot: at,
                 dash,
                 curve,
             }
@@ -166,33 +220,97 @@ fn show_pane(
             ))
         })
         .collect::<Vec<_>>();
-    legend(ui, &drawn, sheet, &fits);
+    // Each curve as the plot draws it, so its swatch is the curve.
+    fn trace<'a>(drawn: &Drawn<'_>, data: &'a CurveData) -> Trace<'a> {
+        let trace = Trace::new(&data.x, &data.y, drawn.ink).palette_slot(drawn.slot);
+        match drawn.dash {
+            Some(dash) => trace.dash_style(dash),
+            None => trace,
+        }
+    }
+    let solid = TraceLook {
+        dash: None,
+        marker: None,
+    };
+    let mut names = drawn
+        .iter()
+        .map(|drawn| {
+            if drawn.curve.outcome.is_ok() {
+                drawn.label.clone()
+            } else {
+                format!("{} \u{2014} not drawn", drawn.label)
+            }
+        })
+        .collect::<Vec<_>>();
+    names.extend(fits.iter().take(sheet.len()).map(|fit| match fit {
+        Some((_, error)) => format!("Datasheet \u{b7} fit {error:.1} %"),
+        None => "Datasheet".to_owned(),
+    }));
+    let mut entries = drawn
+        .iter()
+        .zip(&names)
+        .enumerate()
+        .map(|(at, (this, name))| LegendCurve {
+            name,
+            color: this.ink,
+            look: this.curve.outcome.as_ref().map_or(solid, |data| {
+                trace(this, data).look(this.slot, t.color_safe_traces)
+            }),
+            // A family's members stand closer together than the families.
+            member: at > 0 && drawn[at - 1].curve.label.series == this.curve.label.series,
+            visible: !hidden.contains(&this.label),
+        })
+        .collect::<Vec<_>>();
+    entries.extend(
+        fits.iter()
+            .take(sheet.len())
+            .zip(&names[drawn.len()..])
+            .map(|(fit, name)| LegendCurve {
+                name,
+                color: fit.map_or(t.color.text, |(ink, _)| ink),
+                look: TraceLook {
+                    dash: None,
+                    marker: Some(TraceMarkerShape::Circle),
+                },
+                member: false,
+                visible: true,
+            }),
+    );
+    if let Some(pressed) = curve_legend_row(ui, place.tag, &entries)
+        && let Some(drawn) = drawn.get(pressed)
+        && drawn.curve.outcome.is_ok()
+    {
+        if !hidden.remove(&drawn.label) {
+            hidden.insert(drawn.label.clone());
+        }
+        ui.ctx()
+            .data_mut(|data| data.insert_temp(place.hidden, hidden.clone()));
+    }
 
-    let data = drawn
+    // The axes span every curve that drew, so hiding one moves none of them.
+    let solved = drawn
         .iter()
         .filter_map(|drawn| drawn.curve.outcome.as_ref().ok().map(|data| (drawn, data)))
         .collect::<Vec<_>>();
+    let data = solved
+        .iter()
+        .copied()
+        .filter(|(drawn, _)| !hidden.contains(&drawn.label))
+        .collect::<Vec<_>>();
     // A pane none of whose curves drew has no axes to draw: it says why.
-    if data.is_empty() {
+    if solved.is_empty() {
         message(
             ui,
-            &causes(drawn.iter().map(|drawn| drawn.curve)).join(
-                "
-",
-            ),
+            &causes(drawn.iter().map(|drawn| drawn.curve)).join("\n"),
             true,
         );
         return;
     }
-    let xs = data
-        .iter()
-        .flat_map(|(_, data)| data.x.iter().copied())
-        .chain(sheet.iter().flat_map(|points| points.x.iter().copied()));
-    let ys = data
+    let ys = solved
         .iter()
         .flat_map(|(_, data)| data.y.iter().copied())
         .chain(sheet.iter().flat_map(|points| points.y.iter().copied()));
-    let x_axis = axis(&pane.x, span(xs, pane.x.log), false);
+    let x_axis = axis(&pane.x, place.x_span, false);
     let y_axis = axis(&pane.y, span(ys, pane.y.log), true);
     let x_scale = if pane.x.log {
         XScale::Log10
@@ -201,15 +319,14 @@ fn show_pane(
     };
     let name = format!("{} against {}", pane.y.quantity, pane.x.quantity);
     let mut spec = PlotSpec::new(x_axis, x_scale, y_axis).accessible_name(&name);
+    if !place.x_row {
+        spec = spec.without_x_axis_chrome();
+    }
     if pane.y.log {
         spec = spec.with_log_y();
     }
     for (drawn, data) in &data {
-        let trace = Trace::new(&data.x, &data.y, drawn.ink);
-        spec.traces.push(match drawn.dash {
-            Some(dash) => trace.dash_style(dash),
-            None => trace,
-        });
+        spec.traces.push(trace(drawn, data));
     }
     let failures = drawn
         .iter()
@@ -380,108 +497,6 @@ fn axis(axis: &CurveAxis, span: (f64, f64), value: bool) -> Axis {
     built.with_label(axis.quantity.clone())
 }
 
-/// The legend: each curve's swatch and words, then the datasheet's, from
-/// the pane's inset, on as many rows as they need.
-fn legend(
-    ui: &mut Ui,
-    drawn: &[Drawn<'_>],
-    sheet: &[&DatasheetPoints],
-    fits: &[Option<(Color32, f64)>],
-) {
-    let t = Tokens::get(ui.ctx());
-    let font = theme::mono(tokens::FS_0, FontWeight::Regular);
-    let mut entries = drawn
-        .iter()
-        .map(|drawn| {
-            let words = if drawn.curve.outcome.is_ok() {
-                drawn.label.clone()
-            } else {
-                format!("{} \u{2014} not drawn", drawn.label)
-            };
-            (Swatch::Line(drawn.ink, drawn.dash), words)
-        })
-        .collect::<Vec<_>>();
-    for fit in fits.iter().take(sheet.len()) {
-        let ink = fit.map_or(t.color.text, |(ink, _)| ink);
-        let words = match fit {
-            Some((_, error)) => format!("Datasheet · fit {error:.1} %"),
-            None => "Datasheet".to_owned(),
-        };
-        entries.push((Swatch::Ring(ink), words));
-    }
-    let width = ui.available_width();
-    let galleys = entries
-        .into_iter()
-        .map(|(swatch, words)| {
-            (
-                swatch,
-                ui.painter()
-                    .layout_no_wrap(words, font.clone(), t.color.text_dim),
-            )
-        })
-        .collect::<Vec<_>>();
-    // Each entry where it stands: its row and its left edge.
-    let mut placed = Vec::with_capacity(galleys.len());
-    let (mut x, mut row) = (8.0, 0usize);
-    for (_, galley) in &galleys {
-        let entry = SWATCH_W + 4.0 + galley.size().x;
-        if x > 8.0 && x + entry > width - 8.0 {
-            x = 8.0;
-            row += 1;
-        }
-        placed.push((row, x));
-        x += entry + 12.0;
-    }
-    let rows = row + 1;
-    let (rect, _) = ui.allocate_exact_size(vec2(width, LEGEND_H * rows as f32), Sense::hover());
-    let painter = ui.painter().with_clip_rect(rect);
-    for ((swatch, galley), (row, x)) in galleys.into_iter().zip(placed) {
-        let middle = rect.top() + LEGEND_H * (row as f32 + 0.5);
-        let left = rect.left() + x;
-        swatch.paint(
-            &painter,
-            Rect::from_min_size(pos2(left, middle - 4.0), vec2(SWATCH_W, 8.0)),
-        );
-        let at = pos2(left + SWATCH_W + 4.0, middle - galley.size().y * 0.5);
-        painter.galley(at, galley, t.color.text_dim);
-    }
-}
-
-/// What a legend entry's swatch draws.
-#[derive(Debug, Clone, Copy)]
-enum Swatch {
-    /// A curve's line, dashed as its curve is.
-    Line(Color32, Option<usize>),
-    /// A datasheet point's ring.
-    Ring(Color32),
-}
-
-impl Swatch {
-    fn paint(self, painter: &egui::Painter, rect: Rect) {
-        match self {
-            Self::Line(ink, None) => {
-                painter.hline(rect.x_range(), rect.center().y, Stroke::new(1.8, ink));
-            }
-            Self::Line(ink, Some(dash)) => {
-                let (on, off) = if dash % 2 == 1 {
-                    (4.0, 3.0)
-                } else {
-                    (1.5, 2.5)
-                };
-                let mut x = rect.left();
-                while x < rect.right() {
-                    let end = (x + on).min(rect.right());
-                    painter.hline(x..=end, rect.center().y, Stroke::new(1.8, ink));
-                    x = end + off;
-                }
-            }
-            Self::Ring(ink) => {
-                painter.circle_stroke(rect.center(), POINT_R, Stroke::new(1.2, ink));
-            }
-        }
-    }
-}
-
 /// Why `curves` were not drawn, each cause once.
 fn causes<'a>(curves: impl Iterator<Item = &'a Curve>) -> Vec<String> {
     let mut causes = Vec::new();
@@ -504,7 +519,8 @@ fn plain_cause(cause: &str) -> String {
         && cause.contains("has not been defined")
     {
         return format!(
-            "This part uses a subcircuit, {name}, that none of the project's model files \n             defines. Add the file that holds {name} to draw its curves."
+            "This part uses a subcircuit, {name}, that none of the project's model files \
+             defines. Add the file that holds {name} to draw its curves."
         );
     }
     let mut said = cause;

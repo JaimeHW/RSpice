@@ -344,9 +344,10 @@ pub fn show_model_curves(ui: &mut Ui, subject: &CurveSubject, state: &mut ModelC
         }
         return;
     }
-    // The panes stand clear of the pane's edges, on the ground every plot
-    // in Results stands on; where no curve drew there is no plot, and the
-    // reason stands on the pane's own ground.
+    // The panes run to the column's edges and down to the dock under it,
+    // as a Results plot does, on the ground every plot in Results stands on;
+    // where no curve drew there is no plot, and the reason stands on the
+    // pane's own ground.
     let plotted = drawn.as_deref().is_some_and(|answer| {
         answer.as_ref().is_ok_and(|set| {
             set.panes
@@ -360,21 +361,14 @@ pub fn show_model_curves(ui: &mut Ui, subject: &CurveSubject, state: &mut ModelC
         ui.painter()
             .rect_filled(ui.available_rect_before_wrap(), 0.0, t.color.canvas_bg);
     }
-    egui::Frame::NONE
-        .inner_margin(egui::Margin {
-            left: 0,
-            right: 12,
-            top: 4,
-            bottom: 8,
-        })
-        .show(ui, |ui| {
-            ui.set_min_size(ui.available_size());
-            match drawn.as_deref() {
-                Some(Ok(set)) => panes::show_panes(ui, set, &subject.datasheet),
-                Some(Err(error)) => panes::message(ui, &error.to_string(), false),
-                None => panes::message(ui, "Solving the curves.", false),
-            }
-        });
+    ui.scope(|ui| {
+        ui.set_min_size(ui.available_size());
+        match drawn.as_deref() {
+            Some(Ok(set)) => panes::show_panes(ui, set, &subject.datasheet),
+            Some(Err(error)) => panes::message(ui, &error.to_string(), false),
+            None => panes::message(ui, "Solving the curves.", false),
+        }
+    });
 }
 
 /// What the reader did in the bench band.

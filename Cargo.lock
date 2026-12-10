@@ -5345,6 +5345,7 @@ dependencies = [
  "rspice-formats",
  "rspice-model-library",
  "rspice-project",
+ "rspice-results-ui",
  "rspice-schematic-editor",
  "rspice-simulation",
  "rspice-simulation-contract",

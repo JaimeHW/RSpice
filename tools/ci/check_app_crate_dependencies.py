@@ -118,11 +118,12 @@ ALLOWED: dict[str, set[str]] = {
     # tier whose controller prepares the netlists it inspects, the workbench
     # framework it registers with, and the model library, simulation, format,
     # schematic and painting crates its workspace, editor and qualification
-    # are built on.
+    # are built on, Results' among them, whose legend row names its curves.
     "rspice-app-models": {
         "rspice-app-state", "rspice-app-services", "rspice-app-runs", "rspice-app-workbench",
         "rspice-model-library", "rspice-simulation", "rspice-simulation-contract",
-        "rspice-formats", "rspice-schematic-editor", "rspice-ui-kit", "rspice-vocabulary",
+        "rspice-formats", "rspice-schematic-editor", "rspice-results-ui", "rspice-ui-kit",
+        "rspice-vocabulary",
     },
     # The simulate feature: the persisted model, the platform services, the run
     # tier it plans, queues and watches runs through, the workbench framework it
