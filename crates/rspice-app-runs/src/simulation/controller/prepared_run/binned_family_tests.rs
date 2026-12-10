@@ -190,6 +190,30 @@ fn a_length_no_bin_holds_is_refused_when_the_run_is_prepared() {
     fs::remove_dir_all(directory).expect("remove the fixture");
 }
 
+/// The bin the model browser names for a size, read off the library's cards,
+/// is the bin the run runs at that size, on the edge two bins share too.
+#[test]
+fn the_librarys_bin_for_a_size_is_the_one_the_run_runs() {
+    for (length, metres) in [("0.5u", 0.5e-6), ("1u", 1e-6), ("2u", 2e-6)] {
+        let (state, directory) =
+            inverter_naming_the_family(&format!("edge-{length}"), length, false);
+        let library = state
+            .model
+            .model_library_manager
+            .get_library("kit")
+            .expect("the kit is read");
+        let named = library
+            .bin_family("nch")
+            .expect("the kit's family")
+            .selected(Some(metres), Some(1e-6))
+            .expect("a bin holds the size")
+            .name
+            .to_ascii_lowercase();
+        assert_eq!(pull_down_bin(&prepared_deck(&state)), named, "L = {length}");
+        fs::remove_dir_all(directory).expect("remove the fixture");
+    }
+}
+
 /// A family a project model file holds reaches a part that names no file
 /// through the lookup. The inspected design deck and File ▸ Export ▸ Netlist
 /// carry the bins the run reads, so the bin the engine picks over each is the
@@ -213,4 +237,59 @@ fn the_inspected_and_exported_decks_carry_the_bins_the_run_reads() {
         assert_eq!(pull_down_bin(deck), "nch.2", "{route}");
     }
     fs::remove_dir_all(directory).expect("remove the fixture");
+}
+
+/// The design's bins, read back to the inverter's sheet: the pull-down runs
+/// the bin its length selects, with that bin's window, the pull-up's model
+/// is not binned, and a length no bin holds is a gap naming the bin nearest
+/// to it.
+#[test]
+fn the_design_bins_name_the_bin_each_drawn_transistor_runs() {
+    use crate::workbench::model_bins::{DesignBins, InstanceBin};
+    use rspice_vocabulary::hierarchy_path::InstancePath;
+
+    let bins_of = |length: &str| {
+        let (state, directory) =
+            inverter_naming_the_family(&format!("design-{length}"), length, false);
+        let bins = DesignBins::of(&state.model).expect("the design's bins are inspected");
+        let sheet = state.model.workspace.content.active_schematic_reference();
+        let component = |kind: ComponentType| {
+            state
+                .model
+                .schematic
+                .document()
+                .components
+                .iter()
+                .find(|component| component.kind == kind)
+                .expect("the inverter draws it")
+                .clone()
+        };
+        let at_root = InstancePath::root();
+        let found = |kind| {
+            bins.component(&sheet, Some(&at_root), &component(kind))
+                .into_iter()
+                .map(|(path, bin)| (path.clone(), bin.clone()))
+                .collect::<Vec<_>>()
+        };
+        let found = (found(ComponentType::Nmos), found(ComponentType::Pmos));
+        fs::remove_dir_all(directory).expect("remove the fixture");
+        found
+    };
+
+    let (pull_down, pull_up) = bins_of("2u");
+    assert!(pull_up.is_empty(), "{pull_up:?}");
+    let [(path, InstanceBin::Runs(card))] = pull_down.as_slice() else {
+        panic!("the pull-down runs one bin: {pull_down:?}");
+    };
+    assert!(path.is_root());
+    assert!(card.model.eq_ignore_ascii_case("nch.2"), "{card:?}");
+    assert_eq!(card.geometry.length.min, Some(1e-6));
+    assert_eq!(card.geometry.length.max, Some(10e-6));
+
+    let (pull_down, _) = bins_of("25u");
+    let [(_, InstanceBin::Outside(gap))] = pull_down.as_slice() else {
+        panic!("the pull-down is outside every bin: {pull_down:?}");
+    };
+    assert!(gap.nearest.model.eq_ignore_ascii_case("nch.2"), "{gap:?}");
+    assert_eq!(gap.length, Some(25e-6));
 }

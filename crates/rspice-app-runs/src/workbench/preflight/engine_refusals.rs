@@ -41,6 +41,16 @@ const QUASI_PERIODIC_TONE_CHECK: &str = "Quasi-periodic tones";
 /// How many refused tasks a finding names before it counts the rest.
 const QUOTED_TASK_LIMIT: usize = 4;
 
+/// Whether a finding's rule code is this check's refusal of a transistor no
+/// bin holds, whichever producer's family the store files it under.
+pub(crate) fn is_uncovered_bin_code(code: &str) -> bool {
+    code.ends_with(
+        &rspice_app_state::workbench::app_state::diagnostic_store::producers::screaming_code(
+            "", BIN_CHECK,
+        ),
+    )
+}
+
 /// One blocker per object each refusal names.
 pub(super) fn engine_refusal_issues(
     model: &Model,
