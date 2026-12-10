@@ -231,17 +231,28 @@ fn paint_hang(ui: &Ui, (rect, clip): (Rect, Rect), (from, to): (f32, f32), more:
     painter.hline(x..=to - HANG_AIR, middle, stroke);
 }
 
+/// The face `cell`'s words are set in at `size`: mono or sans, semibold
+/// where the cell is strong.
+fn cell_font(cell: &Cell, size: f32) -> egui::FontId {
+    let weight = if cell.strong {
+        FontWeight::SemiBold
+    } else {
+        FontWeight::Regular
+    };
+    if cell.mono {
+        theme::mono(size, weight)
+    } else {
+        theme::sans(size, weight)
+    }
+}
+
 /// The width `cell` shows whole in between two columns, as its row lays it
 /// out: its icon, its words behind any problem mark, its suffix, its state
 /// with the gap before it, then its unsaved dot and trailing mark, inside a
 /// cell's padding. A state is given at most half the cell, so a cell whose
 /// state outweighs its words is as wide as twice its state.
 pub(super) fn whole_width(ui: &Ui, cell: &Cell, size: f32) -> f32 {
-    let font = if cell.mono {
-        theme::mono(size, FontWeight::Regular)
-    } else {
-        theme::sans(size, FontWeight::Regular)
-    };
+    let font = cell_font(cell, size);
     let width = |text: String| {
         ui.painter()
             .layout_no_wrap(text, font.clone(), egui::Color32::PLACEHOLDER)
@@ -728,11 +739,7 @@ impl DataTable<'_> {
             } else {
                 tokens::FS_0
             };
-            let font = if cell.mono {
-                theme::mono(size, FontWeight::Regular)
-            } else {
-                theme::sans(size, FontWeight::Regular)
-            };
+            let font = cell_font(cell, size);
             // A state stands at the right end, left of any trailing mark, as
             // wide as its words up to half the cell; the cell's own words
             // have what it leaves.
@@ -907,6 +914,7 @@ impl DataTable<'_> {
             };
             let (color, problem) = match cell.ink {
                 Ink::Plain | Ink::Toned(Tone::Neutral) => (t.color.text, None),
+                Ink::Secondary => (t.color.text_dim, None),
                 Ink::Faint => (t.color.text_faint, None),
                 Ink::Toned(Tone::Caution) => (t.color.warn, None),
                 Ink::Toned(Tone::Error) => (t.color.err, None),

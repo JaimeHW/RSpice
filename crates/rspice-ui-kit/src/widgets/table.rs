@@ -563,6 +563,9 @@ impl Tone {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Ink {
     Plain,
+    /// The secondary register, a step below the primary text: what a row
+    /// says about the thing it names, or a unit in a column of its own.
+    Secondary,
     /// The metadata register: a value the run does not hold.
     Faint,
     Toned(Tone),
@@ -660,6 +663,9 @@ pub struct Cell {
     runs: Vec<TextRun>,
     /// The row names something switched off: its words are faint.
     dimmed: bool,
+    /// The words are set in semibold: a value the row sets, among rows
+    /// that leave theirs at a default.
+    strong: bool,
     /// A meter under the words: how much of its limit the value uses, from
     /// none to all of it, in its tone.
     meter: Option<(f32, Tone)>,
@@ -751,6 +757,7 @@ impl Cell {
             prefix_slot: false,
             runs: Vec::new(),
             dimmed: false,
+            strong: false,
             meter: None,
             progress: None,
             painting: None,
@@ -820,6 +827,24 @@ impl Cell {
     /// A row is dimmed by dimming each of its cells.
     pub fn dimmed(mut self) -> Self {
         self.dimmed = true;
+        self
+    }
+
+    /// The same words in the secondary register, a step below the primary
+    /// text and above the faint one: what a row says about the thing it
+    /// names, such as what kind of part it is, or a unit in a column of its
+    /// own. Only plain words change; a judged or marked cell keeps its ink.
+    pub fn secondary(mut self) -> Self {
+        if self.ink == Ink::Plain {
+            self.ink = Ink::Secondary;
+        }
+        self
+    }
+
+    /// The same words in semibold: a value the row sets, which stands out
+    /// from the values other rows leave at their defaults.
+    pub fn strong(mut self) -> Self {
+        self.strong = true;
         self
     }
 
