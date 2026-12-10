@@ -35,8 +35,8 @@ use crate::panels::{PANEL_INSET, elide_at_words};
 use crate::theme::{self, FontWeight};
 use crate::tokens::{self, Tokens};
 use crate::widgets::{
-    PROBLEM_MARK_ADVANCE, PROBLEM_MARK_SIDE, Problem, paint_problem_mark, search_field, select,
-    select_width,
+    PROBLEM_MARK_ADVANCE, PROBLEM_MARK_SIDE, Problem, compact_height, paint_problem_mark,
+    search_field, select, select_width,
 };
 
 /// The gap between two controls, and between the last control and the report.
@@ -59,6 +59,20 @@ pub fn page_bar_height(ui: &Ui) -> f32 {
     t.metrics.ctl_h + 2.0 * t.metrics.bar_pad + RULE
 }
 
+/// A compact page bar's height: one row of the design's row height, its last
+/// point the rule, as a dock's toolbar is, so the compact controls on it keep
+/// an equal gap above and below. A touch shell gives nothing up: there it is
+/// a page bar's height.
+#[must_use]
+pub fn compact_page_bar_height(ui: &Ui) -> f32 {
+    let t = Tokens::get(ui.ctx());
+    if t.metrics.is_touch() {
+        page_bar_height(ui)
+    } else {
+        t.metrics.row_h
+    }
+}
+
 /// A page's bar: its title, its filter and its controls, and what it
 /// reports at the right end.
 #[derive(Debug, Default)]
@@ -70,6 +84,8 @@ pub struct PageBar<'a> {
     /// The report's shorter forms, when it is a fact that stands whole or
     /// not at all.
     shorter: Option<Vec<String>>,
+    /// The bar stands one row tall, its controls at the compact height.
+    compact: bool,
 }
 
 impl<'a> PageBar<'a> {
@@ -81,7 +97,17 @@ impl<'a> PageBar<'a> {
             filter: None,
             report: None,
             shorter: None,
+            compact: false,
         }
+    }
+
+    /// Stand the bar one row of the design's row height tall, every control
+    /// on it at the compact height, as a dock's toolbar stands: for a page
+    /// whose bars and bands keep that one height.
+    #[must_use]
+    pub fn compact(mut self) -> Self {
+        self.compact = true;
+        self
     }
 
     /// The bar's title, first at its left: what the band over a table
@@ -168,7 +194,15 @@ impl<'a> PageBar<'a> {
             .intersect(ui.clip_rect())
             .width()
             .max(1.0);
-        let (rect, _) = ui.allocate_exact_size(vec2(width, page_bar_height(ui)), Sense::hover());
+        let height = if self.compact {
+            compact_page_bar_height(ui)
+        } else {
+            page_bar_height(ui)
+        };
+        // The height every control on a compact bar stands at: a standard
+        // kit control takes its height from the row it stands in.
+        let control = self.compact.then(|| compact_height(&t.metrics));
+        let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
         ui.painter().rect_filled(rect, 0.0, t.color.bg_panel);
         ui.painter().hline(
             rect.x_range(),
@@ -189,7 +223,9 @@ impl<'a> PageBar<'a> {
         // reads.
         let end_width = match (held, end.is_some()) {
             (Some(held), true) => held,
-            (None, true) => end.take().map_or(0.0, |end| lay_end(ui, bar, inner, end)),
+            (None, true) => end
+                .take()
+                .map_or(0.0, |end| lay_end(ui, bar, inner, control, end)),
             (_, false) => 0.0,
         };
         let controls_end = if end_width > 0.0 {
@@ -208,12 +244,16 @@ impl<'a> PageBar<'a> {
         );
         row.set_clip_rect(inner.intersect(ui.clip_rect()));
         row.spacing_mut().item_spacing.x = PAGE_BAR_GAP;
+        if let Some(control) = control {
+            row.spacing_mut().interact_size.y = control;
+        }
         let Self {
             title,
             count,
             filter,
             report,
             shorter,
+            compact: _,
         } = self;
         if let Some(title) = title {
             row.label(
@@ -234,7 +274,7 @@ impl<'a> PageBar<'a> {
         }
         let shown = controls(&mut row);
         if let Some(end) = end {
-            let drawn = lay_end(ui, bar, inner, end);
+            let drawn = lay_end(ui, bar, inner, control, end);
             if (drawn - end_width).abs() > 0.5 {
                 // The end changed width since it was measured: where the
                 // controls reached under it, the bar is laid out again
@@ -261,9 +301,16 @@ impl<'a> PageBar<'a> {
     }
 }
 
-/// Lay a bar's `end` at the right of `inner`, right to left, and keep its
-/// width for the frames after. Returns that width.
-fn lay_end(ui: &mut Ui, bar: Id, inner: Rect, end: impl FnOnce(&mut Ui)) -> f32 {
+/// Lay a bar's `end` at the right of `inner`, right to left, its controls
+/// at `control`'s height where the bar is compact, and keep its width for the
+/// frames after. Returns that width.
+fn lay_end(
+    ui: &mut Ui,
+    bar: Id,
+    inner: Rect,
+    control: Option<f32>,
+    end: impl FnOnce(&mut Ui),
+) -> f32 {
     let mut tail = ui.new_child(
         egui::UiBuilder::new()
             .id(bar.with("end"))
@@ -272,6 +319,9 @@ fn lay_end(ui: &mut Ui, bar: Id, inner: Rect, end: impl FnOnce(&mut Ui)) -> f32 
     );
     tail.set_clip_rect(inner.intersect(ui.clip_rect()));
     tail.spacing_mut().item_spacing.x = PAGE_BAR_GAP;
+    if let Some(control) = control {
+        tail.spacing_mut().interact_size.y = control;
+    }
     end(&mut tail);
     let drawn = tail.min_rect().width();
     ui.ctx()
