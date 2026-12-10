@@ -60,7 +60,7 @@ mod variable_delay;
 use model_resolution::*;
 pub use model_resolution::{
     ModelBinAxisRange, ModelBinCardGeometry, ModelBinCardInspection, ModelBinCoverageGap,
-    ModelBinInspection, ModelBinInstanceInspection, ModelBinSelectionKind,
+    ModelBinDecisions, ModelBinInspection, ModelBinInstanceInspection, ModelBinSelectionKind,
     ResolvedResistorParameters, XYCE_DEFAULT_CAPACITOR_AGE_DEGRADATION,
     validate_native_xyce_ltra_model_contract,
 };
@@ -6526,7 +6526,36 @@ impl Engine {
             &NoAbort,
         )
         .map_err(|error| map_build_parse_error("model-bin hierarchy flattening", error))?;
-        engine.inspect_resolved_model_bins(netlist, flattened)
+        engine.inspect_resolved_model_bins(netlist, flattened, None)
+    }
+
+    /// [`Self::inspect_model_bins`], with each instance no bin card of its
+    /// family covers named as a gap, as [`Self::model_bin_coverage_gaps`]
+    /// names it, rather than refusing every other instance's decision.
+    ///
+    /// One flattening, one resolver: an instance's decision here is the one
+    /// circuit construction makes, and an instance is a gap exactly when
+    /// construction refuses it as uncovered.
+    pub fn inspect_model_bin_decisions(
+        &self,
+        netlist: &Netlist,
+    ) -> Result<ModelBinDecisions, SimulationError> {
+        let engine = self.resolved_for_netlist(netlist);
+        engine.ensure_valid_configuration()?;
+        netlist.params.restart_statistical_stream();
+        let flattened = flatten_netlist_with_models_config_with_abort(
+            netlist,
+            FlattenerConfig {
+                max_depth: engine.config.resource_limits.max_hierarchy_depth,
+                max_elements: engine.config.resource_limits.max_flattened_elements,
+                ..FlattenerConfig::default()
+            },
+            &NoAbort,
+        )
+        .map_err(|error| map_build_parse_error("model-bin hierarchy flattening", error))?;
+        let mut gaps = Vec::new();
+        let inspection = engine.inspect_resolved_model_bins(netlist, flattened, Some(&mut gaps))?;
+        Ok(ModelBinDecisions { inspection, gaps })
     }
 
     /// [`Self::validate_model_bin_contracts`] over `flattened`, the
@@ -6541,16 +6570,19 @@ impl Engine {
         let engine = self.resolved_for_netlist(netlist);
         engine.ensure_valid_configuration()?;
         engine
-            .inspect_resolved_model_bins(netlist, flattened)
+            .inspect_resolved_model_bins(netlist, flattened, None)
             .map(|_| ())
     }
 
     /// The inspection [`Self::inspect_model_bins`] makes once `netlist` is
-    /// flattened, on an engine already resolved for it.
+    /// flattened, on an engine already resolved for it. With `gaps`, an
+    /// instance no card of its family covers is recorded there instead of
+    /// refusing the inspection.
     fn inspect_resolved_model_bins(
         &self,
         netlist: &Netlist,
         mut flattened: crate::netlist::FlattenedNetlist,
+        mut gaps: Option<&mut Vec<ModelBinCoverageGap>>,
     ) -> Result<ModelBinInspection, SimulationError> {
         let engine = self;
         let mut effective_model_netlist;
@@ -6602,6 +6634,18 @@ impl Engine {
             else {
                 continue;
             };
+            if let Some(gaps) = gaps.as_deref_mut()
+                && let Some(gap) = model_bin_coverage_gap(
+                    netlist,
+                    &element.name,
+                    model,
+                    instance_params,
+                    engine.config.temperature,
+                )?
+            {
+                gaps.push(gap);
+                continue;
+            }
             let Some(resolved) = resolve_binned_model_def(
                 netlist,
                 &element.name,
@@ -13171,6 +13215,46 @@ mod tests {
         assert_eq!(gaps[0].nearest.model, "NCH.0");
         assert!(near(gaps[0].nearest.geometry.length.min, 0.28e-6));
         assert!(near(gaps[1].nearest.geometry.width.max, 2.0e-6));
+
+        // The decisions name the same gaps and keep every covered instance's
+        // bin, which the all-or-nothing inspection refuses to report.
+        assert!(engine.inspect_model_bins(&netlist).is_err());
+        let decisions = engine
+            .inspect_model_bin_decisions(&netlist)
+            .expect("well-formed cards inspect");
+        assert_eq!(decisions.gaps, gaps);
+        let decided: Vec<(&str, &str)> = decisions
+            .inspection
+            .instances
+            .iter()
+            .map(|instance| (instance.element.as_str(), instance.selected_model.as_str()))
+            .collect();
+        assert_eq!(decided, [("M2", "NCH.1"), ("M4", "NCH.0")]);
+        assert_eq!(decisions.inspection.cards.len(), 2);
+    }
+
+    /// With every instance covered, the decisions are the inspection.
+    #[test]
+    fn covered_bin_decisions_are_the_inspection() {
+        let deck = "covered binned mosfets\n\
+             V1 d 0 1\n\
+             M1 d d 0 0 NCH W=1u L=0.3u\n\
+             M2 d d 0 0 NCH W=1u L=0.8u\n\
+             .model NCH.0 NMOS LEVEL=1 LMIN=0.28u LMAX=0.5u WMIN=0.5u WMAX=2u VTO=0.4\n\
+             .model NCH.1 NMOS LEVEL=1 LMIN=0.5u LMAX=1.2u WMIN=0.5u WMAX=2u VTO=0.9\n\
+             .end\n";
+        let netlist = Netlist::parse(deck).expect("covered bin deck parses");
+        let engine = Engine::new(SimulationConfig::default());
+        let decisions = engine
+            .inspect_model_bin_decisions(&netlist)
+            .expect("covered cards inspect");
+        assert!(decisions.gaps.is_empty());
+        assert_eq!(
+            decisions.inspection,
+            engine
+                .inspect_model_bins(&netlist)
+                .expect("covered cards inspect")
+        );
     }
 
     /// A Stop raised at any point of the coverage scan ends it there, with no

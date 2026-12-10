@@ -98,6 +98,21 @@ pub struct ModelBinInspection {
     pub instances: Vec<ModelBinInstanceInspection>,
 }
 
+/// The bin every flattened MOS instance of one exact parsed netlist runs as,
+/// and each instance no card of its family covers.
+///
+/// What [`ModelBinInspection`] reports, except that an instance no bin holds
+/// is a gap here, not a refusal of every other instance's decision: a reader
+/// of one instance's bin is told it whatever size the others are drawn at. A
+/// malformed card or an ambiguous family still fails the whole.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ModelBinDecisions {
+    /// Every card, and the decision of every instance a card covers.
+    pub inspection: ModelBinInspection,
+    /// Every instance no card of its family covers.
+    pub gaps: Vec<ModelBinCoverageGap>,
+}
+
 impl ModelBinCardGeometry {
     /// Whether an instance of this geometry selects this card, by the test
     /// circuit construction applies: every bounded axis inclusive at both

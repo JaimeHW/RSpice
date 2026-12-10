@@ -7,7 +7,7 @@ use crate::netlist::model_bin::bin_bound_equal;
 // applies the containment rule without depending on the engine.
 pub use crate::netlist::model_bin::{
     ModelBinAxisRange, ModelBinCardGeometry, ModelBinCardInspection, ModelBinCoverageGap,
-    ModelBinInspection, ModelBinInstanceInspection, ModelBinSelectionKind,
+    ModelBinDecisions, ModelBinInspection, ModelBinInstanceInspection, ModelBinSelectionKind,
 };
 
 /// Explicit cancellation policy shared by model resolution during one build.
