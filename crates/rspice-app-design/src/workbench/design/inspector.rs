@@ -8,6 +8,7 @@
 
 mod annotation;
 pub mod component;
+pub mod model_bin;
 pub mod model_evidence;
 mod selection;
 /// Visible to the workbench so the library browser's own gate can render this

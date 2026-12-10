@@ -1440,6 +1440,11 @@ fn model_binding(
     {
         apply_bound_model_section(cx, component.id, &selected_section);
     }
+    // A transistor that names no model runs its family's defaults, which no
+    // bin divides.
+    if !runs_module && evidence.model.is_some() {
+        super::model_bin::bin_rows(ui, cx, component);
+    }
 }
 
 /// What the Browse beside a model's name is called.
