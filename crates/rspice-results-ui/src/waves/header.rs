@@ -629,16 +629,7 @@ pub fn show_header(
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
         |ui| {
             ui.set_clip_rect(legend_rect);
-            // The entries take the header controls' height, centred on the
-            // band as they are. The theme's control height is taller than
-            // the band, and a row of them grew past it and sat a pixel and a
-            // half below its centre.
-            let side = strip::header_control_side(ui);
-            let spacing = ui.spacing_mut();
-            spacing.item_spacing.x = 3.0;
-            spacing.interact_size.y = side;
-            spacing.button_padding.y = spacing.button_padding.y.min(2.0);
-            spacing.button_padding.x = WORDS_PAD;
+            entry_spacing(ui);
             let fitted = fitted_chips(&chips, legend_rect.width());
             counts.unnamed = entry_count - fitted;
             for (at, chip) in chips.iter().enumerate().take(fitted) {
@@ -1303,6 +1294,210 @@ fn expression_chip(
     });
 }
 
+/// Set `ui` for a row of legend entries. The entries take the header
+/// controls' height, centred on the band as they are. The theme's control
+/// height is taller than the band, and a row of them grew past it and sat a
+/// pixel and a half below its centre.
+fn entry_spacing(ui: &mut Ui) {
+    let side = strip::header_control_side(ui);
+    let spacing = ui.spacing_mut();
+    spacing.item_spacing.x = 3.0;
+    spacing.interact_size.y = side;
+    spacing.button_padding.y = spacing.button_padding.y.min(2.0);
+    spacing.button_padding.x = WORDS_PAD;
+}
+
+/// A legend entry's swatch, `color` drawn as its curve is, `look`: the
+/// stroke and the marker on the row's ground. Pressed, it hides or shows
+/// the curve.
+fn curve_swatch(
+    ui: &mut Ui,
+    color: egui::Color32,
+    look: rspice_ui_kit::plot::TraceLook,
+) -> (egui::Rect, egui::Response) {
+    let (swatch, response) = ui.allocate_exact_size(LEGEND_SWATCH, egui::Sense::click());
+    paint_trace_swatch(
+        ui.painter(),
+        swatch,
+        color,
+        look,
+        Tokens::get(ui.ctx()).color.bg_panel,
+    );
+    (swatch, response)
+}
+
+/// A curve a legend row names that no run's strip holds, such as one a
+/// model's bench draws: its name, its ink and how it is drawn, so its swatch
+/// is the curve.
+pub struct LegendCurve<'a> {
+    pub name: &'a str,
+    pub color: egui::Color32,
+    pub look: rspice_ui_kit::plot::TraceLook,
+    /// Whether it is a member of the family the curve before it is of:
+    /// members stand closer together than the groups around them.
+    pub member: bool,
+    /// Whether the plot draws it. A hidden curve keeps its entry, dimmed,
+    /// where the reader shows it again.
+    pub visible: bool,
+}
+
+/// How much of its ink a hidden curve's swatch keeps.
+const HIDDEN_INK: f32 = 0.38;
+
+/// The legend row of a waves pane, for curves no run's strip holds: the
+/// analysis `tag`, on the first pane of its analysis, then each curve's
+/// swatch and name, as a pane of a run names its curves. Pressing a curve's
+/// swatch or its name hides or shows it: the curve pressed, if one was. The
+/// row names the entries that fit whole; where some do not, it ends in the
+/// control a run's row ends in, whose list names every curve.
+pub fn curve_legend_row(
+    ui: &mut Ui,
+    tag: Option<&str>,
+    curves: &[LegendCurve<'_>],
+) -> Option<usize> {
+    let c = Tokens::get(ui.ctx()).color;
+    let (rect, _) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), WAVE_PANE_HEADER_HEIGHT),
+        egui::Sense::hover(),
+    );
+    ui.painter().rect_filled(rect, 0.0, c.bg_panel);
+    ui.painter().hline(
+        rect.x_range(),
+        rect.bottom() - 0.5,
+        egui::Stroke::new(1.0, c.border),
+    );
+    // Each entry as wide as a run's chip, with the gap before it.
+    let widths = curves
+        .iter()
+        .enumerate()
+        .map(|(at, curve)| {
+            let gap = match (at, curve.member) {
+                (0, _) => 0.0,
+                (_, true) => MEMBER_GAP,
+                (_, false) => GROUP_GAP,
+            };
+            gap + LEGEND_SWATCH.x + LEGEND_GAP + control_width(ui, curve.name) + LEGEND_GAP
+        })
+        .collect::<Vec<_>>();
+    let fitting = |width: f32| {
+        let mut used = 0.0;
+        widths
+            .iter()
+            .position(|entry| {
+                used += entry;
+                used > width
+            })
+            .unwrap_or(widths.len())
+    };
+    let row = strip::header_band(rect);
+    let whole_row = legend_region(row, 0.0);
+    let kind = tag.map(|tag| strip::KindTag::new(ui, tag, None, None));
+    let after_tag = |legend: egui::Rect| match &kind {
+        Some(kind) => legend.with_min_x(
+            (legend.left() + kind.width().min(legend.width()) + TAG_GAP).min(legend.right()),
+        ),
+        None => legend,
+    };
+    let mut counts = trace_list::Counts {
+        total: curves.len(),
+        hidden: 0,
+        unnamed: 0,
+        folded: 0,
+    };
+    let section = (fitting(after_tag(whole_row).width()) < curves.len()).then(|| {
+        let width = trace_list::section_width(ui, &counts);
+        row.with_min_x((row.right() - width).max(row.left()))
+    });
+    let legend = match section {
+        Some(section) => whole_row
+            .with_max_x((section.left() - CONTROL_GAP).clamp(whole_row.left(), whole_row.right())),
+        None => whole_row,
+    };
+    let after = after_tag(legend);
+    if let Some(kind) = kind {
+        let width = kind.width().min(legend.width());
+        let _ = kind.show(ui, legend.with_max_x(legend.left() + width));
+    }
+    let legend = after;
+    let fitted = fitting(legend.width());
+    counts.unnamed = curves.len() - fitted;
+    let mut pressed = None;
+    let mut entries = ui.new_child(
+        egui::UiBuilder::new()
+            .id_salt("curve-legend")
+            .max_rect(legend)
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+    );
+    entries.set_clip_rect(legend.intersect(ui.clip_rect()));
+    // A horizontal row is as tall as the interact height and centres what it
+    // holds in it: the band's, so the entries stand centred.
+    entries.spacing_mut().interact_size.y = legend.height();
+    entries.horizontal(|ui| {
+        entry_spacing(ui);
+        for (at, curve) in curves.iter().enumerate().take(fitted) {
+            if at > 0 {
+                ui.add_space(if curve.member { MEMBER_GAP } else { GROUP_GAP });
+            }
+            if curve_entry(ui, curve) {
+                pressed = Some(at);
+            }
+        }
+    });
+    if let Some(section) = section {
+        let mut control = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt("curve-legend-list")
+                .max_rect(section),
+        );
+        control.set_clip_rect(section.intersect(ui.clip_rect()));
+        let list = trace_list::show_section(&mut control, section, &counts, "Curves of the plot")
+            .on_hover_text(format!("Every curve of the plot: {}", counts.words()));
+        let _ = rspice_ui_kit::widgets::menu_popup(&list)
+            .align(egui::RectAlign::BOTTOM_END)
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .show(|ui| {
+                for (at, curve) in curves.iter().enumerate() {
+                    ui.horizontal(|ui| {
+                        entry_spacing(ui);
+                        if curve_entry(ui, curve) {
+                            pressed = Some(at);
+                        }
+                    });
+                }
+            });
+    }
+    pressed
+}
+
+/// One curve's entry: its swatch, then its name, both dimmed while the
+/// curve is hidden. Whether either was pressed.
+fn curve_entry(ui: &mut Ui, curve: &LegendCurve<'_>) -> bool {
+    let ink = if curve.visible {
+        curve.color
+    } else {
+        curve.color.gamma_multiply(HIDDEN_INK)
+    };
+    let (swatch, toggle) = curve_swatch(ui, ink, curve.look);
+    toggle.widget_info(|| {
+        egui::WidgetInfo::selected(
+            egui::WidgetType::Button,
+            true,
+            curve.visible,
+            format!("Toggle {} visibility", curve.name),
+        )
+    });
+    theme::paint_focus_ring(ui, &toggle, swatch);
+    let toggle = toggle.on_hover_text(if curve.visible {
+        format!("Hide {}", curve.name)
+    } else {
+        format!("Show {}", curve.name)
+    });
+    let words = ui
+        .selectable_label(false, legend_text(ui, curve.name, !curve.visible))
+        .on_hover_text(curve.name);
+    toggle.clicked() || words.clicked()
+}
+
 /// The width a button-like control labelled `label` takes.
 fn control_width(ui: &Ui, label: &str) -> f32 {
     // Measured as egui lays a button out: its label in the widget text font
@@ -1374,13 +1569,10 @@ fn legend_chip(
 ) {
     let t = Tokens::get(ui.ctx());
     let shown = curve_words(&display_name(&trace.name), trace.kind).into_owned();
-    let (swatch, swatch_response) = ui.allocate_exact_size(LEGEND_SWATCH, egui::Sense::click());
-    paint_trace_swatch(
-        ui.painter(),
-        swatch,
+    let (swatch, swatch_response) = curve_swatch(
+        ui,
         trace.color,
         SwatchStyle::of(trace).look(t.color_safe_traces),
-        t.color.bg_panel,
     );
     swatch_response.widget_info(|| {
         egui::WidgetInfo::selected(
