@@ -1,8 +1,9 @@
 //! The right of the parts page: the part in hand, or, with none, the file
-//! the navigator chose, or the project's model files in lookup order.
+//! the navigator chose, or, in a project with no model files, the way to
+//! add some.
 
 use egui::text::{LayoutJob, TextFormat};
-use egui::{Align, Layout, Rect, RichText, ScrollArea, Sense, Stroke, Ui, UiBuilder, pos2, vec2};
+use egui::{Align, Layout, Rect, ScrollArea, Sense, Stroke, Ui, UiBuilder, pos2, vec2};
 
 use crate::state::model_library::LibraryPartKind;
 use crate::ui::theme::{self, FontWeight};
@@ -37,7 +38,7 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalo
                 file_detail(ui, cx, catalog, source);
             }
         }
-        _ => model_files(ui, cx, catalog),
+        _ => no_model_files(ui, cx, catalog),
     }
 }
 
@@ -634,116 +635,34 @@ fn ordinal(order: usize) -> &'static str {
     }
 }
 
-/// The project's model files, first to last as a run reads them.
-fn model_files(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog) {
-    let files = catalog
-        .sources
-        .iter()
-        .filter(|source| source.key != SourceKey::RSpiceLibrary)
-        .collect::<Vec<_>>();
-    if files.is_empty() {
-        let mut add = false;
-        let pad = (ui.available_width() * 0.1).clamp(24.0, 96.0) as i8;
-        egui::Frame::new()
-            .inner_margin(egui::Margin::symmetric(pad, 0))
-            .show(ui, |ui| {
-                empty_state_with_actions(
-                    ui,
-                    WorkbenchIcon::Models,
-                    "No model files yet",
-                    "The parts listed come with RSpice and run at SPICE's defaults. Add a \
-                     vendor's or a foundry's model files to use their parts; they are read \
-                     before RSpice's own.",
-                    |ui| {
-                        add = Button::new("Add model files\u{2026}")
-                            .accent()
-                            .show(ui)
-                            .clicked();
-                    },
-                );
-            });
-        if add {
-            crate::workbench::models::ModelsFeature::add_model_files(cx);
-        }
+/// A project with no model files of its own: what its parts are, and the
+/// way to add a vendor's or a foundry's. A project with some shows them in
+/// the navigator, and the page holds a part.
+fn no_model_files(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog) {
+    if catalog.has_files() {
         return;
     }
-    let t = Tokens::get(ui.ctx());
-    let pad = inset(ui);
-    head(ui, "Model files", false, "", |_| {});
+    let mut add = false;
+    let pad = (ui.available_width() * 0.1).clamp(24.0, 96.0) as i8;
     egui::Frame::new()
-        .inner_margin(egui::Margin {
-            left: pad as i8,
-            right: pad as i8,
-            top: 4,
-            bottom: 12,
-        })
+        .inner_margin(egui::Margin::symmetric(pad, 0))
         .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.label(
-                RichText::new(
-                    "A run looks each model name up in this order and reads the first copy it \
-                     finds, so a file higher in the list wins over the RSpice library.",
-                )
-                .font(theme::sans(tokens::FS_1, FontWeight::Regular))
-                .color(t.color.text_dim),
+            empty_state_with_actions(
+                ui,
+                WorkbenchIcon::Models,
+                "No model files yet",
+                "The parts listed come with RSpice and run at SPICE's defaults. Add a \
+                 vendor's or a foundry's model files to use their parts; they are read \
+                 before RSpice's own.",
+                |ui| {
+                    add = Button::new("Add model files\u{2026}")
+                        .accent()
+                        .show(ui)
+                        .clicked();
+                },
             );
         });
-    ui.painter()
-        .rect_filled(ui.available_rect_before_wrap(), 0.0, t.color.bg_app);
-    let columns = [
-        Column::number("#", 28.0),
-        Column::reading("File", 140.0),
-        Column::words("Kept", 110.0),
-        Column::number("Parts", 52.0),
-        Column::number("Used", 48.0),
-    ];
-    let rows = &catalog.sources;
-    let keys = rows
-        .iter()
-        .map(|source| RowKey::Text(source.name.clone()))
-        .collect::<Vec<_>>();
-    let response = DataTable::new("workbench.models.files", &columns, rows.len())
-        .state(&mut cx.state.workspace.files_table)
-        .keys(&keys)
-        .standard_rows()
-        .max_height(ui.available_height())
-        .show(ui, |index| {
-            let Some(source) = rows.get(index) else {
-                return Vec::new();
-            };
-            let mut name = Cell::text(&source.name);
-            match source.status {
-                FileStatus::Found => {}
-                FileStatus::Changed => name = name.state("changed on disk", Some(Problem::Warning)),
-                FileStatus::Missing => name = name.state("missing", Some(Problem::Failure)),
-            }
-            vec![
-                Cell::number(
-                    source
-                        .order
-                        .map_or_else(String::new, |order| order.to_string()),
-                )
-                .secondary(),
-                name,
-                Cell::text(match source.kept {
-                    Kept::Project => "In the project",
-                    Kept::Copied => "Copied",
-                    Kept::Linked => "Linked",
-                    Kept::Library => "Built in",
-                })
-                .secondary(),
-                Cell::number(source.parts.to_string()),
-                match source.used {
-                    0 => Cell::absent(),
-                    used => Cell::number(used.to_string()),
-                },
-            ]
-        });
-    if let Some(row) = response.activate.or(response.clicked)
-        && let Some(source) = rows.get(row)
-    {
-        cx.state.workspace.scope = source.key.clone();
-        cx.state.workspace.selected = None;
-        cx.state.workspace.table = Default::default();
+    if add {
+        crate::workbench::models::ModelsFeature::add_model_files(cx);
     }
 }

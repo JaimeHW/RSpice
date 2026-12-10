@@ -53,8 +53,6 @@ pub struct ModelsWorkspace {
     pub table: TableState,
     pub tab: DetailTab,
     pub parameters: TableState,
-    /// The model files table on the first page.
-    pub files_table: TableState,
     /// The one model being edited. It is kept while the parts are in
     /// front, so its changes wait until they are saved or let go.
     pub editing: Option<ModelEdit>,

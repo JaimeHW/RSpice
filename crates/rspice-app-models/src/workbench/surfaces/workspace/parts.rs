@@ -1,5 +1,6 @@
 //! The parts page: the bar, the parts on the left and the part in hand on
-//! the right, side by side, each as tall as the page.
+//! the right, side by side, each as tall as the page. With nothing in hand
+//! the page holds the first part the list shows.
 
 use egui::{Rect, Ui, UiBuilder, pos2, vec2};
 
@@ -31,7 +32,30 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalo
     ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
     let shown = shown(&cx.state.workspace, catalog);
     bar(ui, cx, catalog, shown.len());
+    hold_first(&mut cx.state.workspace, catalog, &shown);
     let body = ui.available_rect_before_wrap();
+    // The right of the page holds the part in hand, the file the navigator
+    // chose, or, in a project with no model files, the way to add some.
+    // With none of them, the list left nothing to hold, and says why across
+    // the page.
+    let workspace = &cx.state.workspace;
+    let detail = workspace
+        .selected
+        .as_deref()
+        .is_some_and(|key| catalog.part(key).is_some())
+        || matches!(
+            workspace.scope,
+            SourceKey::File(_) | SourceKey::RSpiceLibrary
+        )
+        || !catalog.has_files();
+    if !detail {
+        ui.painter().rect_filled(body, 0.0, t.color.bg_app);
+        let mut table_ui = ui.new_child(UiBuilder::new().max_rect(body).id_salt("parts-table"));
+        table_ui.set_clip_rect(body.intersect(ui.clip_rect()));
+        table(&mut table_ui, cx, catalog, &shown, body.width());
+        ui.allocate_rect(body, egui::Sense::hover());
+        return;
+    }
     let detail_width = (body.width() * 0.46)
         .clamp(DETAIL_MIN, 820.0)
         .min(body.width() * 0.6);
@@ -54,6 +78,24 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalo
     detail_ui.set_clip_rect(right.intersect(ui.clip_rect()));
     detail::show(&mut detail_ui, cx, catalog);
     ui.allocate_rect(body, egui::Sense::hover());
+}
+
+/// With nothing in hand, hold the first part the list shows, so the right
+/// of the page shows a part rather than the files the navigator lists. A
+/// file the navigator chose shows its own facts there instead, and a project
+/// with no model files of its own the way to add some.
+fn hold_first(workspace: &mut ModelsWorkspace, catalog: &Catalog, shown: &[&PartRow]) {
+    let held = workspace
+        .selected
+        .as_deref()
+        .is_some_and(|key| catalog.part(key).is_some());
+    if !held
+        && matches!(workspace.scope, SourceKey::All | SourceKey::UsedInDesign)
+        && catalog.has_files()
+        && let Some(first) = shown.first()
+    {
+        workspace.selected = Some(first.key.clone());
+    }
 }
 
 /// The parts the scope, the type and the filter leave, in lookup order.

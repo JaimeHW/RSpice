@@ -171,6 +171,13 @@ pub struct Catalog {
 }
 
 impl Catalog {
+    /// Whether the project has model files of its own.
+    pub fn has_files(&self) -> bool {
+        self.sources
+            .iter()
+            .any(|source| source.key != SourceKey::RSpiceLibrary)
+    }
+
     pub fn source(&self, key: &SourceKey) -> Option<&SourceRow> {
         self.sources.iter().find(|source| &source.key == key)
     }
