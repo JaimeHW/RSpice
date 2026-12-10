@@ -22,6 +22,17 @@ const FAMILY: &str = "\
 /// The CMOS inverter example with its pull-down bound to the family `nch`
 /// from a library file holding [`FAMILY`], at `length`.
 fn inverter_bound_to_the_family(label: &str, length: &str) -> (RunTestHost, std::path::PathBuf) {
+    inverter_naming_the_family(label, length, true)
+}
+
+/// [`inverter_bound_to_the_family`], the pull-down naming the file it binds
+/// `nch` from when `names_file` holds, and otherwise naming `nch` alone, which
+/// the lookup finds among the project's model files.
+fn inverter_naming_the_family(
+    label: &str,
+    length: &str,
+    names_file: bool,
+) -> (RunTestHost, std::path::PathBuf) {
     let directory = std::env::temp_dir().join(format!(
         "rspice-binned-family-{label}-{}",
         std::process::id()
@@ -57,7 +68,11 @@ fn inverter_bound_to_the_family(label: &str, length: &str) -> (RunTestHost, std:
         .find(|component| component.kind == ComponentType::Nmos)
         .expect("the inverter's NMOS");
     pull_down.value = "nch".to_owned();
-    pull_down.params = format!("w=1u l={length} model_library={library}");
+    pull_down.params = if names_file {
+        format!("w=1u l={length} model_library={library}")
+    } else {
+        format!("w=1u l={length}")
+    };
     let mut drc = DrcResult::new();
     drc.completed = true;
     state.model.design_checks.drc_results = Some(drc);
@@ -94,6 +109,20 @@ fn naming(deck: &str, model: &str) -> String {
         })
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+/// The bin the engine runs the pull-down as over `deck`.
+fn pull_down_bin(deck: &str) -> String {
+    let netlist = rspice_core::Netlist::parse(deck).expect("the deck parses");
+    rspice_core::engine::Engine::new(rspice_core::SimulationConfig::default())
+        .inspect_model_bins(&netlist)
+        .expect("every instance resolves")
+        .instances
+        .into_iter()
+        .find(|instance| instance.requested_model.eq_ignore_ascii_case("nch"))
+        .expect("the pull-down's bin decision")
+        .selected_model
+        .to_ascii_lowercase()
 }
 
 fn output(deck: &str) -> Vec<f64> {
@@ -158,5 +187,30 @@ fn a_length_no_bin_holds_is_refused_when_the_run_is_prepared() {
         message.contains("mosfet 'mn' geometry is uncovered by model family 'nch'"),
         "{refusal}"
     );
+    fs::remove_dir_all(directory).expect("remove the fixture");
+}
+
+/// A family a project model file holds reaches a part that names no file
+/// through the lookup. The inspected design deck and File ▸ Export ▸ Netlist
+/// carry the bins the run reads, so the bin the engine picks over each is the
+/// run's.
+#[test]
+fn the_inspected_and_exported_decks_carry_the_bins_the_run_reads() {
+    let (state, directory) = inverter_naming_the_family("lookup", "2u", false);
+    let run = prepared_deck(&state);
+    let inspected = SimulationController::prepare_design_netlist_for_inspection(&state.model)
+        .expect("the design deck builds");
+    let exported = SimulationController::prepare_design_netlist_for_export(&state.model)
+        .expect("the design deck exports")
+        .netlist;
+    for (route, deck) in [
+        ("run", run.as_str()),
+        ("inspection", inspected.as_str()),
+        ("export", exported.as_str()),
+    ] {
+        assert!(deck.contains(".model nch.1"), "{route}: {deck}");
+        assert!(deck.contains(".model nch.2"), "{route}: {deck}");
+        assert_eq!(pull_down_bin(deck), "nch.2", "{route}");
+    }
     fs::remove_dir_all(directory).expect("remove the fixture");
 }

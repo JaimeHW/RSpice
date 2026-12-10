@@ -858,11 +858,22 @@ impl SimulationController {
                 named_sources,
             )
             .map_err(|error| PreparationError::new(PreparationStage::ModelBindings, error))?;
-        let mut source = rspice_design::netlist_document::bind_generated_netlist_provenance(
-            &model.workspace.content.design_management,
-            &**plan_configuration_sets(model)?,
-            generated_netlist,
-        );
+        // The cards of the model files the test reads, at the sections its
+        // nominal point reads, as the run's own deck carries them: a part
+        // that names no file finds its model, or its family's bins, here.
+        let model_cards = sealed_models
+            .reference_model_execution_plan()
+            .map_err(|error| PreparationError::new(PreparationStage::ModelBindings, error))?
+            .model_cards();
+        let mut source =
+            rspice_simulation::analysis_preparation::apply_reference_model_bindings_to_netlist(
+                &rspice_design::netlist_document::bind_generated_netlist_provenance(
+                    &model.workspace.content.design_management,
+                    &**plan_configuration_sets(model)?,
+                    generated_netlist,
+                ),
+                &model_cards,
+            );
         // The deck names the Verilog-A the run installs, as the run's own
         // deck does, and compiles none of it: every caller builds it in the
         // frame, and a PDK model's compile takes seconds. The compile starts
