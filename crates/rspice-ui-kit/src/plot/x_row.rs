@@ -31,6 +31,10 @@ const LABEL_GAP: f32 = 6.0;
 pub const X_CAPTION_GAP: f32 = 8.0;
 /// The least space between the gutter caption and the row's left edge.
 const CAPTION_EDGE: f32 = 2.0;
+/// The space a value on the plot's right edge keeps from it: the plot's
+/// edge is often the window's or a pane's, and a value against it reads as
+/// cut off.
+const RIGHT_EDGE_GAP: f32 = 3.0;
 
 /// What the gutter says beside an abscissa's values: the quantity, then the
 /// unit. The rule is the vocabulary's, so a printed plot says the same.
@@ -144,7 +148,8 @@ struct Tick {
 ///
 /// A value stands on its tick and says that tick's value, or is not drawn.
 /// One whose tick lies on the plot's edge is set flush to that edge, inside
-/// the plot, as a value on the frame reads; any other is centred on its
+/// the plot, as a value on the frame reads, the right one a gap short of
+/// it, never touching an edge the plot shares; any other is centred on its
 /// tick, hanging past the plot's edge into the room the row has there: up
 /// to a value's gap from the gutter's caption on the left (the row's edge
 /// where the caption stands elsewhere), up to the row's edge on the right.
@@ -206,7 +211,7 @@ fn row_values(
         let (left, flush) = if (x - plot.min).abs() <= half_pixel {
             (plot.min, true)
         } else if (plot.max - x).abs() <= half_pixel {
-            (plot.max - width, true)
+            (plot.max - RIGHT_EDGE_GAP - width, true)
         } else {
             (x - width * 0.5, false)
         };
