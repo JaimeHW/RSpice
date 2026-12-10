@@ -17,6 +17,8 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 
+use rspice_core_netlist::netlist::model_bin::ModelBinAxisRange;
+
 use crate::{DeviceModel, ModelLibrary};
 
 /// The family a bin card belongs to: `nch` for `nch.12`.
@@ -40,20 +42,74 @@ pub struct BinFamily<'a> {
 }
 
 impl<'a> BinFamily<'a> {
-    /// The bin an instance of this geometry runs: the first, in declaration
-    /// order, whose window holds it — the test circuit construction applies,
-    /// at its tolerance. `None` when no bin does, which the engine refuses.
+    /// The bin an instance of this geometry runs: of the bins whose window
+    /// holds it, the test circuit construction applies at its tolerance, the
+    /// first in declaration order it sits below the upper edges of, else the
+    /// first. So a geometry on the edge two bins share runs the bin that edge
+    /// starts, as the engine runs it. `None` when no bin holds it, which the
+    /// engine refuses.
     ///
     /// The instance's fin count is not known here, so a bin that bounds NFIN
     /// is never selected, as the engine does not select it for an instance
     /// that sets none.
     #[must_use]
     pub fn selected(&self, length: Option<f64>, width: Option<f64>) -> Option<&'a DeviceModel> {
-        self.bins
+        let holding = self
+            .bins
             .iter()
             .copied()
-            .find(|bin| bin_geometry(bin).contains(length, width, None))
+            .filter(|bin| bin_geometry(bin).contains(length, width, None))
+            .collect::<Vec<_>>();
+        let below_upper_edges = |bin: &DeviceModel| {
+            let geometry = bin_geometry(bin);
+            let below = |value: Option<f64>, max: Option<f64>| {
+                value.zip(max).is_none_or(|(value, max)| {
+                    !rspice_core_netlist::netlist::model_bin::bin_bound_equal(value, max)
+                })
+            };
+            below(length, geometry.length.max) && below(width, geometry.width.max)
+        };
+        holding
+            .iter()
+            .copied()
+            .find(|bin| below_upper_edges(bin))
+            .or_else(|| holding.first().copied())
     }
+
+    /// The family's bin table: every bin, in the declaration order the
+    /// simulator tries them in, with the window its card declares.
+    #[must_use]
+    pub fn table(&self) -> Vec<BinRow<'a>> {
+        self.bins
+            .iter()
+            .map(|card| {
+                let geometry = bin_geometry(card);
+                let nfin = geometry.nfin;
+                BinRow {
+                    bin: card.name.rsplit_once('.').map_or("", |(_, bin)| bin),
+                    card: &card.name,
+                    length: geometry.length,
+                    width: geometry.width,
+                    nfin: (nfin.min.is_some() || nfin.max.is_some()).then_some(nfin),
+                }
+            })
+            .collect()
+    }
+}
+
+/// One bin of a family's bin table.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BinRow<'a> {
+    /// The bin's number, as its card's name spells it: `12` of `nch.12`.
+    pub bin: &'a str,
+    /// The card the bin runs, by its name.
+    pub card: &'a str,
+    /// The lengths the bin holds, in metres; an open end is `None`.
+    pub length: ModelBinAxisRange,
+    /// The widths the bin holds, in metres; an open end is `None`.
+    pub width: ModelBinAxisRange,
+    /// The fin counts the bin holds, where its card bounds them.
+    pub nfin: Option<ModelBinAxisRange>,
 }
 
 /// What an instance binds from one library: a card, or a binned family whose
@@ -88,7 +144,7 @@ impl<'a> BindableModel<'a> {
 fn bin_geometry(
     model: &DeviceModel,
 ) -> rspice_core_netlist::netlist::model_bin::ModelBinCardGeometry {
-    use rspice_core_netlist::netlist::model_bin::{ModelBinAxisRange, ModelBinCardGeometry};
+    use rspice_core_netlist::netlist::model_bin::ModelBinCardGeometry;
     let parameter = |name: &str| model.parameters.get(name).copied();
     ModelBinCardGeometry {
         length: ModelBinAxisRange {
@@ -328,8 +384,9 @@ mod tests {
         );
     }
 
-    /// Inclusive at both ends within the engine's 1 nm, first declared wins on
-    /// a shared edge, and a geometry no bin holds selects none.
+    /// Inclusive at both ends within the engine's 1 nm, the bin a shared edge
+    /// starts wins there, as the engine runs it (HSPICE and Spectre bin
+    /// half-open), and a geometry no bin holds selects none.
     #[test]
     fn the_selected_bin_is_the_one_the_engine_picks() {
         let library = kit();
@@ -343,12 +400,54 @@ mod tests {
         assert_eq!(selected(5e-6, 2e-6), Some("nch.2"));
         assert_eq!(
             selected(1e-6, 2e-6),
-            Some("nch.1"),
-            "the shared edge goes to the first card"
+            Some("nch.2"),
+            "the shared edge goes to the bin it starts"
+        );
+        assert_eq!(
+            selected(1e-6 - 0.5e-9, 2e-6),
+            Some("nch.2"),
+            "within the engine's 1 nm of the edge is on it"
         );
         assert_eq!(selected(10e-6 + 0.5e-9, 2e-6), Some("nch.2"));
         assert_eq!(selected(0.5e-6, 0.5e-6), Some("nch.10"));
         assert_eq!(selected(25e-6, 2e-6), None);
         assert_eq!(family.selected(None, Some(2e-6)), None);
+    }
+
+    /// The bin table lists every bin in declaration order, by its number and
+    /// card, with the window the card declares; fins only where a card
+    /// bounds them.
+    #[test]
+    fn a_familys_bin_table_lists_each_bin_and_its_window() {
+        let mut library = kit();
+        let mut finned = bin("nch.11", (0.1e-6, 1e-6), (10e-6, 20e-6), 40);
+        finned.parameters.insert("nfinmin".to_owned(), 2.0);
+        finned.parameters.insert("nfinmax".to_owned(), 8.0);
+        library.add_model(finned);
+        let mut open = DeviceModel::new("nch.12", ModelType::Nmos);
+        open.l_min = Some(10e-6);
+        open.source_line = Some(50);
+        library.add_model(open);
+
+        let family = library.bin_family("nch").expect("nch family");
+        let table = family.table();
+        let rows: Vec<(&str, &str)> = table.iter().map(|row| (row.bin, row.card)).collect();
+        assert_eq!(
+            rows,
+            [
+                ("1", "nch.1"),
+                ("2", "nch.2"),
+                ("10", "nch.10"),
+                ("11", "nch.11"),
+                ("12", "nch.12")
+            ]
+        );
+        let range = |min: Option<f64>, max: Option<f64>| ModelBinAxisRange { min, max };
+        assert_eq!(table[0].length, range(Some(0.1e-6), Some(1e-6)));
+        assert_eq!(table[0].width, range(Some(1e-6), Some(10e-6)));
+        assert_eq!(table[0].nfin, None);
+        assert_eq!(table[3].nfin, Some(range(Some(2.0), Some(8.0))));
+        assert_eq!(table[4].length, range(Some(10e-6), None));
+        assert_eq!(table[4].width, range(None, None));
     }
 }
