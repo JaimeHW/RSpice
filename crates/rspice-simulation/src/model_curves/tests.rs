@@ -577,9 +577,10 @@ fn a_gate_charge_curve_is_its_bench() {
         ],
         &[25.0],
     );
-    // 60 nC at 1 mA is 60 µs; the gate current rises over a thousandth of it.
+    // 60 nC at 1 mA is 60 µs; the gate current and the drive's compliance
+    // rise over a thousandth of it.
     let result = bench(&format!(
-        "Gate charge bench\n.options temp=25\n{POWER_FET}\nIG 0 g PULSE(0 1m 0 60n 60n 600u 1.2m)\nVDD vdd 0 DC 50\nRL vdd d 50\nDCL g gcl DCLAMP\nVCL gcl 0 DC 10\n.model DCLAMP D(IS=1e-14)\nM1 d g 0 0 XFET530\n.tran 0 60u 0 30n\n.end\n"
+        "Gate charge bench\n.options temp=25\n{POWER_FET}\nIG 0 g PULSE(0 1m 0 60n 60n 600u 1.2m)\nVDD vdd 0 DC 50\nRL vdd d 50\nDCL g gcl DCLAMP\nVCL gcl 0 PULSE(0 10 0 60n 60n 600u 1.2m)\n.model DCLAMP D(IS=1e-10)\nM1 d g 0 0 XFET530\n.tran 0 60u 0 30n\n.end\n"
     ));
     let charge: Vec<f64> = sweep(&result)
         .into_iter()
@@ -1102,4 +1103,66 @@ fn the_fit_error_is_the_curves_distance_from_the_datasheet() {
     let along = fit_error_percent(&curve, &[10f64.sqrt()], &[1.5 / 1.1], true).unwrap();
     assert!((along - 10.0).abs() < 1.0e-9, "{along}");
     assert_eq!(fit_error_percent(&curve, &[1000.0], &[1.0], true), None);
+}
+
+/// A P-channel power MOSFET card.
+const P_POWER_FET: &str = ".model XFP9540 VDMOS(PCHAN Rg=3 Vto=-3.5 Rd=0.1 Rs=40m Rb=60m Kp=6 Lambda=0.01 Cgdmax=1.3n Cgdmin=80p Cgs=900p Cjo=600p Is=10p Vds=-100 Qg=44n)";
+
+/// The widest stretch of a gate-charge curve over which the gate rises less
+/// than `rise`: the charge it spans and the gate voltage at its middle.
+fn plateau_of(charge: &[f64], gate: &[f64], rise: f64) -> (f64, f64) {
+    let mut widest = (0.0, 0.0);
+    let mut from = 0;
+    for to in 0..gate.len() {
+        while gate[to] - gate[from] > rise {
+            from += 1;
+        }
+        if charge[to] - charge[from] > widest.0 {
+            widest = (charge[to] - charge[from], (gate[to] + gate[from]) / 2.0);
+        }
+    }
+    widest
+}
+
+#[test]
+fn a_gate_charge_curve_rises_from_a_discharged_gate_over_its_plateau() {
+    // QSPICE and ngspice, given the same bench with its gate started at 0 V
+    // by .ic, hold the plateau at 3.63 V and 4.02 V and reach the 10 V
+    // drive at 22.08 nC and 25.47 nC.
+    let p_channel = CurveModel::card("XFP9540", CurveDevice::Mosfet(Polarity::P), P_POWER_FET);
+    for (model, supply, plateau, charge) in [
+        (power_fet(), 50.0, 3.625, 22.08e-9),
+        (p_channel, 25.0, 4.017, 25.47e-9),
+    ] {
+        let biases = [2.0 * charge, 10.0, supply, 1.0, 1.0e-3]
+            .into_iter()
+            .map(BiasValue::Value)
+            .collect();
+        let set = solved(&model, Fixture::MosGateCharge, biases, &[25.0]);
+        let data = set.panes[0].curves[0]
+            .outcome
+            .as_ref()
+            .expect("the gate-charge curve is drawn");
+        let (charges, gate) = (&data.x, &data.y);
+        let name = &model.name;
+        assert!(
+            gate[0].abs() < 0.01,
+            "{name} starts discharged, not at {} V",
+            gate[0]
+        );
+        let total = charges[charges.len() - 1];
+        assert!(
+            (total / charge - 1.0).abs() < 0.02,
+            "{name} reaches its drive at {total:e} C"
+        );
+        let (span, level) = plateau_of(charges, gate, 0.2);
+        assert!(
+            span > 0.2 * total,
+            "{name} holds a plateau over {span:e} C of {total:e} C"
+        );
+        assert!(
+            (level - plateau).abs() < 0.03,
+            "{name} holds its plateau at {level} V"
+        );
+    }
 }

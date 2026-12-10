@@ -89,7 +89,7 @@ const GATE_CLAMP: &str = "RSPICE_GATE_COMPLIANCE";
 
 /// Why a gate-charge curve is not drawn when the gate reaches its drive at
 /// once.
-pub(super) const NO_GATE_CHARGE: &str = "The gate reaches its drive before any charge is put on      it: the card gives the gate no capacitance.";
+pub(super) const NO_GATE_CHARGE: &str = "The gate reaches its drive before any charge is put on it: the card gives the gate no capacitance.";
 
 const TRANSIENT_STEPS: f64 = 2000.0;
 
@@ -1107,7 +1107,15 @@ pub(super) fn bench(
             // drain load; the charge is the current's integral. The drive
             // holds the gate at its compliance once the gate reaches it, as
             // a gate-charge tester does: a gate the card gives no charge
-            // would otherwise run away.
+            // would otherwise run away. The compliance comes up with the
+            // drive, as a tester's does when it turns on: standing at the
+            // drive before then, its clamp's leakage was all that held the
+            // undriven gate, and held it near the drive, so the curve began
+            // there and spanned a sliver of the charge. At zero bias the
+            // clamp holds the undriven gate at 0 V against the device's own
+            // leakage, which a clamp as tight as a signal diode's left a
+            // tenth of a volt up; reverse biased, its leakage is a ten
+            // thousandth of the smallest drive's current.
             let stop = charge / gate_current;
             let edge = stop * 1.0e-3;
             let device = instance(model, &mos_nodes("d", "g"))?;
@@ -1116,7 +1124,8 @@ pub(super) fn bench(
                 runs: vec![Run {
                     lines: format!(
                         "IG 0 g PULSE(0 {} 0 {} {} {} {})\nVDD vdd 0 DC {}\nRL vdd d {}\n\
-                         DCL {clamp} {GATE_CLAMP}\nVCL gcl 0 DC {}\n.model {GATE_CLAMP} D(IS=1e-14)\n{device}\n",
+                         DCL {clamp} {GATE_CLAMP}\nVCL gcl 0 PULSE(0 {} 0 {} {} {} {})\n\
+                         .model {GATE_CLAMP} D(IS=1e-10)\n{device}\n",
                         n(gate_current * s),
                         n(edge),
                         n(edge),
@@ -1125,6 +1134,10 @@ pub(super) fn bench(
                         n(supply * s),
                         n(supply / drain),
                         n(gate * s),
+                        n(edge),
+                        n(edge),
+                        n(stop * 10.0),
+                        n(stop * 20.0),
                     ),
                     analysis: Analysis::Tran {
                         stop,
