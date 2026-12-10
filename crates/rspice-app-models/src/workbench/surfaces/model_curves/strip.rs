@@ -25,6 +25,9 @@ const GROUP_GAP: f32 = 16.0;
 const WELL_PAD: f32 = 2.0 * 4.0 + 2.0;
 /// The least a well holds: two figures, so an empty well is still a well.
 const WELL_LEAST: &str = "00";
+/// How many times the strip's middling bias a bias is as wide as when it is
+/// set on a row of its own rather than in a column with the others.
+const WIDE: f32 = 2.0;
 
 /// The text of every well, and the biases it was filled from.
 #[derive(Debug, Clone, Default)]
@@ -245,16 +248,12 @@ pub(super) fn bias_strip(
         })
         .collect::<Vec<_>>();
     let room = ui.available_width() - 2.0 * STRIP_INSET;
-    let grid = |rows: usize| Grid::of(&measured, rows);
-    let grid = (1..=biases.len())
-        .map(grid)
-        .find(|grid| grid.width() <= room)
-        .unwrap_or_else(|| grid(biases.len()));
+    let layout = Layout::of(&measured, room);
 
     let control = crate::ui::widgets::compact_height(&t.metrics);
     let row_h = rspice_ui_kit::widgets::compact_page_bar_height(ui) - 1.0;
     let refusal_rows = usize::from(drafts.refused.is_some());
-    let height = (grid.rows + refusal_rows) as f32 * row_h + 1.0;
+    let height = (layout.rows + refusal_rows) as f32 * row_h + 1.0;
     let (rect, strip) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
     strip.widget_info(|| {
         egui::WidgetInfo::labeled(egui::WidgetType::Other, ui.is_enabled(), "Bench biases")
@@ -277,10 +276,10 @@ pub(super) fn bias_strip(
     let baseline_below_centre = first_baseline(&probe) - probe.size().y * 0.5;
     let mut committed = false;
     for (index, bias) in biases.iter().enumerate() {
-        let (row, column) = (index / grid.columns, index % grid.columns);
-        let centre = rect.top() + row_h * (row as f32 + 0.5);
+        let spot = layout.spots[index];
+        let centre = rect.top() + row_h * (spot.row as f32 + 0.5);
         let baseline = centre + baseline_below_centre;
-        let mut x = rect.left() + STRIP_INSET + grid.left(column);
+        let mut x = rect.left() + STRIP_INSET + spot.left;
         let say = |ui: &Ui, x: f32, text: &str| {
             let galley = bar_words(ui, text);
             let width = galley.size().x;
@@ -292,7 +291,7 @@ pub(super) fn bias_strip(
             width
         };
         say(&content, x, bias.name);
-        x += grid.names[column] + NAME_GAP;
+        x += spot.name + NAME_GAP;
         for (part, well) in bias.wells.clone().enumerate() {
             if part > 0 {
                 x += JOIN_GAP;
@@ -317,7 +316,7 @@ pub(super) fn bias_strip(
         let line = Rect::from_min_max(
             pos2(
                 rect.left() + STRIP_INSET,
-                rect.top() + grid.rows as f32 * row_h,
+                rect.top() + layout.rows as f32 * row_h,
             ),
             pos2(rect.right() - STRIP_INSET, rect.bottom() - 1.0),
         );
@@ -353,6 +352,81 @@ struct Bias<'a> {
     unit: &'a str,
     label: &'a str,
     wells: std::ops::Range<usize>,
+}
+
+/// Where each bias of the strip stands.
+struct Layout {
+    rows: usize,
+    spots: Vec<Spot>,
+}
+
+/// A bias's row, where it starts from the strip's inset, and the room its
+/// name takes before its wells.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+struct Spot {
+    row: usize,
+    left: f32,
+    name: f32,
+}
+
+impl Layout {
+    /// The biases measured as `measured` ([`Grid::of`]) on as few rows as
+    /// `room` holds them. Biases of a like width share columns, lined up;
+    /// one far wider than the strip's middling bias stands on a row of its
+    /// own under them, so it does not spread the column it would share and
+    /// push the biases after it to the strip's far end.
+    fn of(measured: &[(f32, f32)], room: f32) -> Self {
+        let whole = |index: usize| measured[index].0 + measured[index].1;
+        let all = (0..measured.len()).collect::<Vec<_>>();
+        if Grid::of(measured, 1).width() <= room {
+            return Self::lined_up(measured, &all, room);
+        }
+        let mut widths = all.iter().map(|&index| whole(index)).collect::<Vec<_>>();
+        widths.sort_by(f32::total_cmp);
+        let middling = widths.get(widths.len().saturating_sub(1) / 2).copied();
+        let (wide, like): (Vec<usize>, Vec<usize>) = all
+            .iter()
+            .partition(|&&index| middling.is_some_and(|middling| whole(index) > WIDE * middling));
+        let mut layout = Self::lined_up(measured, &like, room);
+        for index in wide {
+            layout.spots[index] = Spot {
+                row: layout.rows,
+                left: 0.0,
+                name: measured[index].0,
+            };
+            layout.rows += 1;
+        }
+        layout
+    }
+
+    /// The biases `among` in the fewest rows of lined-up columns `room`
+    /// holds, the others left for the caller to place.
+    fn lined_up(measured: &[(f32, f32)], among: &[usize], room: f32) -> Self {
+        let mut spots = vec![Spot::default(); measured.len()];
+        if among.is_empty() {
+            return Self { rows: 0, spots };
+        }
+        let picked = among
+            .iter()
+            .map(|&index| measured[index])
+            .collect::<Vec<_>>();
+        let grid = (1..=picked.len())
+            .map(|rows| Grid::of(&picked, rows))
+            .find(|grid| grid.width() <= room)
+            .unwrap_or_else(|| Grid::of(&picked, picked.len()));
+        for (at, &index) in among.iter().enumerate() {
+            let column = at % grid.columns;
+            spots[index] = Spot {
+                row: at / grid.columns,
+                left: grid.left(column),
+                name: grid.names[column],
+            };
+        }
+        Self {
+            rows: grid.rows,
+            spots,
+        }
+    }
 }
 
 /// The biases laid out on `rows` rows, left to right and then down, each
