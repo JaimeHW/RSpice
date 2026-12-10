@@ -1,19 +1,30 @@
 //! The bias strip: each bias of the chosen bench by name, its value in a
-//! well with its unit, laid out as the Preferences grid lays out a setting.
-//! A value is taken when the reader leaves its well or presses Enter.
+//! well as wide as the value, its unit after it, as Results' instrument bar
+//! sets its controls. A value is taken when the reader leaves its well or
+//! presses Enter.
 
-use egui::{RichText, Ui, vec2};
+use egui::{Rect, RichText, Sense, Ui, UiBuilder, pos2, vec2};
 use rspice_simulation::model_curves::{BiasKind, BiasValue, Biases, Fixture};
 
 use super::BenchOf;
 use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
-use crate::ui::widgets::compact_mono_input_with_unit;
 
-/// Room for a value with a prefix and four figures.
-const WELL_W: f32 = 92.0;
-/// Room for a list of values.
-const LIST_W: f32 = 132.0;
+/// The strip's inset from the pane's edges.
+const STRIP_INSET: f32 = 8.0;
+/// The air between a bias's name and its first well.
+const NAME_GAP: f32 = 6.0;
+/// The air between a value's well and its unit.
+const UNIT_GAP: f32 = 3.0;
+/// The air either side of the "to" that joins a range's two wells.
+const JOIN_GAP: f32 = 6.0;
+/// The air between two biases on a row.
+const GROUP_GAP: f32 = 16.0;
+/// A well's room beside its value: egui's single-line inset either side and
+/// the cursor's width.
+const WELL_PAD: f32 = 2.0 * 4.0 + 2.0;
+/// The least a well holds: two figures, so an empty well is still a well.
+const WELL_LEAST: &str = "00";
 
 /// The text of every well, and the biases it was filled from.
 #[derive(Debug, Clone, Default)]
@@ -154,6 +165,12 @@ fn parse_list(text: &str) -> Result<Vec<f64>, String> {
 
 /// Draw the strip for `fixture`'s biases, as `shown` holds them. Returns
 /// the biases the reader has just set, when they differ from `shown`.
+///
+/// Each bias is its name, then each value in a well as wide as the value,
+/// its unit after it, a range's two joined by "to", in the words and wells
+/// Results' instrument bar sets its controls in, every name, value and unit
+/// on one baseline. The biases stand on one row where it holds them all, else
+/// on a grid of as few rows as hold them, its columns lined up.
 pub(super) fn bias_strip(
     ui: &mut Ui,
     drafts: &mut Drafts,
@@ -167,95 +184,153 @@ pub(super) fn bias_strip(
         drafts.fill(bench, fixture, shown);
     }
     let t = Tokens::get(ui.ctx());
-    // One row tall, as every bar on the Models page is: the compact wells
-    // with an equal gap above and below, then the rule.
-    let control = crate::ui::widgets::compact_height(&t.metrics);
-    let gap = ((rspice_ui_kit::widgets::compact_page_bar_height(ui) - 1.0 - control) * 0.5)
-        .floor()
-        .max(0.0);
-    let mut committed = false;
-    let strip = egui::Frame::NONE
-        .fill(t.color.bg_panel)
-        .inner_margin(egui::Margin {
-            left: 8,
-            right: 8,
-            top: gap as i8,
-            bottom: (gap + 1.0) as i8,
-        })
-        .show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
-            ui.set_min_height(control);
-            // A row takes the control height as its least: the strip's rows
-            // stand at the compact wells' height.
-            ui.spacing_mut().interact_size.y = control;
-            ui.horizontal_wrapped(|ui| {
-                // A bias's name and its wells wrap as one, twelve points
-                // from the next.
-                ui.spacing_mut().item_spacing = vec2(12.0, 4.0);
-                let enabled = shown.is_some();
-                if fixture.temperature_family() {
-                    wrap_for(ui, group_width(ui, "T", &[LIST_W]));
-                    ui.add_enabled_ui(enabled, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 4.0;
-                            name(ui, "T");
-                            let response = compact_mono_input_with_unit(
-                                ui,
-                                "Temperatures",
-                                &mut drafts.temperatures,
-                                LIST_W,
-                                "°C",
-                            );
-                            committed |= taken(&response);
-                        });
-                    });
-                }
-                let mut well = 0;
-                for field in fixture.fields() {
-                    let count = match field.kind {
-                        BiasKind::Range { .. } => 2,
-                        BiasKind::Value | BiasKind::Steps => 1,
-                    };
-                    let width = if field.kind == BiasKind::Steps {
-                        LIST_W
-                    } else {
-                        WELL_W
-                    };
-                    wrap_for(ui, group_width(ui, field.name, &vec![width; count]));
-                    ui.add_enabled_ui(enabled, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 4.0;
-                            name(ui, field.name);
-                            for part in 0..count {
-                                if part == 1 {
-                                    ui.label(RichText::new("to").color(t.color.text_faint));
-                                }
-                                if let Some(text) = drafts.wells.get_mut(well + part) {
-                                    let response = compact_mono_input_with_unit(
-                                        ui, field.name, text, width, field.unit,
-                                    );
-                                    committed |= taken(&response);
-                                }
-                            }
-                        });
-                    });
-                    well += count;
-                }
-                if let Some(refusal) = &drafts.refused {
-                    ui.label(
-                        RichText::new(refusal)
-                            .font(theme::sans(tokens::FS_1, FontWeight::Regular))
-                            .color(t.color.err),
-                    );
-                }
-            });
+    // Every bias, its wells by their places among the texts: the
+    // temperatures first, where the bench draws a family at several.
+    let mut biases = Vec::new();
+    let mut texts: Vec<&mut String> = Vec::new();
+    if fixture.temperature_family() {
+        biases.push(Bias {
+            name: "T",
+            unit: "\u{b0}C",
+            label: "Temperatures",
+            wells: 0..1,
         });
-    let rect = strip.response.rect;
+        texts.push(&mut drafts.temperatures);
+    }
+    let mut wells = drafts.wells.iter_mut();
+    for field in fixture.fields() {
+        let count = match field.kind {
+            BiasKind::Range { .. } => 2,
+            BiasKind::Value | BiasKind::Steps => 1,
+        };
+        let first = texts.len();
+        texts.extend(wells.by_ref().take(count));
+        biases.push(Bias {
+            name: field.name,
+            unit: field.unit,
+            label: field.name,
+            wells: first..texts.len(),
+        });
+    }
+    if biases.is_empty() {
+        return None;
+    }
+
+    // Measured before anything is laid out, so the rows are chosen whole.
+    let field_font = theme::field_mono();
+    let figures = |text: &str| {
+        ui.painter()
+            .layout_no_wrap(text.to_owned(), field_font.clone(), t.color.text)
+            .size()
+            .x
+    };
+    let least = figures(WELL_LEAST);
+    let well_widths = texts
+        .iter()
+        .map(|text| figures(text.as_str()).max(least) + WELL_PAD)
+        .collect::<Vec<_>>();
+    let to_width = bar_words(ui, "to").size().x;
+    let measured = biases
+        .iter()
+        .map(|bias| {
+            let name = bar_words(ui, bias.name).size().x;
+            let unit = bar_words(ui, bias.unit).size().x;
+            let wells = bias
+                .wells
+                .clone()
+                .map(|well| well_widths[well] + UNIT_GAP + unit)
+                .sum::<f32>()
+                + (bias.wells.len().saturating_sub(1)) as f32 * (2.0 * JOIN_GAP + to_width);
+            (name, NAME_GAP + wells)
+        })
+        .collect::<Vec<_>>();
+    let room = ui.available_width() - 2.0 * STRIP_INSET;
+    let grid = |rows: usize| Grid::of(&measured, rows);
+    let grid = (1..=biases.len())
+        .map(grid)
+        .find(|grid| grid.width() <= room)
+        .unwrap_or_else(|| grid(biases.len()));
+
+    let control = crate::ui::widgets::compact_height(&t.metrics);
+    let row_h = rspice_ui_kit::widgets::compact_page_bar_height(ui) - 1.0;
+    let refusal_rows = usize::from(drafts.refused.is_some());
+    let height = (grid.rows + refusal_rows) as f32 * row_h + 1.0;
+    let (rect, strip) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
+    strip.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::Other, ui.is_enabled(), "Bench biases")
+    });
+    ui.painter().rect_filled(rect, 0.0, t.color.bg_panel);
     ui.painter().hline(
         rect.x_range(),
         rect.bottom() - 0.5,
         egui::Stroke::new(1.0, t.color.border),
     );
+    let mut content = ui.new_child(UiBuilder::new().max_rect(rect));
+    content.set_clip_rect(rect.intersect(ui.clip_rect()));
+    if shown.is_none() {
+        content.disable();
+    }
+    // A value's baseline in its well: the well centres its line.
+    let probe = content
+        .painter()
+        .layout_no_wrap("0".to_owned(), field_font.clone(), t.color.text);
+    let baseline_below_centre = first_baseline(&probe) - probe.size().y * 0.5;
+    let mut committed = false;
+    for (index, bias) in biases.iter().enumerate() {
+        let (row, column) = (index / grid.columns, index % grid.columns);
+        let centre = rect.top() + row_h * (row as f32 + 0.5);
+        let baseline = centre + baseline_below_centre;
+        let mut x = rect.left() + STRIP_INSET + grid.left(column);
+        let say = |ui: &Ui, x: f32, text: &str| {
+            let galley = bar_words(ui, text);
+            let width = galley.size().x;
+            ui.painter().galley(
+                pos2(x, baseline - first_baseline(&galley)),
+                galley,
+                t.color.text_dim,
+            );
+            width
+        };
+        say(&content, x, bias.name);
+        x += grid.names[column] + NAME_GAP;
+        for (part, well) in bias.wells.clone().enumerate() {
+            if part > 0 {
+                x += JOIN_GAP;
+                x += say(&content, x, "to") + JOIN_GAP;
+            }
+            let width = well_widths[well];
+            let at = Rect::from_min_size(pos2(x, centre - control * 0.5), vec2(width, control));
+            let response = content.put(
+                at,
+                egui::TextEdit::singleline(&mut *texts[well])
+                    .id(egui::Id::new(("workbench.models.curves.bias", well)))
+                    .font(field_font.clone())
+                    .vertical_align(egui::Align::Center),
+            );
+            crate::ui::widgets::name_control(&content, &response, bias.label);
+            committed |= taken(&response);
+            x += width + UNIT_GAP;
+            x += say(&content, x, bias.unit);
+        }
+    }
+    if let Some(refusal) = &drafts.refused {
+        let line = Rect::from_min_max(
+            pos2(
+                rect.left() + STRIP_INSET,
+                rect.top() + grid.rows as f32 * row_h,
+            ),
+            pos2(rect.right() - STRIP_INSET, rect.bottom() - 1.0),
+        );
+        content.put(
+            line,
+            egui::Label::new(
+                RichText::new(refusal)
+                    .font(theme::sans(tokens::FS_1, FontWeight::Regular))
+                    .color(t.color.err),
+            )
+            .truncate(),
+        );
+    }
     if !committed {
         return None;
     }
@@ -271,42 +346,78 @@ pub(super) fn bias_strip(
     }
 }
 
-/// The width a bias takes in the strip: its name, then its wells, a range's
-/// two joined by "to".
-fn group_width(ui: &Ui, name: &str, wells: &[f32]) -> f32 {
-    let measure = |text: &str, font: egui::FontId| {
-        ui.painter()
-            .layout_no_wrap(text.to_owned(), font, egui::Color32::WHITE)
-            .size()
-            .x
-    };
-    let name = measure(name, theme::sans(tokens::FS_1, FontWeight::Medium));
-    let joins = if wells.len() > 1 {
-        measure("to", theme::sans(tokens::FS_1, FontWeight::Regular)) + 8.0
-    } else {
-        0.0
-    };
-    name + 4.0 + wells.iter().sum::<f32>() + joins
+/// One bias of the strip: its name, its unit, the name its wells are read
+/// out by, and its wells, by their places among the strip's texts.
+struct Bias<'a> {
+    name: &'a str,
+    unit: &'a str,
+    label: &'a str,
+    wells: std::ops::Range<usize>,
 }
 
-/// Start a new row of the strip when what comes next, `width` wide, would
-/// run past its edge. A group of widgets is laid out before its width is
-/// known, so the strip wraps it itself.
-fn wrap_for(ui: &mut Ui, width: f32) {
-    let at_start = ui.cursor().min.x <= ui.max_rect().left() + 0.5;
-    if !at_start && ui.cursor().min.x + width > ui.max_rect().right() {
-        ui.end_row();
+/// The biases laid out on `rows` rows, left to right and then down, each
+/// column as wide as its widest name and its widest wells, so the names and
+/// the wells of a column line up.
+struct Grid {
+    rows: usize,
+    columns: usize,
+    names: Vec<f32>,
+    wells: Vec<f32>,
+}
+
+impl Grid {
+    /// `measured` holds each bias's name width and the width of what follows
+    /// its name.
+    fn of(measured: &[(f32, f32)], rows: usize) -> Self {
+        let columns = measured.len().div_ceil(rows.max(1)).max(1);
+        let mut names = vec![0.0_f32; columns];
+        let mut wells = vec![0.0_f32; columns];
+        for (index, (name, rest)) in measured.iter().enumerate() {
+            let column = index % columns;
+            names[column] = names[column].max(*name);
+            wells[column] = wells[column].max(*rest);
+        }
+        Self {
+            rows: measured.len().div_ceil(columns),
+            columns,
+            names,
+            wells,
+        }
+    }
+
+    /// Where column `column` starts, from the strip's inset.
+    fn left(&self, column: usize) -> f32 {
+        (0..column)
+            .map(|at| self.names[at] + self.wells[at] + GROUP_GAP)
+            .sum()
+    }
+
+    fn width(&self) -> f32 {
+        self.left(self.columns) - GROUP_GAP
     }
 }
 
-/// A bias's name, bright, as the Preferences grid names a setting.
-fn name(ui: &mut Ui, text: &str) {
-    let t = Tokens::get(ui.ctx());
-    ui.label(
-        RichText::new(text)
-            .font(theme::sans(tokens::FS_1, FontWeight::Medium))
-            .color(t.color.text),
-    );
+/// `text` laid out in the words Results' instrument bar names its controls
+/// and their units in (`chrome::bars::bar_label`): sans, the smallest size,
+/// the dim ink.
+fn bar_words(ui: &Ui, text: &str) -> std::sync::Arc<egui::Galley> {
+    ui.painter().layout_no_wrap(
+        text.to_owned(),
+        theme::sans(tokens::FS_0, FontWeight::Regular),
+        Tokens::get(ui.ctx()).color.text_dim,
+    )
+}
+
+/// Where a laid-out line's baseline sits below the top of its galley.
+fn first_baseline(galley: &egui::Galley) -> f32 {
+    galley.rows.first().map_or(0.0, |placed| {
+        placed.pos.y
+            + placed
+                .row
+                .glyphs
+                .first()
+                .map_or(placed.row.size.y, |glyph| glyph.pos.y)
+    })
 }
 
 /// Whether the reader has just finished with a well.
