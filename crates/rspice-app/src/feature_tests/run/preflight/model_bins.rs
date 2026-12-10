@@ -1,0 +1,357 @@
+//! The bin a drawn transistor runs as, stated in the Design inspector, and
+//! the run check's finding about one no bin holds, which its row leads to.
+
+use super::engine::{add_operating_point, binned_library, enable_only, step_sections};
+use super::*;
+
+use rspice_app_design::workbench::design::inspector::component::component_panel;
+use rspice_app_design::workbench::design::inspector::model_bin::SHOW_IN_PROBLEMS;
+use rspice_app_design::workbench::design::inspector::sheet_connectivity;
+use rspice_app_design::workbench::design::inspector::tests::painted_panel;
+use rspice_app_state::state::{CellViewRef, ComponentType};
+use rspice_simulation_contract::run_set::RunSetDimensionKind;
+
+/// The id of the open drawing's transistor `name`.
+fn drawn(app: &RSpiceApp, name: &str) -> u64 {
+    app.state
+        .model
+        .schematic
+        .document()
+        .components
+        .iter()
+        .find(|component| component.name == name)
+        .unwrap_or_else(|| panic!("the drawing has {name}"))
+        .id
+}
+
+/// Size the open drawing's transistor `name`.
+fn size(app: &mut RSpiceApp, name: &str, params: &str) {
+    app.state
+        .model
+        .schematic
+        .document_mut_for_test()
+        .components
+        .iter_mut()
+        .find(|component| component.name == name)
+        .unwrap_or_else(|| panic!("the drawing has {name}"))
+        .params = params.to_owned();
+    app.state.sync_active_schematic_to_workspace();
+}
+
+/// Bind the open drawing's transistors to the families `nch` and `pch`.
+fn bind_families(app: &mut RSpiceApp) {
+    for component in &mut app.state.model.schematic.document_mut_for_test().components {
+        match component.kind {
+            ComponentType::Nmos => component.value = "nch".to_owned(),
+            ComponentType::Pmos => component.value = "pch".to_owned(),
+            _ => {}
+        }
+    }
+    app.state.sync_active_schematic_to_workspace();
+}
+
+/// Read `models` as the project's model file `binned.lib`, stepped over its
+/// sections SS, TT and FF.
+fn read_models(app: &mut RSpiceApp, models: Vec<u8>) {
+    let file = app
+        .state
+        .model
+        .model_library_manager
+        .load_library_bytes("binned.lib", models, None)
+        .expect("the binned model file reads");
+    step_sections(&mut app.state, &file, &["SS", "TT", "FF"]);
+    enable_only(&mut app.state, &[RunSetDimensionKind::ModelSection]);
+}
+
+/// The CMOS inverter example, its transistors standing for themselves.
+fn inverter() -> RSpiceApp {
+    let mut app = RSpiceApp::test_instance();
+    app.state.open_project_session();
+    rspice_app_state::workbench::examples::load_example(
+        "CMOS Inverter",
+        &mut app.state.model.schematic,
+    );
+    add_operating_point(&mut app.state);
+    app.state.sync_active_schematic_to_workspace();
+    app
+}
+
+/// The inverter with its transistors bound to the families of `models`.
+fn inverter_on(models: Vec<u8>) -> RSpiceApp {
+    let mut app = inverter();
+    bind_families(&mut app);
+    read_models(&mut app, models);
+    app
+}
+
+/// What the inspector paints for the open drawing's component `id`.
+fn inspected(app: &mut RSpiceApp, id: u64) -> String {
+    let sheet = sheet_connectivity(&app.state.model);
+    painted_panel(|ui| component_panel(ui, &mut app.design_cx(), id, &sheet))
+}
+
+/// The value painted after the row label `label`.
+fn row<'a>(painted: &'a str, label: &str) -> Option<&'a str> {
+    let mut lines = painted.lines();
+    lines.find(|line| *line == label)?;
+    lines.next()
+}
+
+/// The inspector names the bin each transistor of the inverter runs, and the
+/// lengths and widths that bin holds. The pull-down's 1 µm width is the edge
+/// two bins share, and it runs the bin that edge starts, as the engine does.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn the_inspector_names_the_bin_each_transistor_runs() {
+    let mut app = inverter_on(binned_library(None));
+
+    let pull_down = drawn(&app, "MN");
+    let painted = inspected(&mut app, pull_down);
+    assert_eq!(row(&painted, "Bin"), Some("nch.3"), "{painted}");
+    assert_eq!(
+        row(&painted, "Bin length"),
+        Some("0.15\u{2013}0.25 \u{b5}m"),
+        "{painted}"
+    );
+    assert_eq!(
+        row(&painted, "Bin width"),
+        Some("1\u{2013}2 \u{b5}m"),
+        "{painted}"
+    );
+    assert_eq!(row(&painted, "Bin fins"), None, "no card bounds fins");
+
+    let pull_up = drawn(&app, "MP");
+    let painted = inspected(&mut app, pull_up);
+    assert_eq!(row(&painted, "Bin"), Some("pch.4"), "{painted}");
+}
+
+/// A transistor whose model is not binned has no bin rows.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_transistor_whose_model_is_not_binned_has_no_bin_row() {
+    let mut app = inverter();
+    let pull_down = drawn(&app, "MN");
+    let painted = inspected(&mut app, pull_down);
+    assert!(painted.contains("MN"), "{painted}");
+    assert_eq!(row(&painted, "Bin"), None, "{painted}");
+}
+
+/// A pull-down shorter than every bin reads as outside every bin, and the
+/// link under it leads to the run check's finding about it, which the check
+/// files on the transistor as drawn.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_transistor_outside_every_bin_leads_to_the_checks_finding() {
+    let mut app = inverter_on(binned_library(None));
+    size(&mut app, "MN", "w=1u l=0.1u");
+    let pull_down = drawn(&app, "MN");
+    let painted = inspected(&mut app, pull_down);
+    assert_eq!(row(&painted, "Bin"), Some("Outside every bin"), "{painted}");
+    assert!(painted.contains(SHOW_IN_PROBLEMS), "{painted}");
+    assert_eq!(row(&painted, "Bin length"), None, "{painted}");
+
+    start(&mut app.state, &mut app.simulation_controller, false);
+    app.settle_preflight();
+    let root = app
+        .state
+        .model
+        .workspace
+        .content
+        .simulation_root_reference();
+    let finding = rspice_app_runs::workbench::model_bins::uncovered_bin_finding(
+        &app.state.model,
+        &root,
+        pull_down,
+    )
+    .map(|record| record.canonical.diagnostic_id)
+    .unwrap_or_else(|| panic!("the check refuses MN: {:#?}", preflight_blockers(&app)));
+
+    app.state.workbench.console_visible = false;
+    press_text(&mut app, pull_down, SHOW_IN_PROBLEMS);
+
+    assert_eq!(app.state.model.diagnostics.current_finding(), Some(finding));
+    assert!(app.state.workbench.console_visible);
+    assert_eq!(app.state.workbench.console_page, ConsolePage::Problems);
+}
+
+/// A transistor drawn on a cell the root places is found where it is
+/// drawn: the inspector over that cell names its bin, and the run check
+/// refuses it there when no bin holds it.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_transistor_inside_a_placed_cell_is_binned_and_checked_where_it_is_drawn() {
+    let (mut app, cell) = inverter_placed_in_the_root(binned_library(None));
+    app.state.open_workspace_view(cell.clone());
+    let pull_down = drawn(&app, "MN");
+    let painted = inspected(&mut app, pull_down);
+    assert_eq!(row(&painted, "Bin"), Some("nch.3"), "{painted}");
+
+    size(&mut app, "MN", "w=1u l=0.1u");
+    let painted = inspected(&mut app, pull_down);
+    assert_eq!(row(&painted, "Bin"), Some("Outside every bin"), "{painted}");
+
+    start(&mut app.state, &mut app.simulation_controller, false);
+    app.settle_preflight();
+    let blockers = preflight_blockers(&app);
+    let uncovered = blockers
+        .iter()
+        .find(|issue| issue.check == "Model-bin coverage")
+        .unwrap_or_else(|| panic!("the check refuses MN in the cell: {blockers:#?}"));
+    assert!(uncovered.observed.contains("/XINV"), "{uncovered:?}");
+    assert_eq!(
+        uncovered.remediation,
+        PreflightRemediation::Drawing {
+            cell_view: cell.clone(),
+            object: rspice_app_state::state::DrawnObject::Component {
+                id: pull_down,
+                name: "MN".to_owned(),
+            },
+        }
+    );
+    assert!(
+        rspice_app_runs::workbench::model_bins::uncovered_bin_finding(
+            &app.state.model,
+            &cell,
+            pull_down
+        )
+        .is_some()
+    );
+}
+
+/// The inverter drawn on a cell `inv` of the project's library, its
+/// transistors bound to the families of `models`, placed once in the
+/// configured root as `XINV`. The root is left open.
+fn inverter_placed_in_the_root(models: Vec<u8>) -> (RSpiceApp, CellViewRef) {
+    use rspice_app_state::state::{Cell, LibraryCellInstance, Point, View, ViewType};
+
+    let mut app = RSpiceApp::test_instance();
+    app.state.open_project_session();
+    add_operating_point(&mut app.state);
+    let root = app
+        .state
+        .model
+        .workspace
+        .content
+        .simulation_root_reference();
+    let inv = CellViewRef::new(&root.library, "inv", "schematic");
+    let mut cell = Cell::new("inv");
+    cell.add_view(View::new("schematic", ViewType::Schematic));
+    app.state
+        .model
+        .library_manager
+        .edit_library(&root.library)
+        .expect("the root's library is the project's")
+        .add_cell(cell);
+
+    app.state.open_workspace_view(inv.clone());
+    rspice_app_state::workbench::examples::load_example(
+        "CMOS Inverter",
+        &mut app.state.model.schematic,
+    );
+    bind_families(&mut app);
+    // The inverter drives its own input and supply: `inv` has no ports.
+    let ports = app
+        .state
+        .model
+        .workspace
+        .content
+        .schematic_buffers
+        .get(&inv.key())
+        .expect("inv is saved to the workspace")
+        .document()
+        .interface_ports();
+
+    app.state.open_workspace_view(root);
+    let schematic = &mut app.state.model.schematic;
+    let mut binding = LibraryCellInstance::new(&inv.library, &inv.cell, &inv.view);
+    binding.bind_interface(&ports);
+    let instance = schematic.add_library_cell_component(Point::new(300, 0), binding);
+    schematic
+        .document_mut_for_test()
+        .components
+        .iter_mut()
+        .find(|component| component.id == instance)
+        .expect("XINV is placed")
+        .name = "XINV".to_owned();
+    app.state.sync_active_schematic_to_workspace();
+    read_models(&mut app, models);
+    (app, inv)
+}
+
+/// Press the text `text` the inspector paints for the component `id`, and
+/// run what the press asked for.
+fn press_text(app: &mut RSpiceApp, id: u64, text: &str) {
+    fn texts(output: &egui::FullOutput) -> Vec<(String, egui::Rect)> {
+        fn walk(shape: &egui::epaint::Shape, into: &mut Vec<(String, egui::Rect)>) {
+            match shape {
+                egui::epaint::Shape::Text(text) => into.push((
+                    text.galley.text().to_owned(),
+                    egui::Rect::from_min_size(text.pos, text.galley.size()),
+                )),
+                egui::epaint::Shape::Vec(shapes) => {
+                    for shape in shapes {
+                        walk(shape, into);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut painted = Vec::new();
+        for clipped in &output.shapes {
+            walk(&clipped.shape, &mut painted);
+        }
+        painted
+    }
+
+    let ctx = egui::Context::default();
+    rspice_app_workbench::ui::Theme::default().apply(&ctx);
+    let sheet = sheet_connectivity(&app.state.model);
+    let frame = |app: &mut RSpiceApp, events: Vec<egui::Event>| {
+        let output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(312.0, 2000.0),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::NONE)
+                    .show(ctx, |ui| {
+                        component_panel(ui, &mut app.design_cx(), id, &sheet);
+                    });
+            },
+        );
+        texts(&output)
+    };
+    frame(app, Vec::new());
+    let at = frame(app, Vec::new())
+        .into_iter()
+        .find(|(painted, _)| painted == text)
+        .map(|(_, rect)| rect.center())
+        .unwrap_or_else(|| panic!("{text} is painted"));
+    frame(
+        app,
+        vec![
+            egui::Event::PointerMoved(at),
+            egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+    );
+    frame(
+        app,
+        vec![egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+    );
+    app.after_contribution();
+}
