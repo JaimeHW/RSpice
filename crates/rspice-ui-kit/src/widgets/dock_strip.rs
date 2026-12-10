@@ -17,6 +17,7 @@ use egui::{Id, Key, Modifiers, Rect, Sense, Ui, Vec2, WidgetInfo, WidgetType, po
 use crate::panels::WorkbenchIcon;
 use crate::theme::{self, FontWeight};
 use crate::tokens::{self, Tokens};
+use crate::widgets::{PROBLEM_MARK_ADVANCE, PROBLEM_MARK_GAP, PROBLEM_MARK_SIDE, Problem};
 
 /// Every strip of page tabs stands this tall under a fine pointer: a dock's
 /// pages, a side panel's, a result's views. One height, so the strips beside
@@ -51,6 +52,7 @@ pub struct StripTab<'a> {
     count: usize,
     detail: Option<&'a str>,
     unsaved: bool,
+    problem: Option<Problem>,
     hint: Option<&'a str>,
 }
 
@@ -62,6 +64,7 @@ impl<'a> StripTab<'a> {
             count: 0,
             detail: None,
             unsaved: false,
+            problem: None,
             hint: None,
         }
     }
@@ -71,6 +74,14 @@ impl<'a> StripTab<'a> {
     #[must_use]
     pub const fn unsaved(mut self, unsaved: bool) -> Self {
         self.unsaved = unsaved;
+        self
+    }
+
+    /// The page holds a problem: the tab carries its mark after its words,
+    /// so it shows while another page is open, and says so.
+    #[must_use]
+    pub const fn problem(mut self, problem: Option<Problem>) -> Self {
+        self.problem = problem;
         self
     }
 
@@ -200,8 +211,8 @@ impl<'a> DockStrip<'a> {
             + self.actions.len() as f32 * (ACTION_SIDE + ACTION_GAP)
     }
 
-    /// One tab's width: its words between its pads, then its pill or its
-    /// unsaved mark.
+    /// One tab's width: its words between its pads, then its unsaved mark,
+    /// its problem's mark and its pill.
     fn tab_width(&self, ui: &Ui, tab: &StripTab<'_>) -> f32 {
         let t = Tokens::get(ui.ctx());
         let words = ui
@@ -209,7 +220,15 @@ impl<'a> DockStrip<'a> {
             .layout_no_wrap(tab.label.to_owned(), tab_font(), t.color.text_dim)
             .size()
             .x;
-        2.0 * TAB_PAD + words + pill_room(tab.count) + if tab.unsaved { UNSAVED_ROOM } else { 0.0 }
+        2.0 * TAB_PAD
+            + words
+            + pill_room(tab.count)
+            + if tab.unsaved { UNSAVED_ROOM } else { 0.0 }
+            + if tab.problem.is_some() {
+                PROBLEM_MARK_ADVANCE
+            } else {
+                0.0
+            }
     }
 
     /// The strip spans `height` instead of a dock strip's own: a strip that
@@ -332,8 +351,18 @@ impl<'a> DockStrip<'a> {
             ui.ctx().accesskit_node_builder(id, |node| {
                 node.set_role(egui::accesskit::Role::Tab);
                 node.set_selected(selected);
-                if tab.unsaved {
-                    node.set_description("Unsaved changes.");
+                let said = [
+                    tab.unsaved.then_some("Unsaved changes."),
+                    tab.problem.map(|problem| match problem {
+                        Problem::Warning => "Has a warning.",
+                        Problem::Failure => "Has an error.",
+                    }),
+                ]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>();
+                if !said.is_empty() {
+                    node.set_description(said.join(" "));
                 }
             });
             if current && self.reveal {
@@ -385,6 +414,18 @@ impl<'a> DockStrip<'a> {
                     ),
                     UNSAVED_DOT * 0.5,
                     t.color.text_dim,
+                );
+            }
+            if let Some(problem) = tab.problem {
+                let unsaved = if tab.unsaved { UNSAVED_ROOM } else { 0.0 };
+                let left = words_left + words_width + unsaved + PROBLEM_MARK_GAP;
+                crate::widgets::paint_problem_mark(
+                    &painter,
+                    Rect::from_min_size(
+                        pos2(left, rect.center().y - PROBLEM_MARK_SIDE * 0.5),
+                        Vec2::splat(PROBLEM_MARK_SIDE),
+                    ),
+                    problem,
                 );
             }
             if selected {
