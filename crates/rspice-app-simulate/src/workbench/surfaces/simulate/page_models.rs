@@ -317,7 +317,7 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
         add_files(ui.ctx(), cx);
     }
     if let Some(library) = pressed.locate {
-        locate_file(ui.ctx(), cx, &library);
+        locate_file(cx, &library);
     }
 }
 
@@ -394,13 +394,7 @@ pub(super) fn bar(ui: &mut Ui, cx: &Cx<'_, SimulateFeature>) -> BarPresses {
     };
     let unlocatable = match one {
         None => Some("Select one model file first.".to_owned()),
-        Some(library) => match cx.model.plan_model_origin(library) {
-            Some(origin) => Some(format!(
-                "{library} is {}, not a file on disk.",
-                origin.words()
-            )),
-            None => reading.map(str::to_owned),
-        },
+        Some(library) => cx.model.model_file_locate_refusal(library),
     };
     let locate = Button::new("Locate file\u{2026}")
         .unavailable(unlocatable)
@@ -616,7 +610,11 @@ fn row_menu(ui: &Ui, cx: &mut Cx<'_, SimulateFeature>, rows: &[Row]) {
     } else {
         vec![row]
     };
-    let locate_unavailable = add_unavailable(ui.ctx());
+    let unlocatable = if reached.len() == 1 {
+        cx.model.model_file_locate_refusal(&shown.library)
+    } else {
+        Some("Select one model file first.".to_owned())
+    };
     let paths = reached
         .iter()
         .filter_map(|row| rows.get(*row))
@@ -636,15 +634,18 @@ fn row_menu(ui: &Ui, cx: &mut Cx<'_, SimulateFeature>, rows: &[Row]) {
     .open_bool(&mut open)
     .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
     .show(|ui| {
-        if shown.origin.is_none()
-            && ui
-                .add_enabled(
-                    locate_unavailable.is_none() && reached.len() == 1,
-                    egui::Button::new("Locate file\u{2026}"),
-                )
-                .clicked()
-        {
-            chosen = Some(Choice::Locate);
+        // A model written in Models has no file to locate, so its menu
+        // offers none; any other row's is greyed with why it cannot.
+        if shown.origin != Some(PlanModelOrigin::WrittenInModels) {
+            let locate = ui.add_enabled(
+                unlocatable.is_none(),
+                egui::Button::new("Locate file\u{2026}"),
+            );
+            if let Some(refusal) = &unlocatable {
+                locate.menu_row_reason(refusal.clone());
+            } else if locate.clicked() {
+                chosen = Some(Choice::Locate);
+            }
         }
         if ui
             .add_enabled(!paths.is_empty(), egui::Button::new("Copy path"))
@@ -699,7 +700,7 @@ fn row_menu(ui: &Ui, cx: &mut Cx<'_, SimulateFeature>, rows: &[Row]) {
         cx.state.models.menu = None;
     }
     match chosen {
-        Some(Choice::Locate) => locate_file(ui.ctx(), cx, &shown.library),
+        Some(Choice::Locate) => locate_file(cx, &shown.library),
         Some(Choice::Copy) => ui.ctx().copy_text(paths),
         Some(Choice::Move(step)) => {
             apply_model_file_action(cx, ModelFileAction::Move(reached, step));
@@ -709,11 +710,14 @@ fn row_menu(ui: &Ui, cx: &mut Cx<'_, SimulateFeature>, rows: &[Row]) {
     }
 }
 
-fn locate_file(ctx: &egui::Context, cx: &mut Cx<'_, SimulateFeature>, library: &str) {
-    #[cfg(not(target_arch = "wasm32"))]
-    model_file::start_locate(ctx, cx, library);
-    #[cfg(target_arch = "wasm32")]
-    let _ = (ctx, cx, library);
+/// Locate file…: the Models page's Locate…, which every door to it calls,
+/// so the row is repaired the way the Models page repairs it.
+fn locate_file(cx: &mut Cx<'_, SimulateFeature>, library: &str) {
+    cx.wb
+        .outbox
+        .push(crate::workbench::framework::requests::LocateModelFile {
+            library: library.to_owned(),
+        });
 }
 
 /// The section drop-down of one row: Automatic, then the file's sections.

@@ -71,12 +71,12 @@ use rspice_app_workbench::workbench::framework::host::{Host, InspectorScope};
 use rspice_app_workbench::workbench::framework::requests::{
     self, AddMeasurementToTest, AddToOutputs, ApplyPathVariables, ApplyWaveformDefaults,
     ArmPartPlacement, CellHousekeeping, ClearSelectedModel, CloseForLiveMirror, ExportDataset,
-    FollowSchematicGrid, ImportVerilogAFiles, MarkFailureSites, OpenInDesign, OpenInVerify,
-    OpenPropertyEditor, OpenRunSetup, OpenStimulusDefinition, OpenTestAt, PrintActiveView,
-    ProjectFileAction, PromptAfterCommands, RevealExecutedDeck, RevealModel, RunPlanAnyway,
-    SaveTraceAsStimulus, SetFamilyFilter, SheetRequest, ShowOnSchematic, ShowPlacedInstance,
-    ShowProjectDeck, ShowSchematicAnnotations, ShowSweepOutput, ShowWaveforms, StateFile,
-    VoidVerilogAEvidence,
+    FollowSchematicGrid, ImportVerilogAFiles, LocateModelFile, MarkFailureSites, OpenInDesign,
+    OpenInVerify, OpenPropertyEditor, OpenRunSetup, OpenStimulusDefinition, OpenTestAt,
+    PrintActiveView, ProjectFileAction, PromptAfterCommands, RevealExecutedDeck, RevealModel,
+    RunPlanAnyway, SaveTraceAsStimulus, SetFamilyFilter, SheetRequest, ShowOnSchematic,
+    ShowPlacedInstance, ShowProjectDeck, ShowSchematicAnnotations, ShowSweepOutput, ShowWaveforms,
+    StateFile, VoidVerilogAEvidence,
 };
 
 /// The run Sweep value asked for, started in the next frame's preparation:
@@ -756,6 +756,13 @@ impl RSpiceApp {
             self,
             |app| &mut app.state.workbench.outbox,
             |app, ClearSelectedModel| ModelsFeature::clear_selected_model(&mut features::cx(app)),
+        );
+        requests::drain(
+            self,
+            |app| &mut app.state.workbench.outbox,
+            |app, LocateModelFile { library }| {
+                ModelsFeature::locate_model_file(&mut features::cx(app), &library);
+            },
         );
         requests::drain(
             self,

@@ -406,9 +406,11 @@ fn several_files_are_added_at_once_and_one_already_listed_is_refused() {
     assert_eq!(listed(&e).len(), 2);
 }
 
-/// A listed file moved elsewhere: Locate file… on the bar, with its row
-/// selected, points the row at the file where it now is, and the row reads it
-/// from there.
+/// A listed file moved elsewhere is not found, as every place that lists it
+/// says, once the page opens again. Locate file… on the bar, with its row
+/// selected, is the Models page's Locate…: it points the row at the file
+/// where it now is, whatever the file is called, and the row reads it from
+/// there under the name it had.
 #[test]
 fn locate_file_repoints_a_row_at_the_file_where_it_now_is() {
     use rspice_app_services::io::file_exchange::{ScriptedChoice, script_next_choice};
@@ -416,8 +418,16 @@ fn locate_file_repoints_a_row_at_the_file_where_it_now_is() {
     let before = Scratch::new("diodes.lib", SECTIONED);
     let mut e = Engineer::new_project("locate");
     let library = e.add_model_file(&before.0).expect("the file is listed");
-    let moved = Scratch::new("diodes.lib", SECTIONED);
+    let moved = Scratch::new("moved-diodes.lib", SECTIONED);
     drop(before);
+    e.setup_page("Analyses");
+    e.setup_page("Models");
+    let row = row_of(&mut e, "diodes.lib");
+    assert!(
+        row.label.contains("Not found"),
+        "the row says the file is not found: {}",
+        row.label
+    );
 
     let read_from = |e: &Engineer| {
         e.replay
@@ -468,9 +478,9 @@ fn locate_file_repoints_a_row_at_the_file_where_it_now_is() {
         ),
         "the test still reads it"
     );
-    let row = row_of(&mut e, "diodes.lib");
+    let row = row_of(&mut e, "moved-diodes.lib");
     assert!(
-        !row.label.contains("File not found"),
+        !row.label.contains("Not found"),
         "the row reads the file where it now is: {}",
         row.label
     );

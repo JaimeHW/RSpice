@@ -721,6 +721,19 @@ impl Request for ImportVerilogAFiles {
     const DRAIN: Drain = Drain::AfterContribution;
 }
 
+/// Point the project's model file `library` at the file where it now is,
+/// the one way the Models page's Locate… does. Raised by Simulate's Locate
+/// file… and Project > Dependencies' Change…, and taken straight after the
+/// call that raised it.
+#[derive(Clone, Debug)]
+pub struct LocateModelFile {
+    pub library: String,
+}
+
+impl Request for LocateModelFile {
+    const DRAIN: Drain = Drain::AfterContribution;
+}
+
 /// Show the catalog model `model` of `library` on the Models workspace's
 /// catalog. Raised by the schematic's component inspector, and taken
 /// straight after the call that raised it.
