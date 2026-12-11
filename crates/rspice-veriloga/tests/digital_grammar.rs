@@ -2771,6 +2771,98 @@ fn a_discrete_port_on_a_bit_of_a_continuous_vector_links_on_that_bit() {
     );
 }
 
+/// ivtest's `defparam3.5`: `module_a`'s `in0` declares nothing and only its
+/// `always` block reads it, which makes it digital (Verilog-AMS LRM 2.4 Annex
+/// F.2.1 step 4a), so `module_b`'s `in0`, which only joins it, is a wire, and
+/// `main`'s `reg in0` reaches the `always` block. It was refused as an analog
+/// port meeting a discrete net.
+#[test]
+fn an_undeclared_input_an_always_block_reads_is_a_wire_through_a_structural_parent() {
+    let plan = plan(
+        "module module_a(out0, in0);\n\
+         \x20   input in0; output [5:0] out0;\n\
+         \x20   reg [5:0] out0;\n\
+         \x20   always @(in0) if (in0) out0 = 6'h4; else out0 = 6'h11;\n\
+         endmodule\n\
+         module module_b(out0, out1, in0, in1);\n\
+         \x20   input in0, in1; output [5:0] out0, out1;\n\
+         \x20   module_a testmodA(.out0(out0), .in0(in0));\n\
+         \x20   module_a testmodB(.out0(out1), .in0(in1));\n\
+         endmodule\n\
+         module main();\n\
+         \x20   reg in0, in1; wire [5:0] out0, out1;\n\
+         \x20   module_b NameB(.out0(out0), .out1(out1), .in0(in0), .in1(in1));\n\
+         \x20   initial begin in0 = 0; in1 = 1; end\n\
+         endmodule\n",
+        "main",
+    );
+    use rspice_veriloga::canonical_ir::digital::DigitalProcessKind as Kind;
+    let count = |kind| {
+        plan.processes
+            .iter()
+            .filter(|process| process.kind == kind)
+            .count()
+    };
+    assert_eq!((count(Kind::Always), count(Kind::Initial)), (2, 1));
+    let in0 = plan
+        .signals
+        .iter()
+        .find(|signal| signal.name == "in0")
+        .expect("`main`'s `in0`")
+        .id;
+    for port in ["NameB.in0", "NameB.testmodA.in0"] {
+        assert!(
+            plan.signal_aliases
+                .iter()
+                .any(|alias| alias.name == port && alias.signal == in0),
+            "`{port}` joins `main`'s `in0`: {:?}",
+            plan.signal_aliases
+        );
+    }
+}
+
+/// An undeclared structural port that joins a digital child's input, which an
+/// `assign` reads, and an analog child's, which an analog block reads, is
+/// continuous: continuous wins over discrete (Annex F.2.1 step 4b). The
+/// digital input is where the boundary is, linked on the node as before;
+/// `q`, which only joins the output the `assign` drives, is a wire.
+#[test]
+fn an_undeclared_port_both_domains_read_stays_analog_with_its_boundary_linked() {
+    let artifact = VerilogACompiler::new(CompilerOptions {
+        enable_ams: true,
+        ..CompilerOptions::default()
+    })
+    .compile_canonical_ir_module(
+        &hierarchy(
+            "module buf1(y, a);\n\
+             \x20   input a; output y;\n\
+             \x20   assign y = a;\n\
+             endmodule\n\
+             module amp(a, y);\n\
+             \x20   input a; output y; electrical y;\n\
+             \x20   analog V(y) <+ 2.0 * V(a);\n\
+             endmodule\n\
+             module tee(a, y, q);\n\
+             \x20   input a; output y, q;\n\
+             \x20   buf1 d(q, a);\n\
+             \x20   amp an(a, y);\n\
+             endmodule\n",
+            "    electrical m;\n     wire q;\n     tee s(m, p, q);",
+        ),
+        Some("top"),
+    )
+    .unwrap_or_else(|error| panic!("the mixed port compiles: {error}"));
+    let [port] = artifact.hir.hoisted_ports.as_slice() else {
+        panic!("{:?}", artifact.hir.hoisted_ports);
+    };
+    assert_eq!(port.signal, "s.d.a");
+    assert_eq!(port.direction, PortDirection::Input);
+    assert_eq!(
+        port.net,
+        rspice_veriloga::canonical_ir::HirExternalNet::Net("m".into())
+    );
+}
+
 /// Both connection forms describe the same design, so they must elaborate to
 /// the same plan — the same nets, the same drivers, the same identities. A
 /// test that only checked one form would not notice a binder that read the
