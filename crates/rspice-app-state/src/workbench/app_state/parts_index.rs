@@ -263,14 +263,20 @@ impl PartRow {
     /// case. Nothing typed answers every part. The one search of every list
     /// of parts.
     pub fn matches(&self, filter: &str) -> bool {
-        let said = format!(
-            "{} {} {} {}",
-            self.name, self.kind, self.description, self.source_name
-        )
-        .to_lowercase();
+        let said = self.search_text();
         filter
             .split_whitespace()
             .all(|word| said.contains(word.to_lowercase().as_str()))
+    }
+
+    /// What the search reads of the part, in lower case: its name, what it
+    /// is, what it says of itself and its file.
+    pub fn search_text(&self) -> String {
+        format!(
+            "{} {} {} {}",
+            self.name, self.kind, self.description, self.source_name
+        )
+        .to_lowercase()
     }
 
     /// Whether a component of `kind` can take the part as its model: a card,

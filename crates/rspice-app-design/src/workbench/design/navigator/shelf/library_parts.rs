@@ -87,45 +87,119 @@ fn rows_of(index: &Catalog, manager: &ModelLibraryManager, filter: &str) -> Vec<
         .collect()
 }
 
-/// The shelf's library-part rows for one filter, and the rows as answers to
-/// it, kept until the parts index or the filter changes. A kit runs to tens
-/// of thousands of parts, and rebuilt on every frame the rows alone would
-/// cost more than the frame.
-pub(super) struct LibraryParts {
+/// Every library part as the shelf offers it, worked out once per parts
+/// index: its row, with where a click places it, the row as an answer to a
+/// search, and what a search reads of it. A kit runs to tens of thousands
+/// of parts, so a keystroke only filters and ranks them.
+struct EveryPart {
     index: Arc<Catalog>,
+    rows: Vec<LibraryPartRow>,
+    /// Each row as an answer to a search; its rank is the search's.
+    hits: Vec<ShelfHit>,
+    /// What the search reads of each row, in lower case.
+    said: Vec<String>,
+}
+
+/// Every library part, from the last frame's while the parts index stands.
+fn every_part(ctx: &egui::Context, model: &Model) -> Arc<EveryPart> {
+    let id = egui::Id::new("workbench.design.component_shelf.every_part");
+    let index = model.parts_index();
+    if let Some(held) = ctx.data(|data| data.get_temp::<Arc<EveryPart>>(id))
+        && Arc::ptr_eq(&held.index, &index)
+    {
+        return held;
+    }
+    let manager = &model.model_library_manager;
+    let (rows, said): (Vec<_>, Vec<_>) = index
+        .parts
+        .iter()
+        .filter(|part| part.source != SourceKey::RSpiceLibrary)
+        .filter_map(|part| Some((library_part_row(manager, part)?, part.search_text())))
+        .unzip();
+    let hits = rows
+        .iter()
+        .map(|row| library_part_hit(row, MatchRank::LAST))
+        .collect();
+    let made = Arc::new(EveryPart {
+        index,
+        rows,
+        hits,
+        said,
+    });
+    ctx.data_mut(|data| data.insert_temp(id, Arc::clone(&made)));
+    made
+}
+
+/// The shelf's library parts for one filter: every row, and the rows the
+/// filter finds as answers to it, kept until the parts index or the filter
+/// changes.
+pub(super) struct LibraryParts {
+    every: Arc<EveryPart>,
     filter: String,
-    pub(super) rows: Vec<LibraryPartRow>,
-    /// The rows as answers to the filter, best first; none while browsing.
-    pub(super) hits: Vec<ShelfHit>,
+    /// The rows the filter finds, best first, in lookup order within a
+    /// rank: each by its place among every row, with its rank. None while
+    /// browsing.
+    ranked: Vec<(MatchRank, usize)>,
+}
+
+impl LibraryParts {
+    /// Every row, as the shelf lists them while browsing.
+    pub(super) fn rows(&self) -> &[LibraryPartRow] {
+        &self.every.rows
+    }
+
+    /// The rows the filter finds, as answers to it, best first.
+    pub(super) fn hits(&self) -> Vec<(MatchRank, &ShelfHit)> {
+        self.ranked
+            .iter()
+            .map(|&(rank, place)| (rank, &self.every.hits[place]))
+            .collect()
+    }
 }
 
 /// The shelf's library parts for `filter`, from the last frame's where
-/// nothing they read has changed.
+/// nothing they read has changed. Every row the Models page's search finds
+/// for the filter answers it; the rank only orders it among the shelf's
+/// other rows.
 pub(super) fn shelf_library_parts(
     ctx: &egui::Context,
     model: &Model,
     filter: &str,
 ) -> Arc<LibraryParts> {
     let id = egui::Id::new("workbench.design.component_shelf.library_parts");
-    let index = model.parts_index();
+    let every = every_part(ctx, model);
     if let Some(held) = ctx.data(|data| data.get_temp::<Arc<LibraryParts>>(id))
-        && Arc::ptr_eq(&held.index, &index)
+        && Arc::ptr_eq(&held.every, &every)
         && held.filter == filter
     {
         return held;
     }
-    let rows = rows_of(&index, &model.model_library_manager, filter);
     let query = ShelfQuery::new(filter);
-    let hits = if query.is_empty() {
+    let ranked = if query.is_empty() {
         Vec::new()
     } else {
-        library_part_hits(&query, &rows)
+        let words = filter
+            .split_whitespace()
+            .map(str::to_lowercase)
+            .collect::<Vec<_>>();
+        let mut ranked = every
+            .said
+            .iter()
+            .enumerate()
+            .filter(|(_, said)| words.iter().all(|word| said.contains(word.as_str())))
+            .map(|(place, _)| {
+                let row = &every.rows[place];
+                let rank = library_part_rank(&query, &row.part_id, &row.device, &row.source);
+                (rank, place)
+            })
+            .collect::<Vec<_>>();
+        ranked.sort_by_key(|&(rank, _)| rank);
+        ranked
     };
     let made = Arc::new(LibraryParts {
-        index,
+        every,
         filter: filter.to_owned(),
-        rows,
-        hits,
+        ranked,
     });
     ctx.data_mut(|data| data.insert_temp(id, Arc::clone(&made)));
     made
@@ -139,37 +213,42 @@ pub(super) fn library_part_hits(query: &ShelfQuery, rows: &[LibraryPartRow]) -> 
         .iter()
         .map(|row| {
             let rank = library_part_rank(query, &row.part_id, &row.device, &row.source);
-            let arm = ShelfArm::Part(Box::new(row.clone()));
-            match &row.action {
-                // Still listed, so a search for it says why it cannot be
-                // placed instead of claiming it does not exist.
-                LibraryPartAction::Refused(reason) => ShelfHit {
-                    rank,
-                    glyph: ShelfGlyph::Icon(WorkbenchIcon::Models),
-                    label: row.part_id.clone(),
-                    meta: Some(row.meta.clone()),
-                    selected: false,
-                    arm,
-                    pin: None,
-                    drag: None,
-                    refusal: Some(reason.clone()),
-                },
-                LibraryPartAction::Arm(_) => ShelfHit {
-                    rank,
-                    glyph: ShelfGlyph::Icon(WorkbenchIcon::Models),
-                    label: row.part_id.clone(),
-                    meta: Some(row.meta.clone()),
-                    selected: false,
-                    drag: shelf_drag_payload(&arm),
-                    arm,
-                    pin: Some(row.entry()),
-                    refusal: None,
-                },
-            }
+            library_part_hit(row, rank)
         })
         .collect::<Vec<_>>();
     hits.sort_by_key(|hit| hit.rank);
     hits
+}
+
+/// One row as an answer to a search that ranks it `rank`.
+fn library_part_hit(row: &LibraryPartRow, rank: MatchRank) -> ShelfHit {
+    let arm = ShelfArm::Part(Box::new(row.clone()));
+    match &row.action {
+        // Still listed, so a search for it says why it cannot be placed
+        // instead of claiming it does not exist.
+        LibraryPartAction::Refused(reason) => ShelfHit {
+            rank,
+            glyph: ShelfGlyph::Icon(WorkbenchIcon::Models),
+            label: row.part_id.clone(),
+            meta: Some(row.meta.clone()),
+            selected: false,
+            arm,
+            pin: None,
+            drag: None,
+            refusal: Some(reason.clone()),
+        },
+        LibraryPartAction::Arm(_) => ShelfHit {
+            rank,
+            glyph: ShelfGlyph::Icon(WorkbenchIcon::Models),
+            label: row.part_id.clone(),
+            meta: Some(row.meta.clone()),
+            selected: false,
+            drag: shelf_drag_payload(&arm),
+            arm,
+            pin: Some(row.entry()),
+            refusal: None,
+        },
+    }
 }
 
 /// How one library part ranks against a query among the shelf's other rows.

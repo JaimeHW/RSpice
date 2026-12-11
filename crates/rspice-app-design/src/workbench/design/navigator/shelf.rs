@@ -354,11 +354,11 @@ pub(super) fn component_shelf(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
     rail::open(ui.ctx());
     let query = ShelfQuery::new(&cx.state.placement_query);
     let parts = shelf_library_parts(ui.ctx(), cx.model, &cx.state.placement_query);
-    let library_parts = &parts.rows;
+    let library_parts = parts.rows();
     let cells = cell_candidates(cx.model);
     if !query.is_empty() {
         let (before, after) = other_hits(cx.model, &query, &cells);
-        let hits = in_rank_order([&before, &parts.hits, &after]);
+        let hits = in_rank_order([by_rank(&before), parts.hits(), by_rank(&after)]);
         let clicked = ScrollArea::vertical()
             .id_salt("workbench.design.component_shelf")
             .auto_shrink([false, true])
@@ -2201,16 +2201,22 @@ pub fn shelf_hits(
     hits
 }
 
+/// Hits, each with the rank it answers a search with, as their own ranks
+/// give it.
+fn by_rank(hits: &[ShelfHit]) -> Vec<(MatchRank, &ShelfHit)> {
+    hits.iter().map(|hit| (hit.rank, hit)).collect()
+}
+
 /// Hits of several lists, each best first, merged best first; within a
 /// rank, a list's hits come before the next list's.
-fn in_rank_order<const N: usize>(lists: [&[ShelfHit]; N]) -> Vec<&ShelfHit> {
-    let mut merged = Vec::with_capacity(lists.iter().map(|list| list.len()).sum());
+fn in_rank_order<const N: usize>(lists: [Vec<(MatchRank, &ShelfHit)>; N]) -> Vec<&ShelfHit> {
+    let mut merged = Vec::with_capacity(lists.iter().map(Vec::len).sum());
     let mut at = [0; N];
     while let Some(list) = (0..N)
         .filter(|&list| at[list] < lists[list].len())
-        .min_by_key(|&list| (lists[list][at[list]].rank, list))
+        .min_by_key(|&list| (lists[list][at[list]].0, list))
     {
-        merged.push(&lists[list][at[list]]);
+        merged.push(lists[list][at[list]].1);
         at[list] += 1;
     }
     merged
