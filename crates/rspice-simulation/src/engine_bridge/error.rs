@@ -33,8 +33,9 @@ mod tests {
         let bridge = EngineBridge::new();
 
         // The prose a reader must be shown, read off the engine before any
-        // attribution is in play.
-        let expected_message = format!("Circuit error: {}", {
+        // attribution is in play: its words, without the label of their
+        // category.
+        let expected_message = {
             let core_error = bridge
                 .engine_for_netlist(&netlist)
                 .run_dc_op(&netlist)
@@ -43,7 +44,7 @@ mod tests {
                 panic!("expected a circuit refusal, got {core_error}");
             };
             message.clone()
-        });
+        };
 
         // Exactly the sequence an analysis runs, entered where the queue
         // enters it: `run_request` parses, `dispatch_analysis` picks the

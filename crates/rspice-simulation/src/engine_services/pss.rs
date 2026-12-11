@@ -131,7 +131,7 @@ pub(crate) fn run_pss_analysis_on_materialized_with_context(
     }
     let engine = Engine::try_new_with_resolved_config(sim_config).map_err(|error| {
         ServiceRunError::from_core(
-            "PSS resolved engine configuration is invalid",
+            super::context::INVALID_SETTINGS,
             rspice_core::SimulationError::from(error),
         )
     })?;
@@ -158,17 +158,14 @@ pub(crate) fn run_pss_analysis_on_materialized_with_context(
                 abort,
             )
             .map_err(|error| {
-                ServiceRunError::from_core("PSS tone-source validation failed", error)
+                ServiceRunError::from_core("it could not check its tone sources", error)
             })?;
     }
 
     let operating_point = match dc_seed {
         Some(seed) => engine
-            .run_pss_operating_point_with_dc_seed_and_abort(netlist, pss_config, seed, abort)
-            .map_err(|error| ServiceRunError::from_core("PSS error", error))?,
-        None => engine
-            .run_pss_operating_point_with_abort(netlist, pss_config, abort)
-            .map_err(|error| ServiceRunError::from_core("PSS error", error))?,
+            .run_pss_operating_point_with_dc_seed_and_abort(netlist, pss_config, seed, abort)?,
+        None => engine.run_pss_operating_point_with_abort(netlist, pss_config, abort)?,
     };
     let pss_result = operating_point.analysis();
 
@@ -452,7 +449,12 @@ mod tests {
             ctx(&NoAbort),
         )
         .expect_err("DC-only sources cannot authenticate a periodic solve");
-        assert!(error.to_string().contains("tone-source validation"));
+        assert!(
+            error
+                .to_string()
+                .starts_with("it could not check its tone sources: "),
+            "{error}"
+        );
     }
 
     /// The one oscillator in the workspace that self-starts and converges in

@@ -2713,13 +2713,9 @@ R2 out 0 {r2v}\n";
             ),
             "{message}"
         );
-        // A person reads the engine's sentence and the remedy alone; the
-        // labels of the stage and the category stay in the account a log
-        // keeps.
-        assert!(
-            message.contains("AC mismatch analysis error: Circuit error: .ACMATCH needs"),
-            "{message}"
-        );
+        // The account a log keeps is the same words: the analysis's own name
+        // and the label of the engine's category add nothing to them.
+        assert!(message.starts_with(".ACMATCH needs"), "{message}");
         assert_eq!(
             error.sentence(),
             ".ACMATCH needs a `statistics { mismatch { vary ... } }` block; none is bound to this \

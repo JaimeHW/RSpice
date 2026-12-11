@@ -98,7 +98,7 @@ pub(crate) fn run_sparameter_analysis_with_bias(
             checkpoint,
             abort,
         )
-        .map_err(|error| error.into_service("S-parameter analysis error"))?;
+        .map_err(super::StateRunError::into_service)?;
         let rspice_core::engine::SmallSignalCardResult::SParameters(run) = state.result else {
             return Err(ServiceRunError::Failure(
                 "A .SP card around a transient state returned another analysis's result".to_owned(),
@@ -130,15 +130,13 @@ pub(crate) fn run_sparameter_analysis_with_bias(
         .collect::<Vec<_>>();
     ensure_not_aborted(abort)?;
     let engine = Engine::new(context.engine_config(&netlist));
-    let run = engine
-        .run_sp_over_grid_with_default_ports_and_abort(
-            &netlist,
-            &frequencies,
-            config.do_noise,
-            &ports,
-            abort,
-        )
-        .map_err(|error| ServiceRunError::from_core("S-parameter analysis error", error))?;
+    let run = engine.run_sp_over_grid_with_default_ports_and_abort(
+        &netlist,
+        &frequencies,
+        config.do_noise,
+        &ports,
+        abort,
+    )?;
     ensure_not_aborted(abort)?;
     Ok((run, None))
 }

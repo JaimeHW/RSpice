@@ -1133,7 +1133,7 @@ mod tests {
             run.log
                 .lines()
                 .iter()
-                .any(|line| line.message == "Transient failed: Solver error: singular matrix"),
+                .any(|line| line.message == "Transient failed: singular matrix"),
             "{:?}",
             run.log.lines()
         );

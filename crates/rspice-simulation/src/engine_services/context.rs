@@ -6,6 +6,10 @@ use rspice_core::{Netlist, ResourceLimits, SimulationConfig, abort_signal::Abort
 
 use super::ServiceRunResult;
 
+/// Where a service whose engine settings do not resolve failed, as its
+/// run's log says it after "<analysis> failed: ".
+pub(crate) const INVALID_SETTINGS: &str = "its settings are not valid";
+
 /// Source resolution, resource ceilings, cancellation, and the run's HDL
 /// settings for one service call. Nested work must inherit this context
 /// instead of rebuilding default limits.
@@ -93,12 +97,14 @@ impl<'a> ServiceContext<'a> {
         self,
         netlist: &Netlist,
         tolerance: f64,
-        diagnostic: &str,
     ) -> ServiceRunResult<rspice_core::engine::Engine> {
         let mut config = self.engine_config(netlist);
         config.tolerance = tolerance;
         rspice_core::engine::Engine::try_new_with_resolved_config(config).map_err(|error| {
-            super::ServiceRunError::from_core(diagnostic, rspice_core::SimulationError::from(error))
+            super::ServiceRunError::from_core(
+                INVALID_SETTINGS,
+                rspice_core::SimulationError::from(error),
+            )
         })
     }
 }

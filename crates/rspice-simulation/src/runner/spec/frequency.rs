@@ -973,7 +973,7 @@ fn an_oscillator_pnoise_publishes_its_output_noise_beside_its_phase_noise() {
         ..Default::default()
     };
     let pss = ctx(&NoAbort)
-        .periodic_engine(&netlist, config.pss_tolerance, "fixture")
+        .periodic_engine(&netlist, config.pss_tolerance)
         .unwrap()
         .run_pss_operating_point_with_abort(
             &netlist,

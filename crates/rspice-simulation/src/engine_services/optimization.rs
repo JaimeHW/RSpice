@@ -13,6 +13,10 @@ pub use crate::optimization::{
 use rspice_core::{Value, abort_signal::AbortSignal, engine::Engine};
 use std::collections::{HashMap, HashSet};
 
+/// Where an optimization failed when the values it was trying do not apply
+/// to the circuit, as its run's log says it after "Optimization failed: ".
+const TRIAL_VALUES: &str = "it could not apply the values it was trying";
+
 #[cfg(test)]
 thread_local! {
     /// Operating points the optimizer solved on this thread.
@@ -177,7 +181,7 @@ fn evaluate_optimization_objective(
     let dc = engine
         .run_dc_op_with_abort(netlist, abort)
         .map_err(|error| {
-            ServiceRunError::from_core("DC operating point failed during optimization", error)
+            ServiceRunError::from_core("it could not solve the DC operating point", error)
         })?;
 
     if let Some(expression) = &config.objective_expression {
@@ -213,7 +217,7 @@ fn evaluate_voltage_objective_with_derivatives(
     let solved = engine
         .run_dc_op_with_design_tangents_with_abort(netlist, &parameters, abort)
         .map_err(|error| {
-            ServiceRunError::from_core("DC operating point failed during optimization", error)
+            ServiceRunError::from_core("it could not solve the DC operating point", error)
         })?;
     let (objective, [node, reference]) =
         voltage_objective(netlist, config, &solved.operating_point, abort)?;
@@ -336,12 +340,10 @@ pub(crate) fn materialize_optimization_candidate(
             ),
             abort,
         )
-        .map_err(|error| ServiceRunError::from_core("Optimization candidate planning", error))?;
+        .map_err(|error| ServiceRunError::from_core(TRIAL_VALUES, error))?;
     let mut candidate = engine
         .materialize_step_run_with_abort(&plan, 0, abort)
-        .map_err(|error| {
-            ServiceRunError::from_core("Optimization candidate materialization", error)
-        })?
+        .map_err(|error| ServiceRunError::from_core(TRIAL_VALUES, error))?
         .into_parts()
         .1;
     if let Some(point) = environment

@@ -84,11 +84,8 @@ pub(crate) fn run_pnoise_analysis_on_materialized_with_context(
         }
     }
 
-    let engine = context.periodic_engine(
-        netlist,
-        carrier.engine_tolerance(config.pss_tolerance),
-        "PNOISE resolved producer configuration is invalid",
-    )?;
+    let engine =
+        context.periodic_engine(netlist, carrier.engine_tolerance(config.pss_tolerance))?;
 
     let frequencies = super::helpers::generate_freq_points_with_limit_and_abort(
         config.start_freq,
@@ -138,22 +135,23 @@ fn run_pnoise_from_retained_state(
                     .to_owned(),
             ));
         };
-        let mut oscillator = engine
-            .run_pnoise_oscillator_from_pss_with_abort(
-                netlist,
-                operating_point.config().clone(),
-                &frequencies,
-                rspice_core::engine::PnoiseOutputVoltage {
-                    node: config.output_node.trim(),
-                    reference: output_ref,
-                },
-                operating_point,
-                abort,
-            )
-            .map_err(|error| ServiceRunError::from_core("exact retained-state PNOISE", error))?;
+        let mut oscillator = engine.run_pnoise_oscillator_from_pss_with_abort(
+            netlist,
+            operating_point.config().clone(),
+            &frequencies,
+            rspice_core::engine::PnoiseOutputVoltage {
+                node: config.output_node.trim(),
+                reference: output_ref,
+            },
+            operating_point,
+            abort,
+        )?;
         if config.integrated_noise {
             oscillator.integrate_band().map_err(|error| {
-                ServiceRunError::from_core("phase-noise band integration", error)
+                ServiceRunError::from_core(
+                    "it could not integrate the phase noise over its band",
+                    error,
+                )
             })?;
         }
         let phase_rms_rad = oscillator.integrated_phase_noise;
@@ -212,8 +210,7 @@ fn run_pnoise_from_retained_state(
                 .run_pnoise_from_pss_request_with_abort(netlist, &request, operating_point, abort),
             PeriodicCarrierState::HarmonicBalance(operating_point) => engine
                 .run_pnoise_from_hb_request_with_abort(netlist, &request, operating_point, abort),
-        }
-        .map_err(|error| ServiceRunError::from_core("exact retained-state PNOISE", error))?;
+        }?;
 
     let timing = exact
         .sampling
@@ -514,7 +511,7 @@ mod tests {
 
         let netlist = parse(DECK);
         let engine = ctx(&NoAbort)
-            .periodic_engine(&netlist, config.pss_tolerance, "fixture")
+            .periodic_engine(&netlist, config.pss_tolerance)
             .expect("the fixture engine resolves");
         let shooting = engine
             .run_pss_operating_point_with_abort(

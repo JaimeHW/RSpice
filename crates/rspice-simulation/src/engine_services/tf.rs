@@ -157,18 +157,14 @@ pub(crate) fn run_tf_analysis_with_bias(
     })?;
     let (result, state_time) = match bias {
         super::Bias::OperatingPoint => (
-            engine
-                .run_transfer_function_with_abort(
-                    &parsed_netlist,
-                    probe.engine_target(),
-                    probe.reference_node(),
-                    probe.is_current(),
-                    config.input_source.trim(),
-                    abort,
-                )
-                .map_err(|error| {
-                    ServiceRunError::from_core("DC transfer-function analysis error", error)
-                })?,
+            engine.run_transfer_function_with_abort(
+                &parsed_netlist,
+                probe.engine_target(),
+                probe.reference_node(),
+                probe.is_current(),
+                config.input_source.trim(),
+                abort,
+            )?,
             None,
         ),
         super::Bias::TransientState { checkpoint } => {
@@ -186,7 +182,7 @@ pub(crate) fn run_tf_analysis_with_bias(
                 checkpoint,
                 abort,
             )
-            .map_err(|error| error.into_service("DC transfer-function analysis error"))?;
+            .map_err(super::StateRunError::into_service)?;
             let rspice_core::engine::SmallSignalCardResult::TransferFunction(result) = state.result
             else {
                 return Err(ServiceRunError::Failure(
@@ -308,18 +304,14 @@ pub(crate) fn run_swept_tf_analysis(
     let engine = Engine::try_new(engine_config).map_err(|error| {
         ServiceRunError::Failure(format!("Invalid TF numerical policy: {error}"))
     })?;
-    let result = engine
-        .run_swept_transfer_function_with_abort(
-            &parsed_netlist,
-            probe.engine_target(),
-            probe.reference_node(),
-            probe.is_current(),
-            &frequencies,
-            abort,
-        )
-        .map_err(|error| {
-            ServiceRunError::from_core("Swept transfer-function analysis error", error)
-        })?;
+    let result = engine.run_swept_transfer_function_with_abort(
+        &parsed_netlist,
+        probe.engine_target(),
+        probe.reference_node(),
+        probe.is_current(),
+        &frequencies,
+        abort,
+    )?;
     ensure_not_aborted(abort)?;
     Ok(SweptTfData {
         output_label: result.output,
@@ -513,7 +505,12 @@ fn normalize_gain(
     ensure_not_aborted(abort)?;
     let operating_point = engine
         .run_dc_op_with_abort(netlist, abort)
-        .map_err(|error| ServiceRunError::from_core("TF nominal operating-point error", error))?;
+        .map_err(|error| {
+            ServiceRunError::from_core(
+                "it could not solve the operating point its gain is normalized to",
+                error,
+            )
+        })?;
     let nominal_output = probe.nominal_value(&operating_point)?;
     let nominal_input = nominal_source_value(engine, netlist, input_source, abort)?;
 
@@ -584,7 +581,7 @@ fn nominal_source_value(
     let result = engine
         .run_dc_op_with_abort(&source_deck, abort)
         .map_err(|error| {
-            ServiceRunError::from_core("TF nominal input-source evaluation error", error)
+            ServiceRunError::from_core("it could not work out its input source's DC value", error)
         })?;
     result.try_voltage_named(NOMINAL_NODE).ok_or_else(|| {
         ServiceRunError::Failure(

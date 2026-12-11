@@ -129,16 +129,18 @@ pub enum SimulationError {
     /// browser reported.
     EngineStopped(String),
 
-    /// Invalid configuration
+    /// A request the runner refused, or a failure a service reported in its
+    /// own words.
     InvalidConfig(String),
 
-    /// A failure a service reported with the stages it passed through.
+    /// A failure a service reported with the stage it failed in.
     ///
     /// Kept apart from [`Self::InvalidConfig`], where it used to land as one
-    /// string, because it has two readers. A log keeps `account`: each
-    /// stage's label and the engine's category in front of the engine's
-    /// words, which is what whoever diagnoses the run needs. A person reads
-    /// `sentence`: the engine's words alone, with any remedy after them.
+    /// string, because it has two readers. A log keeps `account`: the
+    /// engine's words, after the stage that says where the run failed when
+    /// one does ("it could not run the PSS it needs: ..."), which is what
+    /// whoever diagnoses the run needs. A person reads `sentence`: the
+    /// engine's words alone, with any remedy after them.
     Staged { account: String, sentence: String },
 
     /// An engine outcome the result-only runner cannot represent.
@@ -164,7 +166,13 @@ impl std::fmt::Display for SimulationError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::ResourceFailure(error) => std::fmt::Display::fmt(error, f),
-            SimulationError::ParseError(msg) => write!(f, "Parse error: {}", msg),
+            // The words alone, without the label of the category they fall
+            // in: a run's log reads "<analysis> failed: <words>", and the
+            // category is the variant, for whatever acts on it.
+            SimulationError::ParseError(msg)
+            | SimulationError::CircuitError(msg)
+            | SimulationError::SolverError(msg)
+            | SimulationError::InvalidConfig(msg) => f.write_str(msg),
             SimulationError::BehavioralReference {
                 canonical_owner_name,
                 canonical_dependency_name,
@@ -175,7 +183,6 @@ impl std::fmt::Display for SimulationError {
                 "Device instance {canonical_owner_name}: Problem with value for \
                  {canonical_dependency_name} in {canonical_owner_name} ({reason})"
             ),
-            SimulationError::CircuitError(msg) => write!(f, "Circuit error: {}", msg),
             // The engine's own rendering, verbatim: it already leads with the
             // span, the instance and the master, so re-labelling it here would
             // only push that identification further from the reader.
@@ -183,7 +190,6 @@ impl std::fmt::Display for SimulationError {
             // The core text, verbatim: it already carries the token, the
             // analysis and the instance.
             SimulationError::UnsupportedCapability { message, .. } => write!(f, "{message}"),
-            SimulationError::SolverError(msg) => write!(f, "Solver error: {}", msg),
             SimulationError::RequestedSignalUnavailable {
                 signal,
                 analysis,
@@ -216,12 +222,9 @@ impl std::fmt::Display for SimulationError {
             SimulationError::EngineStopped(msg) => {
                 write!(f, "The simulation engine stopped unexpectedly: {msg}")
             }
-            SimulationError::InvalidConfig(msg) => write!(f, "Invalid configuration: {}", msg),
-            // Under the label the account was always logged with, so a run's
-            // log reads as it did before the sentence was kept apart.
-            SimulationError::Staged { account, .. } => {
-                write!(f, "Invalid configuration: {account}")
-            }
+            // The stage that says where the run failed, when one does, then
+            // the engine's words.
+            SimulationError::Staged { account, .. } => f.write_str(account),
             SimulationError::UnsupportedOutcome(msg) => {
                 write!(f, "Unsupported simulation outcome: {msg}")
             }
@@ -275,13 +278,11 @@ impl SimulationError {
     }
 
     /// What a person reads of this failure: the engine's sentence, starting
-    /// with a capital and ending with a full stop, without the labels of the
-    /// stages and categories it passed through. The display keeps those, for
-    /// a log.
+    /// with a capital and ending with a full stop, without the stage it
+    /// failed in. The display keeps the stage, for a log.
     ///
-    /// An attributed failure reads as the engine rendered it, labels and all:
-    /// the objects it names are matched against those words wherever the
-    /// failure is shown.
+    /// An attributed failure reads as the engine rendered it: the objects it
+    /// names are matched against those words wherever the failure is shown.
     #[must_use]
     pub fn sentence(&self) -> String {
         let words = match self {
@@ -680,9 +681,9 @@ pub enum ServiceRunError {
     /// Validation, parsing, circuit, or solver failure.
     #[error("{0}")]
     Failure(String),
-    /// A failure with the stages it passed through: `account` holds each
-    /// stage's label and the engine's category in front of its words, which
-    /// a log keeps, and `sentence` the words alone, which a person reads.
+    /// A failure with the stage it failed in: `account` holds the stage that
+    /// says where, when one does, in front of the engine's words, which a log
+    /// keeps, and `sentence` the words alone, which a person reads.
     #[error("{account}")]
     Staged { account: String, sentence: String },
 }
@@ -742,10 +743,15 @@ impl From<CapabilityRefusal> for SimulationError {
 pub type ServiceRunResult<T> = Result<T, ServiceRunError>;
 
 impl ServiceRunError {
-    /// Preserve typed cancellation and resource failures while adding
-    /// analysis-specific context to ordinary core errors.
-    pub fn from_core(context: &str, error: rspice_core::SimulationError) -> Self {
-        Self::from(error).with_context(context)
+    /// Preserve typed cancellation and resource failures while saying where
+    /// an ordinary core error happened.
+    ///
+    /// `stage` is a clause that reads after "<analysis> failed: " in the
+    /// run's log, such as "it could not run the PSS it needs". A failure in
+    /// the analysis's own solve has no stage worth naming: the log already
+    /// names the analysis, so it converts with `From` instead.
+    pub fn from_core(stage: &str, error: rspice_core::SimulationError) -> Self {
+        Self::from(error).with_context(stage)
     }
 
     /// Create a typed resource-limit error without relying on display-string
@@ -829,10 +835,16 @@ impl From<rspice_core::SimulationError> for ServiceRunError {
                 Self::UnsupportedCapability(Box::new(CapabilityRefusal::from(*refusal)))
             }
             rspice_core::SimulationError::Elaboration(refusal) => Self::Elaboration(refusal),
-            other => Self::Staged {
-                account: other.to_string(),
-                sentence: other.sentence(),
-            },
+            // The engine's words without the label of the category they fall
+            // in ("Circuit error: "), which says nothing a person can act on;
+            // a stage, when a service names one, goes in front.
+            other => {
+                let words = other.sentence();
+                Self::Staged {
+                    account: words.clone(),
+                    sentence: words,
+                }
+            }
         }
     }
 }
@@ -944,9 +956,10 @@ mod tests {
                 let converted = match route {
                     0 => SimulationError::from(error),
                     1 => SimulationError::from(ServiceRunError::from(error)),
-                    _ => {
-                        SimulationError::from(ServiceRunError::from_core("Transient error", error))
-                    }
+                    _ => SimulationError::from(ServiceRunError::from_core(
+                        "it could not run its transient",
+                        error,
+                    )),
                 };
                 let SimulationError::ResourceFailure(ref failure) = converted else {
                     panic!("resource classification lost");
@@ -978,7 +991,10 @@ mod tests {
     #[test]
     fn core_abort_remains_typed() {
         assert_eq!(
-            ServiceRunError::from_core("AC analysis error", rspice_core::SimulationError::Aborted),
+            ServiceRunError::from_core(
+                "it could not run its transient",
+                rspice_core::SimulationError::Aborted
+            ),
             ServiceRunError::Aborted
         );
         assert_eq!(
@@ -987,28 +1003,34 @@ mod tests {
         );
     }
 
-    /// The stage and the engine's category stay in the account a log keeps,
-    /// and the sentence a person reads is the engine's words alone.
+    /// The stage stays in the account a log keeps, and the sentence a
+    /// person reads is the engine's words alone. Neither carries the label
+    /// of the engine's category.
     #[test]
     fn non_abort_core_error_keeps_context() {
         let error = ServiceRunError::from_core(
-            "AC analysis error",
+            "it could not run the PSS it needs",
             rspice_core::SimulationError::Circuit("invalid circuit".to_string()),
         );
 
         assert_eq!(
             error,
             ServiceRunError::Staged {
-                account: "AC analysis error: Circuit error: invalid circuit".to_owned(),
+                account: "it could not run the PSS it needs: invalid circuit".to_owned(),
                 sentence: "invalid circuit".to_owned(),
             }
         );
         let error = SimulationError::from(error);
         assert_eq!(
             error.to_string(),
-            "Invalid configuration: AC analysis error: Circuit error: invalid circuit"
+            "it could not run the PSS it needs: invalid circuit"
         );
         assert_eq!(error.sentence(), "Invalid circuit.");
+
+        let unstaged = SimulationError::from(ServiceRunError::from(
+            rspice_core::SimulationError::Netlist("unterminated .subckt".to_string()),
+        ));
+        assert_eq!(unstaged.to_string(), "unterminated .subckt");
     }
 
     /// A remedy said after a staged failure reaches the log and the person
@@ -1016,14 +1038,14 @@ mod tests {
     #[test]
     fn a_reworded_failure_rewrites_its_account_and_its_sentence() {
         let error = ServiceRunError::from_core(
-            "PSS error",
+            "it could not check its tone sources",
             rspice_core::SimulationError::Netlist("no tone source.".to_string()),
         )
         .reworded(|words| format!("{words} Add one."));
         let error = SimulationError::from(error);
         assert_eq!(
             error.to_string(),
-            "Invalid configuration: PSS error: Netlist error: no tone source. Add one."
+            "it could not check its tone sources: no tone source. Add one."
         );
         assert_eq!(error.sentence(), "No tone source. Add one.");
         assert_eq!(
@@ -1043,7 +1065,7 @@ mod tests {
 
         assert_eq!(
             ServiceRunError::from_core(
-                "Parametric analysis error",
+                "it could not run its transient",
                 rspice_core::SimulationError::ResourceLimit(core_error),
             ),
             ServiceRunError::ResourceLimit(core_error)

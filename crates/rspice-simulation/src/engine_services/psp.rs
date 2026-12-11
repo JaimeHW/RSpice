@@ -208,11 +208,7 @@ fn run_periodic_sparameter_on_materialized(
     config
         .validate_for(analysis)
         .map_err(ServiceRunError::Failure)?;
-    let engine = context.periodic_engine(
-        netlist,
-        operating_point.tolerance(),
-        "periodic S-parameter configuration",
-    )?;
+    let engine = context.periodic_engine(netlist, operating_point.tolerance())?;
     let max_sideband = config.max_sideband as i32;
     let pac_config = rspice_core::analysis::pac::PacConfig {
         sweep_start: config.start_freq,
@@ -240,8 +236,7 @@ fn run_periodic_sparameter_on_materialized(
             config.noise_parameters,
             abort,
         ),
-    }
-    .map_err(|error| ServiceRunError::from_core(analysis, error))?;
+    }?;
     let declared = prepared.ports();
     let reported = reported_ports(config, declared, analysis, producer)?;
     let ports = reported
@@ -305,9 +300,7 @@ fn run_periodic_sparameter_on_materialized(
     // Dropping this authority made a successful mixed-mode run unviewable.
     let reference_impedances_ohm = Some(ports.iter().map(|port| port.z0).collect());
     let port_count = ports.len();
-    let result = prepared
-        .run_with_abort(abort)
-        .map_err(|error| ServiceRunError::from_core(analysis, error))?;
+    let result = prepared.run_with_abort(abort)?;
     let result = keep_reported_ports(result, &reported, abort)?;
     let noise = noise::collect_noise(&result, config, engine.config().spice_dialect, abort)?;
     let frequencies = result.data.iter().map(|matrix| matrix.frequency).collect();
@@ -817,7 +810,7 @@ mod tests {
                     .end\n";
         let netlist = parse(deck);
         let operating_point = ctx(&NoAbort)
-            .periodic_engine(&netlist, 1.0e-7, "test PSS producer configuration")
+            .periodic_engine(&netlist, 1.0e-7)
             .expect("resolved producer engine")
             .run_pss_operating_point_with_abort(
                 &netlist,

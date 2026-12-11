@@ -36,7 +36,7 @@ pub(crate) fn run_stb_analysis_with_bias(
             checkpoint,
             abort,
         )
-        .map_err(|error| error.into_service("STB analysis error"))?;
+        .map_err(super::StateRunError::into_service)?;
         let rspice_core::engine::SmallSignalCardResult::Stability(analysis) = state.result else {
             return Err(ServiceRunError::Failure(
                 "A .STB card around a transient state returned another analysis's result"
@@ -47,9 +47,7 @@ pub(crate) fn run_stb_analysis_with_bias(
         return Ok((analysis.result, Some(state.state_time)));
     }
 
-    let analysis = engine
-        .run_stb_with_abort(&netlist, stb_config, abort)
-        .map_err(|error| ServiceRunError::from_core("STB analysis error", error))?;
+    let analysis = engine.run_stb_with_abort(&netlist, stb_config, abort)?;
 
     ensure_not_aborted(abort)?;
     Ok((analysis.result, None))
@@ -68,14 +66,9 @@ pub(crate) fn run_stb_analysis_from_hb_on_materialized(
     ensure_not_aborted(abort)?;
     // The retained state authenticates the engine configuration it was
     // solved under, so the run resolves with its tolerance.
-    let engine = context.periodic_engine(
-        netlist,
-        operating_point.config().tolerance,
-        "STB around the harmonic balance has an invalid producer configuration",
-    )?;
-    let analysis = engine
-        .run_stb_from_hb_with_abort(netlist, stb_config, operating_point, abort)
-        .map_err(|error| ServiceRunError::from_core("STB analysis error", error))?;
+    let engine = context.periodic_engine(netlist, operating_point.config().tolerance)?;
+    let analysis =
+        engine.run_stb_from_hb_with_abort(netlist, stb_config, operating_point, abort)?;
     ensure_not_aborted(abort)?;
     Ok(analysis.result)
 }

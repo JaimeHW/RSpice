@@ -270,10 +270,10 @@ pub(crate) enum StateRunError {
 }
 
 impl StateRunError {
-    /// The services' form, with `context` naming the analysis.
-    pub(crate) fn into_service(self, context: &str) -> ServiceRunError {
+    /// The services' form.
+    pub(crate) fn into_service(self) -> ServiceRunError {
         match self {
-            Self::Engine(error) => ServiceRunError::from_core(context, error),
+            Self::Engine(error) => ServiceRunError::from(error),
             Self::Refused(message) => ServiceRunError::Failure(message),
         }
     }

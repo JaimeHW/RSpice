@@ -42,8 +42,9 @@ pub(super) fn evaluate_with_context(
     .parse(&format!(
         "Optimization objective\n.print op {{{expression}}}\n.end\n"
     ))?;
-    let projection = SignalProjection::from_netlist(&selection)
-        .map_err(|error| ServiceRunError::from_core("Invalid optimization expression", error))?;
+    let projection = SignalProjection::from_netlist(&selection).map_err(|error| {
+        ServiceRunError::from_core("its objective expression is not valid", error)
+    })?;
     let observables = operating_point_observable_series(dc);
     let signals = operating_point_projection_signals(dc).map_err(|error| {
         ServiceRunError::Failure(format!("Optimization observation error: {error}"))
@@ -55,7 +56,9 @@ pub(super) fn evaluate_with_context(
             .with_lookup(observable_lookup(&observables));
     let projected = projection
         .project(&netlist.params, &source, abort)
-        .map_err(|error| ServiceRunError::from_core("Optimization expression failed", error))?;
+        .map_err(|error| {
+            ServiceRunError::from_core("it could not evaluate its objective expression", error)
+        })?;
     let columns = projected.signals();
     let value = if columns.len() == 1 {
         columns[0]

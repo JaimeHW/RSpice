@@ -14,14 +14,10 @@ pub(crate) fn run_qpsp_analysis_from_qpss_on_materialized_with_context(
     ensure_not_aborted(abort)?;
     // The producer's engine settings authenticate the orbit. QPSP's authored
     // equation tolerances configure its translated solves, not a new producer.
-    let engine = context.periodic_engine(
-        netlist,
-        point.config().solver.relative_tolerance,
-        "QPSP resolved engine configuration is invalid",
-    )?;
+    let engine = context.periodic_engine(netlist, point.config().solver.relative_tolerance)?;
     engine
         .run_qpsp_card_from_qpss_with_abort(netlist, card, point, abort)
-        .map_err(|error| ServiceRunError::from_core("QPSP", error))
+        .map_err(ServiceRunError::from)
 }
 
 #[cfg(test)]

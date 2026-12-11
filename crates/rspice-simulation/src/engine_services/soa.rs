@@ -189,20 +189,18 @@ pub(crate) fn run_soa_analysis_with_context(
     // authored .TRAN directive.
     netlist.options.output_interval_schedule = None;
     netlist.options.output_time_points.clear();
-    let result = engine
-        .run_tran_with_startup_mode_and_abort(
-            &netlist,
-            config.stop_time,
-            config
-                .observation
-                .max_step
-                .map_or(config.step_time, |step| step.min(config.step_time)),
-            rspice_core::engine::TransientStartupMode::from_uic(
-                config.observation.use_initial_conditions,
-            ),
-            abort,
-        )
-        .map_err(|error| ServiceRunError::from_core("SOA transient error", error))?;
+    let result = engine.run_tran_with_startup_mode_and_abort(
+        &netlist,
+        config.stop_time,
+        config
+            .observation
+            .max_step
+            .map_or(config.step_time, |step| step.min(config.step_time)),
+        rspice_core::engine::TransientStartupMode::from_uic(
+            config.observation.use_initial_conditions,
+        ),
+        abort,
+    )?;
     let first = result
         .time
         .partition_point(|time| *time < config.observation.start_time);
@@ -636,8 +634,7 @@ impl SoaWatch {
                 .map_err(ServiceRunError::Failure)?;
         }
 
-        finalize_soa_durations(&mut manager, &window, abort)
-            .map_err(|error| ServiceRunError::from_core("SOA duration qualification", error))?;
+        finalize_soa_durations(&mut manager, &window, abort)?;
         let mut evaluations = manager.evaluations().cloned().collect::<Vec<_>>();
         evaluations.sort_by(|left, right| {
             left.device_id

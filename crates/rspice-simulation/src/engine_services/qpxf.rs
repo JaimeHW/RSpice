@@ -14,12 +14,8 @@ pub(crate) fn run_qpxf_analysis_from_qpss_on_materialized_with_context(
     ensure_not_aborted(abort)?;
     // The producer's engine settings authenticate the orbit. QPXF's authored
     // adjoint tolerance configures its translated solve, not a new producer.
-    let engine = context.periodic_engine(
-        netlist,
-        point.config().solver.relative_tolerance,
-        "QPXF resolved engine configuration is invalid",
-    )?;
+    let engine = context.periodic_engine(netlist, point.config().solver.relative_tolerance)?;
     engine
         .run_qpxf_card_from_qpss_with_abort(netlist, card, point, abort)
-        .map_err(|error| ServiceRunError::from_core("QPXF", error))
+        .map_err(ServiceRunError::from)
 }

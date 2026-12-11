@@ -65,7 +65,6 @@ fn run_pac_internal_impl(
         carrier.map_or(config.pss_tolerance, |carrier| {
             carrier.engine_tolerance(config.pss_tolerance)
         }),
-        "PAC resolved producer configuration is invalid",
     )?;
 
     let pac_config = config.to_core()?;
@@ -83,8 +82,7 @@ fn run_pac_internal_impl(
             engine.run_pac_from_hb_with_abort(netlist, pac_config, operating_point, abort)
         }
         None => engine.run_pac_with_abort(netlist, pac_config, abort),
-    }
-    .map_err(|error| ServiceRunError::from_core("PAC error", error))?
+    }?
     .result;
 
     finish_pac_internal(
@@ -580,7 +578,7 @@ mod tests {
 
         let netlist = parse(DECK);
         let engine = ctx(&NoAbort)
-            .periodic_engine(&netlist, config.pss_tolerance, "fixture")
+            .periodic_engine(&netlist, config.pss_tolerance)
             .expect("the fixture engine resolves");
         let shooting = engine
             .run_pss_operating_point_with_abort(
@@ -910,7 +908,7 @@ mod tests {
 
         let netlist = parse(DECK);
         let engine = ctx(&NoAbort)
-            .periodic_engine(&netlist, 1.0e-9, "fixture producer")
+            .periodic_engine(&netlist, 1.0e-9)
             .expect("the fixture engine resolves");
         let carrier = engine
             .run_pss_operating_point_with_abort(

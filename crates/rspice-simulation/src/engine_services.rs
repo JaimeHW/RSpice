@@ -98,6 +98,11 @@ pub(crate) use pac_pxf::{
 #[cfg(test)]
 pub use periodic_carrier::PeriodicCarrier;
 pub(crate) use periodic_carrier::PeriodicCarrierState;
+
+/// Where a small-signal analysis that solves its own periodic steady state
+/// failed, when that solve fails: its run's log says it after
+/// "<analysis> failed: ".
+const PSS_FIRST: &str = "it could not run the PSS it needs";
 pub(crate) use pnoise::PnoiseData;
 pub(crate) use pnoise::run_pnoise_analysis_on_materialized_with_context;
 pub use psp::PspRunConfig;

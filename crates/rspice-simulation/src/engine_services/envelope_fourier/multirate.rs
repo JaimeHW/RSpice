@@ -7,6 +7,10 @@ use rspice_core::engine::{
 };
 pub use rspice_simulation_contract::envelope_multirate::EnvelopeMultirateConfig;
 
+/// Where the envelope failed when its starting operating point does not
+/// solve, as its run's log says it after "Envelope failed: ".
+const DC_START: &str = "it could not solve the DC operating point it starts from";
+
 pub(super) fn run(
     netlist: &rspice_core::Netlist,
     config: &EnvelopeRunConfig,
@@ -25,17 +29,9 @@ pub(super) fn run(
             &config.modulation_sources,
         )
         .map_err(ServiceRunError::Failure)?;
-    let engine = context.periodic_engine(
-        netlist,
-        settings.solver.relative_tolerance,
-        "Envelope resolved engine configuration",
-    )?;
-    let mut prepared = engine
-        .prepare_spectral_envelope_with_abort(netlist, core, abort)
-        .map_err(|e| ServiceRunError::from_core("Multirate Envelope preparation", e))?;
-    let events = prepared
-        .event_config_with_abort(&settings.events, abort)
-        .map_err(|e| ServiceRunError::from_core("Envelope event configuration", e))?;
+    let engine = context.periodic_engine(netlist, settings.solver.relative_tolerance)?;
+    let mut prepared = engine.prepare_spectral_envelope_with_abort(netlist, core, abort)?;
+    let events = prepared.event_config_with_abort(&settings.events, abort)?;
     let mut absolute = vec![settings.voltage_absolute_tolerance; prepared.node_names().len()];
     absolute.extend(std::iter::repeat_n(
         settings.current_absolute_tolerance,
@@ -114,7 +110,7 @@ pub(super) fn run(
     let seed = if settings.dc_initialization {
         let dc = engine
             .run_dc_op_with_abort(netlist, abort)
-            .map_err(|e| ServiceRunError::from_core("Envelope DC initial guess", e))?;
+            .map_err(|e| ServiceRunError::from_core(DC_START, e))?;
         Some(
             rspice_core::engine::PeriodicDcOperatingPointSeed::try_new(
                 dc.node_names.into_iter().skip(1).collect(),
@@ -125,14 +121,12 @@ pub(super) fn run(
                     .chain(dc.branch_currents)
                     .collect(),
             )
-            .map_err(|e| ServiceRunError::from_core("Envelope DC initial guess", e))?,
+            .map_err(|e| ServiceRunError::from_core(DC_START, e))?,
         )
     } else {
         None
     };
-    let mission = prepared
-        .run_mission_with_abort(&request, seed.as_ref(), abort)
-        .map_err(|e| ServiceRunError::from_core("Multirate Envelope", e))?;
+    let mission = prepared.run_mission_with_abort(&request, seed.as_ref(), abort)?;
     drop(prepared);
     project(mission, netlist, settings.adaptive, context)
 }

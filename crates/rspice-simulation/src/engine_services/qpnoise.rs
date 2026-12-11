@@ -14,14 +14,10 @@ pub(crate) fn run_qpnoise_analysis_from_qpss_on_materialized_with_context(
     ensure_not_aborted(abort)?;
     // The producer's engine settings authenticate the orbit. QPNOISE's authored
     // adjoint tolerance configures its translated solve, not a new producer.
-    let engine = context.periodic_engine(
-        netlist,
-        point.config().solver.relative_tolerance,
-        "QPNOISE resolved engine configuration is invalid",
-    )?;
+    let engine = context.periodic_engine(netlist, point.config().solver.relative_tolerance)?;
     engine
         .run_qpnoise_card_from_qpss_with_abort(netlist, card, point, abort)
-        .map_err(|error| ServiceRunError::from_core("QPNOISE", error))
+        .map_err(ServiceRunError::from)
 }
 
 #[cfg(test)]

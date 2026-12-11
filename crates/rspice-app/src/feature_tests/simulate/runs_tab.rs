@@ -194,8 +194,9 @@ fn every_task_of_a_run_is_a_row_with_its_corner_and_state() {
 }
 
 /// A failed task reads as the engine's sentence on the Runs tab and the
-/// Problems page, with no label of the stages and categories the failure
-/// passed through; the run's log keeps that whole account. An AC mismatch of
+/// Problems page; the run's log keeps the account, the same words after the
+/// analysis's name, and neither carries the label of the engine's category
+/// ("Circuit error: "). An AC mismatch of
 /// a design with no statistics and a stability analysis whose probe is no
 /// source both fail in the engine, each through its own service.
 #[test]
@@ -266,8 +267,8 @@ fn a_failed_task_reads_as_the_engines_sentence_and_its_log_keeps_the_account() {
             .map(|line| line.message.as_str())
             .unwrap_or_else(|| panic!("{analysis} is in its run's log: {:?}", run.log.lines()));
         assert!(
-            account.contains("Circuit error: ") && account.contains(sentence.trim_end_matches('.')),
-            "the log keeps the whole account of {analysis}: {account}"
+            account.contains(sentence.trim_end_matches('.')) && !account.contains(" error: "),
+            "the log keeps the account of {analysis}, without a category label: {account}"
         );
     }
 }

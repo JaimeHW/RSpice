@@ -185,11 +185,7 @@ pub(crate) fn run_pstb_analysis_on_materialized_with_context(
     let abort = context.abort;
     ensure_not_aborted(abort)?;
     config.validate().map_err(ServiceRunError::Failure)?;
-    let engine = context.periodic_engine(
-        netlist,
-        config.pss_tolerance,
-        "PSTB resolved producer configuration is invalid",
-    )?;
+    let engine = context.periodic_engine(netlist, config.pss_tolerance)?;
     let card = config.to_card();
 
     let owned_carrier;
@@ -209,14 +205,12 @@ pub(crate) fn run_pstb_analysis_on_materialized_with_context(
                         .with_tstab_periods(10),
                     abort,
                 )
-                .map_err(|error| ServiceRunError::from_core("PSTB prerequisite PSS", error))?;
+                .map_err(|error| ServiceRunError::from_core(super::PSS_FIRST, error))?;
             &owned_carrier
         }
     };
 
-    let stability = engine
-        .run_pstb_card_from_pss_with_abort(netlist, &card, carrier, abort)
-        .map_err(|error| ServiceRunError::from_core("PSTB error", error))?;
+    let stability = engine.run_pstb_card_from_pss_with_abort(netlist, &card, carrier, abort)?;
     // The retained frontend result carries the complete modes, six plotted
     // curves with their axes, a shared mode axis, and scalar evidence.
     let order = stability.result.multipliers.len();

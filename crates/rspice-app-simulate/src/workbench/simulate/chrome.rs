@@ -219,8 +219,8 @@ fn last_run(model: &Model) -> Option<(crate::product::RunId, String)> {
 }
 
 /// An engine error's lead, before the detail its later clauses give: the
-/// first clause of two words or more, "Periodic steady state failed" of
-/// "Periodic steady state failed: Invalid configuration: …".
+/// first clause of two words or more, "PAC failed" of
+/// "PAC failed: it could not run the PSS it needs: …".
 fn error_lead(message: &str) -> &str {
     let message = message.trim();
     message

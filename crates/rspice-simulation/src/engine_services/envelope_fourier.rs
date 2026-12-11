@@ -214,7 +214,7 @@ pub fn run_envelope_analysis_with_context(
     Engine::new(context.engine_config(&parsed))
         .validate_transient_source_names_with_abort(&parsed, &config.modulation_sources, abort)
         .map_err(|error| {
-            ServiceRunError::from_core("Envelope modulation-source validation error", error)
+            ServiceRunError::from_core("it could not check its modulation sources", error)
         })?;
 
     let integration_netlist = if parsed.options.output_interval_schedule.is_some()
@@ -426,17 +426,13 @@ fn envelope_output_times(
         }
         EnvelopeAdaptiveMode::EventAlignedOnly => {
             let engine = Engine::new(context.engine_config(netlist));
-            let mut times = engine
-                .transient_source_event_times_with_abort(
-                    netlist,
-                    config.stop_time,
-                    solver_step,
-                    &config.modulation_sources,
-                    abort,
-                )
-                .map_err(|error| {
-                    ServiceRunError::from_core("Envelope source-event schedule error", error)
-                })?;
+            let mut times = engine.transient_source_event_times_with_abort(
+                netlist,
+                config.stop_time,
+                solver_step,
+                &config.modulation_sources,
+                abort,
+            )?;
             times.push(0.0);
             times.push(config.stop_time);
             times.sort_by(Value::total_cmp);
@@ -514,7 +510,12 @@ fn run_pss_initialized_envelope_transient(
             &config.modulation_sources,
             abort,
         )
-        .map_err(|error| ServiceRunError::from_core("Envelope PSS initialization error", error))?;
+        .map_err(|error| {
+            ServiceRunError::from_core(
+                "it could not find the periodic steady state it starts from",
+                error,
+            )
+        })?;
     let initialization = rspice_results::convergence_quality::ConvergenceReport::capture(
         engine.convergence_quality(),
         None,
@@ -523,7 +524,12 @@ fn run_pss_initialized_envelope_transient(
     .map_err(ServiceRunError::from)?;
     let (result, _) = engine
         .run_tran_from_pss_state_with_abort(netlist, &state, config.stop_time, step_time, abort)
-        .map_err(|error| ServiceRunError::from_core("Envelope PSS continuation error", error))?;
+        .map_err(|error| {
+            ServiceRunError::from_core(
+                "it could not run the transient that follows its periodic steady state",
+                error,
+            )
+        })?;
     let mut data = EnvelopeTrajectory::from_result(result, netlist, abort)?;
     let mut quality = rspice_results::convergence_quality::TransientConvergenceEvidence::capture(
         engine.convergence_quality(),
@@ -565,7 +571,12 @@ fn run_hb_initialized_envelope_transient(
             &config.modulation_sources,
             abort,
         )
-        .map_err(|error| ServiceRunError::from_core("Envelope HB initialization error", error))?;
+        .map_err(|error| {
+            ServiceRunError::from_core(
+                "it could not find the harmonic balance solution it starts from",
+                error,
+            )
+        })?;
     let initialization = rspice_results::convergence_quality::ConvergenceReport::capture(
         engine.convergence_quality(),
         None,
@@ -582,7 +593,12 @@ fn run_hb_initialized_envelope_transient(
             step_time,
             abort,
         )
-        .map_err(|error| ServiceRunError::from_core("Envelope HB continuation error", error))?;
+        .map_err(|error| {
+            ServiceRunError::from_core(
+                "it could not run the transient that follows its harmonic balance solution",
+                error,
+            )
+        })?;
     let mut data = EnvelopeTrajectory::from_result(result, netlist, abort)?;
     let mut quality = rspice_results::convergence_quality::TransientConvergenceEvidence::capture(
         engine.convergence_quality(),

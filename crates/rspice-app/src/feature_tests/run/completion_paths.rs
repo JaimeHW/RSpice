@@ -205,7 +205,7 @@ fn a_failure_that_named_nothing_writes_one_line() {
     SimulationController::report_failed_analysis(
         &mut state,
         "Transient",
-        "Transient failed: Parse error: unterminated .subckt",
+        "Transient failed: unterminated .subckt",
         "Unterminated .subckt.",
         &None,
         Some(run_sequence),

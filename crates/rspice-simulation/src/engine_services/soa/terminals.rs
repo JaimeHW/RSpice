@@ -28,7 +28,12 @@ pub(super) fn resolve(
     }
     let circuit = engine
         .build_circuit_with_abort(netlist, abort)
-        .map_err(|error| ServiceRunError::from_core("SOA terminal layout", error))?;
+        .map_err(|error| {
+            ServiceRunError::from_core(
+                "it could not read the terminals of the devices it checks",
+                error,
+            )
+        })?;
     let intrinsic = if config.import_model_voltage_ratings
         || config
             .rules

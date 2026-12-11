@@ -45,11 +45,7 @@ pub(crate) fn run_hb_analysis_with_dc_seed_on_materialized_with_context(
     let abort = context.abort;
     ensure_not_aborted(abort)?;
     let hb_config = build_core_hb_config(config, abort)?;
-    let engine = context.periodic_engine(
-        netlist,
-        config.reltol,
-        "HB resolved engine configuration is invalid",
-    )?;
+    let engine = context.periodic_engine(netlist, config.reltol)?;
     // Run actual HB analysis
     let seed = seed.filter(|_| {
         netlist.options.hb_time_domain_mode
@@ -58,8 +54,7 @@ pub(crate) fn run_hb_analysis_with_dc_seed_on_materialized_with_context(
     let hb_result = match seed {
         Some(seed) => engine.run_hb_with_dc_seed_and_abort(netlist, hb_config, seed, abort),
         None => engine.run_hb_with_abort(netlist, hb_config, abort),
-    }
-    .map_err(|error| ServiceRunError::from_core("HB error", error))?;
+    }?;
     validate_hb_solution(&hb_result)?;
 
     // Extract DC operating point from spectral data

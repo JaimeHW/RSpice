@@ -216,7 +216,7 @@ pub(super) fn run_transient(
     let engine = Engine::new(context.engine_config(netlist));
     let result = engine
         .run_tran_with_abort(netlist, config.stop_time, step_time, abort)
-        .map_err(|error| ServiceRunError::from_core("Envelope transient analysis", error))?;
+        .map_err(|error| ServiceRunError::from_core("it could not run its transient", error))?;
     let mut data = EnvelopeTrajectory::from_result(result, netlist, abort)?;
     data.convergence = Some(std::sync::Arc::new(
         rspice_results::convergence_quality::TransientConvergenceEvidence::capture(

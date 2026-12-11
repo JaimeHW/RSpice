@@ -125,8 +125,8 @@ impl DistoRunError {
         }
     }
 
-    fn from_core(context: &str, error: rspice_core::SimulationError) -> Self {
-        match ServiceRunError::from_core(context, error) {
+    fn from_core(error: rspice_core::SimulationError) -> Self {
+        match ServiceRunError::from(error) {
             ServiceRunError::ResourceFailure(error) => Self::ResourceFailure(error),
             ServiceRunError::Aborted => Self::Aborted,
             ServiceRunError::ResourceLimit(error) => Self::ResourceLimit(error),
@@ -212,12 +212,7 @@ fn run_disto_analysis_at_state(
         checkpoint,
         abort,
     )
-    .map_err(|error| {
-        DistoRunError::from_service(
-            error.into_service("Volterra DISTO solve failed"),
-            DistoRunError::Execution,
-        )
-    })?;
+    .map_err(|error| DistoRunError::from_service(error.into_service(), DistoRunError::Execution))?;
     let rspice_core::engine::SmallSignalCardResult::Distortion(result) = state.result else {
         return Err(DistoRunError::Data(
             "A .DISTO card around a transient state returned another analysis's result".to_owned(),
@@ -279,7 +274,7 @@ fn run_disto_analysis_volterra(
     ensure_disto_not_aborted(abort)?;
     let result = engine
         .run_distortion_with_abort(&netlist, &frequencies, config.f2_over_f1, abort)
-        .map_err(|error| DistoRunError::from_core("Volterra DISTO solve failed", error))?;
+        .map_err(DistoRunError::from_core)?;
     let traces = convert_distortion_result(&frequencies, config.f2_over_f1, result, abort)?;
 
     ensure_disto_not_aborted(abort)?;

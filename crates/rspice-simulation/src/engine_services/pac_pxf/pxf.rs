@@ -76,7 +76,6 @@ pub(crate) fn run_pxf_analysis_on_materialized_with_context(
         carrier.map_or(config.pss_tolerance, |carrier| {
             carrier.engine_tolerance(config.pss_tolerance)
         }),
-        "PXF resolved producer configuration is invalid",
     )?;
     let card = config.to_card();
 
@@ -92,7 +91,7 @@ pub(crate) fn run_pxf_analysis_on_materialized_with_context(
                         .with_tolerance(config.pss_tolerance),
                     abort,
                 )
-                .map_err(|error| ServiceRunError::from_core("PXF prerequisite PSS", error))?;
+                .map_err(|error| ServiceRunError::from_core(super::super::PSS_FIRST, error))?;
             PeriodicCarrierState::Shooting(&owned_carrier)
         }
     };
@@ -104,8 +103,7 @@ pub(crate) fn run_pxf_analysis_on_materialized_with_context(
         PeriodicCarrierState::HarmonicBalance(operating_point) => {
             engine.run_pxf_card_from_hb_with_abort(netlist, &card, operating_point, abort)
         }
-    }
-    .map_err(|error| ServiceRunError::from_core("PXF error", error))?;
+    }?;
 
     // Nothing below re-reads what the entry already established. It refuses an
     // empty transfer, a non-finite transfer value, and an offset grid that is
@@ -194,7 +192,7 @@ mod tests {
         // match the netlist it is handed.
         let netlist = parse(FIXTURE_DECK);
         let engine = ctx(&NoAbort)
-            .periodic_engine(&netlist, 1.0e-3, "fixture engine")
+            .periodic_engine(&netlist, 1.0e-3)
             .expect("the fixture engine configuration resolves");
         let carrier = engine
             .run_pss_operating_point_with_abort(

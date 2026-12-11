@@ -1048,7 +1048,7 @@ mod tests {
             "The design declares no statistics.".to_owned(),
         ));
         for message in [
-            "AC mismatch failed: Invalid configuration: AC mismatch analysis error: no statistics",
+            "AC mismatch failed: the design declares no statistics",
             "Run 1 completed with errors in 0.311 s: 1 error, 0 warnings",
         ] {
             run.log.push(RunLogLine {

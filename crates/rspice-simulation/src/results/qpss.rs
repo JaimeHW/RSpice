@@ -50,8 +50,7 @@ pub fn qpss_data_from_operating_point_with_abort(
     abort: &dyn AbortSignal,
 ) -> ServiceRunResult<QpssData> {
     let grid = point
-        .validate_retained_payload_with_abort(&rspice_core::ResourceLimits::default(), abort)
-        .map_err(|error| ServiceRunError::from_core("QPSS retained state", error))?;
+        .validate_retained_payload_with_abort(&rspice_core::ResourceLimits::default(), abort)?;
     let mut indices: Vec<_> = grid
         .frequencies_hz()
         .iter()

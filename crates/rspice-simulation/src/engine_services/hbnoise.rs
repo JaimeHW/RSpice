@@ -133,11 +133,7 @@ pub(crate) fn run_hbnoise_analysis_from_hb_on_materialized_with_context(
         ));
     }
 
-    let engine = context.periodic_engine(
-        netlist,
-        operating_point.config().tolerance,
-        "HBNOISE resolved producer configuration is invalid",
-    )?;
+    let engine = context.periodic_engine(netlist, operating_point.config().tolerance)?;
     let sidebands = rspice_core::engine::PeriodicNoiseSidebands {
         input: config.input_sideband,
         output: config.output_sideband,
@@ -147,23 +143,21 @@ pub(crate) fn run_hbnoise_analysis_from_hb_on_materialized_with_context(
             .noise_reference
             .as_ref()
             .expect("validated noise reference");
-        let result = engine
-            .run_hb_noise_figure_at_sidebands_with_abort(
-                netlist,
-                &rspice_core::engine::HbNoiseFigureRequest {
-                    frequencies: frequencies.clone(),
-                    output_node: config.output_node.trim().into(),
-                    output_ref: output_ref.map(str::to_owned),
-                    input_source: source_name.into(),
-                    max_sideband: config.max_sideband as i32,
-                    source_resistor: reference.source_resistor.clone(),
-                    reference_temperature: reference.temperature_kelvin,
-                },
-                sidebands,
-                operating_point,
-                abort,
-            )
-            .map_err(|error| ServiceRunError::from_core("HBNOISE noise figure", error))?;
+        let result = engine.run_hb_noise_figure_at_sidebands_with_abort(
+            netlist,
+            &rspice_core::engine::HbNoiseFigureRequest {
+                frequencies: frequencies.clone(),
+                output_node: config.output_node.trim().into(),
+                output_ref: output_ref.map(str::to_owned),
+                input_source: source_name.into(),
+                max_sideband: config.max_sideband as i32,
+                source_resistor: reference.source_resistor.clone(),
+                reference_temperature: reference.temperature_kelvin,
+            },
+            sidebands,
+            operating_point,
+            abort,
+        )?;
         let evidence = rspice_results::noise::NoiseFigureEvidence {
             input_source: source_name.into(),
             source_resistor: result.figure.source_resistor,
@@ -176,22 +170,20 @@ pub(crate) fn run_hbnoise_analysis_from_hb_on_materialized_with_context(
         evidence.validate().map_err(ServiceRunError::Failure)?;
         (result.noise, Some(std::sync::Arc::new(evidence)))
     } else {
-        let exact = engine
-            .run_pnoise_from_hb_request_with_abort(
-                netlist,
-                &rspice_core::engine::PeriodicNoiseRequest {
-                    sampling: None,
-                    offsets: &frequencies,
-                    output_node: config.output_node.trim(),
-                    output_ref,
-                    input_source: Some(source_name),
-                    max_sideband: config.max_sideband as i32,
-                    sidebands,
-                },
-                operating_point,
-                abort,
-            )
-            .map_err(|error| ServiceRunError::from_core("exact retained-state HBNOISE", error))?;
+        let exact = engine.run_pnoise_from_hb_request_with_abort(
+            netlist,
+            &rspice_core::engine::PeriodicNoiseRequest {
+                sampling: None,
+                offsets: &frequencies,
+                output_node: config.output_node.trim(),
+                output_ref,
+                input_source: Some(source_name),
+                max_sideband: config.max_sideband as i32,
+                sidebands,
+            },
+            operating_point,
+            abort,
+        )?;
         (exact, None)
     };
     let input_noise = exact.input_noise.ok_or_else(|| {

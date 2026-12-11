@@ -69,7 +69,7 @@ pub fn run_dc_mismatch_analysis_with_context(
     let result = engine
         .run_dc_match_with_abort(&parsed, &card, abort)
         .map_err(|error| {
-            let failure = ServiceRunError::from_core("DC mismatch analysis error", error);
+            let failure = ServiceRunError::from(error);
             // Cancellation and resource limits stay typed; only an ordinary
             // failure can carry the remedy, and only when the design is the
             // thing that is missing.
