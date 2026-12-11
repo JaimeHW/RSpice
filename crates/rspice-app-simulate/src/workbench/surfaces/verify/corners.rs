@@ -159,6 +159,9 @@ pub(super) struct PointHeads {
 /// band above it: two columns that share a supply under two processes are two
 /// spans, so every rule in a band row lines up with one in the row above.
 pub(super) fn point_heads(sheet: &Sheet) -> PointHeads {
+    if sheet.axes.contains(&PointAxis::Corner) {
+        return named_heads(sheet);
+    }
     let banded = sheet.axes.len().saturating_sub(1);
     let bands = (0..banded)
         .map(|band| {
@@ -188,6 +191,83 @@ pub(super) fn point_heads(sheet: &Sheet) -> PointHeads {
             .points
             .iter()
             .map(|point| last_coordinate(point, &sheet.axes))
+            .collect(),
+    }
+}
+
+/// The head of a run with named corners, each point named once, as the
+/// plot's legend names it: by its corner's name, or the nominal mark, then
+/// only by what tells it from the corner's other points; a point no corner
+/// names, by every coordinate that varies. A column's words stand at the
+/// foot of the head, so a column its name says all of has nothing over it,
+/// and a band runs only over the columns that need one, such as a corner
+/// swept over temperature.
+fn named_heads(sheet: &Sheet) -> PointHeads {
+    let name = |point: &Point| {
+        point
+            .corner
+            .clone()
+            .or_else(|| point.nominal.then(|| NOMINAL.to_owned()))
+    };
+    let parts: Vec<Vec<String>> = sheet
+        .points
+        .iter()
+        .map(|point| {
+            let own = name(point);
+            let tells = |axis: &&PointAxis| {
+                own.is_none()
+                    || sheet.points.iter().any(|other| {
+                        name(other) == own && axis_value(other, axis) != axis_value(point, axis)
+                    })
+            };
+            let parts: Vec<String> = own
+                .clone()
+                .into_iter()
+                .chain(
+                    sheet
+                        .axes
+                        .iter()
+                        .filter(|axis| **axis != PointAxis::Corner)
+                        .filter(tells)
+                        .filter_map(|axis| axis_value(point, axis)),
+                )
+                .collect();
+            if parts.is_empty() {
+                vec![point_name(point)]
+            } else {
+                parts
+            }
+        })
+        .collect();
+    let depth = parts.iter().map(Vec::len).max().unwrap_or(1);
+    let padded: Vec<Vec<String>> = parts
+        .into_iter()
+        .map(|parts| {
+            let mut padded = vec![String::new(); depth - parts.len()];
+            padded.extend(parts);
+            padded
+        })
+        .collect();
+    let bands = (0..depth - 1)
+        .map(|band| {
+            let keys = padded
+                .iter()
+                .map(|parts| parts[..=band].join("\u{1f}"))
+                .collect::<Vec<_>>();
+            Span::runs(LEADING, &keys)
+                .into_iter()
+                .map(|span| {
+                    let label = span.label.rsplit('\u{1f}').next().unwrap_or_default();
+                    Span::new(label, span.first, span.last)
+                })
+                .collect()
+        })
+        .collect();
+    PointHeads {
+        bands,
+        heads: padded
+            .into_iter()
+            .map(|mut parts| parts.pop().unwrap_or_default())
             .collect(),
     }
 }
