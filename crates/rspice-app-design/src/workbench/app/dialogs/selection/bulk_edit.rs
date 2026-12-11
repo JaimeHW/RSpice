@@ -41,9 +41,8 @@ use crate::workbench::state::WorkbenchSession;
 pub const TITLE: &str = "Bulk edit";
 pub const PRIMARY: &str = "Apply";
 
-const BULK_PROPERTIES: [SelectionBulkProperty; 7] = [
+const BULK_PROPERTIES: [SelectionBulkProperty; 6] = [
     SelectionBulkProperty::Value,
-    SelectionBulkProperty::ModelSection,
     SelectionBulkProperty::Temperature,
     SelectionBulkProperty::Tolerance,
     SelectionBulkProperty::ToleranceDistribution,
@@ -54,7 +53,6 @@ const BULK_PROPERTIES: [SelectionBulkProperty; 7] = [
 const fn bulk_property_label(value: SelectionBulkProperty) -> &'static str {
     match value {
         SelectionBulkProperty::Value => "Value",
-        SelectionBulkProperty::ModelSection => "Model section",
         SelectionBulkProperty::Temperature => "Temperature",
         SelectionBulkProperty::Tolerance => "Tolerance",
         SelectionBulkProperty::ToleranceDistribution => "Tolerance distribution",
@@ -197,10 +195,6 @@ pub struct SelectionBulkEditDialogState {
     selected: BTreeSet<SelectionBulkRowKey>,
     pub(crate) property: SelectionBulkProperty,
     pub(crate) new_value: String,
-    /// The sections a model section can be set to: those every ticked
-    /// instance's library defines. Resolved when the filter, the property or
-    /// a tick changes.
-    pub bound_sections: Vec<String>,
     authority: Option<SelectionBulkEditAuthority>,
     pub(crate) error: Option<String>,
     table: TableState,
@@ -250,7 +244,6 @@ pub fn open_selection_bulk_edit_dialog(
     let property = SelectionBulkProperty::default();
     let rows = build_rows(model, &filter);
     let selected = selected_rows(model, &rows);
-    let bound_sections = bound_library_sections(model, &rows, &selected);
     // Nothing is proposed: the value is the user's to choose, and Apply
     // waits for it.
     *dialog = SelectionBulkEditDialogState {
@@ -259,7 +252,6 @@ pub fn open_selection_bulk_edit_dialog(
         selected,
         property,
         new_value: String::new(),
-        bound_sections,
         authority: Some(authority),
         error: None,
         table: TableState::default(),
@@ -353,11 +345,10 @@ fn handle_selection_bulk_body_action(
             tick_what_the_filter_finds(bulk_edit, model);
         }
         SelectionBulkBodyAction::PropertyChanged | SelectionBulkBodyAction::TicksChanged => {
-            let rows = build_rows(model, &bulk_edit.filter);
-            refresh_bound_sections(bulk_edit, model, &rows);
             if action == SelectionBulkBodyAction::PropertyChanged
                 && bulk_edit.property == SelectionBulkProperty::Display
             {
+                let rows = build_rows(model, &bulk_edit.filter);
                 bulk_edit.new_value = first_ticked_display(model, &rows, &bulk_edit.selected)
                     .label()
                     .to_owned();
@@ -382,8 +373,7 @@ fn first_ticked_display(
         .unwrap_or(ComponentDisplayMode::Inherit)
 }
 
-/// After the filter changed: what it finds is ticked, and everything read
-/// from the ticks is read again, the model sections they can take among it.
+/// After the filter changed: what it finds is ticked.
 fn tick_what_the_filter_finds(bulk_edit: &mut SelectionBulkEditDialogState, model: &Model) {
     let rows = build_rows(model, &bulk_edit.filter);
     bulk_edit.selected = rows
@@ -391,7 +381,6 @@ fn tick_what_the_filter_finds(bulk_edit: &mut SelectionBulkEditDialogState, mode
         .filter(|row| row.editable())
         .map(|row| row.key.clone())
         .collect();
-    refresh_bound_sections(bulk_edit, model, &rows);
     bulk_edit.error = None;
     bulk_edit.authority = Some(SelectionBulkEditAuthority::capture(model));
 }
@@ -408,19 +397,6 @@ fn commit_selection_bulk_edit(
         .ok_or_else(|| "Bulk-edit document authority is missing.".to_owned())?;
     authority.validate_commit(model)?;
     let rows = build_rows(model, &dialog.filter);
-    let section = dialog.new_value.trim();
-    if dialog.property == SelectionBulkProperty::ModelSection
-        && !section.is_empty()
-        && !section.eq_ignore_ascii_case("inherit")
-        && !means_default(dialog.property, section)
-        && !bound_library_sections(model, &rows, &dialog.selected)
-            .iter()
-            .any(|bound| bound.eq_ignore_ascii_case(section))
-    {
-        return Err(format!(
-            "Section {section} is not defined by every ticked part's library."
-        ));
-    }
     let plan = plan_rows(
         model,
         &rows,
@@ -600,7 +576,7 @@ fn plan_rows(
         if let Some(reason) = row
             .lock
             .clone()
-            .or_else(|| property_out_of_reach(model, component, property).map(str::to_owned))
+            .or_else(|| property_out_of_reach(component, property).map(str::to_owned))
         {
             plan.rows.push(RowChange::Skipped(reason));
             continue;
@@ -638,24 +614,12 @@ fn plan_rows(
 }
 
 /// Why `property` does not reach `component` though its drawing can be
-/// edited, in a few words, or `None` when it does. A model section needs a
-/// model library the project holds, which a block's schematic is not.
+/// edited, in a few words, or `None` when it does.
 fn property_out_of_reach(
-    model: &Model,
     component: &Component,
     property: SelectionBulkProperty,
 ) -> Option<&'static str> {
     match property {
-        SelectionBulkProperty::ModelSection
-            if !component.library_cell.as_ref().is_some_and(|binding| {
-                model
-                    .model_library_manager
-                    .get_library(&binding.library)
-                    .is_some()
-            }) =>
-        {
-            Some("No model library")
-        }
         SelectionBulkProperty::Temperature if !takes_instance_temperature(component.kind) => {
             Some("Takes no temperature")
         }
@@ -694,11 +658,6 @@ fn reading(component: &Component, property: SelectionBulkProperty, key: Option<&
     };
     match property {
         SelectionBulkProperty::Value => held(&component.value),
-        SelectionBulkProperty::ModelSection => component
-            .library_cell
-            .as_ref()
-            .and_then(|binding| binding.model_section.as_deref())
-            .map_or(Reading::Inherited, held),
         SelectionBulkProperty::Temperature => parameter("temp"),
         SelectionBulkProperty::Tolerance => parameter(TOLERANCE_KEY),
         SelectionBulkProperty::ToleranceDistribution => parameter(DISTRIBUTION_KEY),
@@ -898,24 +857,6 @@ fn new_value_control(rows: &mut FormRows<'_>, dialog: &mut SelectionBulkEditDial
     let before = dialog.new_value.clone();
     let label = "New value";
     match dialog.property {
-        SelectionBulkProperty::ModelSection => {
-            let options = std::iter::once(DEFAULT_WORD.to_owned())
-                .chain(dialog.bound_sections.iter().cloned())
-                .collect::<Vec<_>>();
-            let shown = if dialog.new_value.is_empty() {
-                "Choose a section"
-            } else if means_default(dialog.property, &dialog.new_value) {
-                DEFAULT_WORD
-            } else {
-                dialog.new_value.as_str()
-            }
-            .to_owned();
-            if let Some(index) =
-                rows.select(label, "selection-bulk-model-section", &shown, &options)
-            {
-                dialog.new_value = options[index].clone();
-            }
-        }
         SelectionBulkProperty::Display => {
             let modes = [
                 ComponentDisplayMode::NameAndValue,
@@ -1145,117 +1086,13 @@ fn effective_change(
     (value, SelectionBulkUnsetBehavior::RestoreInheritedValue)
 }
 
-const NO_BOUND_SECTIONS: &str = "No model section is defined by every bound library.";
-
 /// Why Apply is waiting on the value, or `None` once there is one to apply.
 fn missing_value_reason(dialog: &SelectionBulkEditDialogState) -> Option<&'static str> {
-    if !dialog.new_value.trim().is_empty() {
-        return None;
-    }
-    Some(match dialog.property {
-        SelectionBulkProperty::ModelSection if dialog.bound_sections.is_empty() => {
-            NO_BOUND_SECTIONS
-        }
-        SelectionBulkProperty::ModelSection => "Choose a section to apply",
-        _ => "Enter a new value to apply",
-    })
-}
-
-/// Re-reads the sections the ticked parts can take, and lets go of a chosen
-/// section that one of them no longer has.
-fn refresh_bound_sections(
-    dialog: &mut SelectionBulkEditDialogState,
-    model: &Model,
-    rows: &[SelectionBulkRow],
-) {
-    dialog.bound_sections = bound_library_sections(model, rows, &dialog.selected);
-    if dialog.property == SelectionBulkProperty::ModelSection
-        && !dialog.new_value.is_empty()
-        && !dialog
-            .bound_sections
-            .iter()
-            .any(|section| section.eq_ignore_ascii_case(&dialog.new_value))
-    {
-        dialog.new_value.clear();
-    }
-}
-
-/// The sections every ticked part's model library defines, once each.
-///
-/// A section is written to every ticked part, so it is offered only when
-/// each of their libraries has it, as Virtuoso offers only the sections of
-/// the library being edited. A part a section cannot reach (a block, a part
-/// with no model library) is skipped by the edit, so it narrows nothing.
-/// With nothing ticked, the listed parts stand in for the ticks. Read from
-/// the library records: the sections each library's corners bind, and the
-/// sections its model metadata declares.
-fn bound_library_sections(
-    model: &Model,
-    rows: &[SelectionBulkRow],
-    selected: &BTreeSet<SelectionBulkRowKey>,
-) -> Vec<String> {
-    // A row of a block below is read from that block's document: part ids
-    // are per document, so the cell in front may hold an unrelated part
-    // under the same id.
-    let active = model.workspace.content.active_schematic_reference().key();
-    let reached = |row: &SelectionBulkRow| {
-        row_part(model, &active, row).filter(|component| {
-            row.editable()
-                && property_out_of_reach(model, component, SelectionBulkProperty::ModelSection)
-                    .is_none()
-        })
-    };
-    let mut parts = rows
-        .iter()
-        .filter(|row| selected.contains(&row.key))
-        .filter_map(reached)
-        .collect::<Vec<_>>();
-    if parts.is_empty() {
-        parts = rows.iter().filter_map(reached).collect();
-    }
-    let libraries = parts
-        .into_iter()
-        .filter_map(|component| component.library_cell.as_ref())
-        .map(|binding| binding.library.as_str())
-        .collect::<BTreeSet<_>>();
-    let mut common: Option<Vec<String>> = None;
-    for name in libraries {
-        let mut sections = model
-            .model_library_manager
-            .get_library(name)
-            .map(|library| {
-                library
-                    .corners
-                    .values()
-                    .flat_map(|corner| corner.effective_section_bindings())
-                    .map(|binding| binding.section)
-                    .chain(
-                        library
-                            .model_definition_metadata
-                            .values()
-                            .flat_map(|metadata| metadata.sections.iter())
-                            .map(|section| section.name.clone()),
-                    )
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
-        sections.retain(|section| !section.trim().is_empty());
-        common = Some(match common {
-            None => sections,
-            Some(mut kept) => {
-                kept.retain(|section| {
-                    sections
-                        .iter()
-                        .any(|other| other.eq_ignore_ascii_case(section))
-                });
-                kept
-            }
-        });
-    }
-    let mut sections = common.unwrap_or_default();
-    sections.sort_by_key(|section| section.to_ascii_lowercase());
-    sections.dedup_by(|left, right| left.eq_ignore_ascii_case(right));
-    sections
+    dialog
+        .new_value
+        .trim()
+        .is_empty()
+        .then_some("Enter a new value to apply")
 }
 
 /// The cell views placed below the one in front, each once, nearest first:
@@ -1501,11 +1338,6 @@ fn component_matches_current_property(component: &Component, expression: &str) -
 fn component_named_property(component: &Component, name: &str) -> Option<String> {
     let name = name.trim().to_ascii_lowercase().replace(['_', '-'], " ");
     match name.as_str() {
-        "section" | "model section" => component
-            .library_cell
-            .as_ref()
-            .and_then(|binding| binding.model_section.clone())
-            .or_else(|| Some("default".to_owned())),
         "display" => Some(component.display_mode.label().to_owned()),
         "model" | "cell" => component
             .library_cell

@@ -68,22 +68,6 @@ fn a_pattern_is_exact_unless_a_star_is_typed_and_a_star_finds_any_run() {
     );
 }
 
-#[test]
-fn exact_mockup_default_section_filter_matches_an_inherited_binding() {
-    let mut state = DesignTestHost::default();
-    state.model.schematic.document_mut_for_test().components = vec![component(1, "U1", None)];
-    let filter = SelectionBulkFilter {
-        model_cell: "OPA189*".to_owned(),
-        current_property: "section = default".to_owned(),
-        ..SelectionBulkFilter::default()
-    };
-
-    let rows = build_rows(&state.model, &filter);
-    assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].object, "U1");
-    assert!(rows[0].editable());
-}
-
 /// The dialog proposes nothing: it opens with no value and Apply says
 /// what it is waiting for.
 #[test]
@@ -269,287 +253,13 @@ fn temperature_reaches_only_parts_that_take_one() {
     );
 }
 
-/// The sections offered are the bound library's own, not a fixed list,
-/// and a library that defines none says so.
-#[test]
-fn bulk_edit_offers_the_bound_librarys_sections() {
-    let mut state = DesignTestHost::default();
-    state.model.schematic.document_mut_for_test().components = vec![component(1, "X1", None)];
-
-    open_selection_bulk_edit_dialog(
-        &mut state.design.selection_bulk_edit,
-        &state.design.schematic_bulk_edit_filters,
-        &state.model,
-    );
-    assert!(state.design.selection_bulk_edit.bound_sections.is_empty());
-    state.design.selection_bulk_edit.property = SelectionBulkProperty::ModelSection;
-    assert_eq!(
-        missing_value_reason(&state.design.selection_bulk_edit),
-        Some(NO_BOUND_SECTIONS)
-    );
-
-    let mut library = crate::state::model_library::ModelLibrary::new("analog");
-    for (name, default) in [("TT_PRE", true), ("mc_ss", false)] {
-        library.corners.insert(
-            name.to_owned(),
-            rspice_model_library::ProcessCorner::from_composite_section(
-                name,
-                std::path::PathBuf::from("analog.lib"),
-                default,
-            ),
-        );
-    }
-    state.model.model_library_manager.add_library(library);
-
-    open_selection_bulk_edit_dialog(
-        &mut state.design.selection_bulk_edit,
-        &state.design.schematic_bulk_edit_filters,
-        &state.model,
-    );
-    state.design.selection_bulk_edit.property = SelectionBulkProperty::ModelSection;
-    let dialog = &state.design.selection_bulk_edit;
-    assert_eq!(dialog.bound_sections, ["mc_ss", "TT_PRE"]);
-    assert_eq!(
-        missing_value_reason(dialog),
-        Some("Choose a section to apply")
-    );
-    assert_eq!(
-        validate_bulk_value(
-            SelectionBulkProperty::ModelSection,
-            "TT_PRE",
-            SelectionBulkUnsetBehavior::SetExplicitValue,
-            None,
-        ),
-        Ok("TT_PRE".to_owned()),
-        "a library's section is applied as it names it"
-    );
-}
-
-/// A section is written to every ticked part, so the list holds only the
-/// sections every ticked part's library defines. It offered the union, and
-/// a section of one library was written into parts bound to another.
-#[test]
-fn bulk_edit_offers_only_sections_every_ticked_library_has() {
-    let mut state = DesignTestHost::default();
-    let mut second = component(2, "X2", None);
-    second.library_cell.as_mut().expect("bound").library = "digital".to_owned();
-    state.model.schematic.document_mut_for_test().components =
-        vec![component(1, "X1", None), second];
-    state.model.schematic.init_undo_history();
-    for (name, sections) in [("analog", ["tt", "ff"]), ("digital", ["TT", "ss"])] {
-        let mut library = crate::state::model_library::ModelLibrary::new(name);
-        for (index, section) in sections.into_iter().enumerate() {
-            library.corners.insert(
-                section.to_owned(),
-                rspice_model_library::ProcessCorner::from_composite_section(
-                    section,
-                    std::path::PathBuf::from(format!("{name}.lib")),
-                    index == 0,
-                ),
-            );
-        }
-        state.model.model_library_manager.add_library(library);
-    }
-    for id in [1, 2] {
-        state
-            .model
-            .schematic
-            .session
-            .editor
-            .selection
-            .select_component(id);
-    }
-    let act = |state: &mut DesignTestHost, action: SelectionBulkBodyAction| {
-        handle_selection_bulk_body_action(
-            &mut state.design.selection_bulk_edit,
-            &mut state.design.schematic_bulk_edit_filters,
-            &state.model,
-            action,
-        );
-    };
-    open_selection_bulk_edit_dialog(
-        &mut state.design.selection_bulk_edit,
-        &state.design.schematic_bulk_edit_filters,
-        &state.model,
-    );
-    state.design.selection_bulk_edit.property = SelectionBulkProperty::ModelSection;
-    act(&mut state, SelectionBulkBodyAction::PropertyChanged);
-    assert_eq!(state.design.selection_bulk_edit.bound_sections, ["tt"]);
-
-    let second_row = state
-        .design
-        .selection_bulk_edit
-        .selected
-        .iter()
-        .find(|key| key.object_id == 2)
-        .cloned()
-        .expect("X2 is ticked");
-    state
-        .design
-        .selection_bulk_edit
-        .selected
-        .remove(&second_row);
-    act(&mut state, SelectionBulkBodyAction::TicksChanged);
-    assert_eq!(
-        state.design.selection_bulk_edit.bound_sections,
-        ["ff", "tt"],
-        "with X2 unticked, X1's library alone decides"
-    );
-    state.design.selection_bulk_edit.new_value = "ff".to_owned();
-
-    state
-        .design
-        .selection_bulk_edit
-        .selected
-        .insert(second_row.clone());
-    act(&mut state, SelectionBulkBodyAction::TicksChanged);
-    assert_eq!(state.design.selection_bulk_edit.bound_sections, ["tt"]);
-    assert!(
-        state.design.selection_bulk_edit.new_value.is_empty(),
-        "a section X2's library lacks is let go when X2 is ticked"
-    );
-
-    state.design.selection_bulk_edit.new_value = "ff".to_owned();
-    let before = state.model.schematic.document().components.clone();
-    assert!(
-        commit_selection_bulk_edit(
-            &mut state.design.selection_bulk_edit,
-            &mut state.model,
-            &mut state.workbench,
-        )
-        .is_err(),
-        "ff is never written into a part bound to a library without it"
-    );
-    assert_eq!(state.model.schematic.document().components, before);
-
-    state.design.selection_bulk_edit.new_value = "tt".to_owned();
-    commit_selection_bulk_edit(
-        &mut state.design.selection_bulk_edit,
-        &mut state.model,
-        &mut state.workbench,
-    )
-    .expect("a section both libraries define applies");
-    let sections: Vec<Option<&str>> = state
-        .model
-        .schematic
-        .document()
-        .components
-        .iter()
-        .map(|part| {
-            part.library_cell
-                .as_ref()
-                .and_then(|binding| binding.model_section.as_deref())
-        })
-        .collect();
-    assert_eq!(sections, vec![Some("tt"), Some("tt")]);
-}
-
-/// A ticked part in a block below offers the sections of its own library,
-/// read from the block's document. Part ids are per document, so the list
-/// read the cell in front's part of the same id instead, and a section the
-/// block's library lacks was written into the block's part.
-#[test]
-fn a_ticked_part_in_a_block_below_offers_its_own_librarys_sections() {
-    let mut state = DesignTestHost::default();
-    let top = state.model.workspace.content.active_schematic_reference();
-    for (name, sections) in [("analog", ["tt", "ff"]), ("digital", ["TT", "ss"])] {
-        let mut library = crate::state::model_library::ModelLibrary::new(name);
-        for (index, section) in sections.into_iter().enumerate() {
-            library.corners.insert(
-                section.to_owned(),
-                rspice_model_library::ProcessCorner::from_composite_section(
-                    section,
-                    std::path::PathBuf::from(format!("{name}.lib")),
-                    index == 0,
-                ),
-            );
-        }
-        state.model.model_library_manager.add_library(library);
-    }
-    let amp = crate::state::CellViewRef::new(&top.library, "amp", "schematic");
-    let mut below = component(1, "X10", None);
-    below.library_cell.as_mut().expect("bound").library = "digital".to_owned();
-    let mut buffer = SchematicState::default();
-    buffer.document_mut_for_test().components = vec![below];
-    buffer.init_undo_history();
-    state
-        .model
-        .workspace
-        .insert_schematic_editor(amp.key(), buffer);
-    let mut block = Component::new(2, ComponentType::CellInstance, Point::new(2, 0));
-    block.name = "X2".to_owned();
-    block.library_cell = Some(LibraryCellInstance::new(&top.library, "amp", "schematic"));
-    state.model.schematic.document_mut_for_test().components =
-        vec![component(1, "X1", None), block];
-    state.model.schematic.init_undo_history();
-
-    open_selection_bulk_edit_dialog(
-        &mut state.design.selection_bulk_edit,
-        &state.design.schematic_bulk_edit_filters,
-        &state.model,
-    );
-    state.design.selection_bulk_edit.property = SelectionBulkProperty::ModelSection;
-    act(&mut state, SelectionBulkBodyAction::PropertyChanged);
-    let rows = build_rows(&state.model, &state.design.selection_bulk_edit.filter);
-    state.design.selection_bulk_edit.selected = rows
-        .iter()
-        .filter(|row| matches!(row.object.as_str(), "X1" | "X10"))
-        .map(|row| row.key.clone())
-        .collect();
-    assert_eq!(state.design.selection_bulk_edit.selected.len(), 2);
-    act(&mut state, SelectionBulkBodyAction::TicksChanged);
-    assert_eq!(
-        state.design.selection_bulk_edit.bound_sections,
-        ["tt"],
-        "X10's library is the block's own, not X1's"
-    );
-
-    // The block X2 takes no section: ticked, it is skipped, and narrows
-    // nothing. It emptied the list.
-    state.design.selection_bulk_edit.selected = rows.iter().map(|row| row.key.clone()).collect();
-    act(&mut state, SelectionBulkBodyAction::TicksChanged);
-    assert_eq!(state.design.selection_bulk_edit.bound_sections, ["tt"]);
-    state.design.selection_bulk_edit.new_value = "tt".to_owned();
-    let (rows, plan) = plan_of(&state);
-    let skipped = rows
-        .iter()
-        .zip(&plan.rows)
-        .filter_map(|(row, change)| match change {
-            RowChange::Skipped(reason) => Some((row.object.as_str(), reason.as_str())),
-            _ => None,
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(skipped, [("X2", "No model library")]);
-
-    state.design.selection_bulk_edit.new_value = "ff".to_owned();
-    assert!(
-        commit_selection_bulk_edit(
-            &mut state.design.selection_bulk_edit,
-            &mut state.model,
-            &mut state.workbench,
-        )
-        .is_err(),
-        "ff is never written into the block's part, whose library lacks it"
-    );
-    assert_eq!(
-        state.model.workspace.content.schematic_buffers[&amp.key()]
-            .document()
-            .components[0]
-            .library_cell
-            .as_ref()
-            .and_then(|binding| binding.model_section.as_deref()),
-        None
-    );
-}
-
+/// A tolerance reaches the resistor and not the cell: the whole apply is
+/// refused, and the resistor keeps what it held.
 #[test]
 fn invalid_target_preflight_never_partially_mutates() {
     let mut schematic = SchematicState::default();
-    schematic.document_mut_for_test().components = vec![
-        component(1, "X1", Some("tt")),
-        component(2, "X2", Some("tt")),
-    ];
-    schematic.document_mut_for_test().components[1].library_cell = None;
+    schematic.document_mut_for_test().components =
+        vec![resistor(1, "R1", "1k"), component(2, "X2", None)];
     let before = schematic.document().components.clone();
     let ids = BTreeSet::from([1, 2]);
 
@@ -557,8 +267,8 @@ fn invalid_target_preflight_never_partially_mutates() {
         apply_bulk_edit(
             &mut schematic,
             &ids,
-            SelectionBulkProperty::ModelSection,
-            "ff",
+            SelectionBulkProperty::Tolerance,
+            "5%",
             SelectionBulkUnsetBehavior::SetExplicitValue,
             None,
         )
@@ -569,39 +279,25 @@ fn invalid_target_preflight_never_partially_mutates() {
 }
 
 #[test]
-fn model_section_bulk_edit_is_one_undo_boundary() {
+fn a_bulk_edit_is_one_undo_boundary() {
     let mut schematic = SchematicState::default();
-    schematic.document_mut_for_test().components = vec![
-        component(1, "X1", Some("tt")),
-        component(2, "X2", Some("tt")),
-    ];
+    schematic.document_mut_for_test().components =
+        vec![component(1, "X1", None), component(2, "X2", None)];
     let ids = BTreeSet::from([1, 2]);
     let receipt = apply_bulk_edit(
         &mut schematic,
         &ids,
-        SelectionBulkProperty::ModelSection,
-        "ff",
+        SelectionBulkProperty::Value,
+        "OPA190",
         SelectionBulkUnsetBehavior::SetExplicitValue,
         None,
     )
     .expect("valid bulk edit");
     assert_eq!(receipt.changed, 2);
     assert!(schematic.can_undo());
-    assert_eq!(
-        schematic.document().components[0]
-            .library_cell
-            .as_ref()
-            .and_then(|binding| binding.model_section.as_deref()),
-        Some("ff")
-    );
+    assert_eq!(schematic.document().components[0].value, "OPA190");
     assert!(schematic.undo());
-    assert_eq!(
-        schematic.document().components[0]
-            .library_cell
-            .as_ref()
-            .and_then(|binding| binding.model_section.as_deref()),
-        Some("tt")
-    );
+    assert_eq!(schematic.document().components[0].value, "OPA189");
     assert!(!schematic.can_undo());
 }
 
@@ -751,23 +447,17 @@ fn invalid_numeric_value_leaves_document_and_undo_history_unchanged() {
 #[test]
 fn the_plan_is_exact_without_touching_the_document() {
     let mut state = DesignTestHost::default();
-    state.model.schematic.document_mut_for_test().components = vec![
-        component(1, "X1", Some("tt")),
-        component(2, "X2", Some("tt")),
-    ];
+    state.model.schematic.document_mut_for_test().components =
+        vec![component(1, "X1", None), component(2, "X2", None)];
     let rows = build_rows(&state.model, &SelectionBulkFilter::default());
     let selected = rows.iter().map(|row| row.key.clone()).collect();
-    state
-        .model
-        .model_library_manager
-        .add_library(crate::state::model_library::ModelLibrary::new("analog"));
 
     let plan = plan_rows(
         &state.model,
         &rows,
         &selected,
-        SelectionBulkProperty::ModelSection,
-        "ff",
+        SelectionBulkProperty::Value,
+        "OPA190",
         "",
     );
     assert_eq!(plan.changed(), 2);
@@ -781,13 +471,7 @@ fn the_plan_is_exact_without_touching_the_document() {
             .document()
             .components
             .iter()
-            .all(|component| {
-                component
-                    .library_cell
-                    .as_ref()
-                    .and_then(|binding| binding.model_section.as_deref())
-                    == Some("tt")
-            })
+            .all(|component| component.value == "OPA189")
     );
 }
 
@@ -1032,30 +716,13 @@ fn a_display_edit_reports_no_analyses_affected() {
     assert!(changes_the_circuit(SelectionBulkProperty::Value));
 }
 
-/// Two parts bound to libraries with different sections, nothing selected,
-/// and the dialog open.
+/// Two parts, nothing selected, and the dialog open.
 #[cfg(test)]
-fn two_libraries() -> DesignTestHost {
+fn two_parts() -> DesignTestHost {
     let mut state = DesignTestHost::default();
-    let mut second = component(2, "X2", None);
-    second.library_cell.as_mut().expect("bound").library = "digital".to_owned();
     state.model.schematic.document_mut_for_test().components =
-        vec![component(1, "X1", None), second];
+        vec![component(1, "X1", None), component(2, "X2", None)];
     state.model.schematic.init_undo_history();
-    for (name, sections) in [("analog", ["tt", "ff"]), ("digital", ["TT", "ss"])] {
-        let mut library = crate::state::model_library::ModelLibrary::new(name);
-        for (index, section) in sections.into_iter().enumerate() {
-            library.corners.insert(
-                section.to_owned(),
-                rspice_model_library::ProcessCorner::from_composite_section(
-                    section,
-                    std::path::PathBuf::from(format!("{name}.lib")),
-                    index == 0,
-                ),
-            );
-        }
-        state.model.model_library_manager.add_library(library);
-    }
     open_selection_bulk_edit_dialog(
         &mut state.design.selection_bulk_edit,
         &state.design.schematic_bulk_edit_filters,
@@ -1079,7 +746,7 @@ fn act(state: &mut DesignTestHost, action: SelectionBulkBodyAction) {
 /// even to keep a mode.
 #[test]
 fn the_display_list_opens_on_the_current_value() {
-    let mut state = two_libraries();
+    let mut state = two_parts();
     state.model.schematic.document_mut_for_test().components[1].display_mode =
         ComponentDisplayMode::NameOnly;
     state.design.selection_bulk_edit.filter.current_property = "name = X2".to_owned();
@@ -1221,16 +888,10 @@ fn default_clears_a_property_to_what_the_part_inherits() {
     let mut state = DesignTestHost::default();
     let mut warm = resistor(1, "R1", "1k");
     warm.params = "temp=85".to_owned();
-    state.model.schematic.document_mut_for_test().components = vec![
-        warm,
-        resistor(2, "R2", "1k"),
-        component(3, "X3", Some("tt")),
-    ];
+    let mut spread = resistor(2, "R2", "1k");
+    spread.params = "tol_dist=uniform".to_owned();
+    state.model.schematic.document_mut_for_test().components = vec![warm, spread];
     state.model.schematic.init_undo_history();
-    state
-        .model
-        .model_library_manager
-        .add_library(crate::state::model_library::ModelLibrary::new("analog"));
     open_ticking_all(&mut state);
     state.design.selection_bulk_edit.property = SelectionBulkProperty::Temperature;
     state.design.selection_bulk_edit.new_value = "default".to_owned();
@@ -1259,26 +920,24 @@ fn default_clears_a_property_to_what_the_part_inherits() {
     );
 
     open_ticking_all(&mut state);
-    state.design.selection_bulk_edit.property = SelectionBulkProperty::ModelSection;
+    state.design.selection_bulk_edit.property = SelectionBulkProperty::ToleranceDistribution;
     state.design.selection_bulk_edit.new_value = DEFAULT_WORD.to_owned();
     let (rows, plan) = plan_of(&state);
-    assert_eq!(names(&rows), ["R1", "R2", "X3"]);
+    assert_eq!(names(&rows), ["R1", "R2"]);
     assert_eq!(
-        plan.rows[2],
-        RowChange::Changes(Reading::Held("tt".to_owned()), Reading::Inherited)
+        plan.rows[1],
+        RowChange::Changes(Reading::Held("uniform".to_owned()), Reading::Inherited)
     );
     commit_selection_bulk_edit(
         &mut state.design.selection_bulk_edit,
         &mut state.model,
         &mut state.workbench,
     )
-    .expect("the section clears");
-    assert_eq!(
-        state.model.schematic.document().components[2]
-            .library_cell
-            .as_ref()
-            .and_then(|binding| binding.model_section.as_deref()),
-        None
+    .expect("the distribution clears");
+    assert!(
+        state.model.schematic.document().components[1]
+            .params
+            .is_empty()
     );
 }
 

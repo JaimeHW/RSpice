@@ -105,7 +105,6 @@ pub enum SelectionBulkProperty {
     /// The part's value text: `10k`, `1N4148`, `{R*2}`.
     #[default]
     Value,
-    ModelSection,
     Temperature,
     Tolerance,
     ToleranceDistribution,
@@ -218,25 +217,6 @@ pub fn mutate_component(
             normalized.clone_into(&mut component.value);
             Ok(true)
         }
-        SelectionBulkProperty::ModelSection => {
-            let Some(binding) = component.library_cell.as_mut() else {
-                return Err(format!(
-                    "{} has no library/cell binding for a model section.",
-                    component.name
-                ));
-            };
-            if unset == SelectionBulkUnsetBehavior::LeaveUnchanged
-                && binding.model_section.is_none()
-            {
-                return Ok(false);
-            }
-            let next = (!restore).then(|| normalized.to_owned());
-            if binding.model_section == next {
-                return Ok(false);
-            }
-            binding.model_section = next;
-            Ok(true)
-        }
         SelectionBulkProperty::Temperature => {
             if !takes_instance_temperature(component.kind) {
                 return Err(format!("{} takes no temperature.", component.name));
@@ -342,18 +322,6 @@ pub fn validate_bulk_value(
         // A value is kept as typed: a number with its suffix, a model name
         // or an expression.
         SelectionBulkProperty::Value => Ok(value.to_owned()),
-        // A section is whatever the bound library defines (`.lib TT`,
-        // `.lib mc_ss`), so it is kept as authored. Which names the library
-        // actually holds is the caller's to check: this layer has no library.
-        SelectionBulkProperty::ModelSection => {
-            if value.eq_ignore_ascii_case("inherit") {
-                return Ok("inherit".to_owned());
-            }
-            if value.chars().any(char::is_whitespace) {
-                return Err("A model section is one section name.".to_owned());
-            }
-            Ok(value.to_owned())
-        }
         SelectionBulkProperty::Temperature => {
             let parsed = value
                 .parse::<f64>()
