@@ -1021,15 +1021,12 @@ pub(super) fn show_virtualized_result_signals(
             let row_stride = row_height;
             ui.set_height(row_stride * rows as f32);
             let mut visible_start = (viewport.min.y / row_stride).floor().max(0.0) as usize;
-            let visible_end =
-                ((viewport.max.y / row_stride).ceil() as usize + 1).min(rows);
+            let visible_end = ((viewport.max.y / row_stride).ceil() as usize + 1).min(rows);
             if visible_end == rows {
                 let visible_count = visible_end.saturating_sub(visible_start);
                 visible_start = rows.saturating_sub(visible_count);
             }
-            let (render_start, render_end) = if rows
-                >= RESULT_BROWSER_VIRTUALIZATION_THRESHOLD
-            {
+            let (render_start, render_end) = if rows >= RESULT_BROWSER_VIRTUALIZATION_THRESHOLD {
                 (
                     visible_start.saturating_sub(RESULT_BROWSER_OVERSCAN_ROWS),
                     visible_end
@@ -1041,8 +1038,7 @@ pub(super) fn show_virtualized_result_signals(
             };
             let y_min = ui.max_rect().top() + render_start as f32 * row_stride;
             let y_max = ui.max_rect().top() + render_end as f32 * row_stride;
-            let render_rect =
-                egui::Rect::from_x_y_ranges(ui.max_rect().x_range(), y_min..=y_max);
+            let render_rect = egui::Rect::from_x_y_ranges(ui.max_rect().x_range(), y_min..=y_max);
             ui.scope_builder(egui::UiBuilder::new().max_rect(render_rect), |ui| {
                 ui.skip_ahead_auto_ids(render_start);
                 for row in (render_start..render_end).map(|index| list.row(index)) {
@@ -1050,379 +1046,402 @@ pub(super) fn show_virtualized_result_signals(
                         egui::vec2(ui.available_width(), row_height),
                         egui::Layout::top_down(egui::Align::Min),
                         |ui| match row {
-                        ResultSignalVirtualRow::Dataset { run, expanded } => {
-                            let mark = marks[run].as_ref();
-                            let run = &runs[run];
-                            let count = run
-                                .analyses
-                                .iter()
-                                .map(|analysis| {
-                                    analysis.signals.len() + analysis.artifacts.len()
-                                })
-                                .sum::<usize>();
-                            let (head, slot) = result_browser_analysis_head(
-                                ui,
-                                None,
-                                HeadLabel::Run {
-                                    name: &run.name,
-                                    label: &run.label,
-                                    mark: mark.map(|mark| mark.width(ui)),
-                                },
-                                "",
-                                count,
-                                count,
-                                active_run == Some(run.run_index),
-                                run.success,
-                                expanded,
-                            );
-                            if let (Some(mark), Some(slot)) = (mark, slot) {
-                                let asked = mark.show_in(ui, slot, run.dataset_id);
-                                mark.apply(state, &asked);
-                            }
-                            if head.clicked() {
-                                set_result_browser_dataset_expanded(
-                                    ui.ctx(),
-                                    run.dataset_id,
-                                    !expanded,
+                            ResultSignalVirtualRow::Dataset { run, expanded } => {
+                                let mark = marks[run].as_ref();
+                                let run = &runs[run];
+                                let count = run
+                                    .analyses
+                                    .iter()
+                                    .map(|analysis| {
+                                        analysis.signals.len() + analysis.artifacts.len()
+                                    })
+                                    .sum::<usize>();
+                                let (head, slot) = result_browser_analysis_head(
+                                    ui,
+                                    None,
+                                    HeadLabel::Run {
+                                        name: &run.name,
+                                        label: &run.label,
+                                        mark: mark.map(|mark| mark.width(ui)),
+                                    },
+                                    "",
+                                    count,
+                                    count,
+                                    active_run == Some(run.run_index),
+                                    run.success,
+                                    expanded,
                                 );
-                            }
-                            if head.has_focus() {
-                                let collapse = head.ctx.input_mut(|input| {
-                                    input.consume_key(
-                                        egui::Modifiers::NONE,
-                                        egui::Key::ArrowLeft,
-                                    )
-                                });
-                                let expand = head.ctx.input_mut(|input| {
-                                    input.consume_key(
-                                        egui::Modifiers::NONE,
-                                        egui::Key::ArrowRight,
-                                    )
-                                });
-                                if (collapse && expanded) || (expand && !expanded) {
+                                if let (Some(mark), Some(slot)) = (mark, slot) {
+                                    let asked = mark.show_in(ui, slot, run.dataset_id);
+                                    mark.apply(state, &asked);
+                                }
+                                if head.clicked() {
                                     set_result_browser_dataset_expanded(
                                         ui.ctx(),
                                         run.dataset_id,
-                                        expand,
-                                    );
-                                }
-                            }
-                        }
-                        ResultSignalVirtualRow::DatasetOmission { run } => {
-                            let run = &runs[run];
-                            result_browser_virtual_omission(
-                                ui,
-                                &format!("No matches in {}", run.label),
-                                row_height,
-                            );
-                        }
-                        ResultSignalVirtualRow::Analysis {
-                            run,
-                            analysis,
-                            expanded,
-                        } => {
-                            let run = &runs[run];
-                            let analysis = &run.analyses[analysis];
-                            let analysis_active = active_run == Some(run.run_index)
-                                && active_analysis == Some(analysis.analysis_index);
-                            let shown = analysis.signals.len() + analysis.artifacts.len();
-                            let (head, _) = result_browser_analysis_head(
-                                ui,
-                                Some(analysis.short_label),
-                                HeadLabel::Analysis {
-                                    label: &analysis.label,
-                                    spoken: &analysis.spoken,
-                                },
-                                &analysis.domain,
-                                shown,
-                                analysis.total_signals,
-                                analysis_active,
-                                analysis.success,
-                                expanded,
-                            );
-                            // The retained fraction is the head's whole
-                            // statement about scope; its reason rides the
-                            // tooltip rather than a word beside the number.
-                            let head = if shown == analysis.total_signals {
-                                head
-                            } else {
-                                head.on_hover_text(format!(
-                                    "{shown} listed of {} retained · {}",
-                                    analysis.total_signals, analysis.data_state.note
-                                ))
-                            };
-                            if head.clicked() {
-                                if !filtering {
-                                    set_result_browser_group_expanded(
-                                        ui.ctx(),
-                                        analysis.presentation_key,
                                         !expanded,
                                     );
                                 }
-                                select_result_analysis_by_key(state, analysis.presentation_key);
-                            }
-                            if head.has_focus() {
-                                let collapse = head.ctx.input_mut(|input| {
-                                    input.consume_key(
-                                        egui::Modifiers::NONE,
-                                        egui::Key::ArrowLeft,
-                                    )
-                                });
-                                let expand = head.ctx.input_mut(|input| {
-                                    input.consume_key(
-                                        egui::Modifiers::NONE,
-                                        egui::Key::ArrowRight,
-                                    )
-                                });
-                                if (collapse && expanded) || (expand && !expanded) {
-                                    set_result_browser_group_expanded(
-                                        ui.ctx(),
-                                        analysis.presentation_key,
-                                        expand,
-                                    );
+                                if head.has_focus() {
+                                    let collapse = head.ctx.input_mut(|input| {
+                                        input.consume_key(
+                                            egui::Modifiers::NONE,
+                                            egui::Key::ArrowLeft,
+                                        )
+                                    });
+                                    let expand = head.ctx.input_mut(|input| {
+                                        input.consume_key(
+                                            egui::Modifiers::NONE,
+                                            egui::Key::ArrowRight,
+                                        )
+                                    });
+                                    if (collapse && expanded) || (expand && !expanded) {
+                                        set_result_browser_dataset_expanded(
+                                            ui.ctx(),
+                                            run.dataset_id,
+                                            expand,
+                                        );
+                                    }
                                 }
                             }
-                        }
-                        ResultSignalVirtualRow::Omission { run, analysis } => {
-                            let analysis = &runs[run].analyses[analysis];
-                            let reason = if analysis.signals.pending() {
-                                "Listing signals\u{2026}"
-                            } else if analysis.total_signals == 0
-                                && analysis.domain == "scalar solution"
-                            {
-                                "Values are in the OP sheet"
-                            } else if analysis.total_signals == 0 {
-                                "No waveform quantities were retained for this swept analysis. Place a probe or change Output selection, then run again."
-                            } else {
-                                "Hidden by the filter"
-                            };
-                            result_browser_virtual_omission(ui, reason, row_height);
-                        }
-                        ResultSignalVirtualRow::Instance {
-                            instance,
-                            depth,
-                            expanded,
-                        } => {
-                            let row = &list.instances[instance];
-                            instance_row(ui, state, runs, row, depth, expanded, &notations);
-                        }
-                        ResultSignalVirtualRow::Signal {
-                            run,
-                            analysis,
-                            signal,
-                            depth,
-                        } => {
-                            let result_run = &runs[run];
-                            let analysis = &result_run.analyses[analysis];
-                            let in_tree = analysis.signals.tree().is_some();
-                            let signal = analysis.signals.signal(
+                            ResultSignalVirtualRow::DatasetOmission { run } => {
+                                let run = &runs[run];
+                                result_browser_virtual_omission(
+                                    ui,
+                                    &format!("No matches in {}", run.label),
+                                    None,
+                                    row_height,
+                                );
+                            }
+                            ResultSignalVirtualRow::Analysis {
+                                run,
+                                analysis,
+                                expanded,
+                            } => {
+                                let run = &runs[run];
+                                let analysis = &run.analyses[analysis];
+                                let analysis_active = active_run == Some(run.run_index)
+                                    && active_analysis == Some(analysis.analysis_index);
+                                let shown = analysis.signals.len() + analysis.artifacts.len();
+                                let (head, _) = result_browser_analysis_head(
+                                    ui,
+                                    Some(analysis.short_label),
+                                    HeadLabel::Analysis {
+                                        label: &analysis.label,
+                                        spoken: &analysis.spoken,
+                                    },
+                                    &analysis.domain,
+                                    shown,
+                                    analysis.total_signals,
+                                    analysis_active,
+                                    analysis.success,
+                                    expanded,
+                                );
+                                // The retained fraction is the head's whole
+                                // statement about scope; its reason rides the
+                                // tooltip rather than a word beside the number.
+                                let head = if shown == analysis.total_signals {
+                                    head
+                                } else {
+                                    head.on_hover_text(format!(
+                                        "{shown} listed of {} retained · {}",
+                                        analysis.total_signals, analysis.data_state.note
+                                    ))
+                                };
+                                if head.clicked() {
+                                    if !filtering {
+                                        set_result_browser_group_expanded(
+                                            ui.ctx(),
+                                            analysis.presentation_key,
+                                            !expanded,
+                                        );
+                                    }
+                                    select_result_analysis_by_key(state, analysis.presentation_key);
+                                }
+                                if head.has_focus() {
+                                    let collapse = head.ctx.input_mut(|input| {
+                                        input.consume_key(
+                                            egui::Modifiers::NONE,
+                                            egui::Key::ArrowLeft,
+                                        )
+                                    });
+                                    let expand = head.ctx.input_mut(|input| {
+                                        input.consume_key(
+                                            egui::Modifiers::NONE,
+                                            egui::Key::ArrowRight,
+                                        )
+                                    });
+                                    if (collapse && expanded) || (expand && !expanded) {
+                                        set_result_browser_group_expanded(
+                                            ui.ctx(),
+                                            analysis.presentation_key,
+                                            expand,
+                                        );
+                                    }
+                                }
+                            }
+                            ResultSignalVirtualRow::Omission { run, analysis } => {
+                                let analysis = &runs[run].analyses[analysis];
+                                let (reason, why) = if analysis.signals.pending() {
+                                    ("Listing signals\u{2026}", None)
+                                } else if analysis.total_signals == 0 && !analysis.success {
+                                    ("It failed, so it has no signals", None)
+                                } else if analysis.total_signals == 0
+                                    && analysis.domain == "scalar solution"
+                                {
+                                    ("Values are in the OP sheet", None)
+                                } else if analysis.total_signals == 0 {
+                                    (
+                                        "No signals were kept",
+                                        Some(
+                                            "No signals were kept. Place a probe or change Output \
+                                             selection, then run again.",
+                                        ),
+                                    )
+                                } else {
+                                    ("Hidden by the filter", None)
+                                };
+                                result_browser_virtual_omission(ui, reason, why, row_height);
+                            }
+                            ResultSignalVirtualRow::Instance {
+                                instance,
+                                depth,
+                                expanded,
+                            } => {
+                                let row = &list.instances[instance];
+                                instance_row(ui, state, runs, row, depth, expanded, &notations);
+                            }
+                            ResultSignalVirtualRow::Signal {
+                                run,
+                                analysis,
                                 signal,
-                                analysis.presentation_key,
-                                retained_waveform(
-                                    state,
-                                    result_run,
-                                    analysis,
-                                    analysis.signals.waveform_index(signal),
-                                ),
-                            );
-                            let signal = &signal;
-                            let shown = notations.display(&signal.name);
-                            // Under an instance a row names the signal inside
-                            // it; the instance rows above it carry the path. A
-                            // form of a signal reads in the legend's words.
-                            let label = if in_tree {
-                                signal_words(&split_hierarchy(&shown).leaf).into_owned()
-                            } else {
-                                signal_words(&shown).into_owned()
-                            };
-                            let shown = signal_words(&shown);
-                            // A row reads in its curve's colour, or in none
-                            // on a sheet that draws it as no curve of its
-                            // own: the Nyquist locus is drawn of the loop
-                            // gain's two parts together.
-                            let color = curves_drawn.then(|| {
-                                plotted_signal_color(
-                                    last_strip_models(state),
-                                    &Tokens::get(ui.ctx()).color.traces,
+                                depth,
+                            } => {
+                                let result_run = &runs[run];
+                                let analysis = &result_run.analyses[analysis];
+                                let in_tree = analysis.signals.tree().is_some();
+                                let signal = analysis.signals.signal(
+                                    signal,
                                     analysis.presentation_key,
-                                    signal.waveform_index,
-                                    &signal.color,
-                                )
-                            });
-                            let signal_selected = selected_trace.is_some_and(|selected| {
-                                selected.analysis_key() == analysis.presentation_key
-                                    && selected.source_name() == signal.name
-                            });
-                            // The tick is read as the row is drawn, so ticking
-                            // a signal leaves the row model as it was.
-                            let signal_ticked = ticked.contains(
-                                &ResultBrowserSelectionKey::Waveform(signal.identity.clone()),
-                            );
-                            // A signal of another run the active run has no
-                            // curve of cannot be ticked, and says why.
-                            let refusal = (!signal_ticked)
-                                .then(|| overlay_refusal(state, &signal.identity))
-                                .flatten();
-                            let responses = result_quantity_row(
-                                ui,
-                                result_signal_row_id(&ResultBrowserSelectionKey::Waveform(
-                                    signal.identity.clone(),
-                                )),
-                                RowLabel {
-                                    name: &label,
-                                    // Spoken and explained as it is shown.
-                                    full_name: &shown,
-                                    kind: signal.kind,
-                                    indent: depth,
-                                },
-                                &signal.meta,
-                                signal.value.as_deref(),
-                                color,
-                                signal_selected,
-                                (signal_ticked, refusal),
-                            );
-                            if responses.selection.drag_started() {
-                                start_browser_drag(
-                                    ui.ctx(),
-                                    ResultBrowserSelectionKey::Waveform(signal.identity.clone()),
-                                    ticked,
-                                    state,
+                                    retained_waveform(
+                                        state,
+                                        result_run,
+                                        analysis,
+                                        analysis.signals.waveform_index(signal),
+                                    ),
                                 );
-                            }
-                            if responses.check.clicked() {
-                                let modifiers = ui.input(|input| input.modifiers);
-                                update_result_browser_multi_selection(state,
+                                let signal = &signal;
+                                let shown = notations.display(&signal.name);
+                                // Under an instance a row names the signal inside
+                                // it; the instance rows above it carry the path. A
+                                // form of a signal reads in the legend's words.
+                                let label = if in_tree {
+                                    signal_words(&split_hierarchy(&shown).leaf).into_owned()
+                                } else {
+                                    signal_words(&shown).into_owned()
+                                };
+                                let shown = signal_words(&shown);
+                                // A row reads in its curve's colour, or in none
+                                // on a sheet that draws it as no curve of its
+                                // own: the Nyquist locus is drawn of the loop
+                                // gain's two parts together.
+                                let color = curves_drawn.then(|| {
+                                    plotted_signal_color(
+                                        last_strip_models(state),
+                                        &Tokens::get(ui.ctx()).color.traces,
+                                        analysis.presentation_key,
+                                        signal.waveform_index,
+                                        &signal.color,
+                                    )
+                                });
+                                let signal_selected = selected_trace.is_some_and(|selected| {
+                                    selected.analysis_key() == analysis.presentation_key
+                                        && selected.source_name() == signal.name
+                                });
+                                // The tick is read as the row is drawn, so ticking
+                                // a signal leaves the row model as it was.
+                                let signal_ticked = ticked.contains(
                                     &ResultBrowserSelectionKey::Waveform(signal.identity.clone()),
-                                    ordered_visible,
-                                    modifiers,
                                 );
-                            }
-                            if responses.selection.clicked() {
-                                let modifiers = ui.input(|input| input.modifiers);
-                                if modifiers.shift || modifiers.command || modifiers.ctrl {
-                                    update_result_browser_multi_selection(state,
+                                // A signal of another run the active run has no
+                                // curve of cannot be ticked, and says why.
+                                let refusal = (!signal_ticked)
+                                    .then(|| overlay_refusal(state, &signal.identity))
+                                    .flatten();
+                                let responses = result_quantity_row(
+                                    ui,
+                                    result_signal_row_id(&ResultBrowserSelectionKey::Waveform(
+                                        signal.identity.clone(),
+                                    )),
+                                    RowLabel {
+                                        name: &label,
+                                        // Spoken and explained as it is shown.
+                                        full_name: &shown,
+                                        kind: signal.kind,
+                                        indent: depth,
+                                    },
+                                    &signal.meta,
+                                    signal.value.as_deref(),
+                                    color,
+                                    signal_selected,
+                                    (signal_ticked, refusal),
+                                );
+                                if responses.selection.drag_started() {
+                                    start_browser_drag(
+                                        ui.ctx(),
+                                        ResultBrowserSelectionKey::Waveform(
+                                            signal.identity.clone(),
+                                        ),
+                                        ticked,
+                                        state,
+                                    );
+                                }
+                                if responses.check.clicked() {
+                                    let modifiers = ui.input(|input| input.modifiers);
+                                    update_result_browser_multi_selection(
+                                        state,
                                         &ResultBrowserSelectionKey::Waveform(
                                             signal.identity.clone(),
                                         ),
                                         ordered_visible,
                                         modifiers,
                                     );
-                                } else {
-                                    state.results
-                                        .session.set_browser_range_anchor(
+                                }
+                                if responses.selection.clicked() {
+                                    let modifiers = ui.input(|input| input.modifiers);
+                                    if modifiers.shift || modifiers.command || modifiers.ctrl {
+                                        update_result_browser_multi_selection(
+                                            state,
+                                            &ResultBrowserSelectionKey::Waveform(
+                                                signal.identity.clone(),
+                                            ),
+                                            ordered_visible,
+                                            modifiers,
+                                        );
+                                    } else {
+                                        state.results.session.set_browser_range_anchor(
                                             ResultBrowserSelectionKey::Waveform(
                                                 signal.identity.clone(),
                                             ),
                                         );
+                                    }
+                                    select_result_signal_by_key(state, &signal.identity);
                                 }
-                                select_result_signal_by_key(state, &signal.identity);
-                            }
-                            if responses.selection.double_clicked() {
-                                plot_and_inspect_signal(state, &signal.identity);
-                            }
-                            handle_result_signal_keyboard(
-                                &responses.selection,
-                                state,
-                                &signal.identity,
-                                ordered_visible,
-                            );
-                            result_signal_context_menu(
-                                &responses.selection,
-                                state,
-                                &signal.identity,
-                                signal_ticked,
-                            );
-                        }
-                        ResultSignalVirtualRow::Artifact {
-                            run,
-                            analysis,
-                            artifact,
-                            depth,
-                        } => {
-                            let analysis = &runs[run].analyses[analysis];
-                            let in_tree = analysis.signals.tree().is_some();
-                            let artifact = &analysis.artifacts[artifact];
-                            let full_name = drawn_artifact_name(artifact, &notations);
-                            let measurement = artifact
-                                .identity
-                                .canonical_name()
-                                .starts_with(MEASUREMENT_ROW_PREFIX);
-                            let label = if in_tree && depth > 0 && !measurement {
-                                split_hierarchy(&notations.display(artifact_hierarchical_name(
-                                    artifact,
-                                )))
-                                .leaf
-                            } else {
-                                full_name.clone()
-                            };
-                            let selection_key =
-                                ResultBrowserSelectionKey::Artifact(artifact.identity.clone());
-                            let selected = selected_artifact == Some(&artifact.identity);
-                            // A whole payload's summary is a detail that
-                            // yields to the row's name, not a reading.
-                            let (meta, value) = match artifact.value.as_deref() {
-                                Some(summary)
-                                    if sheet_drawn_payload(
-                                        artifact.identity.canonical_name(),
-                                    ) =>
-                                {
-                                    (summary, None)
+                                if responses.selection.double_clicked() {
+                                    plot_and_inspect_signal(state, &signal.identity);
                                 }
-                                value => (artifact.meta.as_str(), value),
-                            };
-                            let responses = result_artifact_row(
-                                ui,
-                                result_signal_row_id(&selection_key),
-                                RowLabel {
-                                    name: &label,
-                                    full_name: &full_name,
-                                    kind: artifact_signal_kind(artifact)
-                                        .unwrap_or(SignalKind::Other(artifact.kind.glyph())),
-                                    indent: depth,
-                                },
-                                meta,
-                                value,
-                                selected,
-                                // The tick is the one the count above reads: an
-                                // event net's or a bus's row is ticked while its
-                                // lane is plotted, however it got there, and a
-                                // payload's while its sheet draws it.
-                                ticked.contains(&selection_key),
-                            );
-                            if responses.selection.drag_started()
-                                && is_plottable_artifact(artifact.identity.canonical_name())
-                            {
-                                start_browser_drag(ui.ctx(), selection_key.clone(), ticked, state);
-                            }
-                            if responses.check.clicked() {
-                                update_result_browser_multi_selection(state,
-                                    &selection_key,
+                                handle_result_signal_keyboard(
+                                    &responses.selection,
+                                    state,
+                                    &signal.identity,
                                     ordered_visible,
-                                    ui.input(|input| input.modifiers),
+                                );
+                                result_signal_context_menu(
+                                    &responses.selection,
+                                    state,
+                                    &signal.identity,
+                                    signal_ticked,
                                 );
                             }
-                            if responses.selection.clicked() {
-                                let modifiers = ui.input(|input| input.modifiers);
-                                if modifiers.shift || modifiers.command || modifiers.ctrl {
-                                    update_result_browser_multi_selection(state,
+                            ResultSignalVirtualRow::Artifact {
+                                run,
+                                analysis,
+                                artifact,
+                                depth,
+                            } => {
+                                let analysis = &runs[run].analyses[analysis];
+                                let in_tree = analysis.signals.tree().is_some();
+                                let artifact = &analysis.artifacts[artifact];
+                                let full_name = drawn_artifact_name(artifact, &notations);
+                                let measurement = artifact
+                                    .identity
+                                    .canonical_name()
+                                    .starts_with(MEASUREMENT_ROW_PREFIX);
+                                let label = if in_tree && depth > 0 && !measurement {
+                                    split_hierarchy(
+                                        &notations.display(artifact_hierarchical_name(artifact)),
+                                    )
+                                    .leaf
+                                } else {
+                                    full_name.clone()
+                                };
+                                let selection_key =
+                                    ResultBrowserSelectionKey::Artifact(artifact.identity.clone());
+                                let selected = selected_artifact == Some(&artifact.identity);
+                                // A whole payload's summary is a detail that
+                                // yields to the row's name, not a reading.
+                                let (meta, value) = match artifact.value.as_deref() {
+                                    Some(summary)
+                                        if sheet_drawn_payload(
+                                            artifact.identity.canonical_name(),
+                                        ) =>
+                                    {
+                                        (summary, None)
+                                    }
+                                    value => (artifact.meta.as_str(), value),
+                                };
+                                let responses = result_artifact_row(
+                                    ui,
+                                    result_signal_row_id(&selection_key),
+                                    RowLabel {
+                                        name: &label,
+                                        full_name: &full_name,
+                                        kind: artifact_signal_kind(artifact)
+                                            .unwrap_or(SignalKind::Other(artifact.kind.glyph())),
+                                        indent: depth,
+                                    },
+                                    meta,
+                                    value,
+                                    selected,
+                                    // The tick is the one the count above reads: an
+                                    // event net's or a bus's row is ticked while its
+                                    // lane is plotted, however it got there, and a
+                                    // payload's while its sheet draws it.
+                                    ticked.contains(&selection_key),
+                                );
+                                if responses.selection.drag_started()
+                                    && is_plottable_artifact(artifact.identity.canonical_name())
+                                {
+                                    start_browser_drag(
+                                        ui.ctx(),
+                                        selection_key.clone(),
+                                        ticked,
+                                        state,
+                                    );
+                                }
+                                if responses.check.clicked() {
+                                    update_result_browser_multi_selection(
+                                        state,
                                         &selection_key,
                                         ordered_visible,
-                                        modifiers,
+                                        ui.input(|input| input.modifiers),
                                     );
-                                } else {
-                                    state.results
-                                        .session.set_browser_range_anchor(selection_key.clone());
                                 }
-                                select_result_artifact(state, &artifact.identity);
+                                if responses.selection.clicked() {
+                                    let modifiers = ui.input(|input| input.modifiers);
+                                    if modifiers.shift || modifiers.command || modifiers.ctrl {
+                                        update_result_browser_multi_selection(
+                                            state,
+                                            &selection_key,
+                                            ordered_visible,
+                                            modifiers,
+                                        );
+                                    } else {
+                                        state
+                                            .results
+                                            .session
+                                            .set_browser_range_anchor(selection_key.clone());
+                                    }
+                                    select_result_artifact(state, &artifact.identity);
+                                }
+                                handle_result_artifact_keyboard(
+                                    &responses.selection,
+                                    state,
+                                    artifact,
+                                    ordered_visible,
+                                );
+                                result_artifact_context_menu(&responses.selection, state, artifact);
                             }
-                            handle_result_artifact_keyboard(
-                                &responses.selection,
-                                state,
-                                artifact,
-                                ordered_visible,
-                            );
-                            result_artifact_context_menu(&responses.selection, state, artifact);
-                        }
                         },
                     );
                 }
@@ -1446,22 +1465,34 @@ pub(super) fn show_virtualized_result_signals(
             "The rest of this run's signals are listed when it ends.",
         );
     }
+    // Unfiltered, the heads say what each analysis holds, so a list with no
+    // open quantities needs a word only when the run has none at all.
+    let failed_without_signals = active_run
+        .and_then(|index| runs.iter().find(|run| run.run_index == index))
+        .is_some_and(|run| {
+            run.analyses
+                .iter()
+                .all(|analysis| analysis.total_signals == 0)
+                && run.analyses.iter().any(|analysis| !analysis.success)
+        });
     if signal_rows == 0 && !list.pending {
-        muted(
-            ui,
-            if state.model.simulation.retained.runs.is_empty() {
-                "No results yet — run a simulation"
-            } else if running {
-                "This run's signals are listed when it ends."
-            } else {
-                match scope {
-                    ResultsBrowserScope::Recent => "Signals you select or show collect here.",
-                    ResultsBrowserScope::All => {
-                        "No signal of the active dataset matches this filter."
-                    }
+        let note = if state.model.simulation.retained.runs.is_empty() {
+            Some("No results yet — run a simulation")
+        } else if running {
+            Some("This run's signals are listed when it ends.")
+        } else {
+            match scope {
+                ResultsBrowserScope::Recent => Some("Signals you select or show collect here."),
+                ResultsBrowserScope::All if filtering => {
+                    Some("No signal of the active dataset matches this filter.")
                 }
-            },
-        );
+                ResultsBrowserScope::All => failed_without_signals
+                    .then_some("The run's analyses failed, so it has no signals."),
+            }
+        };
+        if let Some(note) = note {
+            muted(ui, note);
+        }
         results_browser_clear_filters(ui, state, kind, scope);
     }
 }
@@ -1737,7 +1768,9 @@ fn paint_browser_drag(ctx: &egui::Context) {
     painter.galley(rect.min + egui::vec2(6.0, 3.0), galley, t.color.text);
 }
 
-fn result_browser_virtual_omission(ui: &mut Ui, text: &str, row_height: f32) {
+/// A note in a row's place, on one line: `why`, or the note itself when it
+/// is cut short, on hover.
+fn result_browser_virtual_omission(ui: &mut Ui, text: &str, why: Option<&str>, row_height: f32) {
     let t = Tokens::get(ui.ctx());
     let response = ui.add_sized(
         [ui.available_width(), row_height],
@@ -1748,7 +1781,7 @@ fn result_browser_virtual_omission(ui: &mut Ui, text: &str, row_height: f32) {
         )
         .truncate(),
     );
-    response.on_hover_text(text);
+    response.on_hover_text(why.unwrap_or(text));
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
