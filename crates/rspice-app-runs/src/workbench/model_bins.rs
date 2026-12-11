@@ -343,6 +343,7 @@ fn drawn_place(
 /// The record of the run check's finding that `component` of `cell_view`
 /// falls in no bin, as the Problems page lists it, when the last check
 /// found it.
+#[cfg(any(test, feature = "test-support"))]
 pub fn uncovered_bin_finding<'a>(
     model: &'a Model,
     cell_view: &CellViewRef,

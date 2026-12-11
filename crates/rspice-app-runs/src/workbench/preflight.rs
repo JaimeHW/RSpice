@@ -22,6 +22,7 @@ pub(crate) mod first_run;
 mod periodic_refusal;
 mod test_stimuli;
 
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) use engine_refusals::is_uncovered_bin_code;
 
 use crate::diagnostics::{LogSeverity, LogSource};

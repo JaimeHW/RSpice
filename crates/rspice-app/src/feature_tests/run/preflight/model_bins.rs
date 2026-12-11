@@ -1,12 +1,12 @@
 //! The bin a drawn transistor runs as, stated in the Design inspector, and
-//! the run check's finding about one no bin holds, which its row leads to.
+//! the run check's finding about one no bin holds, which its row's hover names.
 
 use super::engine::{add_operating_point, binned_library, enable_only, step_sections};
 use super::*;
 
 use rspice_app_design::workbench::design::inspector::component::component_panel;
 use rspice_app_design::workbench::design::inspector::model_bin::{
-    SHOW_IN_PROBLEMS, WORKING_OUT_THE_BIN, wait_for_design_bins,
+    WORKING_OUT_THE_BIN, wait_for_design_bins,
 };
 use rspice_app_design::workbench::design::inspector::sheet_connectivity;
 use rspice_app_state::state::{CellViewRef, ComponentType};
@@ -166,19 +166,46 @@ fn a_transistor_whose_model_is_not_binned_has_no_bin_row() {
     assert_eq!(row(&painted, "Bin"), None, "{painted}");
 }
 
-/// A pull-down shorter than every bin reads as outside every bin, and the
-/// link under it leads to the run check's finding about it, which the check
-/// files on the transistor as drawn.
+/// A pull-down shorter than every bin reads as outside every bin, with no
+/// action on its row. Its one tooltip names the nearest bin and says the
+/// run check lists it in Problems, and the check does, filed on the
+/// transistor as drawn.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
-fn a_transistor_outside_every_bin_leads_to_the_checks_finding() {
+fn a_transistor_outside_every_bin_says_so_and_the_check_lists_it() {
     let mut app = inverter_on(binned_library(None));
     size(&mut app, "MN", "w=1u l=0.1u");
     let pull_down = drawn(&app, "MN");
     let painted = inspected(&mut app, pull_down);
     assert_eq!(row(&painted, "Bin"), Some("Outside every bin"), "{painted}");
-    assert!(painted.contains(SHOW_IN_PROBLEMS), "{painted}");
     assert_eq!(row(&painted, "Bin length"), None, "{painted}");
+
+    let controls = control_names(&mut app, pull_down);
+    assert!(
+        controls.iter().any(|name| name == "Browse models"),
+        "{controls:?}"
+    );
+    assert!(
+        !controls.iter().any(|name| name.contains("Problems")),
+        "{controls:?}"
+    );
+
+    let hovered = hovering_row(&mut app, pull_down, "Bin");
+    let tooltip = hovered
+        .lines()
+        .find(|text| text.starts_with("At L = 0.1"))
+        .unwrap_or_else(|| panic!("the row's tooltip opens: {hovered}"));
+    assert!(
+        tooltip.contains(
+            "The nearest bin, nch.2, holds L 0.15\u{2013}0.25 \u{b5}m, W 0.5\u{2013}1 \u{b5}m."
+        ),
+        "{tooltip}"
+    );
+    assert!(
+        tooltip.ends_with("The run check lists it in Problems."),
+        "{tooltip}"
+    );
+    assert!(!hovered.contains("Bin: Outside every bin"), "{hovered}");
 
     start(&mut app.state, &mut app.simulation_controller, false);
     app.settle_preflight();
@@ -188,20 +215,16 @@ fn a_transistor_outside_every_bin_leads_to_the_checks_finding() {
         .workspace
         .content
         .simulation_root_reference();
-    let finding = rspice_app_runs::workbench::model_bins::uncovered_bin_finding(
-        &app.state.model,
-        &root,
-        pull_down,
-    )
-    .map(|record| record.canonical.diagnostic_id)
-    .unwrap_or_else(|| panic!("the check refuses MN: {:#?}", preflight_blockers(&app)));
-
-    app.state.workbench.console_visible = false;
-    press_text(&mut app, pull_down, SHOW_IN_PROBLEMS);
-
-    assert_eq!(app.state.model.diagnostics.current_finding(), Some(finding));
-    assert!(app.state.workbench.console_visible);
-    assert_eq!(app.state.workbench.console_page, ConsolePage::Problems);
+    assert!(
+        rspice_app_runs::workbench::model_bins::uncovered_bin_finding(
+            &app.state.model,
+            &root,
+            pull_down,
+        )
+        .is_some(),
+        "the check lists MN in Problems: {:#?}",
+        preflight_blockers(&app)
+    );
 }
 
 /// A transistor drawn on a cell the root places is found where it is
@@ -309,7 +332,34 @@ fn inverter_placed_in_the_root(models: Vec<u8>) -> (RSpiceApp, CellViewRef) {
 }
 
 /// One frame of the inspector over the component `id`, in `ctx`, carrying
-/// `events`: every text it painted, and where.
+/// `events`.
+fn inspector_frame(
+    ctx: &egui::Context,
+    app: &mut RSpiceApp,
+    id: u64,
+    events: Vec<egui::Event>,
+) -> egui::FullOutput {
+    let sheet = sheet_connectivity(&app.state.model);
+    ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(312.0, 2000.0),
+            )),
+            events,
+            ..Default::default()
+        },
+        |ctx| {
+            egui::CentralPanel::default()
+                .frame(egui::Frame::NONE)
+                .show(ctx, |ui| {
+                    component_panel(ui, &mut app.design_cx(), id, &sheet);
+                });
+        },
+    )
+}
+
+/// [`inspector_frame`]: every text it painted, and where.
 fn panel_frame(
     ctx: &egui::Context,
     app: &mut RSpiceApp,
@@ -330,24 +380,7 @@ fn panel_frame(
             _ => {}
         }
     }
-    let sheet = sheet_connectivity(&app.state.model);
-    let output = ctx.run_ui(
-        egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(
-                egui::Pos2::ZERO,
-                egui::vec2(312.0, 2000.0),
-            )),
-            events,
-            ..Default::default()
-        },
-        |ctx| {
-            egui::CentralPanel::default()
-                .frame(egui::Frame::NONE)
-                .show(ctx, |ui| {
-                    component_panel(ui, &mut app.design_cx(), id, &sheet);
-                });
-        },
-    );
+    let output = inspector_frame(ctx, app, id, events);
     let mut painted = Vec::new();
     for clipped in &output.shapes {
         walk(&clipped.shape, &mut painted);
@@ -402,41 +435,44 @@ fn the_bin_row_follows_an_edit_of_the_length() {
     assert_eq!(row_in(&after, "Bin").as_deref(), Some("Outside every bin"));
 }
 
-/// Press the text `text` the inspector paints for the component `id`, and
-/// run what the press asked for.
-fn press_text(app: &mut RSpiceApp, id: u64, text: &str) {
+/// The names of the buttons the inspector over the component `id` offers
+/// assistive technology, once the design's bins are worked out.
+fn control_names(app: &mut RSpiceApp, id: u64) -> Vec<String> {
+    let ctx = themed();
+    ctx.enable_accesskit();
+    panel_frame(&ctx, app, id, Vec::new());
+    wait_for_design_bins(&ctx);
+    inspector_frame(&ctx, app, id, Vec::new())
+        .platform_output
+        .accesskit_update
+        .expect("the inspector's accessibility tree")
+        .nodes
+        .iter()
+        .filter(|(_, node)| node.role() == egui::accesskit::Role::Button)
+        .filter_map(|(_, node)| node.label().map(str::to_owned))
+        .collect()
+}
+
+/// Every text the inspector over the component `id` paints once the
+/// pointer has rested on the value of its row `label` until a tooltip
+/// opens: the rows, and the tooltip.
+fn hovering_row(app: &mut RSpiceApp, id: u64, label: &str) -> String {
     let ctx = themed();
     panel_frame(&ctx, app, id, Vec::new());
     wait_for_design_bins(&ctx);
-    let at = panel_frame(&ctx, app, id, Vec::new())
-        .into_iter()
-        .find(|(painted, _)| painted == text)
+    let rows = panel_frame(&ctx, app, id, Vec::new());
+    let value = rows
+        .iter()
+        .skip_while(|(text, _)| text != label)
+        .nth(1)
         .map(|(_, rect)| rect.center())
-        .unwrap_or_else(|| panic!("{text} is painted"));
-    panel_frame(
-        &ctx,
-        app,
-        id,
-        vec![
-            egui::Event::PointerMoved(at),
-            egui::Event::PointerButton {
-                pos: at,
-                button: egui::PointerButton::Primary,
-                pressed: true,
-                modifiers: egui::Modifiers::NONE,
-            },
-        ],
-    );
-    panel_frame(
-        &ctx,
-        app,
-        id,
-        vec![egui::Event::PointerButton {
-            pos: at,
-            button: egui::PointerButton::Primary,
-            pressed: false,
-            modifiers: egui::Modifiers::NONE,
-        }],
-    );
-    app.after_contribution();
+        .unwrap_or_else(|| panic!("the inspector has a {label} row"));
+    let mut painted = panel_frame(&ctx, app, id, vec![egui::Event::PointerMoved(value)]);
+    for _ in 0..240 {
+        if painted.len() > rows.len() {
+            break;
+        }
+        painted = panel_frame(&ctx, app, id, Vec::new());
+    }
+    painted.into_iter().map(|(text, _)| text + "\n").collect()
 }

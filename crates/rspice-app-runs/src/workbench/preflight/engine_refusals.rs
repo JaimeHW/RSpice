@@ -43,6 +43,7 @@ const QUOTED_TASK_LIMIT: usize = 4;
 
 /// Whether a finding's rule code is this check's refusal of a transistor no
 /// bin holds, whichever producer's family the store files it under.
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn is_uncovered_bin_code(code: &str) -> bool {
     code.ends_with(
         &rspice_app_state::workbench::app_state::diagnostic_store::producers::screaming_code(

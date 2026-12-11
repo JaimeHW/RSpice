@@ -21,7 +21,6 @@ use rspice_app_runs::workbench::model_bins::{DesignBinsJob, DesignBinsRequest};
 use rspice_core::engine::{ModelBinAxisRange, ModelBinCardInspection, ModelBinCoverageGap};
 
 use super::*;
-use crate::workbench::framework::command_registry::ids;
 
 /// What the inspector states of a transistor's bin.
 #[derive(Debug, Clone, PartialEq)]
@@ -169,9 +168,10 @@ pub const WORKING_OUT_THE_BIN: &str = "Working out the bin\u{2026}";
 
 /// The rows that say which bin a transistor runs as, under its Model row:
 /// the bin's card and the lengths, widths and fin counts it holds. A
-/// transistor no bin holds says so, with a link to the run check's finding
-/// about it. A transistor whose model is not binned has no rows, and neither
-/// does one whose design deck does not build, which the run check reports.
+/// transistor no bin holds says so, and its hover names the nearest bin and
+/// says the run check lists it in Problems. A transistor whose model is not binned
+/// has no rows, and neither does one whose design deck does not build,
+/// which the run check reports.
 /// Until the design's bins are first worked out, a transistor bound to a
 /// binned family `model` says its bin is being worked out.
 pub(super) fn bin_rows(
@@ -216,34 +216,19 @@ pub(super) fn bin_rows(
             property_row(ui, "Bin", &format!("{}, by placement", names.join(" or ")));
         }
         Some(ComponentBin::Outside(gap)) => {
-            property_row_problem(ui, "Bin", "Outside every bin", Some(Problem::Failure))
-                .on_hover_text(outside_sentence(&gap));
-            let cell_view = cx.model.workspace.content.active_schematic_reference();
-            let finding = rspice_app_runs::workbench::model_bins::uncovered_bin_finding(
-                cx.model,
-                &cell_view,
-                component.id,
-            )
-            .map(|record| record.canonical.diagnostic_id);
-            let hover = if finding.is_some() {
-                "Open Problems at the run check's finding about this transistor"
-            } else {
-                "Run the design's check and open Problems, which lists its findings"
-            };
-            let link = [(SHOW_IN_PROBLEMS.to_owned(), hover.to_owned())];
-            if crate::workbench::design_system::property_row_links(ui, "", &link).is_some() {
-                match finding {
-                    Some(finding) => cx.model.diagnostics.set_current_finding(Some(finding)),
-                    None => cx.execute(ids::CHECK_AND_NETLIST),
-                }
-                cx.execute(ids::OPEN_PROBLEMS);
-            }
+            crate::workbench::design_system::property_row_problem_explained(
+                ui,
+                "Bin",
+                "Outside every bin",
+                Some(Problem::Failure),
+                &format!(
+                    "{} The run check lists it in Problems.",
+                    outside_sentence(&gap)
+                ),
+            );
         }
     }
 }
-
-/// What the link under a transistor outside every bin says.
-pub const SHOW_IN_PROBLEMS: &str = "Show in Problems";
 
 /// The whole of what the run check says of a transistor outside every bin,
 /// for the row's hover.
