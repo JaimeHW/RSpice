@@ -6,6 +6,7 @@
 //! it, so both name it without reaching up into the surfaces.
 
 pub mod commands;
+pub(crate) mod locate;
 pub mod model_files;
 pub mod pdk_workflow;
 pub mod workspace_state;
@@ -50,7 +51,9 @@ impl Feature for ModelsFeature {
 /// The dialogs the feature draws, each under the key the shell lists it by.
 /// The dialog order takes the model operations that finished since the last
 /// frame at the model files' step, whatever workspace is in front, and asks
-/// the question a model-file read waits on there too.
+/// the question a model-file read waits on there too. Locate… takes its read
+/// at its own step, whatever workspace it was pressed in, and asks there
+/// about the other files the same move found.
 const DIALOGS: &[FeatureDialog<ModelsFeature>] = &[
     FeatureDialog {
         key: DialogKey("models.model_files"),
@@ -59,6 +62,11 @@ const DIALOGS: &[FeatureDialog<ModelsFeature>] = &[
             ModelsFeature::pump_model_catalog_operations(cx, ctx);
             ModelsFeature::show_model_file_sheet(cx, ctx);
         },
+    },
+    FeatureDialog {
+        key: DialogKey("models.locate"),
+        is_open: |models| models.locate.is_open(),
+        render: ModelsFeature::show_locate,
     },
     FeatureDialog {
         key: DialogKey("models.models_view"),

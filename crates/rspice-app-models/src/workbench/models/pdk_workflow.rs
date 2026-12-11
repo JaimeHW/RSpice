@@ -486,20 +486,17 @@ fn run_native_model_catalog_operation(
         NativeModelCatalogOperation::ImportFile { path } => candidate
             .load_library_file(path, None)
             .map_err(|error| vec![error])?,
+        // A library keeps its name, whatever its file is called: a located
+        // file need not be named as the library is.
         NativeModelCatalogOperation::RefreshLibrary {
             library,
             root,
             section,
         } => {
-            let loaded = candidate
-                .load_library_file(root, section.as_deref())
+            candidate
+                .read_library_file_as(library, root, section.as_deref())
                 .map_err(|error| vec![error])?;
-            if loaded != *library {
-                return Err(vec![format!(
-                    "Refresh resolved library '{loaded}' instead of expected '{library}'."
-                )]);
-            }
-            loaded
+            library.clone()
         }
     };
     let library_stats = candidate

@@ -11,6 +11,9 @@ pub struct ModelsState {
     pub selected_model: Option<String>,
     /// Add model file…: the files being read, then the sheet listing them.
     pub model_files: crate::workbench::models::model_files::ModelFilesState,
+    /// Locate…: the file being read, then the question about the other
+    /// files the same move found.
+    pub locate: crate::workbench::models::locate::LocateState,
     /// The chosen part's characteristic curves: the bench and biases chosen,
     /// the answers drawn this session and the request solving now.
     pub(crate) model_curves: crate::workbench::surfaces::model_curves::ModelCurvesState,
@@ -53,6 +56,7 @@ impl ModelsState {
     /// and the parts on show belong to the project going away.
     pub fn on_project_changed(&mut self) {
         self.workspace = crate::workbench::surfaces::workspace::ModelsWorkspace::default();
+        self.locate = crate::workbench::models::locate::LocateState::default();
     }
 }
 

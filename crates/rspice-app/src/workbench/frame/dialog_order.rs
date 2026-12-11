@@ -46,6 +46,12 @@ pub(in crate::workbench) const DIALOG_ORDER: &[DialogSpec<RSpiceApp, AppState>] 
         render: |app, ctx| features::render_dialog(app, ctx, DialogKey("models.model_files")),
     },
     DialogSpec {
+        key: DialogKey("models.locate"),
+        modality: Modality::Application,
+        is_open: Some(|state| features::dialog_open(state, DialogKey("models.locate"))),
+        render: |app, ctx| features::render_dialog(app, ctx, DialogKey("models.locate")),
+    },
+    DialogSpec {
         key: DialogKey("settings.preferences"),
         modality: Modality::Dialog,
         is_open: Some(|state| features::dialog_open(state, DialogKey("settings.preferences"))),

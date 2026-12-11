@@ -520,6 +520,7 @@ fn card_text(ui: &mut Ui, text: &str, first_line: usize) {
 fn file_detail(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog, source: &SourceRow) {
     let mut remove = false;
     let mut reread = false;
+    let mut locate = false;
     let library = source.key == SourceKey::RSpiceLibrary;
     // The status every place that lists the file gives it.
     let status = match &source.key {
@@ -533,7 +534,11 @@ fn file_detail(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog, s
             remove = Button::new("Remove\u{2026}").show(ui).clicked();
             match state {
                 Some(ModelFileState::NotFound { .. }) => {
-                    let _ = Button::new("Locate\u{2026}").accent().show(ui);
+                    locate = Button::new("Locate\u{2026}")
+                        .accent()
+                        .show(ui)
+                        .on_hover_text("Point the project at the file where it is now.")
+                        .clicked();
                 }
                 Some(ModelFileState::Changed { .. }) => {
                     reread = Button::new("Read it again").accent().show(ui).clicked();
@@ -634,6 +639,9 @@ fn file_detail(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog, s
     }
     if remove && let SourceKey::File(name) = &source.key {
         cx.state.workspace.removing = Some(name.clone());
+    }
+    if locate && let SourceKey::File(name) = &source.key {
+        crate::workbench::models::ModelsFeature::locate_model_file(cx, name);
     }
     #[cfg(not(target_arch = "wasm32"))]
     if reread && let SourceKey::File(name) = &source.key {

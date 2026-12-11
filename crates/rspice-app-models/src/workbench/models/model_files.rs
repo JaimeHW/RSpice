@@ -57,15 +57,16 @@ const INCLUDE_INDENT: f32 = 16.0;
 /// The files a model file is written under, for the picker: SPICE and
 /// Spectre model sources, and Verilog-A. The picker offers every file too.
 #[cfg(not(target_arch = "wasm32"))]
-const MODEL_FILE: crate::io::file_exchange::FileKind = crate::io::file_exchange::FileKind {
-    label: "Model file",
-    extensions: &[
-        "lib", "sub", "mod", "model", "inc", "scs", "ngspice", "sp", "spi", "spice", "cir", "ckt",
-        "txt", "va", "vams",
-    ],
-    subject: "The model file",
-    fallback_name: "model file",
-};
+pub(super) const MODEL_FILE: crate::io::file_exchange::FileKind =
+    crate::io::file_exchange::FileKind {
+        label: "Model file",
+        extensions: &[
+            "lib", "sub", "mod", "model", "inc", "scs", "ngspice", "sp", "spi", "spice", "cir",
+            "ckt", "txt", "va", "vams",
+        ],
+        subject: "The model file",
+        fallback_name: "model file",
+    };
 
 /// What Add model file… keeps between frames: the reading in flight, then
 /// the files it read, until the sheet is closed.
