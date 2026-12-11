@@ -39,6 +39,14 @@ pub(crate) struct User {
     pub(crate) shapes: Vec<egui::epaint::ClippedShape>,
     /// The nodes of the last frame, by name.
     pub(crate) node_ids: Vec<(String, egui::accesskit::NodeId)>,
+    /// The named nodes of the last frame with their roles and where each
+    /// was drawn, for a name that controls of several roles share.
+    roles: Vec<(
+        String,
+        egui::accesskit::NodeId,
+        egui::accesskit::Role,
+        Option<egui::Rect>,
+    )>,
     /// The name of the node holding the keyboard in the last frame.
     pub(crate) focused: Option<String>,
     /// What the host says of its windows beside the main one, on every
@@ -63,6 +71,7 @@ impl User {
             live: Vec::new(),
             shapes: Vec::new(),
             node_ids: Vec::new(),
+            roles: Vec::new(),
             focused: None,
             windows: egui::ViewportIdMap::default(),
             commands: Vec::new(),
@@ -88,6 +97,7 @@ impl User {
             live,
             shapes,
             node_ids,
+            roles,
             focused,
             windows,
             commands,
@@ -120,12 +130,24 @@ impl User {
         described.clear();
         live.clear();
         node_ids.clear();
+        roles.clear();
         *focused = None;
         let update = output.platform_output.accesskit_update;
         let focus = update.as_ref().map(|update| update.focus);
         for (id, node) in update.into_iter().flat_map(|update| update.nodes) {
             if let Some(name) = node.label() {
                 node_ids.push((name.to_owned(), id));
+                roles.push((
+                    name.to_owned(),
+                    id,
+                    node.role(),
+                    node.bounds().map(|bounds| {
+                        egui::Rect::from_min_max(
+                            egui::pos2(bounds.x0 as f32, bounds.y0 as f32),
+                            egui::pos2(bounds.x1 as f32, bounds.y1 as f32),
+                        )
+                    }),
+                ));
                 if let Some(state) = node.toggled() {
                     toggled.push((name.to_owned(), state == egui::accesskit::Toggled::True));
                 }
@@ -169,6 +191,42 @@ impl User {
             .find(|(candidate, _)| candidate == name)
             .unwrap_or_else(|| panic!("no node named {name:?}: {:?}", self.node_ids))
             .1;
+        self.focus(target);
+    }
+
+    /// The node named `name` with `role` in the last frame, where controls
+    /// of other roles share its name, such as a list row and its check box:
+    /// its id, and where it was drawn.
+    fn with_role(
+        &self,
+        name: &str,
+        role: egui::accesskit::Role,
+    ) -> (egui::accesskit::NodeId, Option<egui::Rect>) {
+        self.roles
+            .iter()
+            .find(|(candidate, _, held, _)| candidate == name && *held == role)
+            .map(|(_, id, _, rect)| (*id, *rect))
+            .unwrap_or_else(|| panic!("no {role:?} named {name:?}"))
+    }
+
+    /// The keyboard given to the node named `name` with `role`.
+    pub(crate) fn focus_on_role(&mut self, name: &str, role: egui::accesskit::Role) {
+        let (target, _) = self.with_role(name, role);
+        self.focus(target);
+    }
+
+    /// The node named `name` with `role` pressed at its centre.
+    pub(crate) fn click_role(&mut self, name: &str, role: egui::accesskit::Role) {
+        let (_, rect) = self.with_role(name, role);
+        let at = rect
+            .unwrap_or_else(|| panic!("the {role:?} named {name:?} is drawn"))
+            .center();
+        self.press(at, egui::PointerButton::Primary);
+        self.settle();
+    }
+
+    /// The keyboard given to the node `target`, as a screen reader gives it.
+    fn focus(&mut self, target: egui::accesskit::NodeId) {
         self.frame(vec![egui::Event::AccessKitActionRequest(
             egui::accesskit::ActionRequest {
                 action: egui::accesskit::Action::Focus,

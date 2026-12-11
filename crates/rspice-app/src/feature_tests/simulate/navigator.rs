@@ -203,7 +203,8 @@ fn pressing_another_tests_row_opens_it() {
     assert!(lines.contains(&first), "{lines:?}");
 
     let mut user = User::new(app);
-    user.click(&first);
+    // The row, not its check box, which shares its name.
+    user.click_role(&first, egui::accesskit::Role::Button);
     assert_eq!(
         user.app
             .state
@@ -233,7 +234,8 @@ fn escape_on_a_tests_name_typed_into_its_row_keeps_the_name() {
         );
     }
     fn rename(user: &mut User, name: &str, typed: &str, closing: egui::Key) -> String {
-        user.focus_on(name);
+        // The row, not its check box, which shares its name.
+        user.focus_on_role(name, egui::accesskit::Role::Button);
         stroke(user, egui::Key::F2);
         user.frame(vec![egui::Event::Text(typed.to_owned())]);
         stroke(user, closing);
