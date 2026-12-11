@@ -14,6 +14,7 @@ mod keyboard;
 
 pub(crate) use keyboard::walk_rows;
 
+use egui::containers::menu::MenuState;
 use egui::{
     Align, Context, Frame, Id, InnerResponse, LayerId, Layout, Popup, PopupAnchor,
     PopupCloseBehavior, PopupKind, Pos2, Rect, RectAlign, Response, ScrollArea, Sense,
@@ -237,7 +238,8 @@ impl MenuRowReason for Response {
 /// on its left. It is said while the pointer rests on the row, while the
 /// row holds the keyboard's focus, and after a press on the row until the
 /// pointer moves off it or presses again: a tap leaves no pointer resting,
-/// and the keyboard none at all.
+/// and the keyboard none at all. A press on the row does nothing else: the
+/// menu stays open, so the reason stays to be read.
 pub fn say_menu_row_reason(row: &Response, reason: impl Into<WidgetText>) {
     let pressed_id = row.id.with("menu row reason: pressed");
     let (pressed, pointer) = row.ctx.input(|input| {
@@ -260,6 +262,13 @@ pub fn say_menu_row_reason(row: &Response, reason: impl Into<WidgetText>) {
             .data(|data| data.get_temp::<bool>(pressed_id))
             .unwrap_or(false),
     };
+    let released_here = row.ctx.input(|input| input.pointer.any_click())
+        && pointer.is_some_and(|at| {
+            row.rect.contains(at) && row.ctx.layer_id_at(at) == Some(row.layer_id)
+        });
+    if released_here {
+        hold_menu_open(&row.ctx, row.layer_id.id);
+    }
     row.ctx.data_mut(|data| {
         if pressed_here {
             data.insert_temp(pressed_id, true);
@@ -286,6 +295,16 @@ pub fn say_menu_row_reason(row: &Response, reason: impl Into<WidgetText>) {
         ui.set_max_width(ui.spacing().tooltip_width);
         ui.label(reason);
     });
+}
+
+/// Keep the menu drawn on the layer `menu` open through the press this pass
+/// that would close it. egui closes a menu on any press inside it but one
+/// while a submenu of it stands open, so a submenu nothing draws stands open
+/// for this pass alone.
+fn hold_menu_open(ctx: &Context, menu: Id) {
+    let held = menu.with("held open by a greyed row");
+    MenuState::mark_shown(ctx, held);
+    MenuState::from_id(ctx, menu, |state| state.open_item = Some(held));
 }
 
 /// A separator between the rows of a menu whose rows the caller paints: a

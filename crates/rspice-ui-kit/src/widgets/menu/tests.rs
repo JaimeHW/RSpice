@@ -100,6 +100,70 @@ fn a_menu_is_as_tall_as_its_rows_and_scrolls_only_past_the_room_it_has() {
     );
 }
 
+/// A frame of a menu, open while `open`, of a row and a greyed row that says
+/// why it is greyed; returns both rows' rectangles.
+fn greyed_frame(ctx: &Context, events: Vec<Event>, open: &mut bool) -> (Rect, Rect) {
+    let mut rows = (Rect::NOTHING, Rect::NOTHING);
+    let input = RawInput {
+        screen_rect: Some(SCREEN),
+        events,
+        ..Default::default()
+    };
+    let _ = ctx.run_ui(input, |ui| {
+        CentralPanel::default().show(ui, |ui| {
+            if *open {
+                menu_popup_at(
+                    Id::new(POPUP),
+                    ui.ctx().clone(),
+                    pos2(100.0, 40.0),
+                    ui.layer_id(),
+                )
+                .open_bool(open)
+                .show(|ui: &mut Ui| {
+                    rows.0 = ui.button("Plot").rect;
+                    rows.1 = ui
+                        .add_enabled(false, egui::Button::new("Delete"))
+                        .menu_row_reason("Nothing is selected.")
+                        .rect;
+                });
+            }
+        });
+    });
+    rows
+}
+
+/// A press and release of the primary button at `at`.
+fn tap(at: Pos2) -> [Vec<Event>; 2] {
+    let button = |pressed| Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    [
+        vec![Event::PointerMoved(at), button(true)],
+        vec![button(false)],
+    ]
+}
+
+#[test]
+fn a_press_on_a_greyed_row_leaves_its_menu_open_and_a_press_on_a_row_closes_it() {
+    let ctx = context();
+    let mut open = true;
+    let (plot, delete) = greyed_frame(&ctx, Vec::new(), &mut open);
+    for events in tap(delete.center()) {
+        let _ = greyed_frame(&ctx, events, &mut open);
+    }
+    assert!(open, "a press on the greyed row closed its menu");
+    for _ in 0..2 {
+        let _ = greyed_frame(&ctx, Vec::new(), &mut open);
+    }
+    for events in tap(plot.center()) {
+        let _ = greyed_frame(&ctx, events, &mut open);
+    }
+    assert!(!open, "a press on a row leaves its menu open");
+}
+
 /// A frame of a field that holds the keyboard and, while `open`, a menu of
 /// three buttons over it; returns the button pressed and the field.
 fn keyed_frame(ctx: &Context, events: Vec<Event>, open: &mut bool) -> (Option<usize>, Response) {
