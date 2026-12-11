@@ -156,14 +156,16 @@ fn vbic_runs_eg_as_the_references_do_and_says_to_use_ea() {
     assert_rel_close("EA=0.9", ea, -9.728973696e-06, 1e-6);
 }
 
-/// LTspice 17.2.4 runs a Gummel-Poon transport exponential until its
-/// conductance reaches M/GMIN and on its tangent from there: bare-device
-/// sweeps to 6 V (VCE 5 V, IS=1e-16, BF=100) give these collector currents,
-/// a slope of exactly 1e12 S at the default GMIN, 1e9 S at GMIN=1e-9 and
-/// 1e13 S at M=10, while AREA=10 keeps 1e12 S and only moves the knee
-/// (1.573 V at the default). The ngspice dialect keeps the exponential.
+/// QSPICE runs a Gummel-Poon junction's currents until their summed
+/// conductance reaches 1000 S times AREA*M, and on their tangents from
+/// there: bare-device sweeps to 6 V (VCE 5 V, IS=1e-16, BF=100) give these
+/// collector currents, with the forward knee at 1.037 V whatever GMIN, and
+/// ten times them at AREA=10 or M=10. At 6 V the base-collector junction
+/// (1 V) is still on its exponential. LTspice 17.2.4 limits transport alone
+/// at M/GMIN (4.45e12 A at 6 V), which the default dialect followed. The
+/// ngspice dialect keeps the exponential.
 #[test]
-fn gp_transport_conductance_stops_at_m_over_gmin_as_ltspice_does() {
+fn gp_junction_conductance_stops_at_1000_area_m_siemens_as_qspice_does() {
     let collector = |dialect, vbe: f64, instance: &str, gmin: f64| {
         let deck = format!(
             "* gp transport limit\nv1 b 0 {vbe}\nv2 c 0 5\nq1 c b 0 qn {instance}\n\
@@ -172,48 +174,42 @@ fn gp_transport_conductance_stops_at_m_over_gmin_as_ltspice_does() {
         let config = SimulationConfig::default().with_spice_dialect(dialect);
         -branch_current_with_config(&deck, "v2", config)
     };
-    // (instance, GMIN, LTspice IC at 1.57, 5.995 and 6 V, its slope at 6 V)
-    for (instance, gmin, at_1_57, at_5_995, at_6, slope) in [
+    // (instance, GMIN, QSPICE IC at 1.57, 5.995 and 6 V)
+    for (instance, gmin, at_1_57, at_5_995, at_6) in [
         (
             "",
             1e-12,
-            2.2994855721e10,
-            4.4478227597e12,
-            4.4528227597e12,
-            1e12,
+            558.830_142_612_014_5,
+            4_973.645_615_821_53,
+            4_976.473_650_938_497,
         ),
         (
             "m=10",
             1e-12,
-            2.2994855721e11,
-            4.4478227597e13,
-            4.4528227597e13,
-            1e13,
+            5_588.301_426_120_113,
+            49_736.456_158_215_33,
+            49_764.736_509_384_98,
         ),
         (
             "10",
             1e-12,
-            8.2379014681e10,
-            4.5073790146e12,
-            4.5123790146e12,
-            1e12,
+            5_588.301_426_120_113,
+            49_736.456_158_215_33,
+            49_764.736_509_384_98,
         ),
         (
             "",
             1e-9,
-            2.0149152472e8,
-            4.6264915145e9,
-            4.6314915124e9,
-            1e9,
+            558.830_142_615_441,
+            4_973.645_615_820_536,
+            4_976.473_650_937_498,
         ),
     ] {
         let best = |vbe| collector(SpiceDialect::BestAvailable, vbe, instance, gmin);
         let label = format!("{instance} gmin={gmin:e}");
-        // Below the default knee only the dialects' thermal voltages differ.
-        assert_rel_close(&label, best(1.57), at_1_57, 1e-4);
-        assert_rel_close(&label, best(5.995), at_5_995, 1e-6);
-        assert_rel_close(&label, best(6.0), at_6, 1e-6);
-        assert_rel_close(&label, (best(6.0) - best(5.995)) / 0.005, slope, 1e-6);
+        assert_rel_close(&label, best(1.57), at_1_57, 1e-10);
+        assert_rel_close(&label, best(5.995), at_5_995, 1e-10);
+        assert_rel_close(&label, best(6.0), at_6, 1e-10);
     }
     let exponential = collector(SpiceDialect::Ngspice, 6.0, "", 1e-12);
     assert!(exponential > 1e84, "{exponential:e}");
@@ -251,6 +247,62 @@ fn gp_reverse_saturation_current_takes_area_once_as_qspice_does() {
     for (instance, expected) in [("2", 0.517_420_685_858), ("2 areab=5", 1.293_551_714_65)] {
         let got = current(SpiceDialect::Ngspice, instance);
         assert_rel_close(&format!("ngspice q1 {instance}"), got, expected, 1e-10);
+    }
+}
+
+/// A Gummel-Poon junction's leakage shares its knee: with ISE=ISC=1e-14,
+/// NE=NC=1.5 each junction's transport and leakage conductances sum to
+/// 1000 S at 1.0370 V, and both run on their tangents from there, so the
+/// transport current rises at 999.895 S. IKF bends the collector current
+/// from the forward current's tangent, and the base current keeps 1/BF of
+/// that tangent. The values are QSPICE's at 6 V with the base and collector
+/// tied (the base-emitter junction forward) and with the base and emitter
+/// tied (the base-collector junction forward); QSPICE's own shared knee sits
+/// 2e-9 off.
+#[test]
+fn gp_leakage_shares_its_junction_s_limit_as_qspice_does() {
+    let cases = [
+        // (model, base and collector tied: IC, IB; base and emitter: IE, IB)
+        (
+            "is=1e-16 bf=100 ise=1e-14 ne=1.5 isc=1e-14 nc=1.5",
+            [4_988.310_895_003_001, 50.406_425_752_229_57],
+            [4_988.310_895_003, 4_988.834_211_805_201],
+            1e-8,
+        ),
+        (
+            "is=1e-16 bf=100 ikf=1e-3 ikr=1e-3",
+            [2.233_068_980_938_802, 49.888_301_426_125_98],
+            [2.233_068_980_938_696, 4_988.830_142_612_005],
+            1e-10,
+        ),
+    ];
+    for (model, forward, reverse, tol) in cases {
+        for (source, transistor, expected) in [
+            (
+                "vc c 0 6",
+                "q1 c b 0 qn",
+                [("vc", forward[0]), ("vb", forward[1])],
+            ),
+            (
+                "ve e 0 6",
+                "q1 0 b e qn",
+                [("ve", reverse[0]), ("vb", reverse[1])],
+            ),
+        ] {
+            let result = op_result(&format!(
+                "* gp junction limit\n{source}\nvb b 0 6\n{transistor}\n\
+                 .model qn npn {model}\n.op\n.end\n"
+            ));
+            for (branch, current) in expected {
+                let got = -result.branch_current_named(branch).unwrap();
+                assert_rel_close(
+                    &format!("{model} {transistor} I({branch})"),
+                    got,
+                    current,
+                    tol,
+                );
+            }
+        }
     }
 }
 

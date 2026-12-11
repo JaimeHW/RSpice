@@ -2,6 +2,10 @@
 
 use super::*;
 
+/// The conductance at which QSPICE runs a Gummel-Poon junction onto its
+/// tangent, per unit of AREA*M (S).
+const QSPICE_GP_JUNCTION_CONDUCTANCE_LIMIT: Value = 1000.0;
+
 impl Bjt {
     /// Current and its exact voltage derivative for a VBIC junction diode.
     pub(in crate::device::semiconductor::bjt) fn vbic_diode_iv(
@@ -120,52 +124,159 @@ impl Bjt {
     ) -> (Value, Value) {
         let n = self.legacy_junction_emission(kind, n);
         let law = self.legacy_junction_law(kind, isat, v, n);
-        let limit = self.transport_conductance_limit(kind);
-        if law.1 <= limit || !v.is_finite() {
+        let Some(limit) = self.qspice_junction_conductance_limit(kind) else {
             return law;
-        }
-        // Past the knee where the law's conductance reaches the limit, the
-        // current runs on the law's tangent there. The knee comes from the
-        // logarithm of the saturation current, so a bias whose exponential
-        // overflows still finds it.
-        let nvt = n * self.vt;
-        let log_saturation = match self.legacy_current_scale(kind) {
-            Some(scale) => {
-                scale.mantissa.ln()
-                    + Value::from(scale.binary_exponent) * std::f64::consts::LN_2
-                    + scale.thermal_exponent
-            }
-            None => isat.ln(),
         };
-        let knee = nvt * ((limit * nvt).ln() - log_saturation);
-        // A knee at or below zero bias would take the junction's zero-bias
-        // current off zero; LTspice does that (IS=1e20 draws -1e20 A at
-        // 0 V), which needs IS above N*Vt*M/GMIN, 2.6e10 A by default.
-        if !(knee.is_finite() && knee > 0.0 && knee < v) {
+        if !(v.is_finite() && v > 0.0) {
             return law;
         }
-        let (current, _) = self.legacy_junction_law(kind, isat, knee, n);
-        (current + limit * (v - knee), limit)
+        // Every current across the same junction shares one knee: where
+        // their summed conductance reaches the limit.
+        let members = self.qspice_junction_members(kind, isat, n);
+        let mut conductance = law.1;
+        for &(other, other_isat, other_n) in members.iter().flatten() {
+            if other != kind {
+                conductance += self.legacy_junction_law(other, other_isat, v, other_n).1;
+            }
+        }
+        if conductance <= limit {
+            return law;
+        }
+        let Some(knee) = self.qspice_junction_knee(&members, limit) else {
+            return law;
+        };
+        // A knee at or below zero bias would take the junction's zero-bias
+        // current off zero, which needs IS above N*Vt*1000*AREA*M.
+        if !(knee > 0.0 && knee < v) {
+            return law;
+        }
+        let (current, slope) = self.legacy_junction_law(kind, isat, knee, n);
+        (current + slope * (v - knee), slope)
     }
 
-    /// LTspice's limit on a Gummel-Poon transport junction: the forward and
-    /// reverse transport exponentials stop steepening at `M / GMIN` and run
-    /// on their tangent from there. LTspice 17.2.4 shows it on bare-device
-    /// sweeps to 6 V: the collector current's slope is exactly 1e12 S at the
-    /// default GMIN, 1e9 S at GMIN=1e-9 and 1e13 S at M=10, while AREA=10
-    /// leaves it at 1e12 S and only moves the knee. Its leakage currents
-    /// (ISE, ISC) carry no limit, and neither do ngspice's or Xyce's.
-    #[inline]
-    fn transport_conductance_limit(&self, kind: LegacyCurrent) -> Value {
+    /// QSPICE's limit on a Gummel-Poon junction: the currents across the
+    /// base-emitter junction (forward transport and the ISE leakage) and
+    /// across the base-collector junction (reverse transport and the ISC
+    /// leakage) stop steepening where their summed conductance reaches
+    /// 1000 S times AREA*M, and run on their tangents from there. Bare-device
+    /// sweeps to 6 V rise at exactly 1000 S whatever GMIN, IS, NF, NR or the
+    /// temperature, at 10000 S with AREA=10 or M=10, and the leakage takes
+    /// its share of the limit (1e-4 of it with ISE=1e-14, NE=1.5). The
+    /// transport current reaches IKF's knee from its tangent, and the base
+    /// current takes 1/BF and 1/BR of it. LTspice 17.2.4 limits transport
+    /// alone at M/GMIN; ngspice and Xyce run the exponentials on, and the
+    /// substrate junction runs on in every dialect.
+    fn qspice_junction_conductance_limit(&self, kind: LegacyCurrent) -> Option<Value> {
         if self.ngspice_compatibility
             || self.xyce_compatibility
             || self.charge_model != BjtChargeModel::LegacyGummelPoon
-            || !matches!(kind, LegacyCurrent::Forward | LegacyCurrent::Reverse)
-            || self.junction_gmin <= 0.0
+            || matches!(kind, LegacyCurrent::Substrate)
         {
-            return Value::INFINITY;
+            return None;
         }
-        self.m / self.junction_gmin
+        let limit = QSPICE_GP_JUNCTION_CONDUCTANCE_LIMIT * self.area * self.m;
+        (limit.is_finite() && limit > 0.0).then_some(limit)
+    }
+
+    /// The currents across the junction `kind` crosses, each with its
+    /// saturation current and emission coefficient; `kind` itself carries
+    /// the values it is being evaluated with.
+    fn qspice_junction_members(
+        &self,
+        kind: LegacyCurrent,
+        isat: Value,
+        n: Value,
+    ) -> [Option<(LegacyCurrent, Value, Value)>; 3] {
+        let member = |member: LegacyCurrent, member_isat: Value, member_n: Value| {
+            if member == kind {
+                return Some((kind, isat, n));
+            }
+            let present = member_isat.is_finite() && member_isat > 0.0
+                || self.legacy_current_scale(member).is_some();
+            present.then(|| {
+                (
+                    member,
+                    member_isat,
+                    self.legacy_junction_emission(member, member_n),
+                )
+            })
+        };
+        match kind {
+            LegacyCurrent::Forward | LegacyCurrent::BaseLeakage => [
+                member(LegacyCurrent::Forward, self.is, self.nf),
+                member(LegacyCurrent::BaseLeakage, self.iben, self.nen),
+                None,
+            ],
+            LegacyCurrent::Reverse
+            | LegacyCurrent::CollectorIdealLeakage
+            | LegacyCurrent::CollectorLeakage => [
+                member(
+                    LegacyCurrent::Reverse,
+                    self.legacy_reverse_saturation_current(),
+                    self.nr,
+                ),
+                member(LegacyCurrent::CollectorIdealLeakage, self.ibci, self.nci),
+                member(LegacyCurrent::CollectorLeakage, self.ibcn, self.ncn),
+            ],
+            LegacyCurrent::Substrate => [None; 3],
+        }
+    }
+
+    /// The forward bias at which the members' summed conductance reaches
+    /// `limit`. Each conductance is `exp(ln(IS/(N*Vt)) + v/(N*Vt))`, taken in
+    /// logarithms so a bias whose exponential overflows still finds it; the
+    /// log of the sum is convex in `v`, so Newton's method from the lowest
+    /// single-member knee falls onto it from above.
+    fn qspice_junction_knee(
+        &self,
+        members: &[Option<(LegacyCurrent, Value, Value)>; 3],
+        limit: Value,
+    ) -> Option<Value> {
+        let mut terms = [(0.0, 0.0); 3];
+        let mut count = 0;
+        for &(kind, isat, n) in members.iter().flatten() {
+            let nvt = n * self.vt;
+            let log_saturation = match self.legacy_current_scale(kind) {
+                Some(scale) => {
+                    scale.mantissa.ln()
+                        + Value::from(scale.binary_exponent) * std::f64::consts::LN_2
+                        + scale.thermal_exponent
+                }
+                None => isat.ln(),
+            };
+            let offset = log_saturation - nvt.ln();
+            if !(nvt.is_finite() && nvt > 0.0 && offset.is_finite()) {
+                continue;
+            }
+            terms[count] = (offset, 1.0 / nvt);
+            count += 1;
+        }
+        let terms = &terms[..count];
+        let log_limit = limit.ln();
+        let mut knee = terms
+            .iter()
+            .map(|&(offset, slope)| (log_limit - offset) / slope)
+            .fold(Value::INFINITY, Value::min);
+        if terms.len() > 1 {
+            for _ in 0..64 {
+                let peak = terms
+                    .iter()
+                    .map(|&(offset, slope)| offset + slope * knee)
+                    .fold(Value::NEG_INFINITY, Value::max);
+                let (mut sum, mut weighted) = (0.0, 0.0);
+                for &(offset, slope) in terms {
+                    let weight = (offset + slope * knee - peak).exp();
+                    sum += weight;
+                    weighted += weight * slope;
+                }
+                let step = (peak + sum.ln() - log_limit) / (weighted / sum);
+                knee -= step;
+                if !(step.abs() > 4.0 * Value::EPSILON * knee.abs()) {
+                    break;
+                }
+            }
+        }
+        knee.is_finite().then_some(knee)
     }
 
     fn legacy_junction_law(

@@ -720,7 +720,7 @@ const EXT_B: usize = 1;
 const EXT_E: usize = 2;
 const EXT_S: usize = 3;
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum LegacyCurrent {
     Forward,
     Reverse,
