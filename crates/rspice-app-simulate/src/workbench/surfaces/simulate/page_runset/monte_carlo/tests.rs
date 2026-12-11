@@ -22,8 +22,9 @@ fn row(parameter: &str, card: &str, sigma: f64, percent: bool) -> StatisticalPar
 
 /// An absolute sigma reads in its parameter's unit, which the card's device
 /// type and level give: a level-1 MOSFET's VTO in volts. A relative sigma
-/// stays a percentage, and a card the parameter table does not hold, here a
-/// level-49 MOSFET, leaves the sigma with its prefix alone.
+/// stays a percentage. A level-49 MOSFET's VTH0 reads in volts too, from
+/// its own level's table, and a parameter its card's table does not hold
+/// leaves the sigma with its prefix alone.
 #[test]
 fn a_vto_row_s_sigma_carries_volts() {
     let mut harness = SimulateTestHost::harness();
@@ -42,8 +43,9 @@ fn a_vto_row_s_sigma_carries_volts() {
             row("vto", "nch", 0.0042, false),
             row("kp", "nch", 2.5, true),
             row("vth0", "nbsim", 0.0042, false),
+            row("xvth", "nbsim", 0.0042, false),
         ],
         4,
     );
-    assert_eq!(sigmas, ["4.2 mV", "2.5 %", "4.2m"]);
+    assert_eq!(sigmas, ["4.2 mV", "2.5 %", "4.2 mV", "4.2m"]);
 }
