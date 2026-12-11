@@ -571,7 +571,8 @@ pub(super) fn analysis_editor(
         }
     }
     if let Some(run_at) = participation_action {
-        let _ = participation::set_run_at(cx, selected.id, run_at);
+        let outcome = participation::set_run_at(cx, selected.id, run_at);
+        participation::keep_run_at_outcome(ui.ctx(), &[selected.id], outcome);
         ui.ctx().request_repaint();
         return;
     }

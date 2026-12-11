@@ -317,6 +317,9 @@ pub(super) fn shared_editor(
                 if let Some(picked) = run_at_row(ui, &run_at) {
                     ask = Some(SharedAsk::RunAt(picked));
                 }
+                if let Some(refused) = participation::run_at_refusal(ui.ctx(), ids) {
+                    problem_line(ui, Problem::Failure, &refused);
+                }
             }
         });
     });
@@ -332,9 +335,11 @@ pub(super) fn shared_editor(
             ui.ctx().request_repaint();
         }
         Some(SharedAsk::RunAt(run_at)) => {
-            if let Err(error) = participation::set_runs_at(cx, ids, &run_at) {
-                record_failure(cx, &error);
+            let outcome = participation::set_runs_at(cx, ids, &run_at);
+            if let Err(error) = &outcome {
+                record_failure(cx, error);
             }
+            participation::keep_run_at_outcome(ui.ctx(), ids, outcome);
             ui.ctx().request_repaint();
         }
         None => {}

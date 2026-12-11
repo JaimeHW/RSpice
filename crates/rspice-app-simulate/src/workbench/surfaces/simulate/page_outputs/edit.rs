@@ -223,10 +223,7 @@ pub fn apply_save_choice(cx: &mut Cx<'_, SimulateFeature>, choice: SaveChoice) {
             }
         }
         SaveChoice::UnreadableLevels => {
-            record_plan_refusal(
-                cx,
-                "Type a whole number of levels below the top, such as 2.",
-            );
+            record_plan_refusal(cx, super::save_panel::LEVELS_UNREAD);
             return;
         }
         SaveChoice::Currents(currents) => {

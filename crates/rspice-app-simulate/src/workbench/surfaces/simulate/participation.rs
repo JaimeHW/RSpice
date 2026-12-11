@@ -241,6 +241,36 @@ pub(super) fn set_run_at(
     committed
 }
 
+/// Where the Points row of the analyses `ids` keeps why the points last
+/// chosen there were refused.
+fn run_at_refusal_slot(ids: &[AnalysisInstanceId]) -> egui::Id {
+    egui::Id::new("analysis-run-at-refused").with(ids)
+}
+
+/// Keep, for the Points row of the analyses `ids`, the outcome of the
+/// points last chosen there: why they were refused, said under the row, or
+/// nothing once a choice holds.
+pub(super) fn keep_run_at_outcome(
+    ctx: &egui::Context,
+    ids: &[AnalysisInstanceId],
+    outcome: Result<(), String>,
+) {
+    let slot = run_at_refusal_slot(ids);
+    match outcome {
+        Ok(()) => ctx.data_mut(|data| data.remove::<String>(slot)),
+        Err(error) => {
+            let line = super::lifecycle::failure_line(&error);
+            ctx.data_mut(|data| data.insert_temp(slot, line));
+        }
+    }
+}
+
+/// Why the points last chosen on the Points row of the analyses `ids` were
+/// refused, if they were.
+pub(super) fn run_at_refusal(ctx: &egui::Context, ids: &[AnalysisInstanceId]) -> Option<String> {
+    ctx.data(|data| data.get_temp::<String>(run_at_refusal_slot(ids)))
+}
+
 /// Scope every analysis in `ids` to `run_at` from the editor of several
 /// analyses, as one step of the setup's Undo. One already there is left
 /// alone.
@@ -382,6 +412,8 @@ pub(super) fn participation_row(
     });
     if let Some(refusal) = entry.refusal.as_deref() {
         problem_line(ui, Problem::Failure, refusal);
+    } else if let Some(refused) = run_at_refusal(ui.ctx(), &[id]) {
+        problem_line(ui, Problem::Failure, &refused);
     }
     picked
 }

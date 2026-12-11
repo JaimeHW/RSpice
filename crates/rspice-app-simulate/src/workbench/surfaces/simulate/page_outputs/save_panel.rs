@@ -103,6 +103,14 @@ pub(super) fn save_button(ui: &mut Ui, cx: &Cx<'_, SimulateFeature>) -> Option<S
             choice
         },
     );
+    if let Some(((), body, footer)) = &shown
+        && matches!(
+            body.as_ref().or(footer.as_ref()),
+            Some(SaveChoice::RestoreDefaults | SaveChoice::KeptPoints(_))
+        )
+    {
+        forget_refusals(ui.ctx());
+    }
     shown.and_then(|((), body, footer)| body.or(footer))
 }
 
@@ -514,6 +522,7 @@ fn signals(
             hint(ui, ONLY_WITH_ALL);
         }
     });
+    refusal_under_row(ui, &["save.levels"]);
     // Under "Selected only" these shape the blocks kept at every level.
     let shaped = (!all && every_level_blocks == 0)
         .then_some("Under Selected only, these apply to the blocks kept at every level");
@@ -562,7 +571,10 @@ fn count_field(ui: &mut Ui, levels: Option<u32>) -> Option<SaveChoice> {
     match typed.parse::<u32>() {
         Ok(count) if Some(count) == levels => None,
         Ok(count) => Some(SaveChoice::Levels(Some(count))),
-        Err(_) => Some(SaveChoice::UnreadableLevels),
+        Err(_) => {
+            refuse_field(ui.ctx(), "save.levels", &typed, LEVELS_UNREAD);
+            Some(SaveChoice::UnreadableLevels)
+        }
     }
 }
 
@@ -584,12 +596,17 @@ fn edited_field(
 ) -> Option<String> {
     let id = egui::Id::new((TABLE_ID, salt));
     let draft = id.with("typed");
+    // What was typed and refused stays in the field until other words are.
+    let refused = field_refusal(ui.ctx(), salt);
+    let kept = refused
+        .as_ref()
+        .map_or_else(|| shown.to_owned(), |refused| refused.text.clone());
     let mut text = if ui.memory(|memory| memory.has_focus(id)) {
         ui.data(|data| data.get_temp::<String>(draft))
-            .unwrap_or_else(|| shown.to_owned())
+            .unwrap_or(kept)
     } else {
         ui.data_mut(|data| data.remove::<String>(draft));
-        shown.to_owned()
+        kept
     };
     let response = ui.add_sized(
         vec2(width, crate::ui::widgets::control_height(ui)),
@@ -601,6 +618,21 @@ fn edited_field(
             .margin(egui::Margin::symmetric(tokens::FIELD_TEXT_INSET as i8, 0)),
     );
     name_control(ui, &response, name);
+    if let Some(refused) = &refused {
+        if refused.text == text {
+            let t = Tokens::get(ui.ctx());
+            ui.painter().rect_stroke(
+                response.rect,
+                t.radius,
+                Stroke::new(1.0, t.color.err),
+                egui::StrokeKind::Inside,
+            );
+            let left = response.rect.left();
+            ui.data_mut(|data| data.insert_temp(refusal_slot(salt).with("left"), left));
+        } else {
+            forget_refusal(ui.ctx(), salt);
+        }
+    }
     // Reached by Tab or a click, what it shows is selected, so the first
     // key typed replaces it. A click places the caret as it presses, so it
     // is selected again as the click that brought the keyboard ends.
@@ -638,7 +670,79 @@ fn edited_field(
         )
     });
     let typed = text.trim();
-    (!escaped && (typed != shown || entered)).then(|| typed.to_owned())
+    if escaped {
+        forget_refusal(ui.ctx(), salt);
+        return None;
+    }
+    // Words already refused are not asked for again until they change.
+    let refused_again = refused.is_some_and(|refused| refused.text == typed);
+    (!refused_again && (typed != shown || entered)).then(|| typed.to_owned())
+}
+
+/// What a Save panel field last refused: the words, kept in the field, and
+/// why, said under its row.
+#[derive(Clone, Debug)]
+struct FieldRefusal {
+    text: String,
+    reason: String,
+}
+
+/// The fields whose refusals the panel keeps, by salt.
+const REFUSING_FIELDS: [&str; 5] = [
+    "save.levels",
+    "save.relative",
+    "save.absolute",
+    "save.interval",
+    "save.runs-kept",
+];
+
+/// What the Depth row's count says when it does not read.
+pub(super) const LEVELS_UNREAD: &str = "Type a whole number of levels below the top, such as 2.";
+
+/// Where the field `salt` keeps its refusal.
+fn refusal_slot(salt: &str) -> egui::Id {
+    egui::Id::new((TABLE_ID, salt)).with("refused")
+}
+
+/// The refusal the field `salt` keeps, if any.
+fn field_refusal(ctx: &egui::Context, salt: &str) -> Option<FieldRefusal> {
+    ctx.data(|data| data.get_temp::<FieldRefusal>(refusal_slot(salt)))
+}
+
+/// Keep `text` in the field `salt`, refused for `reason`.
+fn refuse_field(ctx: &egui::Context, salt: &str, text: &str, reason: &str) {
+    let refusal = FieldRefusal {
+        text: text.to_owned(),
+        reason: reason.to_owned(),
+    };
+    ctx.data_mut(|data| data.insert_temp(refusal_slot(salt), refusal));
+}
+
+/// Let the field `salt` show its value again.
+fn forget_refusal(ctx: &egui::Context, salt: &str) {
+    ctx.data_mut(|data| data.remove::<FieldRefusal>(refusal_slot(salt)));
+}
+
+/// Let every field of the panel show its value again.
+fn forget_refusals(ctx: &egui::Context) {
+    for salt in REFUSING_FIELDS {
+        forget_refusal(ctx, salt);
+    }
+}
+
+/// Under a row, the reason one of its fields `salts` refused what was
+/// typed, from that field's left edge. Nothing when none did.
+fn refusal_under_row(ui: &mut Ui, salts: &[&str]) {
+    let Some((salt, refusal)) = salts
+        .iter()
+        .find_map(|salt| field_refusal(ui.ctx(), salt).map(|refusal| (*salt, refusal)))
+    else {
+        return;
+    };
+    let left = ui
+        .data(|data| data.get_temp::<f32>(refusal_slot(salt).with("left")))
+        .unwrap_or(ui.cursor().left() + CONTROL_X);
+    crate::ui::widgets::compact_field_refusal(ui, left, LABEL_X, &refusal.reason);
 }
 
 /// One row of the Blocks table: a block, a fold of an instance array, a
@@ -1352,68 +1456,14 @@ fn waveforms(ui: &mut Ui, policy: &SimulationSavePolicy, choice: &mut Option<Sav
     });
     match policy.kept_points {
         KeptPoints::EverySolved => {}
-        KeptPoints::WithinTolerance => row(ui, "Tolerance", None, |ui| {
-            let relative = trimmed_number(policy.relative_tolerance * 100.0);
-            if let Some(typed) = typed_field(
-                ui,
-                "save.relative",
-                "Relative tolerance in percent",
-                &relative,
-                52.0,
-            ) {
-                *choice = Some(match typed.trim_end_matches('%').trim().parse::<f64>() {
-                    Ok(percent) => SaveChoice::Tolerance {
-                        relative: percent / 100.0,
-                        absolute: policy.absolute_tolerance,
-                    },
-                    Err(_) => SaveChoice::UnreadableNumber(
-                        "Type the relative tolerance as a percent, such as 0.1.",
-                    ),
-                });
-            }
-            hint(ui, "% relative");
-            let absolute = format_engineering_display_with(
-                policy.absolute_tolerance,
-                EngineeringPrecision::Adaptive,
-            );
-            if let Some(typed) =
-                typed_field(ui, "save.absolute", "Absolute tolerance", &absolute, 52.0)
-            {
-                *choice = Some(
-                    match parse_engineering_value(&typed.replace('\u{b5}', "u")) {
-                        Ok(absolute) => SaveChoice::Tolerance {
-                            relative: policy.relative_tolerance,
-                            absolute,
-                        },
-                        Err(_) => SaveChoice::UnreadableNumber(
-                            "Type the absolute tolerance as a number, such as 1u.",
-                        ),
-                    },
-                );
-            }
-            hint(ui, "absolute, in each signal\u{2019}s unit");
-        }),
-        KeptPoints::FixedInterval => row(ui, "Interval", None, |ui| {
-            let shown = policy
-                .interval
-                .map(|interval| {
-                    format_engineering_display_with(interval, EngineeringPrecision::Adaptive)
-                })
-                .unwrap_or_default();
-            if let Some(typed) =
-                typed_field(ui, "save.interval", "Interval in seconds", &shown, 72.0)
-            {
-                *choice = Some(
-                    match parse_engineering_value(typed.trim_end_matches('s').trim()) {
-                        Ok(interval) => SaveChoice::Interval(interval),
-                        Err(_) => SaveChoice::UnreadableNumber(
-                            "Type the interval in seconds, such as 1n.",
-                        ),
-                    },
-                );
-            }
-            hint(ui, "s");
-        }),
+        KeptPoints::WithinTolerance => {
+            tolerance_row(ui, policy, choice);
+            refusal_under_row(ui, &["save.relative", "save.absolute"]);
+        }
+        KeptPoints::FixedInterval => {
+            interval_row(ui, policy, choice);
+            refusal_under_row(ui, &["save.interval"]);
+        }
     }
     row(ui, "Plot while running", None, |ui| {
         if switch(ui, "Plot while running", policy.live_streaming_enabled) {
@@ -1436,6 +1486,109 @@ fn waveforms(ui: &mut Ui, policy: &SimulationSavePolicy, choice: &mut Option<Sav
             "When a run fails or is stopped, its waveforms so far are kept",
         );
     });
+}
+
+/// The Tolerance row, while a transient keeps its points within one: the
+/// relative tolerance in percent and the absolute one. A figure that does
+/// not read, or is not above zero, stays in its field, refused.
+fn tolerance_row(ui: &mut Ui, policy: &SimulationSavePolicy, choice: &mut Option<SaveChoice>) {
+    row(ui, "Tolerance", None, |ui| {
+        let relative = trimmed_number(policy.relative_tolerance * 100.0);
+        if let Some(typed) = typed_field(
+            ui,
+            "save.relative",
+            "Relative tolerance in percent",
+            &relative,
+            52.0,
+        ) {
+            *choice = Some(match typed.trim_end_matches('%').trim().parse::<f64>() {
+                Ok(percent) if above_zero(percent) => SaveChoice::Tolerance {
+                    relative: percent / 100.0,
+                    absolute: policy.absolute_tolerance,
+                },
+                Ok(_) => refused(ui, "save.relative", &typed, TOLERANCE_ABOVE_ZERO),
+                Err(_) => refused(
+                    ui,
+                    "save.relative",
+                    &typed,
+                    "Type the relative tolerance as a percent, such as 0.1.",
+                ),
+            });
+        }
+        hint(ui, "% relative");
+        let absolute = format_engineering_display_with(
+            policy.absolute_tolerance,
+            EngineeringPrecision::Adaptive,
+        );
+        if let Some(typed) = typed_field(ui, "save.absolute", "Absolute tolerance", &absolute, 52.0)
+        {
+            *choice = Some(
+                match parse_engineering_value(&typed.replace('\u{b5}', "u")) {
+                    Ok(absolute) if above_zero(absolute) => SaveChoice::Tolerance {
+                        relative: policy.relative_tolerance,
+                        absolute,
+                    },
+                    Ok(_) => refused(ui, "save.absolute", &typed, TOLERANCE_ABOVE_ZERO),
+                    Err(_) => refused(
+                        ui,
+                        "save.absolute",
+                        &typed,
+                        "Type the absolute tolerance as a number, such as 1u.",
+                    ),
+                },
+            );
+        }
+        hint(ui, "absolute, in each signal\u{2019}s unit");
+    });
+}
+
+/// The Interval row, while a transient keeps its points at a fixed one. A
+/// figure that does not read, or is not above zero, stays in its field,
+/// refused.
+fn interval_row(ui: &mut Ui, policy: &SimulationSavePolicy, choice: &mut Option<SaveChoice>) {
+    row(ui, "Interval", None, |ui| {
+        let shown = policy
+            .interval
+            .map(|interval| {
+                format_engineering_display_with(interval, EngineeringPrecision::Adaptive)
+            })
+            .unwrap_or_default();
+        if let Some(typed) = typed_field(ui, "save.interval", "Interval in seconds", &shown, 72.0) {
+            *choice = Some(
+                match parse_engineering_value(typed.trim_end_matches('s').trim()) {
+                    Ok(interval) if above_zero(interval) => SaveChoice::Interval(interval),
+                    Ok(_) => refused(
+                        ui,
+                        "save.interval",
+                        &typed,
+                        "The interval must be greater than zero.",
+                    ),
+                    Err(_) => refused(
+                        ui,
+                        "save.interval",
+                        &typed,
+                        "Type the interval in seconds, such as 1n.",
+                    ),
+                },
+            );
+        }
+        hint(ui, "s");
+    });
+}
+
+/// What a tolerance at or under zero is told.
+const TOLERANCE_ABOVE_ZERO: &str = "Each tolerance must be greater than zero.";
+
+/// Whether `value` is a figure above zero.
+fn above_zero(value: f64) -> bool {
+    value.is_finite() && value > 0.0
+}
+
+/// Keep `typed` in the field `salt`, refused for `reason`, and the choice
+/// that says so in the Console and the status bar.
+fn refused(ui: &Ui, salt: &str, typed: &str, reason: &'static str) -> SaveChoice {
+    refuse_field(ui.ctx(), salt, typed, reason);
+    SaveChoice::UnreadableNumber(reason)
 }
 
 /// The width of the Storage section's two fields, one under the other: a
@@ -1467,12 +1620,18 @@ fn storage(
             STORAGE_FIELD_WIDTH,
         );
         if let Some(typed) = typed {
-            *choice = Some(runs_kept_choice(&typed));
+            let asked = runs_kept_choice(&typed);
+            if let SaveChoice::UnreadableNumber(reason) = asked {
+                refuse_field(ui.ctx(), "save.runs-kept", &typed, reason);
+            }
+            *choice = Some(asked);
         }
+        // Said beside the field, as Disk per run says its refusal.
+        let refusal = field_refusal(ui.ctx(), "save.runs-kept").map(|refused| refused.reason);
         described(
             ui,
             "Runs a test keeps before it drops the oldest. Left empty, it follows Preferences.",
-            None,
+            refusal.as_deref(),
         );
     });
     row(ui, "Disk per run", None, |ui| {
