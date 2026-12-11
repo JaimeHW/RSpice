@@ -4723,7 +4723,11 @@ mod junction_limiting_tests {
         {
             Ok(analysis) => assert!(analysis.result.converged),
             Err(error) => assert!(
-                matches!(error, SimulationError::ConvergenceFailed(_)),
+                matches!(
+                    error,
+                    SimulationError::ConvergenceFailed(_)
+                        | SimulationError::MixedConvergenceFailed { .. }
+                ),
                 "{error}"
             ),
         }
