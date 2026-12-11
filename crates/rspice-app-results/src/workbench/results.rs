@@ -536,7 +536,7 @@ fn jump(cx: &mut Cx<'_, ResultsFeature>, to: CursorJump) {
 }
 
 /// Move the stepping cursor to the next or previous place the compared runs
-/// part, saying on the status bar why when it cannot.
+/// part, saying why at the cursor, and on the status bar, when it cannot.
 fn step_difference(cx: &mut Cx<'_, ResultsFeature>, direction: Direction) {
     let mut parts = results_parts(cx);
     if let Err(refusal) =
@@ -546,7 +546,9 @@ fn step_difference(cx: &mut Cx<'_, ResultsFeature>, direction: Direction) {
             direction,
         )
     {
-        parts.prompt(refusal);
+        crate::workbench::documents::result_document::waves::pointer::refuse_at_cursor(
+            &mut parts, refusal,
+        );
     }
 }
 
@@ -755,6 +757,8 @@ impl CommandSet for ResultsCommand {
                     CommandAvailability::Disabled("open a result in Results")
                 } else if !crate::workbench::documents::result_document::document_edit::compare::compared(state) {
                     CommandAvailability::Disabled("compare the result with a baseline first")
+                } else if let Some(reason) = crate::workbench::documents::result_document::document_edit::compare::difference_step_refusal(state) {
+                    CommandAvailability::Disabled(reason)
                 } else {
                     cursor_jump_availability(state)
                         .map_or_else(CommandAvailability::Disabled, |()| {

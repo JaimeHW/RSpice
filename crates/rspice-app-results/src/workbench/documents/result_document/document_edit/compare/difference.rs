@@ -249,6 +249,22 @@ pub(crate) fn comparison_marks(
     }
 }
 
+/// Why the cursor cannot step to a place the compared runs part, whichever
+/// way it steps: they part nowhere, or the compared result is not on the
+/// waveform sheet. `None` when a step can look for one.
+pub(crate) fn difference_step_refusal(state: ResultsReads<'_>) -> Option<&'static str> {
+    let finished = state.results.last_comparison.as_ref()?;
+    if finished.outcome.places.is_empty() {
+        return Some("the runs part by no more than the tolerance anywhere");
+    }
+    let shown = state.results.models.last_built().is_some_and(|models| {
+        models
+            .iter()
+            .any(|model| model.analysis_key == finished.analysis)
+    });
+    (!shown).then_some("the compared result is not on the waveform sheet")
+}
+
 /// Move the stepping cursor to the next or previous place the runs part by
 /// more than the tolerance: onto the first sample of it outside the
 /// tolerance.
