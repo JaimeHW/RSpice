@@ -669,6 +669,11 @@ pub struct WorkbenchSession {
     /// or at the dock's own height where that is taller; the Console and the
     /// other pages keep `console_height` either way.
     pub plot_height: Option<f32>,
+    /// The height of the Simulate rail's tests list over its Setup pages,
+    /// once the reader dragged the divider between them. Until then the
+    /// list takes the height of its tests while the Setup pages still fit
+    /// whole under it.
+    pub tests_list_height: Option<f32>,
     /// Independent device-local dock snapshots for every visited workspace.
     pub workspace_layouts: HashMap<Workspace, WorkspaceLayoutState>,
     /// The composition a workspace with no snapshot above opens with.
@@ -815,6 +820,7 @@ impl Default for WorkbenchSession {
             inspector_width_custom: false,
             console_height: default_console_height(),
             plot_height: None,
+            tests_list_height: None,
             workspace_layouts: HashMap::new(),
             workspace_preset: WorkspacePreset::default(),
             console_page: ConsolePage::Console,

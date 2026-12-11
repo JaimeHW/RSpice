@@ -54,9 +54,13 @@ pub(super) fn show_navigator(cx: &mut Cx<'_, SimulateFeature>, ui: &mut egui::Ui
             page: cx.state.simulation_page,
             report: cx.runs.preflight.report.as_ref(),
             discrete_side,
+            tests_height: cx.wb.tests_list_height,
         },
         &mut cx.state.tests_list,
     );
+    if let Some(height) = asked.tests_height {
+        cx.wb.tests_list_height = Some(height);
+    }
     if let Some(page) = asked.open {
         // The open field commits first; text there that does not read keeps
         // the page in front.

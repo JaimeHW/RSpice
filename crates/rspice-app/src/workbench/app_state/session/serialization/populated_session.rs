@@ -309,6 +309,7 @@ fn populate_workbench(
     workbench.inspector_width_custom = true;
     workbench.console_height = 244.0;
     workbench.plot_height = Some(333.0);
+    workbench.tests_list_height = Some(222.0);
     workbench.console_page = ConsolePage::Problems;
     state.design.show_component_shelf();
     workbench
