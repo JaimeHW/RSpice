@@ -308,7 +308,9 @@ pub(in crate::workbench) fn render_selection_model_browser(
                     1 => format!("1 instance now uses {chosen}."),
                     count => format!("{count} instances now use {chosen}."),
                 }),
-                Err(error) => workbench.prompt(error),
+                // Found only on the choice: the browser stays open on the
+                // model chosen, with why in its footer.
+                Err(error) => state.browser.refuse(error),
             }
         }
         ModelBrowserResult::Cancelled => state.browser.close(),

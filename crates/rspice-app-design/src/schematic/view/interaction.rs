@@ -489,7 +489,11 @@ fn handle_bus_tap_click(state: &mut CanvasParts<'_>, requested: Point, hit_radiu
             .authority
             .matches(&super::requests::editor_request_source(state))
     {
-        state.prompt("The active schematic changed. Reopen Place bus tap.");
+        // A tap armed on another drawing stops, and a notice says why.
+        state.model.report_warning(
+            "Bus tap not placed",
+            "The active schematic changed. Reopen Place bus tap.",
+        );
         state.model.schematic.cancel_tool();
         return;
     }
@@ -544,7 +548,9 @@ fn handle_bus_tap_click(state: &mut CanvasParts<'_>, requested: Point, hit_radiu
             }
             state.prompt(message);
         }
-        Err(error) => state.prompt(format!("Bus tap not placed: {error}")),
+        Err(error) => state
+            .model
+            .report_failure("Bus tap not placed", notice_sentence(&error.to_string())),
     }
 }
 
@@ -761,8 +767,9 @@ pub(super) fn place_component(
                     .authority
                     .matches(&super::requests::editor_request_source(state))
             {
-                state.prompt(
-                    "Library cell not placed: the active schematic changed. Choose the cell again.",
+                state.model.report_warning(
+                    "Library cell not placed",
+                    "The active schematic changed. Choose the cell again.",
                 );
                 state.model.schematic.cancel_tool();
                 return;
@@ -789,7 +796,7 @@ pub(super) fn place_component(
                     component_type,
                 )
             {
-                state.prompt(refusal);
+                state.model.report_warning("Source not placed", refusal);
                 state.model.schematic.cancel_tool();
                 return;
             }
@@ -838,7 +845,10 @@ fn place_pending_design_note(state: &mut CanvasParts<'_>, grid_pos: Point) {
         .as_ref()
         .is_some_and(|source| source.same_place(&super::requests::editor_request_source(state)));
     if !authority_matches {
-        state.prompt("Note not placed: it was armed on another drawing. Place text or note again.");
+        state.model.report_warning(
+            "Note not placed",
+            "It was armed on another drawing. Place text or note again.",
+        );
         state.model.schematic.cancel_tool();
         return;
     }
@@ -894,8 +904,7 @@ fn handle_documentation_shape_click(
         return;
     };
     if let Some(refusal) = shape_authority_refusal(state, pending) {
-        state.prompt(refusal);
-        state.model.schematic.cancel_tool();
+        stop_shape(state, refusal);
         return;
     }
     let kind = pending.kind;
@@ -1069,8 +1078,7 @@ fn finish_documentation_shape(
         return;
     };
     if let Some(refusal) = shape_authority_refusal(state, &pending) {
-        state.prompt(refusal);
-        state.model.schematic.cancel_tool();
+        stop_shape(state, refusal);
         return;
     }
     // A shape's points are drawn where it lands, so an edit made to the
@@ -1105,22 +1113,61 @@ fn finish_documentation_shape(
     }
 }
 
+/// Why an armed shape may not go into the drawing in front.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ShapeRefusal {
+    /// The view is read-only, which its banner says.
+    ReadOnly,
+    /// The shape was armed on another drawing or sheet.
+    ArmedElsewhere,
+}
+
 /// Why an armed shape may not go into the drawing in front: a read-only
 /// view, or a shape armed on another drawing or sheet. An edit to this
 /// drawing since is no reason.
 fn shape_authority_refusal(
     state: &CanvasParts<'_>,
     pending: &crate::state::PendingDocumentationShapePlacement,
-) -> Option<&'static str> {
+) -> Option<ShapeRefusal> {
     if state.schematic_edit_read_only() {
-        return Some("Shape not placed: the active schematic is read-only.");
+        return Some(ShapeRefusal::ReadOnly);
     }
     let same_place = pending
         .source
         .as_ref()
         .is_some_and(|source| source.same_place(&super::requests::editor_request_source(state)));
-    (!same_place)
-        .then_some("Shape not placed: it was armed on another drawing. Choose the shape again.")
+    (!same_place).then_some(ShapeRefusal::ArmedElsewhere)
+}
+
+/// Let the armed shape go for `refusal`, saying why: a read-only view on
+/// the status line, as its banner does; a shape armed elsewhere, which
+/// stops, in a notice.
+fn stop_shape(state: &mut CanvasParts<'_>, refusal: ShapeRefusal) {
+    match refusal {
+        ShapeRefusal::ReadOnly => {
+            state.prompt("Shape not placed: the active schematic is read-only.");
+        }
+        ShapeRefusal::ArmedElsewhere => state.model.report_warning(
+            "Shape not placed",
+            "It was armed on another drawing. Choose the shape again.",
+        ),
+    }
+    state.model.schematic.cancel_tool();
+}
+
+/// `reason`, a clause that follows a colon, as a notice's own sentence:
+/// its first letter capital and a full stop at its end.
+pub(crate) fn notice_sentence(reason: &str) -> String {
+    let reason = reason.trim();
+    let mut characters = reason.chars();
+    let mut sentence: String = characters
+        .next()
+        .map(|first| first.to_uppercase().chain(characters).collect())
+        .unwrap_or_default();
+    if !sentence.ends_with(['.', '!', '?']) {
+        sentence.push('.');
+    }
+    sentence
 }
 
 fn report_documentation_shape_error(
@@ -1911,7 +1958,7 @@ pub(crate) fn toggle_probe_with_feedback(
     name: &str,
     display: &str,
 ) -> bool {
-    if let Some(refusal) = net_plot_refusal(state.model, display) {
+    if let Some(refusal) = net_plot_refusal(state.model, name, display) {
         state.prompt(refusal);
         return false;
     }
@@ -2087,10 +2134,23 @@ pub(crate) fn probe_tool_refusal(model: &Model) -> Option<String> {
     outside_the_simulated_design(model)
 }
 
-/// Why the net inspector's Plot of the net's voltage `display` would plot
-/// nothing: the open drawing is outside the design the test simulates.
-pub(crate) fn net_plot_refusal(model: &Model, display: &str) -> Option<String> {
-    outside_the_simulated_design(model).map(|reason| format!("{display} not plotted: {reason}."))
+/// Why the net inspector's Plot of the net `name`'s voltage `display` would
+/// plot nothing: the open drawing is outside the design the test simulates,
+/// the occurrence in front has no name the engine can be asked for, or no
+/// run is shown and no test can save it for the next one. Nothing changes
+/// here: the button is greyed with it.
+pub(crate) fn net_plot_refusal(model: &Model, name: &str, display: &str) -> Option<String> {
+    let reason = match probe_spelling_for(model, name, display) {
+        Err(reason) => reason,
+        Ok(spelling)
+            if model.simulation.active_run().is_none()
+                && !is_ground_voltage_expression(spelling.engine()) =>
+        {
+            model.sim_setup.stable_analysis_plan().err()?.to_string()
+        }
+        Ok(_) => return None,
+    };
+    Some(format!("{display} not plotted: {reason}."))
 }
 
 /// Reveal already-retained evidence without authoring a future output. This

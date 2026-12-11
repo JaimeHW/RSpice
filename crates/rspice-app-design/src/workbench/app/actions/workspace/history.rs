@@ -143,6 +143,15 @@ impl HistoryDirection {
         }
     }
 
+    /// The title of the notice a step that failed while it was being taken
+    /// raises.
+    const fn not_taken(self) -> &'static str {
+        match self {
+            Self::Undo => "Nothing undone",
+            Self::Redo => "Nothing redone",
+        }
+    }
+
     /// The step under way, as a refusal names it.
     fn gerund(self) -> &'static str {
         match self {
@@ -256,7 +265,9 @@ fn take_step<H>(
         match netlist(host, direction) {
             Ok(Some(_)) => return,
             Err(error) => {
-                lend(host).wb.prompt(error);
+                lend(host)
+                    .model
+                    .report_failure(direction.not_taken(), error);
                 return;
             }
             Ok(None) => {}
@@ -448,7 +459,7 @@ fn take_setup_history_step(parts: &mut HistoryStepParts<'_>, direction: HistoryD
             true
         }
         Some(Err(error)) => {
-            parts.wb.prompt(error);
+            parts.model.report_failure(direction.not_taken(), error);
             false
         }
         None => false,
@@ -486,7 +497,8 @@ fn take_project_history_step(
             parts.wb.prompt(document_changed_sentence(direction));
         }
         Ok(None) => return false,
-        Err(error) => parts.wb.prompt(error),
+        // Restoring failed, which only taking the step finds.
+        Err(error) => parts.model.report_failure(direction.not_taken(), error),
     }
     true
 }
@@ -549,7 +561,7 @@ fn take_document_history_step(
         return match stepped {
             Ok(stepped) => stepped,
             Err(error) => {
-                parts.wb.prompt(error);
+                parts.model.report_failure(direction.not_taken(), error);
                 true
             }
         };

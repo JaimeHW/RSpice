@@ -23,8 +23,11 @@ pub(super) fn place_pending_port(state: &mut CanvasParts<'_>, grid_pos: Point) {
         state.model.schematic.cancel_tool();
         return;
     };
+    // A sequence armed on another drawing stops, and a notice says why.
     if state.schematic_edit_read_only() || !placement_authority_matches(state, &sequence) {
-        state.prompt("Pin placement ended: the active schematic changed.");
+        state
+            .model
+            .report_warning("Pin placement ended", "The active schematic changed.");
         state.model.schematic.cancel_tool();
         return;
     }
@@ -54,7 +57,11 @@ pub(super) fn place_pending_port(state: &mut CanvasParts<'_>, grid_pos: Point) {
             state.prompt(format!("Placed pin {name}."));
             log::info!("Placed interface port {name} as {stable_id} at {grid_pos:?}");
         }
-        Err(error) => state.prompt(format!("Pin {name} not placed: {error}.")),
+        // A name taken since the sequence was armed: it stays armed.
+        Err(error) => state.model.report_warning(
+            format!("Pin {name} not placed"),
+            super::notice_sentence(&error.to_string()),
+        ),
     }
 }
 

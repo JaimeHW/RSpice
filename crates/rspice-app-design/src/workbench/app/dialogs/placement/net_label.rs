@@ -302,9 +302,11 @@ pub fn place_sequenced_net_label_in(
         return true;
     }
     let policy = model.schematic.document().document_policy.net_naming;
+    // The entry checked every name when it armed the sequence; a refusal
+    // now is the drawing's naming rule changed since, which stops it.
     if let Err(reason) = NetLabel::validate_name(&name, policy) {
         model.schematic.session.editor.pending_net_label_sequence = None;
-        wb.prompt(format!("{name}: net name: {reason}."));
+        model.report_warning("Labelling stopped", format!("{name}: net name: {reason}."));
         return true;
     }
     let kind = sequence.kind;

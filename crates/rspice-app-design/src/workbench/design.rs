@@ -843,8 +843,9 @@ impl CommandSet for DesignCommand {
             Self::ExportStimuli => {
                 into_library(cx.wb);
                 let chosen = chosen_stimuli(cx);
+                // A data table file that is not on disk is found by reading it.
                 if let Err(refusal) = cx.state.stimulus_exchange.request_export(cx.model, &chosen) {
-                    cx.wb.prompt(refusal);
+                    cx.model.report_failure("Stimuli not exported", refusal);
                 }
             }
             Self::GridSnapRouting => {
@@ -1812,9 +1813,11 @@ impl DesignFeature {
                 cx.wb,
                 &name,
             ),
+            // Storing the table or publishing the stimulus failed, which
+            // only the save finds.
             Err(refusal) => cx
-                .wb
-                .prompt(format!("The trace was not saved as a stimulus. {refusal}")),
+                .model
+                .report_failure("Trace not saved as a stimulus", refusal),
         }
     }
 

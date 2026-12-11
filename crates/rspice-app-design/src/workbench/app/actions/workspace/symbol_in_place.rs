@@ -335,7 +335,7 @@ impl NavigationParts<'_> {
         let origin = match self.model.load_symbol_document(&symbol) {
             Ok(document) => document.origin,
             Err(error) => {
-                self.wb.prompt(error);
+                self.model.report_failure("Symbol not opened", error);
                 return false;
             }
         };

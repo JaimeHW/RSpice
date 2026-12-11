@@ -375,10 +375,11 @@ pub(crate) fn show_hit(
     let Some(point) =
         document_for(model, &document.reference).and_then(|drawing| hit_position(drawing, found))
     else {
-        wb.prompt(format!(
-            "{} is no longer in {}.",
-            found.owner, document.path
-        ));
+        // A hit the drawing lost since the search ran.
+        model.report_failure(
+            "Hit not shown",
+            format!("{} is no longer in {}.", found.owner, document.path),
+        );
         return false;
     };
     let sheet = model

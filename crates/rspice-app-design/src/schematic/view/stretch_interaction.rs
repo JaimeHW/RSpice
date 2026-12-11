@@ -31,10 +31,12 @@ pub(super) fn handle_armed_stretch_selection(
     {
         return;
     }
+    // A Stretch armed on a drawing that has changed since stops, and a
+    // notice says why.
     if let Err(message) =
         armed_stretch_selection_authority(&state.design.stretch_selection, state.model)
     {
-        state.prompt(format!("Stretch cancelled: {message}"));
+        state.model.report_warning("Stretch cancelled", message);
         cancel_armed_stretch_selection_in(&mut state.design.stretch_selection, state.model);
         return;
     }
@@ -102,7 +104,7 @@ pub(super) fn commit_armed_stretch_selection(
     if let Err(message) =
         armed_stretch_selection_authority(&state.design.stretch_selection, state.model)
     {
-        state.prompt(format!("Stretch cancelled: {message}"));
+        state.model.report_warning("Stretch cancelled", message);
         cancel_armed_stretch_selection_in(&mut state.design.stretch_selection, state.model);
         return;
     }

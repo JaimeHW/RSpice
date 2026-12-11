@@ -587,8 +587,7 @@ impl CanvasParts<'_> {
         crate::state::one_undo_step(|| {
             // The stimuli come in before the drawing's step opens: the
             // project's stimuli do not change while a gesture is open.
-            let Some(brought) =
-                bring_floating_stimuli(&mut self.design.floating_paste, self.model, self.workbench)
+            let Some(brought) = bring_floating_stimuli(&mut self.design.floating_paste, self.model)
             else {
                 return false;
             };

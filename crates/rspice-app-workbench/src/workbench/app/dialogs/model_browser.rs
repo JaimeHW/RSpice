@@ -62,6 +62,9 @@ pub struct ModelBrowserState {
     /// Bring the pick into view on the next frame: on opening, so the model in
     /// use is in sight, and after the arrow keys move it.
     reveal_pick: bool,
+    /// The model last selected and refused, and why: said in the footer
+    /// while it is still the pick.
+    refused: Option<(ModelKey, String)>,
 }
 
 /// One model, named by the library that provides it.
@@ -159,6 +162,13 @@ impl ModelBrowserState {
     /// Close the dialog.
     pub fn close(&mut self) {
         self.open = false;
+    }
+
+    /// Open again on the model just selected, refused for `reason`: the
+    /// footer says why, in the error's tone, until another model is picked.
+    pub fn refuse(&mut self, reason: String) {
+        self.open = true;
+        self.refused = self.pick.clone().map(|key| (key, reason));
     }
 }
 
@@ -762,6 +772,20 @@ pub fn render_model_browser(
         &groups,
         &state.filter,
     );
+    // A model selected and refused says why while it is still the pick.
+    let refused = state
+        .refused
+        .as_ref()
+        .filter(|(key, _)| state.pick.as_ref() == Some(key))
+        .map(|(_, reason)| reason.clone());
+    let status = match refused {
+        Some(reason) => Footer {
+            hint: reason,
+            tone: DialogHintTone::Error,
+            can_select: false,
+        },
+        None => status,
+    };
     let binding = target.is_some();
     let title = target.as_ref().map_or_else(
         || "Model browser".to_owned(),

@@ -352,7 +352,7 @@ pub fn apply_canvas_request(
     }
     if outcome.changed {
         if let Err(error) = state.store_symbol_canvas_frame(document, metadata) {
-            state.prompt(error);
+            state.model.report_failure("Symbol edit not kept", error);
         } else {
             // Advancing our own revision keeps every event of this drag on one undo entry.
             state.design.symbol.editor.canvas_source = Some(state.symbol_editor_request_source());

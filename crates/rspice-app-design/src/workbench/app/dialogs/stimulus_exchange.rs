@@ -334,8 +334,9 @@ fn bring(
         .map(|held| held.name().to_owned()))
 }
 
-/// Start the file exchange `request` asks for.
-fn start(ctx: &Context, request: Request, wb: &mut WorkbenchSession) {
+/// Start the file exchange `request` asks for. A picker that cannot open
+/// raises a notice.
+fn start(ctx: &Context, request: Request, model: &mut Model) {
     let started = match request {
         Request::Import => file_exchange::open_file(ctx, import_id(), STIMULUS_FILE, file_bytes()),
         Request::CopyFromProject => {
@@ -350,7 +351,7 @@ fn start(ctx: &Context, request: Request, wb: &mut WorkbenchSession) {
         ),
     };
     if let Err(refusal) = started {
-        wb.prompt(refusal);
+        model.report_failure("No file chosen", refusal);
     }
 }
 
@@ -380,13 +381,13 @@ fn collect(
         match received {
             Ok(Some(name)) => outcome = Outcome::Brought(name),
             Ok(None) => {}
-            Err(refusal) => {
-                let said = wb.messages().format(
-                    MessageId::StimulusExchangeNothingBrought,
-                    &[("refusal", &refusal)],
-                );
-                wb.prompt(said);
-            }
+            // A file that cannot be read, or stimuli it cannot bring, are
+            // found only once it is read.
+            Err(refusal) => model.report_failure(
+                wb.messages()
+                    .text(MessageId::StimulusExchangeNothingBroughtTitle),
+                refusal,
+            ),
         }
     };
     take(
@@ -405,7 +406,7 @@ fn collect(
         model,
     );
     if let Some(Err(refusal)) = file_exchange::take_saved(ctx, export_id()) {
-        wb.prompt(refusal);
+        model.report_failure("Stimuli not exported", refusal);
     }
     outcome
 }
@@ -419,7 +420,7 @@ pub fn render(
     ctx: &Context,
 ) -> Outcome {
     if let Some(request) = state.request.take() {
-        start(ctx, request, wb);
+        start(ctx, request, model);
     }
     let collected = collect(state, model, wb, ctx);
     if !state.open {

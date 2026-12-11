@@ -26,10 +26,14 @@ pub(super) fn handle_armed_array_selection(
     {
         return;
     }
+    // An array armed on a drawing that has changed since stops, and a
+    // notice says why.
     if let Err(message) =
         armed_array_selection_authority(&state.design.array_selection, state.model)
     {
-        state.prompt(format!("Create array cancelled: {message}"));
+        state
+            .model
+            .report_warning("Create array cancelled", message);
         cancel_armed_array_selection_in(&mut state.design.array_selection, state.model);
         return;
     }
@@ -108,7 +112,9 @@ fn commit_armed_array_selection(
     if let Err(message) =
         armed_array_selection_authority(&state.design.array_selection, state.model)
     {
-        state.prompt(format!("Create array cancelled: {message}"));
+        state
+            .model
+            .report_warning("Create array cancelled", message);
         cancel_armed_array_selection_in(&mut state.design.array_selection, state.model);
         return;
     }

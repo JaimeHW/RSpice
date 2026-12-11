@@ -1108,7 +1108,6 @@ define_messages! {
     StimulusExchangeImportTitle => "Import stimuli from {name}",
     StimulusExchangeCopyTitle => "Copy stimuli from {name}",
     StimulusExchangePasteTitle => "Paste the stimuli the sources follow",
-    StimulusExchangeNothingBrought => "Nothing was brought in. {refusal}",
     StimulusExchangeTick => "Tick the stimuli to copy into this project.",
     StimulusExchangeNothingCopied => "Nothing was copied",
     StimulusExchangeInThisProject => "In this project",

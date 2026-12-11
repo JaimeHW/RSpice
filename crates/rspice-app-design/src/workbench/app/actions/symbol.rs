@@ -254,7 +254,7 @@ pub fn cancel_symbol_gesture(
                     .history
                     .pop_undo(&model.workspace.content.active_key());
             }
-            Err(error) => wb.prompt(error),
+            Err(error) => model.report_failure("Symbol not restored", error),
         }
         symbol.editor.canvas_source = Some(symbol_editor_request_source(model, wb));
     }
@@ -416,7 +416,7 @@ pub fn apply_symbol_edit_request(
             None => store_active_symbol_document(symbol, model, &document),
         };
         match stored {
-            Err(error) => wb.prompt(error),
+            Err(error) => model.report_failure("Symbol edit not kept", error),
             Ok(_) => {
                 if let Some(report) = outcome.report {
                     wb.prompt(report);

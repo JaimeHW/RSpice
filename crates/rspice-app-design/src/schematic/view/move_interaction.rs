@@ -33,9 +33,11 @@ pub(super) fn handle_armed_move_selection(
     {
         return;
     }
+    // A Move armed on a drawing that has changed since stops, and a notice
+    // says why: the status line would be gone before the reader looked.
     if let Err(message) = armed_move_selection_authority(&state.design.move_selection, state.model)
     {
-        state.prompt(format!("Move cancelled: {message}"));
+        state.model.report_warning("Move cancelled", message);
         cancel_armed_move_selection_in(&mut state.design.move_selection, state.model);
         return;
     }
@@ -133,7 +135,7 @@ pub(super) fn commit_armed_move_selection(
 ) {
     if let Err(message) = armed_move_selection_authority(&state.design.move_selection, state.model)
     {
-        state.prompt(format!("Move cancelled: {message}"));
+        state.model.report_warning("Move cancelled", message);
         cancel_armed_move_selection_in(&mut state.design.move_selection, state.model);
         return;
     }

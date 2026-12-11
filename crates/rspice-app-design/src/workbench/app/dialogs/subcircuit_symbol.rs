@@ -556,7 +556,12 @@ pub fn commit(
                 "Placing {library}/{cell}: click to place, Esc to stop."
             ));
         }
-        Err(reason) => workbench.prompt(format!("{made} It cannot be placed: {reason}.")),
+        // The symbol was made; placing it was asked for too, and is found
+        // to fail only after making it.
+        Err(reason) => model.report_warning(
+            "Symbol not placed",
+            format!("{made} It cannot be placed: {reason}."),
+        ),
     }
     Ok(())
 }

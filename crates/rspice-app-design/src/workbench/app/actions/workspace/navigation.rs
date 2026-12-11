@@ -66,8 +66,10 @@ impl NavigationParts<'_> {
             record_active_document(self.wb, &WorkspaceDocumentId::CellView(reference));
             return;
         }
+        // A reference to a view since removed is found only on the press.
         let Some(view_type) = self.model.cell_view_type(&reference) else {
-            self.wb.prompt(view_not_in_library(&reference));
+            self.model
+                .report_failure("View not opened", view_not_in_library(&reference));
             return;
         };
         *self.canvas_hover = None;
@@ -134,7 +136,8 @@ impl NavigationParts<'_> {
         self.restore.drag.cancel_schematic_drag(self.model);
         sync_active_schematic(self.model, self.wb);
         let Some(view_type) = self.model.cell_view_type(&reference) else {
-            self.wb.prompt(view_not_in_library(&reference));
+            self.model
+                .report_failure("View not opened", view_not_in_library(&reference));
             return;
         };
         let carried = self.leave_occurrence_net_highlight(match &instance {
@@ -323,10 +326,13 @@ impl NavigationParts<'_> {
     /// a subcircuit has no drawing to descend into. Why there is no text to
     /// show goes to the status bar.
     pub(crate) fn open_subcircuit_text(&mut self, instance: u64) {
+        // The instance's own refusals grey the command; what is left is a
+        // file that is not there or cannot be read.
         if let Err(refusal) =
             subcircuit_source::open_subcircuit_source(self.subcircuit_source, self.model, instance)
         {
-            self.wb.prompt(refusal);
+            self.model
+                .report_failure("Subcircuit text not opened", refusal);
         }
     }
 

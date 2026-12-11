@@ -399,7 +399,7 @@ pub(crate) fn rename_stimulus(
 pub(crate) fn copy_stimuli(
     ids: &[StimulusId],
     clipboard: &mut Option<String>,
-    model: &Model,
+    model: &mut Model,
     wb: &mut WorkbenchSession,
 ) -> bool {
     match super::exchange::stimulus_file_text(model, ids) {
@@ -410,8 +410,9 @@ pub(crate) fn copy_stimuli(
             true
         }
         Ok(None) => false,
+        // A table file that is not on disk is found only by reading it.
         Err(refusal) => {
-            wb.prompt(refusal);
+            model.report_failure("Nothing copied", refusal);
             false
         }
     }
@@ -448,7 +449,8 @@ pub(crate) fn paste_stimuli(
             }
         }
         Ok(None) => {}
-        Err(refusal) => wb.prompt(refusal),
+        // What the clipboard holds is read only by the paste.
+        Err(refusal) => model.report_failure("Nothing pasted", refusal),
     }
 }
 

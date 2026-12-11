@@ -1227,14 +1227,14 @@ fn net_title(
         .map(|quantity| format!("Plot {quantity}({net_name})"))
         .collect::<Vec<_>>();
     // A trace there is nothing to plot of is greyed, saying why: a drawing
-    // outside the design the test simulates, or an event net the active run
-    // holds no history of.
+    // outside the design the test simulates, a net with no run shown and no
+    // test to save it, or an event net the active run holds no history of.
     let mut buttons = probes
         .iter()
         .zip(&spoken)
         .map(|(&quantity, spoken)| {
             let refusal = if quantity == 'V' {
-                crate::schematic::view::net_plot_refusal(cx.model, &voltage)
+                crate::schematic::view::net_plot_refusal(cx.model, net_name, &voltage)
             } else {
                 event_net_refusal(cx.model, net_name, quantity)
             };

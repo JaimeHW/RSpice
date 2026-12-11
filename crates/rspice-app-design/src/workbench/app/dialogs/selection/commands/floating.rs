@@ -181,7 +181,7 @@ pub fn place_floating_paste(
     wb: &mut WorkbenchSession,
 ) -> bool {
     crate::state::one_undo_step(|| {
-        let Some(brought) = bring_floating_stimuli(floating, model, wb) else {
+        let Some(brought) = bring_floating_stimuli(floating, model) else {
             return false;
         };
         let placed = land_floating_paste(floating, model, wb);
@@ -197,12 +197,11 @@ pub fn place_floating_paste(
 /// first part of a landing, before the drawing opens its step, so that one
 /// Undo takes back the stimuli and the paste together. `Some` with whether
 /// a step was taken, which the caller withdraws when the copy then does
-/// not land; `None`, with the reason on the status line and the copy let
-/// go, when they cannot come in.
+/// not land; `None`, with the reason in a notice and the copy let go, when
+/// they cannot come in.
 pub(crate) fn bring_floating_stimuli(
     floating: &mut Option<FloatingPaste>,
     model: &mut Model,
-    wb: &mut WorkbenchSession,
 ) -> Option<bool> {
     let Some(held) = floating.as_mut() else {
         return Some(false);
@@ -223,8 +222,12 @@ pub(crate) fn bring_floating_stimuli(
             held.bringing.clear();
             Some(taken)
         }
+        // Known only as the copy lands.
         Err(reason) => {
-            wb.prompt(format!("{} cancelled: {reason}", held.origin.verb()));
+            model.report_failure(
+                format!("{} cancelled", held.origin.verb()),
+                crate::schematic::view::notice_sentence(&reason),
+            );
             *floating = None;
             None
         }
