@@ -214,8 +214,8 @@ fn each_kind_of_row_is_added_named_after_what_it_sets() {
         .expect("the file's row");
     assert_eq!(
         sections.values_text(),
-        "ff\nss\ntt",
-        "it starts at every section of the file"
+        "tt\nss\nff",
+        "it starts at every section of the file, in the file's order"
     );
 
     // A source's own value is a row of its own.
