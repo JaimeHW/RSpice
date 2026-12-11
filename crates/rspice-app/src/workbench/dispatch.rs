@@ -333,10 +333,12 @@ impl RSpiceApp {
         // A feature's command runs only where it will act. Raised where it
         // cannot, by a row of a feature's own menu or by another command, it
         // is not run; the row that offers it is off and says why. One that
-        // states its own refusal runs to say it.
+        // states its own refusal runs to say it, as does a routed command
+        // the part that takes it refuses with a reason of its own.
         if let Owner::Feature = owner
             && !flags.contains(CommandFlags::STATES_ITS_REFUSAL)
             && !self.command_availability(spec.key).is_available()
+            && self.routed_command_refusal(spec.key).is_none()
         {
             return;
         }

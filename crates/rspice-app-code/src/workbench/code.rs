@@ -42,7 +42,7 @@ use crate::workbench::framework::command_registry::{CommandAvailability, Command
 use crate::workbench::framework::dialogs::DialogKey;
 use crate::workbench::framework::feature::{
     CommandSet, Cx, Feature, FeatureDialog, FeatureInspector, FeatureNavigator, FeatureRegistry,
-    FeatureSurface, Reads, RoutedCommand,
+    FeatureSurface, Reads, RoutedCommand, RoutedRefusal,
 };
 use crate::workbench::slots::SourceState;
 use crate::workbench::state::{WorkbenchSession, Workspace};
@@ -99,6 +99,7 @@ impl Feature for SourceFeature {
             show: netlist_first::show,
         });
         registry.routed(ROUTED);
+        registry.routed_refusals(ROUTED_REFUSALS);
     }
 }
 
@@ -149,6 +150,7 @@ const ROUTED: &[RoutedCommand<SourceFeature>] = &[
                 && !execution.trigger_simulation
                 && reads.runs.preparing_deck.is_none()
                 && run_deck_readable(reads)
+                && empty_run_deck(reads).is_none()
         },
         execute: deck_run::request_deck_run,
     },
@@ -156,11 +158,47 @@ const ROUTED: &[RoutedCommand<SourceFeature>] = &[
         key: ids::CHECK_AND_NETLIST,
         takes: runs_a_deck,
         // A deck whose file is missing has nothing to check until it is
-        // found. A deck being prepared is Stop's.
-        enabled: |reads| reads.runs.preparing_deck.is_none() && run_deck_readable(reads),
+        // found, nor an empty one. A deck being prepared is Stop's.
+        enabled: |reads| {
+            reads.runs.preparing_deck.is_none()
+                && run_deck_readable(reads)
+                && empty_run_deck(reads).is_none()
+        },
         execute: deck_run::check_deck,
     },
 ];
+
+/// Why Run and Check and netlist are greyed on the deck Run runs, where
+/// that deck gives the reason: it is empty, which the press says too.
+const ROUTED_REFUSALS: &[RoutedRefusal<SourceFeature>] = &[
+    RoutedRefusal {
+        key: ids::RUN_SIMULATION,
+        refusal: empty_run_deck,
+    },
+    RoutedRefusal {
+        key: ids::CHECK_AND_NETLIST,
+        refusal: empty_run_deck,
+    },
+];
+
+/// What a press of Run or Check and netlist says of the deck Run runs on
+/// the Netlist workspace while it holds nothing but blanks: "The deck
+/// rc.cir is empty." `None` while it holds a word, while a deck is being
+/// prepared, and on every other workspace, where the press opens the
+/// project's deck first. Whether the text is blank is read once for each
+/// revision of it, not on every frame.
+fn empty_run_deck(reads: &Reads<'_, SourceFeature>) -> Option<String> {
+    if reads.wb.workspace != Workspace::Netlist || reads.runs.preparing_deck.is_some() {
+        return None;
+    }
+    let deck = crate::workbench::slots::manual_deck_in(&reads.state.netlist)?;
+    deck_run::is_blank_at_revision(deck.text).then(|| {
+        reads
+            .wb
+            .messages()
+            .format(MessageId::NetlistDeckEmpty, &[("name", deck.name)])
+    })
+}
 
 /// Whether a source editor is in front, so a view command is its text's.
 fn source_editor_in_front(reads: &Reads<'_, SourceFeature>) -> bool {

@@ -168,6 +168,24 @@ fn wait_on_disk(
     }
 }
 
+/// [`is_blank`], read once for each revision of the text: the answer for the
+/// last revision asked about is kept, so the greyed Run and Check and
+/// netlist ask on every frame without reading the deck again.
+pub(super) fn is_blank_at_revision(text: &crate::state::RevisedText) -> bool {
+    thread_local! {
+        static LAST: std::cell::Cell<Option<(u64, bool)>> = const { std::cell::Cell::new(None) };
+    }
+    let revision = text.revision();
+    LAST.with(|last| match last.get() {
+        Some((seen, blank)) if seen == revision => blank,
+        _ => {
+            let blank = is_blank(text);
+            last.set(Some((revision, blank)));
+            blank
+        }
+    })
+}
+
 /// Whether `text` holds nothing but blanks, read a line at a time from its
 /// start, so a text an editor holds in pieces is not put in one piece on
 /// the frame to find its first word.

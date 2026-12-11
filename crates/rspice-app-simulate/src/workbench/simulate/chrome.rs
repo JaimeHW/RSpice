@@ -186,9 +186,11 @@ fn run_control_parts<'a>(cx: &'a Cx<'_, SimulateFeature>, ui: &egui::Ui) -> RunC
         enabled_tests.label,
         super::enabled_tests::enabled_tests(cx.model).len()
     );
+    // A deck Run runs is refused for what the deck says, such as being
+    // empty, not for what keeps the open test from running.
     primary.refusal = (!primary.enabled).then(|| match unreadable {
         Some(deck) if !execution_active => missing_deck_reason(cx, deck),
-        _ => unavailable_reason(cx, primary.key, execution_active),
+        _ => unavailable_reason(cx, primary.key, execution_active || deck.is_some()),
     });
     RunControls {
         model: cx.model,
@@ -362,19 +364,20 @@ fn missing_deck_reason(cx: &Cx<'_, SimulateFeature>, deck: &crate::state::Projec
     )
 }
 
-/// Why Run or Stop, `command`, is unavailable: while a run is active, the
-/// dispatcher's reason; otherwise why the active plan cannot run, or else
-/// the dispatcher's reason, such as a run mode that will not run.
+/// Why Run or Stop, `command`, is unavailable: while a run is active, or
+/// while a deck is what Run runs (`dispatcher_first`), the dispatcher's
+/// reason; otherwise why the active plan cannot run, or else the
+/// dispatcher's reason, such as a run mode that will not run.
 fn unavailable_reason(
     cx: &Cx<'_, SimulateFeature>,
     command: CommandKey,
-    execution_active: bool,
+    dispatcher_first: bool,
 ) -> String {
     let dispatcher = || match cx.foreign_availability(command) {
         CommandAvailability::Disabled(reason) => Some(reason.to_owned()),
         CommandAvailability::Available | CommandAvailability::Hidden => None,
     };
-    let reason = if execution_active {
+    let reason = if dispatcher_first {
         dispatcher()
     } else {
         run_preflight::simulation_run_block_reason(cx.model, cx.runs.slot_facts())

@@ -143,16 +143,27 @@ fn a_deck_with_an_error_does_not_run_and_the_notice_names_the_line() {
     );
 }
 
-/// An empty deck file is said to be empty, by Run and by Check and netlist
-/// alike, and nothing starts.
+/// An empty deck file greys Run and Check and netlist, each saying the deck
+/// is empty before it is pressed; their keys still say it, and nothing
+/// starts.
 #[test]
-fn an_empty_deck_is_said_to_be_empty() {
+fn an_empty_deck_greys_run_and_check_saying_it_is_empty() {
+    use rspice_app_workbench::workbench::framework::command_registry::CommandAvailability;
+
     let mut app = netlist_session_with_deck("", "subckt_a.cir");
+    let said = "The deck subckt_a.cir is empty.";
+    for key in [ids::RUN_SIMULATION, ids::CHECK_AND_NETLIST] {
+        assert_eq!(
+            app.command_availability(key),
+            CommandAvailability::Disabled(said),
+            "{key:?}"
+        );
+    }
 
     app.execute_command_key(ids::CHECK_AND_NETLIST);
-    assert_eq!(app.state.prompt_text(), Some("subckt_a.cir is empty."));
+    assert_eq!(app.state.prompt_text(), Some(said));
     press_run(&mut app);
-    assert_eq!(app.state.prompt_text(), Some("subckt_a.cir is empty."));
+    assert_eq!(app.state.prompt_text(), Some(said));
     assert!(!deck_run_started(&app), "nothing starts");
 }
 
