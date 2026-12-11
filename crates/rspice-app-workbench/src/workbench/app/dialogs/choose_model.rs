@@ -183,7 +183,7 @@ pub fn render_choose_model(
         .map(|(_, reason)| reason.clone());
     let (hint, tone, can_choose) = match refused {
         Some(reason) => (reason, DialogHintTone::Error, false),
-        None => footer(&target, picked, any, manager),
+        None => footer(&target, picked, any, index, manager),
     };
     let mut dialog = Dialog::new(format!("Choose a model for {}", target.named), "Choose")
         .description("Choose the model the part runs with from the project's model files")
@@ -289,6 +289,7 @@ fn footer(
     target: &Target,
     picked: Option<&PartRow>,
     any: bool,
+    index: &Catalog,
     manager: &ModelLibraryManager,
 ) -> (String, DialogHintTone, bool) {
     let named = &target.named;
@@ -314,15 +315,33 @@ fn footer(
         Some((current, _)) => format!("Replaces {current} with {name} from {from} on {named}."),
         None => format!("Gives {named} the model {name} from {from}."),
     };
+    // Choose names the copy's file on the part, and a run reads the copy a
+    // part names when the test reads it, so it is the one every part that
+    // uses the name runs. Where the test does not read it, a run reads the
+    // first copy it does read, or none.
     let mut warnings = Vec::new();
-    if !part.runs {
+    if let (false, Some(section)) = (part.read, part.section.as_deref()) {
+        let read_elsewhere = index.parts.iter().find(|other| {
+            other.key != part.key
+                && other.library.is_some()
+                && other.read
+                && other.name.eq_ignore_ascii_case(name)
+        });
+        warnings.push(match read_elsewhere {
+            Some(other) => format!(
+                "The test does not read section {section}, which holds it, so a run reads the \
+                 copy in {} until that section is chosen on Simulate.",
+                other.source_name
+            ),
+            None => format!(
+                "The test does not read section {section}, which holds it, so a run will not \
+                 find it until that section is chosen on Simulate."
+            ),
+        });
+    } else if !part.runs {
         warnings.push(format!(
-            "A file read earlier also defines {name}, and a run reads that copy."
-        ));
-    } else if let (false, Some(section)) = (part.read, part.section.as_deref()) {
-        warnings.push(format!(
-            "The test does not read section {section}, which holds it, so a run will not find \
-             it until that section is chosen on Simulate."
+            "A file read earlier also defines {name}, but a run reads the copy a part names, so \
+             every part that uses {name} will run this copy."
         ));
     }
     // The binding is right whatever the size; it is the size that has to
@@ -450,4 +469,80 @@ fn in_a_sentence(name: &str) -> String {
         })
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rspice_app_state::workbench::app_state::model::Model;
+
+    /// The footer for a pick of `fast` from `late` for one diode, with
+    /// `early.lib` holding `early` and `late.lib` holding `late`, the test
+    /// reading section tt of late.
+    fn footer_for(early: &str, late: &str) -> String {
+        let mut model = Model::session_start();
+        model.model_library_manager.clear();
+        for (file, text) in [("early.lib", early), ("late.lib", late)] {
+            model
+                .model_library_manager
+                .load_library_bytes(file, text.as_bytes().to_vec(), None)
+                .expect("the fixture source parses");
+        }
+        model
+            .sim_setup
+            .model_file_choices
+            .push(crate::state::model_library::ModelFileChoice {
+                file: "late".to_owned(),
+                enabled: true,
+                sections: vec!["tt".to_owned()],
+            });
+        let index = model.parts_index();
+        let picked = index
+            .parts
+            .iter()
+            .find(|part| part.name == "fast" && part.library.as_deref() == Some("late"))
+            .expect("late.lib holds fast");
+        let target = Target {
+            named: "D1".to_owned(),
+            kind: ComponentType::Diode,
+            current: None,
+            sizes: Vec::new(),
+        };
+        footer(
+            &target,
+            Some(picked),
+            true,
+            &index,
+            &model.model_library_manager,
+        )
+        .0
+    }
+
+    /// A run reads the copy a part names when the test reads it, so a copy
+    /// a file read earlier also defines is the one every part runs; one in
+    /// a section the test does not read gives way to a copy the test reads.
+    #[test]
+    fn the_footer_says_which_copy_a_run_reads() {
+        let tt = ".lib tt\n.model spare D(Is=9n)\n.endl tt\n";
+        assert_eq!(
+            footer_for(
+                ".model fast D(Is=1n)\n",
+                &format!(".model fast D(Is=2n)\n{tt}")
+            ),
+            "Gives D1 the model fast from late.lib. A file read earlier also defines fast, but a \
+             run reads the copy a part names, so every part that uses fast will run this copy."
+        );
+        let dio = format!(".lib dio\n.model fast D(Is=2n)\n.endl dio\n{tt}");
+        assert_eq!(
+            footer_for(".model fast D(Is=1n)\n", &dio),
+            "Gives D1 the model fast from late.lib. The test does not read section dio, which \
+             holds it, so a run reads the copy in early.lib until that section is chosen on \
+             Simulate."
+        );
+        assert_eq!(
+            footer_for(".model other D(Is=1n)\n", &dio),
+            "Gives D1 the model fast from late.lib. The test does not read section dio, which \
+             holds it, so a run will not find it until that section is chosen on Simulate."
+        );
+    }
 }
