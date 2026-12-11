@@ -221,11 +221,13 @@ fn part_detail(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog, p
                 Some("A bare device is placed from the Design workspace's part picker.".to_owned())
             }
         };
-        place = Button::new("Place")
-            .accent()
-            .unavailable(refusal)
-            .show(ui)
-            .clicked();
+        let mut button = Button::new("Place");
+        // The accent marks the page's one action while it can be taken; a
+        // refused Place is the kit's disabled button, whatever its accent.
+        if refusal.is_none() {
+            button = button.accent();
+        }
+        place = button.unavailable(refusal).show(ui).clicked();
     });
     let mut facts = Vec::new();
     // A file copied into the project is kept in it under no path a reader
