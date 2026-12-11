@@ -302,8 +302,11 @@ fn without_uic_dot_ic_holds_a_vdmos_gate_off_under_a_high_drain_supply() {
     // load. The VDMOS's series drain resistor puts a private node behind the
     // drain, which the bias solution must bring up to the supply with the
     // gate held. QSPICE and ngspice-46 run the deck from V(g)=0; QSPICE puts
-    // the gate at 3.5325 V when the drain has fallen to half the supply and
-    // at 10 V after 22.077 nC (ngspice-46: 3.5282 V, 22.075 nC).
+    // the gate at 3.5325 V when the drain has fallen to half the supply
+    // (ngspice-46: 3.5282 V). Both reach 10 V after 22.150 nC at RELTOL=1e-5
+    // and 22.151 nC at 1e-7. At the default 1e-3 both accept plateau
+    // iterates whose stored gate charge runs about 75 pC ahead of the charge
+    // the drive delivered, and read 22.077 nC.
     let deck = "\
 Gate charge n
 .model XFET530 VDMOS(Rg=3 Vto=3.2 Rd=40m Rs=25m Rb=50m Kp=8 Lambda=0.01 Cgdmax=1.1n Cgdmin=50p Cgs=700p Cjo=450p Is=10p Vds=100 Qg=26n)
@@ -352,8 +355,8 @@ M1 d g 0 XFET530
     // The drive's charge: 1 mA after a 52 ns ramp.
     let charge = 1e-3 * (time - 26e-9);
     assert!(
-        (charge / 22.077e-9 - 1.0).abs() <= 0.01,
-        "the gate reaches 10 V within 1% of QSPICE's 22.077 nC, got {charge:e}"
+        (charge / 22.151e-9 - 1.0).abs() <= 0.002,
+        "the gate reaches 10 V within 0.2% of QSPICE's converged 22.151 nC, got {charge:e}"
     );
 }
 

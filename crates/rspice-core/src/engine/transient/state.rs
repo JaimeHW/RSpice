@@ -1056,11 +1056,14 @@ impl Engine {
             history.qgs_prev_prev_prev.push(cgs.max(0.0) * vgs);
             history.cqgs_prev.push(0.0);
 
+            let qgd = vdmos
+                .gate_drain_charge_at(vgd)
+                .unwrap_or(cgd.max(0.0) * vgd);
             history.vgd_prev.push(vgd);
             history.vgd_prev_prev.push(vgd);
-            history.qgd_prev.push(cgd.max(0.0) * vgd);
-            history.qgd_prev_prev.push(cgd.max(0.0) * vgd);
-            history.qgd_prev_prev_prev.push(cgd.max(0.0) * vgd);
+            history.qgd_prev.push(qgd);
+            history.qgd_prev_prev.push(qgd);
+            history.qgd_prev_prev_prev.push(qgd);
             history.cqgd_prev.push(0.0);
 
             history.vgb_prev.push(vgb);
@@ -2288,12 +2291,12 @@ impl Engine {
         );
         terms[0] = (geq_gs, ieq_gs);
 
-        let (geq_gd, ieq_gd, _qgd, _cqgd) = Self::jfet_companion_terms(
+        let (geq_gd, ieq_gd, _qgd, _cqgd) = Self::charge_or_capacitance_companion_terms(
             coeff,
             dt,
             cgd,
-            vgd,
-            history.vgd_prev[idx],
+            (vgd, history.vgd_prev[idx]),
+            vdmos.gate_drain_charge_at(vgd),
             BranchChargeHistory {
                 q_prev: history.qgd_prev[idx],
                 q_prev_prev: history.qgd_prev_prev[idx],

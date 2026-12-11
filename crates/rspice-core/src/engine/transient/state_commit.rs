@@ -1631,18 +1631,19 @@ impl Engine {
 
             vdmos_history.vgd_prev_prev[idx] = vdmos_history.vgd_prev[idx];
             vdmos_history.vgd_prev[idx] = vgd;
-            let (_geq_gd, _ieq_gd, qgd_curr, cqgd_curr) = Self::jfet_companion_terms(
-                coeff,
-                dt,
-                cgd,
-                vgd,
-                vdmos_history.vgd_prev_prev[idx],
-                BranchChargeHistory {
-                    q_prev: vdmos_history.qgd_prev[idx],
-                    q_prev_prev: vdmos_history.qgd_prev_prev[idx],
-                    cq_prev: vdmos_history.cqgd_prev[idx],
-                },
-            );
+            let (_geq_gd, _ieq_gd, qgd_curr, cqgd_curr) =
+                Self::charge_or_capacitance_companion_terms(
+                    coeff,
+                    dt,
+                    cgd,
+                    (vgd, vdmos_history.vgd_prev_prev[idx]),
+                    vdmos.gate_drain_charge_at(vgd),
+                    BranchChargeHistory {
+                        q_prev: vdmos_history.qgd_prev[idx],
+                        q_prev_prev: vdmos_history.qgd_prev_prev[idx],
+                        cq_prev: vdmos_history.cqgd_prev[idx],
+                    },
+                );
             vdmos_history.qgd_prev_prev_prev[idx] = vdmos_history.qgd_prev_prev[idx];
             vdmos_history.qgd_prev_prev[idx] = vdmos_history.qgd_prev[idx];
             vdmos_history.qgd_prev[idx] = qgd_curr;

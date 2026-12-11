@@ -2183,6 +2183,37 @@ impl Vdmos {
         self.junction_capacitance(self.cgd0, vgd, self.cgd_pb, self.cgd_m, self.fc)
     }
 
+    /// The gate-drain charge at `vgd` under the Cgdmax/Cgdmin law: the
+    /// integral from zero bias of [`Self::cgd_effective`] and the overlap,
+    /// whose slope is the Cgd [`Self::capacitances`] returns.
+    ///
+    /// A transient that integrates this charge stores, over a step across
+    /// the law's knee, exactly the charge the capacitance holds there.
+    /// Capacitance at the step's end times the step stores more wherever
+    /// Cgd rises: 0.3% to 0.4% too much of a power MOSFET's gate charge
+    /// swept through the Miller plateau, against QSPICE and ngspice-46 at a
+    /// tight RELTOL. `None` under the other laws, and for an `a` that is not
+    /// positive, which keep the update by capacitance.
+    pub fn gate_drain_charge_at(&self, vgd: Value) -> Option<Value> {
+        let a = self.ngspice_cgd_a;
+        if self.xyce_level18 || !self.ngspice_capacitance_law || !(a.is_finite() && a > 0.0) {
+            return None;
+        }
+        let cgd_min = self.ngspice_cgd_min.max(0.0);
+        let cgd_max = self.ngspice_cgd_max.max(cgd_min);
+        let slope = (cgd_max - cgd_min) / (1.0 + std::f64::consts::FRAC_PI_2);
+        let intercept = cgd_max - slope;
+        let x = a * vgd;
+        // a·∫tanh(a·v) dv = ln cosh x and a·∫atan(a·v) dv = x·atan x − ln(1 + x²)/2,
+        // each zero at zero bias; ln cosh x is formed without overflow.
+        let shape = if vgd > 0.0 {
+            x + (-2.0 * x).exp().ln_1p() - std::f64::consts::LN_2
+        } else {
+            x * x.atan() - 0.5 * (x * x).ln_1p()
+        };
+        Some(slope * shape / a + (intercept + self.cgd_overlap.max(0.0)) * vgd)
+    }
+
     /// Calculate all three capacitances for given terminal voltages
     ///
     /// Returns (Cgs, Cgd, Cds) for transient analysis stamping.
@@ -3763,6 +3794,53 @@ mod tests {
             assert!(
                 (cgd2 - 2.0 * cgd1).abs() < 1.0e-27,
                 "cgd at vgd={vgd}: {cgd2:e} vs 2 x {cgd1:e}"
+            );
+        }
+    }
+
+    #[test]
+    fn gate_drain_charge_is_the_integral_of_the_cgdmax_cgdmin_law() {
+        let mut params = HashMap::new();
+        params.insert("CGDMIN".to_string(), 50.0e-12);
+        params.insert("CGDMAX".to_string(), 1.1e-9);
+        params.insert("A".to_string(), 0.7);
+        let vdmos = Vdmos::new_nvdmos("m1".to_string(), 1, 2, 3)
+            .with_params(&params, SpiceDialect::BestAvailable);
+        let charge = |vgd: f64| {
+            vdmos
+                .gate_drain_charge_at(vgd)
+                .expect("the law has a charge")
+        };
+        assert_eq!(charge(0.0), 0.0);
+        // Simpson's rule over 0..v on a fine grid, and the slope at v.
+        for v in [-50.0, -6.0, -0.4, 1.0e-6, 0.3, 2.0, 40.0] {
+            let n = 20_000;
+            let h = v / n as f64;
+            let simpson = (0..=n)
+                .map(|k| {
+                    let weight = if k == 0 || k == n {
+                        1.0
+                    } else if k % 2 == 1 {
+                        4.0
+                    } else {
+                        2.0
+                    };
+                    weight * vdmos.capacitances(k as f64 * h, 0.0).1
+                })
+                .sum::<f64>()
+                * h
+                / 3.0;
+            assert!(
+                (charge(v) - simpson).abs() <= 1.0e-9 * simpson.abs() + 1.0e-24,
+                "charge at {v}: {:e} vs {simpson:e}",
+                charge(v)
+            );
+            let dv = 1.0e-6 * v.abs().max(1.0);
+            let slope = (charge(v + dv) - charge(v - dv)) / (2.0 * dv);
+            let cgd = vdmos.capacitances(v, 0.0).1;
+            assert!(
+                (slope - cgd).abs() <= 1.0e-6 * cgd,
+                "slope at {v}: {slope:e} vs {cgd:e}"
             );
         }
     }

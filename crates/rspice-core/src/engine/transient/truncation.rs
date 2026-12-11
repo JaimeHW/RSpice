@@ -1809,7 +1809,7 @@ impl Engine {
             let (qd1, cd1) = vdmos.d1_charge_and_capacitance_at(vd1);
 
             for (
-                capacitance,
+                (capacitance, charge),
                 voltage,
                 voltage_prev,
                 q_prev,
@@ -1818,7 +1818,7 @@ impl Engine {
                 cq_prev,
             ) in [
                 (
-                    cgs,
+                    (cgs, None),
                     vgs,
                     history.vgs_prev[idx],
                     history.qgs_prev[idx],
@@ -1827,7 +1827,7 @@ impl Engine {
                     history.cqgs_prev[idx],
                 ),
                 (
-                    cgd,
+                    (cgd, vdmos.gate_drain_charge_at(vgd)),
                     vgd,
                     history.vgd_prev[idx],
                     history.qgd_prev[idx],
@@ -1836,7 +1836,7 @@ impl Engine {
                     history.cqgd_prev[idx],
                 ),
                 (
-                    cgb,
+                    (cgb, None),
                     vgb,
                     history.vgb_prev[idx],
                     history.qgb_prev[idx],
@@ -1845,7 +1845,7 @@ impl Engine {
                     history.cqgb_prev[idx],
                 ),
                 (
-                    cds,
+                    (cds, None),
                     vds,
                     history.vds_prev[idx],
                     history.qds_prev[idx],
@@ -1863,13 +1863,14 @@ impl Engine {
                 // capacitance `jfet_companion_terms` reproduces the committed
                 // `q_prev`, so a chargeless branch walks its own history and
                 // reports an unconstraining limit instead of reporting nothing.
+                // The gate-drain branch walks the exact charge the step commits.
 
-                let (_geq, _ieq, q_curr, cq_curr) = Self::jfet_companion_terms(
+                let (_geq, _ieq, q_curr, cq_curr) = Self::charge_or_capacitance_companion_terms(
                     &coeff,
                     dt,
                     capacitance,
-                    voltage,
-                    voltage_prev,
+                    (voltage, voltage_prev),
+                    charge,
                     BranchChargeHistory {
                         q_prev,
                         q_prev_prev,

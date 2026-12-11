@@ -903,6 +903,26 @@ impl Engine {
         (geq, ieq, q_curr, cq_curr)
     }
 
+    /// A charge branch's companion from its exact `charge` at `v_curr` when
+    /// the device has one, else from `capacitance` times the voltage step as
+    /// [`Self::jfet_companion_terms`] forms it.
+    #[inline]
+    pub(super) fn charge_or_capacitance_companion_terms(
+        coeff: &CompanionCoefficients,
+        dt: Value,
+        capacitance: Value,
+        (v_curr, v_prev): (Value, Value),
+        charge: Option<Value>,
+        history: BranchChargeHistory,
+    ) -> (Value, Value, Value, Value) {
+        match charge {
+            Some(charge) => {
+                nonlinear_charge_companion_terms(coeff, dt, capacitance, v_curr, charge, history)
+            }
+            None => Self::jfet_companion_terms(coeff, dt, capacitance, v_curr, v_prev, history),
+        }
+    }
+
     #[inline]
     pub(super) fn predict_transient_history_value(
         previous: Value,
