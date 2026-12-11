@@ -1879,6 +1879,7 @@ fn finish_transient_products(
                     writer,
                     &output_path,
                     ctx.format,
+                    &ctx.transient_limits(),
                     super::document::json_byte_limit(ctx),
                     ctx.args.timeout,
                 ),
@@ -2043,6 +2044,7 @@ impl TransientOutputDocument<'_> {
         writer: &mut dyn std::io::Write,
         path: &Path,
         format: OutputFormat,
+        limits: &rspice_core::ResourceLimits,
         byte_limit: u64,
         timeout_seconds: Option<f64>,
     ) -> Result<(), CliError> {
@@ -2056,7 +2058,7 @@ impl TransientOutputDocument<'_> {
             Self::Vcd(events) => crate::commands::vcd_io::write_event_stream(writer, path, events),
             Self::Typed(document) => {
                 let json = document
-                    .to_json_with_abort(&crate::abort::ProcessAbort, byte_limit)
+                    .to_json_with_limits_and_abort(limits, &crate::abort::ProcessAbort, byte_limit)
                     .map_err(|error| {
                         super::document::document_error_with_timeout(
                             document.analysis(),

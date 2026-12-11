@@ -472,9 +472,17 @@ fn sensitivity_availability_in_wasm() {
         .unwrap()
         .build()
         .unwrap();
-    let json = document.to_json_with_abort(&NoAbort, u64::MAX).unwrap();
+    let json = document
+        .to_json_with_limits_and_abort(&rspice_core::ResourceLimits::default(), &NoAbort, u64::MAX)
+        .unwrap();
     assert_eq!(
-        AnalysisResultDocument::from_json_with_abort(&json, &NoAbort, u64::MAX).unwrap(),
+        AnalysisResultDocument::from_json_with_limits_and_abort(
+            &json,
+            &rspice_core::ResourceLimits::default(),
+            &NoAbort,
+            u64::MAX
+        )
+        .unwrap(),
         document
     );
 }

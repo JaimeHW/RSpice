@@ -138,8 +138,10 @@ pub(crate) fn encode_result_artifact(
         .min(MAX_ENGINE_ARTIFACT_BYTES)
         .min(MAX_ENGINE_RETAINED_RESULT_BYTES);
     preflight_document_values(document, limit)?;
+    // The cloud runs on hardware it shares, so it holds a result to the
+    // engine's shipped limits, never to a machine's.
     let content = document
-        .to_json_with_abort(abort, limit)
+        .to_json_with_limits_and_abort(&rspice_core::ResourceLimits::default(), abort, limit)
         .map_err(crate::failure::map_result_document_error)?;
     Ok(PendingArtifact {
         file_name,

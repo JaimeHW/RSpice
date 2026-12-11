@@ -61,7 +61,7 @@ pub(super) fn execute_analysis(
     };
 
     let document = identify(projection.builder)
-        .build_with_abort(abort)
+        .build_with_limits_and_abort(&rspice_core::ResourceLimits::default(), abort)
         .map_err(crate::failure::map_result_document_error)?;
     let schema_signature = ResultSchemaSignature::from_document(&document);
     let measurements = measurements_from_document(&document, abort)?;
@@ -83,7 +83,7 @@ pub(super) fn execute_analysis(
     // artifact stem plus its own namespace component so no two can collide.
     for child in projection.children {
         let document = identify(child.builder)
-            .build_with_abort(abort)
+            .build_with_limits_and_abort(&rspice_core::ResourceLimits::default(), abort)
             .map_err(crate::failure::map_result_document_error)?;
         let remaining = remaining_bytes(&artifacts, byte_limit)?;
         artifacts.push(encode_result_artifact(

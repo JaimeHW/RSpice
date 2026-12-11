@@ -566,14 +566,12 @@ impl AnalysisResultDocument {
         })
     }
 
-    /// Validate every invariant this document declares.
+    /// Validate every invariant this document declares, under the engine's shipped limits.
+    ///
+    /// A fixture's spelling: a run validates under its own limits with
+    /// [`Self::validate_with_limits_and_abort`].
     pub fn validate(&self) -> Result<(), ResultDocumentError> {
-        self.validate_with_abort(&NoAbort)
-    }
-
-    /// Cancellable form of [`Self::validate`].
-    pub fn validate_with_abort(&self, abort: &dyn AbortSignal) -> Result<(), ResultDocumentError> {
-        self.validate_with_limits_and_abort(&crate::ResourceLimits::default(), abort)
+        self.validate_with_limits_and_abort(&crate::ResourceLimits::default(), &NoAbort)
     }
 
     /// Validate retained evidence with the caller's configured resource policy.
@@ -864,18 +862,12 @@ impl AnalysisResultDocument {
         Ok(())
     }
 
-    /// Validate and encode this document as JSON.
+    /// Validate and encode this document as JSON, under the engine's shipped limits.
+    ///
+    /// A fixture's spelling: a run encodes under its own limits with
+    /// [`Self::to_json_with_limits_and_abort`].
     pub fn to_json(&self) -> Result<String, ResultDocumentError> {
-        self.to_json_with_abort(&NoAbort, u64::MAX)
-    }
-
-    /// Validate and encode this document through a bounded, cancellable sink.
-    pub fn to_json_with_abort(
-        &self,
-        abort: &dyn AbortSignal,
-        byte_limit: u64,
-    ) -> Result<String, ResultDocumentError> {
-        self.to_json_with_limits_and_abort(&crate::ResourceLimits::default(), abort, byte_limit)
+        self.to_json_with_limits_and_abort(&crate::ResourceLimits::default(), &NoAbort, u64::MAX)
     }
 
     /// Serialize with explicit numerical and byte budgets.
@@ -905,31 +897,26 @@ impl AnalysisResultDocument {
             .map_err(|error| ResultDocumentError::Json(format!("encoder emitted {error}")))
     }
 
-    /// Decode a document this build's exact schema version produced.
-    pub fn from_json(json: &str) -> Result<Self, ResultDocumentError> {
-        Self::from_json_with_abort(json, &NoAbort, u64::MAX)
-    }
-
-    /// Bounded, cancellable form of [`Self::from_json`].
+    /// Decode a document this build's exact schema version produced, under the
+    /// engine's shipped limits.
     ///
-    /// The schema identifier and version are checked before any other field is
-    /// decoded, so a future document is rejected as a version mismatch rather
-    /// than as a pile of unknown-field errors.
-    pub fn from_json_with_abort(
-        json: &str,
-        abort: &dyn AbortSignal,
-        byte_limit: u64,
-    ) -> Result<Self, ResultDocumentError> {
+    /// A fixture's spelling: a reader decodes under its own limits with
+    /// [`Self::from_json_with_limits_and_abort`].
+    pub fn from_json(json: &str) -> Result<Self, ResultDocumentError> {
         Self::from_json_with_limits_and_abort(
             json,
             &crate::ResourceLimits::default(),
-            abort,
-            byte_limit,
+            &NoAbort,
+            u64::MAX,
         )
     }
 
     /// Admit numerical storage under both result and external-data value budgets
     /// before allocating typed arrays, then decode and validate the evidence.
+    ///
+    /// The schema identifier and version are checked before any other field is
+    /// decoded, so a future document is rejected as a version mismatch rather
+    /// than as a pile of unknown-field errors.
     pub fn from_json_with_limits_and_abort(
         json: &str,
         limits: &crate::ResourceLimits,
@@ -1089,17 +1076,12 @@ impl AnalysisResultDocumentBuilder {
         self
     }
 
-    /// Validate and finish the document.
+    /// Validate and finish the document under the engine's shipped limits.
+    ///
+    /// A fixture's spelling: a run finishes under its own limits with
+    /// [`Self::build_with_limits_and_abort`].
     pub fn build(self) -> Result<AnalysisResultDocument, ResultDocumentError> {
-        self.build_with_abort(&NoAbort)
-    }
-
-    /// Cancellable form of [`Self::build`].
-    pub fn build_with_abort(
-        self,
-        abort: &dyn AbortSignal,
-    ) -> Result<AnalysisResultDocument, ResultDocumentError> {
-        self.build_with_limits_and_abort(&crate::ResourceLimits::default(), abort)
+        self.build_with_limits_and_abort(&crate::ResourceLimits::default(), &NoAbort)
     }
 
     /// Finish with the same numerical budget used by the producer.

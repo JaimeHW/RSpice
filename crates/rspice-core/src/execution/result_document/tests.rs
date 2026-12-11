@@ -3094,11 +3094,15 @@ fn encoding_stops_at_the_byte_limit_and_on_abort() {
     let full = document.to_json().expect("encode");
     let limit = (full.len() / 2) as u64;
     assert_eq!(
-        document.to_json_with_abort(&NoAbort, limit),
+        document.to_json_with_limits_and_abort(&crate::ResourceLimits::default(), &NoAbort, limit),
         Err(ResultDocumentError::ArtifactTooLarge { limit_bytes: limit })
     );
     assert_eq!(
-        document.to_json_with_abort(&ImmediateAbort, u64::MAX),
+        document.to_json_with_limits_and_abort(
+            &crate::ResourceLimits::default(),
+            &ImmediateAbort,
+            u64::MAX
+        ),
         Err(ResultDocumentError::Aborted)
     );
 
@@ -3106,16 +3110,26 @@ fn encoding_stops_at_the_byte_limit_and_on_abort() {
     // observed at the byte that crosses it.
     let abort = CountingAbort::new(1);
     assert_eq!(
-        document.to_json_with_abort(&abort, u64::MAX),
+        document.to_json_with_limits_and_abort(&crate::ResourceLimits::default(), &abort, u64::MAX),
         Err(ResultDocumentError::Aborted)
     );
 
     assert_eq!(
-        AnalysisResultDocument::from_json_with_abort(&full, &NoAbort, limit),
+        AnalysisResultDocument::from_json_with_limits_and_abort(
+            &full,
+            &crate::ResourceLimits::default(),
+            &NoAbort,
+            limit
+        ),
         Err(ResultDocumentError::ArtifactTooLarge { limit_bytes: limit })
     );
     assert_eq!(
-        AnalysisResultDocument::from_json_with_abort(&full, &ImmediateAbort, u64::MAX),
+        AnalysisResultDocument::from_json_with_limits_and_abort(
+            &full,
+            &crate::ResourceLimits::default(),
+            &ImmediateAbort,
+            u64::MAX
+        ),
         Err(ResultDocumentError::Aborted)
     );
 }

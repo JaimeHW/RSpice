@@ -903,13 +903,22 @@ fn law_a_budget_smaller_than_the_encoding_is_a_typed_refusal() {
             let document = document(0, &shape);
             let json = document.to_json().expect("a valid document encodes");
             let budget = (json.len() - 1) as u64;
-            let refused = document.to_json_with_abort(&NoAbort, budget);
+            let refused = document.to_json_with_limits_and_abort(
+                &rspice_core::ResourceLimits::default(),
+                &NoAbort,
+                budget,
+            );
             prop_assert!(
                 matches!(refused, Err(ResultDocumentError::ArtifactTooLarge { .. })),
                 "encoding past the budget must be a typed refusal"
             );
             // The same budget refuses the decode before any field is parsed.
-            let refused = AnalysisResultDocument::from_json_with_abort(&json, &NoAbort, budget);
+            let refused = AnalysisResultDocument::from_json_with_limits_and_abort(
+                &json,
+                &rspice_core::ResourceLimits::default(),
+                &NoAbort,
+                budget,
+            );
             prop_assert!(
                 matches!(refused, Err(ResultDocumentError::ArtifactTooLarge { .. })),
                 "decoding past the budget must be a typed refusal"

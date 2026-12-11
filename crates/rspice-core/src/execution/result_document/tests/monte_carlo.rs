@@ -228,11 +228,13 @@ fn monte_carlo_population_validation_honors_cancellation() {
     .build()
     .unwrap();
     let count = CountingAbort::new(usize::MAX);
-    document.validate_with_abort(&count).unwrap();
+    document
+        .validate_with_limits_and_abort(&crate::ResourceLimits::default(), &count)
+        .unwrap();
     for threshold in 0..count.count() {
         let abort = CountingAbort::new(threshold);
         assert_eq!(
-            document.validate_with_abort(&abort),
+            document.validate_with_limits_and_abort(&crate::ResourceLimits::default(), &abort),
             Err(ResultDocumentError::Aborted)
         );
         assert_eq!(abort.polls_after_abort(), 0);

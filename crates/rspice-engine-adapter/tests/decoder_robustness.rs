@@ -387,8 +387,9 @@ fn assert_fft_child_decode_is_faithful(bytes: &[u8]) {
     let Ok(text) = std::str::from_utf8(bytes) else {
         return;
     };
-    let Ok(document) = AnalysisResultDocument::from_json_with_abort(
+    let Ok(document) = AnalysisResultDocument::from_json_with_limits_and_abort(
         text,
+        &rspice_core::ResourceLimits::default(),
         &NoAbort,
         MAX_ENGINE_RETAINED_RESULT_BYTES,
     ) else {
@@ -409,7 +410,7 @@ fn assert_fft_child_decode_is_faithful(bytes: &[u8]) {
 fn fft_child_decoder_survives_chaos_without_inventing_a_value() {
     let seed = fft_child_json();
     chaos_bytes(
-        "AnalysisResultDocument::from_json_with_abort (fft child)",
+        "AnalysisResultDocument::from_json_with_limits_and_abort (fft child)",
         &seed,
         0x0ADA_0003,
         3_000,
@@ -421,7 +422,7 @@ fn fft_child_decoder_survives_chaos_without_inventing_a_value() {
 fn fft_child_decoder_survives_every_truncation() {
     let seed = fft_child_json();
     truncation_sweep(
-        "AnalysisResultDocument::from_json_with_abort (fft child)",
+        "AnalysisResultDocument::from_json_with_limits_and_abort (fft child)",
         &seed,
         400,
         assert_fft_child_decode_is_faithful,

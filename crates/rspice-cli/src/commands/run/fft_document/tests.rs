@@ -354,7 +354,16 @@ fn fft_publication_rejects_count_identity_and_core_invariant_corruption_in_every
     };
     write_transient_fft_output_pair(
         &transient_path,
-        |writer| transient.write_to(writer, &transient_path, OutputFormat::Json, u64::MAX, None),
+        |writer| {
+            transient.write_to(
+                writer,
+                &transient_path,
+                OutputFormat::Json,
+                &rspice_core::ResourceLimits::default(),
+                u64::MAX,
+                None,
+            )
+        },
         &fft_path,
         OutputFormat::Json,
         "tran-001",

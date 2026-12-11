@@ -224,7 +224,8 @@ fn ac_sensitivity_keeps_mathematical_absence_and_extreme_finite_projections() {
             document
         );
         assert!(matches!(
-            document.validate_with_abort(&ImmediateAbort),
+            document
+                .validate_with_limits_and_abort(&crate::ResourceLimits::default(), &ImmediateAbort),
             Err(ResultDocumentError::Aborted)
         ));
     }
