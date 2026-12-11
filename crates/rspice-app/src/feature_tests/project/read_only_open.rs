@@ -27,6 +27,18 @@ fn closed_project(label: &str) -> std::path::PathBuf {
     root
 }
 
+/// Why `command` is greyed, failing when it is not.
+fn greyed_for(
+    app: &RSpiceApp,
+    command: rspice_app_project::workbench::project::commands::ProjectCommand,
+) -> String {
+    use rspice_app_workbench::workbench::framework::command_registry::CommandAvailability;
+    match app.command_availability(command.key()) {
+        CommandAvailability::Disabled(reason) => reason.to_owned(),
+        other => panic!("{command:?} is greyed: {other:?}"),
+    }
+}
+
 /// What two frames of `app` paint: the first lays the notice out.
 fn shown(app: &mut RSpiceApp) -> egui::FullOutput {
     let ctx = offscreen();
@@ -67,6 +79,18 @@ fn a_project_in_a_folder_that_cannot_be_written_opens_read_only_and_says_why() {
         std::fs::canonicalize(&root).unwrap()
     );
     assert!(app.state.model.safe_mode.project_read_only());
+    // Save is greyed naming the folder it cannot write.
+    app.state.workbench.activate(Workspace::Design);
+    assert_eq!(
+        greyed_for(
+            &app,
+            rspice_app_project::workbench::project::commands::ProjectCommand::Save
+        ),
+        format!(
+            "the project is open read-only because its folder \u{201c}{}\u{201d} cannot be written",
+            folder.display()
+        )
+    );
 
     for workspace in [Workspace::Project, Workspace::Design, Workspace::Results] {
         app.state.workbench.activate(workspace);
@@ -250,6 +274,19 @@ fn a_second_window_is_told_who_has_the_project_and_opens_it_read_only() {
         (me.user.as_str(), me.machine.as_str())
     );
     assert!(holder.since_unix_ms > 0, "the holder says since when");
+    // Save is greyed naming who has the project open.
+    second.state.workbench.activate(Workspace::Design);
+    let greyed = greyed_for(
+        &second,
+        rspice_app_project::workbench::project::commands::ProjectCommand::Save,
+    );
+    assert!(
+        greyed.starts_with(&format!(
+            "the project is open read-only because {} has had it open since ",
+            holder.display_name()
+        )),
+        "{greyed}"
+    );
 
     let output = shown(&mut second);
     let text = painted(&output);

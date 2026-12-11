@@ -172,8 +172,7 @@ impl LocalSafeModeState {
                     .to_owned()
             }
             OpenedReadOnly::OpenElsewhere { holder: None } => {
-                "the project is open read-only because another RSpice window has it open"
-                    .to_owned()
+                "the project is open read-only because another RSpice window has it open".to_owned()
             }
         })
     }
