@@ -53,8 +53,12 @@ pub struct VdmosNoiseOperatingPoint {
 /// the simulator its dialect follows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum VdmosGminLoading {
-    /// Xyce, and the Xyce LEVEL=18 card: none.
+    /// Xyce's VDMOS card: none.
     None,
+    /// Xyce LEVEL=18: GMIN across D1 (N_DEV_VDMOS.C adds `gmin*D1vd` to
+    /// D1's current in every region), which its AC keeps. Its bulk
+    /// junctions carry their own GMIN in their law.
+    XyceLevel18,
     /// ngspice: GMIN across the body diode (vdmosload.c:834,
     /// `gd = gdb + CKTgmin`), whatever its saturation current.
     Ngspice,
@@ -78,7 +82,7 @@ impl VdmosGminLoading {
     fn loads_in(self, large_signal: bool) -> bool {
         match self {
             Self::None => false,
-            Self::Ngspice => true,
+            Self::Ngspice | Self::XyceLevel18 => true,
             Self::Qspice => large_signal,
         }
     }
@@ -240,6 +244,12 @@ pub struct Vdmos {
     pub xyce_drift_param_a: Value,
     /// Xyce drain-drift resistance slope (ohms/volt).
     pub xyce_drift_param_b: Value,
+    /// Xyce LEVEL=18's bulk-junction emission factor N2, which multiplies
+    /// the junction voltage over Vt.
+    xyce_bulk_n2: Value,
+    /// Xyce LEVEL=18's instance M, which scales its bulk junctions (and
+    /// their GMIN) but not D1.
+    xyce_parallel: Value,
     /// Xyce body-effect surface potential.
     pub xyce_phi: Value,
     /// Xyce body-effect square-root coefficient after geometry scaling.
@@ -503,6 +513,8 @@ impl Vdmos {
             xyce_max_drift_velocity: 4.0e4,
             xyce_drift_param_a: 0.08,
             xyce_drift_param_b: 0.013,
+            xyce_bulk_n2: 1.0,
+            xyce_parallel: 1.0,
             xyce_phi: 0.6,
             xyce_gammas: 0.5,
             xyce_gammal: 0.0,
@@ -650,7 +662,7 @@ impl Vdmos {
         let gmin = self.junction_gmin;
         match self.gmin_loading {
             VdmosGminLoading::None => (0.0, 0.0, 0.0),
-            VdmosGminLoading::Ngspice => (gmin, 0.0, 0.0),
+            VdmosGminLoading::Ngspice | VdmosGminLoading::XyceLevel18 => (gmin, 0.0, 0.0),
             VdmosGminLoading::Qspice => {
                 // QSPICE builds the body diode, and its GMIN, when IS or CJO
                 // is above zero: IS=0 alone shows 2.02·GMIN out of the drain
@@ -704,6 +716,16 @@ impl Vdmos {
             self.rg = 0.0;
             self.rd = 0.0;
             self.rs = 0.0;
+            // Xyce builds D1 on every LEVEL=18 card, from its own defaults
+            // (D1IS=1e-14, D1N=1, no breakdown), with GMIN across it. With
+            // the bulk-drain junction beside it, an off device draws
+            // 2.3876e-11 A out of a 10 V drain, and a drain at -0.8 V draws
+            // 0.434 A.
+            self.d1_current_enabled = true;
+            self.gmin_loading = VdmosGminLoading::XyceLevel18;
+            if let Some(&v) = params.get("N2") {
+                self.xyce_bulk_n2 = v;
+            }
         } else {
             // A `.model ... VDMOS` card takes its dialect's documented defaults
             // for omitted parameters rather than the convenience values used
@@ -1262,6 +1284,9 @@ impl Vdmos {
             }
         }
 
+        if self.xyce_level18 {
+            self.xyce_parallel = multiplier;
+        }
         if multiplier > 0.0 {
             self.kp *= multiplier;
             self.cgs0 *= multiplier;
@@ -1484,6 +1509,97 @@ impl Vdmos {
 
         let arg = (vt / ((2.0_f64).sqrt() * isat)).max(1.0);
         vt * arg.ln()
+    }
+
+    /// Xyce LEVEL=18's bulk saturation current at the device temperature:
+    /// `IS*exp(-Eg(T)/Vt + Eg(TNOM)/Vt(TNOM))` with the silicon gap
+    /// `1.16 - 7.02e-4*T^2/(T+1108)` (N_DEV_VDMOS.C, `tSatCur`).
+    fn xyce_level18_bulk_saturation_current(&self) -> Value {
+        let gap = |t: Value| 1.16 - 7.02e-4 * t * t / (t + 1108.0);
+        let temperature = self.d1_temperature_kelvin.max(1.0e-12);
+        let nominal = self.d1_tnom_kelvin.max(1.0e-12);
+        let vt = self.physical_constants.thermal_voltage(temperature);
+        let vt_nominal = self.physical_constants.thermal_voltage(nominal);
+        self.is * (gap(nominal) / vt_nominal - gap(temperature) / vt).exp()
+    }
+
+    /// Xyce LEVEL=18's bulk-source and bulk-drain junctions (N_DEV_VDMOS.C,
+    /// `cbs`/`cbd`): linear at `M*(IS*N2/Vt + GMIN)` in reverse, and forward
+    /// `M*IS*(exp(N2*V/Vt) - 1)` with GMIN in the conductance alone, the
+    /// exponent held at 100. `v` is the polarity-normalized bulk voltage;
+    /// the instance setup has already scaled IS by M.
+    fn xyce_level18_bulk_junction(&self, v: Value) -> (Value, Value) {
+        let vt = self.body_junction_thermal_voltage();
+        let isat = self.xyce_level18_bulk_saturation_current();
+        let gmin = self.xyce_parallel * self.junction_gmin;
+        let n2 = self.xyce_bulk_n2;
+        if v <= 0.0 {
+            let conductance = isat * n2 / vt + gmin;
+            (conductance * v, conductance)
+        } else {
+            let exponential = (n2 * v / vt).min(100.0).exp();
+            (
+                isat * (exponential - 1.0),
+                isat * n2 * exponential / vt + gmin,
+            )
+        }
+    }
+
+    /// Xyce LEVEL=18's bulk junctions as branches from the bulk: to the
+    /// source prime at `eval_vbs` and to the drain prime at `eval_vbs -
+    /// eval_vds`, each with its current and conductance. A junction whose
+    /// two nodes are one carries nothing.
+    fn xyce_level18_bulk_branches(
+        &self,
+        eval_vbs: Value,
+        eval_vds: Value,
+    ) -> [Option<(NodeId, NodeId, Value, Value, Value)>; 2] {
+        if !self.xyce_level18 {
+            return [None, None];
+        }
+        let b = self.bulk;
+        let p = self.polarity();
+        let branch = |node: NodeId, v: Value| {
+            (node != b).then(|| {
+                let (current, conductance) = self.xyce_level18_bulk_junction(p * v);
+                (b, node, p * current, conductance, v)
+            })
+        };
+        [
+            branch(self.source_int.unwrap_or(self.source), eval_vbs),
+            branch(self.drain_int.unwrap_or(self.drain), eval_vbs - eval_vds),
+        ]
+    }
+
+    /// Whether each junction of a LEVEL=18 card carries the current its
+    /// previous linearization predicted, as ngspice's DIOconvTest asks of a
+    /// diode. D1 holds its exponent at 120 and the bulk junctions theirs at
+    /// 100, so without voltage limiting an iterate can land hundreds of
+    /// volts past the hold and creep back one thermal voltage per step: the
+    /// voltage test accepts it while its current is wrong by orders of
+    /// magnitude. Xyce judges such an iterate on its residual and rejects it.
+    fn xyce_level18_junctions_converged(&self, criteria: NonlinearConvergenceCriteria) -> bool {
+        let agrees = |law: &dyn Fn(Value) -> (Value, Value), old: Value, new: Value| {
+            if !(old.is_finite() && new.is_finite()) {
+                return false;
+            }
+            let (old_current, old_conductance) = law(old);
+            let (current, _) = law(new);
+            let predicted = old_current + old_conductance * (new - old);
+            (current - predicted).abs()
+                <= criteria.rel * current.abs().max(predicted.abs()) + criteria.current_abs
+        };
+        let p = self.polarity();
+        let bulk = |v| self.xyce_level18_bulk_junction(v);
+        let d1 = |v| self.d1_current_and_conductance(v);
+        let vbd = |vbs: Value, vds: Value| p * (vbs - vds);
+        agrees(&d1, self.d1_vd_prev, self.d1_vd)
+            && agrees(&bulk, p * self.eval_vbs_prev, p * self.eval_vbs)
+            && agrees(
+                &bulk,
+                vbd(self.eval_vbs_prev, self.eval_vds_prev),
+                vbd(self.eval_vbs, self.eval_vds),
+            )
     }
 
     #[inline]
@@ -2648,17 +2764,13 @@ impl Vdmos {
         }
     }
 
-    /// DEVpnjlim on an ngspice card's body diode against the previous
-    /// iterate's junction voltage (vdmosload.c:786-800), mirrored about the
-    /// breakdown voltage when BV is given and the junction nears it. Before
-    /// the first iterate the junction sits at vcrit, where MODEINITJCT seeds
-    /// it. Xyce LEVEL=18 limits its bulk junction with the channel instead.
+    /// DEVpnjlim on the body diode against the previous iterate's junction
+    /// voltage (vdmosload.c:786-800, N_DEV_VDMOS.C:2888-2902 alike),
+    /// mirrored about the breakdown voltage when BV is given and the
+    /// junction nears it. Before the first iterate the junction sits at
+    /// vcrit, where MODEINITJCT seeds it.
     fn limited_d1_junction_voltage(&self, vd: Value) -> (Value, bool) {
-        if !self.voltage_limiting
-            || self.xyce_level18
-            || !self.d1_current_enabled
-            || !vd.is_finite()
-        {
+        if !self.voltage_limiting || !self.d1_current_enabled || !vd.is_finite() {
             return (vd, false);
         }
         let vt = self.d1_thermal_voltage();
@@ -3543,7 +3655,10 @@ impl NonlinearDevice for Vdmos {
         let vgs_tol = reltol * self.prev_vgs.abs().max(self.vgs_prev.abs()) + voltage_tol;
         let vds_tol = reltol * self.prev_vds.abs().max(self.vds_prev.abs()) + voltage_tol;
         let vbs_tol = reltol * self.prev_vbs.abs().max(self.vbs_prev.abs()) + voltage_tol;
-        vgs_diff < vgs_tol && vds_diff < vds_tol && vbs_diff < vbs_tol
+        vgs_diff < vgs_tol
+            && vds_diff < vds_tol
+            && vbs_diff < vbs_tol
+            && (!self.xyce_level18 || self.xyce_level18_junctions_converged(criteria))
     }
 }
 
@@ -3676,6 +3791,20 @@ impl Vdmos {
         }
 
         if let Some((pos, neg, conductance, ieq)) = self.d1_current_branch_terms_at(voltages) {
+            matrix.stamp(pos, pos, conductance);
+            matrix.stamp(pos, neg, -conductance);
+            matrix.stamp(neg, pos, -conductance);
+            matrix.stamp(neg, neg, conductance);
+            matrix.stamp_rhs(pos, -ieq);
+            matrix.stamp_rhs(neg, ieq);
+        }
+
+        for (pos, neg, current, conductance, v) in self
+            .xyce_level18_bulk_branches(eval_vbs, eval_vds)
+            .into_iter()
+            .flatten()
+        {
+            let ieq = current - conductance * v;
             matrix.stamp(pos, pos, conductance);
             matrix.stamp(pos, neg, -conductance);
             matrix.stamp(neg, pos, -conductance);
@@ -4242,8 +4371,10 @@ mod tests {
 
     /// QSPICE loads 2·GMIN from drain to source, GMIN across a body diode
     /// that conducts and GMIN/50 from the gate to the drain and to the
-    /// source; ngspice GMIN across its body diode alone; the Xyce dialect and
-    /// the Xyce LEVEL=18 card none.
+    /// source; ngspice GMIN across its body diode alone; the Xyce dialect
+    /// none; and the Xyce LEVEL=18 card GMIN across D1, beside the GMIN its
+    /// bulk-drain junction carries: with IS=D1IS=1e-20 an off device draws
+    /// 2·GMIN out of a 10 V drain in Xyce 7.10.
     #[test]
     fn each_dialect_loads_its_simulators_gmin_conductances() {
         let conductances = |dialect, params: &[(&str, Value)]| {
@@ -4272,7 +4403,7 @@ mod tests {
         assert_eq!(conductances(SpiceDialect::Xyce, &[]), (0.0, 0.0, 0.0));
         assert_eq!(
             conductances(SpiceDialect::BestAvailable, &[("LEVEL", 18.0)]),
-            (0.0, 0.0, 0.0)
+            (1.0e-9, 0.0, 0.0)
         );
     }
 

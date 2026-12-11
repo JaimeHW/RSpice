@@ -1544,6 +1544,83 @@ fn xyce_level18_series_resistances_default_to_zero_as_xyce_does() {
     );
 }
 
+/// Xyce loads a LEVEL=18 card's bulk-source and bulk-drain junctions
+/// (IS=1e-14, linear at M*(IS*N2/Vt + GMIN) in reverse) and its D1 body
+/// diode (D1IS=1e-14, GMIN across it, not scaled by M) on every card. The
+/// values are Xyce 7.10's.
+#[test]
+fn xyce_level18_loads_its_bulk_junctions_and_body_diode_as_xyce_does() {
+    let check = |deck: String, branch: &str, xyce: f64, tolerance: f64| {
+        let [got] = xyce_level18_currents(&deck, [branch]);
+        assert!(
+            (got - xyce).abs() <= tolerance,
+            "I({branch}) {got:.12e} vs Xyce {xyce:.12e}\n{deck}"
+        );
+    };
+    let off = |vd, instance, model| xyce_level18_bare_deck(vd, 0.0, None, instance, model);
+    // A drain below the source conducts through the bulk-drain junction and
+    // D1 together; M scales the junction and not D1. The milliampere points
+    // agree to within Newton's 1e-12 A ABSTOL.
+    check(off(-0.8, "", ""), "vd", 4.344_318_562_953_419e-1, 1e-10);
+    check(off(-0.7, "", ""), "vd", 1.125_229_984_440_544_5e-2, 1e-12);
+    check(off(-0.6, "", ""), "vd", 2.375_512_732_481_249_4e-4, 1e-12);
+    check(off(-0.8, "M=2", ""), "vd", 5.208_221_227_253_373e-1, 1e-10);
+    check(off(-0.6, "M=2", ""), "vd", 3.562_179_348_575_622e-4, 1e-12);
+    // N2 is the bulk junctions' emission coefficient.
+    let n2 = "IS=1e-12 D1IS=1e-20 N2=2";
+    check(off(-0.4, "", n2), "vd", 6.087_831_414_210_44e-1, 1e-10);
+    check(off(-0.2, "", n2), "vd", 5.206_237_724_614_276e-6, 1e-12);
+    // An off device leaks through the reverse bulk-drain junction and D1's
+    // GMIN. The currents agree to the 5e-14 A that rounding on the 0.08 ohm
+    // drift branch leaves at 10 V: with IS=D1IS=1e-20 and GMIN=1e-20 Xyce
+    // draws -4.1e-18 A and RSpice -4.3e-14 A at every drain voltage.
+    check(off(10.0, "", ""), "vd", -2.387_635_045_916_864_5e-11, 5e-14);
+    check(
+        off(10.0, "M=2", ""),
+        "vd",
+        -3.774_270_171_784_470_5e-11,
+        5e-14,
+    );
+    // A biased bulk draws its junctions' currents through its own source.
+    let biased = |vd, vg, vb| xyce_level18_bare_deck(vd, vg, Some(vb), "", "");
+    check(
+        biased(5.0, 0.0, -1.0),
+        "vd",
+        -1.332_981_214_629_903e-11,
+        5e-14,
+    );
+    check(
+        biased(5.0, 0.0, -1.0),
+        "vb",
+        9.706_445_080_437_045e-12,
+        1e-20,
+    );
+    check(
+        biased(5.0, 0.0, 0.55),
+        "vd",
+        -1.118_052_614_376_454_7e-11,
+        5e-14,
+    );
+    check(
+        biased(5.0, 0.0, 0.55),
+        "vb",
+        -1.718_856_828_894_541_4e-5,
+        1e-17,
+    );
+    check(
+        biased(10.0, 4.5, -1.0),
+        "vd",
+        -5.159_055_673_010_903e-1,
+        1e-8,
+    );
+    check(
+        biased(10.0, 4.5, -1.0),
+        "vb",
+        1.658_200_390_113_622e-11,
+        1e-18,
+    );
+}
+
 #[test]
 fn xyce_level18_vdmos_d1is_dc_current_matches_xyce_gold() {
     // Custom Xyce 7.10 LEVEL=18 oracle. The channel and bulk diodes are off;
