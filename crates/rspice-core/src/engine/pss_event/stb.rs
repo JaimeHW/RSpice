@@ -146,11 +146,14 @@ impl Engine {
             orbit
                 .forced_period(&start, z, mesh, retained)?
                 .ok_or_else(|| {
-                    SimulationError::Circuit(
+                    small_signal_refusal(
+                        AnalysisKind::Stb,
+                        SMALL_SIGNAL_MESH_UNCERTIFIED,
                         "The loop gain could not be followed through this period's switch \
                          changes on the PSS's time steps. Tighten the relative tolerance \
                          (reltol), then run the PSS and the loop-gain analysis again."
                             .to_owned(),
+                        None,
                     )
                 })
         };
