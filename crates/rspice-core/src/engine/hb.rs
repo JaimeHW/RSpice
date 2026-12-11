@@ -1256,6 +1256,33 @@ struct HbSourceSpectrum {
     harmonics: Vec<(usize, Value, Value)>,
 }
 
+/// What a harmonic-balance solve that did not settle tried, and what to
+/// change. The solver enters Newton's method from the start `strategy`
+/// chose, then walks its continuation ladder (`solve_newton_orbit`): GMIN
+/// stepping down to none, source stepping from zero, and pseudo-transient
+/// conductance continuation.
+fn hb_convergence_account(strategy: HbInitialStateStrategy) -> String {
+    let start = match strategy {
+        HbInitialStateStrategy::DefaultDcSeed | HbInitialStateStrategy::DcOperatingPoint => {
+            "the DC operating point"
+        }
+        HbInitialStateStrategy::Direct => "zero",
+        HbInitialStateStrategy::TransientAssisted => "a one-period transient",
+    };
+    let advice = if strategy == HbInitialStateStrategy::TransientAssisted {
+        "Raise MAXITER= on the .HB card, or give it more harmonics with HARMS= if the \
+         waveforms have sharp edges"
+    } else {
+        "Start from a one-period transient with .OPTIONS HBINT TAHB=1, or raise MAXITER= on \
+         the .HB card"
+    };
+    format!(
+        "harmonic balance started Newton's method from {start}, then retried it with extra \
+         conductance to ground, with every source ramped up from zero, and with \
+         pseudo-transient damping, and none of these settled. {advice}."
+    )
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum HbInitialStateStrategy {
     /// Historical RSpice behavior for an omitted Xyce package: use the HB
@@ -2459,14 +2486,10 @@ impl Engine {
                 )?;
             }
             solved.map_err(|e| match e {
-                crate::analysis::HbError::ConvergenceFailed {
-                    iterations,
-                    residual,
-                } => HbError::ConvergenceFailed {
-                    iterations,
-                    residual,
+                crate::analysis::HbError::ConvergenceFailed { iterations, .. } => {
+                    SimulationError::ConvergenceFailed(iterations)
+                        .with_convergence_context(&hb_convergence_account(initial_state_strategy))
                 }
-                .into(),
                 crate::analysis::HbError::SwitchesToggle {
                     switches,
                     sample_points,
@@ -2977,6 +3000,33 @@ mod tests {
                 "{dialect:?}"
             );
         }
+    }
+
+    /// A solve that does not settle says what harmonic balance tried and
+    /// what to change, still as a convergence failure with its count.
+    #[test]
+    fn a_solve_that_does_not_settle_names_what_it_tried_and_what_to_change() {
+        let deck = Netlist::parse(
+            "rectifier\nVs s 0 SIN(0 5 1meg)\nD1 s c dmod\nC1 c 0 1n\nR1 c 0 1k\n\
+             .model dmod D(Is=1e-14)\n.end\n",
+        )
+        .unwrap();
+        let mut config = HbConfig::new(1.0e6).with_harmonics(8);
+        config.max_iterations = 1;
+        let error = Engine::new(SimulationConfig::default())
+            .run_hb(&deck, config)
+            .expect_err("one Newton iteration does not settle a rectifier");
+        let SimulationError::MixedConvergenceFailed { context, .. } = &error else {
+            panic!("a convergence failure with its account: {error}");
+        };
+        assert!(
+            context.starts_with(
+                "harmonic balance started Newton's method from the DC operating point"
+            ),
+            "{error}"
+        );
+        assert!(context.contains(".OPTIONS HBINT TAHB=1"), "{error}");
+        assert!(context.contains("MAXITER="), "{error}");
     }
 
     #[test]
