@@ -5,11 +5,13 @@
 //! (`IN+ IN- VCC VEE OUT`) and in the comment block above the definition
 //! (`* Node assignments`, `* CONNECTIONS:`, `* pin order:`). A role is taken
 //! from the name when the name says one, and from the comment otherwise. A
-//! pin neither names is bidirectional, which places it as before.
+//! pin neither names is bidirectional, which places it as before. A foundry
+//! transistor's four pins, `d g s b`, are read as a set: a drain, a gate, a
+//! source and a bulk, each once.
 
 use rspice_design_model::port::{PinRole, PortDirection};
 
-use crate::symbol_generation::{InterfacePin, PinMark};
+use crate::symbol_generation::{Channel, InterfacePin, PinMark};
 
 /// Comment headings that introduce a vendor pin-order list.
 const PIN_ORDER_HEADINGS: &[&str] = &[
@@ -25,6 +27,9 @@ const PIN_ORDER_HEADINGS: &[&str] = &[
 /// Roles for `pins`, in interface order, from their names and the comment
 /// paragraph the parser attached to the definition.
 pub fn infer_pin_roles(pins: &[String], description: Option<&str>) -> Vec<PinRole> {
+    if let Some(roles) = transistor_roles(pins) {
+        return roles;
+    }
     let listed = description.and_then(|text| pin_order_roles(text, pins.len()));
     pins.iter()
         .enumerate()
@@ -34,6 +39,53 @@ pub fn infer_pin_roles(pins: &[String], description: Option<&str>) -> Vec<PinRol
                 .unwrap_or(PinRole::Bidirectional)
         })
         .collect()
+}
+
+/// The names a transistor's pins go by, by role, in the tables' spelling.
+const TRANSISTOR_PINS: [(PinRole, &[&str]); 4] = [
+    (PinRole::Drain, &["D", "DRAIN"]),
+    (PinRole::Gate, &["G", "GATE"]),
+    (PinRole::Source, &["S", "SOURCE"]),
+    (PinRole::Bulk, &["B", "BULK", "BODY", "SUB"]),
+];
+
+/// The roles of four pins named a drain, a gate, a source and a bulk, each
+/// once and in any order: a foundry transistor's `d g s b`. A single `D` or
+/// `S` says nothing alone, being a flip-flop's data input or a set input as
+/// often as a drain or a source.
+fn transistor_roles(pins: &[String]) -> Option<Vec<PinRole>> {
+    if pins.len() != TRANSISTOR_PINS.len() {
+        return None;
+    }
+    let roles = pins
+        .iter()
+        .map(|pin| {
+            let compact = compact_name(pin);
+            TRANSISTOR_PINS
+                .iter()
+                .find(|(_, names)| names.contains(&compact.as_str()))
+                .map(|(role, _)| *role)
+        })
+        .collect::<Option<Vec<_>>>()?;
+    TRANSISTOR_PINS
+        .iter()
+        .all(|(role, _)| roles.iter().filter(|named| *named == role).count() == 1)
+        .then_some(roles)
+}
+
+/// The channel a transistor's name states: P for a name holding `pmos`,
+/// `pfet` or `pch`, as GF180's `pmos_3p3`, SKY130's
+/// `sky130_fd_pr__pfet_01v8` and IHP's `sg13_lv_pmos` do; N otherwise.
+pub fn transistor_channel(name: &str) -> Channel {
+    let lower = name.to_ascii_lowercase();
+    if ["pmos", "pfet", "pch"]
+        .iter()
+        .any(|word| lower.contains(word))
+    {
+        Channel::P
+    } else {
+        Channel::N
+    }
 }
 
 /// The roles a vendor pin-order list states, when it states one for every
@@ -289,6 +341,45 @@ mod tests {
             Some("pin order: IN+ IN- OUT"),
         );
         assert!(roles.iter().all(|role| *role == PinRole::Bidirectional));
+    }
+
+    #[test]
+    fn a_foundry_transistors_pins_are_a_drain_a_gate_a_source_and_a_bulk() {
+        let transistor = [PinRole::Drain, PinRole::Gate, PinRole::Source, PinRole::Bulk];
+        assert_eq!(infer_pin_roles(&pins(&["d", "g", "s", "b"]), None), transistor);
+        assert_eq!(
+            infer_pin_roles(&pins(&["DRAIN", "GATE", "SOURCE", "BODY"]), None),
+            transistor
+        );
+        assert_eq!(
+            infer_pin_roles(&pins(&["g", "d", "b", "s"]), None),
+            [PinRole::Gate, PinRole::Drain, PinRole::Bulk, PinRole::Source]
+        );
+    }
+
+    #[test]
+    fn a_drain_or_a_source_name_alone_states_no_role() {
+        // A flip-flop's data, set and clock inputs and its output.
+        let roles = infer_pin_roles(&pins(&["D", "S", "CLK", "Q"]), None);
+        assert!(
+            !roles
+                .iter()
+                .any(|role| matches!(role, PinRole::Drain | PinRole::Source)),
+            "{roles:?}"
+        );
+        // Two drains are not a transistor.
+        let roles = infer_pin_roles(&pins(&["d", "d", "s", "b"]), None);
+        assert!(!roles.contains(&PinRole::Gate), "{roles:?}");
+    }
+
+    #[test]
+    fn a_transistors_name_states_its_channel() {
+        for name in ["pmos_3p3_sab", "sky130_fd_pr__pfet_01v8_lvt", "sg13_lv_pmos", "PCH_CORE"] {
+            assert_eq!(transistor_channel(name), Channel::P, "{name}");
+        }
+        for name in ["nmos_3p3", "sky130_fd_pr__nfet_01v8", "sg13_hv_nmos", "core"] {
+            assert_eq!(transistor_channel(name), Channel::N, "{name}");
+        }
     }
 
     #[test]

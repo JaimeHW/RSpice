@@ -117,7 +117,7 @@ impl<'a, S: AsRef<SchematicDocument>> SymbolResolver<'a, S> {
                         |_| None,
                     )
                 }
-                _ => SymbolDocument::generated_from_interface(ports, roles),
+                _ => SymbolDocument::generated_for_cell(ports, roles, cell_name),
             };
             return Some(ResolvedCellSymbol::from_authored_document(document, ports));
         }
@@ -146,7 +146,7 @@ impl<'a, S: AsRef<SchematicDocument>> SymbolResolver<'a, S> {
                 ResolvedCellSymbol::from_generated_interface(&ports, roles)
             } else {
                 ResolvedCellSymbol::from_authored_document(
-                    SymbolDocument::generated_from_interface(&ports, roles),
+                    SymbolDocument::generated_for_cell(&ports, roles, cell_name),
                     &ports,
                 )
             }

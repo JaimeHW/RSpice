@@ -322,6 +322,26 @@ fn role_pin(role: PinRole, index: usize) -> (SymbolElectricalType, PortDirection
                 SymbolPinSide::Right
             },
         ),
+        PinRole::Gate => (
+            SymbolElectricalType::Analog,
+            PortDirection::In,
+            SymbolPinSide::Left,
+        ),
+        PinRole::Drain => (
+            SymbolElectricalType::Analog,
+            PortDirection::InOut,
+            SymbolPinSide::Top,
+        ),
+        PinRole::Source => (
+            SymbolElectricalType::Analog,
+            PortDirection::InOut,
+            SymbolPinSide::Bottom,
+        ),
+        PinRole::Bulk => (
+            SymbolElectricalType::Analog,
+            PortDirection::InOut,
+            SymbolPinSide::Right,
+        ),
     }
 }
 

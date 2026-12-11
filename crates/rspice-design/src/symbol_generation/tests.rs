@@ -577,3 +577,93 @@ fn other_role_sets_draw_the_block_with_the_positive_rail_on_top() {
         generate_symbol(&ports)
     );
 }
+
+/// A foundry transistor's `d g s b`, each pin's role read as a set.
+fn transistor(names: [&str; 4]) -> (Vec<PortSpec>, Vec<PinRole>) {
+    let ports = names
+        .iter()
+        .map(|name| spec(name, PortDirection::InOut))
+        .collect();
+    let roles =
+        crate::pin_roles::infer_pin_roles(&names.map(str::to_owned), None);
+    (ports, roles)
+}
+
+#[test]
+fn a_transistors_pins_draw_the_mosfet_where_the_built_in_transistors_put_them() {
+    let (ports, roles) = transistor(["d", "g", "s", "b"]);
+    let symbol = generate_cell_symbol(&ports, &roles, "nmos_3p3_sab");
+    assert_eq!(symbol.body, GeneratedBody::Mosfet(Channel::N));
+    assert_eq!(symbol.dimensions(), (40, 80));
+    assert_eq!(offset_of(&symbol, "d"), Point::new(20, -40));
+    assert_eq!(offset_of(&symbol, "g"), Point::new(-20, 0));
+    assert_eq!(offset_of(&symbol, "s"), Point::new(20, 40));
+    assert_eq!(offset_of(&symbol, "b"), Point::new(20, 0));
+    assert_eq!(side_of(&symbol, "d"), SymbolPinSide::Top);
+    assert_eq!(side_of(&symbol, "b"), SymbolPinSide::Right);
+    assert!(symbol.labels.iter().all(|label| *label == PinLabel::Hidden));
+    // Terminal N is still port N, whatever order the subcircuit lists them.
+    let (ports, roles) = transistor(["g", "s", "d", "b"]);
+    let reordered = generate_cell_symbol(&ports, &roles, "nmos_3p3");
+    assert_eq!(
+        reordered
+            .pins
+            .iter()
+            .map(|pin| pin.name.as_str())
+            .collect::<Vec<_>>(),
+        ["g", "s", "d", "b"]
+    );
+    assert_eq!(offset_of(&reordered, "d"), Point::new(20, -40));
+}
+
+#[test]
+fn the_bulk_arrow_points_in_for_n_and_out_for_p() {
+    let (ports, roles) = transistor(["d", "g", "s", "b"]);
+    let arrow = |cell: &str| {
+        generate_cell_symbol(&ports, &roles, cell)
+            .body_outline()
+            .into_iter()
+            .find(|(_, closed)| *closed)
+            .map(|(points, _)| points)
+            .expect("the arrow")
+    };
+    let n = arrow("sky130_fd_pr__nfet_01v8");
+    let p = arrow("sky130_fd_pr__pfet_01v8");
+    // The tip is the point nearest the channel for N and farthest for P.
+    let tip = |points: &[Point]| points.iter().map(|point| point.x).min();
+    assert_eq!(tip(&n), Some(-2));
+    assert_eq!(tip(&p), Some(1));
+    let document = crate::symbol::SymbolDocument::from_generated(generate_cell_symbol(
+        &ports,
+        &roles,
+        "sg13_lv_pmos",
+    ));
+    assert!(
+        document.body.iter().any(|shape| matches!(
+            shape,
+            SymbolShape::Polyline { closed: true, style, .. } if style.fill == SymbolFill::Solid
+        )),
+        "the arrow is filled"
+    );
+}
+
+#[test]
+fn only_a_drain_a_gate_a_source_and_a_bulk_draw_the_mosfet() {
+    let roles = [
+        PinRole::NonInvertingInput,
+        PinRole::InvertingInput,
+        PinRole::Output,
+        PinRole::PositiveSupply,
+        PinRole::NegativeSupply,
+    ];
+    assert_eq!(generate_transistor(&ota_ports(), &roles, Channel::N), None);
+    let (ports, _) = transistor(["d", "g", "s", "b"]);
+    let doubled = [PinRole::Drain, PinRole::Drain, PinRole::Source, PinRole::Bulk];
+    assert_eq!(generate_transistor(&ports, &doubled, Channel::N), None);
+    // A flip-flop's D, S, CLK and Q is a block.
+    let (ports, roles) = transistor(["D", "S", "CLK", "Q"]);
+    assert_eq!(
+        generate_cell_symbol(&ports, &roles, "dff_nmos").body,
+        GeneratedBody::Block
+    );
+}

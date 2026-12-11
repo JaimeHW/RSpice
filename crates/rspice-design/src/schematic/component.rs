@@ -361,13 +361,18 @@ impl LibraryCellInstance {
 
     /// The block an instance of this binding draws for `ports`: the one the
     /// catalog sets, otherwise the symbol the generation rules give the
-    /// interface and its roles.
+    /// interface and its roles, a transistor drawn by the channel its cell's
+    /// name states.
     pub fn generated_block(
         &self,
         ports: &[super::port::PortSpec],
     ) -> crate::symbol_generation::GeneratedSymbol {
         self.catalog_block(ports).unwrap_or_else(|| {
-            crate::symbol_generation::generate_symbol_with_roles(ports, self.interface_roles())
+            crate::symbol_generation::generate_cell_symbol(
+                ports,
+                self.interface_roles(),
+                &self.cell,
+            )
         })
     }
 

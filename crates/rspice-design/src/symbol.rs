@@ -1015,6 +1015,14 @@ impl SymbolDocument {
         Self::from_generated(generate_symbol_with_roles(ports, roles))
     }
 
+    /// The generated document for cell `cell_name`'s interface: a
+    /// transistor's pin set draws the MOSFET of the channel its name states.
+    pub fn generated_for_cell(ports: &[PortSpec], roles: &[PinRole], cell_name: &str) -> Self {
+        Self::from_generated(crate::symbol_generation::generate_cell_symbol(
+            ports, roles, cell_name,
+        ))
+    }
+
     /// The document of a generated symbol, pins on the edges it assigns and
     /// lettered as it says.
     pub fn from_generated(generated: GeneratedSymbol) -> Self {

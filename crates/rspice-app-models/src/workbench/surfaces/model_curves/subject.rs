@@ -303,7 +303,13 @@ pub(super) fn op_amp_pins(
             PinRole::PositiveSupply => Some(Terminal::PositiveSupply),
             PinRole::NegativeSupply => Some(Terminal::NegativeSupply),
             PinRole::Output => Some(Terminal::Output),
-            PinRole::Input | PinRole::Ground | PinRole::Bidirectional => None,
+            PinRole::Input
+            | PinRole::Ground
+            | PinRole::Bidirectional
+            | PinRole::Drain
+            | PinRole::Gate
+            | PinRole::Source
+            | PinRole::Bulk => None,
         })
         .collect::<Vec<_>>();
     let named = |terminal: Terminal| pins.iter().filter(|pin| **pin == Some(terminal)).count() == 1;

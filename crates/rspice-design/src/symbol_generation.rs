@@ -5,7 +5,8 @@
 //! electrical role — inputs on the left edge, outputs and bidirectional pins
 //! on the right, positive supplies on top, negative supplies and grounds
 //! below, a thermal node on the bottom edge right of the rails. An amplifier
-//! pin set draws the amplifier triangle. Every pin sits on the routing grid,
+//! pin set draws the amplifier triangle, and a transistor's drain, gate,
+//! source and bulk draw the four-terminal MOSFET. Every pin sits on the routing grid,
 //! and the pin sequence stays in interface order so terminal index N is
 //! always `.SUBCKT` port N.
 //!
@@ -17,7 +18,9 @@
 //! is published here, so the canvas and the printed sheet cannot drift
 //! apart.
 
-use rspice_design_model::symbol_geometry::{SymbolShape, rectangle_corners};
+use rspice_design_model::symbol_geometry::{
+    SymbolFill, SymbolShape, SymbolStyle, rectangle_corners,
+};
 use rspice_design_model::symbol_pin::SymbolPinSide;
 
 use rspice_design_model::Point;
@@ -126,12 +129,13 @@ impl InterfacePin {
             return SymbolPinSide::Bottom;
         }
         match self.role {
-            PinRole::NonInvertingInput | PinRole::InvertingInput | PinRole::Input => {
-                SymbolPinSide::Left
-            }
-            PinRole::Output | PinRole::Bidirectional => SymbolPinSide::Right,
-            PinRole::PositiveSupply => SymbolPinSide::Top,
-            PinRole::NegativeSupply | PinRole::Ground => SymbolPinSide::Bottom,
+            PinRole::NonInvertingInput
+            | PinRole::InvertingInput
+            | PinRole::Input
+            | PinRole::Gate => SymbolPinSide::Left,
+            PinRole::Output | PinRole::Bidirectional | PinRole::Bulk => SymbolPinSide::Right,
+            PinRole::PositiveSupply | PinRole::Drain => SymbolPinSide::Top,
+            PinRole::NegativeSupply | PinRole::Ground | PinRole::Source => SymbolPinSide::Bottom,
         }
     }
 
@@ -178,6 +182,17 @@ pub enum GeneratedBody {
     /// lower left, output at the apex, positive supply on top and negative
     /// supply or ground below.
     Amplifier,
+    /// The four-terminal MOSFET: gate on the left, drain on top, source
+    /// below and bulk on the right, the bulk arrow pointing in for an N
+    /// channel and out for a P channel.
+    Mosfet(Channel),
+}
+
+/// A transistor's channel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Channel {
+    N,
+    P,
 }
 
 /// A complete generated symbol: pins plus body extents.
@@ -252,6 +267,11 @@ impl GeneratedSymbol {
         let mut outline = match self.body {
             GeneratedBody::Block => vec![(rectangle_corners(min, max).to_vec(), true)],
             GeneratedBody::Amplifier => amplifier_outline(&self.pins, min, max),
+            GeneratedBody::Mosfet(channel) => mosfet_strokes()
+                .into_iter()
+                .map(|points| (points, false))
+                .chain([(mosfet_arrow(channel).to_vec(), true)])
+                .collect(),
         };
         outline.extend(self.mark_outlines(clock_wedges));
         outline
@@ -274,6 +294,22 @@ impl GeneratedSymbol {
                     closed,
                     style: Default::default(),
                 })
+                .collect(),
+            GeneratedBody::Mosfet(channel) => mosfet_strokes()
+                .into_iter()
+                .map(|points| SymbolShape::Polyline {
+                    points,
+                    closed: false,
+                    style: Default::default(),
+                })
+                .chain([SymbolShape::Polyline {
+                    points: mosfet_arrow(channel).to_vec(),
+                    closed: true,
+                    style: SymbolStyle {
+                        fill: SymbolFill::Solid,
+                        ..Default::default()
+                    },
+                }])
                 .collect(),
         };
         body.into_iter()
@@ -511,6 +547,92 @@ fn generate_amplifier(ports: &[PortSpec], pins: &AmplifierPins) -> GeneratedSymb
         labels: vec![PinLabel::Hidden; ports.len()],
         marks: vec![PinMark::Plain; ports.len()],
     }
+}
+
+/// Full width and height of the MOSFET template: the house four-terminal
+/// MOSFET's 40 by 80, terminals at the drawing's edges.
+const MOSFET_WIDTH: i32 = 40;
+const MOSFET_HEIGHT: i32 = 80;
+
+/// The MOSFET's strokes, the house four-terminal drawing's: the gate lead
+/// and plate, the channel broken in three for an enhancement device, and
+/// the drain, source and bulk leads meeting it.
+fn mosfet_strokes() -> Vec<Vec<Point>> {
+    let points = |list: &[(i32, i32)]| list.iter().map(|&(x, y)| Point::new(x, y)).collect();
+    vec![
+        points(&[(-20, 0), (-7, 0)]),
+        points(&[(-7, -28), (-7, 28)]),
+        points(&[(-3, -28), (-3, -10)]),
+        points(&[(-3, -4), (-3, 4)]),
+        points(&[(-3, 10), (-3, 28)]),
+        points(&[(20, -40), (20, -28), (-3, -28)]),
+        points(&[(20, 40), (20, 28), (-3, 28)]),
+        points(&[(20, 0), (-3, 0)]),
+    ]
+}
+
+/// The bulk arrow: pointing into the channel for N, out of it for P.
+fn mosfet_arrow(channel: Channel) -> [Point; 3] {
+    match channel {
+        Channel::N => [Point::new(-2, 0), Point::new(5, -3), Point::new(5, 3)],
+        Channel::P => [Point::new(8, 0), Point::new(1, -3), Point::new(1, 3)],
+    }
+}
+
+/// Whether `roles` are a transistor's pin set: a drain, a gate, a source and
+/// a bulk, each once, the set a generated symbol draws as the MOSFET.
+pub fn is_transistor_pin_set(roles: &[PinRole]) -> bool {
+    let transistor = [PinRole::Drain, PinRole::Gate, PinRole::Source, PinRole::Bulk];
+    roles.len() == transistor.len()
+        && transistor
+            .iter()
+            .all(|role| roles.iter().filter(|named| *named == role).count() == 1)
+}
+
+/// The four-terminal MOSFET of `channel` for `ports` whose `roles` are a
+/// transistor's pin set, or `None` when they are not. Its drawing names
+/// every pin, so none is lettered: the gate is on the left, the drain on
+/// top, the source below and the bulk on the right, where the house MOSFET
+/// and the built-in transistors put them.
+pub fn generate_transistor(
+    ports: &[PortSpec],
+    roles: &[PinRole],
+    channel: Channel,
+) -> Option<GeneratedSymbol> {
+    if ports.len() != roles.len() || !is_transistor_pin_set(roles) {
+        return None;
+    }
+    let (half_width, half_height) = (MOSFET_WIDTH / 2, MOSFET_HEIGHT / 2);
+    let pins = ports
+        .iter()
+        .zip(roles)
+        .map(|(port, role)| {
+            let (side, offset) = match role {
+                PinRole::Drain => (SymbolPinSide::Top, Point::new(half_width, -half_height)),
+                PinRole::Gate => (SymbolPinSide::Left, Point::new(-half_width, 0)),
+                PinRole::Source => (SymbolPinSide::Bottom, Point::new(half_width, half_height)),
+                _ => (SymbolPinSide::Right, Point::new(half_width, 0)),
+            };
+            GeneratedPin {
+                name: port.name.clone(),
+                direction: port.direction,
+                side,
+                offset,
+            }
+        })
+        .collect();
+    Some(GeneratedSymbol {
+        pins,
+        width: MOSFET_WIDTH,
+        height: MOSFET_HEIGHT,
+        body: GeneratedBody::Mosfet(channel),
+        body_extent: (
+            Point::new(-half_width, -half_height),
+            Point::new(half_width, half_height),
+        ),
+        labels: vec![PinLabel::Hidden; ports.len()],
+        marks: vec![PinMark::Plain; ports.len()],
+    })
 }
 
 /// Half-width of the body drawn inside a block of the given full width.
@@ -755,6 +877,15 @@ pub fn generate_symbol_with_roles(ports: &[PortSpec], roles: &[PinRole]) -> Gene
             .collect()
     };
     generate_interface_symbol(ports, &pins)
+}
+
+/// Generate the symbol for cell `cell_name`'s interface whose pin roles are
+/// known: a transistor's drain, gate, source and bulk draw the MOSFET of the
+/// channel the cell's name states, and any other set is drawn as
+/// [`generate_symbol_with_roles`] draws it.
+pub fn generate_cell_symbol(ports: &[PortSpec], roles: &[PinRole], cell_name: &str) -> GeneratedSymbol {
+    generate_transistor(ports, roles, crate::pin_roles::transistor_channel(cell_name))
+        .unwrap_or_else(|| generate_symbol_with_roles(ports, roles))
 }
 
 /// Generate the symbol for an interface whose pins are described, parallel

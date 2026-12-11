@@ -56,6 +56,14 @@ pub enum PinRole {
     PositiveSupply,
     NegativeSupply,
     Ground,
+    /// A transistor's drain.
+    Drain,
+    /// A transistor's gate.
+    Gate,
+    /// A transistor's source.
+    Source,
+    /// A transistor's bulk (body).
+    Bulk,
     /// Bidirectional or not recognized.
     Bidirectional,
 }
@@ -64,10 +72,12 @@ impl PinRole {
     /// The direction a generated symbol places this role by.
     pub const fn direction(self) -> PortDirection {
         match self {
-            Self::NonInvertingInput | Self::InvertingInput | Self::Input => PortDirection::In,
+            Self::NonInvertingInput | Self::InvertingInput | Self::Input | Self::Gate => {
+                PortDirection::In
+            }
             Self::Output => PortDirection::Out,
             Self::PositiveSupply | Self::NegativeSupply | Self::Ground => PortDirection::Supply,
-            Self::Bidirectional => PortDirection::InOut,
+            Self::Drain | Self::Source | Self::Bulk | Self::Bidirectional => PortDirection::InOut,
         }
     }
 }
@@ -108,5 +118,13 @@ mod tests {
         assert_eq!(PortDirection::parse("OUTPUT"), PortDirection::Out);
         assert_eq!(PortDirection::parse("power"), PortDirection::Supply);
         assert_eq!(PortDirection::parse("weird"), PortDirection::InOut);
+    }
+
+    #[test]
+    fn a_transistors_gate_is_driven_and_its_channel_pins_are_bidirectional() {
+        assert_eq!(PinRole::Gate.direction(), PortDirection::In);
+        for role in [PinRole::Drain, PinRole::Source, PinRole::Bulk] {
+            assert_eq!(role.direction(), PortDirection::InOut, "{role:?}");
+        }
     }
 }
