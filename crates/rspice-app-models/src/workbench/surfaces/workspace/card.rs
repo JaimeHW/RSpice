@@ -78,16 +78,19 @@ pub(crate) struct ReadCard {
 }
 
 /// Read `text`, a `.model` card or a `.subckt` block's `PARAMS:`, as the
-/// table shows it.
+/// table shows it. A subcircuit's parameters are on its first line and the
+/// `+` lines that continue it.
 pub(crate) fn read_card(text: &str, subcircuit: bool) -> ReadCard {
     let mut card = ReadCard::default();
+    let mut header = true;
     for (line, source) in text.lines().enumerate() {
+        header &= line == 0 || source.trim_start().starts_with('+');
         let code = if source.trim_start().starts_with('*') {
             ""
         } else {
             source.split(';').next().unwrap_or_default()
         };
-        let code = if subcircuit && line > 0 {
+        let code = if subcircuit && !header {
             ""
         } else if line == 0 && !subcircuit {
             // `.model NAME TYPE(`: the type is the third word.
@@ -414,5 +417,19 @@ mod tests {
         assert_eq!(read_number("4n"), Some(4e-9));
         assert_eq!(read_number("1meg"), Some(1e6));
         assert_eq!(read_number("2.5.2n"), None);
+    }
+
+    #[test]
+    fn a_subcircuit_reads_the_parameters_on_the_lines_continuing_its_first() {
+        let card = read_card(
+            ".subckt AMP IN OUT\n+ GAIN=10 GBW=1meg\n+ VOS=0\nE1 OUT 0 IN 0 {GAIN}\n.ends AMP\n",
+            true,
+        );
+        let names = card
+            .written
+            .iter()
+            .map(|written| (written.name.as_str(), written.line))
+            .collect::<Vec<_>>();
+        assert_eq!(names, [("GAIN", 1), ("GBW", 1), ("VOS", 2)]);
     }
 }
