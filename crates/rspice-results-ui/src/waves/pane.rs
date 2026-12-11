@@ -1664,7 +1664,13 @@ pub fn show_plot<'a>(
                     .filter_map(|index| model.traces.get(*index)),
             )
     };
+    // A refusal said beside the pointer stands where the readout would: the
+    // readout yields until the reader moves on.
+    let refused = super::pointer::refusal_shown(ui.ctx());
     let readout = |x: f64| -> Vec<(String, String)> {
+        if refused {
+            return Vec::new();
+        }
         let mut rows = vec![(
             model.x_label().to_owned(),
             model.format_x(x, significant_digits, quantity_policy),

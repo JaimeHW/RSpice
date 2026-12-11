@@ -8,7 +8,7 @@ use super::readout::with_readout;
 use crate::ui::tokens::Tokens;
 use crate::workbench::documents::result_document::{ResultsParts, ResultsReads};
 use rspice_results_ui::waves::StripModel;
-use rspice_results_ui::waves::pointer::{self, AtPointer};
+use rspice_results_ui::waves::pointer::{self, AtPointer, refusal_id};
 use rspice_ui_kit::plot::CursorId;
 use rspice_ui_kit::widgets::PointerRefusal;
 
@@ -28,11 +28,6 @@ pub(crate) enum RefusalPlace {
 pub(crate) struct RaisedRefusal {
     pub(crate) reason: String,
     pub(crate) place: RefusalPlace,
-}
-
-/// The id the Waves stack keeps its refusal under.
-pub(crate) fn refusal_id() -> egui::Id {
-    egui::Id::new("rspice.results.pointer-refusal")
 }
 
 /// Say `reason` beside the pointer over the plot, and on the status line as

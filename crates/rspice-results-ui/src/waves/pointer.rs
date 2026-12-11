@@ -17,6 +17,19 @@ use crate::session::{
 use rspice_results::result_presentation::{AnalysisPresentationKey, WavePanePresentationKey};
 use rspice_ui_kit::plot::{CursorId, CursorPair, XScale};
 
+/// The id a refusal said beside the pointer over the Waves stack is kept
+/// under. While it holds one, the hover readout yields to it.
+#[must_use]
+pub fn refusal_id() -> egui::Id {
+    egui::Id::new("rspice.results.pointer-refusal")
+}
+
+/// Whether a refusal is said beside the pointer over the Waves stack now.
+#[must_use]
+pub fn refusal_shown(ctx: &egui::Context) -> bool {
+    rspice_ui_kit::widgets::PointerRefusal::reason(ctx, refusal_id()).is_some()
+}
+
 /// What a key that acts at the pointer places or opens there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AtPointer {
