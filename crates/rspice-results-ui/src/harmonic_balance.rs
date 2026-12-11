@@ -84,7 +84,6 @@ pub enum SpectrumAbsence<'a> {
 
 /// Requests applied by the host to the viewports that produced this frame.
 pub struct SpectrumResponse {
-    pub fit: bool,
     /// Each strip's plot, by the index its viewport is kept under.
     pub plots: Vec<(usize, plot::PlotResponse)>,
 }
@@ -206,7 +205,7 @@ fn show_recorded(
             glyph: strip::LegendGlyph::Line,
         })
         .collect::<Vec<_>>();
-    let header = strip::StripHeader::new(
+    strip::StripHeader::new(
         "SPECTRUM",
         &format!(
             "{} · {} spectral samples",
@@ -214,12 +213,8 @@ fn show_recorded(
         ),
         &legend,
     )
-    .zoomed(view.is_zoomed())
     .show(ui);
-    let requested = SpectrumResponse {
-        fit: header.fit_clicked,
-        plots: Vec::new(),
-    };
+    let requested = SpectrumResponse { plots: Vec::new() };
 
     let Some((auto_x0, auto_x1)) = automatic_x_range(model) else {
         well_hint(ui, "The HB frequency axis spans no range");
@@ -337,7 +332,6 @@ fn show_recorded(
     crate::chrome::pinned_readout::follow(ui, &response, spec.x_scale, pin, &readout);
     SpectrumResponse {
         plots: vec![(0, response)],
-        ..requested
     }
 }
 

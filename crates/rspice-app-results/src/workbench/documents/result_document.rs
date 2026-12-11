@@ -217,7 +217,7 @@ use rspice_results_ui::selection::{
     ResultBrowserSelectionKey, ResultExpressionPresentationKey, SelectedResultTrace,
 };
 use rspice_results_ui::session::{
-    AxisExtent, DocumentMarker, MarkerSelector, OptimizationSelection, PaneAxis,
+    AxisExtent, DocumentMarker, DrawnPlot, MarkerSelector, OptimizationSelection, PaneAxis,
     PlotPresentationKey, ViewGesture,
 };
 
@@ -708,13 +708,47 @@ pub(crate) fn active_kind_tag(state: ResultsReads<'_>) -> String {
         })
 }
 
-/// Whether the active sheet can be magnified about its centre.
-///
-/// Only the unit-pane stack exposes the retained extents a zoom step has to
-/// be computed against; the single-canvas viewers own their own gestures.
+/// Whether the active sheet can be magnified about its centre: the
+/// unit-pane stack, whose retained extents a zoom step is computed against,
+/// and the single-canvas sheets whose bar zooms their plot about the window
+/// it drew last.
 pub(crate) fn zoom_gesture_available(state: ResultsReads<'_>) -> bool {
     state.model.simulation.retained.has_results()
-        && viewer_uses_wave_stack(state.results.session.viewer)
+        && (viewer_uses_wave_stack(state.results.session.viewer) || sheet_zooms_plot(state))
+}
+
+/// Whether the shown single-canvas sheet's plot takes Zoom in, Zoom out and
+/// Fit from the sheet's bar: each plot sheet that draws one plot, or a stack
+/// of plots kept under one sheet, on axes a zoom scales.
+pub(crate) fn sheet_zooms_plot(state: ResultsReads<'_>) -> bool {
+    match state.results.session.viewer {
+        ResultViewer::Fft
+        | ResultViewer::Floquet
+        | ResultViewer::HarmonicBalance
+        | ResultViewer::Hist
+        | ResultViewer::Optimization
+        | ResultViewer::PhaseNoise
+        | ResultViewer::PoleZero
+        | ResultViewer::Sweep => true,
+        // The sheet plots an AC mismatch; its other readings are charts and
+        // tables.
+        ResultViewer::Contribution => sensitivity::plots_ac_mismatch(state),
+        _ => false,
+    }
+}
+
+/// Carry out `gesture` on the shown single-canvas sheet: Fit lets go of
+/// every viewport the sheet keeps, and a zoom scales each of its plots about
+/// the centre of what it drew last, on a sheet whose bar zooms its plot.
+pub(super) fn sheet_view_gesture(state: &mut ResultsParts<'_>, gesture: ViewGesture) {
+    let viewer = state.results.session.viewer;
+    match gesture.zoom_factor() {
+        None => state.results.session.reset_viewer_plot_views(viewer),
+        Some(factor) if sheet_zooms_plot(state.results_reads()) => {
+            state.results.session.zoom_drawn_plots(viewer, factor);
+        }
+        Some(_) => {}
+    }
 }
 
 /// Apply any queued viewport gesture, now that the sheet's models and theme
@@ -725,12 +759,8 @@ pub(crate) fn apply_pending_view_gesture(ui: &Ui, state: &mut ResultsParts<'_>) 
     };
     let viewer = state.results.session.viewer;
     if !viewer_uses_wave_stack(viewer) {
-        // Single-canvas viewers keep their views under plot ordinals, and
-        // only fit is expressible without their renderer's own extents.
-        match gesture {
-            ViewGesture::Fit => state.results.session.reset_viewer_plot_views(viewer),
-            ViewGesture::ZoomIn | ViewGesture::ZoomOut => {}
-        }
+        // Single-canvas viewers keep their views under plot ordinals.
+        sheet_view_gesture(state, gesture);
         return;
     }
     // The zoom commands are Results' own, taken only while it is in front,
@@ -2763,6 +2793,9 @@ pub(super) fn record_drawn_axes(
         .session
         .drawn_units
         .insert(viewer, response.units.clone());
+    results
+        .session
+        .note_drawn_plots(viewer, [(0, DrawnPlot::of(response))]);
 }
 
 /// The interval the active sheet's axis is showing, pinned or fitted.

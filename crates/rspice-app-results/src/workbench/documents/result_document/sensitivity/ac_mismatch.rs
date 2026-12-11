@@ -144,12 +144,6 @@ pub(super) fn show(ui: &mut Ui, state: &mut ResultsParts<'_>) {
         view,
         &mut state.results.session.cache,
     );
-    if response.fit {
-        state
-            .results
-            .session
-            .reset_plot_view(ResultViewer::Contribution, 0);
-    }
     if let Some(picked) = response.picked {
         state.results.session.study.frequency_index = picked;
     }

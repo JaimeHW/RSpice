@@ -18,7 +18,7 @@ use rspice_results::{
     },
     visualization_document::{AnnotationId, MarkerId, PaneId},
 };
-use rspice_ui_kit::plot::{CursorId, CursorPair, DecimationCache};
+use rspice_ui_kit::plot::{CursorId, CursorPair, DecimationCache, XScale, floored_span};
 use rspice_vocabulary::product::{DatasetId, ResultDocumentId};
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap, HashSet};
@@ -27,6 +27,24 @@ use std::collections::{BinaryHeap, HashMap, HashSet};
 pub type AxisExtent = (f64, f64);
 /// The X and Y intervals one plot last drew.
 pub type DrawnAxes = (AxisExtent, AxisExtent);
+
+/// What one plot of a single-canvas sheet drew last: its X and Y intervals
+/// and the scale each was drawn on.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DrawnPlot {
+    pub axes: DrawnAxes,
+    pub scales: (XScale, XScale),
+}
+
+impl DrawnPlot {
+    /// What `response` drew.
+    pub fn of(response: &rspice_ui_kit::plot::PlotResponse) -> Self {
+        Self {
+            axes: response.axes,
+            scales: response.scales,
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum PlotPresentationKey {
@@ -49,7 +67,8 @@ pub struct PersistentPaneContext {
     pub analysis: AnalysisPresentationKey,
 }
 
-/// A viewport gesture on the active sheet, as asked for by a command.
+/// A viewport gesture on the active sheet, as asked for by a command or by
+/// a press of the bar's Zoom in, Zoom out or Fit.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum ViewGesture {
     /// Drop every pinned viewport on the active plot.
@@ -58,6 +77,19 @@ pub enum ViewGesture {
     ZoomIn,
     /// Double the visible interval about its centre.
     ZoomOut,
+}
+
+impl ViewGesture {
+    /// What the gesture scales the visible interval by about its centre: a
+    /// half to zoom in, two to zoom out, and nothing for Fit, which lets
+    /// the interval go.
+    pub const fn zoom_factor(self) -> Option<f64> {
+        match self {
+            Self::Fit => None,
+            Self::ZoomIn => Some(0.5),
+            Self::ZoomOut => Some(2.0),
+        }
+    }
 }
 
 /// The A│B cursor tool: armed, a click on a plot places cursor A and then
@@ -1199,6 +1231,10 @@ pub struct ResultViewerState {
     /// the plot's ticks read it: what the axis-limit editor writes after its
     /// numbers. Empty where the plot states none. Transient.
     pub drawn_units: std::collections::HashMap<ResultViewer, (String, String)>,
+    /// What each plot of a single-canvas sheet drew last, under the key its
+    /// viewport is kept under: the window the sheet bar's Zoom in and Zoom
+    /// out scale about its centre. Transient.
+    drawn_plots: std::collections::HashMap<(ResultViewer, PlotPresentationKey), DrawnPlot>,
     /// A viewport gesture asked for from outside the drawing pass.
     ///
     /// Menus, the command palette and shortcuts all reach the workspace
@@ -1945,7 +1981,68 @@ impl ResultViewerState {
         self.plot_view_pane_mut(viewer, index, 0)
     }
 
-    /// Drop the zoom/pan override for one plot, every pane (FIT action).
+    /// Note what `viewer`'s plots drew this frame, each under the index its
+    /// viewport is kept under, in place of what they drew before: a plot
+    /// the sheet no longer draws is not zoomed for it.
+    pub fn note_drawn_plots(
+        &mut self,
+        viewer: ResultViewer,
+        drawn: impl IntoIterator<Item = (usize, DrawnPlot)>,
+    ) {
+        let context = self.persistent_pane_context;
+        self.drawn_plots
+            .retain(|(drew, plot), _| *drew != viewer || !Self::in_scope(context, *plot));
+        let drawn: Vec<_> = drawn
+            .into_iter()
+            .map(|(index, plot)| {
+                let key = self.scoped_plot_key(PlotPresentationKey::Global(index));
+                ((viewer, key), plot)
+            })
+            .collect();
+        self.drawn_plots.extend(drawn);
+    }
+
+    /// Scale `viewer`'s plots by `factor` about the centre of what each drew
+    /// last, a half to magnify 2x and two to widen 2x, each axis in the scale
+    /// it was drawn on, so a decade axis keeps its geometric centre. A plot
+    /// that has not drawn is left as it is.
+    pub fn zoom_drawn_plots(&mut self, viewer: ResultViewer, factor: f64) {
+        let context = self.persistent_pane_context;
+        let drawn: Vec<(PlotPresentationKey, DrawnPlot)> = self
+            .drawn_plots
+            .iter()
+            .filter(|((drew, plot), _)| *drew == viewer && Self::in_scope(context, *plot))
+            .map(|((_, plot), drawn)| (*plot, *drawn))
+            .collect();
+        for (plot, drawn) in drawn {
+            let zoomed = |range, scale| {
+                crate::presentation::scaled_range(range, factor, scale == XScale::Log10)
+                    .and_then(|range| floored_span(range, scale))
+            };
+            let x = zoomed(drawn.axes.0, drawn.scales.0);
+            let y = zoomed(drawn.axes.1, drawn.scales.1);
+            let view = self.plot_view_pane_mut_for(viewer, plot, 0);
+            if x.is_some() {
+                view.x = x;
+            }
+            if y.is_some() {
+                view.y = y;
+            }
+        }
+    }
+
+    /// Whether `plot` is one of the plots drawn where `context` stands: a
+    /// saved document's pane, or the quick view's sheet.
+    fn in_scope(context: Option<PersistentPaneContext>, plot: PlotPresentationKey) -> bool {
+        match context {
+            Some(context) => {
+                plot == PlotPresentationKey::Document(context.document_id, context.pane_id)
+            }
+            None => matches!(plot, PlotPresentationKey::Global(_)),
+        }
+    }
+
+    /// Drop the zoom/pan override for one plot, every pane.
     /// Fitting a strip fits all of it — leaving one pane zoomed would make
     /// the strip's panes disagree about the window they show.
     pub fn reset_plot_view(&mut self, viewer: ResultViewer, index: usize) {

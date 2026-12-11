@@ -160,7 +160,6 @@ pub enum HistogramPick {
 #[derive(Default)]
 pub struct HistogramViewResponse {
     pub plot: Option<plot::PlotResponse>,
-    pub fit_requested: bool,
     pub picked: Option<HistogramPick>,
     /// The reader followed a spec limit to the specification it states.
     pub open_specification: bool,
@@ -522,10 +521,7 @@ fn show_bars(
             glyph: strip::LegendGlyph::Line,
         });
     }
-    let header = strip::StripHeader::new("MC", &subtitle, &legend)
-        .zoomed(view.is_zoomed())
-        .show(ui);
-    out.fit_requested = header.fit_clicked;
+    strip::StripHeader::new("MC", &subtitle, &legend).show(ui);
 
     let mut spec = PlotSpec::new(
         Axis::linear(x0, x1, unit).with_label(&histogram.name),
@@ -844,10 +840,7 @@ fn show_probability(
             glyph: strip::LegendGlyph::Line,
         });
     }
-    let header = strip::StripHeader::new("MC", &subtitle, &legend)
-        .zoomed(view.is_zoomed())
-        .show(ui);
-    out.fit_requested = header.fit_clicked;
+    strip::StripHeader::new("MC", &subtitle, &legend).show(ui);
 
     let mut spec = PlotSpec::new(
         Axis::linear(z0, z1, "").with_label("z"),

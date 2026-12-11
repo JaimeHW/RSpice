@@ -4,6 +4,7 @@ use super::{
     ExportRequests, RESULT_BARS, export_menu, instrument_separator, viewer_picker_separator,
     viewer_tab, viewer_tab_scroller,
 };
+use crate::session::ViewGesture;
 use egui::{Ui, WidgetInfo, WidgetType};
 use rspice_results::result_presentation::ResultViewer;
 use rspice_ui_kit::{
@@ -157,6 +158,12 @@ pub trait SheetBarHost {
     fn table_actions(&mut self, ui: &mut Ui);
     fn domain_controls(&mut self, ui: &mut Ui) -> bool;
     fn purpose(&self) -> String;
+    /// Whether the sheet draws a plot the bar's Zoom in, Zoom out and Fit
+    /// act on.
+    fn zooms_plot(&self) -> bool;
+    /// Carry out a press of the bar's Zoom in, Zoom out or Fit on the
+    /// sheet's plot.
+    fn view_gesture(&mut self, gesture: ViewGesture);
 }
 
 /// A word naming the control after it in a sheet bar: sans, sentence case,
@@ -480,6 +487,15 @@ pub fn show(
             // export affordance the other tabular sheets do. The plotted
             // sheets keep theirs on the instrument strip instead.
             inline_result_actions(ui, host);
+            // A plot's view tools stand beside the export, in one place on
+            // every sheet, and the sheet's own controls fold into the room
+            // they leave.
+            if host.zooms_plot() {
+                instrument_separator(ui);
+                if let Some(gesture) = super::instrument::plot_view_tools(ui) {
+                    host.view_gesture(gesture);
+                }
+            }
             let remaining = ui.available_size();
             ui.allocate_ui_with_layout(
                 remaining,

@@ -70,6 +70,11 @@ pub(in crate::workbench::documents::result_document) fn domain_bar(
         &mut context.results.session.study,
     )
 }
+/// Whether the sheet plots an AC mismatch, its one reading drawn on axes.
+pub(super) fn plots_ac_mismatch(state: ResultsReads<'_>) -> bool {
+    ac_mismatch::serves_active_analysis(state)
+}
+
 pub(super) fn active_payload_is_valid(state: ResultsReads<'_>) -> bool {
     if study::serves_active_analysis(state) {
         return study::active_payload_is_valid(state);

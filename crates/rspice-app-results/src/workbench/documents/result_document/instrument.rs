@@ -124,10 +124,12 @@ impl WaveInstrumentHost for Host<'_, '_> {
                 self.state.results.session.toggle_horizontal_cursor_tool()
             }
             InstrumentAction::Tool(tool) => self.state.results.session.plot_tool = tool,
-            InstrumentAction::Zoom(factor) => {
-                waves::zoom_active_pane(self.state, self.tokens, factor, self.surface)
-            }
-            InstrumentAction::Fit => waves::fit_active_pane(self.state, self.tokens, self.surface),
+            InstrumentAction::View(gesture) => match gesture.zoom_factor() {
+                Some(factor) => {
+                    waves::zoom_active_pane(self.state, self.tokens, factor, self.surface);
+                }
+                None => waves::fit_active_pane(self.state, self.tokens, self.surface),
+            },
             InstrumentAction::ToggleLimits => {
                 self.state.results.session.show_spec_limits =
                     !self.state.results.session.show_spec_limits

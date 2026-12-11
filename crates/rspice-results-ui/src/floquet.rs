@@ -163,7 +163,6 @@ pub fn verdict_text(data: &FloquetData) -> String {
 /// What the sheet's interaction asked of the host.
 pub struct FloquetResponse {
     pub plot: plot::PlotResponse,
-    pub fit_clicked: bool,
     pub pin_changed: bool,
 }
 
@@ -216,16 +215,12 @@ pub fn show(
     ];
     let drawing_view = *view;
     // The sheet bar already names the analysis.
-    let header = strip::StripHeader::new(
+    strip::StripHeader::new(
         "FLOQUET",
         &format!("{} multipliers", data.modes.len()),
         &legend,
     )
-    .zoomed(drawing_view.is_zoomed())
     .show(ui);
-    if header.fit_clicked {
-        *view = PlotView::default();
-    }
 
     // The unit circle and every multiplier, on one scale.
     let boundary = 1.0 + data.band;
@@ -399,7 +394,6 @@ pub fn show(
     pin_changed |= mode_table(&mut table_ui, data, pin, quantity_policy, digits);
     Some(FloquetResponse {
         plot: response,
-        fit_clicked: header.fit_clicked,
         pin_changed,
     })
 }

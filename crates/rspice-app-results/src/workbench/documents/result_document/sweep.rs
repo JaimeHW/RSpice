@@ -136,8 +136,6 @@ pub fn show(ui: &mut Ui, context: &mut SheetContext<'_>) {
     if let Some(x) = drawn.x {
         session.sweep.x = Some(x);
         session.reset_plot_view(ResultViewer::Sweep, 0);
-    } else if drawn.fit {
-        session.reset_plot_view(ResultViewer::Sweep, 0);
     } else if drawn.view.any() {
         session
             .plot_view_mut(ResultViewer::Sweep, 0)

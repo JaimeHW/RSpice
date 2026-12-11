@@ -10,7 +10,7 @@ use rspice_vocabulary::quantity::QuantityPresentationPolicy;
 
 /// User zoom/pan override for one plot. `None` per axis means automatic
 /// fit-to-data; gestures in the plot engine populate the ranges and a
-/// double-click (or the strip's FIT action) clears them.
+/// double-click (or the sheet bar's Fit) clears them.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct PlotView {
     /// X range override (data space).
@@ -38,6 +38,39 @@ impl PlotView {
             self.y = Some(y);
         }
     }
+}
+
+/// `range` scaled by `factor` about its centre: a half magnifies it 2x and
+/// two widens it 2x. A `logarithmic` range is scaled in decades about its
+/// geometric centre, so a zoom in and a zoom back out return where they
+/// began. `None` for a range or factor that cannot be scaled.
+pub fn scaled_range(
+    range: (f64, f64),
+    factor: f64,
+    logarithmic: bool,
+) -> Option<(f64, f64)> {
+    if !factor.is_finite() || factor <= 0.0 || !range.0.is_finite() || !range.1.is_finite() {
+        return None;
+    }
+    if logarithmic {
+        if range.0 <= 0.0 || range.1 <= range.0 {
+            return None;
+        }
+        let low = range.0.log10();
+        let high = range.1.log10();
+        let center = (low + high) * 0.5;
+        let half_span = (high - low) * 0.5 * factor;
+        return Some((
+            10.0_f64.powf(center - half_span),
+            10.0_f64.powf(center + half_span),
+        ));
+    }
+    if range.1 <= range.0 {
+        return None;
+    }
+    let center = (range.0 + range.1) * 0.5;
+    let half_span = (range.1 - range.0) * 0.5 * factor;
+    Some((center - half_span, center + half_span))
 }
 
 /// Forward map for the XY (equal-aspect) viewers: data → screen, matching

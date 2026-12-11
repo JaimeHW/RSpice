@@ -204,7 +204,6 @@ pub struct SweepView<'a> {
 #[derive(Default)]
 pub struct SweepResponse {
     pub view: plot::ViewChange,
-    pub fit: bool,
     /// The swept quantity the reader chose to stand on X.
     pub x: Option<String>,
     /// The plot as drawn, for the host's axis fields.
@@ -328,10 +327,7 @@ fn draw_plot(
         axis.name,
         if count == 1 { "" } else { "s" }
     );
-    let header = StripHeader::new(view.kind_tag, &subtitle, &legend)
-        .zoomed(view.plot_view.is_zoomed())
-        .show(ui);
-    response.fit = header.fit_clicked;
+    StripHeader::new(view.kind_tag, &subtitle, &legend).show(ui);
 
     let xs: Vec<f64> = points
         .iter()

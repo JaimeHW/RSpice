@@ -86,7 +86,6 @@ impl PhaseNoiseSettings {
 
 /// Requests applied by the host to the same viewport that produced this frame.
 pub struct PhaseNoiseResponse {
-    pub fit: bool,
     pub plot: Option<plot::PlotResponse>,
 }
 
@@ -328,13 +327,8 @@ pub fn show(
             glyph: strip::LegendGlyph::Line,
         }));
     }
-    let header = strip::StripHeader::new("PNOISE", "", &legend)
-        .zoomed(view.is_zoomed())
-        .show(ui);
-    let requested = PhaseNoiseResponse {
-        fit: header.fit_clicked,
-        plot: None,
-    };
+    strip::StripHeader::new("PNOISE", "", &legend).show(ui);
+    let requested = PhaseNoiseResponse { plot: None };
 
     let Some((x0, x1)) = sweep.filter(|(x0, x1)| x1 > x0) else {
         well_hint(ui, "The offset-frequency axis spans no range");
@@ -431,7 +425,6 @@ pub fn show(
     crate::chrome::pinned_readout::follow(ui, &response, spec.x_scale, pin, &readout);
     PhaseNoiseResponse {
         plot: Some(response),
-        ..requested
     }
 }
 

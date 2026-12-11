@@ -92,6 +92,10 @@ pub struct PlotResponse {
     /// explicit axis limits has to seed itself from what the reader can
     /// see, and only the renderer knows that for certain.
     pub axes: ((f64, f64), (f64, f64)),
+    /// The scale each of `axes` was drawn on, X then Y: what a zoom about
+    /// the drawn window's centre works in, so a decade axis keeps its
+    /// geometric centre.
+    pub scales: (XScale, XScale),
     /// The unit each axis states its interval in, X then Y, for a field that
     /// writes the drawn interval as the ticks read it: empty where the axis
     /// states none, or where its ticks label a transformed value rather than
@@ -1291,6 +1295,7 @@ pub fn show(
         plot_rect,
         view: ViewChange::default(),
         axes: ((spec.x.min, spec.x.max), (spec.y.min, spec.y.max)),
+        scales: (spec.x_scale, spec.y_scale),
         units: (data_space_unit(&spec.x), data_space_unit(&spec.y)),
         x_label_rect: None,
         y_caption: None,

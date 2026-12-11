@@ -149,8 +149,6 @@ impl AcMismatchPlan {
 /// What the sheet asked for this frame.
 #[derive(Default)]
 pub struct AcMismatchResponse {
-    /// The strip's Fit was pressed.
-    pub fit: bool,
     /// The plot, when it was drawn.
     pub plot: Option<plot::PlotResponse>,
     /// The frequency a click on the plot picked, by its place in the sweep.
@@ -273,10 +271,7 @@ pub fn show(
         evidence.output,
         band_label(evidence, quantities)
     );
-    let header = StripHeader::new("ACMATCH", &subtitle, &legend)
-        .zoomed(view.is_zoomed())
-        .show(ui);
-    out.fit = header.fit_clicked;
+    StripHeader::new("ACMATCH", &subtitle, &legend).show(ui);
 
     let avail = ui.available_rect_before_wrap();
     let (plot_area, table_area) = crate::presentation::plane_over_rows(

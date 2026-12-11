@@ -1,7 +1,8 @@
 //! Retained-source controls and application transactions for Results bars.
 
 use super::{
-    ResultViewer, ResultsParts, Ui, eye, instrument, sheet_domain_controls, sheet_purpose, table,
+    ResultViewer, ResultsParts, Ui, ViewGesture, eye, instrument, sheet_domain_controls,
+    sheet_purpose, sheet_view_gesture, sheet_zooms_plot, table,
 };
 use crate::workbench::framework::requests::{ExportCsv, ExportFigure};
 use rspice_results_ui::chrome::{
@@ -69,5 +70,14 @@ impl SheetBarHost for Host<'_, '_> {
     }
     fn purpose(&self) -> String {
         sheet_purpose(self.0.results_reads())
+    }
+    fn zooms_plot(&self) -> bool {
+        sheet_zooms_plot(self.0.results_reads())
+    }
+    /// At once, not queued for the well: over a saved document, the bar's
+    /// change to the active pane's view is the document's before any pane
+    /// draws.
+    fn view_gesture(&mut self, gesture: ViewGesture) {
+        sheet_view_gesture(self.0, gesture);
     }
 }

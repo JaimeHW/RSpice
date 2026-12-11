@@ -34,14 +34,10 @@ const HEADER_ACTION_ITEM_GAP: f32 = 1.0;
 /// What the bar's X scale toggle reads.
 pub(crate) const X_SCALE_LABEL: &str = "log X";
 
-/// The chip that returns a zoomed strip to its automatic view.
-pub(crate) const FIT_LABEL: &str = "Fit";
 pub(crate) const EXPRESSION_ACTION_LABEL: &str = "+ Trace";
 /// What the expression action's hover says.
 pub(crate) const EXPRESSION_ACTION_TIP: &str =
     "Add a trace calculated from the run's signals, e.g. V(out)/V(in), dB(V(out)) or deriv(V(out))";
-/// What Fit's hover says.
-pub(crate) const FIT_TIP: &str = "Restore automatic view (double-click the plot does the same)";
 
 /// Where the window control `slot` places from the right stands in a header
 /// row spanning `rect`: the rightmost, 0, ends on the rule every row of strip
@@ -55,7 +51,7 @@ pub(crate) fn window_control_rect(rect: Rect, slot: usize) -> Rect {
     )
 }
 
-/// A text control of a strip or pane header ("Fit", "log X", "+ Trace"):
+/// A text control of a strip or pane header ("log X", "+ Trace"):
 /// the kit's bordered button at the compact height, since the header row is
 /// shorter than a control. Every text control on the Results bars and pane
 /// headers is that one button, so none of them reads as the row's own
@@ -199,15 +195,8 @@ fn strip_content_layout(
     }
 }
 
-fn trailing_actions_width(icon_side: f32, slots: usize, zoomed: bool, fit_chip_width: f32) -> f32 {
-    let icons_width =
-        slots as f32 * icon_side + slots.saturating_sub(1) as f32 * HEADER_ACTION_ITEM_GAP;
-    icons_width
-        + if zoomed {
-            2.0 * HEADER_ACTION_ITEM_GAP + 4.0 + fit_chip_width
-        } else {
-            0.0
-        }
+fn trailing_actions_width(icon_side: f32, slots: usize) -> f32 {
+    slots as f32 * icon_side + slots.saturating_sub(1) as f32 * HEADER_ACTION_ITEM_GAP
 }
 
 /// One legend chip's description.
@@ -479,8 +468,6 @@ pub struct StripHeaderResponse {
     pub maximize_clicked: bool,
     /// The close action was clicked.
     pub close_clicked: bool,
-    /// The FIT action (shown while zoomed) was clicked.
-    pub fit_clicked: bool,
     /// The "+ Trace" action was clicked.
     pub add_expr_clicked: bool,
 }
@@ -492,7 +479,6 @@ pub struct StripHeader<'a> {
     legend: &'a [LegendChip<'a>],
     maximized: bool,
     closable: bool,
-    zoomed: bool,
     expr_action: bool,
     removable: std::ops::Range<usize>,
     pane_actions: bool,
@@ -510,7 +496,6 @@ impl<'a> StripHeader<'a> {
             legend,
             maximized: false,
             closable: false,
-            zoomed: false,
             expr_action: false,
             removable: usize::MAX..usize::MAX,
             pane_actions: true,
@@ -561,12 +546,6 @@ impl<'a> StripHeader<'a> {
         self
     }
 
-    /// Show the FIT action (the plot has a zoom/pan override active).
-    pub fn zoomed(mut self, on: bool) -> Self {
-        self.zoomed = on;
-        self
-    }
-
     /// Show the "+ Trace" action after the legend.
     pub fn expr_action(mut self, on: bool) -> Self {
         self.expr_action = on;
@@ -588,8 +567,8 @@ impl<'a> StripHeader<'a> {
     }
 
     /// Show or hide the trailing pane controls. The dock's Plot page keeps
-    /// the selectable, toggleable legend and omits maximize, close and fit:
-    /// its band fits, and its dock maximizes.
+    /// the selectable, toggleable legend and omits maximize and close: its
+    /// dock maximizes.
     pub fn pane_actions(mut self, visible: bool) -> Self {
         self.pane_actions = visible;
         self
@@ -630,19 +609,13 @@ impl<'a> StripHeader<'a> {
         // Everything on the row is centred on the band above its rule.
         let band = header_band(rect);
         let inner = band.shrink2(vec2(HEADER_PADDING_X, 0.0));
-        let fit_chip_width = if self.pane_actions && self.zoomed {
-            header_button_width(ui, FIT_LABEL)
-        } else {
-            0.0
-        };
         let slots = if self.pane_actions {
             usize::from(self.maximizable) + usize::from(self.closable)
         } else {
             0
         };
         let actions_width = if self.pane_actions {
-            trailing_actions_width(HEADER_ICON_SIDE, slots, self.zoomed, fit_chip_width)
-                .min(inner.width())
+            trailing_actions_width(HEADER_ICON_SIDE, slots).min(inner.width())
         } else {
             0.0
         };
@@ -757,8 +730,7 @@ impl<'a> StripHeader<'a> {
             });
 
         if self.pane_actions {
-            // The window controls stand in their places from the right, and
-            // FIT left of them.
+            // The window controls stand in their places from the right.
             let control = |ui: &mut Ui, slot: usize, salt: &str| {
                 ui.new_child(
                     egui::UiBuilder::new()
@@ -798,30 +770,6 @@ impl<'a> StripHeader<'a> {
                     .clicked()
             {
                 out.maximize_clicked = true;
-            }
-            let left = window_control_rect(band, slots.max(1) - 1).left();
-
-            // FIT's place is made whether or not the view is zoomed: a child
-            // made only now and then would renumber every widget after it,
-            // and a drag on the ruler below would lose its widget midway.
-            let fit_gap = HEADER_ACTION_ITEM_GAP + 4.0;
-            let fit = Rect::from_min_max(
-                egui::pos2(actions_rect.left(), inner.top()),
-                egui::pos2((left - fit_gap).max(actions_rect.left()), inner.bottom()),
-            );
-            let mut fit_ui = ui.new_child(
-                egui::UiBuilder::new()
-                    .id_salt((self.id_salt, "fit"))
-                    .max_rect(fit)
-                    .layout(egui::Layout::right_to_left(egui::Align::Center)),
-            );
-            if self.zoomed
-                && header_button(FIT_LABEL)
-                    .show(&mut fit_ui)
-                    .on_hover_text(FIT_TIP)
-                    .clicked()
-            {
-                out.fit_clicked = true;
             }
         }
 

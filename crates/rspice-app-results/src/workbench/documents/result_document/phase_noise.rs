@@ -278,12 +278,6 @@ pub fn show(ui: &mut Ui, state: &mut ResultsParts<'_>) {
     if pin != pinned {
         super::readout_pins::keep(state, sheet, pin);
     }
-    if response.fit {
-        state
-            .results
-            .session
-            .reset_plot_view(super::ResultViewer::PhaseNoise, 0);
-    }
     if let Some(response) = response.plot {
         super::record_drawn_axes(state.results, super::ResultViewer::PhaseNoise, &response);
         if response.view.any() {

@@ -66,9 +66,6 @@ pub fn show(ui: &mut Ui, state: &mut ResultsParts<'_>) {
         digits,
         logarithmic,
     ) {
-        if response.fit_clicked {
-            results.session.reset_plot_view(viewer, 0);
-        }
         super::record_drawn_axes(results, viewer, &response.plot);
         if response.plot.view.any() {
             *results.session.plot_view_mut(viewer, 0) = plot_view;

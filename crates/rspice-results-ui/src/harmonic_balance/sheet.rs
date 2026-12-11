@@ -170,10 +170,7 @@ pub(super) fn show(
     cache: &mut plot::DecimationCache,
     pin: &mut Option<f64>,
 ) -> SpectrumResponse {
-    let mut response = SpectrumResponse {
-        fit: false,
-        plots: Vec::new(),
-    };
+    let mut response = SpectrumResponse { plots: Vec::new() };
     let strips = strips(model, settings);
     if strips.is_empty() {
         well_hint(ui, "This analysis kept no complex coefficient spectrum");
@@ -200,8 +197,7 @@ pub(super) fn show(
                 )
             })
             .inner;
-        response.fit |= shown.0;
-        if let Some(plot) = shown.1 {
+        if let Some(plot) = shown {
             response.plots.push((index, plot));
         }
     }
@@ -219,7 +215,7 @@ fn show_strip(
     presentation: ReadoutPolicy,
     cache: &mut plot::DecimationCache,
     pin: Option<&mut Option<f64>>,
-) -> (bool, Option<plot::PlotResponse>) {
+) -> Option<plot::PlotResponse> {
     let digits = usize::from(presentation.displayed_significant_digits().get());
     let unit = strip.axes.first().map_or("", |axis| axis.unit.as_str());
     let (form, curves) = curves(model, strip, settings);
@@ -239,14 +235,13 @@ fn show_strip(
     };
     // The legend names the signals and the bar the level, so the strip
     // states nothing more.
-    let header = strip::StripHeader::new(kind, "", &legend)
+    strip::StripHeader::new(kind, "", &legend)
         .id_salt(("rspice.results.harmonic-balance.strip", &strip.key))
-        .zoomed(view.is_zoomed())
         .maximizable(false)
         .show(ui);
     let Some((lo, hi)) = extent(&curves) else {
         well_hint(ui, "The spectral lines have no finite level to draw");
-        return (header.fit_clicked, None);
+        return None;
     };
     let x_max = curves
         .iter()
@@ -268,7 +263,7 @@ fn show_strip(
     });
     if !(x0 < x1 && y0 < y1) {
         well_hint(ui, "The spectral lines span no range to draw");
-        return (header.fit_clicked, None);
+        return None;
     }
     let x_axis = if form == SignalForm::Value {
         Axis::linear(x0, x1, "s")
@@ -369,5 +364,5 @@ fn show_strip(
     if let Some(pin) = pin {
         crate::chrome::pinned_readout::follow(ui, &response, spec.x_scale, pin, &readout);
     }
-    (header.fit_clicked, Some(response))
+    Some(response)
 }

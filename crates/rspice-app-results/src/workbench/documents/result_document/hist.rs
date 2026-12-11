@@ -898,12 +898,6 @@ pub fn show(ui: &mut Ui, state: &mut ResultsParts<'_>) {
     {
         *state.results.session.members.on(*key) = picked_rows(values, histogram, picked);
     }
-    if out.fit_requested {
-        state
-            .results
-            .session
-            .reset_plot_view(super::ResultViewer::Hist, 0);
-    }
     if out.open_specification {
         super::open_in_verify(
             state,

@@ -125,9 +125,6 @@ pub fn show(ui: &mut Ui, state: &mut ResultsParts<'_>) {
     if pin != pinned {
         super::readout_pins::keep(state, ResultViewer::Fft, pin);
     }
-    if out.fit_requested {
-        state.results.session.reset_plot_view(ResultViewer::Fft, 0);
-    }
     frame_work::note_samples(
         frame_work::FrameSampleRead::TraceExtremes,
         out.range_samples_read,

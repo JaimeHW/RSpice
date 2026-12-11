@@ -20,10 +20,9 @@ use rspice_ui_kit::{
 };
 use rspice_vocabulary::quantity::QuantityPresentationPolicy;
 
-/// The plot response and header reset request to apply to the host's shared view.
+/// The plot response to apply to the host's shared view.
 pub struct PoleZeroResponse {
     pub plot: plot::PlotResponse,
-    pub fit_clicked: bool,
     /// The reader pinned a root, or let one go, on the map or in the table.
     pub pin_changed: bool,
 }
@@ -408,12 +407,7 @@ pub fn show(
     } else {
         format!("{} · {count}", data.name)
     };
-    let header = strip::StripHeader::new("PZ", &subtitle, &legend)
-        .zoomed(drawing_view.is_zoomed())
-        .show(ui);
-    if header.fit_clicked {
-        *view = PlotView::default();
-    }
+    strip::StripHeader::new("PZ", &subtitle, &legend).show(ui);
 
     // Symmetric ranges around the roots, where the plane puts them.
     let plane = Plane::of(data, logarithmic);
@@ -617,7 +611,6 @@ pub fn show(
     );
     Some(PoleZeroResponse {
         plot: response,
-        fit_clicked: header.fit_clicked,
         pin_changed,
     })
 }

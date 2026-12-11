@@ -10,7 +10,7 @@ use rspice_results::harmonic_spectrum::settings::CoefficientSettings;
 use rspice_results_ui::harmonic_balance::{
     self as view, HarmonicBalanceModel, HarmonicTrace, recorded_fft,
 };
-use rspice_results_ui::session::PersistentPaneContext;
+use rspice_results_ui::session::{DrawnPlot, PersistentPaneContext};
 use std::sync::Arc;
 
 /// The settings the view that keeps the sheet holds for it: the reader's,
@@ -282,14 +282,6 @@ pub fn show(ui: &mut Ui, state: &mut ResultsParts<'_>) {
     if pin != pinned {
         super::readout_pins::keep(state, sheet, pin);
     }
-    if response.fit {
-        for (index, _) in &response.plots {
-            state
-                .results
-                .session
-                .reset_plot_view(super::ResultViewer::HarmonicBalance, *index);
-        }
-    }
     for (index, plot) in &response.plots {
         if *index == 0 {
             super::record_drawn_axes(state.results, super::ResultViewer::HarmonicBalance, plot);
@@ -302,6 +294,14 @@ pub fn show(ui: &mut Ui, state: &mut ResultsParts<'_>) {
                 .apply(&plot.view);
         }
     }
+    // The bar's zoom scales every strip about what it drew.
+    state.results.session.note_drawn_plots(
+        super::ResultViewer::HarmonicBalance,
+        response
+            .plots
+            .iter()
+            .map(|(index, plot)| (*index, DrawnPlot::of(plot))),
+    );
 }
 
 /// Bind the inspector to the same qualified spectrum and recorded payload.

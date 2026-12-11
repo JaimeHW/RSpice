@@ -13,36 +13,8 @@
 
 use super::*;
 use crate::ui::plot::floored_span;
+use rspice_results_ui::presentation::scaled_range;
 pub(crate) use rspice_results_ui::waves::stack::StripSurface;
-
-pub(super) fn scaled_range(
-    range: (f64, f64),
-    factor: f64,
-    logarithmic: bool,
-) -> Option<(f64, f64)> {
-    if !factor.is_finite() || factor <= 0.0 || !range.0.is_finite() || !range.1.is_finite() {
-        return None;
-    }
-    if logarithmic {
-        if range.0 <= 0.0 || range.1 <= range.0 {
-            return None;
-        }
-        let low = range.0.log10();
-        let high = range.1.log10();
-        let center = (low + high) * 0.5;
-        let half_span = (high - low) * 0.5 * factor;
-        return Some((
-            10.0_f64.powf(center - half_span),
-            10.0_f64.powf(center + half_span),
-        ));
-    }
-    if range.1 <= range.0 {
-        return None;
-    }
-    let center = (range.0 + range.1) * 0.5;
-    let half_span = (range.1 - range.0) * 0.5 * factor;
-    Some((center - half_span, center + half_span))
-}
 
 /// Magnify the active pane about the centre of what it is showing.
 ///

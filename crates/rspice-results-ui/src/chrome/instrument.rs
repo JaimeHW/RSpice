@@ -1,6 +1,7 @@
 //! Waveform instrument presentation over active-pane host operations.
 
 use super::{ExportRequests, RESULT_BARS, export_menu, instrument_segment, instrument_separator};
+use crate::session::ViewGesture;
 use egui::Ui;
 use rspice_ui_kit::{
     icons::Icon,
@@ -74,8 +75,8 @@ pub struct StripTools {
 pub enum InstrumentAction {
     Cursor,
     Tool(ResultPlotTool),
-    Zoom(f64),
-    Fit,
+    /// Zoom in, Zoom out or Fit, on the active strip.
+    View(ViewGesture),
     ToggleLimits,
     ToggleEnvelope,
     ToggleGrid,
@@ -336,6 +337,28 @@ struct BarControl {
 }
 
 impl BarControl {
+    fn new(
+        group: u8,
+        kind: ControlKind,
+        name: &str,
+        tooltip: &str,
+        on: bool,
+        enabled: bool,
+        action: fn() -> Option<InstrumentAction>,
+    ) -> Self {
+        Self {
+            group,
+            kind,
+            name: name.to_owned(),
+            tooltip: tooltip.to_owned(),
+            accessible: None,
+            unavailable: String::new(),
+            on,
+            enabled,
+            action,
+        }
+    }
+
     fn action(&self) -> Option<InstrumentAction> {
         (self.action)()
     }
@@ -477,17 +500,7 @@ fn bar_controls(
         || "the active strip".to_owned(),
         |name| format!("the {name} strip"),
     );
-    let control = |group, kind, name: &str, tooltip: &str, on, enabled, action| BarControl {
-        group,
-        kind,
-        name: name.to_owned(),
-        tooltip: tooltip.to_owned(),
-        accessible: None,
-        unavailable: String::new(),
-        on,
-        enabled,
-        action,
-    };
+    let control = BarControl::new;
     let mut bar = vec![
         control(
             0,
@@ -527,33 +540,9 @@ fn bar_controls(
             true,
             || Some(InstrumentAction::Tool(ResultPlotTool::Pan)),
         ),
-        control(
-            2,
-            ControlKind::Glyph(Icon::ZoomIn),
-            "Zoom in",
-            &format!("Zoom {strip} in 2x"),
-            false,
-            true,
-            || Some(InstrumentAction::Zoom(0.5)),
-        ),
-        control(
-            2,
-            ControlKind::Glyph(Icon::ZoomOut),
-            "Zoom out",
-            &format!("Zoom {strip} out 2x"),
-            false,
-            true,
-            || Some(InstrumentAction::Zoom(2.0)),
-        ),
-        control(
-            2,
-            ControlKind::Glyph(Icon::ZoomFit),
-            "Fit",
-            &format!("Fit {strip}"),
-            false,
-            true,
-            || Some(InstrumentAction::Fit),
-        ),
+    ];
+    bar.extend(view_controls(&strip));
+    bar.extend([
         control(
             3,
             ControlKind::Toggle("Limits".to_owned()),
@@ -598,7 +587,7 @@ fn bar_controls(
             || Some(InstrumentAction::DropMarker),
         )
         .unavailable("Place cursor A on a trace to drop a marker there".to_owned()),
-    ];
+    ]);
     // The active strip's own tools: what its row carried before the bar
     // took them. They act on the active strip, as zoom and fit do.
     if let Some(tools) = host.strip_tools() {
@@ -661,6 +650,67 @@ fn bar_controls(
         ));
     }
     bar
+}
+
+/// The bar's view group, acting on `target` ("the active strip", "the
+/// plot"): Zoom in, Zoom out and Fit, a glyph each. Every Results bar that
+/// carries them draws these, so they read alike wherever they stand.
+fn view_controls(target: &str) -> [BarControl; 3] {
+    [
+        BarControl::new(
+            ZOOM_GROUP,
+            ControlKind::Glyph(Icon::ZoomIn),
+            "Zoom in",
+            &format!("Zoom {target} in 2x"),
+            false,
+            true,
+            || Some(InstrumentAction::View(ViewGesture::ZoomIn)),
+        ),
+        BarControl::new(
+            ZOOM_GROUP,
+            ControlKind::Glyph(Icon::ZoomOut),
+            "Zoom out",
+            &format!("Zoom {target} out 2x"),
+            false,
+            true,
+            || Some(InstrumentAction::View(ViewGesture::ZoomOut)),
+        ),
+        BarControl::new(
+            ZOOM_GROUP,
+            ControlKind::Glyph(Icon::ZoomFit),
+            "Fit",
+            &format!("Fit {target}"),
+            false,
+            true,
+            || Some(InstrumentAction::View(ViewGesture::Fit)),
+        ),
+    ]
+}
+
+/// The view group on a plot sheet's bar: Zoom in, Zoom out and Fit acting
+/// on the sheet's plot, left to right at the bar's control height, as the
+/// waveform bar draws them. Returns the gesture pressed.
+pub fn plot_view_tools(ui: &mut Ui) -> Option<ViewGesture> {
+    let controls = view_controls("the plot");
+    let width = needed_widths(ui, &controls, None).iter().sum::<f32>() - CONTROL_GAP;
+    let height = ui.available_height();
+    ui.allocate_ui_with_layout(
+        egui::vec2(width, height),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            ui.spacing_mut().item_spacing.x = CONTROL_GAP;
+            let mut pressed = None;
+            for control in &controls {
+                if control.show_on_bar(ui).clicked()
+                    && let Some(InstrumentAction::View(gesture)) = control.action()
+                {
+                    pressed = Some(gesture);
+                }
+            }
+            pressed
+        },
+    )
+    .inner
 }
 
 /// `text` with its first letter a capital, as a sentence opens.

@@ -47,8 +47,6 @@ pub struct FftSeries {
 #[derive(Default)]
 pub struct FftViewResponse {
     pub plot: Option<plot::PlotResponse>,
-    /// Fit clears all pinned panes for this FFT plot in the host document.
-    pub fit_requested: bool,
     /// Retained samples scanned for axis bounds this frame; zero on a cache hit.
     pub range_samples_read: usize,
 }
@@ -300,13 +298,9 @@ pub fn show(
         on: true,
         glyph: strip::LegendGlyph::Line,
     }];
-    let header = strip::StripHeader::new(kind_tag, "", &legend)
-        .zoomed(view.is_zoomed())
+    strip::StripHeader::new(kind_tag, "", &legend)
         .maximizable(false)
         .show(ui);
-    if header.fit_clicked {
-        out.fit_requested = true;
-    }
 
     // X: zoom to ~11 harmonics when a fundamental is known; a logarithmic
     // axis starts at the first bin above DC.

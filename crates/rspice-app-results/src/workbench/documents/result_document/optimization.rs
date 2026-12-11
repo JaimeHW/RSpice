@@ -422,12 +422,6 @@ pub fn show(ui: &mut Ui, state: &mut ResultsParts<'_>) {
         },
         &mut state.results.session.cache,
     );
-    if response.fit {
-        state
-            .results
-            .session
-            .reset_plot_view(super::ResultViewer::Optimization, 0);
-    }
     if response.view.any() {
         state
             .results
@@ -435,12 +429,12 @@ pub fn show(ui: &mut Ui, state: &mut ResultsParts<'_>) {
             .plot_view_mut(super::ResultViewer::Optimization, 0)
             .apply(&response.view);
     }
-    if let Some(axes) = response.axes {
-        state
-            .results
-            .session
+    if let Some(drawn) = response.drawn {
+        let session = &mut state.results.session;
+        session
             .drawn_axes
-            .insert(super::ResultViewer::Optimization, axes);
+            .insert(super::ResultViewer::Optimization, drawn.axes);
+        session.note_drawn_plots(super::ResultViewer::Optimization, [(0, drawn)]);
     }
     if let Some(index) = response.selected {
         state.results.session.selected_optimization = Some(OptimizationSelection {

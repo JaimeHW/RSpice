@@ -1,6 +1,7 @@
 //! Optimization convergence plots and exact retained candidate presentation.
 
 use crate::presentation::{PlotView, stat_table, with_table_state};
+use crate::session::DrawnPlot;
 use crate::strip::StripHeader;
 use egui::Ui;
 use rspice_results::optimization::OptimizationObjectiveGoal;
@@ -38,12 +39,11 @@ pub struct OptimizationPlot<'a> {
 
 /// Navigation and candidate requests to apply to the same bound source.
 pub struct OptimizationResponse {
-    pub fit: bool,
     pub view: plot::ViewChange,
     pub selected: Option<usize>,
-    /// The cost strip's axes as drawn, iteration then cost: the ranges the
-    /// details panel states for the sheet.
-    pub axes: Option<((f64, f64), (f64, f64))>,
+    /// The cost strip as drawn, iteration then cost: the ranges the details
+    /// panel states for the sheet, and the window the bar's zoom scales.
+    pub drawn: Option<DrawnPlot>,
 }
 
 /// Exact metadata and index resolved by the host's candidate-selection gate.
@@ -245,7 +245,7 @@ pub fn show(
     };
     let best_index = view.best_index;
 
-    let header = StripHeader::new(
+    StripHeader::new(
         "OPTIMIZATION",
         &format!(
             "{} · {} iterations · {} · best cost {}",
@@ -256,7 +256,6 @@ pub fn show(
         ),
         &[],
     )
-    .zoomed(plot_view.is_zoomed())
     .show(ui);
 
     let table = table.held(&view);
@@ -364,7 +363,7 @@ pub fn show(
         .map(|strip| strip.gutter(ui))
         .fold(plot::PLOT_GUTTER, f32::max);
     let mut view_change = plot::ViewChange::default();
-    let mut axes = None;
+    let mut drawn = None;
     for (index, strip) in strips.iter().enumerate() {
         let last = index + 1 == count;
         let top = strip_height.mul_add(index as f32, plot_area.top());
@@ -400,7 +399,7 @@ pub fn show(
         }
         let response = history_strip(&mut strip_ui, strip, gutter, last, cache);
         if index == 0 {
-            axes = Some(response.axes);
+            drawn = Some(DrawnPlot::of(&response));
         }
         if let Some(index) = response
             .clicked_x
@@ -449,10 +448,9 @@ pub fn show(
     }
     ui.advance_cursor_after_rect(area);
     OptimizationResponse {
-        fit: header.fit_clicked,
         view: view_change,
         selected: requested,
-        axes,
+        drawn,
     }
 }
 

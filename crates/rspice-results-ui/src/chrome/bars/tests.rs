@@ -22,6 +22,10 @@ impl SheetBarHost for FilterHost {
     fn purpose(&self) -> String {
         String::new()
     }
+    fn zooms_plot(&self) -> bool {
+        false
+    }
+    fn view_gesture(&mut self, _: crate::session::ViewGesture) {}
 }
 
 fn strip() -> egui::Context {
