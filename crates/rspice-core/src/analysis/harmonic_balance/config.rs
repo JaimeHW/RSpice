@@ -499,11 +499,20 @@ impl HbConfig {
     /// refused — by the card's own ranges when a deck wrote them, and by
     /// [`Self::validate`] for every other caller — rather than adjusted.
     ///
-    /// `POINTS=` is applied after the harmonic-order rule, so an authored
-    /// grid replaces the `2N+1` one an explicit order implies.
+    /// `OVERSAMPLE=` multiplies the grid whichever rule chose it: the
+    /// power-of-two grid of an unstated order, or the `2N+1` grid an explicit
+    /// order implies, which it makes `OVERSAMPLE x (2N+1)` points, rounded up
+    /// to odd, as Spectre's `oversample` multiplies the time points of the
+    /// minimal grid. `POINTS=` is applied after both, so an authored grid
+    /// replaces either.
     fn apply_authored_controls(card: &crate::netlist::HbCard, config: &mut Self) {
         if let Some(value) = card.oversample {
             config.oversample_factor = value;
+            if let Some(points) = config.collocation_points {
+                // An overflowing product stays the largest odd count, which
+                // the resource limits then refuse by size.
+                config.collocation_points = Some(points.saturating_mul(value) | 1);
+            }
         }
         if card.automatic_collocation {
             config.collocation_points = None;
@@ -1252,6 +1261,28 @@ mod tests {
             config.fft_size(),
             config.num_harmonics
         );
+    }
+
+    /// An explicit harmonic count used to pin the `2N+1` grid whatever
+    /// `OVERSAMPLE=` said, so `HARMS=50` solved the same 101 points at
+    /// OVERSAMPLE 2, 4 and 8.
+    #[test]
+    fn oversample_multiplies_the_grid_an_explicit_harmonic_count_implies() {
+        for (cards, points) in [
+            (".HB 900MEG HARMS=50 OVERSAMPLE=4", 405),
+            (".HB 900MEG HARMS=50 OVERSAMPLE=2", 203),
+            (".HB 900MEG HARMS=5 OVERSAMPLE=3", 33),
+            (".OPTIONS HBINT NUMFREQ=5\n.HB 900MEG OVERSAMPLE=4", 45),
+            (".HB 900MEG HARMS=5 OVERSAMPLE=4 POINTS=101", 101),
+        ] {
+            let config = resolve(cards).unwrap_or_else(|error| panic!("{cards}: {error}"));
+            assert_eq!(config.collocation_points, Some(points), "{cards}");
+            assert_eq!(config.checked_fft_size(), Ok(points), "{cards}");
+        }
+        let automatic = resolve(".HB 900MEG HARMS=5 OVERSAMPLE=4 POINTS=AUTO")
+            .expect("an automatic grid resolves");
+        assert_eq!(automatic.collocation_points, None);
+        assert_eq!(automatic.oversample_factor, 4);
     }
 
     #[test]
