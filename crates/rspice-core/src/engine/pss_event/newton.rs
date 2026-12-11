@@ -61,10 +61,10 @@ pub(super) struct Orbit<'a> {
     pub(super) config: &'a PssConfig,
     pub(super) max_step: Value,
     pub(super) guard: Value,
-    /// The relative and absolute tolerances of a node voltage an orbit's
-    /// mesh is certified against, by the rule native shooting reads
-    /// ([`crate::engine::Engine::periodic_refinement_tolerances`]).
-    pub(super) mesh_tolerance: (Value, Value),
+    /// The relative tolerance, and the absolute ones of a voltage and of a
+    /// current, an orbit's mesh is certified against, by the rule native
+    /// shooting reads ([`crate::engine::Engine::periodic_refinement_tolerances`]).
+    pub(super) mesh_tolerance: (Value, Value, Value),
     pub(super) abort: &'a dyn AbortSignal,
 }
 

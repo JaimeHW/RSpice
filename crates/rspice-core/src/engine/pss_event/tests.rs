@@ -1286,7 +1286,8 @@ s1 a 0 a 0 swm
         prepared.mesh_tolerance,
         (
             tolerances.reltol,
-            tolerances.abstol(resolved.voltage_abstol())
+            tolerances.abstol(resolved.voltage_abstol()),
+            tolerances.abstol(resolved.current_abstol())
         )
     );
 }

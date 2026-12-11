@@ -37,16 +37,18 @@
 //!   is not linear in frequency, is refused by name.
 //! - **Certification.** The sweep's endpoints and its largest response are
 //!   recomputed on the bisected mesh and must agree within the analysis's
-//!   relative tolerance and the run's voltage tolerance.
+//!   relative tolerance and the run's voltage tolerance; bisection goes on
+//!   by the orbit's own Richardson rule ([`super::certify::MeshConvergence`]).
 
 use std::cell::RefCell;
 
 use super::basis::CoordinateUnit;
+use super::certify::{MeshConvergence, MeshVerdict};
 use super::forced::ForcedPeriod;
 use super::monodromy::Monodromy;
 use super::newton::Orbit;
 use super::pnoise::{NoiseCatalog, PointNoise};
-use super::{DISCRETE_ITERATIONS, EVENT_CARRIER, MESH_REFINEMENTS, boundary};
+use super::{DISCRETE_ITERATIONS, EVENT_CARRIER, boundary};
 use crate::abort_signal::AbortSignal;
 use crate::analysis::pac::{PacConfig, PacResult};
 use crate::engine::ac::SmallSignalAnalysisKind;
@@ -355,6 +357,7 @@ impl Engine {
             };
             let mut coarse_spectra = coarse.read(&excitation, &probes, fundamental, abort)?;
             let mut refinements = 1;
+            let mut convergence = MeshConvergence::default();
             loop {
                 refinements += 1;
                 let fine_mesh = boundary::bisect(&coarse_mesh, start.time);
@@ -373,21 +376,23 @@ impl Engine {
                             worst
                         }
                     });
-                if worst.0 <= 1.0 {
-                    return Ok(Some(fine));
-                }
-                if refinements > MESH_REFINEMENTS {
-                    return Err(refusal(
-                        SMALL_SIGNAL_MESH_UNCERTIFIED,
-                        format!(
-                            "PAC's answer did not settle: with every time step halved \
-                             {refinements} times, the response at V({}) still changed by {:.1} \
-                             times its tolerance. Tighten the relative tolerance (reltol), then \
-                             run the PSS and this PAC again.",
-                            node_names.get(worst.1).map_or("?", String::as_str),
-                            worst.0
-                        ),
-                    ));
+                match convergence.judge(worst.0) {
+                    MeshVerdict::Converged { .. } => return Ok(Some(fine)),
+                    MeshVerdict::Refine { needed }
+                        if orbit.mesh_resolves(refinements + needed.unwrap_or(1)) => {}
+                    _ => {
+                        return Err(refusal(
+                            SMALL_SIGNAL_MESH_UNCERTIFIED,
+                            format!(
+                                "PAC's answer did not settle: with every time step halved \
+                                 {refinements} times, the response at V({}) still changed by \
+                                 {:.1} times its tolerance. Tighten the relative tolerance \
+                                 (reltol), then run the PSS and this PAC again.",
+                                node_names.get(worst.1).map_or("?", String::as_str),
+                                worst.0
+                            ),
+                        ));
+                    }
                 }
                 coarse_spectra = fine_spectra;
                 coarse_mesh = fine_mesh;
@@ -659,7 +664,7 @@ pub(super) fn reproduce_boundary(
     let mut image = image.clone();
     let mut mesh = mesh.to_vec();
     let period = orbit.config.period();
-    let (reltol, abstol) = orbit.mesh_tolerance;
+    let (reltol, abstol, _) = orbit.mesh_tolerance;
     for _ in 0..=DISCRETE_ITERATIONS {
         let traversal = orbit.traverse(&image, z, &mesh)?;
         if orbit.discrete_state(&image)? == orbit.discrete_state(&traversal.end)? {

@@ -71,8 +71,9 @@ pub(in crate::engine) const EVENT_BASIS_PREFIX: &str = "event:";
 /// How many instants of the last stabilization period are offered as the
 /// boundary.
 const BOUNDARY_CANDIDATES: usize = 16;
-/// How many times the mesh is bisected before an orbit that keeps moving
-/// with it is refused.
+/// How many times PNOISE bisects its mesh before a noise that keeps moving
+/// with it is refused. The orbit and PAC bisect by Richardson's rule
+/// ([`certify::MeshConvergence`]) instead.
 const MESH_REFINEMENTS: usize = 3;
 /// How many periods the outer iteration advances the discrete state before
 /// it refuses an orbit whose discrete state does not come back.
@@ -105,8 +106,9 @@ pub(in crate::engine) struct EventCertification {
     pub(in crate::engine) discrete_iterations: usize,
     /// Times the mesh was bisected.
     pub(in crate::engine) mesh_refinements: usize,
-    /// The orbit's deviation from its bisection, in transient tolerances.
-    pub(in crate::engine) mesh_deviation: Value,
+    /// The finest mesh's error, extrapolated by Richardson's rule from its
+    /// deviations from its bisections, in transient tolerances.
+    pub(in crate::engine) mesh_error: Value,
     /// The worst relative miss of `Φ` along a seeded direction.
     pub(in crate::engine) linearization_miss: Value,
     /// The smallest gap between state-dependent events of different sources.
@@ -349,9 +351,9 @@ fn opaque_veriloga_refusal(_circuit: &CircuitData) -> Option<SimulationError> {
 struct Prepared {
     /// The engine every traversal runs on, with tightened Newton tolerances.
     traversals: Engine,
-    /// The relative and absolute tolerances of a node voltage, by the rule
-    /// native shooting certifies its mesh by.
-    mesh_tolerance: (Value, Value),
+    /// The relative tolerance and the absolute ones of a node voltage and of
+    /// a branch current, by the rule native shooting certifies its mesh by.
+    mesh_tolerance: (Value, Value, Value),
     period: Value,
     max_step: Value,
     guard: Value,
@@ -551,6 +553,7 @@ impl Engine {
                 (
                     refinement.reltol,
                     refinement.abstol(resolved.voltage_abstol()),
+                    refinement.abstol(resolved.current_abstol()),
                 )
             },
             traversals,
@@ -568,7 +571,7 @@ impl Engine {
 struct Certified {
     solved: newton::Solved,
     refinements: usize,
-    deviation: Value,
+    mesh_error: Value,
     linearization_miss: Value,
     min_event_gap: Option<Value>,
     multipliers: Vec<num_complex::Complex64>,
@@ -635,11 +638,13 @@ impl Orbit<'_> {
         mesh: Vec<Value>,
     ) -> Result<Certified, SimulationError> {
         let t0 = image.time;
+        let reactive = self.reactive_rows(image)?;
         let mut iterations = solved.iterations;
         let mut coarse = solved;
         let mut coarse_mesh = mesh;
         let mut refinements = 0;
-        let (fine, fine_mesh, deviation) = loop {
+        let mut convergence = certify::MeshConvergence::default();
+        let (fine, fine_mesh, mesh_error) = loop {
             refinements += 1;
             let fine_mesh = boundary::bisect(&coarse_mesh, t0);
             let refined = self.basis.write(image, &coarse.z)?;
@@ -658,16 +663,18 @@ impl Orbit<'_> {
                     fine.traversal.events.len(),
                 ));
             }
-            let deviation = self.mesh_deviation(&coarse.traversal, &fine.traversal);
-            if deviation.deviation <= 1.0 {
-                break (fine, fine_mesh, deviation.deviation);
-            }
-            if refinements >= MESH_REFINEMENTS {
-                return Err(Refusal::mesh(
-                    &deviation.worst,
-                    deviation.deviation,
-                    refinements,
-                ));
+            let deviation = self.mesh_deviation(&coarse.traversal, &fine.traversal, &reactive);
+            match convergence.judge(deviation.deviation) {
+                certify::MeshVerdict::Converged { error } => break (fine, fine_mesh, error),
+                certify::MeshVerdict::Refine { needed }
+                    if self.mesh_resolves(refinements + needed.unwrap_or(1)) => {}
+                _ => {
+                    return Err(Refusal::mesh(
+                        &deviation.worst,
+                        deviation.deviation,
+                        refinements,
+                    ));
+                }
             }
             coarse = fine;
             coarse_mesh = fine_mesh;
@@ -718,7 +725,7 @@ impl Orbit<'_> {
         Ok(Certified {
             solved: fine,
             refinements,
-            deviation,
+            mesh_error,
             linearization_miss,
             min_event_gap,
             multipliers,
@@ -806,7 +813,7 @@ impl Certified {
             boundary_phase: t0.rem_euclid(period),
             discrete_iterations,
             mesh_refinements: self.refinements,
-            mesh_deviation: self.deviation,
+            mesh_error: self.mesh_error,
             linearization_miss: self.linearization_miss,
             min_event_gap: self.min_event_gap,
             events,

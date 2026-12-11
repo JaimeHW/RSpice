@@ -4,9 +4,15 @@
 //!   its relative or absolute tolerance, and the discrete state comes back.
 //! - **Mesh**: the orbit on the bisected mesh agrees with the orbit on the
 //!   nominal one at every nominal point and every event, within the engine's
-//!   transient tolerances, each node's relative one taken of the node's peak
-//!   over the period as native shooting takes it; otherwise the mesh is
-//!   refined and compared again.
+//!   transient tolerances. The state is compared pointwise, as SPICE holds
+//!   its truncation error on charges and fluxes: every node a capacitor or a
+//!   device charge reaches and every inductor's current, each held to its
+//!   peak over the period as native shooting holds its waveforms. An
+//!   algebraic node follows the state and jumps where a switch changes, so
+//!   it is compared through the events' times, each against the run's time
+//!   tolerance. Bisection goes on by Richardson's rule
+//!   ([`MeshConvergence`]): the observed order and the error it extrapolates
+//!   to the finer mesh decide, not a count.
 //! - **Linearization**: `Φ`, assembled from coordinate columns, predicts the
 //!   map's response along three seeded directions to 1e-4.
 //! - **Event margins**: no two state-dependent events of different sources
@@ -20,6 +26,7 @@
 use super::Refusal;
 use super::boundary::ObservedEvent;
 use super::newton::{FD_STEP, Orbit, Traversal, signature};
+use super::pac::Linearizer;
 use crate::Value;
 use crate::analysis::pss::RefinementTolerance;
 use crate::engine::SimulationError;
@@ -30,6 +37,9 @@ const DIRECTION_AGREEMENT: Value = 1.0e-4;
 /// The relative tolerance of a `cross` expression, against the largest value
 /// the expression takes over the orbit.
 const EXPRESSION_TOLERANCE: Value = 1.0e-6;
+/// The observed order below which bisection is not converging: a consistent
+/// integration's error falls at least in proportion to its step.
+const MIN_MESH_ORDER: Value = 1.0;
 
 /// The deviation between two orbits, in units of the transient tolerances,
 /// and where the worst of it is.
@@ -39,11 +49,97 @@ pub(super) struct MeshDeviation {
     pub(super) worst: String,
 }
 
+/// Richardson's rule over a sequence of bisected meshes. From the deviation
+/// `D_k` between each mesh's answer and its bisection's, in tolerances, the
+/// observed order `p = log2(D_(k-1)/D_k)` and the error it extrapolates to
+/// the finer mesh, `D_k/(2^p - 1)`, decide whether to bisect again.
+#[derive(Debug, Default)]
+pub(super) struct MeshConvergence {
+    previous: Option<Value>,
+}
+
+/// What [`MeshConvergence`] makes of one bisection.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum MeshVerdict {
+    /// The finer mesh's error is within tolerance.
+    Converged { error: Value },
+    /// The error is above tolerance; `needed` more bisections bring it
+    /// within at the observed order, when one is known.
+    Refine { needed: Option<usize> },
+    /// The deviation fell at less than first order, or rose: halving the
+    /// steps does not converge.
+    Stalled { order: Value },
+}
+
+impl MeshConvergence {
+    /// Judge the deviation between the latest mesh and its bisection.
+    pub(super) fn judge(&mut self, deviation: Value) -> MeshVerdict {
+        let previous = self.previous.replace(deviation);
+        if deviation <= 1.0 {
+            return MeshVerdict::Converged { error: deviation };
+        }
+        let Some(previous) = previous else {
+            return MeshVerdict::Refine { needed: None };
+        };
+        let order = (previous / deviation).log2();
+        if !(order >= MIN_MESH_ORDER) {
+            return MeshVerdict::Stalled { order };
+        }
+        let error = deviation / (order.exp2() - 1.0);
+        if error <= 1.0 {
+            return MeshVerdict::Converged { error };
+        }
+        MeshVerdict::Refine {
+            needed: Some((error.log2() / order).ceil().max(1.0) as usize),
+        }
+    }
+}
+
 impl Orbit<'_> {
-    /// Compare an orbit with its refinement at every point of the coarser
-    /// mesh and at every event.
-    pub(super) fn mesh_deviation(&self, coarse: &Traversal, fine: &Traversal) -> MeshDeviation {
-        let (reltol, vntol) = self.mesh_tolerance;
+    /// Whether a mesh bisected `bisections` times from the nominal one still
+    /// steps by at least the guard, the instant two events are told apart
+    /// by.
+    pub(super) fn mesh_resolves(&self, bisections: usize) -> bool {
+        let halvings = i32::try_from(bisections).unwrap_or(i32::MAX);
+        self.max_step * (-Value::from(halvings)).exp2() >= self.guard
+    }
+
+    /// Which MNA unknowns hold the orbit's state: the rows the circuit's
+    /// charges and fluxes reach at `image` (`C` is not zero there), every
+    /// node a capacitor or a device charge touches and every inductor's
+    /// current.
+    pub(super) fn reactive_rows(
+        &self,
+        image: &CapturedTransientState,
+    ) -> Result<Vec<bool>, SimulationError> {
+        let structure = self.engine.build_matrix(&image.circuit)?;
+        let operator = Linearizer::new(&image.circuit, &structure, None).operator(
+            image.time,
+            &image.circuit,
+            &image.solution,
+            1.0,
+            false,
+        )?;
+        let mut reactive = vec![false; image.solution.len()];
+        for ((row, _), &charge) in structure.stored_positions().zip(&operator.c) {
+            if charge != 0.0
+                && let Some(state) = reactive.get_mut(row)
+            {
+                *state = true;
+            }
+        }
+        Ok(reactive)
+    }
+
+    /// Compare an orbit with its refinement: its state at every point of the
+    /// coarser mesh, and its events by time.
+    pub(super) fn mesh_deviation(
+        &self,
+        coarse: &Traversal,
+        fine: &Traversal,
+        reactive: &[bool],
+    ) -> MeshDeviation {
+        let (reltol, vntol, abstol) = self.mesh_tolerance;
         let mut worst = MeshDeviation {
             deviation: 0.0,
             worst: String::new(),
@@ -54,18 +150,45 @@ impl Orbit<'_> {
                 worst.worst = what();
             }
         };
-        // The node voltages carry the orbit's state. A branch current is the
-        // derivative of a charge or the drive of a source, and at a switch's
-        // change it is a spike each mesh resolves on its own points, which a
-        // pointwise comparison would charge to the mesh. Each node is held
-        // to its swing, as native shooting holds its waveforms.
-        let tolerances: Vec<RefinementTolerance> = coarse
-            .result
-            .voltages
-            .iter()
-            .zip(&fine.result.voltages)
-            .map(|(a, b)| RefinementTolerance::of(a, b, reltol, vntol))
-            .collect();
+        let nodes = coarse.result.voltages.len();
+        let branch = |traversal: &Traversal, name: &str| {
+            traversal
+                .result
+                .branch_names
+                .iter()
+                .position(|candidate| candidate.eq_ignore_ascii_case(name))
+        };
+        let mut states: Vec<(&str, &[Value], &[Value], RefinementTolerance)> = Vec::new();
+        for (index, _) in reactive.iter().enumerate().filter(|(_, state)| **state) {
+            let name = self.basis.name(index);
+            let pair = if index < nodes {
+                coarse
+                    .result
+                    .voltages
+                    .get(index)
+                    .zip(fine.result.voltages.get(index))
+                    .map(|(a, b)| (a, b, vntol))
+            } else {
+                name.strip_prefix("I(")
+                    .and_then(|rest| rest.strip_suffix(')'))
+                    .and_then(|current| {
+                        let (a, b) = (branch(coarse, current)?, branch(fine, current)?);
+                        Some((
+                            &coarse.result.branch_currents[a],
+                            &fine.result.branch_currents[b],
+                            abstol,
+                        ))
+                    })
+            };
+            if let Some((a, b, floor)) = pair {
+                states.push((
+                    name,
+                    a.as_slice(),
+                    b.as_slice(),
+                    RefinementTolerance::of(a, b, reltol, floor),
+                ));
+            }
+        }
         for (coarse_index, &time) in coarse.result.time.iter().enumerate() {
             let Ok(fine_index) = fine
                 .result
@@ -74,27 +197,11 @@ impl Orbit<'_> {
             else {
                 continue;
             };
-            for (node, ((a, b), tolerance)) in coarse
-                .result
-                .voltages
-                .iter()
-                .zip(&fine.result.voltages)
-                .zip(&tolerances)
-                .enumerate()
-            {
+            for (name, a, b, tolerance) in &states {
                 let (Some(&a), Some(&b)) = (a.get(coarse_index), b.get(fine_index)) else {
                     continue;
                 };
-                note(tolerance.deviation(a, b), &|| {
-                    format!(
-                        "V({}) at t={time:.6e} s",
-                        coarse
-                            .result
-                            .node_names
-                            .get(node)
-                            .map_or("?", String::as_str)
-                    )
-                });
+                note(tolerance.deviation(a, b), &|| format!("{name} at t={time:.6e} s"));
             }
         }
         let period = traversal_period(coarse);
@@ -323,7 +430,37 @@ fn parabolic_extremum(a: (Value, Value), b: (Value, Value), c: (Value, Value)) -
 
 #[cfg(test)]
 mod tests {
-    use super::parabolic_extremum;
+    use super::{MeshConvergence, MeshVerdict, parabolic_extremum};
+
+    /// The tight-tolerance DCM boost's mesh deviations, falling fourfold per
+    /// bisection (second order): the error extrapolated from the third
+    /// bisection is 2.97 tolerances and one more is predicted; the fourth's
+    /// is 0.77, within tolerance, where a count of three refused it.
+    #[test]
+    fn richardsons_rule_converges_a_second_order_mesh_by_its_extrapolated_error() {
+        let mut rule = MeshConvergence::default();
+        assert_eq!(rule.judge(142.45), MeshVerdict::Refine { needed: None });
+        assert!(matches!(rule.judge(35.685), MeshVerdict::Refine { needed: Some(2) }));
+        assert!(matches!(rule.judge(8.9141), MeshVerdict::Refine { needed: Some(1) }));
+        let MeshVerdict::Converged { error } = rule.judge(2.2623) else {
+            panic!("a second-order mesh at 2.26 tolerances has converged");
+        };
+        assert!((error - 0.769).abs() < 1.0e-3, "{error}");
+    }
+
+    /// The DCM buck without a snubber: the deviation falls from 649 to 203
+    /// and then to 133 tolerances, slower than first order, so bisection is
+    /// not converging.
+    #[test]
+    fn richardsons_rule_stops_a_mesh_that_converges_slower_than_first_order() {
+        let mut rule = MeshConvergence::default();
+        assert_eq!(rule.judge(648.94), MeshVerdict::Refine { needed: None });
+        assert!(matches!(rule.judge(203.12), MeshVerdict::Refine { needed: Some(_) }));
+        assert!(matches!(rule.judge(132.83), MeshVerdict::Stalled { order } if order < 1.0));
+        let mut rising = MeshConvergence::default();
+        rising.judge(3.0);
+        assert!(matches!(rising.judge(4.0), MeshVerdict::Stalled { .. }));
+    }
 
     #[test]
     fn the_parabola_through_three_samples_finds_a_touching_peak() {
