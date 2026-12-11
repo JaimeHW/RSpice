@@ -52,6 +52,31 @@ pub(super) fn implicitly_discrete_ports(
     found
 }
 
+/// [`implicitly_discrete_ports`] for one module analyzed again on its own: a
+/// specialization of its parameters, or an occurrence of it. `module` stands
+/// in for the source's module of its name, whose generate blocks it may have
+/// expanded differently; the instances below it resolve as `source` declares
+/// them.
+pub(super) fn implicitly_discrete_ports_of(
+    source: &SourceFile,
+    module: &Module,
+    db: &DisciplineDb,
+) -> HashMap<SmolStr, HashSet<SmolStr>> {
+    let mut modules = source_modules(source);
+    modules.insert(module.name.as_str(), module);
+    let ports = Resolver {
+        modules: &modules,
+        db,
+        memo: HashMap::new(),
+    }
+    .discrete_ports(module);
+    if ports.is_empty() {
+        HashMap::new()
+    } else {
+        HashMap::from([(module.name.clone(), ports)])
+    }
+}
+
 fn source_modules(source: &SourceFile) -> HashMap<&str, &Module> {
     source
         .items

@@ -2821,6 +2821,47 @@ fn an_undeclared_input_an_always_block_reads_is_a_wire_through_a_structural_pare
     }
 }
 
+/// A structural module instantiated with a parameter override is analyzed
+/// again with that value, and its undeclared ports are the wires they are
+/// without one. The analysis of the specialization knew no implicitly
+/// discrete ports, so every port of `wrap #(.P(1))` was analog.
+#[test]
+fn a_specialized_structural_module_keeps_its_undeclared_ports_as_wires() {
+    let plan = plan(
+        "module leaf(q, d, c);\n\
+         \x20   output q; input d, c; reg q;\n\
+         \x20   parameter P = 0;\n\
+         \x20   always @(posedge c) q <= d ^ P;\n\
+         endmodule\n\
+         module wrap(q, d, c);\n\
+         \x20   output q; input d, c;\n\
+         \x20   parameter P = 0;\n\
+         \x20   leaf #(.P(P)) u(q, d, c);\n\
+         endmodule\n\
+         module main();\n\
+         \x20   reg d, c; wire q;\n\
+         \x20   wrap #(.P(1)) w(q, d, c);\n\
+         \x20   initial begin d = 0; c = 0; #1 c = 1; end\n\
+         endmodule\n",
+        "main",
+    );
+    let d = plan
+        .signals
+        .iter()
+        .find(|signal| signal.name == "d")
+        .expect("`main`'s `d`")
+        .id;
+    for port in ["w.d", "w.u.d"] {
+        assert!(
+            plan.signal_aliases
+                .iter()
+                .any(|alias| alias.name == port && alias.signal == d),
+            "`{port}` joins `main`'s `d`: {:?}",
+            plan.signal_aliases
+        );
+    }
+}
+
 /// An undeclared structural port that joins a digital child's input, which an
 /// `assign` reads, and an analog child's, which an analog block reads, is
 /// continuous: continuous wins over discrete (Annex F.2.1 step 4b). The

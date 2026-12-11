@@ -135,6 +135,12 @@ impl HierarchyElaborator<'_> {
         crate::parser::expand_specialized_generates(&mut source)?;
         let mut analyzer = SemanticAnalyzer::new();
         analyzer.disciplines = self.analyzed.disciplines.clone();
+        analyzer.implicit_discrete_ports =
+            crate::semantic::interconnect::implicitly_discrete_ports_of(
+                &self.analyzed.source,
+                &source,
+                &self.analyzed.disciplines,
+            );
         analyzer.current_default_transition = child.default_transition;
         let mut analyzed = analyzer.analyze_module(&source, child.default_transition)?;
         analyzed.default_discipline = child.default_discipline.clone();

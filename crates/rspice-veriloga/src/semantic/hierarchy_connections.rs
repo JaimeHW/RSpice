@@ -921,6 +921,8 @@ pub(super) fn analyze_occurrence(
 ) -> CompileResult<AnalyzedModule> {
     let mut analyzer = SemanticAnalyzer::new();
     analyzer.disciplines = file.disciplines.clone();
+    analyzer.implicit_discrete_ports =
+        super::interconnect::implicitly_discrete_ports_of(&file.source, source, &file.disciplines);
     analyzer.current_default_transition = transition;
     let mut module = analyzer.analyze_module(source, transition)?;
     module.default_discipline = default_discipline;

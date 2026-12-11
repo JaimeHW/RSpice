@@ -1349,6 +1349,11 @@ pub(super) fn specialize_module(
     validate_parameter_ranges(&source, path)?;
     let mut analyzer = super::SemanticAnalyzer::new();
     analyzer.disciplines = analyzed.disciplines.clone();
+    analyzer.implicit_discrete_ports = super::interconnect::implicitly_discrete_ports_of(
+        &analyzed.source,
+        &source,
+        &analyzed.disciplines,
+    );
     analyzer.current_default_transition = child.default_transition;
     let mut analyzed = analyzer.analyze_module(&source, child.default_transition)?;
     analyzed.default_discipline = child.default_discipline.clone();
