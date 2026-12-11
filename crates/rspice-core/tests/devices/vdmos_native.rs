@@ -2800,6 +2800,41 @@ fn a_drain_source_shunt_conducts_with_the_device_off() {
     assert!((drain + 1.0e-2).abs() < 1e-9, "shunt current {drain}");
 }
 
+/// QSPICE batch, channel off, source lifted to 5 V and the gate tied to it:
+/// the drain current is 2.02 GMIN plus 1e-12 times the larger of 1/RD and
+/// 1/RS, times the 5 V across drain and source. LTspice 26.1.1 and ngspice-46
+/// load no such leak, and the other dialects keep their own GMIN.
+#[test]
+fn a_qspice_dialect_vdmos_leaks_beside_its_series_resistances() {
+    let drain_current = |dialect: SpiceDialect, resistances: &str| {
+        let deck = format!(
+            "leak\nVS s 0 5\nVG g s 0\nVD d 0 10\nM1 d g s XF\n\
+             .model XF VDMOS(Vto=3.2 Kp=8 Is=0 Cjo=0 {resistances})\n.op\n.end\n"
+        );
+        Engine::new(SimulationConfig::default().with_spice_dialect(dialect))
+            .run_dc_op(&Netlist::parse(&deck).expect("leak deck parses"))
+            .expect("leak deck runs")
+            .branch_current_named("VD")
+            .expect("drain source")
+    };
+    for (resistances, qspice) in [
+        ("Rd=0 Rs=0", -1.0100000000005e-11),
+        ("Rd=0 Rs=25m", -2.100999999997899e-10),
+        ("Rd=40m Rs=0", -1.350599632132798e-10),
+        ("Rd=40m Rs=25m", -2.100932761095464e-10),
+        ("Rd=10m Rs=25m", -5.097717803437263e-10),
+        ("Rd=1 Rs=0.5", -2.010125399465323e-11),
+    ] {
+        let current = drain_current(SpiceDialect::BestAvailable, resistances);
+        assert!(
+            (current - qspice).abs() < 1e-12,
+            "{resistances}: {current} against QSPICE {qspice}"
+        );
+    }
+    let ngspice = drain_current(SpiceDialect::Ngspice, "Rd=40m Rs=25m");
+    assert!(ngspice.abs() < 1e-11, "ngspice dialect leak {ngspice}");
+}
+
 /// A card with its channel off, one terminal at 1 V and the other two held at
 /// 0 V, at .options gmin=1e-9: the current into each held terminal, in GMIN,
 /// is the GMIN conductance between them. QSPICE: 2 from drain to source, 3

@@ -621,6 +621,24 @@ impl Vdmos {
         };
     }
 
+    /// The conductance from the external drain to the external source: the
+    /// `RDS` shunt and, in the QSPICE dialect, the leak QSPICE loads beside
+    /// the series resistances. With the channel off and the source lifted to
+    /// 5 V, QSPICE shows 1e-12 times the larger of 1/RD and 1/RS from drain to
+    /// source at .options gmin 1e-12 and 1e-9 alike: 4.0e-11 S at RS=25m,
+    /// 2.5e-11 S at RD=40m, 4.0e-11 S with both, 1.0e-10 S at RD=10m RS=25m
+    /// and 2.0e-12 S at RD=1 RS=0.5. LTspice 26.1.1 shows none.
+    fn drain_source_conductance(&self) -> Value {
+        if self.gmin_loading != VdmosGminLoading::Qspice {
+            return self.drain_source_shunt;
+        }
+        let widest = [self.rd, self.rs]
+            .into_iter()
+            .filter(|ohms| *ohms > 1e-12)
+            .fold(0.0, |widest: Value, ohms| widest.max(1.0 / ohms));
+        self.drain_source_shunt + 1e-12 * widest
+    }
+
     /// The GMIN conductances the card loads: across the body diode, from
     /// drain to source, and from the gate to each of the drain and the
     /// source.
@@ -3232,7 +3250,7 @@ impl Vdmos {
             let gd = self.drain_conductance_at(voltages, forward);
             Self::stamp_direct_conductance(matrix, dd, di, gd);
         }
-        Self::stamp_direct_conductance(matrix, d, s, self.drain_source_shunt);
+        Self::stamp_direct_conductance(matrix, d, s, self.drain_source_conductance());
 
         // Stamp source resistance (between s and si)
         if self.rs > 1e-12 && si != s {
@@ -3424,7 +3442,7 @@ impl NonlinearDevice for Vdmos {
             self.linearized_operating_point(eval_vgs, eval_vds, eval_vbs);
         let terminal = |node: NodeId| if node > 0 { voltages[node - 1] } else { 0.0 };
         let external_vds = terminal(self.drain) - terminal(self.source);
-        self.shunt_current = self.drain_source_shunt * external_vds;
+        self.shunt_current = self.drain_source_conductance() * external_vds;
         self.id = id;
         self.region = region;
         self.gm = gm;
@@ -3590,8 +3608,8 @@ impl Vdmos {
             matrix.stamp(di, dd, -gd);
             matrix.stamp(di, di, gd);
         }
-        if self.drain_source_shunt > 0.0 {
-            let shunt = self.drain_source_shunt;
+        let shunt = self.drain_source_conductance();
+        if shunt > 0.0 {
             matrix.stamp(d, d, shunt);
             matrix.stamp(d, s, -shunt);
             matrix.stamp(s, d, -shunt);
