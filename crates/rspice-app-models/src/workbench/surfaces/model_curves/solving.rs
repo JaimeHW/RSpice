@@ -208,7 +208,9 @@ mod browser {
                     .as_deref()
                 {
                     Some("model-curves-result") => property("response")
-                        .ok_or_else(|| "The curves worker answered nothing.".to_owned())
+                        .ok_or_else(|| {
+                            CurveRunError::Request("The curves worker answered nothing.".to_owned())
+                        })
                         .and_then(|response| decode(&response)),
                     Some("model-curves-error" | "error") => Err(CurveRunError::Request(
                         property("error")
