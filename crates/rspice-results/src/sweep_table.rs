@@ -773,8 +773,9 @@ fn varying(axes: Vec<SweptAxis>) -> Vec<SweptAxis> {
 /// The axis that holds the name of the corner each point belongs to.
 const CORNER_AXIS: &str = "corner";
 
-/// The nominal point of a run with named corners, as Verify names it.
-const NOMINAL_POINT: &str = "Nominal";
+/// The nominal point, as Verify names it: in a run with named corners, and
+/// beside a Monte Carlo run's trials.
+pub const NOMINAL_POINT: &str = "Nominal";
 
 /// A point named by every axis that varies, as a legend names it:
 /// `r=2k, C1=10pF`, `ff, temp=125 °C`.

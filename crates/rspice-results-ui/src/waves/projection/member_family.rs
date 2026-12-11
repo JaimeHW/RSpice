@@ -31,7 +31,7 @@ use rspice_results::analysis_result::AnalysisResult;
 use rspice_results::analysis_type::AnalysisType;
 use rspice_results::family_projection::FamilyColorStyle;
 use rspice_results::provenance::{AnalysisResultFamilyMember, AnalysisResultPvtPoint};
-use rspice_results::sweep_table::{point_axes, point_name};
+use rspice_results::sweep_table::{NOMINAL_POINT, point_axes, point_name};
 use rspice_results::waveform::RetainedTrace;
 
 use super::{FamilyTraceStyle, FamilyTraceVisibilityKey, ProjectionContext, StripTrace, TraceKind};
@@ -246,7 +246,7 @@ pub(super) fn member_families<A: AsRef<AnalysisResult<RetainedTrace>>>(
                         label
                     } else if pvt_point(points[row]).is_some_and(AnalysisResultPvtPoint::is_nominal)
                     {
-                        "nominal".to_owned()
+                        NOMINAL_POINT.to_owned()
                     } else {
                         format!("{} {}", kind.noun(), row + 1)
                     },

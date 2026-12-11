@@ -1001,7 +1001,7 @@ pub(crate) fn coincident_name(
                 member,
                 &curve_words(&display_name(&member.name), member.kind),
             )
-            .is_some_and(|(_, _, label)| label == "nominal")
+            .is_some_and(|(_, _, label)| label == rspice_results::sweep_table::NOMINAL_POINT)
         });
     if nominal {
         let trials = family.len() - 1;

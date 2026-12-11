@@ -812,7 +812,7 @@ fn a_run_set_family_is_counted_as_corners_only_when_its_points_are_corners() {
         at(27.0, false, Some("fast")),
     ]);
     assert_eq!(corners.pane_name("AC"), "AC (3\u{a0}corners)");
-    assert_eq!(labels(&corners), ["nominal", "slow", "fast"]);
+    assert_eq!(labels(&corners), ["Nominal", "slow", "fast"]);
     assert_eq!(corners.noun(), "Corner");
     let mix = family(vec![
         at(27.0, true, None),
@@ -904,7 +904,7 @@ fn a_monte_carlo_runs_family_is_counted_in_trials_beside_its_nominal() {
     assert_eq!(with_nominal.count(), "nominal and 12 trials");
     assert_eq!(with_nominal.noun(), "Trial");
     assert_eq!(with_nominal.plural(), "trials");
-    let mut expected = vec!["nominal".to_owned()];
+    let mut expected = vec!["Nominal".to_owned()];
     expected.extend((1..=12).map(|number| format!("trial {number}")));
     assert_eq!(labels(&with_nominal), expected);
     assert_eq!(with_nominal.by_value().0, None);
