@@ -178,11 +178,13 @@ pub(super) fn finish_dc_op_result(
             analysis_id,
             super::document::scalar_schema(&exported_operating_point_signals)?,
             || {
+                // The document keeps what the deck's `.SAVE` cards keep, as its tables do.
                 rspice_core::execution::AnalysisResultDocument::from_operating_point(
                     analysis_id,
                     result,
                     Some(op_report),
                 )
+                .map(|builder| builder.retain_signals(|name| ctx.netlist.saves.selects(name)))
             },
             |path, format| {
                 // Only an HDF5 artifact carries the run's identity, whose
@@ -616,10 +618,12 @@ pub(super) fn finish_dc_sweep_result(
             analysis_id,
             super::document::scalar_schema(&signals)?,
             || {
+                // The document keeps what the deck's `.SAVE` cards keep, as its tables do.
                 rspice_core::execution::AnalysisResultDocument::from_dc_analysis(
                     analysis_id,
                     result,
                 )
+                .map(|builder| builder.retain_signals(|name| ctx.netlist.saves.selects(name)))
             },
             |path, format| match format {
                 OutputFormat::Hdf5 => {

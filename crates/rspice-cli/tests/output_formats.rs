@@ -162,6 +162,45 @@ c1 out 0 1n
 .end
 ";
 
+/// A typed document keeps the samples of what the deck's `.SAVE` cards keep, as its rawfile
+/// does, and names every other node and branch with no samples: in an AC sweep, a DC sweep and
+/// an operating point alike.
+#[test]
+fn a_typed_document_keeps_the_samples_of_what_save_keeps() {
+    let dir = test_dir("output_formats_json_save");
+    for (tag, source, card) in [
+        ("ac", "V1 a 0 DC 1 AC 1", ".ac dec 2 1k 10k"),
+        ("dc", "V1 a 0 1", ".dc V1 0 1 0.5"),
+        ("op", "V1 a 0 1", ".op"),
+    ] {
+        let deck = format!(
+            "* {tag} keeps v(b)\n{source}\nR1 a b 1k\nR2 b c 1k\nR3 c 0 1k\n.save V(b)\n{card}\n.end\n"
+        );
+        let path = run_export(&dir, tag, &deck, "json");
+        let document: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        let mut seen = Vec::new();
+        for signal in document["signals"].as_array().unwrap() {
+            let name = signal["descriptor"]["canonicalName"].as_str().unwrap();
+            let samples = signal["values"]["samples"].as_array().unwrap();
+            match name {
+                "v(b)" => {
+                    assert_eq!(signal["availability"], "available", "{tag}: {signal}");
+                    assert!(!samples.is_empty(), "{tag}: {signal}");
+                }
+                "v(a)" | "v(c)" | "i(v1)" => {
+                    assert_eq!(signal["availability"], "not-projected", "{tag}: {signal}");
+                    assert!(samples.is_empty(), "{tag}: {signal}");
+                }
+                _ => continue,
+            }
+            seen.push(name.to_owned());
+        }
+        seen.sort();
+        assert_eq!(seen, ["i(v1)", "v(a)", "v(b)", "v(c)"], "{tag}");
+    }
+}
+
 /// Run `rspice run <deck> -o <out> -f <format>` and return the output path.
 fn run_export(dir: &Path, tag: &str, deck: &str, format: &str) -> PathBuf {
     run_export_with_args(dir, tag, deck, format, &[])

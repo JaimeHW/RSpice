@@ -606,7 +606,8 @@ fn run_implicit_step_op_table(
                     &run.result,
                     Some(&run.device_report),
                 )
-                .map_err(|error| document::document_error(&ctx, run.analysis, error))?;
+                .map_err(|error| document::document_error(&ctx, run.analysis, error))?
+                .retain_signals(|name| ctx.netlist.saves.selects(name));
                 let built = document::finish_at_coordinate(
                     &ctx,
                     run.analysis,

@@ -1086,7 +1086,7 @@ fn finish_ac(
             analysis_id,
             super::document::complex_schema(&signals)?,
             || {
-                match coordinates {
+                let builder = match coordinates {
                 Some(table) => rspice_core::execution::AnalysisResultDocument::from_ac_table_with_limits_and_abort(
                     analysis_id,
                     table,
@@ -1096,7 +1096,10 @@ fn finish_ac(
                 None => {
                     rspice_core::execution::AnalysisResultDocument::from_ac(analysis_id, results)
                 }
-            }
+            };
+                // The document keeps what the deck's `.SAVE` cards keep, as its tables do.
+                builder
+                    .map(|builder| builder.retain_signals(|name| ctx.netlist.saves.selects(name)))
             },
             |path, format| {
                 if let Some(coordinates) = coordinates {
@@ -1804,7 +1807,7 @@ fn finish_noise_projected(
             analysis_id,
             schema,
             || {
-                match coordinates {
+                let builder = match coordinates {
                 Some(table) => rspice_core::execution::AnalysisResultDocument::from_noise_table_with_limits_and_abort(
                     analysis_id,
                     table,
@@ -1814,7 +1817,10 @@ fn finish_noise_projected(
                 None => {
                     rspice_core::execution::AnalysisResultDocument::from_noise(analysis_id, results)
                 }
-            }
+            };
+                // The document keeps what the deck's `.SAVE` cards keep, as its tables do.
+                builder
+                    .map(|builder| builder.retain_signals(|name| ctx.netlist.saves.selects(name)))
             },
             |path, format| {
                 if let Some(coordinates) = coordinates {

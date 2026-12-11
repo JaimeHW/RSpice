@@ -517,8 +517,9 @@ pub(super) fn load_netlist_from_source(
     rspice_core::netlist::validate_output_symbols_with_abort(&netlist, &crate::abort::ProcessAbort)
         .map_err(|error| map_cancellable_parse_error(error, args.timeout))?;
 
-    // A waveform database keeps every vector unless `.SAVE`/`.PROBE` narrow
-    // it; the `.PRINT`/`.PLOT` columns choose what a table prints.
+    // A waveform database (a rawfile, an HDF5 file or a typed document)
+    // keeps every vector unless `.SAVE`/`.PROBE` narrow it; the
+    // `.PRINT`/`.PLOT` columns choose what a table prints.
     if args.saves.is_empty() && args.output.is_some() {
         let format = match args.format {
             Some(format) => format,
@@ -526,7 +527,7 @@ pub(super) fn load_netlist_from_source(
         };
         if matches!(
             format,
-            OutputFormat::Raw | OutputFormat::RawAscii | OutputFormat::Hdf5
+            OutputFormat::Raw | OutputFormat::RawAscii | OutputFormat::Hdf5 | OutputFormat::Json
         ) {
             crate::commands::run_signals::release_print_selection(&mut netlist);
         }
