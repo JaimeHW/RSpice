@@ -208,6 +208,9 @@ pub struct PointRow {
     pub number: usize,
     /// The named corner the point belongs to.
     pub corner: Option<String>,
+    /// Whether it is the run's nominal point, which the Corner column names
+    /// as Verify does.
+    pub nominal: bool,
     /// Its value on each axis, in the order of [`PointTable::axes`].
     pub values: Vec<PointValue>,
     /// In a Monte Carlo run, the trials it runs there: "40 trials".
@@ -296,6 +299,7 @@ impl PointTable {
                 key: point.point_key(),
                 number: index + 1,
                 corner: corner_name(point),
+                nominal: false,
                 values: point
                     .coordinates
                     .iter()
@@ -318,6 +322,17 @@ impl PointTable {
         table
     }
 
+    /// The table with the point `key` names, the run's nominal point, said
+    /// to be it in the Corner column.
+    #[must_use]
+    pub fn with_nominal(mut self, key: Option<&str>) -> Self {
+        for row in &mut self.rows {
+            row.nominal = key == Some(row.key.as_str());
+        }
+        self.fingerprint = self.fold();
+        self
+    }
+
     /// What every row says, folded into one number.
     fn fold(&self) -> u64 {
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
@@ -327,6 +342,7 @@ impl PointTable {
         for row in &self.rows {
             row.key.hash(&mut hasher);
             row.corner.hash(&mut hasher);
+            row.nominal.hash(&mut hasher);
             row.trials.hash(&mut hasher);
             for value in &row.values {
                 value.text.hash(&mut hasher);
@@ -357,9 +373,8 @@ impl PointTable {
             .iter()
             .enumerate()
             .filter(|(_, row)| {
-                row.corner
-                    .iter()
-                    .any(|corner| corner.to_lowercase().contains(&query))
+                row.corner_words()
+                    .is_some_and(|corner| corner.to_lowercase().contains(&query))
                     || row
                         .values
                         .iter()
@@ -462,6 +477,19 @@ const fn quantity_unit(quantity: DesignVariableQuantity) -> Option<&'static str>
     }
 }
 
+/// The nominal point, as Verify names it.
+const NOMINAL: &str = "Nominal";
+
+impl PointRow {
+    /// What the row's Corner cell says: its corner's name, or that it is
+    /// the nominal point; nothing for another swept point.
+    fn corner_words(&self) -> Option<&str> {
+        self.corner
+            .as_deref()
+            .or_else(|| self.nominal.then_some(NOMINAL))
+    }
+}
+
 /// The name of the corner that made a point; None for a swept combination.
 fn corner_name(point: &RunSetPoint<'_>) -> Option<String> {
     point.corner.map(|corner| corner.name.clone())
@@ -479,7 +507,7 @@ fn row_cells(row: &PointRow, corners: bool, ticked: bool, refusal: Option<String
             .sort_by(SortKey::Number(f64::from(number))),
     ];
     if corners {
-        cells.push(row.corner.as_deref().map_or_else(Cell::empty, Cell::text));
+        cells.push(row.corner_words().map_or_else(Cell::empty, Cell::text));
     }
     cells.extend(row.values.iter().map(PointValue::cell));
     if let Some(trials) = &row.trials {
@@ -510,7 +538,7 @@ fn column_widths(ui: &Ui, table: &PointTable) -> Vec<f32> {
         let names = table
             .rows
             .iter()
-            .filter_map(|row| row.corner.as_deref())
+            .filter_map(PointRow::corner_words)
             .collect::<HashSet<_>>();
         let cells = names.into_iter().map(Cell::text).collect::<Vec<_>>();
         widths.push(fitted_standard_width(ui, "Corner", &cells));
@@ -890,6 +918,25 @@ mod tests {
             (value.text.as_str(), value.unit.as_deref()),
             ("900", Some("mV"))
         );
+    }
+
+    /// The nominal point says so in the Corner column, as Verify names it,
+    /// and typing that picks it.
+    #[test]
+    fn the_nominal_point_says_nominal_in_the_corner_column() {
+        let mut state = two_hundred_points();
+        apply(
+            &mut state,
+            RunSetAction::AddCorner {
+                name: "slow_hot".to_owned(),
+            },
+        );
+        let table = PointTable::of(&state);
+        let nominal = table.rows[1].key.clone();
+        let table = table.with_nominal(Some(&nominal));
+        assert_eq!(table.rows[1].corner_words(), Some("Nominal"));
+        assert_eq!(table.rows[2].corner_words(), None);
+        assert_eq!(table.matching("nominal"), [1]);
     }
 
     /// A named corner's points show its name, the swept points show none,

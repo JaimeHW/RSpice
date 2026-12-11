@@ -455,9 +455,10 @@ impl RunSetExpansion {
         let participation = PlanParticipation::from_points(model, &retained);
         let workload = super::workload::PlanWorkload::resolve_with(model, state, &participation);
         Self {
-            points: composed
-                .as_deref()
-                .map(|points| PointTable::from_points(points, &axis_units(model))),
+            points: composed.as_deref().map(|points| {
+                PointTable::from_points(points, &axis_units(model))
+                    .with_nominal(participation.nominal_key.as_deref())
+            }),
             on: retained.len(),
             generation,
             participation: Arc::new(participation),
