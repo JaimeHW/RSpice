@@ -297,16 +297,17 @@ impl Engine {
         // The period on `mesh`: the map's recurrence, which carries the
         // switches' timing, when `timed` and it is the map's derivative
         // there; else the theta steps.
-        let period_on = |mesh: &[Value], timed: bool| -> Result<Option<SmallSignalPeriod>, SimulationError> {
-            if timed {
-                return Ok(orbit
-                    .forced_period(&start, z, mesh, retained)?
-                    .map(SmallSignalPeriod::Timed));
-            }
-            orbit
-                .linear_period(&start, z, mesh, &structure, &excitation, None)
-                .map(|period| Some(SmallSignalPeriod::Held(period)))
-        };
+        let period_on =
+            |mesh: &[Value], timed: bool| -> Result<Option<SmallSignalPeriod>, SimulationError> {
+                if timed {
+                    return Ok(orbit
+                        .forced_period(&start, z, mesh, retained)?
+                        .map(SmallSignalPeriod::Timed));
+                }
+                orbit
+                    .linear_period(&start, z, mesh, &structure, &excitation, None)
+                    .map(|period| Some(SmallSignalPeriod::Held(period)))
+            };
         // The response on the bisected mesh, until two meshes agree.
         let certified = |timed: bool| -> Result<Option<SmallSignalPeriod>, SimulationError> {
             let mut coarse_mesh = boundary::bisect(&mesh, start.time);
