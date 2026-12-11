@@ -202,7 +202,12 @@ fn press_greyed_strip_button(ctx: &egui::Context, app: &mut RSpiceApp, name: &st
         .iter()
         .flat_map(|update| update.nodes.iter())
         .find(|(_, node)| node.role() == Role::Button && node.label() == Some(name))
-        .map(|(_, node)| (node.is_disabled(), node.bounds().expect("the button is laid out")))
+        .map(|(_, node)| {
+            (
+                node.is_disabled(),
+                node.bounds().expect("the button is laid out"),
+            )
+        })
         .unwrap_or_else(|| panic!("the strip offers {name}"));
     let at = egui::pos2(
         ((bounds.x0 + bounds.x1) / 2.0) as f32,

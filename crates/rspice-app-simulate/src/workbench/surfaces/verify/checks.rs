@@ -160,8 +160,7 @@ pub(super) fn checks_view(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
             menu_for(&checks.rows[*index], *index, deck_refusal.as_deref())
         })
     };
-    if let Some((row, choice)) =
-        row_menu_refusing(ui, "verify.checks", response.context_menu, menu)
+    if let Some((row, choice)) = row_menu_refusing(ui, "verify.checks", response.context_menu, menu)
     {
         leave = menu(row).into_iter().nth(choice).map(|(_, leave, _)| leave);
     }
