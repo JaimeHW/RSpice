@@ -127,23 +127,34 @@ impl Refusal {
             .into()
     }
 
-    fn grazing_under_perturbation(coordinate: &str) -> SimulationError {
+    /// A change of `coordinate` (of the whole start when `None`) that no
+    /// step short enough keeps the orbit's events through.
+    fn grazing_under_perturbation(coordinate: Option<&str>) -> SimulationError {
+        let change = coordinate.map_or_else(
+            || "the state the period starts from".to_owned(),
+            |coordinate| format!("{} at the start of the period", plain_name(coordinate)),
+        );
         Self::refusal(
             EVENT_GRAZING,
             format!(
-                "PSS event shooting cannot linearize the period map along {coordinate}: every \
-                 perturbation of it changes the orbit's events, so an event grazes its threshold"
+                "PSS cannot work out how the periodic steady state responds to a change: the \
+                 smallest change to {change} alters when or whether a switch changes state, so \
+                 some switch only just reaches its threshold. Change the circuit so that every \
+                 switch's control crosses its threshold clearly, or run a transient analysis long \
+                 enough to settle instead."
             ),
         )
     }
 
-    fn grazing(quantity: &str, time: Value, slope: Value) -> SimulationError {
+    fn grazing(quantity: &str, time: Value) -> SimulationError {
         Self::refusal(
             EVENT_GRAZING,
             format!(
-                "PSS event shooting refuses the orbit: {quantity} grazes its threshold at \
-                 t={time:.6e} s (rate {slope:.3e}/s), where the period map is not \
-                 differentiable"
+                "PSS cannot confirm the periodic steady state it found: {quantity} reaches its \
+                 threshold at t={time:.6e} s without clearly crossing it, so the smallest \
+                 disturbance decides whether it changes state. Change the circuit so that it \
+                 crosses the threshold clearly, or run a transient analysis long enough to \
+                 settle instead."
             ),
         )
     }
@@ -156,19 +167,51 @@ impl Refusal {
         Self::refusal(
             EVENT_ORDER_AMBIGUOUS,
             format!(
-                "PSS event shooting refuses the orbit: {} at t={:.6e} s and {} at t={:.6e} s are \
-                 closer than the {guard:.3e} s guard, so their order is not determined",
+                "PSS cannot confirm the periodic steady state it found: {} at t={:.6e} s and \
+                 {} at t={:.6e} s change state within {guard:.3e} s of each other, too close \
+                 to tell which comes first. Change the circuit so that they change state further \
+                 apart, or run a transient analysis long enough to settle instead.",
                 first.0, first.1, second.0, second.1
             ),
         )
     }
 
-    fn unstable(named: &str, held: usize, changed: usize) -> SimulationError {
+    /// Newton's corrections keep changing the period's events: `moved` is
+    /// the first that changes, and when it changed state before them.
+    fn events_moved(moved: Option<(&str, Value)>) -> SimulationError {
+        let what = moved.map_or_else(
+            || "which switches change state in the period".to_owned(),
+            |(quantity, time)| format!("whether or when {quantity} changes state (t={time:.6e} s)"),
+        );
         Self::refusal(
             EVENT_STRUCTURE_UNSTABLE,
             format!(
-                "PSS event shooting cannot keep the orbit's events: the Newton iteration moves \
-                 {named} (the held orbit has {held} events, the corrected one {changed})"
+                "PSS cannot find the periodic steady state: the corrections it tries to the \
+                 state the period starts from keep changing {what}, so the search cannot hold \
+                 one pattern of switching. Raise the stabilization time (tstab) so that the \
+                 search starts nearer the steady state, or run a transient analysis long enough \
+                 to settle instead."
+            ),
+        )
+    }
+
+    /// The bisected mesh's orbit changes state `changed` times a period where
+    /// the coarser one did `held` times, or in another order.
+    fn mesh_events_moved(held: usize, changed: usize) -> SimulationError {
+        let change = if held == changed {
+            "the order in which the switches change state".to_owned()
+        } else {
+            format!(
+                "how many times the switches change state in a period, from {held} to \
+                 {changed}"
+            )
+        };
+        Self::refusal(
+            EVENT_STRUCTURE_UNSTABLE,
+            format!(
+                "PSS cannot confirm the periodic steady state it found: halving the time steps \
+                 changes {change}. Raise the number of shooting points (points), or run a \
+                 transient analysis long enough to settle instead."
             ),
         )
     }
@@ -177,19 +220,34 @@ impl Refusal {
         Self::refusal(
             LINEARIZATION_UNCERTIFIED,
             format!(
-                "PSS event shooting cannot certify the period map's linearization: along a \
-                 seeded direction it misses the map by {miss:.3e} (relative) at {coordinate}"
+                "PSS cannot confirm the periodic steady state it found: the end of the period \
+                 does not respond smoothly to small changes of its start. At {} the response \
+                 differs by {}% from what the search predicted. Run a transient analysis long \
+                 enough to settle instead.",
+                plain_name(coordinate),
+                three_figures(100.0 * miss)
             ),
         )
     }
 
-    fn mesh(worst: &str, deviation: Value, refinements: usize) -> SimulationError {
+    /// The orbit on the latest mesh still moves with its bisection: `worst`
+    /// by `deviation` tolerances after `refinements` bisections.
+    fn mesh(
+        worst: &str,
+        deviation: Value,
+        refinements: usize,
+        failure: MeshFailure,
+    ) -> SimulationError {
         Self::refusal(
             MESH_UNCERTIFIED,
             format!(
-                "PSS event shooting cannot certify the orbit's mesh: after {refinements} \
-                 bisections {worst} still moves by {deviation:.3e} times the transient \
-                 tolerance"
+                "PSS cannot confirm the periodic steady state it found: with every time step \
+                 halved {}, {worst} still moves by {} times its tolerance, {}. {}, or \
+                 run a transient analysis long enough to settle instead.",
+                halvings(refinements),
+                three_figures(deviation),
+                failure.why(),
+                failure.remedy()
             ),
         )
     }
@@ -217,6 +275,67 @@ impl Refusal {
             ),
         };
         Self::refusal(DISCRETE_STATE_NOT_PERIODIC, detail)
+    }
+}
+
+/// Why bisection stopped short of a converged mesh.
+#[derive(Clone, Copy, Debug)]
+enum MeshFailure {
+    /// Halving the steps no longer shrinks the deviation.
+    Stalled,
+    /// At the observed order the steps would fall below the guard.
+    TooFine,
+}
+
+impl MeshFailure {
+    /// Why, as the end of a sentence.
+    fn why(self) -> &'static str {
+        match self {
+            Self::Stalled => "and halving the steps again did not reduce it",
+            Self::TooFine => {
+                "and at the rate it falls the steps would have to be shorter than a millionth \
+                 of the period"
+            }
+        }
+    }
+
+    /// What to do, as the start of a sentence.
+    fn remedy(self) -> &'static str {
+        match self {
+            Self::Stalled => "Raise the number of shooting points (points)",
+            Self::TooFine => "Loosen the relative tolerance (reltol)",
+        }
+    }
+}
+
+/// How many times a step was halved, in words.
+fn halvings(count: usize) -> String {
+    match count {
+        1 => "once".to_owned(),
+        2 => "twice".to_owned(),
+        count => format!("{count} times"),
+    }
+}
+
+/// `value` to three significant figures, as a sentence quotes a measure.
+fn three_figures(value: Value) -> String {
+    if !value.is_finite() || value == 0.0 {
+        return format!("{value}");
+    }
+    let decimals = usize::try_from(2 - value.abs().log10().floor() as i64).unwrap_or(0);
+    format!("{value:.decimals$}")
+}
+
+/// `name` as a sentence gives it: a device's internal node is named by the
+/// device it is inside, never by the node the builder made.
+fn plain_name(name: &str) -> String {
+    match name
+        .strip_prefix("V(")
+        .and_then(|rest| rest.strip_suffix(')'))
+        .and_then(|node| node.rsplit_once(".__"))
+    {
+        Some((device, _)) => format!("the voltage inside {device}"),
+        None => name.to_owned(),
     }
 }
 
@@ -666,24 +785,30 @@ impl Orbit<'_> {
                 // with the mesh: that is the refusal's name.
                 self.certify_margins(&coarse.traversal)?;
                 self.certify_margins(&fine.traversal)?;
-                return Err(Refusal::unstable(
-                    "the events of the refined mesh",
+                return Err(Refusal::mesh_events_moved(
                     coarse.traversal.events.len(),
                     fine.traversal.events.len(),
                 ));
             }
             let deviation = self.mesh_deviation(&coarse.traversal, &fine.traversal, &reactive);
-            match convergence.judge(deviation.deviation) {
+            let failure = match convergence.judge(deviation.deviation) {
                 certify::MeshVerdict::Converged { error } => break (fine, fine_mesh, error),
-                certify::MeshVerdict::Refine { needed }
-                    if self.mesh_resolves(refinements + needed.unwrap_or(1)) => {}
-                _ => {
-                    return Err(Refusal::mesh(
-                        &deviation.worst,
-                        deviation.deviation,
-                        refinements,
-                    ));
+                certify::MeshVerdict::Refine { needed } => {
+                    if self.mesh_resolves(refinements + needed.unwrap_or(1)) {
+                        None
+                    } else {
+                        Some(MeshFailure::TooFine)
+                    }
                 }
+                certify::MeshVerdict::Stalled { .. } => Some(MeshFailure::Stalled),
+            };
+            if let Some(failure) = failure {
+                return Err(Refusal::mesh(
+                    &deviation.worst,
+                    deviation.deviation,
+                    refinements,
+                    failure,
+                ));
             }
             coarse = fine;
             coarse_mesh = fine_mesh;

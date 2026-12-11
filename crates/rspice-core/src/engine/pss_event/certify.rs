@@ -207,7 +207,7 @@ impl Orbit<'_> {
                     continue;
                 };
                 note(tolerance.deviation(a, b), &|| {
-                    format!("{name} at t={time:.6e} s")
+                    format!("{} at t={time:.6e} s", super::plain_name(name))
                 });
             }
         }
@@ -216,7 +216,7 @@ impl Orbit<'_> {
         for (a, b) in coarse.events.iter().zip(&fine.events) {
             note((a.time - b.time).abs() / time_tolerance, &|| {
                 format!(
-                    "the event on {} at t={:.6e} s",
+                    "the instant {} changes state (t={:.6e} s)",
                     self.basis.discrete_name(a.quantity),
                     a.time
                 )
@@ -269,7 +269,7 @@ impl Orbit<'_> {
             let floor = 1.0e-6 * direction.iter().map(|d| d.abs()).fold(0.0, Value::max);
             let difference = |epsilon: Value| {
                 self.central_difference(image, z, &direction, mesh, &base.events, epsilon)?
-                    .ok_or_else(|| Refusal::grazing_under_perturbation("a seeded direction"))
+                    .ok_or_else(|| Refusal::grazing_under_perturbation(None))
             };
             let (epsilon, coarse) = difference(FD_STEP)?;
             let (_, mut miss) = worst_miss(&coarse, &predicted, floor);
@@ -354,7 +354,6 @@ impl Orbit<'_> {
                 return Err(Refusal::grazing(
                     self.basis.discrete_name(event.quantity),
                     event.time,
-                    slope,
                 ));
             }
         }
@@ -375,7 +374,6 @@ impl Orbit<'_> {
                     return Err(Refusal::grazing(
                         self.basis.discrete_name(crossing_offset + detector),
                         t1,
-                        0.0,
                     ));
                 }
             }

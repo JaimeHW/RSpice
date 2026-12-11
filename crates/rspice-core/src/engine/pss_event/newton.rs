@@ -144,8 +144,10 @@ impl Correction {
             .collect();
         let lu = PssDenseLu::factor(&matrix).ok_or_else(|| {
             SimulationError::Circuit(
-                "PSS event shooting: the Newton system Φ − I is singular at the boundary; the \
-                 orbit has a neutral direction no event fixes"
+                "PSS cannot find the periodic steady state: part of the circuit returns after one \
+                 period to whatever value it started from, so there is no single steady state. A \
+                 capacitor with no DC path to ground does this, for example; give it one, such as \
+                 a large resistor to ground."
                     .to_string(),
             )
         })?;
@@ -171,11 +173,24 @@ impl Correction {
 
 /// The largest of `values` in units of their `tolerances`.
 fn scaled_max(values: &[Value], tolerances: &[Value]) -> Value {
+    worst(values, tolerances).1
+}
+
+/// The coordinate whose value is largest in units of its tolerance, and
+/// that size.
+fn worst(values: &[Value], tolerances: &[Value]) -> (usize, Value) {
     values
         .iter()
         .zip(tolerances)
         .map(|(value, tolerance)| value.abs() / tolerance)
-        .fold(0.0, Value::max)
+        .enumerate()
+        .fold((0, 0.0), |best, (index, scaled)| {
+            if scaled > best.1 {
+                (index, scaled)
+            } else {
+                best
+            }
+        })
 }
 
 /// The root mean square of `values` in units of their `tolerances`.
@@ -328,7 +343,9 @@ impl Orbit<'_> {
                 step *= 0.1;
             }
             let Some((end, delta)) = taken else {
-                return Err(Refusal::grazing_under_perturbation(self.basis.name(column)));
+                return Err(Refusal::grazing_under_perturbation(Some(
+                    self.basis.name(column),
+                )));
             };
             for (row, value) in phi.iter_mut().enumerate() {
                 value[column] = (end[row] - base.z_end[row]) / delta;
@@ -355,7 +372,9 @@ impl Orbit<'_> {
             let Some((_, derivative)) =
                 self.central_difference(image, z, &direction, mesh, &base.events, FD_STEP)?
             else {
-                return Err(Refusal::grazing_under_perturbation(self.basis.name(column)));
+                return Err(Refusal::grazing_under_perturbation(Some(
+                    self.basis.name(column),
+                )));
             };
             for (row, value) in phi.iter_mut().enumerate() {
                 value[column] = derivative[row] / direction[column];
@@ -451,9 +470,27 @@ impl Orbit<'_> {
                 });
             }
             if iterations >= self.config.max_iterations {
+                let left = if scaled > 1.0 {
+                    let (at, _) = worst(&residual, &tolerances);
+                    format!(
+                        "{} still ends the period {} times its tolerance away from where it \
+                         started",
+                        super::plain_name(self.basis.name(at)),
+                        super::three_figures(scaled)
+                    )
+                } else {
+                    let (at, size) = worst(&delta, &tolerances);
+                    format!(
+                        "the next correction would still move {} by {} times its tolerance",
+                        super::plain_name(self.basis.name(at)),
+                        super::three_figures(size)
+                    )
+                };
                 return Err(SimulationError::Circuit(format!(
-                    "PSS event shooting did not close the period within {} Newton corrections; \
-                     the largest residual is {scaled:.3e} times its tolerance",
+                    "PSS cannot find the periodic steady state within {} Newton iterations: \
+                     {left}. Raise the maximum number of iterations (maxiter), or the \
+                     stabilization time (tstab) so that the search starts nearer the steady \
+                     state.",
                     self.config.max_iterations
                 )));
             }
@@ -571,17 +608,9 @@ impl Orbit<'_> {
                     changed.get(held.events.len())
                 }
             });
-        let named = difference.map_or_else(
-            || "an event".to_string(),
-            |event| {
-                format!(
-                    "{} at t={:.6e} s",
-                    self.basis.discrete_name(event.quantity),
-                    event.time
-                )
-            },
-        );
-        Refusal::unstable(&named, held.events.len(), changed.len())
+        Refusal::events_moved(
+            difference.map(|event| (self.basis.discrete_name(event.quantity), event.time)),
+        )
     }
 
     /// The discrete state at an image.
