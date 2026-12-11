@@ -34,8 +34,7 @@ fn create_model(replay: &mut Replay, kind: &str, name: &str) {
         replay.app.state.models.workspace.creating.is_some(),
         "New model opened no dialog"
     );
-    // The parts bar has a Type list of its own, which shows every type;
-    // the dialog's starts on a diode.
+    // The dialog's Type list starts on a diode.
     press(replay, "Type", |control| {
         control.role == Role::ComboBox && control.value == "Diode"
     });

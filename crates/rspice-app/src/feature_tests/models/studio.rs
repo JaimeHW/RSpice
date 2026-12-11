@@ -205,7 +205,7 @@ fn a_part_states_where_its_card_is_written() {
 /// The rows are laid out inside a scroll area, which takes its bar's gutter
 /// out of their width once they overflow it, while the header spanned the
 /// whole pane: each heading drifted right of its column by a share of the
-/// gutter, and a part's count of uses sat under the gap before "Used".
+/// gutter.
 #[test]
 fn the_catalog_headings_stand_over_their_columns_while_the_rows_scroll() {
     let mut app = RSpiceApp::test_instance();
@@ -231,8 +231,10 @@ fn the_catalog_headings_stand_over_their_columns_while_the_rows_scroll() {
                 )
             })
     };
+    // No part is used, so the count of uses is not a column: what each part
+    // is ends the row.
     let first = rect("Sort by Name");
-    let last = rect("Sort by Used");
+    let last = rect("Sort by What it is");
     let row = rect("Name: n00,");
     assert!(
         (first.left() - row.left()).abs() < 0.5 && (last.right() - row.right()).abs() < 0.5,

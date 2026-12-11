@@ -73,3 +73,35 @@ fn place_puts_down_every_kind_of_part() {
         .map(|pending| pending.binding.cell.as_str());
     assert_eq!(cell, Some("amp"), "Place armed the subcircuit's instance");
 }
+
+/// Among MOSFETs that state no power ratings, as a foundry's do not, and
+/// that no design uses, the table draws no column of dashes.
+#[test]
+fn a_column_with_nothing_in_any_row_shown_is_not_drawn() {
+    use rspice_app_models::workbench::surfaces::workspace::DeviceClass;
+
+    let mut app = RSpiceApp::test_instance();
+    app.state.model.model_library_manager.clear();
+    let mut library = ModelLibrary::new("foundry");
+    for name in ["nch", "pch"] {
+        let mut model = DeviceModel::new(name, ModelType::Nmos);
+        model.file_path = Some(PathBuf::from("foundry.lib"));
+        library.add_model(model);
+    }
+    app.state.model.model_library_manager.add_library(library);
+    app.state.models.workspace.class = Some(DeviceClass::Mosfet);
+    let studio = ModelsStudio::open(app);
+    for heading in [
+        "Sort by Vds",
+        "Sort by Rds(on)",
+        "Sort by Qg",
+        "Sort by Used",
+    ] {
+        assert!(
+            !studio.announces(|label| label.starts_with(heading)),
+            "no part shown fills the column {heading:?}; the page announces {:#?}",
+            studio.announcements()
+        );
+    }
+    assert!(studio.announces(|label| label.starts_with("Sort by Name")));
+}

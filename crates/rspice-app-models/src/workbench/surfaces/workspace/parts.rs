@@ -153,7 +153,9 @@ fn bar(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog, count: us
                 .iter()
                 .position(|choice| *choice == class)
                 .unwrap_or(0);
-            if let Some(picked) = page_bar_kind(ui, "workbench.models.type", "Type", &choices, at) {
+            if let Some(picked) =
+                page_bar_kind(ui, "workbench.models.type", "Part type", &choices, at)
+            {
                 class = DeviceClass::FILTER[picked];
             }
             bar_actions(
@@ -206,7 +208,18 @@ fn table(
         .filter(|edit| edit.unsaved() && !edit.is_from_scratch())
         .map(|edit| edit.key.clone());
     let sections = shown.iter().any(|part| part.section.is_some());
-    let ratings = rating_heads(workspace.class);
+    // A column with nothing in any row shown is not drawn: a foundry's
+    // MOSFETs state no power ratings, and parts no design uses no count.
+    let ratings = rating_heads(workspace.class)
+        .iter()
+        .copied()
+        .filter(|head| {
+            shown
+                .iter()
+                .any(|part| part.ratings.iter().any(|(rating, _)| rating == head))
+        })
+        .collect::<Vec<_>>();
+    let used = shown.iter().any(|part| !part.used_by.is_empty());
     let narrow = width < 560.0;
     let mut columns = vec![
         Column::name("Name", 120.0),
@@ -218,7 +231,7 @@ fn table(
     for head in ratings.iter().filter(|_| !narrow) {
         columns.push(Column::number(*head, 64.0));
     }
-    if !narrow {
+    if used && !narrow {
         columns.push(Column::number("Used", 48.0).tooltip("How many of the design's parts use it"));
     }
     let keys = shown
@@ -280,7 +293,7 @@ fn table(
                         .map_or_else(Cell::absent, |(_, value)| Cell::quantity(value)),
                 );
             }
-            if !narrow {
+            if used && !narrow {
                 cells.push(match part.used_by.len() {
                     0 => Cell::absent(),
                     used => Cell::number(used.to_string()),
