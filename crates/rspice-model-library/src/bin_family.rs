@@ -60,19 +60,10 @@ impl<'a> BinFamily<'a> {
             .copied()
             .filter(|bin| bin_geometry(bin).contains(length, width, None))
             .collect::<Vec<_>>();
-        let below_upper_edges = |bin: &DeviceModel| {
-            let geometry = bin_geometry(bin);
-            let below = |value: Option<f64>, max: Option<f64>| {
-                value.zip(max).is_none_or(|(value, max)| {
-                    !rspice_core_netlist::netlist::model_bin::bin_bound_equal(value, max)
-                })
-            };
-            below(length, geometry.length.max) && below(width, geometry.width.max)
-        };
         holding
             .iter()
             .copied()
-            .find(|bin| below_upper_edges(bin))
+            .find(|bin| bin_geometry(bin).holds_below_upper_edges(length, width, None))
             .or_else(|| holding.first().copied())
     }
 

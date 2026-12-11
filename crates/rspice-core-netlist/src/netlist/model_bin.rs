@@ -125,6 +125,27 @@ impl ModelBinCardGeometry {
             && bin_range_contains(nfin, self.nfin.min, self.nfin.max)
     }
 
+    /// Whether an instance of this geometry sits strictly below this card's
+    /// upper bound on every axis the card bounds and the instance sizes: the
+    /// half-open `min <= x < max` of HSPICE and Spectre. Of the cards that
+    /// contain a geometry, it runs the first it sits below the upper edges
+    /// of, else the first, so a geometry on the edge two cards share runs the
+    /// card that edge starts.
+    #[must_use]
+    pub fn holds_below_upper_edges(
+        self,
+        length: Option<f64>,
+        width: Option<f64>,
+        nfin: Option<f64>,
+    ) -> bool {
+        let below = |value: Option<f64>, max: Option<f64>| {
+            value
+                .zip(max)
+                .is_none_or(|(value, max)| !bin_bound_equal(value, max))
+        };
+        below(length, self.length.max) && below(width, self.width.max) && below(nfin, self.nfin.max)
+    }
+
     /// Whether two cards overlap over a positive region on every active
     /// geometry axis. Shared inclusive boundaries are not positive-area
     /// overlaps and remain deterministic by declaration order.
