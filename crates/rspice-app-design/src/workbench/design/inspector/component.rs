@@ -641,42 +641,6 @@ pub fn bound_model_choices(
     models
 }
 
-pub(super) fn bound_model_section_choices(
-    model: &Model,
-    component: &Component,
-    selected_model: &str,
-) -> Vec<(String, String)> {
-    let Some(binding) = component.library_cell.as_ref() else {
-        return Vec::new();
-    };
-    let Some(library) = model.model_library_manager.get_library(&binding.library) else {
-        return Vec::new();
-    };
-    let mut sections = super::model_evidence::model_sections(library, selected_model);
-    sections.sort_by_key(|section| section.to_ascii_lowercase());
-    sections.dedup_by(|left, right| left.eq_ignore_ascii_case(right));
-    let mut choices = vec![(String::new(), "default".to_owned())];
-    choices.extend(
-        sections
-            .iter()
-            .map(|section| (section.clone(), section.clone())),
-    );
-    // A section the model does not define stays the row's value, so the row
-    // says what the instance holds, and is marked as one the model lacks; the
-    // model's problem line says what that means.
-    if let Some(section) = binding
-        .model_section
-        .as_deref()
-        .filter(|section| !section.trim().is_empty())
-        && !sections
-            .iter()
-            .any(|candidate| candidate.eq_ignore_ascii_case(section))
-    {
-        choices.push((section.to_owned(), format!("{section} \u{b7} not defined")));
-    }
-    choices
-}
-
 pub fn apply_bound_model_choice(
     cx: &mut Cx<'_, DesignFeature>,
     component_id: u64,
@@ -734,50 +698,6 @@ pub fn apply_bound_model_choice(
         );
     }
     Ok(changed)
-}
-
-pub fn apply_bound_model_section(
-    cx: &mut Cx<'_, DesignFeature>,
-    component_id: u64,
-    selected_section: &str,
-) {
-    if !commit_pending_inspector_edit(cx.model, cx.wb) {
-        return;
-    }
-    let Some(component) = cx
-        .model
-        .schematic
-        .document()
-        .components
-        .iter()
-        .find(|component| component.id == component_id)
-        .cloned()
-    else {
-        return;
-    };
-    let selected_model = component
-        .library_cell
-        .as_ref()
-        .and_then(|binding| binding.module_name.as_deref())
-        .unwrap_or(component.value.as_str());
-    let allowed = bound_model_section_choices(cx.model, &component, selected_model);
-    if !allowed
-        .iter()
-        .any(|(value, _)| value.eq_ignore_ascii_case(selected_section))
-    {
-        return;
-    }
-    let selected = (!selected_section.trim().is_empty()).then(|| selected_section.to_owned());
-    if cx
-        .model
-        .schematic
-        .select_instance_model_section(component_id, selected)
-    {
-        rspice_app_runs::workbench::preflight::invalidate(
-            &mut cx.runs.preflight,
-            &mut *cx.handles.run_controller,
-        );
-    }
 }
 
 pub fn parameters_section(
@@ -1239,8 +1159,7 @@ pub fn change_source_function(
 /// Otherwise the instance binds a card: chosen from the cards that fit when
 /// its library offers several; typed, with Choose model… beside it, where
 /// the sheet has a model row (`row`, in its group); and stated where nothing
-/// here can change it. The binding's problem is said under it, and a card
-/// with library sections offers them after it.
+/// here can change it. The binding's problem is said under it.
 fn model_binding(
     ui: &mut Ui,
     cx: &mut Cx<'_, DesignFeature>,
@@ -1380,29 +1299,6 @@ fn model_binding(
     }
     if let Some((problem, text)) = evidence.problem.as_ref() {
         crate::workbench::design_system::problem_line(ui, *problem, text);
-    }
-
-    let section_choices = if runs_module {
-        Vec::new()
-    } else {
-        bound_model_section_choices(cx.model, component, &selected_model)
-    };
-    let mut selected_section = component
-        .library_cell
-        .as_ref()
-        .and_then(|binding| binding.model_section.clone())
-        .unwrap_or_default();
-    if section_choices.len() > 1
-        && property_row_combo(
-            ui,
-            "Section",
-            ("design-inspector-model-section", component.id),
-            &mut selected_section,
-            &section_choices,
-            editable,
-        )
-    {
-        apply_bound_model_section(cx, component.id, &selected_section);
     }
     // A transistor that names no model runs its family's defaults, which no
     // bin divides.

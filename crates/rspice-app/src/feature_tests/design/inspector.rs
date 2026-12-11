@@ -5,8 +5,8 @@
 use crate::workbench::{AppState, RSpiceApp};
 use rspice_app_design::workbench::app::actions::workspace::inline_edit_authority;
 use rspice_app_design::workbench::design::inspector::component::{
-    TEMPERATURE_PARAM, apply_bound_model_choice, apply_bound_model_section, bound_model_choices,
-    component_checks, component_panel, terminals_section,
+    TEMPERATURE_PARAM, apply_bound_model_choice, bound_model_choices, component_checks,
+    component_panel, terminals_section,
 };
 use rspice_app_design::workbench::design::inspector::inline_instance::{
     begin_edit, field_value, net_panel, update_edit,
@@ -666,20 +666,6 @@ fn selecting_a_bound_model_is_atomic_undoable_and_netlist_authoritative() {
             .and_then(|binding| binding.module_name.as_deref()),
         Some("OPA189_A")
     );
-}
-
-#[test]
-fn the_default_section_choice_removes_the_instance_override() {
-    let (mut app, id) = app_with_model_bound_instance();
-    apply_bound_model_section(&mut app.design_cx(), id, "");
-    assert_eq!(
-        app.state.model.schematic.document().components[0]
-            .library_cell
-            .as_ref()
-            .and_then(|binding| binding.model_section.as_deref()),
-        None
-    );
-    assert!(app.state.model.schematic.can_undo());
 }
 
 #[test]

@@ -117,10 +117,7 @@ fn uncompiled_module_problem(
 
 /// The sections a library states for `model`, by name: a card's own, or
 /// every section one of a binned family's bins is stated in.
-pub(super) fn model_sections(
-    library: &crate::state::model_library::ModelLibrary,
-    model: &str,
-) -> Vec<String> {
+fn model_sections(library: &crate::state::model_library::ModelLibrary, model: &str) -> Vec<String> {
     let of_card = |card: &str| {
         library
             .model_definition_metadata

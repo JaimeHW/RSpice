@@ -216,16 +216,6 @@ fn a_section_the_model_does_not_define_is_a_failure() {
             "Section fast is not defined for model OPA189_B".to_owned()
         ))
     );
-    let choices =
-        super::super::component::bound_model_section_choices(&state.model, &component, "OPA189_B");
-    let labels = choices
-        .iter()
-        .map(|(_, label)| label.as_str())
-        .collect::<Vec<_>>();
-    assert_eq!(
-        labels,
-        ["default", "typical", "worst", "fast \u{b7} not defined"]
-    );
 }
 
 /// A binned family is named by the family the instance binds, even when one

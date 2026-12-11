@@ -64,30 +64,4 @@ impl Schematic {
         self.end_operation();
         true
     }
-
-    pub fn select_instance_model_section(
-        &mut self,
-        component_id: u64,
-        selected: Option<String>,
-    ) -> bool {
-        let state = self.name_current();
-        let before = SchematicSnapshot::capture(&self.document);
-        let Some(binding) = self
-            .document
-            .components
-            .iter_mut()
-            .find(|component| component.id == component_id)
-            .and_then(|component| component.library_cell.as_mut())
-        else {
-            return false;
-        };
-        if binding.model_section == selected {
-            return false;
-        }
-        binding.model_section = selected;
-        self.invalidate_topology();
-        self.begin_named_operation_from(before, state, "select instance model section");
-        self.end_operation();
-        true
-    }
 }
