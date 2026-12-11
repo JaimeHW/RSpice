@@ -472,8 +472,9 @@ fn twelve_zeners_with_no_model_are_one_finding_without_a_line_for_each() {
     let code = DrcViolationType::MissingModel.rule_code();
     let message = "12 zener diodes have no model, so the design cannot run.";
     let advice = "The standard SPICE diode has no breakdown voltage, so a zener diode needs a \
-                  model of its own. Right-click this finding, press Select all, then choose a \
-                  model in the inspector. It goes to every selected part at once.";
+                  model of its own. Right-click this finding and press Choose model… to give \
+                  one model to them all at once, or Add model file… if no model file of the \
+                  project holds one.";
     let finding = {
         let listed = listing(&state);
         let zeners = (0..listed.len())
@@ -544,6 +545,76 @@ fn twelve_zeners_with_no_model_are_one_finding_without_a_line_for_each() {
     assert!(menu.exact("Select all").is_some(), "{:?}", menu.texts);
     assert!(menu.exact("Show first").is_none(), "{:?}", menu.texts);
     assert!(menu.exact("Go to").is_none(), "{:?}", menu.texts);
+    assert!(
+        menu.exact("Add model file\u{2026}").is_some(),
+        "{:?}",
+        menu.texts
+    );
+
+    // Choose model… selects the zeners and opens Choose model… over them.
+    let _ = harness.frame(&mut state, click_exact(&menu, "Choose model\u{2026}"));
+    let route = state
+        .model
+        .diagnostics
+        .take_pending_route()
+        .expect("Choose model… is followed");
+    assert!(
+        matches!(
+            route,
+            DiagnosticRoute::PartsNeedingModel { choose: true, .. }
+        ),
+        "{route:?}"
+    );
+}
+
+/// Choose model… on the missing-model finding selects the parts that need a
+/// model and opens Choose model… over every one of them.
+#[test]
+fn choose_model_on_the_missing_model_finding_opens_over_the_parts() {
+    let mut app = design_app();
+    for index in 1..=3 {
+        let id = app
+            .state
+            .model
+            .schematic
+            .add_component(ComponentType::Diode, Point::new(200 * index, 0));
+        let part = app
+            .state
+            .model
+            .schematic
+            .document_mut_for_test()
+            .components
+            .iter_mut()
+            .find(|component| component.id == id)
+            .expect("the diode is drawn");
+        part.name = format!("D{index}");
+        part.value.clear();
+        part.symbol_variant = Some("zener".to_owned());
+    }
+    app.state.sync_active_schematic_to_workspace();
+    app.state
+        .check_active_cellview()
+        .expect("the checks run on the drawing");
+    let route = app
+        .state
+        .model
+        .diagnostics
+        .batches()
+        .flat_map(|batch| batch.records.iter())
+        .flat_map(|record| record.verbs.iter())
+        .find(|verb| verb.label == "Choose model\u{2026}")
+        .expect("the finding offers Choose model…")
+        .route
+        .clone();
+    app.state.model.diagnostics.request_route(route);
+    crate::workbench::diagnostic_routes::apply_pending(&egui::Context::default(), &mut app);
+
+    assert!(app.state.design.selection_model.picker.open);
+    assert_eq!(
+        app.state.model.schematic.session.editor.selection.count(),
+        3,
+        "every zener is selected"
+    );
 }
 
 /// A pin nothing reaches offers Mark no-connect in its row's menu, beside its

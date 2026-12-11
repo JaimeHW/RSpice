@@ -643,14 +643,15 @@ pub(super) fn missing_model_message(
 
 /// What the finding's tooltip tells the reader about `parts` parts of
 /// `requirement`'s kind that have no model: why the kind needs one, and how
-/// to reach them from the finding — a click selects the first, and its menu's
-/// Select all selects every one.
+/// to give them one from the finding's menu — Choose model…, or Add model
+/// file… where no model file of the project holds one.
 fn missing_model_advice(requirement: ModelRequirement, parts: usize) -> String {
     let reach = if parts == 1 {
-        "Click this finding, then choose a model in the inspector."
+        "Right-click this finding and press Choose model… to give it one, or Add model file… \
+         if no model file of the project holds one."
     } else {
-        "Right-click this finding, press Select all, then choose a model in the inspector. It \
-         goes to every selected part at once."
+        "Right-click this finding and press Choose model… to give one model to them all at \
+         once, or Add model file… if no model file of the project holds one."
     };
     format!("{} {reach}", requirement.need())
 }

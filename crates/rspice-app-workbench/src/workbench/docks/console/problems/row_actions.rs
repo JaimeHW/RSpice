@@ -347,6 +347,7 @@ fn related_route(
             | DiagnosticRoute::RunLogLine { .. }
             | DiagnosticRoute::SheetOverflow { .. }
             | DiagnosticRoute::PartsNeedingModel { .. }
+            | DiagnosticRoute::AddModelFile
             | DiagnosticRoute::MarkNoConnect { .. }
             | DiagnosticRoute::UpdateSymbolPins { .. }
             | DiagnosticRoute::Stimulus { .. },

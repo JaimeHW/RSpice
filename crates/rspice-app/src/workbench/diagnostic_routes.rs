@@ -105,7 +105,18 @@ pub(crate) fn apply_pending(ctx: &Context, app: &mut RSpiceApp) {
             subject,
             cell_view,
             requirement,
-        } => select_parts_needing_model(app, &subject, &cell_view, requirement),
+            choose,
+        } => {
+            if select_parts_needing_model(app, &subject, &cell_view, requirement) && choose {
+                rspice_app_design::workbench::design::DesignFeature::choose_model_for_selection(
+                    &mut app.state.design,
+                    &app.state.model,
+                );
+            }
+        }
+        DiagnosticRoute::AddModelFile => app.execute_command_key(
+            rspice_app_workbench::workbench::framework::command_registry::ids::ADD_MODEL_FILE,
+        ),
         DiagnosticRoute::MarkNoConnect {
             cell_view,
             component_id,
@@ -215,25 +226,26 @@ fn mark_pin_no_connect(app: &mut RSpiceApp, cell_view: &CellViewRef, component_i
 /// so one choice of model in the inspector goes to them all. The parts are
 /// found again here, in the drawing as it now is; the prompt says what was
 /// selected, how many more stand on other sheets or in the other views of
-/// `subject`'s design, or that none is left.
+/// `subject`'s design, or that none is left. Returns whether any was
+/// selected.
 fn select_parts_needing_model(
     app: &mut RSpiceApp,
     subject: &CellViewRef,
     cell_view: &CellViewRef,
     requirement: rspice_design::schematic::component::ModelRequirement,
-) {
+) -> bool {
     if !app.state.navigation().show_sheet(cell_view, None) {
-        return;
+        return false;
     }
     let sheet = app.state.model.first_part_needing_model_sheet(requirement);
     if sheet.is_some() && !app.state.navigation().show_sheet(cell_view, sheet) {
-        return;
+        return false;
     }
-    let notice = match app
+    let selected = app
         .state
         .model
-        .select_parts_needing_model(subject, requirement)
-    {
+        .select_parts_needing_model(subject, requirement);
+    let notice = match &selected {
         Some(selected) => selected.sentence(),
         None => format!(
             "Every {} in {} has a model now.",
@@ -242,6 +254,7 @@ fn select_parts_needing_model(
         ),
     };
     app.state.prompt(notice);
+    selected.is_some()
 }
 
 /// Bring `sheet` of `cell_view` forward and show what of it stands outside
@@ -735,6 +748,11 @@ pub(crate) fn route_refusal(state: &AppState, route: &DiagnosticRoute) -> Option
         | DiagnosticRoute::SheetOverflow { .. }
         | DiagnosticRoute::PartsNeedingModel { .. }
         | DiagnosticRoute::UpdateSymbolPins { .. } => None,
+        DiagnosticRoute::AddModelFile => {
+            state.model.safe_mode.project_read_only().then(|| {
+                "Model files cannot be added while the project is open read-only.".to_owned()
+            })
+        }
     }
 }
 

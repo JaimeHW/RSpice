@@ -1789,6 +1789,29 @@ impl DesignFeature {
         cx.state.follow_schematic_grid(cx.model);
     }
 
+    /// Open Choose model… over the selected parts, where they are all of one
+    /// kind, as the missing-model finding's Choose model… asks once it has
+    /// selected them.
+    pub fn choose_model_for_selection(
+        state: &mut DesignState,
+        model: &crate::workbench::app_state::Model,
+    ) {
+        let selection = &model.schematic.session.editor.selection;
+        let parts = model
+            .schematic
+            .document()
+            .components
+            .iter()
+            .filter(|component| selection.has_component(component.id))
+            .cloned()
+            .collect::<Vec<_>>();
+        if parts.iter().any(|part| part.kind != parts[0].kind) {
+            return;
+        }
+        let parts = parts.iter().collect::<Vec<_>>();
+        shared_properties::open_choose_model_for(&mut state.selection_model, model, &parts);
+    }
+
     /// Select stimulus definition `name` in the Stimulus Library and bring
     /// its workspace forward.
     pub fn show_stimulus_definition(cx: &mut Cx<'_, Self>, name: &str) {

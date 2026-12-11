@@ -986,8 +986,8 @@ fn the_detail_of_a_missing_model_says_why_and_how_to_reach_the_parts() {
     assert_eq!(
         missing[0].suggested_fix(),
         "The standard SPICE diode has no breakdown voltage, so a zener diode needs a model of \
-         its own. Right-click this finding, press Select all, then choose a model in the \
-         inspector. It goes to every selected part at once."
+         its own. Right-click this finding and press Choose model… to give one model to them \
+         all at once, or Add model file… if no model file of the project holds one."
     );
     assert_eq!(
         missing[1].message,
@@ -996,7 +996,8 @@ fn the_detail_of_a_missing_model_says_why_and_how_to_reach_the_parts() {
     assert_eq!(
         missing[1].suggested_fix(),
         "The standard SPICE diode is a silicon junction, so a Schottky diode needs a model of \
-         its own. Click this finding, then choose a model in the inspector."
+         its own. Right-click this finding and press Choose model… to give it one, or Add \
+         model file… if no model file of the project holds one."
     );
     let other = DrcViolation::new(
         0,

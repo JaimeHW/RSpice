@@ -1098,9 +1098,39 @@ fn missing_model_verbs(
                 subject: subject.clone(),
                 cell_view: cell_view.clone(),
                 requirement,
+                choose: false,
             },
         });
     }
+    verbs.push(FindingVerb {
+        label: "Choose model\u{2026}".to_owned(),
+        description: if parts > 1 {
+            format!(
+                "Choose one model for every {} that has no model on the sheet of the first",
+                requirement.singular()
+            )
+        } else {
+            format!("Choose a model for the {}", requirement.singular())
+        },
+        route: DiagnosticRoute::PartsNeedingModel {
+            subject: subject.clone(),
+            cell_view: cell_view.clone(),
+            requirement,
+            choose: true,
+        },
+    });
+    verbs.push(FindingVerb {
+        label: "Add model file\u{2026}".to_owned(),
+        description: format!(
+            "Add the model file that holds a model for the {}",
+            if parts > 1 {
+                requirement.plural()
+            } else {
+                requirement.singular()
+            }
+        ),
+        route: DiagnosticRoute::AddModelFile,
+    });
     verbs
 }
 

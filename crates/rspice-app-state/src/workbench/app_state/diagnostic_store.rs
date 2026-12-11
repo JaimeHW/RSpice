@@ -233,7 +233,12 @@ pub enum DiagnosticRoute {
         /// The view the first of them is drawn in, which is opened.
         cell_view: CellViewRef,
         requirement: rspice_design::schematic::component::ModelRequirement,
+        /// Choose model… is opened over them once they are selected.
+        choose: bool,
     },
+    /// Add model file…: the project is given the model file that holds the
+    /// model a finding's parts need.
+    AddModelFile,
     /// One pin of a placed part, marked as meant to stay open in the view it
     /// is drawn in. The part is found again when the route is followed, so
     /// an edit made since never marks a pin on a part that has gone.
