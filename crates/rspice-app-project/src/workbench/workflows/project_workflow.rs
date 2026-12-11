@@ -1119,12 +1119,11 @@ pub fn poll_browser_project_save(mut parts: SaveParts<'_>) -> Option<SaveContinu
                     &display_name,
                 );
                 if project_copy {
-                    parts.lifecycle.model.record(
-                        LogSeverity::Warning,
-                        LogSource::Studio,
+                    parts.lifecycle.model.report_warning(
+                        "Copy not remembered by this browser",
                         format!(
-                            "Saved a copy of the project: {display_name}; browser storage was \
-                             unavailable: {persistence_error}"
+                            "Saved a copy of the project as {display_name}, but browser storage \
+                             failed: {persistence_error}"
                         ),
                     );
                 } else {
@@ -2199,8 +2198,11 @@ pub fn settle_browser_canonical_open(
 /// it answers through: the model's log and notices, and the status bar.
 ///
 /// A guard that refused the command (no project, a run in progress, another
-/// operation pending) answers the gesture; a project that could not be read
-/// or written is a failure the session records and tells the user about.
+/// operation pending, a project open read-only) answers the gesture: the
+/// command is greyed with the same reason, so only its shortcut reaches it.
+/// What is found only once the command has run (a project that could not be
+/// read or written, a file or a review that changed meanwhile) is a failure
+/// the session records and tells the user about.
 pub fn report_lifecycle_error(
     model: &mut Model,
     workbench: &mut WorkbenchSession,
@@ -2210,11 +2212,17 @@ pub fn report_lifecycle_error(
     match error {
         ProjectLifecycleError::InvalidState(_)
         | ProjectLifecycleError::Persistence(_)
-        | ProjectLifecycleError::LibraryFiles(_) => {
+        | ProjectLifecycleError::LibraryFiles(_)
+        | ProjectLifecycleError::ReplacementChanged
+        | ProjectLifecycleError::BrowserExternalChange
+        | ProjectLifecycleError::RevertReviewStale => {
             model.report_failure(context, error.to_string());
         }
         #[cfg(not(target_arch = "wasm32"))]
-        ProjectLifecycleError::FileGone(_) | ProjectLifecycleError::FileReadOnly(_) => {
+        ProjectLifecycleError::FileGone(_)
+        | ProjectLifecycleError::FileReadOnly(_)
+        | ProjectLifecycleError::CopyDestinationIsCanonical
+        | ProjectLifecycleError::UnreadableCanonical(_) => {
             model.report_failure(context, error.to_string());
         }
         _ => workbench.prompt(format!("{context}: {error}")),

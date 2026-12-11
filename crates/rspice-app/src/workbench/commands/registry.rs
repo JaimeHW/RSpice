@@ -252,6 +252,11 @@ impl ShellCommand {
             Self::OpenWorkspace(workspace) if workspace != Workspace::Project => {
                 "no project is open"
             }
+            Self::RevertActiveDocument
+                if app.state.model.simulation.execution.has_active_execution() =>
+            {
+                "a simulation is running; stop it before reverting the document"
+            }
             Self::RevertActiveDocument => "active document has no changes to revert",
             Self::CloseActiveDocument if app.state.workbench.workspace == Workspace::Results => {
                 "the run's tab never closes"

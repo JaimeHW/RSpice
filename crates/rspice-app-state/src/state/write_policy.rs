@@ -142,6 +142,30 @@ impl LocalSafeModeState {
             self.opened_read_only.as_ref().map(OpenedReadOnly::sentence)
         }
     }
+
+    /// Why the project is read-only, as a greyed command's reason gives it:
+    /// [`Self::read_only_reason`] without the folder, the window or the time,
+    /// so it can be said before the press.
+    pub const fn read_only_summary(&self) -> Option<&'static str> {
+        if self.safe_mode_read_only() {
+            return Some("safe mode opened this project read-only");
+        }
+        match &self.opened_read_only {
+            None => None,
+            Some(OpenedReadOnly::FolderNotWritable { .. }) => {
+                Some("the project is open read-only because its folder cannot be written")
+            }
+            Some(OpenedReadOnly::FileReadOnly) => {
+                Some("the project is open read-only because its file is marked read-only")
+            }
+            Some(OpenedReadOnly::OpenElsewhere { .. }) if cfg!(target_arch = "wasm32") => Some(
+                "the project is open read-only because another tab of this browser has it open",
+            ),
+            Some(OpenedReadOnly::OpenElsewhere { .. }) => {
+                Some("the project is open read-only because another RSpice window has it open")
+            }
+        }
+    }
 }
 
 /// Documents another live-session participant currently holds the write

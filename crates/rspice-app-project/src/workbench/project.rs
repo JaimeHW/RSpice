@@ -42,7 +42,7 @@ use crate::workbench::slots::ProjectState;
 use crate::workbench::state::{WorkbenchSession, Workspace};
 use crate::workbench::{RouteTransitionSource, SurfaceId, SurfaceRoute};
 use commands::ProjectCommand;
-use library_dialogs::new_view::create_symbol_for_drawing;
+use library_dialogs::new_view::{create_symbol_for_drawing, existing_symbol_view};
 use library_dialogs::new_view_target;
 use workspace_state::{ProjectLauncherFilter, ProjectLauncherPage, ProjectPage};
 
@@ -492,6 +492,60 @@ fn project_has_unsaved_changes(reads: &Reads<'_, ProjectFeature>) -> bool {
     })
 }
 
+/// Why a save to where the open project saves, its own file or the
+/// browser's, is refused before anything is written, or `None` when it is
+/// not: a live session's mirror is never saved in place, and a project open
+/// read-only is not written.
+fn in_place_save_refusal(model: &Model) -> Option<&'static str> {
+    crate::workbench::workflows::project_workflow::live_mirror_save_block(model, false)
+        .or_else(|| model.safe_mode.read_only_summary())
+}
+
+/// Why a save to a file the reader picks is refused before the picker
+/// opens, or `None` when it is not: a mirror whose session allows no copy,
+/// or safe mode, which writes nothing. A project another window holds is
+/// kept by saving it somewhere else.
+fn copy_save_refusal(model: &Model) -> Option<&'static str> {
+    crate::workbench::workflows::project_workflow::live_mirror_save_block(model, true).or_else(
+        || {
+            model
+                .safe_mode
+                .safe_mode_read_only()
+                .then(|| model.safe_mode.read_only_summary())
+                .flatten()
+        },
+    )
+}
+
+/// Whether a pack of the project is being written or opened.
+#[cfg(not(target_arch = "wasm32"))]
+const fn pack_in_progress(platform: &PlatformState) -> bool {
+    platform.project_pack.is_some()
+}
+
+/// The browser writes no packs.
+#[cfg(target_arch = "wasm32")]
+const fn pack_in_progress(_platform: &PlatformState) -> bool {
+    false
+}
+
+/// Why Create symbol cannot make a symbol for the cell of the schematic in
+/// front, or `None` when it can, or when the cell has a symbol to open.
+fn create_symbol_refusal(model: &Model) -> Option<&'static str> {
+    let drawing = model.workspace.content.active_schematic_reference();
+    if existing_symbol_view(model, &drawing.library, &drawing.cell).is_some() {
+        return None;
+    }
+    if model
+        .library_manager
+        .get_library(&drawing.library)
+        .is_some_and(|library| library.read_only)
+    {
+        return Some("the cell's library is read-only, so no symbol can be made for it");
+    }
+    model.safe_mode.read_only_summary()
+}
+
 impl CommandSet for ProjectCommand {
     type Feature = ProjectFeature;
     const REGISTERED: &'static [Self] = &Self::ALL;
@@ -508,36 +562,62 @@ impl CommandSet for ProjectCommand {
     fn availability(self, reads: &Reads<'_, ProjectFeature>) -> CommandAvailability {
         let open = reads.platform.project_lifecycle.is_open();
         let (enabled, reason) = match self {
-            Self::Save => (
-                open || reads.model.schematic.session.current_file.is_some()
+            Self::Save if !open => (
+                reads.model.schematic.session.current_file.is_some()
                     || reads.platform.browser_schematic_save_name.is_some(),
                 "no project is open",
             ),
-            Self::SaveAs | Self::SaveCopy | Self::CloseProject => (open, "no project is open"),
+            // On the Netlist page Save may write the deck file shown there,
+            // which a project kept read-only does not keep from being written.
+            Self::Save => match in_place_save_refusal(reads.model) {
+                Some(reason) if reads.wb.workspace != Workspace::Netlist => (false, reason),
+                _ => (true, ""),
+            },
+            Self::SaveAs | Self::SaveCopy | Self::CloseProject if !open => {
+                (false, "no project is open")
+            }
+            Self::SaveAs | Self::SaveCopy => match copy_save_refusal(reads.model) {
+                Some(reason) => (false, reason),
+                None => (true, ""),
+            },
+            Self::CloseProject => (true, ""),
             // A pack holds the project file and the results folder beside it, which only a
             // project saved to a file on this computer has.
             Self::PackWithResults if !open => (false, "no project is open"),
+            Self::PackWithResults if pack_in_progress(reads.platform) => {
+                (false, "a pack is being written or opened already")
+            }
             Self::PackWithResults => (
                 cfg!(not(target_arch = "wasm32"))
                     && reads.platform.project_lifecycle.binding().is_some(),
                 "save the project to a file first",
             ),
-            Self::SaveAll => (
-                open && project_has_unsaved_changes(reads),
-                "no unsaved project changes",
-            ),
+            Self::SaveAll if !open => (false, "no project is open"),
+            Self::SaveAll => match in_place_save_refusal(reads.model) {
+                Some(reason) => (false, reason),
+                None => (
+                    project_has_unsaved_changes(reads),
+                    "no unsaved project changes",
+                ),
+            },
             Self::NewView => (
                 new_view_target(reads.model).is_some(),
                 "select a cell in a writable library",
             ),
             // A testbench is a cell's stimulus, not its interface.
-            Self::CreateSymbol => (
-                schematic_in_front(reads)
+            Self::CreateSymbol
+                if !(schematic_in_front(reads)
                     && open
                     && reads.model.workspace.content.active_view_type()
-                        == Some(ViewType::Schematic),
-                "open a schematic",
-            ),
+                        == Some(ViewType::Schematic)) =>
+            {
+                (false, "open a schematic")
+            }
+            // A cell that has a symbol opens it, wherever its library is.
+            Self::CreateSymbol => match create_symbol_refusal(reads.model) {
+                Some(reason) => (false, reason),
+                None => (true, ""),
+            },
             Self::Properties => (open, "open a project"),
             Self::Library(command) => {
                 use crate::workbench::surfaces::project::library;
