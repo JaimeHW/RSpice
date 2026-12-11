@@ -8561,11 +8561,9 @@ impl Engine {
                             scale,
                         );
                     }
-                    if self.config.spice_dialect == SpiceDialect::Xyce {
-                        diode.set_temperature_xyce_7(temp_k, tnom_k);
-                    } else {
-                        diode.set_temperature(temp_k, tnom_k);
-                    }
+                    // The dialect is selected above, so the junction takes
+                    // its physical constants.
+                    diode.set_temperature(temp_k, tnom_k);
 
                     // dionoise.c heats the RS/RSW thermal sources by the
                     // instance offset: DTEMP directly, or with TEMP given,

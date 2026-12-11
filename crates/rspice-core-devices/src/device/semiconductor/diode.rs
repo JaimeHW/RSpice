@@ -3,6 +3,7 @@
 mod event_regularity;
 pub(crate) mod idealized;
 
+use crate::constants::PhysicalConstants;
 use crate::device::traits::{MatrixStamper, NonlinearConvergenceCriteria, NonlinearDevice};
 use crate::numerics::integration::{
     BranchChargeHistory, CompanionCoefficients, nonlinear_charge_companion_terms,
@@ -11,11 +12,6 @@ use crate::solver::{CscIndex, StaticMatrix};
 use crate::{NodeId, Value};
 use idealized::IdealizedDiode;
 
-/// Boltzmann over charge with ngspice-46's CODATA constants
-/// (const.h: CONSTboltz / CHARGE).
-const KOVERQ: Value = 1.38064852e-23 / 1.6021766208e-19;
-/// Legacy physical constants retained by Xyce 7.x's SPICE diode model.
-const XYCE_7_KOVERQ: Value = 1.3806226e-23 / 1.6021918e-19;
 /// SPICE reference temperature, 27C in Kelvin (ngspice REFTEMP).
 const REFTEMP: Value = 300.15;
 const EPSMIN: Value = 1.0e-28;
@@ -820,10 +816,11 @@ impl Diode {
             name,
             node_anode,
             node_cathode,
-            is: 2.52e-9,          // Saturation current
-            n: 1.752,             // Emission coefficient
-            vt: KOVERQ * REFTEMP, // Thermal voltage at 27C (ngspice REFTEMP)
-            thermal_voltage_per_kelvin: KOVERQ,
+            is: 2.52e-9, // Saturation current
+            n: 1.752,    // Emission coefficient
+            // Thermal voltage at 27C (REFTEMP), in the best-available dialect.
+            vt: PhysicalConstants::CODATA_2018.thermal_voltage(REFTEMP),
+            thermal_voltage_per_kelvin: PhysicalConstants::CODATA_2018.thermal_voltage_per_kelvin,
             rs: 0.568, // Series resistance
             bv: None,
             ibv: 1e-6,
@@ -1558,19 +1555,18 @@ impl Diode {
     /// breakdown voltage used by the reverse branch. An authored TIKF
     /// scales the forward injection knee relative to the same nominal temperature.
     ///
+    /// The thermal voltage takes the physical constants of the dialect the
+    /// diode was set to ([`PhysicalConstants`]), so select the dialect first.
     /// Call once after model parameters and junction scaling are applied.
     pub fn set_temperature(&mut self, temp_kelvin: Value, default_tnom_kelvin: Value) {
-        self.set_temperature_with_k_over_q(temp_kelvin, default_tnom_kelvin, KOVERQ);
-    }
-
-    /// Scale the junction using Xyce 7.x's legacy Boltzmann/charge ratio.
-    ///
-    /// Xyce's open SPICE models intentionally retain their historical
-    /// physical constants. The small difference is observable in precision
-    /// regression work, so the Xyce compatibility dialect selects this path
-    /// while native/ngspice operation keeps the modern default above.
-    pub fn set_temperature_xyce_7(&mut self, temp_kelvin: Value, default_tnom_kelvin: Value) {
-        self.set_temperature_with_k_over_q(temp_kelvin, default_tnom_kelvin, XYCE_7_KOVERQ);
+        let constants = if self.xyce_dialect {
+            PhysicalConstants::XYCE_7_10
+        } else if self.ngspice_dialect {
+            PhysicalConstants::NGSPICE_46
+        } else {
+            PhysicalConstants::CODATA_2018
+        };
+        self.set_temperature_with_constants(temp_kelvin, default_tnom_kelvin, constants);
     }
 
     /// Operating junction temperature used by the native diode equations.
@@ -1714,12 +1710,16 @@ impl Diode {
         }
     }
 
-    fn set_temperature_with_k_over_q(
+    /// [`Self::set_temperature`] with the physical constants stated rather
+    /// than taken from the dialect.
+    #[doc(hidden)]
+    pub fn set_temperature_with_constants(
         &mut self,
         temp_kelvin: Value,
         default_tnom_kelvin: Value,
-        k_over_q: Value,
+        constants: PhysicalConstants,
     ) {
+        let k_over_q = constants.thermal_voltage_per_kelvin;
         let tnom = self
             .tnom_c
             .map(|c| c + 273.15)
@@ -3741,7 +3741,7 @@ mod tests {
         diode.set_ngspice_compatibility(true);
         diode.sidewall_perimeter = 1.0;
         let temp = REFTEMP + 10.0;
-        diode.set_temperature_xyce_7(temp, REFTEMP);
+        diode.set_temperature(temp, REFTEMP);
 
         // In the ngspice dialect TBV1 is ngspice's TCV: `BV − TCV·dt`.
         let ngspice_shifted_bv = 5.0 - 1.0e-3 * 10.0;
@@ -4074,7 +4074,7 @@ mod tests {
             diode.set_xyce_compatibility(true);
             diode.update(&[0.7]);
             let before = diode.candidate_current_and_conductance(0.7);
-            diode.set_temperature_xyce_7(400.15, 310.15);
+            diode.set_temperature(400.15, 310.15);
             assert!((diode.forward_knee_current - expected).abs() < 1e-17);
             assert!(!diode.candidate_eval_valid);
             assert_ne!(diode.candidate_current_and_conductance(0.7), before);
@@ -4098,7 +4098,7 @@ mod tests {
         let temp = 273.15 + 125.0;
         d.set_temperature(temp, tnom);
 
-        let vtt = 10.0 * KOVERQ * temp;
+        let vtt = 10.0 * PhysicalConstants::CODATA_2018.thermal_voltage(temp);
         let expected =
             jtun * (((temp / tnom) - 1.0) * 1.17 / vtt + (-25.0 / 10.0) * (temp / tnom).ln()).exp();
         assert!(
@@ -4264,7 +4264,10 @@ mod tests {
         let mut d = test_diode();
         let (is0, vj0, cj0) = (d.is, d.vj, d.cj0);
         d.set_temperature(REFTEMP, REFTEMP);
-        assert_eq!(d.vt, KOVERQ * REFTEMP);
+        assert_eq!(
+            d.vt,
+            PhysicalConstants::CODATA_2018.thermal_voltage(REFTEMP)
+        );
         assert!((d.is - is0).abs() <= is0 * 1e-12);
         assert!((d.vj - vj0).abs() <= vj0 * 1e-12, "vj={} vs {}", d.vj, vj0);
         assert!((d.cj0 - cj0).abs() <= cj0 * 1e-12);
@@ -4272,7 +4275,7 @@ mod tests {
 
     #[test]
     fn xyce_diode_limiter_matches_legacy_devicesupport_pnjlim() {
-        let vt = XYCE_7_KOVERQ * REFTEMP;
+        let vt = PhysicalConstants::XYCE_7_10.thermal_voltage(REFTEMP);
         let previous = 0.7;
         let candidate = 5.0;
         let expected = previous + vt * (1.0 + (candidate - previous) / vt).ln();
@@ -4284,22 +4287,29 @@ mod tests {
 
     #[test]
     fn xyce_diode_limiter_leaves_negative_candidates_unclamped() {
-        let vt = XYCE_7_KOVERQ * REFTEMP;
+        let vt = PhysicalConstants::XYCE_7_10.thermal_voltage(REFTEMP);
         let (actual, limited) = Diode::limit_xyce_pnjlim(-2.0, 0.0, vt, 1.0);
 
         assert_eq!(actual, -2.0);
         assert!(!limited);
     }
 
+    /// The thermal voltage takes the dialect's physical constants: QSPICE's
+    /// CODATA 2018 pair by default, ngspice-46's and Xyce 7.10's in theirs.
     #[test]
-    fn xyce_7_compatibility_uses_its_published_legacy_thermal_constant() {
+    fn each_dialect_scales_the_junction_with_its_own_physical_constants() {
         let mut d = test_diode();
-        d.set_temperature_xyce_7(REFTEMP, REFTEMP);
-        assert_eq!(d.vt, XYCE_7_KOVERQ * REFTEMP);
-        assert!(
-            d.vt < KOVERQ * REFTEMP,
-            "Xyce 7's historical k/q must remain distinct from the native constant"
+        d.set_temperature(REFTEMP, REFTEMP);
+        assert_eq!(
+            d.vt,
+            PhysicalConstants::CODATA_2018.thermal_voltage(REFTEMP)
         );
+        d.set_ngspice_compatibility(true);
+        d.set_temperature(REFTEMP, REFTEMP);
+        assert_eq!(d.vt, PhysicalConstants::NGSPICE_46.thermal_voltage(REFTEMP));
+        d.set_xyce_compatibility(true);
+        d.set_temperature(REFTEMP, REFTEMP);
+        assert_eq!(d.vt, PhysicalConstants::XYCE_7_10.thermal_voltage(REFTEMP));
     }
 
     #[test]
@@ -4310,7 +4320,7 @@ mod tests {
         let tnom = REFTEMP;
         d.set_temperature(temp, tnom);
 
-        let vt = KOVERQ * temp;
+        let vt = PhysicalConstants::CODATA_2018.thermal_voltage(temp);
         let expected = 1e-14 * (((temp / tnom) - 1.0) * 1.11 / vt + 3.0 * (temp / tnom).ln()).exp();
         assert!(
             (d.is - expected).abs() <= expected * 1e-12,
@@ -4343,7 +4353,7 @@ mod tests {
         diode.set_xyce_compatibility(true);
         let tnom = REFTEMP;
         let temp = 273.15 - 55.0;
-        diode.set_temperature_xyce_7(temp, tnom);
+        diode.set_temperature(temp, tnom);
 
         let delta_t = temp - tnom;
         let expected = 7.255 * (1.0 + delta_t * (1.3e-4 - 5.0e-8 * delta_t));
@@ -4361,7 +4371,7 @@ mod tests {
 
         let mut diode = Diode::spice_defaults("d1".to_string(), 1, 2).with_model_params(&params);
         diode.set_xyce_compatibility(true);
-        diode.set_temperature_xyce_7(273.15 - 55.0, REFTEMP);
+        diode.set_temperature(273.15 - 55.0, REFTEMP);
         let breakdown = diode
             .active_breakdown_voltage()
             .expect("matched breakdown voltage is active");

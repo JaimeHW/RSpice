@@ -1683,7 +1683,7 @@ mod tests {
         let mut native =
             crate::device::Diode::spice_defaults("d1".to_string(), 1, 0).with_model_params(&params);
         native.set_xyce_compatibility(true);
-        native.set_temperature_xyce_7(300.15, 300.15);
+        native.set_temperature(300.15, 300.15);
         let junction = native.resolved_level_one_junction();
         let hb = NonlinearDeviceInstance::diode(0, 1, native.is, native.n)
             .with_thermal_voltage(native.vt)
