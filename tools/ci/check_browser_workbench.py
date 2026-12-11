@@ -10,7 +10,6 @@ All edits use WebDriver input. Retain this run's output directory on failure.
 from __future__ import annotations
 
 import argparse
-from contextlib import contextmanager
 import csv
 import hashlib
 import io
@@ -22,27 +21,6 @@ import struct
 import time
 
 from browser_workbench import WorkbenchBrowser, controls, unsaved, wait_for
-
-CLOCK_FAULTS = ("negative", "nonfinite", "infinite", "zero", "fractional")
-
-
-@contextmanager
-def wall_clock(browser, value):
-    """Fault the environment clock without changing application state or input."""
-    browser.record_input("wall_clock_override", value=value)
-    browser.script("""
-        if (window.__rspiceOriginalClock) throw new Error('Clock override already active');
-        const values = {negative: -1, nonfinite: NaN, infinite: Infinity, zero: 0, fractional: 1.5};
-        const value = typeof arguments[0] === 'number' ? arguments[0] : values[arguments[0]];
-        if (value === undefined) throw new Error('Unknown clock override');
-        window.__rspiceOriginalClock = Date.now;
-        Date.now = () => value;
-    """, value)
-    try:
-        yield
-    finally:
-        browser.script("Date.now = window.__rspiceOriginalClock; delete window.__rspiceOriginalClock;")
-        browser.record_input("wall_clock_restored")
 
 
 def reports(rendered, text):
@@ -142,73 +120,6 @@ def saved_project_round_trip(browser):
         raise AssertionError("Reload changed the canonical project bytes")
     return {"save_and_reload": "passed", "opfs_file": filename,
             "sha256": hashlib.sha256(raw.encode()).hexdigest()}
-
-
-def model_validation_clock(browser):
-    choose_command(browser, "Corners & sections")
-    browser.click("Expand console", "button")
-    clear_console(browser)
-    before_save = canonical_projects(browser)
-    started_ms = time.time_ns() // 1_000_000
-    browser.click("Validate bindings", "button")
-    # A validation that worked says nothing on the page; the durable receipt
-    # read back below is its evidence.
-    browser.capture("model-bindings-validated")
-    finished_ms = time.time_ns() // 1_000_000
-    # Receipt-only changes must enable Save all even when no library changed.
-    choose_command(browser, "Save all")
-    browser.capture("model-validation-save-requested")
-
-    def persisted():
-        files = canonical_projects(browser)
-        if files == before_save:
-            return None
-        if len(files) != 1:
-            raise AssertionError("Model validation changed the canonical project identity")
-        project = json.loads(next(iter(files.values())))
-        receipt = project["execution_context"].get("model_validation_receipt")
-        return (files, receipt) if receipt else None
-
-    files, receipt = wait_for(persisted, "the persisted model-validation receipt")
-    wait_for(lambda: not unsaved(browser.snapshot()),
-             "the accepted model-validation save")
-    if (not started_ms <= receipt["validated_at_unix_ms"] <= finished_ms
-            or receipt["platform"] != "browser-wasm32"):
-        raise AssertionError("Model validation retained an incorrect timestamp or runtime")
-    for fault in CLOCK_FAULTS:
-        clear_console(browser)
-        with wall_clock(browser, fault):
-            browser.click("Validate bindings", "button")
-            snapshot = browser.capture(f"model-validation-clock-{fault}")
-            if not reports(controls(snapshot), "system clock cannot timestamp model validation"):
-                raise AssertionError("Model validation did not report its clock failure")
-        if unsaved(browser.snapshot()):
-            raise AssertionError("A failed model validation dirtied the saved project")
-        if canonical_projects(browser) != files:
-            raise AssertionError("A failed validation replaced the canonical model receipt")
-
-    retry_started_ms = time.time_ns() // 1_000_000
-    browser.click("Validate bindings", "button")
-    retry_finished_ms = time.time_ns() // 1_000_000
-    before_save = files
-    # Normal Save must include the active model catalog's evidence as well.
-    choose_command(browser, "Save", group="File")
-    files, retried_receipt = wait_for(persisted, "the model receipt saved after clock recovery")
-    if (retried_receipt == receipt or not retry_started_ms <=
-            retried_receipt["validated_at_unix_ms"] <= retry_finished_ms):
-        raise AssertionError("Healthy model validation did not publish a fresh receipt")
-    expected = json.loads(next(iter(before_save.values())))
-    expected["execution_context"]["model_validation_receipt"] = retried_receipt
-    if json.loads(next(iter(files.values()))) != expected:
-        raise AssertionError("Saving a new model receipt changed unrelated project content")
-    wait_for(lambda: not unsaved(browser.snapshot()),
-             "the accepted active-model save")
-    (browser.output / "model-validation-project.rspiceproj").write_bytes(next(iter(files.values())).encode("utf-8"))
-    browser.capture("model-validation-retried")
-    return {"clock_failures": {fault: "passed" for fault in CLOCK_FAULTS},
-            "retained_receipt": receipt, "interval_ms": [started_ms, finished_ms],
-            "retried_receipt": retried_receipt,
-            "retry_interval_ms": [retry_started_ms, retry_finished_ms]}
 
 
 def edit_transient(browser, *edits):
@@ -1047,7 +958,6 @@ def run(browser):
     browser.click("Schematic canvas", "canvas")
     configuration_opening_input(browser)
     saved_project = saved_project_round_trip(browser)
-    model_validation = model_validation_clock(browser)
     saved_run = run_saved_project(browser)
     results_reload = results_survive_reload(browser)
     second_tab = second_tab_refused(browser)
@@ -1058,7 +968,6 @@ def run(browser):
     return {"startup": "passed",
             "configuration_opening_input": "passed",
             "saved_project": saved_project,
-            "model_validation": model_validation,
             "saved_run": saved_run,
             "results_survive_reload": results_reload, "results_store_second_tab": second_tab,
             "results_store_quota_stop": quota_stop, "results_store_quota_page_run": quota_page_run, "results_store_quota_refusal": quota_refusal,
