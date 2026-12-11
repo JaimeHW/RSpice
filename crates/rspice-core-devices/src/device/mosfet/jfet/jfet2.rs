@@ -115,7 +115,7 @@ impl Jfet {
         let (temp, _, _) = self.resolved_temperatures(ambient);
         let temp = temp.max(1.0);
         let tnom = self.params.tnom.max(1.0);
-        let vt = temp * self.physical_constants.thermal_voltage_per_kelvin;
+        let vt = temp * self.ngspice_law_constants().thermal_voltage_per_kelvin;
         let ratio1 = temp / tnom - 1.0;
         let t_sat_cur = self.params.is * (ratio1 * 1.11 / vt.max(1.0e-30)).exp();
         let (t_gate_pot, t_cgs, t_cgd) = self.ngspice_junction_capacitance_at(temp, tnom);
@@ -228,7 +228,7 @@ impl Jfet {
         } = traps;
         let area = self.area.max(0.0);
         let nvt = (temp_terms.temp
-            * self.physical_constants.thermal_voltage_per_kelvin
+            * self.ngspice_law_constants().thermal_voltage_per_kelvin
             * self.params.n.max(1.0e-30))
         .max(1.0e-30);
         let isat = temp_terms.t_sat_cur.max(0.0) * area;
@@ -580,8 +580,8 @@ impl Jfet {
         }
 
         let temp_terms = self.jfet2_temperature_terms(self.analysis_temperature());
-        let vt =
-            (temp_terms.temp * self.physical_constants.thermal_voltage_per_kelvin).max(1.0e-12);
+        let vt = (temp_terms.temp * self.ngspice_law_constants().thermal_voltage_per_kelvin)
+            .max(1.0e-12);
         let isat = temp_terms.t_sat_cur.max(0.0);
         let vcrit = if isat > 0.0 {
             vt * (vt / (core::f64::consts::SQRT_2 * isat)).max(1.0).ln()
@@ -617,8 +617,8 @@ impl Jfet {
         }
 
         let temp_terms = self.jfet2_temperature_terms(self.analysis_temperature());
-        let vt =
-            (temp_terms.temp * self.physical_constants.thermal_voltage_per_kelvin).max(1.0e-12);
+        let vt = (temp_terms.temp * self.ngspice_law_constants().thermal_voltage_per_kelvin)
+            .max(1.0e-12);
         let isat = temp_terms.t_sat_cur.max(0.0) * self.area.max(0.0);
         let vcrit = if isat > 0.0 {
             vt * (vt / (core::f64::consts::SQRT_2 * isat)).max(1.0).ln()
@@ -817,8 +817,8 @@ impl Jfet {
     ) -> Jfet2OperatingTerms {
         let pol = self.jfet_type.polarity();
         let temp_terms = self.jfet2_temperature_terms(temp);
-        let vt =
-            (temp_terms.temp * self.physical_constants.thermal_voltage_per_kelvin).max(1.0e-30);
+        let vt = (temp_terms.temp * self.ngspice_law_constants().thermal_voltage_per_kelvin)
+            .max(1.0e-30);
         let csat = temp_terms.t_sat_cur.max(0.0) * self.area.max(0.0);
 
         let vgs_int = pol * vgs;

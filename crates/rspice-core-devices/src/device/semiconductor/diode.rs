@@ -1559,9 +1559,13 @@ impl Diode {
     /// diode was set to ([`PhysicalConstants`]), so select the dialect first.
     /// Call once after model parameters and junction scaling are applied.
     pub fn set_temperature(&mut self, temp_kelvin: Value, default_tnom_kelvin: Value) {
+        // A LEVEL=3 card runs ngspice's law in the default dialect as well,
+        // which no other oracle runs: on GF180MCU's dnwps card at -30.98 V
+        // and 125 C, QSPICE reads 2.135389713942004e-7 A and ngspice-46
+        // 1.1185718e-4 A. It reads ngspice's constants with that law.
         let constants = if self.xyce_dialect {
             PhysicalConstants::XYCE_7_10
-        } else if self.ngspice_dialect {
+        } else if self.reads_card_as_ngspice() {
             PhysicalConstants::NGSPICE_46
         } else {
             PhysicalConstants::CODATA_2018

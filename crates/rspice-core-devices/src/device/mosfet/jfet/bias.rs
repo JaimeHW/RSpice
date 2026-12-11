@@ -29,7 +29,7 @@ impl Jfet {
             boltzmann,
             electron_charge: charge,
             thermal_voltage_per_kelvin: k_over_q,
-        } = self.physical_constants;
+        } = self.ngspice_law_constants();
         let vtnom = k_over_q * tnom;
         let fact1 = tnom / NG_REFTEMP;
         let kt1 = boltzmann * tnom;
@@ -82,7 +82,7 @@ impl Jfet {
             None => p.beta * (temp / tnom).powf(p.bex),
         };
         let ratio1 = temp / tnom - 1.0;
-        let vtn = temp * self.physical_constants.thermal_voltage_per_kelvin * p.n;
+        let vtn = temp * self.ngspice_law_constants().thermal_voltage_per_kelvin * p.n;
         let mut saturation = p.is * (ratio1 * p.eg / vtn).exp();
         if let Some(xti) = p.xti {
             saturation *= (ratio1 + 1.0).powf(xti);
@@ -106,6 +106,22 @@ impl Jfet {
     #[doc(hidden)]
     pub fn physical_constants(&self) -> crate::constants::PhysicalConstants {
         self.physical_constants
+    }
+
+    /// The pair ngspice's own JFET laws read: the level-1 temperature law and
+    /// JFET2. QSPICE and LTspice scale the gate IS with XTI=3 where ngspice
+    /// applies only an authored XTI: with IS=1e-14, the gate at -1 V and
+    /// 100 C, QSPICE reads 1.702465516849121e-10 A, LTspice
+    /// 1.721450533024377e-10 A and ngspice-46 9.054615021747e-11 A. The
+    /// default dialect runs ngspice's law there, so it reads ngspice's pair
+    /// with it; the Xyce dialect reads Xyce's.
+    pub(super) fn ngspice_law_constants(&self) -> crate::constants::PhysicalConstants {
+        use crate::constants::PhysicalConstants;
+        if self.physical_constants == PhysicalConstants::XYCE_7_10 {
+            PhysicalConstants::XYCE_7_10
+        } else {
+            PhysicalConstants::NGSPICE_46
+        }
     }
 
     #[inline]
