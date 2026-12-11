@@ -43,6 +43,16 @@ pub struct MatchRank {
     label_trails: bool,
 }
 
+impl MatchRank {
+    /// The rank of a row the query finds only in what it says of itself,
+    /// after every row its name, words or part numbers find.
+    pub const LAST: Self = Self {
+        tier: MatchTier::PartNumberSubstring,
+        by_keyword: true,
+        label_trails: true,
+    };
+}
+
 /// The text one shelf row offers a query.
 pub struct ShelfTerms<'a> {
     pub label: &'a str,

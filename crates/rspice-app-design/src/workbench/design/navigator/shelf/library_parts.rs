@@ -1,7 +1,9 @@
-//! The shelf's library parts: every part the loaded model libraries offer
-//! this shelf, armed on a click.
+//! The shelf's library parts: every part the project's model files hold, as
+//! the parts index lists it, armed on a click.
 
 use super::*;
+
+use rspice_app_state::workbench::app_state::parts_index::{PartForm, PartRow, SourceKey};
 
 /// Complete one click on a library-part row.
 pub(super) fn apply_library_part_row(
@@ -17,18 +19,23 @@ pub(super) fn apply_library_part_row(
     }
 }
 
-/// One indexed part the shelf can offer, with what a click would do.
+/// One part of the parts index the shelf can offer, with what a click would
+/// do.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LibraryPartRow {
+    /// The part's name, as a component names it: a family of size bins by
+    /// the family's name.
     pub part_id: String,
-    /// The library holding the part, compiled in or the project's.
+    /// The library holding the part.
     pub library: String,
-    /// The part's device class, in the index's vocabulary.
+    /// The part's device class, in the device vocabulary the shelf's
+    /// keywords are filed under.
     pub(in crate::workbench::design::navigator) device: String,
-    /// The project library holding the part, or nothing for a built-in one.
+    /// The model file holding the part, by the name the Models page gives it.
     pub(in crate::workbench::design::navigator) source: String,
-    /// The meta column: the part's device class, and the library holding
-    /// it where another library holds a part of the same name.
+    /// The meta column: what the part is, as the Models page says it, and
+    /// the file holding it where another file defines a part of the same
+    /// name.
     pub meta: String,
     pub action: LibraryPartAction,
 }
@@ -47,156 +54,94 @@ impl LibraryPartRow {
 
 /// Where one library-part click goes.
 ///
-/// The same fork the Models workspace shelf decides in its `place` module: a
-/// definition a loaded library holds is armed directly, and a part that cannot
-/// be drawn is refused with the sentence the disabled row carries.
+/// The fork the Models page's Place decides: a part a run reads is armed
+/// directly, and a part that cannot be drawn, or that a copy read earlier
+/// stands in for, is refused with the sentence the disabled row carries.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LibraryPartAction {
-    /// Arm now: the definition is in this project's catalog — compiled in,
-    /// or held by one of the project's model files.
+    /// Arm now: the part is in one of the project's model files.
     Arm(Box<PartPlacement>),
     /// No placement exists for this part; the sentence the disabled control
     /// carries.
     Refused(String),
 }
 
-/// Every part the loaded model libraries can offer this shelf.
+/// Every part of the project's model files that `filter` finds, as the
+/// Models page finds it, in the order a run looks a name up.
 ///
 /// The "Project library" section below reads the symbol-cell library, not the
-/// model-library manager, so this section is the only door such a definition
-/// has onto the canvas.
-pub fn library_part_rows(model: &Model, query: &ShelfQuery) -> Vec<LibraryPartRow> {
-    let libraries = model.model_library_manager.libraries_sorted();
-    shelf_rows(&library_part_index(&libraries), &libraries, query)
-}
-
-/// Decides each indexed part's door, dropping the parts that have none.
-///
-/// Separated from [`library_part_rows`] so a test can feed it libraries
-/// without a model.
-pub(in crate::workbench::design::navigator) fn shelf_rows(
-    index: &[LibraryPart],
-    libraries: &[&ModelLibrary],
-    query: &ShelfQuery,
-) -> Vec<LibraryPartRow> {
-    /// Rows the shelf lists before asking the user to narrow the search.
-    ///
-    /// A foundry library is large; a navigator column is not. The cap is a
-    /// rendering decision, and the footer says when it bit.
-    const SHELF_ROWS: usize = 200;
-
-    // The index is in part order, so parts of one name stand together.
-    let shared: std::collections::HashSet<&str> = index
-        .windows(2)
-        .filter(|pair| pair[0].part_id == pair[1].part_id)
-        .map(|pair| pair[0].part_id.as_str())
-        .collect();
+/// model files, so this section is the only door such a part has onto the
+/// canvas. The RSpice library's bare devices are the shelf's own rows.
+pub fn library_part_rows(model: &Model, filter: &str) -> Vec<LibraryPartRow> {
+    let index = model.parts_index();
+    let manager = &model.model_library_manager;
     index
+        .parts
         .iter()
-        .filter(|part| {
-            library_part_rank(query, &part.part_id, &part.device, part_source(part)).is_some()
-        })
-        .take(SHELF_ROWS)
-        .filter_map(|part| {
-            library_part_row(libraries, part, shared.contains(part.part_id.as_str()))
-        })
+        .filter(|part| part.source != SourceKey::RSpiceLibrary && part.matches(filter))
+        .filter_map(|part| library_part_row(manager, part))
         .collect()
 }
 
-/// The address a part is searched by besides its number: the project library
-/// holding it — the same column the Models workspace shelf searches.
-fn part_source(part: &LibraryPart) -> &str {
-    &part.library
-}
-
-/// How one library part answers a query. Its number and address are part
-/// numbers and its device class supplies the words; it has no label beyond
-/// its number.
+/// How one library part ranks against a query among the shelf's other rows.
+/// Its name and file are part numbers and its device class supplies the
+/// words; a part the query finds only in what it says of itself ranks after
+/// every row its name or words find.
 pub(super) fn library_part_rank(
     query: &ShelfQuery,
     part_id: &str,
     device: &str,
     source: &str,
-) -> Option<MatchRank> {
-    query.rank(&ShelfTerms {
-        label: "",
-        keywords: device_class_keywords(device),
-        part_numbers: &[part_id, source],
-    })
+) -> MatchRank {
+    query
+        .rank(&ShelfTerms {
+            label: "",
+            keywords: device_class_keywords(device),
+            part_numbers: &[part_id, source],
+        })
+        .unwrap_or(MatchRank::LAST)
 }
 
-/// A device class as the meta column reads it, in the built-in rows' words
-/// ("NPN BJT", "Subcircuit") rather than the catalog's tokens ("bjt-npn",
-/// "subckt"). A class the catalog has no word for keeps its own token.
-fn device_label(device: &str) -> &str {
-    match device {
-        "diode" => "Diode",
-        "bjt-npn" => "NPN BJT",
-        "bjt-pnp" => "PNP BJT",
-        "jfet-n" => "N-JFET",
-        "jfet-p" => "P-JFET",
-        "mosfet-n" => "NMOS",
-        "mosfet-p" => "PMOS",
-        "mosfet-vdmos" => "VDMOS",
-        "mesfet-n" => "N-MESFET",
-        "mesfet-p" => "P-MESFET",
-        "switch" => "Voltage switch",
-        "switch-current" => "Current switch",
-        "resistor" => "Resistor",
-        "capacitor" => "Capacitor",
-        "inductor" => "Inductor",
-        "coupling" => "Coupling",
-        "magnetic-core" => "Magnetic core",
-        "transmission-line" => "Transmission line",
-        "distributed-rc" => "Distributed RC line",
-        "piezo" => "Piezo",
-        "opamp" => "Op-amp",
-        "digital" => "Digital",
-        "digital-behavioral" => "Digital behavioral",
-        "subckt" => "Subcircuit",
-        "unknown" => "Model",
-        other => other,
+/// The device class a part is filed under: its card's, or a subcircuit's.
+fn device_class(manager: &ModelLibraryManager, part: &PartRow) -> String {
+    if part.form == PartForm::Subcircuit {
+        return SUBCIRCUIT_CLASS.to_owned();
     }
+    part.library
+        .as_deref()
+        .and_then(|library| manager.get_library(library))
+        .and_then(|library| {
+            library
+                .models
+                .get(&part.card)
+                .or_else(|| library.top_level_models.get(&part.card))
+        })
+        .map_or_else(|| "unknown".to_owned(), card_device)
 }
 
 /// One shelf row, with the route its click takes. A part whose name another
-/// library holds too (`shared`) names its library, or the two rows would
-/// read alike.
-///
-/// The part comes out of the same library set this frame read, so a library
-/// that is not in it means the part and the set disagree — the part is dropped
-/// rather than offered against bytes that are not there.
-fn library_part_row(
-    libraries: &[&ModelLibrary],
-    part: &LibraryPart,
-    shared: bool,
-) -> Option<LibraryPartRow> {
-    let holder = libraries
-        .iter()
-        .copied()
-        .find(|library| library.name == part.library)?;
-    let action = match plan_library_placement(holder, &part.part_id) {
+/// file defines too names its file, or the two rows would read alike, and
+/// places from that file: the instance names it.
+fn library_part_row(manager: &ModelLibraryManager, part: &PartRow) -> Option<LibraryPartRow> {
+    let action = match part.placement(manager)? {
         Ok(placement) => LibraryPartAction::Arm(Box::new(placement)),
         Err(reason) => LibraryPartAction::Refused(refusal_sentence(reason)),
     };
     Some(LibraryPartRow {
-        part_id: part.part_id.clone(),
-        library: part.library.clone(),
-        device: part.device.clone(),
-        source: part_source(part).to_owned(),
-        // A part that is here and placeable is the normal case; where it
-        // came from is the Models workspace's business, unless the name
-        // alone cannot tell two libraries' parts apart.
-        meta: if shared {
-            format!("{} \u{00b7} {}", device_label(&part.device), part.library)
+        part_id: part.name.clone(),
+        library: part.library.clone()?,
+        device: device_class(manager, part),
+        source: part.source_name.clone(),
+        meta: if part.also_in.is_empty() {
+            part.kind.clone()
         } else {
-            device_label(&part.device).to_owned()
+            format!("{} \u{00b7} {}", part.kind, part.source_name)
         },
         action,
     })
 }
 
-/// The shelf section for the parts the unified model index lists.
+/// The shelf section for the parts of the project's model files.
 pub(super) fn library_parts_section(
     ui: &mut Ui,
     model: &mut Model,

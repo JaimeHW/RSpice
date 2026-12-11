@@ -18,8 +18,6 @@ mod library_parts;
 pub mod search;
 
 use hover::built_in_hover;
-#[cfg(test)]
-pub(super) use library_parts::shelf_rows;
 pub use library_parts::{LibraryPartAction, LibraryPartRow, library_part_rows};
 use library_parts::{apply_library_part_row, library_part_rank, library_parts_section};
 
@@ -34,8 +32,8 @@ use crate::schematic::{
     ComponentCategory, ComponentPaletteEntry, PaletteRow, SupplyPaletteEntry, component_palette,
     device_class_keywords, palette_rows, supply_palette,
 };
-use crate::state::model_library::{LibraryPart, ModelLibrary, library_part_index};
-use crate::state::part_placement::{PartPlacement, plan_library_placement, refusal_sentence};
+use crate::state::model_library::{ModelLibraryManager, SUBCIRCUIT_CLASS, card_device};
+use crate::state::part_placement::{PartPlacement, refusal_sentence};
 use crate::state::{
     ComponentType, FunctionalPartDescriptor, LibraryCellInstance, LibraryCellPlacementCandidate,
     Tool, builtin_xspice_library_binding, builtin_xspice_vector_ports, engine_only_xspice_devices,
@@ -281,7 +279,7 @@ pub(super) fn component_shelf(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
     let symbols = cx.handles.symbols;
     rail::open(ui.ctx());
     let query = ShelfQuery::new(&cx.state.placement_query);
-    let library_parts = library_part_rows(cx.model, &query);
+    let library_parts = library_part_rows(cx.model, &cx.state.placement_query);
     let cells = cell_candidates(cx.model);
     if !query.is_empty() {
         let hits = shelf_hits(cx.model, &query, &library_parts, &cells);
@@ -2102,9 +2100,6 @@ pub(super) fn catalog_row_count() -> usize {
         .sum()
 }
 
-/// Answers a query lists before asking the reader to narrow it.
-const SHELF_HITS: usize = 200;
-
 /// One answer to a shelf query: the row it paints and where its click goes.
 pub struct ShelfHit {
     rank: MatchRank,
@@ -2275,26 +2270,24 @@ pub fn shelf_hits(
         if placed_by_variant_row(row) {
             continue;
         }
+        // Every row here is one the query found, as the Models page finds
+        // it; the rank only orders it among the shelf's other rows.
         let rank = library_part_rank(query, &row.part_id, &row.device, &row.source);
         match &row.action {
             // Still listed, so a search for it says why it cannot be placed
             // instead of claiming it does not exist.
-            LibraryPartAction::Refused(reason) => {
-                if let Some(rank) = rank {
-                    hits.push(ShelfHit {
-                        rank,
-                        glyph: ShelfGlyph::Icon(WorkbenchIcon::Models),
-                        label: row.part_id.clone(),
-                        meta: Some(row.meta.clone()),
-                        selected: false,
-                        arm: ShelfArm::Part(Box::new(row.clone())),
-                        pin: None,
-                        drag: None,
-                        refusal: Some(reason.clone()),
-                    });
-                }
-            }
-            _ => offer(&mut hits, rank, row.entry()),
+            LibraryPartAction::Refused(reason) => hits.push(ShelfHit {
+                rank,
+                glyph: ShelfGlyph::Icon(WorkbenchIcon::Models),
+                label: row.part_id.clone(),
+                meta: Some(row.meta.clone()),
+                selected: false,
+                arm: ShelfArm::Part(Box::new(row.clone())),
+                pin: None,
+                drag: None,
+                refusal: Some(reason.clone()),
+            }),
+            _ => offer(&mut hits, Some(rank), row.entry()),
         }
     }
     for candidate in cells {
@@ -2325,7 +2318,6 @@ pub fn shelf_hits(
         }
     }
     hits.sort_by_key(|hit| hit.rank);
-    hits.truncate(SHELF_HITS);
     hits
 }
 

@@ -18,8 +18,6 @@ use crate::schematic::{ComponentCategory, component_palette, supply_palette};
 use crate::schematic::{PaletteRow, palette_rows};
 use crate::state::model_library::{ModelLibrary, ModelSourceAuthority};
 #[cfg(test)]
-use crate::state::part_placement::PartPlacement;
-#[cfg(test)]
 use crate::state::{ComponentType, engine_only_xspice_devices};
 #[cfg(test)]
 use rspice_app_state::veriloga_library::BUILTIN_VERILOGA_MODELS;
@@ -165,17 +163,24 @@ pub fn retained_model_library(name: &str) -> ModelLibrary {
 
     let mut library = ModelLibrary::new(name);
     library.source_authority = ModelSourceAuthority::External;
-    for key in ["PROVING_DIV", "SECTIONED\u{1f}LOCAL"] {
+    for (key, name, section) in [
+        ("PROVING_DIV", "PROVING_DIV", None),
+        (
+            "SECTIONED\u{1f}LOCAL",
+            "LOCAL",
+            Some("SECTIONED".to_owned()),
+        ),
+    ] {
         library.subcircuits.insert(
             key.to_owned(),
             ModelSubcircuitInterface {
-                name: key.to_owned(),
+                name: name.to_owned(),
                 ports: vec!["IN".to_owned(), "OUT".to_owned(), "GND".to_owned()],
                 parameter_defaults: std::collections::BTreeMap::new(),
                 description: None,
                 file_path: None,
                 source_line: None,
-                section: None,
+                section,
             },
         );
     }
@@ -184,42 +189,6 @@ pub fn retained_model_library(name: &str) -> ModelLibrary {
     library.add_model(zener);
     library.add_model(DeviceModel::new("VENDOR_PRIVATE", ModelType::Other));
     library
-}
-
-/// A compiled-in part arms from its built-in library, and its meta says what
-/// it is rather than "installed".
-#[test]
-fn a_compiled_in_part_arms_from_its_built_in_library() {
-    use crate::state::model_library::{DeviceModel, ModelType};
-
-    let mut library = ModelLibrary::new("compiled_probe");
-    let mut card = DeviceModel::new("Q_PROBE_NPN", ModelType::Npn);
-    card.spice_type = Some("NPN".to_owned());
-    library.add_model(card);
-    let libraries = vec![&library];
-    let index = crate::state::model_library::library_part_index(&libraries);
-
-    let rows = shelf_rows(
-        &index,
-        &libraries,
-        &super::super::shelf::search::ShelfQuery::new(""),
-    );
-    let row = rows
-        .iter()
-        .find(|row| row.part_id == "Q_PROBE_NPN")
-        .expect("the compiled-in card is on the shelf");
-    // A placeable compiled-in card is the normal case, so the row states what
-    // the part is and leaves where it came from to the Models workspace.
-    assert_eq!(row.meta, "NPN BJT", "{}", row.meta);
-    assert!(
-        matches!(&row.action, LibraryPartAction::Arm(placement)
-        if matches!(placement.as_ref(), PartPlacement::NativeDevice {
-            component_type: ComponentType::NpnBjt,
-            ..
-        })),
-        "{:?}",
-        row.action
-    );
 }
 
 // ------------------------------------------------------------ shelf identity

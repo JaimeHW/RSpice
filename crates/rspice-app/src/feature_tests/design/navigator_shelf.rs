@@ -112,12 +112,7 @@ fn a_part_the_project_retained_arms_from_the_component_shelf() {
         .model_library_manager
         .add_library(retained_model_library("proving_parts"));
 
-    let rows = library_part_rows(
-        &app.state.model,
-        &rspice_app_design::workbench::design::navigator::shelf::search::ShelfQuery::new(
-            "proving_parts",
-        ),
-    );
+    let rows = library_part_rows(&app.state.model, "proving_parts");
     let row = |name: &str| {
         rows.iter()
             .find(|row| row.part_id == name)
@@ -125,10 +120,9 @@ fn a_part_the_project_retained_arms_from_the_component_shelf() {
     };
 
     let macromodel = row("PROVING_DIV");
-    // What the part is in words, as the built-in rows say it, not the
-    // catalog's class token "subckt". Where it came from is normal and is the
-    // Models workspace's.
-    assert_eq!(macromodel.meta, "Subcircuit");
+    // What the part is, in the Models page's words. Where it came from is
+    // normal and is the Models page's.
+    assert_eq!(macromodel.meta, "Subcircuit, 3 pins");
     let LibraryPartAction::Arm(placement) = &macromodel.action else {
         panic!(
             "a retained macromodel arms directly: {:?}",
