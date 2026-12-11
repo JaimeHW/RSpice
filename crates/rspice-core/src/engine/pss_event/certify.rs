@@ -84,7 +84,7 @@ impl MeshConvergence {
             return MeshVerdict::Refine { needed: None };
         };
         let order = (previous / deviation).log2();
-        if !(order >= MIN_MESH_ORDER) {
+        if order.is_nan() || order < MIN_MESH_ORDER {
             return MeshVerdict::Stalled { order };
         }
         let error = deviation / (order.exp2() - 1.0);
