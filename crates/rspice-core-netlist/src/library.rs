@@ -11,7 +11,6 @@ pub mod lib_parser;
 mod manager;
 mod model_defaults;
 mod parser;
-mod spice_packs;
 
 pub use crate::builtin_lib::GenericDeviceFamily;
 pub use encrypted::{EncryptedDefinition, EncryptionScheme};
@@ -30,4 +29,3 @@ pub use model_defaults::{
 // include expander that also runs it. It keeps its published path here because
 // this is where a library consumer looks for it.
 pub use crate::netlist::spectre_adapter::{SpectreModelAdapterError, adapt_spectre_model_library};
-pub use spice_packs::{CatalogEntry, LicenseTier, MODELS_DIR_ENV, SpiceLibraryIndex, SpicePack};
