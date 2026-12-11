@@ -938,6 +938,9 @@ pub(super) fn show(
             Act::Delete(axes) => delete_axes(cx, &axes),
             Act::Menu(menu) => {
                 cx.state.run_set.axes.menu = Some(menu);
+                // Kept open by egui, so Escape and a press outside close
+                // it and no shortcut takes a key while it is open.
+                egui::Popup::open_id(ui.ctx(), row_menu_id());
                 ui.ctx().request_repaint();
             }
             Act::Paste(text) => paste(cx, &text),
@@ -1865,6 +1868,11 @@ fn paste(cx: &mut Cx<'_, SimulateFeature>, text: &str) {
     );
 }
 
+/// The id egui keeps the open row or head menu's state under.
+fn row_menu_id() -> egui::Id {
+    egui::Id::new((TABLE_ID, "menu"))
+}
+
 /// The menu that is up: an axis's row menu, or a corner's head menu.
 fn menu(ui: &Ui, cx: &mut Cx<'_, SimulateFeature>) {
     let Some(menu) = cx.state.run_set.axes.menu.clone() else {
@@ -1909,8 +1917,7 @@ fn menu(ui: &Ui, cx: &mut Cx<'_, SimulateFeature>) {
             [RunSetAction::RemoveCorner { id: corner.clone() }],
         ),
     };
-    let menu_id = egui::Id::new((TABLE_ID, "menu"));
-    let mut open = true;
+    let menu_id = row_menu_id();
     let mut chosen = None;
     crate::ui::widgets::menu_popup_at(
         menu_id,
@@ -1918,7 +1925,7 @@ fn menu(ui: &Ui, cx: &mut Cx<'_, SimulateFeature>) {
         egui::PopupAnchor::Position(at),
         ui.layer_id(),
     )
-    .open_bool(&mut open)
+    .open_memory(None::<egui::SetOpenCommand>)
     .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
     .show(|ui| match &menu {
         Menu::Axis { .. } => {
@@ -1976,7 +1983,8 @@ fn menu(ui: &Ui, cx: &mut Cx<'_, SimulateFeature>) {
             }
         }
     });
-    if !open || chosen.is_some() {
+    if !egui::Popup::is_id_open(ui.ctx(), menu_id) || chosen.is_some() {
+        egui::Popup::close_id(ui.ctx(), menu_id);
         cx.state.run_set.axes.menu = None;
     }
     let Some(chosen) = chosen else {

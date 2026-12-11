@@ -591,6 +591,9 @@ fn table(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, rows: &[Row]) {
             }
             Act::Menu(row, at) => {
                 cx.state.models.menu = Some((row, at));
+                // Kept open by egui, so Escape and a press outside close
+                // it and no shortcut takes a key while it is open.
+                egui::Popup::open_id(ui.ctx(), row_menu_id());
                 ui.ctx().request_repaint();
             }
             Act::Sections(row, at) => {
@@ -602,6 +605,11 @@ fn table(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, rows: &[Row]) {
             }
         }
     }
+}
+
+/// The id egui keeps the row menu's open state under.
+fn row_menu_id() -> egui::Id {
+    egui::Id::new((TABLE_ID, "menu"))
 }
 
 /// The row menu: Locate file…, Copy path, Move up, Move down and Remove, on
@@ -642,8 +650,7 @@ fn row_menu(ui: &Ui, cx: &mut Cx<'_, SimulateFeature>, rows: &[Row]) {
         .map(|row| row.file.as_str())
         .collect::<Vec<_>>()
         .join("\n");
-    let menu_id = egui::Id::new((TABLE_ID, "menu"));
-    let mut open = true;
+    let menu_id = row_menu_id();
     let mut chosen = None;
     crate::ui::widgets::menu_popup_at(
         menu_id,
@@ -651,7 +658,7 @@ fn row_menu(ui: &Ui, cx: &mut Cx<'_, SimulateFeature>, rows: &[Row]) {
         egui::PopupAnchor::Position(position),
         ui.layer_id(),
     )
-    .open_bool(&mut open)
+    .open_memory(None::<egui::SetOpenCommand>)
     .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
     .show(|ui| {
         // A model written in Models has no file to locate, so its menu
@@ -716,7 +723,8 @@ fn row_menu(ui: &Ui, cx: &mut Cx<'_, SimulateFeature>, rows: &[Row]) {
             .or_else(|| removal_refusal(cx.model, &reached));
         offer(ui, "Remove", "Del", removal, Choice::Remove);
     });
-    if !open || chosen.is_some() {
+    if !egui::Popup::is_id_open(ui.ctx(), menu_id) || chosen.is_some() {
+        egui::Popup::close_id(ui.ctx(), menu_id);
         cx.state.models.menu = None;
     }
     match chosen {

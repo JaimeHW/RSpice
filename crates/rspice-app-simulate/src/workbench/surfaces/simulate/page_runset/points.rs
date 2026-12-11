@@ -97,6 +97,9 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, frame: &RunSet
         && let Some(point) = table.rows.get(row)
     {
         page.menu = Some((point.key.clone(), at));
+        // Kept open by egui, so Escape and a press outside close it and no
+        // shortcut takes a key while it is open.
+        egui::Popup::open_id(ui.ctx(), menu_id());
         ui.ctx().request_repaint();
     }
     if let Some((keys, on)) = response.ticked {
@@ -183,6 +186,11 @@ pub(super) fn switch_points(cx: &mut Cx<'_, SimulateFeature>, keys: &[String], o
     });
 }
 
+/// The id egui keeps the point menu's open state under.
+fn menu_id() -> egui::Id {
+    egui::Id::new((TABLE_ID, "menu"))
+}
+
 /// The point menu, while it is up: Open in Results and Copy.
 fn menu(ui: &Ui, cx: &mut Cx<'_, SimulateFeature>, frame: &RunSetFrame, shown: &[usize]) {
     let Some((key, at)) = cx.state.run_set.points.menu.clone() else {
@@ -196,7 +204,7 @@ fn menu(ui: &Ui, cx: &mut Cx<'_, SimulateFeature>, frame: &RunSetFrame, shown: &
         cx.state.run_set.points.menu = None;
         return;
     };
-    let menu_id = egui::Id::new((TABLE_ID, "menu"));
+    let menu_id = menu_id();
     // Whether the point has a member to open, judged once as the menu opens.
     let judged = menu_id.with("open-in-results").with(&key);
     let family = ui
@@ -211,7 +219,6 @@ fn menu(ui: &Ui, cx: &mut Cx<'_, SimulateFeature>, frame: &RunSetFrame, shown: &
             ui.data_mut(|data| data.insert_temp(judged, family.clone()));
             family
         });
-    let mut open = true;
     let (mut results, mut copy) = (false, false);
     crate::ui::widgets::menu_popup_at(
         menu_id,
@@ -219,7 +226,7 @@ fn menu(ui: &Ui, cx: &mut Cx<'_, SimulateFeature>, frame: &RunSetFrame, shown: &
         egui::PopupAnchor::Position(at),
         egui::LayerId::new(egui::Order::Foreground, menu_id),
     )
-    .open_bool(&mut open)
+    .open_memory(None::<egui::SetOpenCommand>)
     .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
     .show(|ui| {
         let opens = ui.add_enabled(family.is_ok(), egui::Button::new("Open in Results"));
@@ -233,7 +240,8 @@ fn menu(ui: &Ui, cx: &mut Cx<'_, SimulateFeature>, frame: &RunSetFrame, shown: &
             .add(egui::Button::new("Copy").shortcut_text("Ctrl+C"))
             .clicked();
     });
-    if !open || results || copy {
+    if !egui::Popup::is_id_open(ui.ctx(), menu_id) || results || copy {
+        egui::Popup::close_id(ui.ctx(), menu_id);
         cx.state.run_set.points.menu = None;
         ui.data_mut(|data| data.remove::<Result<usize, String>>(judged));
     }
