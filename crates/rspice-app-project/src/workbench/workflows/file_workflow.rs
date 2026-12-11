@@ -237,21 +237,16 @@ pub fn poll_browser_schematic_import(model: &mut Model) -> Option<BrowserSchemat
                     name: file.name,
                 }),
                 Err(error) => {
-                    model.record(
-                        LogSeverity::Error,
-                        LogSource::Studio,
-                        format!("Schematic open failed: {error}"),
+                    model.report_failure(
+                        "Schematic not opened",
+                        format!("{} could not be read: {error}", file.name),
                     );
                     None
                 }
             }
         }
         BrowserSchematicImportResult::Failed(error) => {
-            model.record(
-                LogSeverity::Error,
-                LogSource::Studio,
-                format!("Schematic open failed: {error}"),
-            );
+            model.report_failure("Schematic not opened", error);
             None
         }
         BrowserSchematicImportResult::Cancelled => None,

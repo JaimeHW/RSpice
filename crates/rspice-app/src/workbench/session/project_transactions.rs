@@ -249,7 +249,7 @@ impl AppState {
             }),
             Err(error) => {
                 self.report_failure(
-                    "Schematic open failed",
+                    "Schematic not opened",
                     format!("{name} could not be read: {error}"),
                 );
                 false
@@ -307,10 +307,9 @@ impl AppState {
                 self.apply_loaded_schematic(schematic, SchematicLoadOrigin::PersistentPath(path))
             }
             Err(e) => {
-                self.record(
-                    LogSeverity::Error,
-                    LogSource::Studio,
-                    format!("Schematic open failed: {e}"),
+                self.report_failure(
+                    "Schematic not opened",
+                    format!("{} could not be read. {e}.", file_label(path)),
                 );
                 false
             }
@@ -338,10 +337,9 @@ impl AppState {
                 true
             }
             Err(error) => {
-                self.record(
-                    LogSeverity::Error,
-                    LogSource::Studio,
-                    format!("Schematic import failed: {error}"),
+                self.report_failure(
+                    "Schematic not added to the project",
+                    format!("{} was not added: {error}.", origin.display_label()),
                 );
                 false
             }
@@ -416,13 +414,7 @@ impl AppState {
             let _ = io;
             match file_workflow::start_browser_schematic_import() {
                 Ok(()) => self.prompt("Choose an RSpice schematic file to open."),
-                Err(error) => {
-                    self.record(
-                        LogSeverity::Error,
-                        LogSource::Studio,
-                        format!("Schematic open failed: {error}"),
-                    );
-                }
+                Err(error) => self.report_failure("Schematic not opened", error),
             }
         }
 
@@ -435,15 +427,15 @@ impl AppState {
             Err(SchematicIoError::Cancelled) => {
                 // User cancelled - no message needed
             }
-            Err(e) => {
-                self.record(
-                    LogSeverity::Error,
-                    LogSource::Studio,
-                    format!("Schematic open failed: {e}"),
-                );
-            }
+            Err(e) => self.report_failure("Schematic not opened", format!("{e}.")),
         }
     }
+}
+
+/// A file as a notice names it: its name, or its whole path where it has
+/// none.
+fn file_label(path: &std::path::Path) -> String {
+    file_workflow::file_name_string(path).unwrap_or_else(|| path.display().to_string())
 }
 
 /// Make `schematic` the drawing in front, under the session's snap settings,
@@ -556,10 +548,9 @@ impl AppState {
                 true
             }
             Err(e) => {
-                self.record(
-                    LogSeverity::Error,
-                    LogSource::Studio,
-                    format!("Schematic save failed: {e}"),
+                self.report_failure(
+                    "Schematic not saved",
+                    format!("{} could not be written. {e}.", file_label(path)),
                 );
                 false
             }
@@ -593,11 +584,7 @@ impl AppState {
                 false
             }
             Err(e) => {
-                self.record(
-                    LogSeverity::Error,
-                    LogSource::Studio,
-                    format!("Schematic Save As failed: {e}"),
-                );
+                self.report_failure("Schematic not saved", format!("{e}."));
                 false
             }
         }

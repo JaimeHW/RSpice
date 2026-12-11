@@ -51,7 +51,10 @@ impl AppState {
     /// opened as the project it holds. Returns whether the job started.
     pub(crate) fn open_pack(&mut self, archive: PathBuf) -> bool {
         if self.platform.project_pack.is_some() {
-            self.prompt("A pack is being written or opened already.");
+            self.report_failure(
+                "Pack not opened",
+                "A pack is being written or opened already. Open this one once it has finished.",
+            );
             return false;
         }
         self.platform.project_pack = Some(start_pack_open(archive));
