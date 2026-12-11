@@ -519,6 +519,7 @@ define_messages! {
     VerilogABuildSettingsTitle => "Build settings",
     VerilogABuildSettingsSave => "Save",
     VerilogABuildSettingsPrimary => "Save & compile",
+    VerilogACompileAlreadyRunning => "A Verilog-A compile is already running.",
     VerilogABuildSettingsDescription => "How this Verilog-A view compiles: its entry module, include paths, preprocessor symbols and checks.",
     VerilogABuildSettingsAdvanced => "Advanced",
     VerilogABuildSettingsTargets => "Also build",

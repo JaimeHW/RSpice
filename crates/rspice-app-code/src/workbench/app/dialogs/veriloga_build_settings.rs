@@ -450,10 +450,12 @@ fn refusal_line(rows: &mut FormRows<'_>, field: Id, refusal: Option<&String>) {
 /// Draw Build settings while it is open, over its draft, the model and the
 /// reader's messages. Returns `Some(compile)` when the reader saved a draft
 /// that can be saved, with the draft kept open for the save: `compile` when
-/// they asked to save and compile.
+/// they asked to save and compile. While `compiling`, a compile is already
+/// running: Save & compile is greyed and the footer says so.
 pub(in crate::workbench) fn render_veriloga_build_settings(
     build_settings: &mut Option<VerilogABuildSettingsDraft>,
     model: &Model,
+    compiling: bool,
     messages: &MessageCatalog,
     ctx: &Context,
 ) -> Option<bool> {
@@ -468,11 +470,14 @@ pub(in crate::workbench) fn render_veriloga_build_settings(
     let read_only = model.safe_mode.project_read_only();
     let refusals = FieldRefusals::of(&draft, messages);
     let can_save = !read_only && !refusals.any();
+    let can_compile = can_save && !compiling;
     let status = if read_only {
         Some(messages.text(MessageId::VerilogABuildSettingsReadOnly))
     } else {
         draft.error.clone()
     };
+    let busy = (status.is_none() && can_save && compiling)
+        .then(|| messages.text(MessageId::VerilogACompileAlreadyRunning));
     let title = messages.text(MessageId::VerilogABuildSettingsTitle);
     let primary = messages.text(MessageId::VerilogABuildSettingsPrimary);
     let save = messages.text(MessageId::VerilogABuildSettingsSave);
@@ -483,12 +488,12 @@ pub(in crate::workbench) fn render_veriloga_build_settings(
         .describe(&description)
         .secondary(&save)
         .label_column(LABEL_COLUMN)
-        .primary_enabled(can_save)
+        .primary_enabled(can_compile)
         .secondary_enabled(can_save)
         .fields_enabled(!read_only)
         .status(match status.as_deref() {
             Some(message) => Err(message),
-            None => Ok(None),
+            None => Ok(busy.as_deref()),
         })
         .show(ctx, |rows| {
             edited = form_body(rows, &mut draft, &refusals, messages);
@@ -498,9 +503,13 @@ pub(in crate::workbench) fn render_veriloga_build_settings(
         draft.error = None;
     }
     match choice {
-        DialogChoice::Primary | DialogChoice::Secondary if can_save => {
+        DialogChoice::Primary if can_compile => {
             *build_settings = Some(draft);
-            Some(choice == DialogChoice::Primary)
+            Some(true)
+        }
+        DialogChoice::Secondary if can_save => {
+            *build_settings = Some(draft);
+            Some(false)
         }
         DialogChoice::Ghost | DialogChoice::Cancelled => None,
         DialogChoice::None | DialogChoice::Primary | DialogChoice::Secondary => {

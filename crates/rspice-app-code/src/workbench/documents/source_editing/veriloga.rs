@@ -317,7 +317,10 @@ pub(crate) fn replace_selected_veriloga_file_in(
 /// document is written when its settings are changed, never by compiling.
 pub fn request_veriloga_compile(parts: &mut SourceEditingParts<'_>) -> Result<(), String> {
     if parts.code.veriloga.pending.is_some() {
-        return Err("A Verilog-A compile is already running.".to_owned());
+        return Err(parts
+            .wb
+            .messages()
+            .text(crate::workbench::MessageId::VerilogACompileAlreadyRunning));
     }
     let selected = selected_veriloga_source_in(parts.model)?;
     let resolved = super::veriloga_profile::resolve_veriloga_build_profile(selected.bundle())?;

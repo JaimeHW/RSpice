@@ -999,9 +999,11 @@ impl SourceFeature {
     /// Build settings.
     fn render_veriloga_build_settings(cx: &mut Cx<'_, Self>, ctx: &Context) {
         let messages = cx.wb.messages();
+        let compiling = cx.state.source_editing.veriloga.pending.is_some();
         if let Some(compile) = veriloga_build_settings::render_veriloga_build_settings(
             &mut cx.state.veriloga_build_settings,
             cx.model,
+            compiling,
             &messages,
             ctx,
         ) {
