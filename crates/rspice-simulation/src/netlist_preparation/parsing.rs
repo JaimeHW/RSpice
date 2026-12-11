@@ -104,8 +104,9 @@ pub fn parse_runner_netlist_with_options_and_abort(
         rspice_core::netlist::ParseWithAbortError::Parse(
             rspice_core::netlist::ParseError::ResourceLimit(error),
         ) => ServiceRunError::ResourceLimit(error),
+        // The parser's words say what is wrong and on which line.
         rspice_core::netlist::ParseWithAbortError::Parse(error) => {
-            ServiceRunError::Failure(format!("Parse error: {error}"))
+            ServiceRunError::Failure(error.to_string())
         }
     });
     ensure_not_aborted(abort)?;
