@@ -716,10 +716,18 @@ fn native_mos_body_area_selection_matches_junction_equations() {
                         let tran = engine.run_tran(&netlist, 1e-6, 0.5e-6).unwrap();
                         for (source, isat) in ["VD", "VS"].into_iter().zip(saturation) {
                             let isat = 2.5 * isat;
+                            // Every bias here is past -3 Vt, where ngspice's
+                            // MOS3 and MOS9 run a cubic tail: at VBS=-0.2 V
+                            // ngspice-46 gives each junction -2.4927311851e-9 A
+                            // and 1.0903222302e-10 S, where MOS1 gives -2.5e-9 A
+                            // and 0 S.
                             let law = |v: f64| {
                                 if v < 0.0 {
                                     if dialect == SpiceDialect::Xyce {
                                         (isat * v / vt, isat / vt)
+                                    } else if matches!(level, 3 | 9) {
+                                        let arg = (3.0 * vt / (v * std::f64::consts::E)).powi(3);
+                                        (-isat * (1.0 + arg), isat * 3.0 * arg / v)
                                     } else {
                                         (-isat, 0.0)
                                     }
