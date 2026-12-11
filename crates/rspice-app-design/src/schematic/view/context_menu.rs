@@ -193,6 +193,10 @@ const CONTEXT_ENTRIES: &[ContextEntry] = &[
         super::simulation_exclusion::EXCLUDE_FROM_SIMULATION,
         None,
     ),
+    // The part's model, on a page of its own (`model_entries`), in the menu
+    // of a part that takes a model card or of a selection of such parts of
+    // one kind.
+    named_row(ContextAction::Model, "Model", None),
     // The stimulus group, which exists only in the menu of a placed source or
     // of a selection of them, and states the verbs what they follow calls
     // for; see `stimulus`.
@@ -374,6 +378,41 @@ fn clicked_source<'a>(state: &CanvasFacts<'a>) -> Option<&'a crate::state::Compo
         })
 }
 
+/// The selected parts, when every one is of one kind that takes a model
+/// card: what Choose model… is opened for.
+fn model_taking_parts<'a>(state: &CanvasFacts<'a>) -> Vec<&'a crate::state::Component> {
+    let selection = &state.model.schematic.session.editor.selection;
+    let parts = state
+        .model
+        .schematic
+        .document()
+        .components
+        .iter()
+        .filter(|component| selection.has_component(component.id))
+        .collect::<Vec<_>>();
+    // A part whose value is its model: a diode, a transistor. A resistor
+    // or an inductor may name a model card too, but its value is its size.
+    let takes_model =
+        |kind| crate::properties::property_bridge::get_primary_property_name(kind) == "model";
+    match parts.first() {
+        Some(first)
+            if takes_model(first.kind) && parts.iter().all(|part| part.kind == first.kind) =>
+        {
+            parts
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// Where the one part the menu is about finds its model among the project's
+/// model files: what Edit model… and Show in Models go to.
+fn clicked_part_model(state: &CanvasFacts<'_>) -> Option<(String, String)> {
+    crate::workbench::design::inspector::component::catalog_model_location(
+        state.model,
+        clicked_part(state)?,
+    )
+}
+
 /// What one menu is about, which decides its rows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum MenuSubject {
@@ -468,6 +507,33 @@ fn menu_subject(state: &CanvasFacts<'_>, target: ContextTarget) -> MenuSubject {
 fn route_is_live(state: &CanvasFacts<'_>) -> bool {
     let editor = &state.model.schematic.session.editor;
     editor.wire_drawing.active || editor.bus_drawing.active
+}
+
+/// The Model page, whole: each menu keeps the rows its part has
+/// (`model_entries`).
+const MODEL_ENTRIES: &[ContextEntry] = &[
+    named_row(ContextAction::ChooseModel, "Choose model\u{2026}", None),
+    named_row(ContextAction::EditModel, "Edit model\u{2026}", None),
+    named_row(ContextAction::ShowInModels, "Show in Models", None),
+];
+
+/// The Model page of the menu: Choose model… for the parts it is about,
+/// and, for one part whose model a model file holds, Edit model… and Show
+/// in Models.
+fn model_entries(state: &CanvasFacts<'_>) -> Vec<ContextEntry> {
+    let choose = !model_taking_parts(state).is_empty();
+    let located = choose && clicked_part_model(state).is_some();
+    MODEL_ENTRIES
+        .iter()
+        .copied()
+        .filter(|entry| match entry {
+            ContextEntry::Command(command) if command.action == ContextAction::ChooseModel => {
+                choose
+            }
+            ContextEntry::Command(_) => located,
+            ContextEntry::Separator => false,
+        })
+        .collect()
 }
 
 /// The Select same page, whole: each menu keeps the rows its object has
@@ -656,6 +722,10 @@ fn row_belongs(action: ContextAction, subject: MenuSubject) -> bool {
         }
         ContextAction::NoConnection => subject == S::Pin,
         ContextAction::ExcludeFromSimulation => part || subject == S::Selection,
+        ContextAction::Model | ContextAction::ChooseModel => {
+            matches!(subject, S::Instance | S::Selection)
+        }
+        ContextAction::EditModel | ContextAction::ShowInModels => subject == S::Instance,
         // Which of the three stands is the object's to say (`menu_entries`).
         ContextAction::SelectSame => part || matches!(subject, S::NetLabel | S::Selection),
         ContextAction::SelectSameBy(SameCriterion::Net) => {
@@ -759,6 +829,8 @@ pub fn menu_entries(state: &CanvasFacts<'_>, target: ContextTarget) -> Vec<Conte
                 // Only a part with a number to sweep.
                 ContextAction::SweepValue => clicked_part(state)
                     .is_some_and(|part| !super::part_sweep::sweepable(part).is_empty()),
+                // Only parts that take a model card.
+                ContextAction::Model => !model_taking_parts(state).is_empty(),
                 // A set of objects holding no part has nothing to leave out.
                 ContextAction::ExcludeFromSimulation => {
                     subject != MenuSubject::Selection || !selected_part_ids(state).is_empty()
@@ -1537,6 +1609,7 @@ fn changes_the_view(action: ContextAction) -> bool {
             | ContextAction::DrawWireFromHere
             | ContextAction::NameNet
             | ContextAction::NoConnection
+            | ContextAction::ChooseModel
     )
 }
 
@@ -1912,6 +1985,12 @@ pub fn action_availability(action: ContextAction, state: &CanvasFacts<'_>) -> (b
             writable && has_live_component,
             "Select at least one editable part",
         ),
+        // A read-only drawing is refused above, as every edit of it is; the
+        // model a file holds is the file's, so a read-only drawing still
+        // edits and shows it.
+        ContextAction::ChooseModel | ContextAction::EditModel | ContextAction::ShowInModels => {
+            (true, "")
+        }
         ContextAction::HighlightNet => match super::interaction::selected_net(
             state.model,
             state.design.schematic_visibility.net_highlighting,
@@ -1931,6 +2010,9 @@ pub fn action_availability(action: ContextAction, state: &CanvasFacts<'_>) -> (b
         ContextAction::SelectSame
         | ContextAction::SelectSameBy(_)
         | ContextAction::FindSameInDesign => (true, ""),
+        // A page turn: a read-only drawing still edits and shows the model
+        // a file holds, and refuses Choose model… on the page.
+        ContextAction::Model => (true, ""),
         // A choice row is not a catalog command; `choose_target` checks it
         // against the rows the menu showed.
         ContextAction::Choose(_) => (false, "Long-press the objects to choose among them"),
@@ -1950,7 +2032,7 @@ pub fn execute_context_action(
     }
     match action {
         // A page turn, which the menu takes itself.
-        ContextAction::Arrange | ContextAction::SelectSame => {}
+        ContextAction::Arrange | ContextAction::SelectSame | ContextAction::Model => {}
         // The rows match the object the menu was opened on, whatever else
         // is selected: it becomes the selection, which the command reads,
         // so "." runs it again on whatever is clicked next.
@@ -2104,6 +2186,33 @@ pub fn execute_context_action(
             super::interaction::probe_pin_voltage(state, click_pos, symbol_context);
         }
         ContextAction::OperatingPoint => open_operating_point(state),
+        ContextAction::ChooseModel => {
+            let facts = state.facts();
+            let parts = model_taking_parts(&facts)
+                .into_iter()
+                .cloned()
+                .collect::<Vec<_>>();
+            let parts = parts.iter().collect::<Vec<_>>();
+            crate::workbench::app::dialogs::selection::shared_properties::open_choose_model_for(
+                &mut state.design.selection_model,
+                state.model,
+                &parts,
+            );
+        }
+        ContextAction::EditModel | ContextAction::ShowInModels => {
+            if let Some((library, model)) = clicked_part_model(&state.facts()) {
+                if action == ContextAction::EditModel {
+                    state
+                        .workbench
+                        .outbox
+                        .push(crate::workbench::framework::requests::EditModel { library, model });
+                } else {
+                    state.workbench.outbox.push(
+                        crate::workbench::framework::requests::RevealModel { library, model },
+                    );
+                }
+            }
+        }
         ContextAction::SweepValue => {
             if let Some(id) = state
                 .model
@@ -2577,6 +2686,7 @@ pub fn context_menu_view(
                 ContextAction::SelectSame,
                 resolve(&select_same_entries(state, binding.target)),
             ),
+            (ContextAction::Model, resolve(&model_entries(state))),
         ],
         binding,
         choices: ctx
@@ -2653,7 +2763,8 @@ pub fn apply_context_request(
         || !action_availability(request.action, &state.facts()).0
         || !(offered(&menu_entries(&state.facts(), request.binding.target))
             || offered(ARRANGE_ENTRIES)
-            || offered(&select_same_entries(&state.facts(), request.binding.target)))
+            || offered(&select_same_entries(&state.facts(), request.binding.target))
+            || offered(&model_entries(&state.facts())))
     {
         return;
     }

@@ -156,6 +156,17 @@ pub enum ContextAction {
     /// Leave the selected parts out of simulation, or put them back: a check
     /// row.
     ExcludeFromSimulation,
+    /// Turn the menu to its Model page: Choose model…, and Edit model… and
+    /// Show in Models where a model file holds the part's model.
+    Model,
+    /// Open Choose model… for the part, or the selected parts of one kind:
+    /// the parts table, filtered to the models that fit them.
+    ChooseModel,
+    /// Edit the part's model in the Models workspace's editor, whose Back
+    /// returns to the design.
+    EditModel,
+    /// Show the part's model on the Models page.
+    ShowInModels,
 }
 
 /// The Arrange page's commands, in the Design menu's order: turn and flip,
@@ -267,7 +278,7 @@ pub trait MenuAction: Copy + PartialEq {
 
 impl MenuAction for ContextAction {
     fn turns_page(self) -> bool {
-        matches!(self, Self::Arrange | Self::SelectSame)
+        matches!(self, Self::Arrange | Self::SelectSame | Self::Model)
     }
 
     fn choose(target: PointerTarget) -> Option<Self> {

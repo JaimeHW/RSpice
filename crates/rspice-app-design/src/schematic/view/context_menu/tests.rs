@@ -1487,3 +1487,59 @@ fn exclude_from_simulation_leaves_the_selection_out_and_undo_puts_it_back() {
     assert!(state.model.schematic.undo());
     assert_eq!(excluded(&state), [false, false]);
 }
+
+/// A part that takes a model card has a Model row, whose page offers Choose
+/// model…; Edit model… and Show in Models join it once a model file holds
+/// the model the part names. A part whose value is its size has no Model
+/// row.
+#[test]
+fn a_part_that_takes_a_model_offers_its_model_rows() {
+    let page = |state: &DesignTestHost| labels_of(&super::model_entries(&canvas_facts(state)));
+    let has_model_row =
+        |state: &DesignTestHost, target| labels_of(&menu_entries(state, target)).contains(&"Model");
+    let mut state = DesignTestHost::default();
+    state.model.model_library_manager.clear();
+    let document = state.model.schematic.document_mut_for_test();
+    document.components = vec![
+        Component::new(1, ComponentType::Diode, Point::new(0, 0)).with_name_value("D1", "fast"),
+        Component::new(2, ComponentType::Inductor, Point::new(200, 0)).with_name_value("L1", "10u"),
+    ];
+    let selection = |state: &mut DesignTestHost, id| {
+        state
+            .model
+            .schematic
+            .session
+            .editor
+            .selection
+            .select_only_component(id);
+    };
+
+    selection(&mut state, 1);
+    assert!(has_model_row(&state, ContextTarget::Component(1)));
+    assert!(
+        rspice_schematic_editor::view::context_menu::MenuAction::turns_page(ContextAction::Model),
+        "the Model row turns the menu to its page"
+    );
+    assert_eq!(
+        page(&state),
+        ["Choose model\u{2026}"],
+        "no file holds the model the diode names"
+    );
+    state
+        .model
+        .model_library_manager
+        .load_library_bytes("vendor.lib", b".model fast D(Is=1n)\n".to_vec(), None)
+        .expect("the fixture source parses");
+    assert_eq!(
+        page(&state),
+        [
+            "Choose model\u{2026}",
+            "Edit model\u{2026}",
+            "Show in Models"
+        ]
+    );
+
+    selection(&mut state, 2);
+    assert!(!has_model_row(&state, ContextTarget::Component(2)));
+    assert!(page(&state).is_empty());
+}
