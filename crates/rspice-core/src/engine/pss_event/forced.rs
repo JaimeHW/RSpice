@@ -78,6 +78,11 @@ pub(super) struct ForcedPeriod {
     noise: Vec<Vec<PointNoise>>,
 }
 
+/// What [`ForcedPeriod::transpose`] offers at each step: the step's index,
+/// the gradient with respect to a source injected at its end, and the
+/// gradient with respect to the charges' rate there.
+type StepVisit<'a> = dyn FnMut(usize, &[Complex64], &[Complex64]) + 'a;
+
 /// A linear functional of the periodic response: its weights on `δx` at
 /// every accepted point, as `(unknown, weight)` pairs, and on the `δτ` of
 /// every switch change, step by step in the recurrence's order of changes.
@@ -483,7 +488,7 @@ impl ForcedPeriod {
         let mut forcing = Vec::with_capacity(n * count);
         let inputs = functionals.len();
         let mut sweep = |end: Vec<Value>,
-                         visit: &mut dyn FnMut(usize, &[Complex64], &[Complex64])|
+                         visit: &mut StepVisit<'_>|
          -> Result<Vec<Complex64>, SimulationError> {
             let mut adjoints = self.recurrence.end_adjoints(end, count);
             inject_points(steps, &mut adjoints.x);
