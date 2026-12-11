@@ -1652,6 +1652,8 @@ fn assert_loop_gains(result: &crate::engine::StbAnalysisResult) {
 /// `.STB FROM=PSS` measures the closed-loop buck's loop gain through the
 /// switch's moving edge, to QSPICE's, with its crossover and phase margin:
 /// interpolated on QSPICE's 1 kHz and 1.25 kHz points, 981 Hz and 85.82°.
+/// The margins are solved on the six-sample interpolant the Results sheets
+/// read, so the octave sweep reads 980.16 Hz and 85.830°.
 /// Two points an octave from 625 Hz hold QSPICE's 1.25, 2.5, 10, 20 and
 /// 40 kHz.
 #[test]
@@ -1675,10 +1677,10 @@ fn event_stb_meets_qspice_on_a_closed_loop_bucks_loop_gain() {
     let (crossover, margin) = (phase_margin.frequency, phase_margin.value);
     eprintln!("closed-loop buck crossover {crossover:.2} Hz, phase margin {margin:.3}°");
     assert!(
-        (crossover / 981.0 - 1.0).abs() <= 0.02,
+        (crossover / 981.0 - 1.0).abs() <= 0.005,
         "crossover {crossover} Hz"
     );
-    assert!((margin - 85.82).abs() <= 0.6, "phase margin {margin}°");
+    assert!((margin - 85.82).abs() <= 0.1, "phase margin {margin}°");
 
     // `.PSTB` is the same measurement under Spectre's name.
     let card = crate::netlist::PstbCard {

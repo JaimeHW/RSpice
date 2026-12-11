@@ -287,6 +287,81 @@ mod tests {
         }
     }
 
+    /// The engine's measured margins and the Results sheets' are one number.
+    /// A two-stage transconductance amplifier in unity feedback, swept at ten
+    /// points a decade: its loop crosses unity at 70.8413 MHz with 58.6790°
+    /// of phase margin and crosses −180° at 338.221 MHz with 20.1002 dB of
+    /// gain margin (closed form of its two nodal equations).
+    #[test]
+    fn the_engine_and_the_sheets_read_one_margin() {
+        let netlist = rspice_core::Netlist::parse(
+            "amplifier\nvin in 0 0\ng1 0 n1 fb in 1m\nr1 n1 0 1meg\nc1 n1 0 0.2p\n\
+             cc n1 out 2p\ng2 out 0 n1 0 10m\nr2 out 0 10k\ncl out 0 10p\n\
+             vprobe out fb 0\n.end\n",
+        )
+        .expect("the amplifier parses");
+        let engine = rspice_core::Engine::new(rspice_core::SimulationConfig::default());
+        let stb = engine
+            .run_stb(
+                &netlist,
+                rspice_core::analysis::stb::StbConfig::new()
+                    .with_sweep(10.0e3, 1.0e9, 10)
+                    .with_probe("vprobe"),
+            )
+            .expect("the loop gain is measured");
+        let gain_db: Vec<f64> = stb
+            .loop_gains
+            .iter()
+            .map(|l| 20.0 * l.norm().log10())
+            .collect();
+        let mut phase: Vec<f64> = stb
+            .loop_gains
+            .iter()
+            .map(|l| l.arg().to_degrees())
+            .collect();
+        for i in 1..phase.len() {
+            phase[i] -= 360.0 * ((phase[i] - phase[i - 1]) / 360.0).round();
+        }
+        let sheet = metrics_from_curves(&stb.frequencies, &gain_db, Some(&phase));
+        let margins = &stb.result.margins;
+        let engine_pm = margins.phase_margin.expect("a phase margin");
+        let engine_gm = margins.gain_margin.expect("a gain margin");
+        eprintln!(
+            "amplifier: {:.4}° at {:.6e} Hz, {:.4} dB at {:.6e} Hz",
+            engine_pm.value, engine_pm.frequency, engine_gm.value, engine_gm.frequency
+        );
+        assert!(
+            (engine_pm.value - 58.679).abs() <= MARGIN_ERROR_DEGREES,
+            "{engine_pm:?}"
+        );
+        assert!(
+            (engine_pm.frequency / 70.8413e6 - 1.0).abs() <= 1.0e-3,
+            "{engine_pm:?}"
+        );
+        assert!(
+            (engine_gm.value - 20.1002).abs() <= MARGIN_ERROR_DECIBELS,
+            "{engine_gm:?}"
+        );
+        assert!(
+            (engine_gm.frequency / 338.221e6 - 1.0).abs() <= 1.0e-3,
+            "{engine_gm:?}"
+        );
+        let sheet_pm = sheet.pm_deg.expect("the sheet's phase margin");
+        let sheet_gm = sheet.gm_db.expect("the sheet's gain margin");
+        assert!(
+            (sheet_pm - engine_pm.value).abs() < 1.0e-9,
+            "{sheet_pm} {engine_pm:?}"
+        );
+        assert!(
+            (sheet_gm - engine_gm.value).abs() < 1.0e-9,
+            "{sheet_gm} {engine_gm:?}"
+        );
+        let ugf = sheet.ugf.expect("the sheet's crossover");
+        assert!((ugf / engine_pm.frequency - 1.0).abs() < 1.0e-9, "{ugf}");
+        let f180 = sheet.f180.expect("the sheet's phase crossover");
+        assert!((f180 / engine_gm.frequency - 1.0).abs() < 1.0e-9, "{f180}");
+    }
+
     #[test]
     fn log_frequency_crossing_interpolates_between_positive_frequencies() {
         let f = [1.0, 10.0, 100.0];
