@@ -1,4 +1,5 @@
 use super::*;
+use crate::constants::PhysicalConstants;
 
 //=============================================================================
 // Stamp Indices for O(1) Matrix Access
@@ -326,6 +327,9 @@ pub struct Vdmos {
     pub d1_tnom_kelvin: Value,
     /// Active D1 drain-source diode temperature (K).
     pub d1_temperature_kelvin: Value,
+    /// Boltzmann's constant and the electron charge of the simulator the
+    /// card's dialect follows, which its junction laws read.
+    physical_constants: PhysicalConstants,
     /// D1 drain-source diode reverse breakdown voltage (V).
     pub d1_bv: Value,
     /// D1 drain-source diode current at the specified breakdown voltage (A).
@@ -542,6 +546,7 @@ impl Vdmos {
             d1_xti: 3.0,
             d1_tnom_kelvin: 300.15,
             d1_temperature_kelvin: 300.15,
+            physical_constants: PhysicalConstants::CODATA_2018,
             d1_bv: 1.0e99,
             d1_ibv: 1.0e-3,
             d1_bv_given: false,
@@ -654,6 +659,14 @@ impl Vdmos {
         let is_xyce_level18 = params
             .get("LEVEL")
             .is_some_and(|level| level.is_finite() && (*level - 18.0).abs() <= 1.0e-9);
+        // A body diode measured at 1 mA reads QSPICE 0.655118117966 V,
+        // ngspice-46 0.655117898786 V: each simulator's own k/q. Only Xyce
+        // runs a LEVEL=18 card.
+        self.physical_constants = if is_xyce_level18 {
+            PhysicalConstants::XYCE_7_10
+        } else {
+            PhysicalConstants::for_dialect(dialect)
+        };
         if is_xyce_level18 {
             self.xyce_level18 = true;
             // Xyce LEVEL=18 defaults differ from RSpice's generic VDMOS
@@ -1431,8 +1444,8 @@ impl Vdmos {
 
     #[inline]
     fn body_junction_thermal_voltage(&self) -> Value {
-        const K_OVER_Q: Value = 1.380_622_6e-23 / 1.602_191_8e-19;
-        K_OVER_Q * self.d1_temperature_kelvin.max(1.0e-12)
+        self.physical_constants
+            .thermal_voltage(self.d1_temperature_kelvin.max(1.0e-12))
     }
 
     #[inline]
@@ -1543,7 +1556,7 @@ impl Vdmos {
     }
 
     fn xyce_derived_gammas0_from_nsub(nsub_cm3: Value, oxide_thickness: Value) -> Option<Value> {
-        const CONST_Q: Value = 1.602_191_8e-19;
+        const CONST_Q: Value = PhysicalConstants::XYCE_7_10.electron_charge;
         const EPS0: Value = 8.854_214_871e-12;
         const EPS_SI_REL: Value = 11.70;
         const EPS_OX_REL: Value = 3.9;
@@ -1780,8 +1793,8 @@ impl Vdmos {
         xvdds: Value,
         xvbs: Value,
     ) -> VdmosLinearization {
-        const CONST_Q: Value = 1.602_191_8e-19;
-        const CONST_BOLTZ: Value = 1.380_622_6e-23;
+        const CONST_Q: Value = PhysicalConstants::XYCE_7_10.electron_charge;
+        const CONST_BOLTZ: Value = PhysicalConstants::XYCE_7_10.boltzmann;
         const CONST_REF_TEMP: Value = 300.15;
         const CONST_EPS_OX: Value = 3.453_133e-11;
         const EXP_LIMIT: Value = 150.0;
@@ -2041,8 +2054,8 @@ impl Vdmos {
         xvdds: Value,
         xvbs: Value,
     ) -> (Value, VdmosRegion) {
-        const CONST_Q: Value = 1.602_191_8e-19;
-        const CONST_BOLTZ: Value = 1.380_622_6e-23;
+        const CONST_Q: Value = PhysicalConstants::XYCE_7_10.electron_charge;
+        const CONST_BOLTZ: Value = PhysicalConstants::XYCE_7_10.boltzmann;
         const CONST_REF_TEMP: Value = 300.15;
         const CONST_EPS_OX: Value = 3.453_133e-11;
         const EXP_LIMIT: Value = 150.0;
@@ -2397,8 +2410,8 @@ impl Vdmos {
     /// Return the Xyce UCCM effective saturation voltage used by both the
     /// Level=18 current and Meyer-capacitance equations.
     fn xyce_level18_vsate(&self, xvgs: Value, xvdds: Value, xvbs: Value) -> Value {
-        const CONST_Q: Value = 1.602_191_8e-19;
-        const CONST_BOLTZ: Value = 1.380_622_6e-23;
+        const CONST_Q: Value = PhysicalConstants::XYCE_7_10.electron_charge;
+        const CONST_BOLTZ: Value = PhysicalConstants::XYCE_7_10.boltzmann;
         const CONST_REF_TEMP: Value = 300.15;
         const CONST_EPS_OX: Value = 3.453_133e-11;
         const EXP_LIMIT: Value = 150.0;
@@ -2862,8 +2875,8 @@ impl Vdmos {
 
     #[inline]
     fn d1_thermal_voltage(&self) -> Value {
-        const K_OVER_Q: Value = 1.380_622_6e-23 / 1.602_191_8e-19;
-        K_OVER_Q * self.d1_temperature_kelvin.max(1.0e-12)
+        self.physical_constants
+            .thermal_voltage(self.d1_temperature_kelvin.max(1.0e-12))
     }
 
     #[inline]
@@ -2885,10 +2898,12 @@ impl Vdmos {
     #[inline]
     fn d1_temperature_adjusted_junction_terms(&self) -> (Value, Value) {
         const REFERENCE_TEMPERATURE: Value = 300.15;
-        const BOLTZMANN: Value = 1.380_622_6e-23;
-        const ELECTRON_CHARGE: Value = 1.602_191_8e-19;
-        const K_OVER_Q: Value = BOLTZMANN / ELECTRON_CHARGE;
         const SILICON_BANDGAP_300K: Value = 1.115_087_7;
+        let PhysicalConstants {
+            boltzmann,
+            electron_charge,
+            thermal_voltage_per_kelvin: k_over_q,
+        } = self.physical_constants;
 
         let fallback_potential = self.d1_vj.max(1.0e-12);
         let fallback_capacitance = self.d1_cjo.max(0.0);
@@ -2905,22 +2920,22 @@ impl Vdmos {
         }
 
         let bandgap = 1.16 - (7.02e-4 * temperature * temperature) / (temperature + 1108.0);
-        let temperature_arg = -bandgap / (2.0 * BOLTZMANN * temperature)
-            + SILICON_BANDGAP_300K / (BOLTZMANN * (REFERENCE_TEMPERATURE + REFERENCE_TEMPERATURE));
+        let temperature_arg = -bandgap / (2.0 * boltzmann * temperature)
+            + SILICON_BANDGAP_300K / (boltzmann * (REFERENCE_TEMPERATURE + REFERENCE_TEMPERATURE));
         let pbfact = -2.0
-            * K_OVER_Q
+            * k_over_q
             * temperature
-            * (1.5 * temperature_ratio.ln() + ELECTRON_CHARGE * temperature_arg);
+            * (1.5 * temperature_ratio.ln() + electron_charge * temperature_arg);
 
         let nominal_bandgap = 1.16
             - (7.02e-4 * nominal_temperature * nominal_temperature)
                 / (nominal_temperature + 1108.0);
-        let nominal_arg = -nominal_bandgap / (2.0 * BOLTZMANN * nominal_temperature)
-            + SILICON_BANDGAP_300K / (2.0 * BOLTZMANN * REFERENCE_TEMPERATURE);
+        let nominal_arg = -nominal_bandgap / (2.0 * boltzmann * nominal_temperature)
+            + SILICON_BANDGAP_300K / (2.0 * boltzmann * REFERENCE_TEMPERATURE);
         let pbfact_nominal = -2.0
-            * K_OVER_Q
+            * k_over_q
             * nominal_temperature
-            * (1.5 * nominal_ratio.ln() + ELECTRON_CHARGE * nominal_arg);
+            * (1.5 * nominal_ratio.ln() + electron_charge * nominal_arg);
         let zero_temperature_potential = (self.d1_vj - pbfact_nominal) / nominal_ratio;
         let adjusted = pbfact + temperature_ratio * zero_temperature_potential;
         if !zero_temperature_potential.is_finite()
