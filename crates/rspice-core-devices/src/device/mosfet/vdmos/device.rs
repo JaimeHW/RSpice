@@ -51,9 +51,30 @@ enum VdmosGminLoading {
     /// ngspice: GMIN across the body diode (vdmosload.c:834,
     /// `gd = gdb + CKTgmin`), whatever its saturation current.
     Ngspice,
-    /// QSPICE: 2·GMIN from drain to source, GMIN across a body diode that
-    /// conducts, and GMIN/50 from the gate to the drain and to the source.
+    /// QSPICE: 2·GMIN from drain to source, GMIN across a body diode it
+    /// builds (one with IS or CJO above zero), and GMIN/50 from the gate to
+    /// the drain and to the source.
     Qspice,
+}
+
+impl VdmosGminLoading {
+    /// Whether the card loads its GMIN conductances in a large-signal
+    /// analysis (operating point, DC sweep, transient) when `large_signal`,
+    /// else in a small-signal one (AC, noise). With `.options gmin=1e-9`,
+    /// QSPICE draws 3.061e-8 A, 3.02 GMIN of it, out of a 10 V drain supply
+    /// of an off device in its operating point and its transient, and
+    /// 8e-11 A out of a 2 V gate. Its AC shows neither: the gate's real
+    /// admittance reads 2.34366e-18 S, as in ngspice-46, and the drain's
+    /// 4.0e-11 S at gmin=1e-9 and 1e-12 alike. ngspice keeps its body-diode
+    /// GMIN in AC: `vdmosacld.c` stamps the conductance the load stored,
+    /// `gd = gdb + CKTgmin` (1.000007e-9 S at the drain).
+    fn loads_in(self, large_signal: bool) -> bool {
+        match self {
+            Self::None => false,
+            Self::Ngspice => true,
+            Self::Qspice => large_signal,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -595,9 +616,12 @@ impl Vdmos {
             VdmosGminLoading::None => (0.0, 0.0, 0.0),
             VdmosGminLoading::Ngspice => (gmin, 0.0, 0.0),
             VdmosGminLoading::Qspice => {
-                let diode_conducts =
-                    self.d1_current_enabled && (self.d1_is > 0.0 || self.d1_isr > 0.0);
-                let diode = if diode_conducts { gmin } else { 0.0 };
+                // QSPICE builds the body diode, and its GMIN, when IS or CJO
+                // is above zero: IS=0 alone shows 2.02·GMIN out of the drain
+                // supply, IS=0 with CJO=1f 3.02·GMIN.
+                let diode_built = self.d1_current_enabled
+                    && (self.d1_is > 0.0 || self.d1_isr > 0.0 || self.d1_cjo > 0.0);
+                let diode = if diode_built { gmin } else { 0.0 };
                 (diode, 2.0 * gmin, gmin / 50.0)
             }
         }
@@ -3406,6 +3430,58 @@ impl NonlinearDevice for Vdmos {
         matrix: &mut impl MatrixStamper,
         _rhs: &mut [Value],
     ) {
+        self.stamp_linearization(voltages, matrix, true);
+    }
+
+    fn is_converged(&self, criteria: NonlinearConvergenceCriteria) -> bool {
+        if self.limiter_applied {
+            return false;
+        }
+
+        if !self.prev_vgs.is_finite()
+            || !self.prev_vds.is_finite()
+            || !self.prev_vbs.is_finite()
+            || !self.vgs_prev.is_finite()
+            || !self.vds_prev.is_finite()
+            || !self.vbs_prev.is_finite()
+            || !self.eval_vgs.is_finite()
+            || !self.eval_vds.is_finite()
+            || !self.eval_vbs.is_finite()
+            || !self.eval_vgs_prev.is_finite()
+            || !self.eval_vds_prev.is_finite()
+            || !self.eval_vbs_prev.is_finite()
+            || !self.id.is_finite()
+            || !self.id_prev.is_finite()
+            || !self.gm_prev.is_finite()
+            || !self.gds_prev.is_finite()
+            || !self.gmb_prev.is_finite()
+        {
+            return false;
+        }
+
+        let reltol = criteria.relative_tolerance();
+        let voltage_tol = criteria.voltage_tolerance();
+
+        let vgs_diff = (self.prev_vgs - self.vgs_prev).abs();
+        let vds_diff = (self.prev_vds - self.vds_prev).abs();
+        let vbs_diff = (self.prev_vbs - self.vbs_prev).abs();
+        let vgs_tol = reltol * self.prev_vgs.abs().max(self.vgs_prev.abs()) + voltage_tol;
+        let vds_tol = reltol * self.prev_vds.abs().max(self.vds_prev.abs()) + voltage_tol;
+        let vbs_tol = reltol * self.prev_vbs.abs().max(self.vbs_prev.abs()) + voltage_tol;
+        vgs_diff < vgs_tol && vds_diff < vds_tol && vbs_diff < vbs_tol
+    }
+}
+
+impl Vdmos {
+    /// Stamp the Jacobian at `voltages`. `large_signal` loads the GMIN
+    /// conductances an operating point and a transient carry; a
+    /// small-signal analysis loads only those its simulator keeps there.
+    fn stamp_linearization(
+        &self,
+        voltages: &[Value],
+        matrix: &mut impl MatrixStamper,
+        large_signal: bool,
+    ) {
         let d = self.drain;
         let s = self.source;
         let g = self.gate_prime();
@@ -3483,7 +3559,7 @@ impl NonlinearDevice for Vdmos {
             matrix.stamp(s, d, -shunt);
             matrix.stamp(s, s, shunt);
         }
-        if self.gmin_loading != VdmosGminLoading::None {
+        if self.gmin_loading.loads_in(large_signal) {
             let (diode, drain_source, gate) = self.gmin_conductances();
             for (pos, neg, conductance) in [
                 (d, self.d1_prime_node(), diode),
@@ -3560,42 +3636,11 @@ impl NonlinearDevice for Vdmos {
         matrix.stamp_rhs(si, ieq);
     }
 
-    fn is_converged(&self, criteria: NonlinearConvergenceCriteria) -> bool {
-        if self.limiter_applied {
-            return false;
-        }
-
-        if !self.prev_vgs.is_finite()
-            || !self.prev_vds.is_finite()
-            || !self.prev_vbs.is_finite()
-            || !self.vgs_prev.is_finite()
-            || !self.vds_prev.is_finite()
-            || !self.vbs_prev.is_finite()
-            || !self.eval_vgs.is_finite()
-            || !self.eval_vds.is_finite()
-            || !self.eval_vbs.is_finite()
-            || !self.eval_vgs_prev.is_finite()
-            || !self.eval_vds_prev.is_finite()
-            || !self.eval_vbs_prev.is_finite()
-            || !self.id.is_finite()
-            || !self.id_prev.is_finite()
-            || !self.gm_prev.is_finite()
-            || !self.gds_prev.is_finite()
-            || !self.gmb_prev.is_finite()
-        {
-            return false;
-        }
-
-        let reltol = criteria.relative_tolerance();
-        let voltage_tol = criteria.voltage_tolerance();
-
-        let vgs_diff = (self.prev_vgs - self.vgs_prev).abs();
-        let vds_diff = (self.prev_vds - self.vds_prev).abs();
-        let vbs_diff = (self.prev_vbs - self.vbs_prev).abs();
-        let vgs_tol = reltol * self.prev_vgs.abs().max(self.vgs_prev.abs()) + voltage_tol;
-        let vds_tol = reltol * self.prev_vds.abs().max(self.vds_prev.abs()) + voltage_tol;
-        let vbs_tol = reltol * self.prev_vbs.abs().max(self.vbs_prev.abs()) + voltage_tol;
-        vgs_diff < vgs_tol && vds_diff < vds_tol && vbs_diff < vbs_tol
+    /// Stamp the small-signal conductances at the operating point
+    /// `voltages`: the Newton Jacobian, with the GMIN conductances only as
+    /// the dialect's simulator loads them in AC and noise.
+    pub fn stamp_small_signal_ac(&self, voltages: &[Value], matrix: &mut impl MatrixStamper) {
+        self.stamp_linearization(voltages, matrix, false);
     }
 }
 

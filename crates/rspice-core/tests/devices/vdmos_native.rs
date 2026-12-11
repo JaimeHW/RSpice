@@ -2803,8 +2803,9 @@ fn a_drain_source_shunt_conducts_with_the_device_off() {
 /// A card with its channel off, one terminal at 1 V and the other two held at
 /// 0 V, at .options gmin=1e-9: the current into each held terminal, in GMIN,
 /// is the GMIN conductance between them. QSPICE: 2 from drain to source, 3
-/// with the default body diode, and 0.02 from the gate to each of the drain
-/// and the source. ngspice-46: 1 from drain to source, diode or none, and none
+/// with a body diode (IS or CJO above zero: IS=0 with CJO=1f reads 3), and
+/// 0.02 from the gate to each of the drain and the source, in its operating
+/// point and transient alike. ngspice-46: 1 from drain to source, diode or none, and none
 /// at the gate. Xyce loads none.
 #[test]
 fn a_vdmos_card_loads_the_gmin_its_dialects_simulator_loads() {
@@ -2830,6 +2831,12 @@ fn a_vdmos_card_loads_the_gmin_its_dialects_simulator_loads() {
     };
     for (dialect, model, drive, expected) in [
         (SpiceDialect::BestAvailable, "is=0", "drain", (0.02, 2.0)),
+        (
+            SpiceDialect::BestAvailable,
+            "is=0 cjo=1f",
+            "drain",
+            (0.02, 3.0),
+        ),
         (SpiceDialect::BestAvailable, "", "drain", (0.02, 3.0)),
         (SpiceDialect::BestAvailable, "", "gate", (0.02, 0.02)),
         (SpiceDialect::Ngspice, "is=0", "drain", (0.0, 1.0)),
@@ -3140,6 +3147,77 @@ fn xyce_level18_multiplicity_divides_rd_and_rs() {
         assert!(
             (got / expected - 1.0).abs() <= 1.0e-6,
             "{channel} M={m} VD={vd}: I(VID) {got:.9e} A against Xyce's {expected:.9e}"
+        );
+    }
+}
+
+/// QSPICE's AC leaves out every VDMOS GMIN conductance its operating point
+/// and transient load; ngspice-46's AC keeps the body diode's. With
+/// `.options gmin=1e-9`, at 1 Hz: the real gate admittance of an off device
+/// with its gate at 2 V reads 2.343664e-18 S in QSPICE and ngspice-46 (the
+/// operating point carries 8e-11 A of GMIN current in QSPICE), and the real
+/// drain admittance of one with its drain at 10 V reads 1.000007e-9 S in
+/// ngspice-46 and 4.0e-11 S in QSPICE, the same at gmin=1e-12: a conductance
+/// of its own, not GMIN (its operating point carries 3.02e-8 A).
+#[test]
+fn ac_keeps_the_vdmos_gmin_only_where_its_dialects_simulator_does() {
+    let deck = "AC GMIN\n\
+                .model XF VDMOS(Vto=3.2 Rd=40m Rs=25m Kp=8 Cgdmax=1.1n Cgdmin=50p \
+                Cgs=700p Cjo=450p Is=10p)\n\
+                VG1 g1 0 DC 2 AC 1\nVD1 d1 0 DC 0\nM1 d1 g1 0 XF\n\
+                VG2 g2 0 DC 0\nVD2 d2 0 DC 10 AC 1\nM2 d2 g2 0 XF\n\
+                .options gmin=1e-9\n.ac lin 1 1 1\n.end\n";
+    let netlist = Netlist::parse(deck).expect("AC GMIN deck parses");
+    for dialect in [SpiceDialect::BestAvailable, SpiceDialect::Ngspice] {
+        let point = Engine::new(SimulationConfig::default().with_spice_dialect(dialect))
+            .run_ac(&netlist, &[1.0])
+            .expect("AC GMIN deck runs")
+            .pop()
+            .expect("one AC point");
+        let gate = -ac_branch_current_named(&point, "vg1").re;
+        let drain = -ac_branch_current_named(&point, "vd2").re;
+        assert!(
+            (gate / 2.343_664e-18 - 1.0).abs() <= 1e-3,
+            "{dialect:?}: real gate admittance {gate:e} S against 2.343664e-18 S"
+        );
+        let drain_matches = match dialect {
+            SpiceDialect::Ngspice => (drain / 1.000_007e-9 - 1.0).abs() <= 2e-3,
+            _ => drain <= 4.0e-11,
+        };
+        assert!(
+            drain_matches,
+            "{dialect:?}: real drain admittance {drain:e} S"
+        );
+    }
+}
+
+/// Down to 1 kHz the real part of a VDMOS gate input impedance is RG plus RS
+/// and RD's share, with no GMIN beside the gate capacitances: QSPICE and
+/// ngspice-46 read 0.02109407 Ω at RG = 0 (VG = 2 V, off, and 5 V, on:
+/// 0.01917033 Ω) and 3.021094 Ω at RG = 3, drain on an ideal 25 V supply.
+#[test]
+fn a_vdmos_gate_input_impedance_carries_no_gmin_at_1khz() {
+    for (rg, vg, real) in [
+        ("0", "2", 0.021_094_07),
+        ("0", "5", 0.019_170_33),
+        ("3", "2", 3.021_094),
+    ] {
+        let deck = format!(
+            "Gate impedance\n{}\nVG g 0 DC {vg} AC 1\nVDD d 0 DC 25\nM1 d g 0 XFET530\n\
+             .ac lin 1 1k 1k\n.end\n",
+            rg_bench_model(rg)
+        );
+        let netlist = Netlist::parse(&deck).expect("gate impedance deck parses");
+        let point = Engine::new(SimulationConfig::default())
+            .run_ac(&netlist, &[1.0e3])
+            .expect("gate impedance AC runs")
+            .pop()
+            .expect("one AC point");
+        let z = -1.0 / ac_branch_current_named(&point, "vg");
+        assert!(
+            (z.re - real).abs() <= 1e-6,
+            "RG={rg} VG={vg}: Re(Z) {} ohm at 1 kHz against QSPICE's {real}",
+            z.re
         );
     }
 }

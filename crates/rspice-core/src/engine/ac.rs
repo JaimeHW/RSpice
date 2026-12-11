@@ -2128,9 +2128,11 @@ impl Engine {
                 dev.stamp_nonlinear(op_voltages, &mut stamper, &mut rhs_dummy);
             }
         }
-        circuit
-            .vdmoses
-            .stamp_all(&mut stamper, &mut rhs_dummy, op_voltages);
+        // A VDMOS keeps its GMIN conductances in small signal only where its
+        // dialect's simulator does: ngspice's body-diode GMIN, none of QSPICE's.
+        for vdmos in &circuit.vdmoses.devices {
+            vdmos.stamp_small_signal_ac(op_voltages, &mut stamper);
+        }
         for jfet in &circuit.jfets {
             jfet.stamp_small_signal_ac(op_voltages, frequency_hz, &mut stamper)
                 .map_err(|error| {
