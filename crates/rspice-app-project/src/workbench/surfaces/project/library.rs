@@ -987,6 +987,21 @@ impl Target {
             .is_some_and(|(_, _, read_only)| *read_only)
     }
 
+    /// Why a change to the libraries cannot be made: the project is open
+    /// read-only, which `project_read_only` says, or else what `otherwise`
+    /// says.
+    const fn change_blocker(
+        &self,
+        project_read_only: &'static str,
+        otherwise: Option<&'static str>,
+    ) -> Option<&'static str> {
+        if self.project_read_only {
+            Some(project_read_only)
+        } else {
+            otherwise
+        }
+    }
+
     /// Why Delete cannot remove what the menu names: the project is open
     /// read-only, or the library is, which `library_read_only` says.
     const fn delete_blocker(
@@ -1042,7 +1057,10 @@ fn cell_items(ui: &mut Ui, target: &Target) -> Option<LibraryIntent> {
     if menu_item(
         ui,
         "New view\u{2026}",
-        read_only.then_some("The library is read-only; a view cannot be added to it."),
+        target.change_blocker(
+            "The project is open read-only; views cannot be added.",
+            read_only.then_some("The library is read-only; a view cannot be added to it."),
+        ),
     ) {
         intent = Some(LibraryIntent::NewView {
             library: library.clone(),
@@ -1052,7 +1070,10 @@ fn cell_items(ui: &mut Ui, target: &Target) -> Option<LibraryIntent> {
     if menu_item(
         ui,
         "Rename cell\u{2026}",
-        read_only.then_some("The library is read-only; its cells cannot be renamed."),
+        target.change_blocker(
+            "The project is open read-only; cells cannot be renamed.",
+            read_only.then_some("The library is read-only; its cells cannot be renamed."),
+        ),
     ) {
         intent = Some(LibraryIntent::RenameCell {
             library: library.clone(),
@@ -1062,20 +1083,26 @@ fn cell_items(ui: &mut Ui, target: &Target) -> Option<LibraryIntent> {
     if menu_item(
         ui,
         "Copy cell\u{2026}",
-        (!target.writable_library_available)
-            .then_some("Every library is read-only; none can take a copy."),
+        target.change_blocker(
+            "The project is open read-only; cells cannot be copied into it.",
+            (!target.writable_library_available)
+                .then_some("Every library is read-only; none can take a copy."),
+        ),
     ) {
         intent = Some(LibraryIntent::CopyCell {
             library: library.clone(),
             cell: cell.clone(),
         });
     }
-    let move_blocker = if read_only {
-        Some("The library is read-only; its cells cannot be moved.")
-    } else {
-        (!target.move_destination_available)
-            .then_some("No other writable library can take the cell.")
-    };
+    let move_blocker = target.change_blocker(
+        "The project is open read-only; cells cannot be moved.",
+        if read_only {
+            Some("The library is read-only; its cells cannot be moved.")
+        } else {
+            (!target.move_destination_available)
+                .then_some("No other writable library can take the cell.")
+        },
+    );
     if menu_item(ui, "Move cell\u{2026}", move_blocker) {
         intent = Some(LibraryIntent::MoveCell {
             library: library.clone(),
@@ -1137,15 +1164,21 @@ fn view_items(ui: &mut Ui, model: &Model, target: &Target) -> Option<LibraryInte
     if menu_item(
         ui,
         "Rename view\u{2026}",
-        read_only.then_some("The library is read-only; its views cannot be renamed."),
+        target.change_blocker(
+            "The project is open read-only; views cannot be renamed.",
+            read_only.then_some("The library is read-only; its views cannot be renamed."),
+        ),
     ) {
         intent = Some(LibraryIntent::RenameView(reference.clone()));
     }
     if menu_item(
         ui,
         "Copy view\u{2026}",
-        (!target.writable_library_available)
-            .then_some("Every library is read-only; none can take a copy."),
+        target.change_blocker(
+            "The project is open read-only; views cannot be copied into it.",
+            (!target.writable_library_available)
+                .then_some("Every library is read-only; none can take a copy."),
+        ),
     ) {
         intent = Some(LibraryIntent::CopyView(reference.clone()));
     }
@@ -1262,8 +1295,13 @@ fn library_items(
     (library, read_only): (String, bool),
 ) -> Option<LibraryIntent> {
     let referenced = model.library_manager.is_referenced(&library);
+    // Rename and Copy open forms whose change a project open read-only
+    // refuses, so they are greyed as Delete is.
+    let project_read_only = model.safe_mode.project_read_only();
     let mut intent = None;
-    let rename_refusal = if referenced {
+    let rename_refusal = if project_read_only {
+        Some("The project is open read-only; libraries cannot be renamed.")
+    } else if referenced {
         Some(KEEPS_ITS_NAME)
     } else {
         read_only.then_some("The library is read-only; it cannot be renamed.")
@@ -1271,7 +1309,9 @@ fn library_items(
     if menu_item(ui, "Rename library\u{2026}", rename_refusal) {
         intent = Some(LibraryIntent::RenameLibrary(library.clone()));
     }
-    if menu_item(ui, "Copy library\u{2026}", None) {
+    let copy_library_refusal = project_read_only
+        .then_some("The project is open read-only; libraries cannot be copied into it.");
+    if menu_item(ui, "Copy library\u{2026}", copy_library_refusal) {
         intent = Some(LibraryIntent::CopyLibrary(library.clone()));
     }
     if menu_item(ui, "Where used\u{2026}", None) {
