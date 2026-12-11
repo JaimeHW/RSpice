@@ -233,7 +233,7 @@ fn a_model_resolves_only_from_a_file_its_library_records() {
 }
 
 #[test]
-fn bound_model_evidence_uses_the_instance_model_and_section_overrides() {
+fn bound_model_evidence_uses_the_instance_model() {
     let mut state = DesignTestHost::default();
     let mut library = crate::state::model_library::ModelLibrary::new("vendor_analog");
     library.add_model(crate::state::model_library::DeviceModel::new(
@@ -244,14 +244,10 @@ fn bound_model_evidence_uses_the_instance_model_and_section_overrides() {
         "OPA189_B",
         crate::state::model_library::ModelType::Other,
     ));
-    library
-        .model_definition_metadata
-        .insert("OPA189_B".to_owned(), sectioned(&["high_accuracy"]));
     state.model.model_library_manager.add_library(library);
 
     let mut binding = crate::state::LibraryCellInstance::new("vendor_analog", "OPA189", "spice");
     binding.module_name = Some("OPA189_B".to_owned());
-    binding.model_section = Some("high_accuracy".to_owned());
     let component = Component::new(
         9,
         ComponentType::CellInstance,
@@ -264,64 +260,6 @@ fn bound_model_evidence_uses_the_instance_model_and_section_overrides() {
 
     assert_eq!(evidence.model.as_deref(), Some("OPA189_B"));
     assert_eq!(evidence.problem, None);
-}
-
-/// Metadata stating `sections` and nothing else.
-fn sectioned(sections: &[&str]) -> crate::state::model_library::ModelDefinitionMetadata {
-    use crate::state::model_library::{ModelDefinitionMetadata, ModelSectionDefinition};
-    ModelDefinitionMetadata {
-        schema_version: 1,
-        source_identity: None,
-        parameters: Vec::new(),
-        sections: sections
-            .iter()
-            .map(|name| ModelSectionDefinition {
-                name: (*name).to_owned(),
-                parent: None,
-                overrides: std::collections::BTreeMap::new(),
-                model_files: Vec::new(),
-            })
-            .collect(),
-        statistics: Default::default(),
-        temperature_laws: Vec::new(),
-        source_text: None,
-    }
-}
-
-/// A section the bound model does not define is a failure on the Model row,
-/// and the Section row marks it as the one the model lacks.
-#[test]
-fn a_section_the_model_does_not_define_is_a_failure() {
-    let mut state = DesignTestHost::default();
-    let mut library = crate::state::model_library::ModelLibrary::new("vendor_analog");
-    library.add_model(crate::state::model_library::DeviceModel::new(
-        "OPA189_B",
-        crate::state::model_library::ModelType::Other,
-    ));
-    library
-        .model_definition_metadata
-        .insert("OPA189_B".to_owned(), sectioned(&["typical", "worst"]));
-    state.model.model_library_manager.add_library(library);
-    let mut binding = crate::state::LibraryCellInstance::new("vendor_analog", "OPA189", "spice");
-    binding.module_name = Some("OPA189_B".to_owned());
-    binding.model_section = Some("fast".to_owned());
-    let component = Component::new(
-        9,
-        ComponentType::CellInstance,
-        crate::state::Point::origin(),
-    )
-    .with_library_cell(binding)
-    .with_name_value("XU1", "OPA189");
-
-    let evidence = component_model_evidence(&state.model, &component);
-    assert_eq!(evidence.model.as_deref(), Some("OPA189_B"));
-    assert_eq!(
-        evidence.problem,
-        Some((
-            Problem::Failure,
-            "Section fast is not defined for model OPA189_B".to_owned()
-        ))
-    );
 }
 
 /// A binned family is named by the family the instance binds, even when one

@@ -116,38 +116,6 @@ fn uncompiled_module_problem(
     }
 }
 
-/// The sections a library states for `model`, by name: a card's own, or
-/// every section one of a binned family's bins is stated in.
-fn model_sections(library: &crate::state::model_library::ModelLibrary, model: &str) -> Vec<String> {
-    let of_card = |card: &str| {
-        library
-            .model_definition_metadata
-            .iter()
-            .find(|(name, _)| name.eq_ignore_ascii_case(card))
-            .map(|(_, metadata)| {
-                metadata
-                    .sections
-                    .iter()
-                    .map(|section| section.name.clone())
-                    .collect::<Vec<_>>()
-            })
-    };
-    of_card(model)
-        .or_else(|| {
-            library.bin_family(model).map(|family| {
-                let mut sections = family
-                    .bins
-                    .iter()
-                    .flat_map(|bin| of_card(&bin.name).unwrap_or_default())
-                    .collect::<Vec<_>>();
-                sections.sort_by_key(|section| section.to_ascii_lowercase());
-                sections.dedup_by(|left, right| left.eq_ignore_ascii_case(right));
-                sections
-            })
-        })
-        .unwrap_or_default()
-}
-
 pub fn component_model_evidence(model: &Model, component: &Component) -> ComponentModelEvidence {
     if let Some(binding) = component.library_cell.as_ref() {
         if binding.is_builtin_xspice() {
@@ -194,32 +162,7 @@ pub fn component_model_evidence(model: &Model, component: &Component) -> Compone
                 .flatten()
                 .find_map(|candidate| library.bindable_model(candidate))
             {
-                let evidence = bindable_model_evidence(library, &model);
-                // A run reads the sections the test chooses for each file,
-                // never one a part records, so this record changes nothing a
-                // run reads. The row still says when it names a section the
-                // model's file does not define.
-                if evidence.problem.is_none()
-                    && let Some(section) = binding
-                        .model_section
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|section| !section.is_empty())
-                    && !model_sections(library, model.name())
-                        .iter()
-                        .any(|defined| defined.eq_ignore_ascii_case(section))
-                {
-                    let text = format!(
-                        "Section {section} is not defined for model {}",
-                        model.name()
-                    );
-                    return ComponentModelEvidence::failed(
-                        model.name().to_owned(),
-                        Problem::Failure,
-                        text,
-                    );
-                }
-                return evidence;
+                return bindable_model_evidence(library, &model);
             }
         }
 
