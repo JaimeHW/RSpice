@@ -107,6 +107,7 @@ pub(super) fn materialize(
     selected: &PlannedConnectModule,
     body: &AuthoredConnectBody,
     temperature: f64,
+    thermal_voltage_per_kelvin: f64,
     abort: &dyn crate::abort_signal::AbortSignal,
 ) -> Result<(), SimulationError> {
     check_build_abort(abort)?;
@@ -280,7 +281,14 @@ pub(super) fn materialize(
         multiplicity: None,
     };
     let authored_nets = names.into_iter().collect();
-    if !try_build_mixed_signal_instance(circuit, &element, &prepared, &authored_nets, abort)? {
+    if !try_build_mixed_signal_instance(
+        circuit,
+        &element,
+        &prepared,
+        &authored_nets,
+        thermal_voltage_per_kelvin,
+        abort,
+    )? {
         return Err(refusal(
             "selected connect body has no executable discrete port".into(),
         ));

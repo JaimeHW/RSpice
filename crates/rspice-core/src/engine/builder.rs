@@ -5779,6 +5779,10 @@ fn add_planned_xspice_auto_bridge(
             selected,
             body,
             context.temperature,
+            context
+                .spice_dialect
+                .verilog_a_physical_constants()
+                .thermal_voltage_per_kelvin,
             abort,
         );
     }
@@ -10551,6 +10555,10 @@ impl Engine {
                                 &prepared,
                                 authored_net_names
                                     .get_or_init(|| authored_net_name_set(&flat_elements)),
+                                self.config
+                                    .spice_dialect
+                                    .verilog_a_physical_constants()
+                                    .thermal_voltage_per_kelvin,
                                 abort,
                             )? {
                                 continue;
@@ -10729,6 +10737,21 @@ impl Engine {
                                         format!("temperature update failed: {err}"),
                                     )
                                 })?;
+                            device
+                                .try_set_thermal_voltage_per_kelvin(
+                                    self.config
+                                        .spice_dialect
+                                        .verilog_a_physical_constants()
+                                        .thermal_voltage_per_kelvin,
+                                )
+                                .map_err(|err| {
+                                    refuse_veriloga_instance(
+                                        &element.name,
+                                        subckt_name,
+                                        veriloga_construction_kind(&err),
+                                        format!("k/q update failed: {err}"),
+                                    )
+                                })?;
                             ground_reference::note_module(
                                 &mut circuit,
                                 &element.name,
@@ -10759,6 +10782,12 @@ impl Engine {
                             )?
                         {
                             device.set_temperature(self.config.temperature);
+                            device.set_thermal_voltage_per_kelvin(
+                                self.config
+                                    .spice_dialect
+                                    .verilog_a_physical_constants()
+                                    .thermal_voltage_per_kelvin,
+                            );
                             device
                                 .set_voltage_limiting_enabled(self.config.device_voltage_limiting);
                             ground_reference::note_generated(&mut circuit, &device);

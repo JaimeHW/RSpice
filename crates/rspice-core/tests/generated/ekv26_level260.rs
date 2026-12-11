@@ -4,7 +4,7 @@
 //! hand.
 
 use num_complex::Complex64;
-use rspice_core::engine::{Engine, SimulationConfig};
+use rspice_core::engine::{Engine, SimulationConfig, SpiceDialect};
 use rspice_core::netlist::Netlist;
 use rspice_core::solver::SimulationResult;
 use std::sync::Arc;
@@ -339,6 +339,35 @@ fn ekv26_level260_nmos_idvd_matches_xyce710_selected_rows() {
             expected_id,
             2.0e-3,
             5.0e-12,
+        );
+    }
+}
+
+/// In the Xyce dialect the module's `$vt(T)` reads Xyce's own k/q, as
+/// Xyce's ADMS build of EKV 2.6 reads it, so the current meets XyceNF
+/// 7.10.0's to 3e-12. Under CODATA 2018 it stood 2e-6 off.
+#[test]
+fn ekv26_level260_in_the_xyce_dialect_meets_xyce710_to_1e_10() {
+    // XyceNF 7.10.0 on this deck as a `.dc v1 0.1 1.0 0.3` sweep, printed
+    // at precision 15 as `I(VDMON)`.
+    for (vg, expected_id) in [
+        (0.1, 1.162_100_222_177_459e-4),
+        (0.4, 1.404_324_478_290_137e-4),
+        (0.7, 1.633_932_910_095_631e-4),
+        (1.0, 1.847_307_885_256_343e-4),
+    ] {
+        let deck = ekv26_nmos_op_deck(vg, 1.0);
+        let netlist = Netlist::parse(&deck).expect("EKV26 Xyce-dialect deck parses");
+        let result =
+            Engine::new(SimulationConfig::default().with_spice_dialect(SpiceDialect::Xyce))
+                .run_dc_op(&netlist)
+                .expect("EKV26 LEVEL=260 NMOS solves in the Xyce dialect");
+        assert_abs_or_rel_close(
+            &format!("Xyce-dialect EKV26 NMOS V(G)={vg:.1} V(D)=1.0 ID(Mfoo)"),
+            branch_current(&result, "vdmon"),
+            expected_id,
+            1.0e-10,
+            0.0,
         );
     }
 }

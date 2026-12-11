@@ -135,14 +135,17 @@ fn every_ltspice_and_qspice_ekv26_level_takes_the_same_defaults() {
 }
 
 /// LEVEL=260 is Xyce's number, so the card keeps the Verilog-A's defaults,
-/// which are Xyce's, in the Best dialect as in the Xyce dialect.
+/// which are Xyce's, in the Best dialect as in the Xyce dialect. The two
+/// differ only in the k/q the module's `$vt(T)` reads: Xyce's own pair in
+/// the Xyce dialect, as its ADMS build of EKV 2.6 reads it, 2.9e-5 below the
+/// Best dialect's CODATA 2018, which moves this current by 1.04e-6.
 #[test]
 fn a_level_260_card_keeps_the_verilog_a_defaults() {
     let card = NMOS_CARD.replace("LEVEL=12", "LEVEL=260");
     let best = drain_current(SpiceDialect::BestAvailable, "", &card, (1.0, 1.0));
     let xyce = drain_current(SpiceDialect::Xyce, "", &card, (1.0, 1.0));
     assert!(
-        (best - xyce).abs() <= 1.0e-9 * xyce.abs(),
+        (best - xyce).abs() <= 2.0e-6 * xyce.abs(),
         "Best {best:.12e} against Xyce {xyce:.12e}"
     );
     let level12 = drain_current(SpiceDialect::BestAvailable, "", NMOS_CARD, (1.0, 1.0));

@@ -170,6 +170,139 @@ endmodule
     assert_close("native diode", voltage("s2"), 0.952651496962518, 1e-9, 0.0);
 }
 
+/// A Verilog-A diode's `$vt`, and `$vt(T)`, read the pair the dialect's
+/// simulator compiles Verilog-A with. In the default and Xyce dialects that is
+/// the pair the native diode beside it reads (CODATA 2018; Xyce's
+/// `CONSTKoverQ`, which its ADMS models' `adms_vt` reads), so the two carry
+/// one current. ngspice runs Verilog-A as OSDI models OpenVAF compiled, whose
+/// `$vt` reads CODATA 2010 (`hir_lower/src/expr.rs`), not ngspice's own
+/// CODATA 2014: there each half carries its own pair's current, and the
+/// Verilog-A one carries 6.4e-6 less.
+#[cfg(feature = "veriloga")]
+#[test]
+fn a_verilog_a_diodes_vt_reads_its_dialects_pair_beside_the_native_diode() {
+    let directory = std::env::temp_dir().join(format!("rspice_vt_dialect_{}", std::process::id()));
+    std::fs::create_dir_all(&directory).expect("create the module directory");
+    let write = |name: &str, vt: &str| {
+        let path = directory.join(format!("{name}.va"));
+        std::fs::write(
+            &path,
+            format!(
+                "`include \"disciplines.vams\"\n\
+                 module {name}(a, c); inout a, c; electrical a, c; parameter real is = 1e-14;\n\
+                 analog I(a, c) <+ is * (exp(V(a, c) / {vt}) - 1);\n\
+                 endmodule\n"
+            ),
+        )
+        .expect("write the diode");
+        path.display().to_string().replace('\\', "/")
+    };
+    let vt = write("dvt", "$vt");
+    let vt_of_t = write("dvtt", "$vt($temperature)");
+    let readout = directory.join("vtout.va");
+    std::fs::write(
+        &readout,
+        "`include \"disciplines.vams\"\n\
+         module vtout(o, p); inout o, p; electrical o, p;\n\
+         analog begin V(o) <+ $vt; V(p) <+ $vt(400.0); end\n\
+         endmodule\n",
+    )
+    .expect("write the readout");
+    let deck = format!(
+        "* Verilog-A diodes beside the native one\n\
+         .options gmin=0\n\
+         .va \"{vt}\" dvt\n\
+         .va \"{vt_of_t}\" dvtt\n\
+         .va \"{}\" vtout\n\
+         v1 a 0 0.7\n\
+         x1 a 0 dvt\n\
+         v2 b 0 0.7\n\
+         x2 b 0 dvtt\n\
+         v3 c 0 0.7\n\
+         d1 c 0 dm\n\
+         .model dm d is=1e-14\n\
+         x3 o p vtout\n\
+         .op\n\
+         .end\n",
+        readout.display().to_string().replace('\\', "/")
+    );
+    let netlist = Netlist::parse(&deck).expect("deck parses");
+    let results = [
+        SpiceDialect::BestAvailable,
+        SpiceDialect::Ngspice,
+        SpiceDialect::Xyce,
+    ]
+    .map(|dialect| {
+        let mut config = SimulationConfig::default().with_spice_dialect(dialect);
+        config.convergence_config.gmin_target = 0.0;
+        config.convergence_config.junction_gmin_target = 0.0;
+        (dialect, Engine::new(config).run_dc_op(&netlist))
+    });
+    let _ = std::fs::remove_dir_all(&directory);
+    let current = |vt: f64| 1e-14 * ((0.7 / vt).exp() - 1.0);
+    for (dialect, result) in results {
+        let result = result.unwrap_or_else(|err| panic!("{dialect:?}: {err}"));
+        // The pair each half reads, written out rather than taken from the
+        // dialect, so a dialect that hands Verilog-A the wrong one fails.
+        let (verilog_a, native) = match dialect {
+            SpiceDialect::BestAvailable => (1.380649e-23 / 1.602176634e-19, None),
+            SpiceDialect::Ngspice => (
+                1.3806488e-23 / 1.602176565e-19,
+                Some(1.38064852e-23 / 1.6021766208e-19),
+            ),
+            SpiceDialect::Xyce => (1.3806226e-23 / 1.6021918e-19, None),
+        };
+        let native = native.unwrap_or(verilog_a);
+        let label = |what: &str| format!("{dialect:?} {what}");
+        for (name, branch) in [("$vt diode", "v1"), ("$vt($temperature) diode", "v2")] {
+            assert_close(
+                &label(name),
+                -branch_current(&result, branch),
+                current(300.15 * verilog_a),
+                1e-12,
+                0.0,
+            );
+        }
+        assert_close(
+            &label("native diode"),
+            -branch_current(&result, "v3"),
+            current(300.15 * native),
+            1e-12,
+            0.0,
+        );
+        if dialect == SpiceDialect::Ngspice {
+            let apart = branch_current(&result, "v1") / branch_current(&result, "v3") - 1.0;
+            // OpenVAF's k/q is 2.4e-7 above ngspice's, so its diode carries
+            // exp(-27 * 2.4e-7) of the native one's current.
+            assert!(
+                (-7e-6..-6e-6).contains(&apart),
+                "OpenVAF's pair against ngspice's: {apart:e}"
+            );
+        } else {
+            assert_close(
+                &label("VA beside native"),
+                branch_current(&result, "v1"),
+                branch_current(&result, "v3"),
+                1e-12,
+                0.0,
+            );
+        }
+        let voltage = |name: &str| {
+            result
+                .try_voltage_named(name)
+                .unwrap_or_else(|| panic!("missing node {name}"))
+        };
+        assert_close(&label("$vt"), voltage("o"), 300.15 * verilog_a, 1e-15, 0.0);
+        assert_close(
+            &label("$vt(400)"),
+            voltage("p"),
+            400.0 * verilog_a,
+            1e-15,
+            0.0,
+        );
+    }
+}
+
 fn assert_close(label: &str, got: f64, expected: f64, rel_tol: f64, abs_tol: f64) {
     let abs = (got - expected).abs();
     let tol = abs_tol.max(rel_tol * expected.abs().max(got.abs()));

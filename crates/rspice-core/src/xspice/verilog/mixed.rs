@@ -2419,6 +2419,21 @@ impl MixedSignalHost {
             .map_err(analog_error)
     }
 
+    /// Give the continuous half's `$vt` the k/q the run's dialect gives
+    /// Verilog-A, as a plain `VerilogADevice` beside it reads.
+    #[doc(hidden)]
+    pub fn set_thermal_voltage_per_kelvin(
+        &mut self,
+        thermal_voltage_per_kelvin: f64,
+    ) -> Result<(), MixedSignalError> {
+        self.require_idle("configure k/q")?;
+        self.prepared_analog.invalidate();
+        self.analog
+            .make_mut()
+            .try_set_thermal_voltage_per_kelvin(thermal_voltage_per_kelvin)
+            .map_err(analog_error)
+    }
+
     /// Set the instance multiplicity (`m=` / `$mfactor`) of the module's
     /// continuous half: it stamps as m parallel copies, which is the same
     /// factor a plain `VerilogADevice` beside it applies, applied by the same

@@ -103,6 +103,8 @@ pub(super) fn try_build_mixed_signal_instance(
     // Every net the flattened deck authors, for the one check that this
     // instance's own unknowns are not about to take a name already in use.
     authored_nets: &std::collections::HashSet<String>,
+    // The k/q the run's dialect gives Verilog-A's `$vt`.
+    thermal_voltage_per_kelvin: f64,
     abort: &dyn crate::abort_signal::AbortSignal,
 ) -> Result<bool, SimulationError> {
     let crate::netlist::ElementKind::Subcircuit { subckt_name, .. } = &element.kind else {
@@ -259,6 +261,15 @@ pub(super) fn try_build_mixed_signal_instance(
                 subckt_name,
                 host_failure_kind(&error),
                 format!("temperature update failed: {error}"),
+            )
+        })?;
+    host.set_thermal_voltage_per_kelvin(thermal_voltage_per_kelvin)
+        .map_err(|error| {
+            refuse(
+                &element.name,
+                subckt_name,
+                host_failure_kind(&error),
+                format!("k/q update failed: {error}"),
             )
         })?;
 
