@@ -1290,3 +1290,504 @@ s1 a 0 a 0 swm
         )
     );
 }
+
+/// A 100 kHz trailing-edge PWM converter: S1 is closed while the control
+/// `vc` exceeds a 0..1 V sawtooth, so a small signal on `vc` moves the
+/// switch's turn-off, the diode carries the rest of the period, and an RC
+/// snubber (100 Ω, 1 nF) damps the switch node. `topology` sits between the
+/// sources and the models.
+fn pwm_converter(vin: Value, vc: Value, topology: &str) -> String {
+    format!(
+        "pwm converter\nVin in 0 {vin}\nVc vc 0 {vc}\n\
+         Vramp ramp 0 PULSE(0 1 0 9.99u 10n 0 10u)\n{topology}\n\
+         Rsn sw z 100\nCsn z 0 1n\n\
+         .model swm SW(Ron=20m Roff=1Meg Vt=0 Vh=1m)\n\
+         .model dfw D(Is=1e-6 N=1.05 Rs=10m)\n.end\n"
+    )
+}
+
+fn buck(load: Value) -> String {
+    pwm_converter(
+        12.0,
+        0.45,
+        &format!(
+            "S1 in sw vc ramp swm\nD1 0 sw dfw\nL1 sw x 22u\nRL x out 20m\n\
+             C1 out y 22u\nRC y 0 20m\nRload out 0 {load}"
+        ),
+    )
+}
+
+fn boost(load: Value) -> String {
+    pwm_converter(
+        5.0,
+        0.55,
+        &format!(
+            "L1 in x 47u\nRL x sw 20m\nS1 sw 0 vc ramp swm\nD1 sw out dfw\n\
+             C1 out y 22u\nRC y 0 20m\nRload out 0 {load}"
+        ),
+    )
+}
+
+/// The orbit of `deck` at 100 kHz, stabilized for `tstab`. The tests take a
+/// short stabilization: the shooting lands on the orbit the 2-10 ms one
+/// does, within 0.002 dB of its PAC.
+fn converter_orbit(
+    engine: &Engine,
+    netlist: &Netlist,
+    tstab: Value,
+) -> crate::engine::PssOperatingPoint {
+    let point = engine
+        .run_pss_operating_point_with_abort(
+            netlist,
+            PssConfig::new(100.0e3).with_tstab(tstab),
+            &NoAbort,
+        )
+        .expect("the converter's orbit certifies");
+    assert!(point.is_event_orbit());
+    point
+}
+
+/// PAC of V(out) from `input` at 1 kHz and 40 kHz around `point`.
+fn converter_pac(
+    engine: &Engine,
+    netlist: &Netlist,
+    point: &crate::engine::PssOperatingPoint,
+    input: &str,
+) -> [Complex64; 2] {
+    use crate::analysis::{PacConfig, PacSweepType};
+    let config = PacConfig::new()
+        .with_sweep(1.0e3, 40.0e3, 2)
+        .with_sweep_type(PacSweepType::Linear)
+        .with_sidebands(0, 0)
+        .with_input_source(input)
+        .with_output_node("out");
+    let pac = engine
+        .run_pac_from_pss_with_abort(netlist, config, point, &NoAbort)
+        .expect("PAC runs on the converter's orbit");
+    let out = pac.result.node_index("out").expect("v(out) is solved");
+    [0, 1].map(|index| {
+        pac.result
+            .get_sideband_data(index, 0)
+            .expect("sideband 0 is published")
+            .node_voltages[out]
+    })
+}
+
+/// `got` at 1 kHz and 40 kHz against QSPICE's `(dB, degrees)` there, within
+/// `(decibels, degrees)`.
+fn assert_transfers(
+    label: &str,
+    got: [Complex64; 2],
+    qspice: [(Value, Value); 2],
+    (decibels, degrees): (Value, Value),
+) {
+    for ((frequency, got), (gain, phase)) in [1.0e3, 40.0e3].into_iter().zip(got).zip(qspice) {
+        let (got_gain, got_phase) = (20.0 * got.norm().log10(), got.arg().to_degrees());
+        let off_gain = got_gain - gain;
+        let off_phase = (got_phase - phase + 540.0).rem_euclid(360.0) - 180.0;
+        eprintln!(
+            "{label} {frequency} Hz: {got_gain:.3} dB {got_phase:.2}° against QSPICE \
+             {gain:.3} dB {phase:.2}° ({off_gain:+.4} dB, {off_phase:+.3}°)"
+        );
+        assert!(
+            off_gain.abs() <= decibels && off_phase.abs() <= degrees,
+            "{label} at {frequency} Hz: {off_gain:+.4} dB, {off_phase:+.3}° from QSPICE"
+        );
+    }
+}
+
+/// QSPICE's control-to-V(out) transfers at 1 kHz and 40 kHz: a 5 mV sine on
+/// Vc, both signs, 1 ns maximum step, read by in-circuit Fourier integrators
+/// over whole periods after the orbit settles (2 ms buck CCM, 6 ms boost CCM,
+/// 30 ms at 0.25 ns for boost DCM).
+const BUCK_CCM_CONTROL: [(Value, Value); 2] = [(21.851, -4.26), (-7.622, -167.55)];
+const BOOST_CCM_CONTROL: [(Value, Value); 2] = [(29.235, -17.61), (-8.961, 108.97)];
+const BOOST_DCM_CONTROL: [(Value, Value); 2] = [(6.245, -83.00), (-20.551, -130.71)];
+/// QSPICE's line-to-V(out) transfers, the same way with a 50 mV sine on Vin
+/// (10 mV, 30 ms settle for boost DCM).
+const BUCK_CCM_LINE: [(Value, Value); 2] = [(-6.956, -4.29), (-36.399, -167.50)];
+const BOOST_CCM_LINE: [(Value, Value); 2] = [(8.553, -10.73), (-43.195, -172.60)];
+const BOOST_DCM_LINE: [(Value, Value); 2] = [(-9.259, -83.01), (-40.801, -130.75)];
+
+/// A buck converter in continuous conduction (12 V to 5.4 V into 2 Ω): the
+/// control moves the switch's turn-off and PAC carries that edge into the
+/// output, to QSPICE's control-to-output transfer. The line reaches no
+/// switch control, so its transfer is what the held-switch period gave.
+#[test]
+fn event_pac_meets_qspice_through_a_buck_converters_moving_edge() {
+    let netlist = Netlist::parse(&buck(2.0)).expect("the buck parses");
+    let engine = Engine::new(SimulationConfig::default());
+    let point = converter_orbit(&engine, &netlist, 100.0e-6);
+    let control = converter_pac(&engine, &netlist, &point, "Vc");
+    assert_transfers("buck CCM control", control, BUCK_CCM_CONTROL, (0.05, 0.25));
+    let line = converter_pac(&engine, &netlist, &point, "Vin");
+    assert_transfers("buck CCM line", line, BUCK_CCM_LINE, (0.02, 0.3));
+}
+
+/// A boost converter in continuous conduction (5 V to 11 V into 12 Ω), whose
+/// control-to-output transfer has the right-half-plane zero's phase.
+#[test]
+fn event_pac_meets_qspice_through_a_boost_converters_moving_edge() {
+    let netlist = Netlist::parse(&boost(12.0)).expect("the boost parses");
+    let engine = Engine::new(SimulationConfig::default());
+    let point = converter_orbit(&engine, &netlist, 100.0e-6);
+    let control = converter_pac(&engine, &netlist, &point, "Vc");
+    assert_transfers(
+        "boost CCM control",
+        control,
+        BOOST_CCM_CONTROL,
+        (0.02, 0.15),
+    );
+    let line = converter_pac(&engine, &netlist, &point, "Vin");
+    assert_transfers("boost CCM line", line, BOOST_CCM_LINE, (0.01, 0.05));
+}
+
+/// The boost into 120 Ω, in discontinuous conduction: the inductor's current
+/// returns to zero inside the period, so the diode's turn-off is a second
+/// change, which the control does not move.
+#[test]
+fn event_pac_meets_qspice_through_a_discontinuous_boosts_moving_edge() {
+    let netlist = Netlist::parse(&boost(120.0)).expect("the boost parses");
+    let engine = Engine::new(SimulationConfig::default());
+    let point = converter_orbit(&engine, &netlist, 100.0e-6);
+    let control = converter_pac(&engine, &netlist, &point, "Vc");
+    assert_transfers("boost DCM control", control, BOOST_DCM_CONTROL, (0.08, 0.2));
+    let line = converter_pac(&engine, &netlist, &point, "Vin");
+    assert_transfers("boost DCM line", line, BOOST_DCM_LINE, (0.01, 0.05));
+}
+
+/// A voltage-mode buck under its own loop: a transconductance error amplifier
+/// drives the switch's control from the output, so the line moves the switch
+/// edge through the loop. QSPICE's line-to-V(out) transfer: a 50 mV sine on
+/// Vin, both signs, 1 ns maximum step, Fourier integrators after 6 ms.
+#[test]
+fn event_pac_meets_qspice_on_a_closed_loop_bucks_line_transfer() {
+    let deck = "closed-loop buck
+Vin in 0 12
+Vramp ramp 0 PULSE(0 1 0 9.99u 10n 0 10u)
+Vref ref 0 PWL(0 0 200u 2.5)
+Vprobe out outp 0
+Rf1 outp fb 10k
+Rf2 fb 0 10k
+G1 0 comp ref fb 0.1m
+Ccomp comp 0 100n
+Ro comp 0 10Meg
+S1 in sw comp ramp swm
+D1 0 sw dfw
+L1 sw x 22u
+RL x out 20m
+C1 out y 22u
+RESR y 0 20m
+Rload out 0 2
+Rsn sw z 100
+Csn z 0 1n
+.model swm SW(Ron=20m Roff=1Meg Vt=0 Vh=1m)
+.model dfw D(Is=1e-6 N=1.05 Rs=10m)
+.end
+";
+    let netlist = Netlist::parse(deck).expect("the closed loop parses");
+    let engine = Engine::new(SimulationConfig::default());
+    // The reference ramps for 200 µs, so the orbit is stabilized past that.
+    let point = converter_orbit(&engine, &netlist, 300.0e-6);
+    let line = converter_pac(&engine, &netlist, &point, "Vin");
+    assert_transfers(
+        "closed-loop buck line",
+        line,
+        [(-9.713, 42.17), (-36.562, -167.93)],
+        (0.03, 0.4),
+    );
+}
+
+/// PXF reads its transfer from the PAC solve, so it inherits the moving edge:
+/// the buck's control-to-output transfer as a `.PXF` card is QSPICE's.
+#[test]
+fn event_pxf_carries_a_buck_converters_moving_edge() {
+    let netlist = Netlist::parse(&buck(2.0)).expect("the buck parses");
+    let engine = Engine::new(SimulationConfig::default());
+    let point = converter_orbit(&engine, &netlist, 100.0e-6);
+    let card = crate::netlist::PxfCard {
+        sweep: crate::netlist::PeriodicSweep {
+            variation: crate::netlist::FreqVariation::Lin,
+            points: 2,
+            start_freq: 1.0e3,
+            stop_freq: 40.0e3,
+        },
+        input_source: "Vc".to_owned(),
+        input_sideband: 0,
+        output_node: "out".to_owned(),
+        output_ref: None,
+        output_sideband: 0,
+        max_sideband: 0,
+        reltol: 1.0e-3,
+        abstol: 1.0e-12,
+        source: crate::netlist::PeriodicSourceSelector::Preceding,
+    };
+    let pxf = engine
+        .run_pxf_card_from_pss_with_abort(&netlist, &card, &point, &NoAbort)
+        .expect("PXF runs on the converter's orbit");
+    assert_eq!(pxf.points.len(), 2);
+    let transfers = [pxf.points[0].transfer, pxf.points[1].transfer];
+    assert_transfers(
+        "buck CCM control by PXF",
+        transfers,
+        BUCK_CCM_CONTROL,
+        (0.05, 0.25),
+    );
+}
+
+/// A PWM switch charging an RC: S1 (Ron 1 kΩ) closes while `vc` exceeds a
+/// 1 MHz sawtooth that rises over 999 ns and falls over 1 ns, and 1 kΩ ∥ 1 nF
+/// loads it. A small signal on `vc` moves both of the switch's changes: the
+/// turn-off by `δτ = 999 ns` per volt, the turn-on during the fall by
+/// `−1 ns` per volt. Each state is linear, so the orbit and its periodic
+/// response are closed forms: between changes `δv' = −a·δv`, `a = (1/R_s +
+/// 1/RL)/C`, and a change at `τ` moving by `δτ` kicks `δv` by
+/// `(v'_before − v'_after)(τ)·δτ`. The switch's current `I(vm)` jumps at
+/// each change by `J = (1 − v)(1/R_after − 1/R_before)`, which adds
+/// `−(1/T)·J·e^{−jωτ}·δτ` to its sideband.
+#[test]
+fn event_pac_moves_a_pwm_switchs_changes_with_its_control() {
+    use crate::analysis::{PacConfig, PacSweepType};
+    let deck = "pwm switched rc
+vin in 0 dc 1
+vramp ramp 0 pulse(0 1 0 999n 1n 0 1u)
+vc vc 0 dc 0.4
+s1 in a vc ramp swm
+vm a out 0
+c1 out 0 1n
+rl out 0 1k
+.model swm sw vt=0 vh=1m ron=1k roff=1e9
+.end
+";
+    let netlist = Netlist::parse(deck).expect("the deck parses");
+    let engine = Engine::new(SimulationConfig::default());
+    let point = engine
+        .run_pss_operating_point_with_abort(
+            &netlist,
+            PssConfig::new(1.0e6).with_tstab(20.0e-6),
+            &NoAbort,
+        )
+        .expect("the orbit certifies");
+    assert!(point.is_event_orbit());
+    let config = PacConfig::new()
+        .with_sweep(1.0e4, 4.0e5, 2)
+        .with_sweep_type(PacSweepType::Linear)
+        .with_sidebands(-1, 1)
+        .with_input_source("vc")
+        .with_output_node("out");
+    let pac = engine
+        .run_pac_from_pss_with_abort(&netlist, config, &point, &NoAbort)
+        .expect("PAC moves the switch's changes with its control");
+    let result = &pac.result;
+    let out = result.node_index("out").expect("v(out)");
+    let vm = result
+        .branch_names
+        .iter()
+        .position(|name| name.eq_ignore_ascii_case("vm"))
+        .expect("I(vm)");
+    // The orbit: the switch closes where the fall crosses vc − vh and opens
+    // where the rise crosses vc + vh.
+    let (period, rise, fall) = (1.0e-6, 999.0e-9, 1.0e-9);
+    let (vc, vh, ron, roff, rl, c) = (0.4, 1.0e-3, 1.0e3, 1.0e9, 1.0e3, 1.0e-9);
+    let opens = (vc + vh) * rise;
+    let closes = rise + (1.0 - (vc - vh)) * fall;
+    let (on, off) = (opens + period - closes, closes - opens);
+    let state = |r: Value| ((1.0 / r + 1.0 / rl) / c, (1.0 / r) / (1.0 / r + 1.0 / rl));
+    let ((a_on, settle_on), (a_off, settle_off)) = (state(ron), state(roff));
+    let (decay_on, decay_off) = ((-a_on * on).exp(), (-a_off * off).exp());
+    // v where the switch closes, and where it opens.
+    let at_close = (settle_off + (settle_on - settle_on * decay_on - settle_off) * decay_off)
+        / (1.0 - decay_on * decay_off);
+    let at_open = settle_on + (at_close - settle_on) * decay_on;
+    let slope = |a: Value, settle: Value, v: Value| a * (settle - v);
+    // The kicks per unit input at each change, and the current's jumps.
+    let kick_open = (slope(a_on, settle_on, at_open) - slope(a_off, settle_off, at_open)) * rise;
+    let kick_close =
+        (slope(a_off, settle_off, at_close) - slope(a_on, settle_on, at_close)) * -fall;
+    let jump_open = (1.0 - at_open) * (1.0 / roff - 1.0 / ron);
+    let jump_close = (1.0 - at_close) * (1.0 / ron - 1.0 / roff);
+    let omega_0 = std::f64::consts::TAU / period;
+    for (index, &frequency) in result.frequencies.iter().enumerate() {
+        let omega = std::f64::consts::TAU * frequency;
+        let u = |t: Value| Complex64::from_polar(1.0, omega * t);
+        // The period from the closing: closed until `opened`, then open.
+        let opened = closes + on;
+        let x0 = (kick_open * u(opened) * decay_off + kick_close * u(closes + period))
+            / (u(period) - decay_on * decay_off);
+        let after_open = x0 * decay_on + kick_open * u(opened);
+        for m in [-1, 0, 1] {
+            let w = omega + f64::from(m) * omega_0;
+            let rotation = |t: Value| Complex64::from_polar(1.0, -w * t);
+            let span = |a: Value, length: Value| {
+                (1.0 - (-(Complex64::new(a, w)) * length).exp()) / Complex64::new(a, w)
+            };
+            let closed = x0 * rotation(closes) * span(a_on, on);
+            let open = after_open * rotation(opened) * span(a_off, off);
+            let voltage = (closed + open) / period;
+            let current =
+                (-closed / ron - open / roff - jump_open * rotation(opened) * u(opened) * rise
+                    + jump_close * rotation(closes) * u(closes) * fall)
+                    / period;
+            let data = result.get_sideband_data(index, m).expect("the sideband");
+            for (label, got, expected) in [
+                ("V(out)", data.node_voltages[out], voltage),
+                ("I(vm)", data.branch_currents[vm], current),
+            ] {
+                let miss = (got - expected).norm() / expected.norm();
+                eprintln!(
+                    "{label} {frequency:e} Hz sb {m:+}: {got:.6e} against {expected:.6e} ({miss:.2e})"
+                );
+                assert!(
+                    miss < 1.0e-3,
+                    "{label} {frequency:e} Hz sb {m:+}: {got} against {expected}"
+                );
+            }
+        }
+    }
+}
+
+/// The transposed recurrence is the forward one's transpose, the switch
+/// changes' rank-one terms included: over the sampler's period, whose two
+/// changes move with v(c), random starts, forcings at every step's end and
+/// functionals meet `ȳ·δx_N = x̄_0·δx_0 + Σ_k f̄_k·f_k` to roundoff.
+#[test]
+fn the_transposed_recurrence_is_the_forward_ones_transpose() {
+    use super::variational::Work;
+    let deck = "sampler
+vin in 0 sin(0 1 1meg)
+r1 in c 1k
+c1 c 0 300p
+vb b 0 dc 1
+s1 b x c 0 swm
+r2 x 0 2k
+c2 x 0 300p
+.model swm sw vt=0.2 vh=0.05 ron=1k roff=1e9
+.end
+";
+    let config = PssConfig::new(1.0e6).with_tstab(5.0e-6);
+    let netlist = Netlist::parse(deck).unwrap();
+    let engine = Engine::new(SimulationConfig::default());
+    let prepared = engine
+        .prepare_event_orbit(&netlist, None, &config, None, &NoAbort)
+        .expect("the orbit stabilizes");
+    let orbit = prepared.orbit(&netlist, &config, &NoAbort);
+    let z = prepared.basis.read(&prepared.image).expect("coordinates");
+    let linearized = orbit
+        .linearize(&prepared.image, &z, &prepared.mesh)
+        .expect("the recurrence runs")
+        .expect("the recurrence is exact here");
+    let recurrence = &linearized.recurrence;
+    let (n, steps) = (recurrence.dimension(), recurrence.len());
+    let changes: usize = (0..steps).map(|index| recurrence.changes(index)).sum();
+    assert_eq!(changes, 2, "the sampler's switch closes and opens");
+    let mut seed: u64 = 0x9e37_79b9_7f4a_7c15;
+    let mut draw = || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed >> 11) as Value / (1u64 << 53) as Value * 2.0 - 1.0
+    };
+    let count = 2;
+    let start: Vec<Value> = (0..n * count).map(|_| draw()).collect();
+    let forcings: Vec<Vec<Value>> = (0..steps)
+        .map(|_| (0..n * count).map(|_| draw()).collect())
+        .collect();
+    let functional: Vec<Value> = (0..n * count).map(|_| draw()).collect();
+    let mut work = Work::default();
+    let mut variations = recurrence.start(start.clone(), count);
+    let mut moved = 0.0_f64;
+    for (index, forcing) in forcings.iter().enumerate() {
+        recurrence
+            .advance(index, &mut variations, Some(forcing), &mut work)
+            .expect("a forward step");
+        moved = variations.delays.iter().fold(moved, |m, d| m.max(d.abs()));
+    }
+    assert!(moved > 0.0, "the changes move with the start");
+    let mut adjoints = recurrence.end_adjoints(functional.clone(), count);
+    let mut gradients = vec![Vec::new(); steps];
+    for index in (0..steps).rev() {
+        recurrence
+            .retreat(index, &mut adjoints, &mut gradients[index], &mut work)
+            .expect("a transposed step");
+    }
+    let gradient = recurrence.start_gradient(&adjoints);
+    for j in 0..count {
+        let range = j * n..(j + 1) * n;
+        let dot = |a: &[Value], b: &[Value]| -> (Value, Value) {
+            a.iter().zip(b).fold((0.0, 0.0), |(sum, size), (a, b)| {
+                (sum + a * b, size + (a * b).abs())
+            })
+        };
+        let (forward, forward_size) = dot(&functional[range.clone()], &variations.x[range.clone()]);
+        let (mut backward, mut size) = dot(&gradient[range.clone()], &start[range.clone()]);
+        for (gradient, forcing) in gradients.iter().zip(&forcings) {
+            let (term, term_size) = dot(&gradient[range.clone()], &forcing[range.clone()]);
+            backward += term;
+            size += term_size;
+        }
+        let miss = (forward - backward).abs() / size.max(forward_size);
+        eprintln!("ȳ·δx_N = {forward:.12e}, x̄_0·δx_0 + Σ f̄·f = {backward:.12e} ({miss:.2e})");
+        assert!(miss <= 1.0e-10, "{forward:e} against {backward:e}");
+    }
+}
+
+/// PAC carries the retained monodromy where its mesh is the one the PSS
+/// certified: the sampler's recurrence on that mesh meets the retained `Φ`
+/// to roundoff, and one bisection finer it is its own.
+#[test]
+fn event_pac_carries_the_retained_monodromy_on_the_certified_mesh() {
+    let deck = "sampler
+vin in 0 sin(0 1 1meg)
+r1 in c 1k
+c1 c 0 300p
+vb b 0 dc 1
+s1 b x c 0 swm
+r2 x 0 2k
+c2 x 0 300p
+.model swm sw vt=0.2 vh=0.05 ron=1k roff=1e9
+.end
+";
+    let config = PssConfig::new(1.0e6).with_tstab(5.0e-6);
+    let netlist = Netlist::parse(deck).unwrap();
+    let engine = Engine::new(SimulationConfig::default());
+    let event = engine
+        .run_event_pss(&netlist, None, &config, None, &NoAbort)
+        .expect("the orbit certifies");
+    let retained = &event.analysis.monodromy;
+    let prepared = engine
+        .prepare_event_orbit(&netlist, None, &config, None, &NoAbort)
+        .expect("the orbit stabilizes");
+    let orbit = prepared.orbit(&netlist, &config, &NoAbort);
+    let (start, mesh) = super::pac::reproduce_boundary(
+        &orbit,
+        &prepared.image,
+        &event.state,
+        &prepared.mesh,
+        crate::identity::AnalysisKind::Pac,
+    )
+    .expect("PAC reproduces the orbit");
+    let mut certified = mesh;
+    for _ in 0..event.certification.mesh_refinements {
+        certified = super::boundary::bisect(&certified, start.time);
+    }
+    let finer = super::boundary::bisect(&certified, start.time);
+    for (label, mesh, same) in [("certified", certified, true), ("finer", finer, false)] {
+        let linearized = orbit
+            .linearize(&start, &event.state, &mesh)
+            .expect("the recurrence runs")
+            .expect("the recurrence is exact here");
+        let phi = linearized.recurrence.monodromy().expect("Φ");
+        let (worst, at) = worst_relative(&phi, retained);
+        eprintln!("{label} mesh: |Φ − Φ_retained| = {worst:e} of the largest entry at {at:?}");
+        assert_eq!(
+            orbit
+                .retained_is_this_maps(&linearized.recurrence, &event.state, retained)
+                .expect("the probe runs"),
+            same,
+            "{label} mesh"
+        );
+        if same {
+            assert!(worst <= 1.0e-12, "{worst:e} at {at:?}");
+        }
+    }
+}
