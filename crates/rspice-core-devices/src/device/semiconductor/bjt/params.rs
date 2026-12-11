@@ -715,7 +715,7 @@ impl Bjt {
                     if split.is_some() { bc_area } else { self.area },
                     self.m,
                     if split.is_some() { 1.0 } else { reverse_ratio },
-                    if split.is_some() || self.xyce_compatibility {
+                    if split.is_some() || !self.ngspice_compatibility {
                         1.0
                     } else {
                         bc_area
@@ -1161,9 +1161,11 @@ impl Bjt {
         };
         // bjttemp.c applies the BC geometry to the already AREA-scaled IS
         // when separate IBE/IBC are absent. This includes the default
-        // AREAB/AREAC=AREA. Xyce GP uses only the common AREA multiplier.
+        // AREAB/AREAC=AREA. Xyce GP and QSPICE use only the common AREA
+        // multiplier: QSPICE's BC junction at AREA=2 draws what M=2 draws,
+        // half of ngspice's, and AREAB or AREAC leave it alone.
         self.isrr = isrr_temp.max(0.0)
-            * if legacy_model && !self.xyce_compatibility {
+            * if legacy_model && self.ngspice_compatibility {
                 bc_area
             } else {
                 1.0
@@ -1466,7 +1468,12 @@ impl Bjt {
     /// constants to every GP temperature-scaled quantity. VBIC owns its pair.
     #[doc(hidden)]
     pub fn set_ngspice_compatibility(&mut self, enabled: bool) {
-        self.ngspice_compatibility = enabled;
+        if self.ngspice_compatibility != enabled {
+            self.ngspice_compatibility = enabled;
+            // ngspice scales the reverse saturation current by the BC area
+            // a second time; the temperature refresh resolves it.
+            self.refresh_operating_scaling();
+        }
     }
 
     /// Apply Xyce's global nonlinear-device voltage-limiting policy to this

@@ -219,6 +219,41 @@ fn gp_transport_conductance_stops_at_m_over_gmin_as_ltspice_does() {
     assert!(exponential > 1e84, "{exponential:e}");
 }
 
+/// QSPICE scales a Gummel-Poon transistor's reverse saturation current by
+/// AREA once, as M: with the base and emitter tied at 0.9 V (IS=1e-16) the
+/// base-collector junction draws twice as much at AREA=2, with or without
+/// AREAB or AREAC. ngspice-46's bjttemp.c multiplies the AREA-scaled IS by
+/// AREAB (AREAC for a lateral device), which defaults to AREA: 0.517421 A at
+/// AREA=2, 1.29355 A with AREAB=5.
+#[test]
+fn gp_reverse_saturation_current_takes_area_once_as_qspice_does() {
+    let current = |dialect, instance: &str| {
+        let deck = format!(
+            "* bc area\nve e 0 0.9\nvb b 0 0.9\nq1 0 b e qn {instance}\n\
+             .model qn npn is=1e-16 bf=100\n.op\n.end\n"
+        );
+        let config = SimulationConfig::default().with_spice_dialect(dialect);
+        -branch_current_with_config(&deck, "ve", config)
+    };
+    let single = 0.129_353_643_705_306;
+    for (instance, expected) in [
+        ("", single),
+        ("2", 0.258_707_287_410_612_6),
+        ("area=2", 0.258_707_287_410_612_6),
+        ("2 areac=5", 0.258_707_287_410_612_6),
+        ("2 areab=5", 0.258_707_287_410_612_6),
+        ("m=2", 0.258_707_287_410_612_6),
+        ("areac=5", single),
+    ] {
+        let got = current(SpiceDialect::BestAvailable, instance);
+        assert_rel_close(&format!("q1 {instance}"), got, expected, 1e-10);
+    }
+    for (instance, expected) in [("2", 0.517_420_685_858), ("2 areab=5", 1.293_551_714_65)] {
+        let got = current(SpiceDialect::Ngspice, instance);
+        assert_rel_close(&format!("ngspice q1 {instance}"), got, expected, 1e-10);
+    }
+}
+
 #[cfg(all(
     feature = "veriloga-model-vbic13",
     feature = "veriloga-model-vbic13-3t-et",
