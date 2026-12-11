@@ -2566,3 +2566,96 @@ l1 x 0 10u
         assert_eq!(waveform.values.len(), result.time.len());
     }
 }
+
+/// A source whose delay is over before the orbit can start repeats on it: a
+/// supply whose 1 MHz ripple starts at 3 µs drives the switched RL's orbit
+/// at TSTAB = 20 µs. At TSTAB = 3 µs the orbit may start at 2 µs, before the
+/// ripple does, and the supply is refused by name.
+#[test]
+fn event_shooting_takes_a_source_whose_delay_ends_before_the_orbit_starts() {
+    let deck = "delayed ripple on a switched rl
+vdd in 0 sin(1 0.2 1meg 3u)
+vclk clk 0 pulse(0 1 0 1n 1n 499n 1u)
+s1 in x clk 0 sw1
+rf x 0 10
+l1 x 0 10u
+.model sw1 sw vt=0.5 vh=0 ron=10 roff=1e12
+.end
+";
+    let netlist = Netlist::parse(deck).expect("the delayed ripple parses");
+    let engine = Engine::new(SimulationConfig::default());
+    let sources = ["vdd".to_owned(), "vclk".to_owned()];
+    let started = PssConfig::new(1.0e6).with_tstab(20.0e-6);
+    engine
+        .validate_pss_source_contract_with_abort(&netlist, &sources, &started, &NoAbort)
+        .expect("the preflight takes a ripple that started before the orbit");
+    let point = engine
+        .run_pss_operating_point_with_abort(&netlist, started, &NoAbort)
+        .expect("event shooting solves the delayed ripple's orbit");
+    assert!(point.is_event_orbit());
+    let early = PssConfig::new(1.0e6).with_tstab(3.0e-6);
+    let refusal = engine
+        .validate_pss_source_contract_with_abort(&netlist, &sources, &early, &NoAbort)
+        .expect_err("the preflight refuses a ripple that starts inside the orbit");
+    let crate::SimulationError::UnsupportedCapability(refusal) = refusal else {
+        panic!("a capability refusal: {refusal}");
+    };
+    assert_eq!(refusal.capability, "analysis.pss.driven_source_waveform");
+    assert!(
+        refusal
+            .instance
+            .as_deref()
+            .is_some_and(|name| name.eq_ignore_ascii_case("vdd")),
+        "{refusal:?}"
+    );
+}
+
+/// A behavioural source that reads the time drives an orbit only when its
+/// expression repeats with the period: a 1 MHz ripple written with `time`
+/// does. A soft-start ramp written with `time` is refused by name, as
+/// nothing tells when such an expression settles.
+#[test]
+fn event_shooting_takes_a_behavioural_source_only_when_it_repeats() {
+    let deck = |supply: &str| {
+        format!(
+            "behavioural supply on a switched rl
+b1 in 0 v={supply}
+vclk clk 0 pulse(0 1 0 1n 1n 499n 1u)
+s1 in x clk 0 sw1
+rf x 0 10
+l1 x 0 10u
+.model sw1 sw vt=0.5 vh=0 ron=10 roff=1e12
+.end
+"
+        )
+    };
+    let engine = Engine::new(SimulationConfig::default());
+    let ripple = Netlist::parse(&deck("1+0.2*sin(2*pi*1meg*time)")).expect("the ripple parses");
+    let point = engine
+        .run_pss_operating_point_with_abort(
+            &ripple,
+            PssConfig::new(1.0e6).with_tstab(20.0e-6),
+            &NoAbort,
+        )
+        .expect("event shooting takes a ripple that repeats with the period");
+    assert!(point.is_event_orbit());
+    let ramp = Netlist::parse(&deck("min(time/5u,1)")).expect("the ramp parses");
+    let refusal = engine
+        .run_pss_operating_point_with_abort(
+            &ramp,
+            PssConfig::new(1.0e6).with_tstab(20.0e-6),
+            &NoAbort,
+        )
+        .expect_err("event shooting refuses a ramp written with the time");
+    let crate::SimulationError::UnsupportedCapability(refusal) = refusal else {
+        panic!("a capability refusal: {refusal}");
+    };
+    assert_eq!(refusal.capability, "analysis.pss.driven_source_waveform");
+    assert!(
+        refusal
+            .instance
+            .as_deref()
+            .is_some_and(|name| name.eq_ignore_ascii_case("b1")),
+        "{refusal:?}"
+    );
+}

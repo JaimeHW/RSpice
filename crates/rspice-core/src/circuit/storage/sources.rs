@@ -342,13 +342,14 @@ impl crate::circuit::CircuitData {
             })
     }
 
-    /// Whether each independent source repeats with `period` from `start` on,
-    /// by name: the sources an orbit that begins at `start` sees.
-    pub(crate) fn independent_sources_repeating_from(
+    /// The independent sources that do not repeat with `period` from `start`
+    /// on, by name, with their drives: the sources an orbit that begins at
+    /// `start` cannot take.
+    pub(crate) fn independent_sources_unrepeated_from(
         &self,
         period: Value,
         start: Value,
-    ) -> impl Iterator<Item = (&str, bool)> {
+    ) -> impl Iterator<Item = (&str, SteadyDrive)> {
         self.voltage_sources
             .transient_specs_named_with_pwl()
             .map(|(name, spec, pwl)| (name, spec, pwl, self.voltage_sources.transient_context))
@@ -359,11 +360,9 @@ impl crate::circuit::CircuitData {
                         (name, spec, pwl, self.current_sources.transient_context)
                     }),
             )
-            .map(move |(name, spec, pwl, context)| {
-                (
-                    name,
-                    VoltageSources::periodic_from(spec, period, start, context, pwl),
-                )
+            .filter_map(move |(name, spec, pwl, context)| {
+                VoltageSources::unrepeated_drive(spec, period, start, context, pwl)
+                    .map(|drive| (name, drive))
             })
     }
 

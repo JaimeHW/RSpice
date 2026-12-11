@@ -667,59 +667,36 @@ impl VoltageSources {
         }
     }
 
-    /// Whether the waveform holds one value from `time` on: a source whose
-    /// startup has ended, as a PWL table past its last knot. A waveform that
-    /// only approaches its value, as EXP does, never holds it.
-    pub(super) fn settled_by(spec: &crate::netlist::SourceSpec, time: Value) -> bool {
-        use crate::netlist::SourceSpec;
-        match spec {
-            SourceSpec::Distortion { inner, .. }
-            | SourceSpec::DcTransient {
-                transient: inner, ..
-            }
-            | SourceSpec::AcTransient {
-                transient: inner, ..
-            }
-            | SourceSpec::DcAcTransient {
-                transient: inner, ..
-            } => Self::settled_by(inner, time),
-            SourceSpec::RfPort { inner, port } => {
-                port.drive_tone()
-                    .is_none_or(|(amplitude, frequency, _)| amplitude == 0.0 || frequency == 0.0)
-                    && Self::settled_by(inner, time)
-            }
-            SourceSpec::Dc(_)
-            | SourceSpec::Ac { .. }
-            | SourceSpec::DcAc { .. }
-            | SourceSpec::TrNoise { .. }
-            | SourceSpec::TrRandom { .. } => true,
-            SourceSpec::Sin { amplitude, .. } => *amplitude == 0.0,
-            SourceSpec::Pulse { v1, v2, .. } => v1 == v2,
-            SourceSpec::Exp { v1, v2, .. } => v1 == v2,
-            SourceSpec::Pwl {
-                points,
-                delay,
-                repeat_from,
-            } => {
-                repeat_from.is_none()
-                    && points
-                        .last()
-                        .is_none_or(|&(last, _)| (delay + last).is_finite() && delay + last <= time)
-            }
-            _ => false,
-        }
-    }
-
-    /// Whether the waveform repeats with `period` from `start` on: it repeats
-    /// from the source's time origin, or it has settled by `start`.
-    pub(super) fn periodic_from(
+    /// The drive of a source an orbit that starts at `start` and repeats
+    /// every `period` cannot take, read under the timing defaults the
+    /// waveform plays with: `None` when the source repeats with the period
+    /// from `start` on. It does when its waveform repeats with the period
+    /// from its time origin, or its drive does from `start` on: it has
+    /// settled by then, or its delay is over and every period it repeats
+    /// with divides the orbit's.
+    pub(super) fn unrepeated_drive(
         spec: &crate::netlist::SourceSpec,
         period: Value,
         start: Value,
         context: Option<TransientSourceContext>,
         pwl: PwlSnapshot<'_>,
-    ) -> bool {
-        Self::periodic_waveform(spec, period, context, pwl, false) || Self::settled_by(spec, start)
+    ) -> Option<SteadyDrive> {
+        if Self::periodic_waveform(spec, period, context, pwl, false) {
+            return None;
+        }
+        let drive = Self::steady_drive(spec, context, pwl);
+        let repeats = match &drive {
+            SteadyDrive::Constant => true,
+            SteadyDrive::Settles { at } => *at <= start,
+            SteadyDrive::Periodic { periods, from } => {
+                *from <= start
+                    && periods
+                        .iter()
+                        .all(|&source_period| integral_cycles(period / source_period))
+            }
+            SteadyDrive::Decays { .. } | SteadyDrive::Aperiodic => false,
+        };
+        (!repeats).then_some(drive)
     }
 
     pub(super) fn periodic_waveform(

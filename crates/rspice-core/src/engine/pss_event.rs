@@ -476,22 +476,22 @@ pub(in crate::engine) fn admission_refusal(
     unrepeated_source(circuit, config).or_else(|| opaque_veriloga_refusal(circuit))
 }
 
-/// The first independent source that does not repeat with the period from
-/// the earliest instant the orbit can start at, one period before the
-/// stabilization ends. A startup that ends before then, as a soft-start
-/// ramp, is history the orbit never sees.
+/// The first source that does not repeat with the period from the earliest
+/// instant the orbit can start at, one period before the stabilization ends.
+/// A startup that ends before then, as a soft-start ramp or a delay, is
+/// history the orbit never sees.
 pub(in crate::engine) fn unrepeated_source(
     circuit: &CircuitData,
     config: &PssConfig,
 ) -> Option<SimulationError> {
     let period = config.period();
     let start = config.effective_tstab().max(2.0 * period) - period;
-    let (name, _) = circuit
-        .independent_sources_repeating_from(period, start)
-        .find(|(_, repeats)| !repeats)?;
-    Some(
-        UnsupportedCapabilityError::new(
-            "analysis.pss.driven_source_waveform",
+    if let Some((name, _)) = circuit
+        .independent_sources_unrepeated_from(period, start)
+        .next()
+    {
+        return Some(source_refusal(
+            name,
             format!(
                 "PSS cannot find a steady state: source '{name}' does not repeat every {} \
                  from {} on, one period before the stabilization time (tstab) ends. Raise tstab \
@@ -500,11 +500,46 @@ pub(in crate::engine) fn unrepeated_source(
                 instant(period),
                 instant(start)
             ),
+        ));
+    }
+    unrepeated_behavioural_source(circuit, period)
+}
+
+/// The first behavioural source whose expression reads the time and does
+/// not repeat with `period`. Nothing tells when such an expression settles,
+/// so the orbit takes only one that repeats with the period throughout.
+fn unrepeated_behavioural_source(circuit: &CircuitData, period: Value) -> Option<SimulationError> {
+    let sources = &circuit.behavioral_sources;
+    let name = sources
+        .voltage_sources
+        .iter()
+        .filter(|source| !source.has_periodic_time_dependence(period, false))
+        .map(|source| source.name.as_str())
+        .chain(
+            sources
+                .current_sources
+                .iter()
+                .filter(|source| !source.has_periodic_time_dependence(period, false))
+                .map(|source| source.name.as_str()),
         )
+        .next()?;
+    Some(source_refusal(
+        name,
+        format!(
+            "PSS cannot find a steady state: behavioural source '{name}' reads the time, and its \
+             expression is not one that repeats every {period}. Make its time dependence repeat \
+             every {period}, or take that part from an independent source.",
+            period = instant(period)
+        ),
+    ))
+}
+
+/// A PSS refusal of the source `name`, which drives no steady state.
+fn source_refusal(name: &str, detail: String) -> SimulationError {
+    UnsupportedCapabilityError::new("analysis.pss.driven_source_waveform", detail)
         .for_analysis_kind(AnalysisKind::Pss)
         .for_instance(name)
-        .into(),
-    )
+        .into()
 }
 
 /// A runtime Verilog-A instance whose operator state is a history no
