@@ -1120,6 +1120,10 @@ fn paint_table(
 
     // A right-click in a reading's column asks for its menu.
     let ctx = ui.ctx().clone();
+    // The menu opens from the layer it is asked on: egui hides every
+    // tooltip on a layer that holds an open menu, so a menu naming its own
+    // layer would never say why a greyed row is greyed.
+    let layer = ui.layer_id();
     if let Some(asked) = response.context_menu
         && let Some(column) = asked
             .cell
@@ -1140,7 +1144,7 @@ fn paint_table(
             column_menu_id(),
             ctx.clone(),
             egui::PopupAnchor::Position(position),
-            egui::LayerId::new(egui::Order::Foreground, column_menu_id()),
+            layer,
         )
         .open_memory(None)
         .show(|ui| column_menu(ui, state, source, table, column, requests));
@@ -1487,6 +1491,10 @@ fn paint_horizontal(
     ui.data_mut(|data| data.insert_temp(state_id, table_state));
 
     let ctx = ui.ctx().clone();
+    // The menu opens from the layer it is asked on: egui hides every
+    // tooltip on a layer that holds an open menu, so a menu naming its own
+    // layer would never say why a greyed row is greyed.
+    let layer = ui.layer_id();
     let menu = egui::Id::new("rspice.results.horizontal-cursors.menu");
     if let Some(asked) = response.context_menu
         && let Some(&owner) = owners.get(asked.cell.row)
@@ -1502,7 +1510,7 @@ fn paint_horizontal(
             menu,
             ctx.clone(),
             egui::PopupAnchor::Position(position),
-            egui::LayerId::new(egui::Order::Foreground, menu),
+            layer,
         )
         .open_memory(None)
         .show(|ui| {

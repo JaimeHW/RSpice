@@ -1246,6 +1246,10 @@ fn inventory_table(
 
     let menu = id.with("menu");
     let ctx = ui.ctx().clone();
+    // The menu opens from the layer it is asked on: egui hides every
+    // tooltip on a layer that holds an open menu, so a menu naming its own
+    // layer would never say why a greyed row is greyed.
+    let layer = ui.layer_id();
     if let Some(asked) = response.context_menu {
         ctx.data_mut(|data| data.insert_temp(menu, (asked.cell.row, asked.position)));
         egui::Popup::open_id(&ctx, menu);
@@ -1258,7 +1262,7 @@ fn inventory_table(
             menu,
             ctx.clone(),
             egui::PopupAnchor::Position(position),
-            egui::LayerId::new(egui::Order::Foreground, menu),
+            layer,
         )
         .open_memory(None)
         .show(|ui| {

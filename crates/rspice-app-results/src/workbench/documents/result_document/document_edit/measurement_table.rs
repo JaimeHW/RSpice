@@ -740,6 +740,10 @@ fn table(ui: &mut Ui, page: &Page) -> Option<Asked> {
     ui.data_mut(|data| data.insert_temp(state_id, table_state));
 
     let ctx = ui.ctx().clone();
+    // The menu opens from the layer it is asked on: egui hides every
+    // tooltip on a layer that holds an open menu, so a menu naming its own
+    // layer would never say why a greyed row is greyed.
+    let layer = ui.layer_id();
     let mut asked = None;
     if let Some((row, column)) = response.edit
         && let Some(held) = page.rows.get(row)
@@ -801,7 +805,7 @@ fn table(ui: &mut Ui, page: &Page) -> Option<Asked> {
             menu,
             ctx.clone(),
             egui::PopupAnchor::Position(position),
-            egui::LayerId::new(egui::Order::Foreground, menu),
+            layer,
         )
         .open_memory(None)
         .show(|ui| body(ui));

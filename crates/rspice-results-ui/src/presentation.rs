@@ -423,6 +423,10 @@ pub(crate) fn table_row_menu(
 ) {
     let id = ui.id().with(("rspice.results.table-menu", salt));
     let ctx = ui.ctx().clone();
+    // The menu opens from the layer it is asked on: egui hides every
+    // tooltip on a layer that holds an open menu, so a menu naming its own
+    // layer would never say why a greyed row is greyed.
+    let layer = ui.layer_id();
     if let Some(asked) = asked {
         ctx.data_mut(|data| data.insert_temp(id, (asked.cell.row, asked.position)));
         egui::Popup::open_id(&ctx, id);
@@ -433,14 +437,9 @@ pub(crate) fn table_row_menu(
     let Some((row, position)) = ctx.data(|data| data.get_temp::<(usize, egui::Pos2)>(id)) else {
         return;
     };
-    rspice_ui_kit::widgets::menu_popup_at(
-        id,
-        ctx,
-        egui::PopupAnchor::Position(position),
-        egui::LayerId::new(egui::Order::Foreground, id),
-    )
-    .open_memory(None)
-    .show(|ui| items(ui, row));
+    rspice_ui_kit::widgets::menu_popup_at(id, ctx, egui::PopupAnchor::Position(position), layer)
+        .open_memory(None)
+        .show(|ui| items(ui, row));
 }
 
 /// Dimmed names and mono values, the values selectable for copying. A key
