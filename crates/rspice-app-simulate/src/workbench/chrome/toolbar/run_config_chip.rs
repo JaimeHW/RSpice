@@ -117,6 +117,10 @@ const NOMINAL_HEAD: &str = "Nominal";
 /// the sections the test chooses at the nominal temperature and draws its
 /// statistics there.
 const NOMINAL_NOTE: &str = "trials vary around it";
+/// What it adds instead where the test declares corners or steps a model
+/// file's sections: the trials are drawn at every point of that space, not
+/// around the nominal point alone.
+const CORNERS_NOTE: &str = "trials vary around each corner";
 const TEMPERATURE: &str = "Temperature";
 /// The Nominal field's name, as a reader's screen reader says it.
 const TEMPERATURE_FIELD: &str = "Nominal temperature in \u{00b0}C";
@@ -850,6 +854,9 @@ struct PopoverRows {
     reference: ReferenceRow,
     /// Run uses Monte Carlo, whose trials vary around the nominal point.
     monte_carlo: bool,
+    /// The test declares corners or steps a model file's sections, so the
+    /// trials are drawn at each of them.
+    over_corners: bool,
 }
 
 impl PopoverRows {
@@ -891,17 +898,22 @@ impl PopoverRows {
                 celsius: reference.temperature_celsius,
             },
             monte_carlo: setup.run_set.mode == RunMode::MonteCarlo,
+            over_corners: setup.run_set.enabled_corners().next().is_some()
+                || setup
+                    .run_set
+                    .enabled_dimension_of(RunSetDimensionKind::ModelSection)
+                    .is_some(),
         }
     }
 
-    /// The Nominal section's head: in Monte Carlo it says that the trials
-    /// vary around the point.
+    /// The Nominal section's head: in Monte Carlo it says where the trials
+    /// vary: around the point, or around each corner the test declares.
     fn nominal_column(&self) -> Column {
         let column = Column::reading(NOMINAL_HEAD, 0.0).unsortable();
-        if self.monte_carlo {
-            column.end_text(NOMINAL_NOTE)
-        } else {
-            column
+        match (self.monte_carlo, self.over_corners) {
+            (false, _) => column,
+            (true, false) => column.end_text(NOMINAL_NOTE),
+            (true, true) => column.end_text(CORNERS_NOTE),
         }
     }
 
