@@ -48,6 +48,9 @@ pub(super) struct Solved {
     pub(super) traversal: Traversal,
     /// `Φ`, row-major, at `z`.
     pub(super) jacobian: Vec<Vec<Value>>,
+    /// Whether `jacobian` is the variational recurrence's, the map's exact
+    /// derivative; else it is differences of the map.
+    pub(super) exact: bool,
     pub(super) iterations: usize,
     /// The largest residual in units of its coordinate's tolerance.
     pub(super) residual: Value,
@@ -143,18 +146,22 @@ impl Orbit<'_> {
             .fold(0.0, Value::max)
     }
 
-    /// `Φ` at `z`: the variational recurrence of the accepted steps where it
-    /// is the map's exact derivative, and forward differences elsewhere.
+    /// `Φ` at `z`, and whether it is exact: the variational recurrence of the
+    /// accepted steps where it is the map's derivative, and forward
+    /// differences elsewhere.
     pub(super) fn jacobian(
         &self,
         image: &CapturedTransientState,
         z: &[Value],
         base: &Traversal,
         mesh: &[Value],
-    ) -> Result<Vec<Vec<Value>>, SimulationError> {
+    ) -> Result<(Vec<Vec<Value>>, bool), SimulationError> {
         match self.variational_jacobian(image, z, mesh)? {
-            Some(phi) => Ok(phi),
-            None => self.finite_difference_jacobian(image, z, base, mesh),
+            Some(phi) => Ok((phi, true)),
+            None => Ok((
+                self.finite_difference_jacobian(image, z, base, mesh)?,
+                false,
+            )),
         }
     }
 
@@ -193,6 +200,73 @@ impl Orbit<'_> {
             }
         }
         Ok(phi)
+    }
+
+    /// `Φ` at `z` by central differences, whose error is second order in the
+    /// step where forward differences' is first; both trials of a column keep
+    /// `base`'s event signature.
+    pub(super) fn central_difference_jacobian(
+        &self,
+        image: &CapturedTransientState,
+        z: &[Value],
+        base: &Traversal,
+        mesh: &[Value],
+    ) -> Result<Vec<Vec<Value>>, SimulationError> {
+        let n = z.len();
+        let mut phi = vec![vec![0.0; n]; n];
+        for column in 0..n {
+            let mut direction = vec![0.0; n];
+            direction[column] = self.basis.unit(column).scale(z[column]);
+            let Some((_, derivative)) =
+                self.central_difference(image, z, &direction, mesh, &base.events, FD_STEP)?
+            else {
+                return Err(Refusal::grazing_under_perturbation(self.basis.name(column)));
+            };
+            for (row, value) in phi.iter_mut().enumerate() {
+                value[column] = derivative[row] / direction[column];
+            }
+        }
+        Ok(phi)
+    }
+
+    /// The map's derivative along `direction`, by central differences of
+    /// relative step `epsilon` shortened tenfold, up to three times, until
+    /// both trials keep the signature of `events`; with the step taken.
+    /// `None` when none does: an event grazes its threshold along it.
+    pub(super) fn central_difference(
+        &self,
+        image: &CapturedTransientState,
+        z: &[Value],
+        direction: &[Value],
+        mesh: &[Value],
+        events: &[ObservedEvent],
+        epsilon: Value,
+    ) -> Result<Option<(Value, Vec<Value>)>, SimulationError> {
+        let wanted = signature(events);
+        let mut epsilon = epsilon;
+        for _ in 0..4 {
+            let end = |sign: Value| -> Result<Option<Vec<Value>>, SimulationError> {
+                let trial: Vec<Value> = z
+                    .iter()
+                    .zip(direction)
+                    .map(|(value, step)| value + sign * epsilon * step)
+                    .collect();
+                let traversal = self.traverse(image, &trial, mesh)?;
+                Ok((signature(&traversal.events) == wanted).then_some(traversal.z_end))
+            };
+            if let Some(after) = end(1.0)?
+                && let Some(before) = end(-1.0)?
+            {
+                let derivative = after
+                    .iter()
+                    .zip(&before)
+                    .map(|(after, before)| (after - before) / (2.0 * epsilon))
+                    .collect();
+                return Ok(Some((epsilon, derivative)));
+            }
+            epsilon *= 0.1;
+        }
+        Ok(None)
     }
 
     /// The Newton correction `Δ` with `(Φ − I) Δ = −r`.
@@ -241,7 +315,7 @@ impl Orbit<'_> {
         &self,
         image: &CapturedTransientState,
         mesh: &[Value],
-        reuse: Option<Vec<Vec<Value>>>,
+        reuse: Option<(Vec<Vec<Value>>, bool)>,
     ) -> Result<Solved, SimulationError> {
         let mut z = self.basis.read(image)?;
         let mut traversal = self.traverse(image, &z, mesh)?;
@@ -258,7 +332,7 @@ impl Orbit<'_> {
                 .collect();
             let scaled = self.scaled_residual(&z, &traversal.z_end);
             if scaled <= 1.0 {
-                let jacobian = match phi {
+                let (jacobian, exact) = match phi {
                     Some(phi) if fresh => phi,
                     _ => self.jacobian(image, &z, &traversal, mesh)?,
                 };
@@ -266,6 +340,7 @@ impl Orbit<'_> {
                     z,
                     traversal,
                     jacobian,
+                    exact,
                     iterations,
                     residual: scaled,
                 });
@@ -281,7 +356,7 @@ impl Orbit<'_> {
                 phi = Some(self.jacobian(image, &z, &traversal, mesh)?);
                 fresh = true;
             }
-            let delta = Self::newton_step(phi.as_ref().expect("jacobian"), &residual)?;
+            let delta = Self::newton_step(&phi.as_ref().expect("jacobian").0, &residual)?;
             let wanted = signature(&traversal.events);
             let mut lambda = 1.0;
             let mut accepted = None;

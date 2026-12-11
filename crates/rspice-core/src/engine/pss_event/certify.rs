@@ -13,8 +13,9 @@
 //!   tolerance. Bisection goes on by Richardson's rule
 //!   ([`MeshConvergence`]): the observed order and the error it extrapolates
 //!   to the finer mesh decide, not a count.
-//! - **Linearization**: `Φ`, assembled from coordinate columns, predicts the
-//!   map's response along three seeded directions to 1e-4.
+//! - **Linearization**: `Φ` predicts the map's central differences along
+//!   three seeded directions to 1e-4, once the differences' own second-order
+//!   error is extrapolated away.
 //! - **Event margins**: no two state-dependent events of different sources
 //!   lie within the guard of each other, and no crossing grazes: neither a
 //!   crossing whose expression moves less than its tolerance across the
@@ -25,7 +26,7 @@
 
 use super::Refusal;
 use super::boundary::ObservedEvent;
-use super::newton::{FD_STEP, Orbit, Traversal, signature};
+use super::newton::{FD_STEP, Orbit, Traversal};
 use super::pac::Linearizer;
 use crate::Value;
 use crate::analysis::pss::RefinementTolerance;
@@ -220,6 +221,14 @@ impl Orbit<'_> {
 
     /// Check `Φ` against the map along three seeded directions; return the
     /// worst relative miss.
+    ///
+    /// Each direction's derivative is the map's central difference, whose
+    /// error is second order in its step. Where it misses `Φ` by more than
+    /// [`DIRECTION_AGREEMENT`], a quarter of the step tells whose error the
+    /// miss is: the difference's falls sixteenfold, and Richardson's
+    /// extrapolation `(16·D(ε/4) − D(ε))/15` removes it. A miss the
+    /// extrapolation leaves is `Φ`'s own, and refuses the orbit at the
+    /// coordinate it is largest at.
     pub(super) fn certify_linearization(
         &self,
         image: &CapturedTransientState,
@@ -232,7 +241,6 @@ impl Orbit<'_> {
         if n == 0 {
             return Ok(0.0);
         }
-        let wanted = signature(&base.events);
         let mut seed: u64 = 0x9e37_79b9_7f4a_7c15;
         let mut next = || {
             seed ^= seed << 13;
@@ -245,63 +253,33 @@ impl Orbit<'_> {
             let direction: Vec<Value> = (0..n)
                 .map(|index| next() * self.basis.unit(index).scale(z[index]))
                 .collect();
-            let mut epsilon = FD_STEP;
-            let mut response = None;
-            for _ in 0..4 {
-                let trial: Vec<Value> = z
-                    .iter()
-                    .zip(&direction)
-                    .map(|(value, step)| value + epsilon * step)
-                    .collect();
-                let traversal = self.traverse(image, &trial, mesh)?;
-                if signature(&traversal.events) == wanted {
-                    response = Some(traversal.z_end);
-                    break;
-                }
-                epsilon *= 0.1;
-            }
-            let Some(response) = response else {
-                return Err(Refusal::grazing_under_perturbation("a seeded direction"));
-            };
-            let measured: Vec<Value> = response
-                .iter()
-                .zip(&base.z_end)
-                .map(|(after, before)| after - before)
-                .collect();
             let predicted: Vec<Value> = phi
                 .iter()
-                .map(|row| {
-                    epsilon
-                        * row
-                            .iter()
-                            .zip(&direction)
-                            .map(|(a, b)| a * b)
-                            .sum::<Value>()
-                })
+                .map(|row| row.iter().zip(&direction).map(|(a, b)| a * b).sum())
                 .collect();
-            // A response below a millionth of the perturbation is what the
+            // A response below a millionth of the direction is what the
             // traversals' Newton tolerance leaves, not the map's: a map that
             // contracts it away (a clamped capacitor) has nothing to miss.
-            let perturbation = epsilon * direction.iter().map(|d| d.abs()).fold(0.0, Value::max);
-            let reference = measured
-                .iter()
-                .chain(&predicted)
-                .map(|value| value.abs())
-                .fold(1.0e-6 * perturbation, Value::max)
-                .max(Value::MIN_POSITIVE);
-            let (row, miss) = measured
-                .iter()
-                .zip(&predicted)
-                .map(|(a, b)| (a - b).abs() / reference)
-                .enumerate()
-                .fold(
-                    (0, 0.0),
-                    |best, (row, miss)| {
-                        if miss > best.1 { (row, miss) } else { best }
-                    },
-                );
+            let floor = 1.0e-6 * direction.iter().map(|d| d.abs()).fold(0.0, Value::max);
+            let difference = |epsilon: Value| {
+                self.central_difference(image, z, &direction, mesh, &base.events, epsilon)?
+                    .ok_or_else(|| Refusal::grazing_under_perturbation("a seeded direction"))
+            };
+            let (epsilon, coarse) = difference(FD_STEP)?;
+            let (_, mut miss) = worst_miss(&coarse, &predicted, floor);
             if miss > DIRECTION_AGREEMENT {
-                return Err(Refusal::linearization(self.basis.name(row), miss));
+                let (finer_epsilon, finer) = difference(0.25 * epsilon)?;
+                let ratio = (epsilon / finer_epsilon).powi(2);
+                let extrapolated: Vec<Value> = finer
+                    .iter()
+                    .zip(&coarse)
+                    .map(|(finer, coarse)| (ratio * finer - coarse) / (ratio - 1.0))
+                    .collect();
+                let (row, remaining) = worst_miss(&extrapolated, &predicted, floor);
+                if remaining > DIRECTION_AGREEMENT {
+                    return Err(Refusal::linearization(self.basis.name(row), remaining));
+                }
+                miss = remaining;
             }
             worst = worst.max(miss);
         }
@@ -398,6 +376,25 @@ impl Orbit<'_> {
         }
         Ok((min_gap, min_slope))
     }
+}
+
+/// The largest miss of `measured` against `predicted`, relative to the
+/// largest magnitude either takes and at least `floor`, and its row.
+fn worst_miss(measured: &[Value], predicted: &[Value], floor: Value) -> (usize, Value) {
+    let reference = measured
+        .iter()
+        .chain(predicted)
+        .map(|value| value.abs())
+        .fold(floor, Value::max)
+        .max(Value::MIN_POSITIVE);
+    measured
+        .iter()
+        .zip(predicted)
+        .map(|(a, b)| (a - b).abs() / reference)
+        .enumerate()
+        .fold((0, 0.0), |best, (row, miss)| {
+            if miss > best.1 { (row, miss) } else { best }
+        })
 }
 
 /// The span a traversal covered.

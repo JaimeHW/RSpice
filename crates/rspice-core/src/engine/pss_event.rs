@@ -623,7 +623,7 @@ impl Orbit<'_> {
             if pass == DISCRETE_ITERATIONS {
                 return Err(Refusal::not_periodic(quantity, None, 1.0 / period));
             }
-            reuse = Some(solved.jacobian.clone());
+            reuse = Some((solved.jacobian.clone(), solved.exact));
             mesh = boundary::shifted(&mesh, period);
             image = solved.traversal.end;
         }
@@ -648,7 +648,11 @@ impl Orbit<'_> {
             refinements += 1;
             let fine_mesh = boundary::bisect(&coarse_mesh, t0);
             let refined = self.basis.write(image, &coarse.z)?;
-            let fine = self.solve(&refined, &fine_mesh, Some(coarse.jacobian.clone()))?;
+            let fine = self.solve(
+                &refined,
+                &fine_mesh,
+                Some((coarse.jacobian.clone(), coarse.exact)),
+            )?;
             iterations += fine.iterations;
             if newton::signature(&fine.traversal.events)
                 != newton::signature(&coarse.traversal.events)
@@ -681,6 +685,13 @@ impl Orbit<'_> {
         };
         let start = self.basis.write(image, &fine.z)?;
         let mut fine = fine;
+        // Forward differences carry the map's curvature over their step: a
+        // Jacobian the recurrence did not give is certified as central
+        // differences.
+        if !fine.exact {
+            fine.jacobian =
+                self.central_difference_jacobian(image, &fine.z, &fine.traversal, &fine_mesh)?;
+        }
         let linearization_miss = match self.certify_linearization(
             &start,
             &fine.z,
@@ -689,12 +700,13 @@ impl Orbit<'_> {
             &fine.jacobian,
         ) {
             Ok(miss) => miss,
-            // A recurrence the seeded directions do not confirm (a switch a
-            // state controls, whose saltation the discrete map carries only
-            // in part) gives way to differences.
-            Err(_) if self.admits_variational(image) => {
+            // A recurrence the seeded directions do not confirm gives way to
+            // central differences, which must pass the same check. One they
+            // confirm is never replaced.
+            Err(_) if fine.exact => {
                 fine.jacobian =
-                    self.finite_difference_jacobian(image, &fine.z, &fine.traversal, &fine_mesh)?;
+                    self.central_difference_jacobian(image, &fine.z, &fine.traversal, &fine_mesh)?;
+                fine.exact = false;
                 self.certify_linearization(
                     &start,
                     &fine.z,
