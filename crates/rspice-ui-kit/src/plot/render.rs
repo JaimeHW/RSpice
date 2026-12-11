@@ -1615,13 +1615,27 @@ pub fn show(
             y0: spec.y.min,
             y1: spec.y.max,
         };
-        let clipped = ui.painter_at(plot_rect.expand(1.0));
+        // To the plot area and not a pixel past it: an envelope an underlay
+        // draws is a signal, and stops at the axis as a curve does.
+        let clipped = ui.painter_at(plot_rect);
         underlay(&clipped, &mapper);
     }
 
-    // ---- traces (clipped to the plot area)
+    // ---- frame, under the curves: a curve lying on an axis is drawn on
+    // the axis line, where a frame drawn last would hide it.
+    if spec.frame {
+        painter.vline(plot_rect.left(), plot_rect.y_range(), frame);
+        // On the plot's last row rather than the row under it: a stacked
+        // strip's bottom line is the separator from the strip below, and an
+        // X row's rule stands on that next row.
+        painter.hline(plot_rect.x_range(), plot_rect.bottom() - 0.5, frame);
+    }
+
+    // ---- traces, clipped to the plot area itself. A curve that starts on
+    // the left edge would otherwise stroke half its pen past the axis line,
+    // into the tick gutter.
     let updating = {
-        let clipped = ui.painter_at(plot_rect.expand(1.0));
+        let clipped = ui.painter_at(plot_rect);
         // One column per device pixel, so a dense trace strokes every pixel at
         // any scaling.
         let columns = super::decimate::display_columns(plot_rect.width(), pixels_per_point);
@@ -1650,14 +1664,7 @@ pub fn show(
         paint_updating(ui, plot_rect, &t);
     }
 
-    // ---- frame + axis units
-    if spec.frame {
-        painter.vline(plot_rect.left(), plot_rect.y_range(), frame);
-        // On the plot's last row rather than the row under it: a stacked
-        // strip's bottom line is the separator from the strip below, and an
-        // X row's rule stands on that next row.
-        painter.hline(plot_rect.x_range(), plot_rect.bottom() - 0.5, frame);
-    }
+    // ---- axis units
     if let Some(galley) = y_chrome {
         let caption = Rect::from_min_size(
             pos2(

@@ -82,10 +82,10 @@ impl Geometry {
             - (axis.2.normalize(y, axis.0, axis.1) as f32) * self.plot_rect.height()
     }
 
-    /// What the curves may stroke into: the plot area and the pixel around
-    /// it.
+    /// What the curves may stroke into: the plot area and nothing past it,
+    /// so no curve draws over the axis line into a gutter.
     fn area(&self) -> Rect {
-        self.plot_rect.expand(1.0)
+        self.plot_rect
     }
 
     /// The device pixels of the plot area.
