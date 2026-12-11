@@ -40,7 +40,7 @@ use crate::device::traits::{MatrixStamper, NonlinearConvergenceCriteria, Nonline
 use crate::solver::{CscIndex, StaticMatrix};
 use std::fmt;
 
-use bias::{HfetGateDiodePair, NG_K_OVER_Q};
+use bias::HfetGateDiodePair;
 
 mod bias;
 mod capacitance;
@@ -751,6 +751,9 @@ pub struct Jfet {
     pub length: Value,
     /// Optional instance TEMP override.
     instance_temp: Option<Value>,
+    /// Boltzmann's constant and the electron charge of the simulator the
+    /// dialect follows, which the junction and channel temperature laws read.
+    physical_constants: crate::constants::PhysicalConstants,
     /// Optional instance DTEMP offset added when TEMP is not given.
     instance_dtemp: Value,
     /// Circuit analysis temperature in Kelvin, before instance TEMP/DTEMP.

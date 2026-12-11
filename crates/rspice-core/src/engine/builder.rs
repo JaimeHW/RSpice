@@ -12194,6 +12194,9 @@ impl Engine {
         );
         for jfet in &mut circuit.jfets {
             jfet.set_voltage_limiting_enabled(self.config.device_voltage_limiting);
+            jfet.set_physical_constants(crate::constants::PhysicalConstants::for_dialect(
+                self.config.spice_dialect,
+            ));
         }
 
         // `.OPTIONS BYPASS`. The bypass predicate wants ngspice's

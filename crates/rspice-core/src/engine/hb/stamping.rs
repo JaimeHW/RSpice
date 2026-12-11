@@ -157,8 +157,9 @@ impl Engine {
                     jfet.params.is,
                 ),
             };
-            let vt_jfet = crate::constants::K_BOLTZMANN * jfet.resolved_instance_temperature()
-                / crate::constants::Q_ELECTRON;
+            let constants = jfet.physical_constants();
+            let vt_jfet = constants.boltzmann * jfet.resolved_instance_temperature()
+                / constants.electron_charge;
             let instance = instance
                 .with_thermal_voltage(vt_jfet)
                 .with_junction_gmin(jfet.stamped_junction_gmin())

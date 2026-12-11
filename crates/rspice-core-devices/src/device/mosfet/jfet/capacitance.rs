@@ -10,7 +10,7 @@ impl Jfet {
         temp: Value,
         force_inverse: bool,
     ) -> (Value, Value) {
-        use crate::constants::Q_ELECTRON;
+        let q_electron = self.physical_constants.electron_charge;
         const EPSILONGAAS: Value = 12.244 * 8.85418e-12;
 
         let pol = self.jfet_type.polarity();
@@ -55,8 +55,8 @@ impl Jfet {
         let th = p.mesa_th.max(1e-12);
         let ndelta = p.mesa_ndelta.max(1e-30);
         let ndu = p.mesa_ndu.max(1e-30);
-        let vpou = Q_ELECTRON * ndu * du * du / (2.0 * EPSILONGAAS);
-        let vpod = Q_ELECTRON * ndelta * th * (2.0 * du + th) / (2.0 * EPSILONGAAS);
+        let vpou = q_electron * ndu * du * du / (2.0 * EPSILONGAAS);
+        let vpod = q_electron * ndelta * th * (2.0 * du + th) / (2.0 * EPSILONGAAS);
         let vpo = vpou + vpod;
 
         let (nsa, ca) = if vgt > vpod {
@@ -81,7 +81,7 @@ impl Jfet {
 
         let b = Self::exp_limited(vgt / etavth);
         let cb = EPSILONGAAS / (du + th).max(1e-30) * b;
-        let nsb0 = (EPSILONGAAS * eta * vt / (Q_ELECTRON * (du + th).max(1e-30))).max(1e-30);
+        let nsb0 = (EPSILONGAAS * eta * vt / (q_electron * (du + th).max(1e-30))).max(1e-30);
         let nsb = nsb0 * b;
         let ns = if (nsa + nsb).abs() > 1e-30 {
             nsa * nsb / (nsa + nsb)
@@ -101,7 +101,7 @@ impl Jfet {
         }
 
         let rt = p.hfet_rsi.max(0.0) + p.hfet_rdi.max(0.0);
-        let gchi0 = Q_ELECTRON * w * p.hfet_mu.max(1e-12) / l;
+        let gchi0 = q_electron * w * p.hfet_mu.max(1e-12) / l;
         let gchi = gchi0 * ns;
         let gch = gchi / (1.0 + gchi * rt);
         if !gch.is_finite() || gch <= 0.0 {
@@ -112,8 +112,8 @@ impl Jfet {
         let d_term = 1.0 + a * p.hfet_rsi.max(0.0) + f;
         let e_term = 1.0 + p.mesa_tc * vgte;
         let isata = a * vgte / (d_term * e_term).max(1e-30);
-        let n0 = (EPSILONGAAS * eta * vt / (Q_ELECTRON * du)).max(1e-30);
-        let isatb0 = Q_ELECTRON * n0 * vt * w / l;
+        let n0 = (EPSILONGAAS * eta * vt / (q_electron * du)).max(1e-30);
+        let isatb0 = q_electron * n0 * vt * w / l;
         let isatb = isatb0 * b;
         let isat = if (isata + isatb).abs() > 1e-30 {
             isata * isatb / (isata + isatb)
@@ -155,7 +155,7 @@ impl Jfet {
         temp: Value,
         force_inverse: bool,
     ) -> (Value, Value) {
-        use crate::constants::Q_ELECTRON;
+        let q_electron = self.physical_constants.electron_charge;
 
         let pol = self.jfet_type.polarity();
         let p = &self.params;
@@ -197,7 +197,7 @@ impl Jfet {
 
         let epsi = p.hfet_epsi.max(1e-30);
         let d0 = p.hfet_di.max(1e-12);
-        let n0 = (epsi * eta * vt / (2.0 * Q_ELECTRON * d0)).max(1e-30);
+        let n0 = (epsi * eta * vt / (2.0 * q_electron * d0)).max(1e-30);
         let nsm = 2.0 * n0 * (1.0 + 0.5 * b).ln();
         let cf = 0.5 * epsi * w;
         if !nsm.is_finite() || nsm < 1e-38 {
@@ -208,7 +208,7 @@ impl Jfet {
         let comp = (nsm / p.hfet_nmax.max(1e-30)).max(0.0).powf(gamma);
         let ns = nsm / (1.0 + comp).powf(1.0 / gamma);
         let mu = p.hfet_mu.max(1e-12);
-        let gchi0 = Q_ELECTRON * w * mu / l;
+        let gchi0 = q_electron * w * mu / l;
         let gchi = gchi0 * ns;
         let rt = p.hfet_rsi.max(0.0) + p.hfet_rdi.max(0.0);
         let gch = gchi / (1.0 + gchi * rt);
@@ -221,7 +221,7 @@ impl Jfet {
         let h = (1.0 + 2.0 * gchim * p.hfet_rsi.max(0.0) + vgte * vgte / (vl * vl)).sqrt();
         let p_denom = 1.0 + gchim * p.hfet_rsi.max(0.0) + h;
         let isatm = gchim * vgte / p_denom.max(1e-30);
-        let imax = (Q_ELECTRON * p.hfet_nmax.max(1e-12) * p.hfet_vs.max(1e-12) * w).max(1e-30);
+        let imax = (q_electron * p.hfet_nmax.max(1e-12) * p.hfet_vs.max(1e-12) * w).max(1e-30);
         let g = (isatm / imax).max(0.0).powf(gamma);
         let isat = isatm / (1.0 + g).powf(1.0 / gamma);
         let vsate = (isat / gch).abs().max(1e-30);
@@ -232,7 +232,7 @@ impl Jfet {
         let cas = p.mesa_cas.max(1e-12);
         let cbs = p.mesa_cbs.max(1e-12);
         let cgcm_denom = d0 / (cas * epsi).max(1e-30)
-            + etavth / (cbs * Q_ELECTRON * n0).max(1e-30) * Self::exp_limited(-vgt / etavth);
+            + etavth / (cbs * q_electron * n0).max(1e-30) * Self::exp_limited(-vgt / etavth);
         let cgcm = 1.0 / cgcm_denom.max(1e-30);
         let cgc = w * l * cgcm / (1.0 + comp).powf(1.0 + 1.0 / gamma);
 
@@ -388,7 +388,7 @@ impl Jfet {
     }
 
     pub(super) fn hfet1_capacitances(&self, vgs: Value, vgd: Value, temp: Value) -> (Value, Value) {
-        use crate::constants::Q_ELECTRON;
+        let q_electron = self.physical_constants.electron_charge;
 
         let pol = self.jfet_type.polarity();
         let p = &self.params;
@@ -454,9 +454,9 @@ impl Jfet {
         } else {
             nominal_vto
         };
-        let n0 = epsi * eta * vt / (2.0 * Q_ELECTRON * (di + deltad).max(1e-30));
-        let gchi0 = Q_ELECTRON * w * mu / l;
-        let imax = (Q_ELECTRON * nmax * vs * w).max(1e-30);
+        let n0 = epsi * eta * vt / (2.0 * q_electron * (di + deltad).max(1e-30));
+        let gchi0 = q_electron * w * mu / l;
+        let imax = (q_electron * nmax * vs * w).max(1e-30);
         let vl = (vs / mu * l).max(1e-30);
 
         let vgt0 = vgs_eff - vto;
@@ -475,7 +475,7 @@ impl Jfet {
         let nsm = if p.hfet_level == 6 && eta2_d2_given {
             let eta2 = p.hfet_eta2.max(1e-12);
             let d2 = p.hfet_d2.max(1e-12);
-            let n02 = epsi * eta2 * vt / (2.0 * Q_ELECTRON * d2);
+            let n02 = epsi * eta2 * vt / (2.0 * q_electron * d2);
             let vt2 = if p.hfet_vt2.is_finite() {
                 p.hfet_vt2
             } else {
@@ -522,7 +522,7 @@ impl Jfet {
         let delnsmvgt = if p.hfet_level == 6 && eta2_d2_given {
             let eta2 = p.hfet_eta2.max(1e-12);
             let d2 = p.hfet_d2.max(1e-12);
-            let n02 = epsi * eta2 * vt / (2.0 * Q_ELECTRON * d2);
+            let n02 = epsi * eta2 * vt / (2.0 * q_electron * d2);
             let vt2 = if p.hfet_vt2.is_finite() {
                 p.hfet_vt2
             } else {
@@ -545,11 +545,11 @@ impl Jfet {
         let vt1 = if p.hfet_vt1.is_finite() {
             p.hfet_vt1
         } else {
-            nominal_vto + Q_ELECTRON * nominal_nmax * di / epsi
+            nominal_vto + q_electron * nominal_nmax * di / epsi
         };
         let cg1 = 1.0
             / (d1 / epsi + temp_eta1 * Self::exp_limited(-(vgs_eff - vt1) / temp_eta1)).max(1e-30);
-        let mut cgc = w * l * (Q_ELECTRON * delnsnsm * delnsmvgt * delvgtvgs + cg1);
+        let mut cgc = w * l * (q_electron * delnsnsm * delnsmvgt * delvgtvgs + cg1);
         if !cgc.is_finite() || cgc < 0.0 {
             cgc = 0.0;
         }

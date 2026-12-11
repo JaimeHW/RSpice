@@ -2,9 +2,6 @@
 
 use super::*;
 
-const NG_CHARGE: Value = 1.602_176_620_8e-19;
-const NG_BOLTZMANN: Value = 1.380_648_52e-23;
-pub(super) const NG_K_OVER_Q: Value = NG_BOLTZMANN / NG_CHARGE;
 const NG_REFTEMP: Value = 300.15;
 
 /// The two parallel gate-leakage diodes of an HFET: their saturation currents
@@ -28,24 +25,29 @@ impl Jfet {
         temp: Value,
         tnom: Value,
     ) -> (Value, Value, Value) {
-        let vtnom = NG_K_OVER_Q * tnom;
+        let crate::constants::PhysicalConstants {
+            boltzmann,
+            electron_charge: charge,
+            thermal_voltage_per_kelvin: k_over_q,
+        } = self.physical_constants;
+        let vtnom = k_over_q * tnom;
         let fact1 = tnom / NG_REFTEMP;
-        let kt1 = NG_BOLTZMANN * tnom;
+        let kt1 = boltzmann * tnom;
         let egfet1 = 1.16 - (7.02e-4 * tnom * tnom) / (tnom + 1108.0);
-        let arg1 = -egfet1 / (kt1 + kt1) + 1.115_087_7 / (NG_BOLTZMANN * (NG_REFTEMP + NG_REFTEMP));
-        let pbfact1 = -2.0 * vtnom * (1.5 * fact1.ln() + NG_CHARGE * arg1);
+        let arg1 = -egfet1 / (kt1 + kt1) + 1.115_087_7 / (boltzmann * (NG_REFTEMP + NG_REFTEMP));
+        let pbfact1 = -2.0 * vtnom * (1.5 * fact1.ln() + charge * arg1);
         let pbo = (self.params.pb - pbfact1) / fact1;
         let gmaold = (self.params.pb - pbo) / pbo;
         let cjfact = 1.0 / (1.0 + 0.5 * (4.0e-4 * (tnom - NG_REFTEMP) - gmaold));
         let mut t_cgs = self.params.cgs * cjfact;
         let mut t_cgd = self.params.cgd * cjfact;
 
-        let vt = temp * NG_K_OVER_Q;
+        let vt = temp * k_over_q;
         let fact2 = temp / NG_REFTEMP;
-        let kt = NG_BOLTZMANN * temp;
+        let kt = boltzmann * temp;
         let egfet = 1.16 - (7.02e-4 * temp * temp) / (temp + 1108.0);
-        let arg = -egfet / (kt + kt) + 1.115_087_7 / (NG_BOLTZMANN * (NG_REFTEMP + NG_REFTEMP));
-        let pbfact = -2.0 * vt * (1.5 * fact2.ln() + NG_CHARGE * arg);
+        let arg = -egfet / (kt + kt) + 1.115_087_7 / (boltzmann * (NG_REFTEMP + NG_REFTEMP));
+        let pbfact = -2.0 * vt * (1.5 * fact2.ln() + charge * arg);
         let t_gate_pot = fact2 * pbo + pbfact;
         let gmanew = (t_gate_pot - pbo) / pbo;
         let cjfact1 = 1.0 + 0.5 * (4.0e-4 * (temp - NG_REFTEMP) - gmanew);
@@ -80,7 +82,7 @@ impl Jfet {
             None => p.beta * (temp / tnom).powf(p.bex),
         };
         let ratio1 = temp / tnom - 1.0;
-        let vtn = temp * NG_K_OVER_Q * p.n;
+        let vtn = temp * self.physical_constants.thermal_voltage_per_kelvin * p.n;
         let mut saturation = p.is * (ratio1 * p.eg / vtn).exp();
         if let Some(xti) = p.xti {
             saturation *= (ratio1 + 1.0).powf(xti);
@@ -90,9 +92,20 @@ impl Jfet {
 
     /// Thermal voltage at given temperature
     pub(super) fn thermal_voltage(&self, temp: Value) -> Value {
-        use crate::constants::K_BOLTZMANN;
-        use crate::constants::Q_ELECTRON;
-        K_BOLTZMANN * temp / Q_ELECTRON
+        self.physical_constants.boltzmann * temp / self.physical_constants.electron_charge
+    }
+
+    /// Take the physical constants of the simulator the dialect follows.
+    #[doc(hidden)]
+    pub fn set_physical_constants(&mut self, constants: crate::constants::PhysicalConstants) {
+        self.physical_constants = constants;
+        self.eval_valid = false;
+    }
+
+    /// The physical constants the junction and channel laws read.
+    #[doc(hidden)]
+    pub fn physical_constants(&self) -> crate::constants::PhysicalConstants {
+        self.physical_constants
     }
 
     #[inline]
@@ -574,8 +587,6 @@ impl Jfet {
 
     /// MESA gate branch approximation (`mesaload.c`): ASTAR Schottky + GGR + GMIN.
     pub(super) fn mesa_gate_branch(&self, v_int: Value, temp: Value) -> (Value, Value) {
-        use crate::constants::K_BOLTZMANN;
-
         let temp_k = if temp.is_finite() && temp > 0.0 {
             temp
         } else {
@@ -586,7 +597,9 @@ impl Jfet {
         let scale = self.hfet_gate_geometry_scale();
         let astar = self.params.mesa_astar.max(0.0);
         let phib = self.params.mesa_phib.max(0.0);
-        let texp = (-phib / (K_BOLTZMANN * temp_k)).clamp(-80.0, 80.0).exp();
+        let texp = (-phib / (self.physical_constants.boltzmann * temp_k))
+            .clamp(-80.0, 80.0)
+            .exp();
         let csat = 0.5 * astar * temp_k * temp_k * texp * 2.0 * scale;
         let ggrwl = self.params.hfet_ggr.max(0.0)
             * self.gate_generation_scale.clamp(0.0, 1.0)
@@ -951,12 +964,12 @@ impl Jfet {
 
     #[inline]
     pub(super) fn mesa_gate_csat(&self, temp_k: Value) -> Value {
-        use crate::constants::K_BOLTZMANN;
-
         let scale = self.hfet_gate_geometry_scale();
         let astar = self.params.mesa_astar.max(0.0);
         let phib = self.params.mesa_phib.max(0.0);
-        let texp = (-phib / (K_BOLTZMANN * temp_k)).clamp(-80.0, 80.0).exp();
+        let texp = (-phib / (self.physical_constants.boltzmann * temp_k))
+            .clamp(-80.0, 80.0)
+            .exp();
         0.5 * astar * temp_k * temp_k * texp * 2.0 * scale
     }
 
