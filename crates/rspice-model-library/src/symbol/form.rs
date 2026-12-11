@@ -109,131 +109,16 @@ pub struct SymbolParameterForm {
     pub sections: Vec<SymbolParameterSection>,
 }
 
+/// One thing wrong with a form: the section, the field when it is one, and
+/// what is wrong.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SymbolFormDiagnostic {
-    pub section_key: String,
-
-    pub field_key: Option<String>,
-    pub message: String,
+pub(super) struct SymbolFormDiagnostic {
+    pub(super) section_key: String,
+    pub(super) field_key: Option<String>,
+    pub(super) message: String,
 }
 
 impl SymbolParameterForm {
-    pub fn add_section(
-        &mut self,
-        section: SymbolParameterSection,
-    ) -> Result<(), SymbolDefinitionError> {
-        if self
-            .sections
-            .iter()
-            .any(|existing| existing.key.eq_ignore_ascii_case(&section.key))
-        {
-            return Err(SymbolDefinitionError::DuplicateParameterSection(
-                section.key,
-            ));
-        }
-        self.sections.push(section);
-        Ok(())
-    }
-
-    pub fn remove_section(&mut self, key: &str) -> Option<SymbolParameterSection> {
-        let index = self
-            .sections
-            .iter()
-            .position(|section| section.key.eq_ignore_ascii_case(key))?;
-        Some(self.sections.remove(index))
-    }
-
-    pub fn move_section(
-        &mut self,
-        key: &str,
-        destination: usize,
-    ) -> Result<(), SymbolDefinitionError> {
-        let index = self
-            .sections
-            .iter()
-            .position(|section| section.key.eq_ignore_ascii_case(key))
-            .ok_or_else(|| SymbolDefinitionError::UnknownParameterSection(key.to_owned()))?;
-        if destination >= self.sections.len() {
-            return Err(SymbolDefinitionError::InvalidForm(
-                "section destination is outside the form".to_owned(),
-            ));
-        }
-        let section = self.sections.remove(index);
-        self.sections.insert(destination, section);
-        Ok(())
-    }
-
-    pub fn add_field(
-        &mut self,
-        section_key: &str,
-        field: SymbolParameterField,
-    ) -> Result<(), SymbolDefinitionError> {
-        if self.field(&field.key).is_some() {
-            return Err(SymbolDefinitionError::DuplicateParameter(field.key));
-        }
-        let section = self
-            .sections
-            .iter_mut()
-            .find(|section| section.key.eq_ignore_ascii_case(section_key))
-            .ok_or_else(|| {
-                SymbolDefinitionError::UnknownParameterSection(section_key.to_owned())
-            })?;
-        section.fields.push(field);
-        Ok(())
-    }
-
-    pub fn remove_field(&mut self, key: &str) -> Option<SymbolParameterField> {
-        for section in &mut self.sections {
-            if let Some(index) = section
-                .fields
-                .iter()
-                .position(|field| field.key.eq_ignore_ascii_case(key))
-            {
-                return Some(section.fields.remove(index));
-            }
-        }
-        None
-    }
-
-    pub fn move_field(
-        &mut self,
-        key: &str,
-        destination_section: &str,
-        destination: usize,
-    ) -> Result<(), SymbolDefinitionError> {
-        let (source_section, source_index) = self
-            .sections
-            .iter()
-            .enumerate()
-            .find_map(|(section_index, section)| {
-                section
-                    .fields
-                    .iter()
-                    .position(|field| field.key.eq_ignore_ascii_case(key))
-                    .map(|field_index| (section_index, field_index))
-            })
-            .ok_or_else(|| SymbolDefinitionError::UnknownParameter(key.to_owned()))?;
-        let destination_section = self
-            .sections
-            .iter()
-            .position(|section| section.key.eq_ignore_ascii_case(destination_section))
-            .ok_or_else(|| {
-                SymbolDefinitionError::UnknownParameterSection(destination_section.to_owned())
-            })?;
-        let available = self.sections[destination_section].fields.len()
-            - usize::from(source_section == destination_section);
-        if destination > available {
-            return Err(SymbolDefinitionError::InvalidForm(
-                "field destination is outside the section".to_owned(),
-            ));
-        }
-        let field = self.sections[source_section].fields.remove(source_index);
-        self.sections[destination_section]
-            .fields
-            .insert(destination, field);
-        Ok(())
-    }
-
     pub fn field(&self, key: &str) -> Option<&SymbolParameterField> {
         self.sections
             .iter()
@@ -277,7 +162,7 @@ impl SymbolParameterForm {
         Ok(sheet)
     }
 
-    pub fn validate_diagnostics(&self) -> Vec<SymbolFormDiagnostic> {
+    fn diagnostics(&self) -> Vec<SymbolFormDiagnostic> {
         let mut diagnostics = Vec::new();
         let mut section_keys = HashSet::new();
         let mut field_spellings = HashMap::<String, String>::new();
@@ -314,7 +199,7 @@ impl SymbolParameterForm {
                 "form revision is one-based".to_owned(),
             ));
         }
-        let diagnostics = self.validate_diagnostics();
+        let diagnostics = self.diagnostics();
         if diagnostics.is_empty() {
             Ok(())
         } else {

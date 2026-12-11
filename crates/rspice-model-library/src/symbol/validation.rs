@@ -17,10 +17,6 @@ pub enum SymbolDefinitionError {
     InvalidPin(String),
     SourcePinMismatch(String),
     InvalidNetlist(String),
-    DuplicateParameterSection(String),
-    DuplicateParameter(String),
-    UnknownParameterSection(String),
-    UnknownParameter(String),
     InvalidForm(String),
     Serialization(String),
     Import(String),
@@ -55,16 +51,6 @@ impl fmt::Display for SymbolDefinitionError {
             Self::InvalidNetlist(message) => {
                 write!(formatter, "invalid netlist binding: {message}")
             }
-            Self::DuplicateParameterSection(key) => {
-                write!(formatter, "duplicate parameter section `{key}`")
-            }
-            Self::DuplicateParameter(key) => {
-                write!(formatter, "duplicate parameter or alias `{key}`")
-            }
-            Self::UnknownParameterSection(key) => {
-                write!(formatter, "unknown parameter section `{key}`")
-            }
-            Self::UnknownParameter(key) => write!(formatter, "unknown parameter `{key}`"),
             Self::InvalidForm(message) => write!(formatter, "invalid parameter form: {message}"),
             Self::Serialization(message) => {
                 write!(formatter, "symbol serialization failed: {message}")

@@ -197,16 +197,26 @@ fn parameter_form_reports_field_addressed_type_and_constraint_failures() {
     };
     field.help.clear();
 
-    let diagnostics = definition.parameter_form.validate_diagnostics();
+    let refusal = definition
+        .parameter_form
+        .validate()
+        .expect_err("the form is refused")
+        .to_string();
+    let findings = refusal
+        .trim_start_matches("invalid parameter form: ")
+        .split("; ")
+        .collect::<Vec<_>>();
     assert!(
-        diagnostics
+        findings
             .iter()
-            .all(|finding| finding.field_key.as_deref() == Some("gain"))
+            .all(|finding| finding.contains("/gain: ")),
+        "{refusal}"
     );
     assert!(
-        diagnostics
+        findings
             .iter()
-            .any(|finding| finding.message.contains("typed default"))
+            .any(|finding| finding.contains("typed default")),
+        "{refusal}"
     );
 }
 
