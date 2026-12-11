@@ -409,6 +409,7 @@ impl Host for RSpiceApp {
                 };
                 use rspice_app_results::workbench::chrome::toolbar::results::offered_tool_groups;
                 use rspice_app_simulate::workbench::chrome::toolbar::simulate::verification_tools;
+                use rspice_app_simulate::workbench::simulate::toolbar::SIMULATE_TOOLBAR;
                 use rspice_app_workbench::workbench::chrome::toolbar::{
                     context_separator, toolbar_icon_command,
                 };
@@ -475,7 +476,7 @@ impl Host for RSpiceApp {
                             features::show_toolbar::<SimulateFeature>(
                                 app,
                                 ui,
-                                rspice_app_simulate::workbench::simulate::toolbar::SIMULATE_TOOLBAR,
+                                SIMULATE_TOOLBAR,
                                 layout,
                             );
                             app.after_contribution();

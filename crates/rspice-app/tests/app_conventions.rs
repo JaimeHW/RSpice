@@ -1686,6 +1686,7 @@ const PUBLIC_MODULES: &[(&str, &[(&str, &str)])] = &[
             ("workbench/simulate.rs", "commands"),
             ("workbench/simulate.rs", "enabled_tests"),
             ("workbench/simulate.rs", "run_host"),
+            ("workbench/simulate.rs", "toolbar"),
             ("workbench/surfaces/simulate.rs", "catalog"),
             ("workbench/surfaces/simulate.rs", "checkpoint_exchange"),
             ("workbench/surfaces/simulate.rs", "fixtures"),
