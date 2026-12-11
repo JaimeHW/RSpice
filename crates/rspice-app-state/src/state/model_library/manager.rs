@@ -382,6 +382,54 @@ impl ModelLibraryManager {
         Ok((name, contents))
     }
 
+    /// Read the model file `path` as the library `name`, whatever the file
+    /// is called, in the place `name` has in the project's order (at the
+    /// end when the project has no library of that name). Every model a
+    /// component binds to `name`, and every section a test chose of it,
+    /// still finds it. The library is linked to the file; on an error the
+    /// project is left as it was.
+    ///
+    /// Reading the file a library already reads keeps what the library
+    /// holds beyond the file, as reading it under the file's own name does;
+    /// a library pointed at another file starts again from that file.
+    pub fn read_library_file_as(
+        &mut self,
+        name: &str,
+        path: &std::path::Path,
+        section: Option<&str>,
+    ) -> Result<(), String> {
+        let stem = path
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .unwrap_or("unnamed")
+            .to_owned();
+        let mut scratch = Self::new();
+        if let Some(held) = self
+            .get_library(name)
+            .filter(|held| held.root_path.as_deref() == Some(path))
+        {
+            let mut held = held.clone();
+            held.name.clone_from(&stem);
+            scratch.add_library(held);
+        }
+        let read = scratch.load_library_file(path, section)?;
+        let mut library = scratch
+            .remove_library(&read)
+            .ok_or_else(|| format!("its library {read} did not load"))?;
+        name.clone_into(&mut library.name);
+        let place = self
+            .catalog
+            .library_order()
+            .iter()
+            .position(|listed| listed == name);
+        self.catalog.remove_library(name);
+        self.catalog.add_library(library);
+        match place {
+            Some(place) => self.catalog.move_library(name, place),
+            None => Ok(()),
+        }
+    }
+
     /// Keep the linked library `name` in the project: the bytes of every
     /// file it read, under their paths from the folder that holds them all.
     /// A run reads the copy wherever the files go later. The library keeps

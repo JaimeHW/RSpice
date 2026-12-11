@@ -213,6 +213,30 @@ impl Model {
         })
     }
 
+    /// Why the project's model file `library` cannot be located now, if it
+    /// cannot: in a browser, in a project open read-only, gone from the
+    /// project, or written in Models, which is no file on disk. Every door
+    /// to Locate gives these words.
+    #[must_use]
+    pub fn model_file_locate_refusal(&self, library: &str) -> Option<String> {
+        if cfg!(target_arch = "wasm32") {
+            return Some("A browser cannot read a model file of this computer.".to_owned());
+        }
+        if self.safe_mode.project_read_only() {
+            return Some("The project is open read-only.".to_owned());
+        }
+        let Some(held) = self.model_library_manager.get_library(library) else {
+            return Some(format!("{library} is no longer in the project."));
+        };
+        match held.source_authority {
+            ModelSourceAuthority::ProjectOwned { .. } => Some(format!(
+                "{library} is written in Models, not a file on disk."
+            )),
+            _ if held.root_path.is_none() => Some(format!("{library} was not read from a file.")),
+            _ => None,
+        }
+    }
+
     fn model_file_state(&self, library: &ModelLibrary) -> ModelFileState {
         let authority = library.source_authority;
         let files = library.source_closure.len();
