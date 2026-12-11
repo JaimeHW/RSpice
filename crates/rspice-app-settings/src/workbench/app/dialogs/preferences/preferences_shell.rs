@@ -1361,13 +1361,14 @@ pub(super) fn value_column<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R 
         .inner
 }
 
-/// A row's buttons, `(id, label)` each, left to right from the control column
-/// like every other value. They are as tall as the page's controls, or as the
+/// A row's buttons, `(id, label, refusal)` each, left to right from the
+/// control column like every other value; a button with a refusal is greyed
+/// and says why. They are as tall as the page's controls, or as the
 /// Accessibility touch target on a phone. Returns the index of the button
 /// pressed this frame.
 pub(super) fn action_buttons(
     ui: &mut Ui,
-    buttons: &[(&'static str, &'static str)],
+    buttons: &[(&'static str, &'static str, Option<&str>)],
 ) -> Option<usize> {
     value_column(ui, |ui| {
         let height = if ui.ctx().content_rect().width() <= PHONE_MAX_WIDTH {
@@ -1381,10 +1382,14 @@ pub(super) fn action_buttons(
             egui::Layout::left_to_right(egui::Align::Center),
             |ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
-                for (index, &(id, label)) in buttons.iter().enumerate() {
+                for (index, &(id, label, refusal)) in buttons.iter().enumerate() {
                     let clicked = ui
                         .push_id(id, |ui| {
-                            Button::new(label).min_height(height).show(ui).clicked()
+                            Button::new(label)
+                                .min_height(height)
+                                .unavailable(refusal)
+                                .show(ui)
+                                .clicked()
                         })
                         .inner;
                     if clicked {

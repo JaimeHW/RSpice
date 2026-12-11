@@ -451,6 +451,18 @@ pub struct PreferencesFileRuntime {
     pub looks: usize,
 }
 
+impl PreferencesFileRuntime {
+    /// The folder that holds the preferences file, which Show file opens,
+    /// or `None` when preferences are kept with the session alone.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[must_use]
+    pub fn folder(&self) -> Option<std::path::PathBuf> {
+        match self.store.as_ref()? {
+            PreferencesStore::File(path) => path.parent().map(std::path::Path::to_path_buf),
+        }
+    }
+}
+
 /// A settings file that passed every check, waiting for its shortcut library
 /// to be saved before its preferences go live.
 #[derive(Debug, Clone)]
@@ -671,10 +683,10 @@ impl PreferencesFileParts<'_> {
         let first_failure = outcome.is_err() && !runtime.failing;
         runtime.failing = outcome.is_err();
         let location = store.describe();
+        // Once per failing run, not once per attempt.
         if let (Err(error), true) = (outcome, first_failure) {
-            self.model.record(
-                LogSeverity::Error,
-                LogSource::Studio,
+            self.model.report_warning(
+                "Preferences not saved",
                 format!(
                     "Preferences could not be saved to {location}: {error}. RSpice will try again \
                      after the next change."
@@ -711,10 +723,13 @@ impl PreferencesFileParts<'_> {
         shortcuts_saved: Result<(), String>,
     ) {
         if let Err(error) = shortcuts_saved {
-            self.workbench.prompt(format!(
-                "Settings were not imported from {}: {error}. Nothing was changed.",
-                staged.source_name
-            ));
+            self.model.report_failure(
+                "Settings not imported",
+                format!(
+                    "Settings were not imported from {}: {error}. Nothing was changed.",
+                    staged.source_name
+                ),
+            );
             return;
         }
         self.apply_personal_settings(staged.settings);
@@ -731,20 +746,17 @@ impl PreferencesFileParts<'_> {
     pub fn show_preferences_file(&mut self) {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let folder = match self.file.store.as_ref() {
-                Some(PreferencesStore::File(path)) => {
-                    path.parent().map(std::path::Path::to_path_buf)
-                }
-                None => None,
-            };
-            let Some(folder) = folder else {
+            // Show file is greyed saying so; this is the shortcut's way here.
+            let Some(folder) = self.file.folder() else {
                 self.workbench
                     .prompt("Preferences are not kept in a file on this machine.");
                 return;
             };
             if let Err(error) = show_folder(&folder) {
-                self.workbench
-                    .prompt(format!("The settings folder could not be shown: {error}"));
+                self.model.report_failure(
+                    "Folder not shown",
+                    format!("The settings folder could not be shown: {error}"),
+                );
             }
         }
     }

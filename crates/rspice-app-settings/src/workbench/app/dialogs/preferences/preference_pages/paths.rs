@@ -39,6 +39,23 @@ struct Draft {
     selected: Option<String>,
     name: String,
     value: String,
+    /// Why Set was refused, under the field it is about, until that field
+    /// changes; the typed text stays for the reader to correct.
+    refusal: Option<Refusal>,
+}
+
+/// A refused Set, and the field whose text it refused.
+#[derive(Debug, Clone)]
+struct Refusal {
+    field: Field,
+    reason: String,
+}
+
+/// The editor's two fields.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Field {
+    Name,
+    Folder,
 }
 
 pub fn page(ui: &mut Ui, state: &mut PreferencesDialogs<'_>, actions: &mut PreferencePageActions) {
@@ -78,8 +95,20 @@ pub fn page(ui: &mut Ui, state: &mut PreferencesDialogs<'_>, actions: &mut Prefe
                 let mut next = state.model.pdk_config.environment_variables.clone();
                 match edit {
                     Edit::Set(name, value) => {
-                        if let Some(refusal) = path_variable_refusal(&name, &value) {
-                            state.prompt(refusal);
+                        let refusal = path_variable_name_refusal(&name)
+                            .map(|reason| Refusal {
+                                field: Field::Name,
+                                reason,
+                            })
+                            .or_else(|| {
+                                path_variable_value_refusal(&name, &value).map(|reason| Refusal {
+                                    field: Field::Folder,
+                                    reason,
+                                })
+                            });
+                        if refusal.is_some() {
+                            draft.refusal = refusal;
+                            ui.data_mut(|data| data.insert_temp(id, draft));
                             return;
                         }
                         next.insert(name.clone(), value);
@@ -111,6 +140,12 @@ pub fn restore_defaults(state: &PreferencesDialogs<'_>, actions: &mut Preference
 /// digits and underscores, not led by a digit; a value is an absolute path
 /// and names no other root.
 pub fn path_variable_refusal(name: &str, value: &str) -> Option<String> {
+    path_variable_name_refusal(name).or_else(|| path_variable_value_refusal(name, value))
+}
+
+/// Why `name` cannot name a root, if it cannot: a name is letters, digits
+/// and underscores, not led by a digit.
+fn path_variable_name_refusal(name: &str) -> Option<String> {
     let mut letters = name.chars();
     let named = letters
         .next()
@@ -119,11 +154,16 @@ pub fn path_variable_refusal(name: &str, value: &str) -> Option<String> {
     if name.is_empty() {
         return Some("Name the variable.".to_owned());
     }
-    if !named {
-        return Some(format!(
+    (!named).then(|| {
+        format!(
             "'{name}' is not a variable's name: use letters, digits and underscores, not led by a digit."
-        ));
-    }
+        )
+    })
+}
+
+/// Why `value` cannot be the folder of root `name`, if it cannot: a value
+/// is an absolute path and names no other root.
+fn path_variable_value_refusal(name: &str, value: &str) -> Option<String> {
     if value.is_empty() {
         return Some(format!("Give ${name} a folder."));
     }
@@ -220,13 +260,14 @@ fn table(ui: &mut Ui, variables: &[Variable], draft: &mut Draft) -> Option<Edit>
     let full = ui.available_width();
     ui.scope(|ui| {
         ui.spacing_mut().item_spacing = vec2(gap, gap);
-        text_field(
+        let name = text_field(
             ui,
             egui::TextEdit::singleline(&mut draft.name)
                 .font(theme::field_mono())
                 .hint_text("NAME"),
             full,
         );
+        refused_field(ui, &name, &mut draft.refusal, Field::Name);
         let value = ui
             .horizontal(|ui| {
                 #[cfg(not(target_arch = "wasm32"))]
@@ -253,6 +294,7 @@ fn table(ui: &mut Ui, variables: &[Variable], draft: &mut Draft) -> Option<Edit>
                 value
             })
             .inner;
+        refused_field(ui, &value, &mut draft.refusal, Field::Folder);
         let typed = draft.name.trim().trim_start_matches('$').to_owned();
         let entered = value.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
         let removable = draft.selected.clone().filter(|name| {
@@ -293,6 +335,77 @@ fn table(ui: &mut Ui, variables: &[Variable], draft: &mut Draft) -> Option<Edit>
         );
     });
     edit
+}
+
+/// Mark `field`, drawn as `response`, when `refusal` is about it: the field
+/// outlined in the error tone, as a property row outlines a refused value,
+/// and the reason under it from its left edge, after the problem's mark. A
+/// change to the field's text takes the refusal away, since it was about
+/// text that is no longer there.
+fn refused_field(
+    ui: &mut Ui,
+    response: &egui::Response,
+    refusal: &mut Option<Refusal>,
+    field: Field,
+) {
+    if response.changed()
+        && refusal
+            .as_ref()
+            .is_some_and(|refused| refused.field == field)
+    {
+        *refusal = None;
+    }
+    let Some(Refusal { reason, .. }) = refusal.as_ref().filter(|refused| refused.field == field)
+    else {
+        return;
+    };
+    let t = Tokens::get(ui.ctx());
+    ui.painter().rect_stroke(
+        response.rect,
+        t.radius,
+        egui::Stroke::new(1.0, t.color.err),
+        egui::StrokeKind::Inside,
+    );
+    ui.ctx().accesskit_node_builder(response.id, |node| {
+        node.set_invalid(egui::accesskit::Invalid::True);
+        node.set_description(reason.as_str());
+    });
+    let font = theme::sans(tokens::FS_0, FontWeight::Regular);
+    let galley = ui.painter().layout(
+        reason.clone(),
+        font,
+        t.color.err,
+        (ui.available_width() - PROBLEM_MARK_ADVANCE).max(1.0),
+    );
+    let (rect, line) =
+        ui.allocate_exact_size(vec2(ui.available_width(), galley.size().y), Sense::hover());
+    line.widget_info(|| {
+        egui::WidgetInfo::labeled(
+            egui::WidgetType::Label,
+            ui.is_enabled(),
+            Problem::Failure.announce(reason),
+        )
+    });
+    let first_line = galley
+        .rows
+        .first()
+        .map_or(galley.size().y * 0.5, |row| row.rect().center().y);
+    paint_problem_mark(
+        ui.painter(),
+        egui::Rect::from_center_size(
+            egui::pos2(
+                rect.left() + PROBLEM_MARK_SIDE * 0.5,
+                rect.top() + first_line,
+            ),
+            egui::Vec2::splat(PROBLEM_MARK_SIDE),
+        ),
+        Problem::Failure,
+    );
+    ui.painter().galley(
+        egui::pos2(rect.left() + PROBLEM_MARK_ADVANCE, rect.top()),
+        galley,
+        t.color.err,
+    );
 }
 
 /// One variable: `$NAME`, then the value it takes here. A value set here

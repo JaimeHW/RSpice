@@ -821,12 +821,28 @@ fn projects(ui: &mut Ui, state: &mut PreferencesDialogs<'_>, actions: &mut Prefe
         "Move your preferences and shortcuts to another machine.",
         |ui| {
             let buttons = [
-                ("preferences.projects.settings-import", "Import\u{2026}"),
-                ("preferences.projects.settings-export", "Export\u{2026}"),
+                (
+                    "preferences.projects.settings-import",
+                    "Import\u{2026}",
+                    None,
+                ),
+                (
+                    "preferences.projects.settings-export",
+                    "Export\u{2026}",
+                    None,
+                ),
                 // A browser keeps the file in its own storage, which no file
                 // manager can open.
                 #[cfg(not(target_arch = "wasm32"))]
-                ("preferences.projects.settings-show", "Show file"),
+                (
+                    "preferences.projects.settings-show",
+                    "Show file",
+                    state
+                        .preferences_file
+                        .folder()
+                        .is_none()
+                        .then_some("Preferences are not kept in a file on this machine."),
+                ),
             ];
             match action_buttons(ui, &buttons) {
                 Some(0) => actions.import_settings_file = true,

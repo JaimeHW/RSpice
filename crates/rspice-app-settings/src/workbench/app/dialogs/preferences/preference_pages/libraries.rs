@@ -84,9 +84,10 @@ pub fn section(ui: &mut Ui, state: &mut PreferencesDialogs<'_>) {
                     // that were, the way a change to a project's own search
                     // paths leaves its validation behind.
                     Ok(()) => state.model.invalidate_source_evidence(),
-                    Err(refusal) => {
-                        state.prompt(format!("The library folders were not changed: {refusal}."));
-                    }
+                    Err(refusal) => state.model.report_failure(
+                        "Library folders not changed",
+                        format!("The library folders were not changed: {refusal}."),
+                    ),
                 }
             });
         },

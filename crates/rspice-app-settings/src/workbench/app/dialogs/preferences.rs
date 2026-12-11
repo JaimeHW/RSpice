@@ -290,7 +290,10 @@ impl PreferencesDialogs<'_> {
     ) {
         let mut candidate = self.model.preferences.shortcut_profiles().clone();
         if let Err(error) = candidate.replace_active(profile.clone()) {
-            self.prompt(format!("Shortcut settings were not saved: {error}"));
+            self.model.report_failure(
+                "Shortcut settings not saved",
+                format!("Shortcut settings were not saved: {error}"),
+            );
             return;
         }
         *self.shortcut_policy_candidate = Some(profile);
@@ -355,7 +358,10 @@ impl PreferencesDialogs<'_> {
                 )
             });
         if let Err(refusal) = started {
-            self.prompt(format!("Settings were not exported: {refusal}"));
+            self.model.report_failure(
+                "Settings not exported",
+                format!("Settings were not exported: {refusal}"),
+            );
         }
     }
 
@@ -366,7 +372,7 @@ impl PreferencesDialogs<'_> {
             Some(Ok(Some(saved))) => {
                 self.prompt(format!("Settings exported to {}.", saved.name));
             }
-            Some(Err(refusal)) => self.prompt(refusal),
+            Some(Err(refusal)) => self.model.report_failure("Settings not exported", refusal),
             Some(Ok(None)) | None => {}
         }
         match crate::io::file_exchange::take_opened(ctx, Id::new(SETTINGS_IMPORT_ID)) {
@@ -382,13 +388,16 @@ impl PreferencesDialogs<'_> {
                         &shortcuts,
                         ShortcutLibraryPublicationContinuation::SettingsImport(Box::new(staged)),
                     ),
-                    Err(reason) => self.prompt(format!(
-                        "Settings were not imported from {}: {reason}. Nothing was changed.",
-                        file.name
-                    )),
+                    Err(reason) => self.model.report_failure(
+                        "Settings not imported",
+                        format!(
+                            "Settings were not imported from {}: {reason}. Nothing was changed.",
+                            file.name
+                        ),
+                    ),
                 }
             }
-            Some(Err(refusal)) => self.prompt(refusal),
+            Some(Err(refusal)) => self.model.report_failure("Settings not imported", refusal),
             Some(Ok(None)) | None => {}
         }
     }
@@ -447,13 +456,10 @@ impl PreferencesDialogs<'_> {
                 *self.shortcut_policy_candidate = None;
                 match result {
                     Ok(()) => self.prompt("Shortcut settings saved."),
-                    Err(error) => {
-                        self.record(
-                            LogSeverity::Error,
-                            LogSource::Studio,
-                            format!("Shortcut settings were not saved: {error}"),
-                        );
-                    }
+                    Err(error) => self.model.report_failure(
+                        "Shortcut settings not saved",
+                        format!("Shortcut settings were not saved: {error}"),
+                    ),
                 }
             }
             ShortcutLibraryPublicationContinuation::SettingsImport(staged) => {
