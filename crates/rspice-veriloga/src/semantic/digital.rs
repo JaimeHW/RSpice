@@ -2620,7 +2620,25 @@ impl SemanticAnalyzer {
         };
 
         self.digital_scopes.clear();
-        self.check_digital_statement(&process.body, signals, index);
+        match &process.body {
+            // The process's own event control was resolved above, each bad
+            // name in it reported there, so only the statement it guards is
+            // left to check. Checking the control again reported every one of
+            // them twice.
+            DigitalStatement::Timing(timing)
+                if matches!(timing.control, TimingControl::Event(_)) =>
+            {
+                if let TimingControl::Event(event) = &timing.control
+                    && let Some(count) = &event.repeat
+                {
+                    self.check_digital_expression(count, signals, index);
+                }
+                if let Some(inner) = &timing.statement {
+                    self.check_digital_statement(inner, signals, index);
+                }
+            }
+            body => self.check_digital_statement(body, signals, index),
+        }
         self.digital_scopes.clear();
 
         AnalyzedDigitalProcess {

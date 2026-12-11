@@ -3691,3 +3691,26 @@ fn a_process_naming_a_port_the_analog_block_probes_is_refused_at_the_name() {
     );
     assert_eq!(spanned(source, error.span), "a");
 }
+
+/// Each bad name in a process's own sensitivity list is reported once, at the
+/// name: an undeclared one, a named event waited on for an edge, and a
+/// continuous net. The list was checked where it became the process's
+/// sensitivity and again as the statement's event control, so each came out
+/// twice.
+#[test]
+fn a_bad_name_in_a_sensitivity_list_is_reported_once_at_the_name() {
+    for (body, name) in [
+        ("always @(zz) r = 1;", "zz"),
+        ("event e; always @(posedge e) r = 1;", "posedge e"),
+        ("always @(a) r = 1;\nanalog V(y) <+ V(a);", "a"),
+    ] {
+        let source =
+            format!("module m(a, y);\ninput a; output y; electrical y;\nreg r;\n{body}\nendmodule");
+        let errors =
+            semantic_errors(analyze(&source).expect_err("the list names nothing to wait on"));
+        let [error] = errors.as_slice() else {
+            panic!("{body}: {errors:?}")
+        };
+        assert_eq!(spanned(&source, error.span), name, "{body}: {error:?}");
+    }
+}
