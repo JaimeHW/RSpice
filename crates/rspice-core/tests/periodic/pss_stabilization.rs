@@ -47,6 +47,16 @@ const BUCK: &str = "* buck, continuous conduction\n\
                     .model dfw D(Is=1e-6 N=1.05 Rs=10m)\n\
                     .end\n";
 
+/// A van der Pol oscillator at rest until a pulse kicks it at 10 us, which
+/// is after the first period of about 6.3 us.
+const OSCILLATOR: &str = "* van der Pol oscillator\n\
+                          L1 osc 0 1u\n\
+                          C1 osc 0 1u\n\
+                          R1 osc 0 1k\n\
+                          B1 osc 0 I=-0.051*v(osc)+0.025*v(osc)*v(osc)*v(osc)\n\
+                          I1 0 osc PULSE(0 1 10u 10n 10n 1u 1)\n\
+                          .end\n";
+
 fn orbit(deck: &str, config: PssConfig) -> PssResult {
     let netlist = Netlist::parse(deck).expect("the deck parses");
     Engine::new(SimulationConfig::default())
@@ -150,4 +160,29 @@ fn event_shooting_with_no_stabilization_settles_two_periods_first() {
         (ours - settled).abs() <= 1.0e-6,
         "the mean output is {ours} V with no stabilization and {settled} V with twenty periods"
     );
+}
+
+/// An oscillator searched for before it has started rests at its operating
+/// point, which repeats after any period; the solve used to publish that
+/// flat line, at the guessed period, as the oscillation.
+#[test]
+fn an_oscillator_that_has_not_started_is_refused_rather_than_published_flat() {
+    let netlist = Netlist::parse(OSCILLATOR).expect("the deck parses");
+    let engine = Engine::new(SimulationConfig::default());
+    for periods in [0, 1] {
+        let error = engine
+            .run_pss_with_abort(
+                &netlist,
+                PssConfig::autonomous()
+                    .with_period_guess(6.3e-6)
+                    .with_tstab_periods(periods),
+                &NoAbort,
+            )
+            .expect_err("an oscillator at rest has no periodic steady state")
+            .to_string();
+        assert!(
+            error.contains("PSS found no oscillation"),
+            "{periods} stabilization periods: {error}"
+        );
+    }
 }

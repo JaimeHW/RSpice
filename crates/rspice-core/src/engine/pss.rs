@@ -847,6 +847,9 @@ pub enum PssError {
     PeriodDetectionFailed(String),
     /// Autonomous PSS has no independent dynamic state.
     NoReactiveElements,
+    /// An autonomous solve closed on a state that does not move: an
+    /// operating point repeats after any period, so it is no oscillation.
+    NoOscillation,
     /// Invalid configuration
     InvalidConfig(String),
 }
@@ -868,6 +871,14 @@ impl std::fmt::Display for PssError {
             Self::NoReactiveElements => write!(
                 f,
                 "Autonomous PSS requires an independent charge or flux state"
+            ),
+            Self::NoOscillation => write!(
+                f,
+                "PSS found no oscillation: nothing in the circuit changes over the period, so \
+                 the circuit is resting at a DC operating point. Lengthen the stabilization \
+                 time (tstab) or the stabilization cycles (tstabperiods) until the oscillator \
+                 has started, or start it with a short pulse. If a transient analysis shows \
+                 that it never starts, the circuit does not oscillate as built."
             ),
             Self::InvalidConfig(msg) => write!(f, "Invalid PSS config: {}", msg),
         }
@@ -2850,6 +2861,14 @@ impl Engine {
                 shooting_state.residual_norm(),
             )));
         }
+        // An oscillator that has not started by the end of stabilization
+        // (always so with none: the search then starts at the operating
+        // point) closes the period at once on the point it rests at, which
+        // repeats after any period. That is not the oscillation asked for,
+        // and its period would only be the guess.
+        if config.is_autonomous() && self.pss_orbit_holds_still(&waveform, &config) {
+            return Err(PssError::NoOscillation.into());
+        }
         // A nonlinear Newton Jacobian belongs to the state before its
         // correction, so qualify it again at the reported state and period.
         // For a driven linear circuit the period map is affine in x0: its
@@ -3276,6 +3295,28 @@ impl Engine {
 
             iteration += 1;
         }
+    }
+
+    /// Whether an orbit holds still: no node voltage or branch current moves
+    /// over the period by more than the transient's absolute tolerance plus
+    /// the shooting tolerance's share of its size, which is less than either
+    /// can tell from a state that does not move at all.
+    fn pss_orbit_holds_still(&self, waveform: &TransientResult, config: &PssConfig) -> bool {
+        let still = |trace: &Vec<Value>, abstol: Value| {
+            let (low, high) = trace.iter().fold(
+                (Value::INFINITY, Value::NEG_INFINITY),
+                |(low, high), &value| (low.min(value), high.max(value)),
+            );
+            high - low <= abstol + config.tolerance * low.abs().max(high.abs())
+        };
+        waveform
+            .voltages
+            .iter()
+            .all(|trace| still(trace, self.voltage_abstol()))
+            && waveform
+                .branch_currents
+                .iter()
+                .all(|trace| still(trace, self.current_abstol()))
     }
 
     /// Whether a converged state lies inside the central-difference stencil
