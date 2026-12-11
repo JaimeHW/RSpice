@@ -207,7 +207,7 @@ impl Orbit<'_> {
                     continue;
                 };
                 note(tolerance.deviation(a, b), &|| {
-                    format!("{} at t={time:.6e} s", super::plain_name(name))
+                    format!("{} at {}", super::plain_name(name), super::instant(time))
                 });
             }
         }
@@ -216,9 +216,9 @@ impl Orbit<'_> {
         for (a, b) in coarse.events.iter().zip(&fine.events) {
             note((a.time - b.time).abs() / time_tolerance, &|| {
                 format!(
-                    "the instant {} changes state (t={:.6e} s)",
+                    "the instant {} changes state (at {})",
                     self.basis.discrete_name(a.quantity),
-                    a.time
+                    super::instant(a.time)
                 )
             });
         }

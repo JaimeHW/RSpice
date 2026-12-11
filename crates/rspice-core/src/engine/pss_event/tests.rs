@@ -1864,3 +1864,15 @@ c2 x 0 300p
         }
     }
 }
+
+#[test]
+fn a_refusal_gives_times_and_frequencies_as_a_person_reads_them() {
+    assert_eq!(super::instant(5.999_996e-3), "5.999996 ms");
+    assert_eq!(super::instant(6.005_928e-3), "6.005928 ms");
+    assert_eq!(super::instant(1.0e-11), "10 ps");
+    assert_eq!(super::instant(2.5e-6), "2.5 us");
+    assert_eq!(super::instant(1.0), "1 s");
+    assert_eq!(super::spice_number(25.0e3), "25k");
+    assert_eq!(super::spice_number(1.5e6), "1.5meg");
+    assert_eq!(super::spice_number(333.333_333_3), "333.3333");
+}

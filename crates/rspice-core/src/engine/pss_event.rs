@@ -151,10 +151,10 @@ impl Refusal {
             EVENT_GRAZING,
             format!(
                 "PSS cannot confirm the periodic steady state it found: {quantity} reaches its \
-                 threshold at t={time:.6e} s without clearly crossing it, so the smallest \
-                 disturbance decides whether it changes state. Change the circuit so that it \
-                 crosses the threshold clearly, or run a transient analysis long enough to \
-                 settle instead."
+                 threshold at {} without clearly crossing it, so the smallest disturbance \
+                 decides whether it changes state. Change the circuit so that it crosses the \
+                 threshold clearly, or run a transient analysis long enough to settle instead.",
+                instant(time)
             ),
         )
     }
@@ -167,11 +167,15 @@ impl Refusal {
         Self::refusal(
             EVENT_ORDER_AMBIGUOUS,
             format!(
-                "PSS cannot confirm the periodic steady state it found: {} at t={:.6e} s and \
-                 {} at t={:.6e} s change state within {guard:.3e} s of each other, too close \
-                 to tell which comes first. Change the circuit so that they change state further \
-                 apart, or run a transient analysis long enough to settle instead.",
-                first.0, first.1, second.0, second.1
+                "PSS cannot confirm the periodic steady state it found: {} at {} and {} at {} \
+                 change state within {} of each other, too close to tell which comes first. \
+                 Change the circuit so that they change state further apart, or run a transient \
+                 analysis long enough to settle instead.",
+                first.0,
+                instant(first.1),
+                second.0,
+                instant(second.1),
+                instant(guard)
             ),
         )
     }
@@ -181,7 +185,12 @@ impl Refusal {
     fn events_moved(moved: Option<(&str, Value)>) -> SimulationError {
         let what = moved.map_or_else(
             || "which switches change state in the period".to_owned(),
-            |(quantity, time)| format!("whether or when {quantity} changes state (t={time:.6e} s)"),
+            |(quantity, time)| {
+                format!(
+                    "whether or when {quantity} changes state (at {})",
+                    instant(time)
+                )
+            },
         );
         Self::refusal(
             EVENT_STRUCTURE_UNSTABLE,
@@ -252,12 +261,15 @@ impl Refusal {
         )
     }
 
-    fn no_quiet_boundary(what: &str) -> SimulationError {
+    /// `busy` says what is changing near every instant the period could
+    /// start at, as the middle of a sentence.
+    fn no_quiet_boundary(busy: &str) -> SimulationError {
         Self::refusal(
             NO_QUIET_BOUNDARY,
             format!(
-                "PSS event shooting finds no quiet boundary in the last stabilization period: \
-                 {what} is busy at every candidate instant"
+                "PSS cannot pick an instant to start the period at: in the last stabilization \
+                 period, {busy} near every instant it could start from. Run a transient analysis \
+                 long enough to settle instead."
             ),
         )
     }
@@ -265,13 +277,16 @@ impl Refusal {
     fn not_periodic(quantity: &str, repeats: Option<usize>, fundamental: Value) -> SimulationError {
         let detail = match repeats {
             Some(k) if k > 1 => format!(
-                "PSS event shooting refuses the orbit: the discrete state repeats every {k} \
-                 periods ({quantity} differs after one); use fund={:.6e} Hz",
-                fundamental / k as Value
+                "PSS cannot find a steady state that repeats every period: {quantity} returns to \
+                 the same state only every {k} periods. Set the fundamental frequency (fund) to \
+                 {}, 1/{k} of the one given, so that one period covers the whole cycle.",
+                spice_number(fundamental / k as Value)
             ),
             _ => format!(
-                "PSS event shooting refuses the orbit: {quantity} does not come back after one \
-                 period of the converged map"
+                "PSS cannot find the periodic steady state: {quantity} does not come back to the \
+                 same state after one period. Raise the stabilization time (tstab) so that the \
+                 search starts nearer the steady state, or run a transient analysis long enough \
+                 to settle instead."
             ),
         };
         Self::refusal(DISCRETE_STATE_NOT_PERIODIC, detail)
@@ -314,6 +329,50 @@ fn halvings(count: usize) -> String {
         1 => "once".to_owned(),
         2 => "twice".to_owned(),
         count => format!("{count} times"),
+    }
+}
+
+/// A time in seconds as a sentence gives it, to seven significant figures
+/// with an SI prefix: `5.999996 ms`, `10 ps`.
+fn instant(value: Value) -> String {
+    const UNITS: [(Value, &str); 5] = [
+        (1.0, "s"),
+        (1e-3, "ms"),
+        (1e-6, "us"),
+        (1e-9, "ns"),
+        (1e-12, "ps"),
+    ];
+    if !value.is_finite() || value == 0.0 {
+        return format!("{value} s");
+    }
+    let (scale, unit) = UNITS
+        .into_iter()
+        .find(|&(scale, _)| value.abs() >= scale * (1.0 - 1e-9))
+        .unwrap_or(UNITS[UNITS.len() - 1]);
+    format!("{} {unit}", significant(value / scale, 7))
+}
+
+/// A frequency as a SPICE card writes it: `50k`, `1.5meg`.
+fn spice_number(value: Value) -> String {
+    const SUFFIXES: [(Value, &str); 4] = [(1e9, "g"), (1e6, "meg"), (1e3, "k"), (1.0, "")];
+    let (scale, suffix) = SUFFIXES
+        .into_iter()
+        .find(|&(scale, _)| value.abs() >= scale * (1.0 - 1e-9))
+        .unwrap_or((1.0, ""));
+    format!("{}{suffix}", significant(value / scale, 7))
+}
+
+/// `value` to `figures` significant figures, without trailing zeros.
+fn significant(value: Value, figures: i64) -> String {
+    if !value.is_finite() || value == 0.0 {
+        return format!("{value}");
+    }
+    let decimals = usize::try_from(figures - 1 - value.abs().log10().floor() as i64).unwrap_or(0);
+    let text = format!("{value:.decimals$}");
+    if text.contains('.') {
+        text.trim_end_matches('0').trim_end_matches('.').to_owned()
+    } else {
+        text
     }
 }
 
@@ -618,11 +677,12 @@ impl Engine {
         let choice = boundary::choose(&candidate_probes, &recent, period, guard).map_err(
             |busy| match busy {
                 boundary::NoQuietBoundary::Ramping(instance) => Refusal::no_quiet_boundary(
-                    &format!("a transition ramp of Verilog-A instance '{instance}'"),
+                    &format!("Verilog-A instance '{instance}' is ramping through a transition"),
                 ),
-                boundary::NoQuietBoundary::Busy(quantity) => {
-                    Refusal::no_quiet_boundary(provisional.discrete_name(quantity))
-                }
+                boundary::NoQuietBoundary::Busy(quantity) => Refusal::no_quiet_boundary(&format!(
+                    "{} changes state",
+                    provisional.discrete_name(quantity)
+                )),
             },
         )?;
         let boundary_time = candidate_probes[choice.candidate].0;
