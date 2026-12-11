@@ -371,7 +371,7 @@ fn delete_staged_cell(cx: &mut Cx<'_, ProjectFeature>, lib_name: String, cell_na
         match prepare_design_management_removal(cx.model, &lib_name, &cell_name, None) {
             Ok(removal) => removal,
             Err(error) => {
-                cx.wb.prompt(error);
+                cx.model.report_failure("Not deleted", error);
                 return;
             }
         };
@@ -383,7 +383,7 @@ fn delete_staged_cell(cx: &mut Cx<'_, ProjectFeature>, lib_name: String, cell_na
     ) {
         Ok(prepared) => prepared,
         Err(error) => {
-            cx.wb.prompt(error);
+            cx.model.report_failure("Not deleted", error);
             return;
         }
     };
@@ -437,7 +437,7 @@ fn delete_staged_view(
     ) {
         Ok(removal) => removal,
         Err(error) => {
-            cx.wb.prompt(error);
+            cx.model.report_failure("Not deleted", error);
             return;
         }
     };
@@ -450,7 +450,7 @@ fn delete_staged_view(
     ) {
         Ok(prepared) => prepared,
         Err(error) => {
-            cx.wb.prompt(error);
+            cx.model.report_failure("Not deleted", error);
             return;
         }
     };
@@ -527,7 +527,7 @@ fn delete_staged_batch(cx: &mut Cx<'_, ProjectFeature>, targets: Vec<LibraryDele
     ) {
         Ok(prepared) => prepared,
         Err(error) => {
-            cx.wb.prompt(error);
+            cx.model.report_failure("Not deleted", error);
             return;
         }
     };

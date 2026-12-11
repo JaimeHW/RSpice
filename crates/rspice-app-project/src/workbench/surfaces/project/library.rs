@@ -915,6 +915,12 @@ struct Target {
     view: Option<(CellViewRef, ViewType, bool)>,
     /// Some library can take a copy.
     writable_library_available: bool,
+    /// Some library other than the cell's can take it.
+    move_destination_available: bool,
+    /// The cell has a view to open.
+    cell_has_view: bool,
+    /// The project is open read-only, so nothing in it can be deleted.
+    project_read_only: bool,
     /// Why the cell cannot become the project top, if it cannot.
     top_refusal: Option<String>,
     /// The cells the Cell column has chosen, `cell` first: more than one
@@ -941,6 +947,15 @@ impl Target {
         };
         let browser = &state.library_browser;
         Self {
+            move_destination_available: cell.as_ref().is_some_and(|(library, _, _)| {
+                manager
+                    .libraries_by_key()
+                    .any(|(_, other)| !other.read_only && other.name != *library)
+            }),
+            cell_has_view: cell
+                .as_ref()
+                .is_some_and(|(library, cell, _)| default_view(model, library, cell).is_some()),
+            project_read_only: model.safe_mode.project_read_only(),
             top_refusal: cell
                 .as_ref()
                 .and_then(|(library, cell, _)| project_top_refusal(model, library, cell)),
@@ -970,7 +985,27 @@ impl Target {
             .as_ref()
             .is_some_and(|(_, _, read_only)| *read_only)
     }
+
+    /// Why Delete cannot remove what the menu names: the project is open
+    /// read-only, or the library is, which `library_read_only` says.
+    const fn delete_blocker(
+        &self,
+        read_only: bool,
+        library_read_only: &'static str,
+    ) -> Option<&'static str> {
+        if self.project_read_only {
+            Some(PROJECT_READ_ONLY_DELETE)
+        } else if read_only {
+            Some(library_read_only)
+        } else {
+            None
+        }
+    }
 }
+
+/// Why nothing can be deleted from a project open read-only.
+const PROJECT_READ_ONLY_DELETE: &str =
+    "The project is open read-only; library objects cannot be deleted.";
 
 /// One item of a menu: enabled while `blocker` is `None`, which otherwise
 /// says why it is not. Returns whether it was taken, and closes the menu.
@@ -992,7 +1027,11 @@ fn cell_items(ui: &mut Ui, target: &Target) -> Option<LibraryIntent> {
     let (library, cell, _) = target.cell.clone()?;
     let read_only = target.read_only();
     let mut intent = None;
-    if menu_item(ui, "Open", None) {
+    if menu_item(
+        ui,
+        "Open",
+        (!target.cell_has_view).then_some("The cell has no view to open."),
+    ) {
         intent = Some(LibraryIntent::OpenCell {
             library: library.clone(),
             cell: cell.clone(),
@@ -1030,11 +1069,13 @@ fn cell_items(ui: &mut Ui, target: &Target) -> Option<LibraryIntent> {
             cell: cell.clone(),
         });
     }
-    if menu_item(
-        ui,
-        "Move cell\u{2026}",
-        read_only.then_some("The library is read-only; its cells cannot be moved."),
-    ) {
+    let move_blocker = if read_only {
+        Some("The library is read-only; its cells cannot be moved.")
+    } else {
+        (!target.move_destination_available)
+            .then_some("No other writable library can take the cell.")
+    };
+    if menu_item(ui, "Move cell\u{2026}", move_blocker) {
         intent = Some(LibraryIntent::MoveCell {
             library: library.clone(),
             cell: cell.clone(),
@@ -1067,7 +1108,10 @@ fn cell_items(ui: &mut Ui, target: &Target) -> Option<LibraryIntent> {
     if menu_item(
         ui,
         &label,
-        read_only.then_some("The library is read-only; its cells cannot be deleted."),
+        target.delete_blocker(
+            read_only,
+            "The library is read-only; its cells cannot be deleted.",
+        ),
     ) {
         intent = deletion_intent(&library, None, &target.cells_chosen);
     }
@@ -1123,7 +1167,10 @@ fn view_items(ui: &mut Ui, model: &Model, target: &Target) -> Option<LibraryInte
     if menu_item(
         ui,
         &label,
-        read_only.then_some("The library is read-only; its views cannot be deleted."),
+        target.delete_blocker(
+            read_only,
+            "The library is read-only; its views cannot be deleted.",
+        ),
     ) {
         intent = deletion_intent(
             &reference.library,
@@ -1270,11 +1317,12 @@ fn library_items(
     // its files are its folder's.
     if !referenced {
         ui.separator();
-        if menu_item(
-            ui,
-            "Delete library\u{2026}",
-            read_only.then_some("The library is read-only; it cannot be deleted."),
-        ) {
+        let blocker = if model.safe_mode.project_read_only() {
+            Some(PROJECT_READ_ONLY_DELETE)
+        } else {
+            read_only.then_some("The library is read-only; it cannot be deleted.")
+        };
+        if menu_item(ui, "Delete library\u{2026}", blocker) {
             intent = Some(LibraryIntent::DeleteLibrary(library));
         }
     }
@@ -1448,7 +1496,9 @@ pub fn apply_library_intent(ctx: &Context, cx: &mut Cx<'_, ProjectFeature>, inte
                     }
                     cx.state.copy_cell_target_library = target;
                 }
-                Err(error) => cx.wb.prompt(error),
+                // A drop has no target to grey while it is dragged, so a
+                // refused one is said where the reader let go.
+                Err(error) => cx.model.report_failure("Not copied", error),
             }
         }
         LibraryIntent::CopyModelInto {
@@ -1463,7 +1513,7 @@ pub fn apply_library_intent(ctx: &Context, cx: &mut Cx<'_, ProjectFeature>, inte
             };
             match opened {
                 Ok(()) => cx.state.copy_cell_target_library = target,
-                Err(error) => cx.wb.prompt(error),
+                Err(error) => cx.model.report_failure("Not copied", error),
             }
         }
         LibraryIntent::RenameCell { library, cell } => {

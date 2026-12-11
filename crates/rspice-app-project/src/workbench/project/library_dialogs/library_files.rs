@@ -197,7 +197,12 @@ fn blocker(model: &Model, intent: &LibraryFileIntent) -> Option<Blocker> {
 
 /// Why a library-file command cannot be taken here and now, if it cannot.
 pub fn library_file_blocker(model: &Model, intent: &LibraryFileIntent) -> Option<String> {
-    blocker(model, intent).map(|blocker| blocker.sentence().to_owned())
+    match (blocker(model, intent), intent) {
+        (Some(blocker), _) => Some(blocker.sentence().to_owned()),
+        // What Embed would leave behind is read off the library's files.
+        (None, LibraryFileIntent::Embed(library)) => model.embed_library_refusal(library),
+        (None, _) => None,
+    }
 }
 
 /// The same reason, as the clause a command's refusal is stated in.
@@ -361,7 +366,10 @@ pub fn open_attach(cx: &mut Cx<'_, ProjectFeature>, folder: &Path) {
                 preview,
             });
         }
-        Err(refusal) => cx.wb.prompt(format!("Library not attached: {refusal}")),
+        Err(refusal) => cx.model.report_failure(
+            "Library not attached",
+            format!("Library not attached: {refusal}"),
+        ),
     }
 }
 
@@ -390,7 +398,7 @@ fn announce(
             mutation: None,
             notice,
         }),
-        Err(refusal) => cx.wb.prompt(refusal),
+        Err(refusal) => cx.model.report_failure("Library not changed", refusal),
     }
 }
 
@@ -418,7 +426,7 @@ fn relink(cx: &mut Cx<'_, ProjectFeature>, library: &str, folder: &Path, accept:
             if cx.state.library_files.is_open() {
                 cx.state.library_files.error = Some(refusal);
             } else {
-                cx.wb.prompt(refusal);
+                cx.model.report_failure("Library not relinked", refusal);
             }
         }
     }
@@ -449,7 +457,7 @@ fn finish_embed_from_folder(cx: &mut Cx<'_, ProjectFeature>, result: Result<Stri
                 format!("Embedded a copy of library '{name}' in the project."),
             );
         }
-        Err(refusal) => cx.wb.prompt(refusal),
+        Err(refusal) => cx.model.report_failure("Library not embedded", refusal),
     }
 }
 
@@ -473,7 +481,7 @@ pub fn take_browser_folder(cx: &mut Cx<'_, ProjectFeature>) {
     #[cfg(target_arch = "wasm32")]
     if let Some((purpose, picked)) = browser_folder::take() {
         match (purpose, picked) {
-            (_, Err(refusal)) => cx.wb.prompt(refusal),
+            (_, Err(refusal)) => cx.model.report_failure("Folder not read", refusal),
             (browser_folder::Purpose::Embed, Ok((_, files))) => {
                 let result = cx.model.embed_library_from_files(files);
                 finish_embed_from_folder(cx, result);

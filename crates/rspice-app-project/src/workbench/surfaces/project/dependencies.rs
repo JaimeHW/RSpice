@@ -1067,8 +1067,11 @@ fn edit_include_path(cx: &mut Cx<'_, ProjectFeature>, edit: IncludePathEdit) -> 
             cx.model.record(LogSeverity::Info, LogSource::Studio, done);
             true
         }
+        // Read-only greys the buttons; what the picked folder meets is
+        // found after the picker closes.
         Err(refusal) => {
-            cx.wb.prompt(refusal);
+            cx.model
+                .report_failure("Include folders not changed", refusal);
             false
         }
     }
@@ -1256,9 +1259,10 @@ fn start_model_library_read(
     // name, so every model bound to it still finds it, and each test still
     // reads the sections it chose of it.
     if relink.is_some() && root.file_stem().and_then(|stem| stem.to_str()) != Some(name) {
-        cx.wb.prompt(format!(
-            "Choose a file named '{name}': model library '{name}' is named by its file."
-        ));
+        cx.model.report_failure(
+            "Library not relinked",
+            format!("Choose a file named '{name}': model library '{name}' is named by its file."),
+        );
         return;
     }
     let mut candidate = cx.model.model_library_manager.clone();

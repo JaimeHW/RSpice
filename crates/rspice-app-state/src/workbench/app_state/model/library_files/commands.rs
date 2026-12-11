@@ -253,13 +253,14 @@ impl Model {
         }
     }
 
-    /// Copy every file of the referenced `library` into the project and drop
-    /// the reference. Refused while a file of it could not be read: the copy
-    /// would leave it behind.
-    pub fn embed_library(&mut self, library: &str) -> Result<(), String> {
-        self.require_library_change("Embed in project")?;
+    /// Why [`Self::embed_library`] would refuse to copy `library` in, read
+    /// before it is asked: the project holds it already, it has not been
+    /// read, or a file of it could not be. `None` when only what any
+    /// library change needs could stop it.
+    #[must_use]
+    pub fn embed_library_refusal(&self, library: &str) -> Option<String> {
         let Some(session) = self.library_files.library(library) else {
-            return Err(format!(
+            return Some(format!(
                 "Library '{library}' is held in the project already."
             ));
         };
@@ -267,7 +268,7 @@ impl Model {
             session.load,
             ReferenceLoad::Loaded | ReferenceLoad::ReadForSession(_)
         ) {
-            return Err(format!(
+            return Some(format!(
                 "Library '{library}' has not been read, so there is nothing to copy in. Relink it first."
             ));
         }
@@ -277,11 +278,21 @@ impl Model {
             .filter(|(_, file)| matches!(file.on_disk, OnDisk::Missing(_) | OnDisk::Unreadable(_)))
             .map(|(file, _)| file.to_string())
             .collect::<Vec<_>>();
-        if !left_behind.is_empty() {
-            return Err(format!(
+        (!left_behind.is_empty()).then(|| {
+            format!(
                 "These files of library '{library}' were not read, and a copy would leave them behind: {}.",
                 left_behind.join(", ")
-            ));
+            )
+        })
+    }
+
+    /// Copy every file of the referenced `library` into the project and drop
+    /// the reference. Refused while a file of it could not be read: the copy
+    /// would leave it behind.
+    pub fn embed_library(&mut self, library: &str) -> Result<(), String> {
+        self.require_library_change("Embed in project")?;
+        if let Some(refusal) = self.embed_library_refusal(library) {
+            return Err(refusal);
         }
         self.workspace.save_active_schematic(&self.schematic);
         let before = self.capture_library_place(library);
