@@ -63,6 +63,19 @@ struct TestRename {
     id: SimulationPlanId,
     text: String,
     focus: bool,
+    /// The name last refused here, and why: said under the row while the
+    /// field still holds that name.
+    refused: Option<(String, String)>,
+}
+
+impl TestRename {
+    /// Why the field's name was refused, while it still holds that name.
+    fn refusal(&self) -> Option<String> {
+        self.refused
+            .as_ref()
+            .filter(|(text, _)| *text == self.text)
+            .map(|(_, reason)| reason.clone())
+    }
 }
 
 /// What a check found in one revision of a test.
@@ -349,6 +362,7 @@ pub(crate) fn tests_list(
         // A name about to be typed is scrolled into the list's view: a new
         // test's row is the list's last.
         let naming = renaming.as_ref().is_some_and(|field| field.focus);
+        let refusal = renaming.as_deref().and_then(TestRename::refusal);
         let rename = renaming.map(|field| ListRename {
             text: &mut field.text,
             focus: std::mem::take(&mut field.focus),
@@ -361,7 +375,8 @@ pub(crate) fn tests_list(
             .selected(list.selected.contains(&row.id))
             .problem(problem)
             .busy(matches!(row.run, Some(RunNow::Running(_))))
-            .renaming(rename);
+            .renaming(rename)
+            .rename_refusal(refusal.as_deref());
         if !meta.is_empty() {
             shown = shown.meta(&meta);
         }
@@ -646,6 +661,7 @@ fn apply(ctx: &egui::Context, cx: &mut Cx<'_, SimulateFeature>, action: TestsAct
                         id,
                         text: name,
                         focus: true,
+                        refused: None,
                     });
                 }
                 Err(error) => record_plan_refusal(cx, error),
@@ -679,6 +695,7 @@ fn apply(ctx: &egui::Context, cx: &mut Cx<'_, SimulateFeature>, action: TestsAct
                 id,
                 text,
                 focus: true,
+                refused: None,
             });
         }
         TestsAction::CommitName(id, text) => {
@@ -697,10 +714,19 @@ fn apply(ctx: &egui::Context, cx: &mut Cx<'_, SimulateFeature>, action: TestsAct
                 .stable_analysis_plan()
                 .ok()
                 .map(|plan| plan.id());
+            // A refused name stays in its field, with why under it.
             match cx.model.rename_test(id, text) {
                 Ok(()) if open == Some(id) => invalidate_preflight(cx),
                 Ok(()) => {}
-                Err(error) => record_plan_refusal(cx, error),
+                Err(error) => {
+                    record_plan_refusal(cx, error.clone());
+                    cx.state.tests_list.rename = Some(TestRename {
+                        id,
+                        text: text.to_owned(),
+                        focus: true,
+                        refused: Some((text.to_owned(), super::lifecycle::failure_line(&error))),
+                    });
+                }
             }
         }
         TestsAction::Delete(ids) => delete(cx, &ids),
