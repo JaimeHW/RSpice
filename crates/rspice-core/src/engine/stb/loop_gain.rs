@@ -124,7 +124,16 @@ where
             abort,
         )
     });
-    let (first, second) = (first?, second?);
+    return_ratio(mode_terms(first?, second?, sign)?)
+}
+
+/// Each of Tian's six quantities as the mode quantity `(q1 + sign*q2)/2` of
+/// a pair's two probes.
+fn mode_terms(
+    first: [WideComplex; 6],
+    second: [WideComplex; 6],
+    sign: f64,
+) -> Result<[WideComplex; 6], SimulationError> {
     let one = ScaledValue::new(1.0);
     let half = ScaledValue::new(0.5);
     let signed_half = ScaledValue::new(0.5 * sign);
@@ -138,7 +147,50 @@ where
             .into_iter())?;
         }
     }
-    return_ratio(mode)
+    Ok(mode)
+}
+
+/// One probe's responses to Tian's two injections, read off its own
+/// unknowns: its + terminal, its - terminal and its branch current, under
+/// the voltage injection and under the current injection.
+pub(in crate::engine) struct ProbeResponses {
+    pub voltage: [Complex64; 3],
+    pub current: [Complex64; 3],
+}
+
+impl ProbeResponses {
+    /// Tian's six quantities when the probe is driven with `drive`. With no
+    /// row of a solved system to recover `1 - i2` from, `e` is the drive
+    /// less the probe current.
+    fn terms(&self, drive: f64) -> [WideComplex; 6] {
+        let [positive, negative, branch] = self.voltage;
+        let [c, _, d] = self.current;
+        [
+            wide(positive),
+            wide(-negative),
+            wide(branch),
+            wide(c),
+            wide(d),
+            wide(Complex64::new(drive, 0.0) - d),
+        ]
+    }
+}
+
+/// The loop gain from a probe's responses where the solved system has no
+/// row at hand, as around an event orbit, whose system is the period's
+/// recurrence: one probe, or a pair whose second probe is driven with `sign`
+/// as [`extract_pair`] drives it. The responses come from a read whose own
+/// discretization error is far above the rounding `1 - i2` adds.
+pub(in crate::engine) fn extract_responses(
+    first: &ProbeResponses,
+    second: Option<(&ProbeResponses, f64)>,
+) -> Result<Complex64, SimulationError> {
+    match second {
+        None => return_ratio(first.terms(1.0)),
+        Some((second, sign)) => {
+            return_ratio(mode_terms(first.terms(1.0), second.terms(sign), sign)?)
+        }
+    }
 }
 
 /// Tian's six quantities at one probe: `a = v1`, `x = 1 - v1`, `b = i1`,

@@ -555,6 +555,23 @@ pub(super) struct StbEvidence {
     pub warnings: Vec<String>,
 }
 
+/// Capability named on a periodic loop gain for why it carries no circuit
+/// poles.
+const PERIODIC_POLES_CAPABILITY: &str = "analysis.stb.periodic_circuit_poles";
+
+/// Why a loop gain around a periodic steady state, smooth or switched,
+/// carries no circuit poles.
+pub(super) fn periodic_circuit_poles() -> CircuitPoleEvidence {
+    CircuitPoleEvidence::Unavailable {
+        cause: CircuitPoleFailure::Unsupported {
+            capability: PERIODIC_POLES_CAPABILITY.to_string(),
+            detail: "A periodically pumped loop has Floquet multipliers rather than poles, so \
+                     the operating point's poles would not describe it."
+                .to_string(),
+        },
+    }
+}
+
 /// A loop probe resolved against a built circuit: its voltage source's index
 /// and its + and - terminal nodes, both circuit nodes.
 #[derive(Debug, Clone, Copy)]

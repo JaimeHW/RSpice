@@ -1532,7 +1532,8 @@ fn event_shooting_meets_qspice_on_a_tight_tolerance_discontinuous_boost() {
 
 /// A voltage-mode buck under its own loop: a transconductance error amplifier
 /// drives the switch's control from the output, so the line moves the switch
-/// edge through the loop.
+/// edge through the loop. `Vprobe` breaks the loop between the output and the
+/// divider, a 0 V source a loop-gain measurement takes as its probe.
 const CLOSED_LOOP_BUCK: &str = "closed-loop buck
 Vin in 0 12
 Vramp ramp 0 PULSE(0 1 0 9.99u 10n 0 10u)
@@ -1557,14 +1558,20 @@ Csn z 0 1n
 .end
 ";
 
-/// The closed-loop buck's line-to-V(out) transfer is QSPICE's: a 50 mV sine
-/// on Vin, both signs, 1 ns maximum step, Fourier integrators after 6 ms.
+/// The closed-loop buck's orbit. The reference ramps for 200 µs, so the
+/// orbit is stabilized past that.
+fn closed_loop_buck(engine: &Engine) -> (Netlist, crate::engine::PssOperatingPoint) {
+    let netlist = Netlist::parse(CLOSED_LOOP_BUCK).expect("the closed loop parses");
+    let point = converter_orbit(engine, &netlist, 300.0e-6);
+    (netlist, point)
+}
+
+/// QSPICE's line-to-V(out) transfer of the closed-loop buck: a 50 mV sine on
+/// Vin, both signs, 1 ns maximum step, Fourier integrators after 6 ms.
 #[test]
 fn event_pac_meets_qspice_on_a_closed_loop_bucks_line_transfer() {
-    let netlist = Netlist::parse(CLOSED_LOOP_BUCK).expect("the closed loop parses");
     let engine = Engine::new(SimulationConfig::default());
-    // The reference ramps for 200 µs, so the orbit is stabilized past that.
-    let point = converter_orbit(&engine, &netlist, 300.0e-6);
+    let (netlist, point) = closed_loop_buck(&engine);
     let line = converter_pac(&engine, &netlist, &point, "Vin");
     assert_transfers(
         "closed-loop buck line",
@@ -1572,6 +1579,91 @@ fn event_pac_meets_qspice_on_a_closed_loop_bucks_line_transfer() {
         [(-9.713, 42.17), (-36.562, -167.93)],
         (0.03, 0.4),
     );
+}
+
+/// QSPICE's loop gain of the closed-loop buck at Vprobe, `(Hz, dB, degrees)`:
+/// Vprobe a sine of 20 mV (50 mV from 10 kHz up), both signs, 1 ns maximum
+/// step, Fourier integrators over whole periods after 6 ms of settling, and
+/// `T = −V(out)/V(outp)`. The same measurement at 5 mV gave −20.567 dB /
+/// 136.96° at 10 kHz, −38.385 / 106.90 at 20 kHz and −55.660 / 103.23 at
+/// 40 kHz: from 10 kHz up the reference's own noise floor is decibels wide.
+const CLOSED_LOOP_GAIN: [(Value, Value, Value); 8] = [
+    (200.0, 13.691, -90.79),
+    (1.0e3, -0.158, -94.28),
+    (1.25e3, -2.024, -95.45),
+    (2.5e3, -7.375, -101.92),
+    (4.0e3, -9.969, -112.75),
+    (10.0e3, -21.759, 131.91),
+    (20.0e3, -43.043, 105.87),
+    (40.0e3, -61.835, 101.72),
+];
+
+/// `result`'s loop gain at each reference frequency it swept, against
+/// QSPICE's: within 0.2 dB and 0.6° up to 10 kHz, and above it within the
+/// reference's own noise floor, which the 20 mV and 5 mV references put
+/// decibels apart.
+fn assert_loop_gains(result: &crate::engine::StbAnalysisResult) {
+    let mut compared = 0;
+    for &(frequency, gain, phase) in &CLOSED_LOOP_GAIN {
+        let Some(index) = result
+            .frequencies
+            .iter()
+            .position(|f| (f - frequency).abs() <= 1.0e-9 * frequency)
+        else {
+            continue;
+        };
+        let (decibels, degrees) = if frequency <= 10.0e3 {
+            (0.2, 0.6)
+        } else {
+            (0.5, 2.0)
+        };
+        let got = result.loop_gains[index];
+        let (got_gain, got_phase) = (20.0 * got.norm().log10(), got.arg().to_degrees());
+        let off_gain = got_gain - gain;
+        let off_phase = (got_phase - phase + 540.0).rem_euclid(360.0) - 180.0;
+        eprintln!(
+            "closed-loop buck loop gain {frequency} Hz: {got_gain:.3} dB {got_phase:.2}° against \
+             QSPICE {gain:.3} dB {phase:.2}° ({off_gain:+.4} dB, {off_phase:+.3}°)"
+        );
+        assert!(
+            off_gain.abs() <= decibels && off_phase.abs() <= degrees,
+            "loop gain at {frequency} Hz: {off_gain:+.4} dB, {off_phase:+.3}° from QSPICE"
+        );
+        compared += 1;
+    }
+    assert_eq!(compared, 5, "the sweep holds five reference frequencies");
+}
+
+/// `.STB FROM=PSS` measures the closed-loop buck's loop gain through the
+/// switch's moving edge, to QSPICE's, with its crossover and phase margin:
+/// interpolated on QSPICE's 1 kHz and 1.25 kHz points, 981 Hz and 85.82°.
+/// Two points an octave from 625 Hz hold QSPICE's 1.25, 2.5, 10, 20 and
+/// 40 kHz.
+#[test]
+fn event_stb_meets_qspice_on_a_closed_loop_bucks_loop_gain() {
+    let engine = Engine::new(SimulationConfig::default());
+    let (netlist, point) = closed_loop_buck(&engine);
+    let mut config = crate::analysis::stb::StbConfig::new()
+        .with_sweep(625.0, 40.0e3, 2)
+        .with_sweep_type(crate::analysis::stb::StbSweepType::Octave)
+        .with_probe("Vprobe");
+    config.carrier = crate::netlist::StbCarrier::Shooting;
+    let stb = engine
+        .run_stb_from_pss_with_abort(&netlist, config, &point, &NoAbort)
+        .expect("STB runs on the converter's orbit");
+    assert_loop_gains(&stb);
+    let phase_margin = stb
+        .result
+        .margins
+        .phase_margin
+        .expect("the loop crosses unity");
+    let (crossover, margin) = (phase_margin.frequency, phase_margin.value);
+    eprintln!("closed-loop buck crossover {crossover:.2} Hz, phase margin {margin:.3}°");
+    assert!(
+        (crossover / 981.0 - 1.0).abs() <= 0.02,
+        "crossover {crossover} Hz"
+    );
+    assert!((margin - 85.82).abs() <= 0.6, "phase margin {margin}°");
 }
 
 /// PXF reads its transfer from the PAC solve, so it inherits the moving edge:

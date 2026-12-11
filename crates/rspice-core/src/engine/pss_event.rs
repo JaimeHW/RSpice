@@ -26,6 +26,8 @@
 //! - [`forced`]: the orbit's periodic response to a small-signal input on
 //!   the period map's recurrence, which moves each switch's instant with it.
 //! - [`pnoise`]: PNOISE on the orbit, by the transposed recurrence.
+//! - [`stb`]: `.STB FROM=PSS`, the loop gain at a probe, on the forced
+//!   recurrence.
 //! - [`monodromy`]: the linearized period's map, reduced once for every
 //!   frequency's periodicity solve.
 //! - [`variational`]: the period map's exact Jacobian, by the variational
@@ -39,6 +41,7 @@ mod monodromy;
 mod newton;
 mod pac;
 mod pnoise;
+mod stb;
 mod variational;
 
 use crate::abort_signal::AbortSignal;

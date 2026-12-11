@@ -25,15 +25,13 @@ use super::*;
 use crate::analysis::HbError as AnalysisHbError;
 use crate::analysis::harmonic_balance::{PeriodicAcExcitation, PeriodicSidebandWindow};
 use crate::analysis::pac::{PacConfig, PacSweepType};
-use crate::analysis::stb::{CircuitPoleEvidence, CircuitPoleFailure, StbConfig};
+use crate::analysis::stb::StbConfig;
 use crate::engine::StbAnalysisResult;
 use crate::engine::progress::StudyProgress;
 use crate::engine::stb::{
-    ResolvedProbe, StbEvidence, StbSweep, loop_gain, resolve_stb_pair, resolve_stb_probe,
+    ResolvedProbe, StbEvidence, StbSweep, loop_gain, periodic_circuit_poles, resolve_stb_pair,
+    resolve_stb_probe,
 };
-
-/// Capability named on the result for why it carries no circuit poles.
-const PERIODIC_POLES_CAPABILITY: &str = "analysis.stb.periodic_circuit_poles";
 
 /// One probe in the periodic system: its + and - terminals as node unknowns
 /// and its branch as an index among the periodic MNA branches.
@@ -96,10 +94,11 @@ impl Engine {
     /// The same loop gain around a retained shooting steady state, the one
     /// the `.PSS` before a `FROM=PSS` card solved.
     ///
-    /// The shooting state is projected onto the same spectral basis and
-    /// solved by the same system, so agreement between the two says the two
-    /// steady states carry the loop alike. An orbit event shooting solved is
-    /// refused.
+    /// A smooth orbit is projected onto the same spectral basis and solved
+    /// by the same system, so agreement between the two says the two steady
+    /// states carry the loop alike. An orbit event shooting solved, whose
+    /// switches change inside the period, is measured on the period's own
+    /// recurrence, which moves each switch's instant with the injections.
     pub fn run_stb_from_pss_with_abort(
         &self,
         netlist: &Netlist,
@@ -111,6 +110,12 @@ impl Engine {
             return Err(SimulationError::Aborted);
         }
         let engine = self.resolved_for_netlist(netlist);
+        if operating_point.is_event_orbit()
+            && let Some(result) =
+                engine.run_event_stb(netlist, config.clone(), operating_point, abort)?
+        {
+            return Ok(result);
+        }
         engine.run_periodic_stb(
             netlist,
             config,
@@ -275,14 +280,7 @@ impl Engine {
                 retained_result_values,
             },
             StbEvidence {
-                circuit_poles: CircuitPoleEvidence::Unavailable {
-                    cause: CircuitPoleFailure::Unsupported {
-                        capability: PERIODIC_POLES_CAPABILITY.to_string(),
-                        detail: "A periodically pumped loop has Floquet multipliers rather than \
-                                 poles, so the operating point's poles would not describe it."
-                            .to_string(),
-                    },
-                },
+                circuit_poles: periodic_circuit_poles(),
                 dc_loop_gain,
                 warnings,
             },
