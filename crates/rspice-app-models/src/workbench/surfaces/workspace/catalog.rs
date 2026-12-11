@@ -209,6 +209,7 @@ pub fn revision(model: &Model) -> u64 {
         library.models.len().hash(&mut hasher);
         library.subcircuits.len().hash(&mut hasher);
         library.root_path.hash(&mut hasher);
+        model.sections_read(library).hash(&mut hasher);
     }
     model.workspace.content.project.path.hash(&mut hasher);
     let components = &model.schematic.document().components;
@@ -248,7 +249,9 @@ pub fn build(model: &Model) -> Catalog {
     for (index, library) in libraries.iter().enumerate() {
         let key = SourceKey::File(library.name.clone());
         let name = file_name(library);
-        let mut parts = library_parts(library, &key, &name);
+        // The sections the open test reads of the file, as a run reads them.
+        let read = model.sections_read(library);
+        let mut parts = library_parts(library, &key, &name, &read);
         for part in &mut parts {
             let upper = part.name.to_ascii_uppercase();
             definitions
@@ -270,7 +273,7 @@ pub fn build(model: &Model) -> Catalog {
             .find(|content| Some(&content.path) == library.root_path.as_ref())
             .map(|content| String::from_utf8_lossy(&content.bytes).into_owned())
             .unwrap_or_default();
-        let sections = sections_of(&root_text, library.first_section().as_deref());
+        let sections = sections_of(&root_text, &read);
         let about = header_of(&root_text);
         // A file that reads its own sections through `.lib` includes nothing.
         let root_name = library.root_path.as_ref().and_then(|path| path.file_name());
@@ -430,7 +433,12 @@ fn status(library: &ModelLibrary) -> FileStatus {
 
 /// Every card and subcircuit a library holds, top-level cards first, then
 /// each section's, then its subcircuits.
-fn library_parts(library: &ModelLibrary, key: &SourceKey, source_name: &str) -> Vec<PartRow> {
+fn library_parts(
+    library: &ModelLibrary,
+    key: &SourceKey,
+    source_name: &str,
+    read: &[String],
+) -> Vec<PartRow> {
     let texts = library
         .source_contents
         .iter()
@@ -468,7 +476,7 @@ fn library_parts(library: &ModelLibrary, key: &SourceKey, source_name: &str) -> 
     }
     // A card outside every section first, then one in a section a run
     // reads, so a part shows the copy the project's corner reads.
-    let run = sections_run(library);
+    let run = sections_run(library, read);
     let order = |section: &Option<String>| match section {
         None => 0,
         Some(name) if run.iter().any(|known| known.eq_ignore_ascii_case(name)) => 1,
@@ -823,18 +831,24 @@ fn reach(held: &[Held], section: Option<&str>) -> Vec<String> {
     reached
 }
 
-/// The sections a run reads from `library`: the one it runs and every
-/// section that one reads in turn, by name, from the file's own text.
-pub(crate) fn sections_run(library: &ModelLibrary) -> Vec<String> {
-    let Some(corner) = library.first_section() else {
-        return Vec::new();
-    };
+/// The sections a run reads from `library` when it reads `read` of it: each
+/// of those and every section they read in turn, by name, from the file's
+/// own text.
+pub(crate) fn sections_run(library: &ModelLibrary, read: &[String]) -> Vec<String> {
     let held = library
         .source_contents
         .iter()
         .flat_map(|content| held_by_section(&String::from_utf8_lossy(&content.bytes)))
         .collect::<Vec<_>>();
-    reach(&held, Some(&corner))
+    let mut run: Vec<String> = Vec::new();
+    for section in read {
+        for reached in reach(&held, Some(section)) {
+            if !run.iter().any(|known| known.eq_ignore_ascii_case(&reached)) {
+                run.push(reached);
+            }
+        }
+    }
+    run
 }
 
 /// `names` with each device's size bins counted once, by the device.
@@ -850,13 +864,13 @@ fn distinct_parts(names: &[String]) -> Vec<String> {
 
 /// The `.lib` sections `text` defines: the one runs read first, then those
 /// that read others (a foundry's corners), then the rest, each by name.
-fn sections_of(text: &str, chosen: Option<&str>) -> Vec<Section> {
+fn sections_of(text: &str, read: &[String]) -> Vec<Section> {
     let mut sections = held_by_section(text)
         .into_iter()
         .filter_map(|held| {
             let name = held.section?;
             Some(Section {
-                read: chosen.is_some_and(|chosen| chosen.eq_ignore_ascii_case(&name)),
+                read: read.iter().any(|read| read.eq_ignore_ascii_case(&name)),
                 parts: distinct_parts(&held.names).len(),
                 reads: held.reads,
                 name,

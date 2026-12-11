@@ -90,7 +90,8 @@ fn card_of<'a>(
     sections.sort_by_key(|(section, _)| (Some(section.as_str()) != chosen, section.as_str()));
     // A foundry's corner reads its devices' sections in turn, with the
     // parameters they share: a deck reads the corner, as a run does.
-    let run = super::super::workspace::catalog::sections_run(library);
+    let run =
+        super::super::workspace::catalog::sections_run(library, &Vec::from_iter(first.clone()));
     if let Some(chosen) = chosen
         && let Some((_, cards)) = sections
             .iter()
