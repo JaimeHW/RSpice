@@ -530,16 +530,34 @@ impl ModelLibrary {
 
     /// The section a test that says nothing of the file reads, as adding
     /// the file chooses it: the one named `typical`, `tt`, `tm` or `nom`, in
-    /// that order, spelled as the file spells it. `None` where the file has
-    /// none of them, and then a run asks for a section to be chosen.
+    /// that order, spelled as the file spells it; otherwise the one section
+    /// whose name ends in one of them or in `typ`, as IHP's corner files
+    /// name theirs `mos_tt` and `cap_typ`. `None` where the file has none of
+    /// them, or several, and then a run asks for a section to be chosen.
     #[must_use]
     pub fn typical_section(&self) -> Option<String> {
-        TYPICAL_SECTIONS.iter().find_map(|typical| {
-            self.corners
-                .keys()
-                .find(|corner| corner.eq_ignore_ascii_case(typical))
-                .cloned()
-        })
+        TYPICAL_SECTIONS
+            .iter()
+            .find_map(|typical| {
+                self.corners
+                    .keys()
+                    .find(|corner| corner.eq_ignore_ascii_case(typical))
+                    .cloned()
+            })
+            .or_else(|| {
+                let mut typical = self.corners.keys().filter(|corner| {
+                    corner.rsplit_once('_').is_some_and(|(_, last)| {
+                        TYPICAL_SECTIONS
+                            .iter()
+                            .chain(&["typ"])
+                            .any(|name| last.eq_ignore_ascii_case(name))
+                    })
+                });
+                match (typical.next(), typical.next()) {
+                    (Some(only), None) => Some(only.clone()),
+                    _ => None,
+                }
+            })
     }
 
     /// The definitions a test reading the sections `sections` of the file
@@ -660,6 +678,32 @@ mod tests {
             sealed_model_sources("deck\n.end\n").is_empty(),
             "a deck with no sealed block names no model source"
         );
+    }
+
+    #[test]
+    fn a_files_typical_section_is_named_typical_or_is_its_one_section_ending_so() {
+        let file = |sections: &[&str]| {
+            let mut library = ModelLibrary::new("kit");
+            for section in sections {
+                library
+                    .corners
+                    .insert((*section).to_owned(), ProcessCorner::new(*section));
+            }
+            library.typical_section()
+        };
+        assert_eq!(file(&["ff", "TT", "ss"]).as_deref(), Some("TT"));
+        // IHP's corner files: one section ends in `_tt` or `_typ`.
+        assert_eq!(
+            file(&["mos_tt", "mos_tt_mismatch", "mos_tt_stat", "mos_ss", "mos_ff"]).as_deref(),
+            Some("mos_tt")
+        );
+        assert_eq!(
+            file(&["cap_typ", "cap_typ_stat", "cap_bcs", "cap_wcs"]).as_deref(),
+            Some("cap_typ")
+        );
+        // Two such sections say nothing of which is meant.
+        assert_eq!(file(&["mos_tt", "dio_tt", "mos_ss"]), None);
+        assert_eq!(file(&["fast", "slow"]), None);
     }
 
     #[test]
