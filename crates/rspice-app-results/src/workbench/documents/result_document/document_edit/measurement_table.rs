@@ -508,21 +508,35 @@ pub fn measurements_page(ui: &mut Ui, state: &mut ResultsParts<'_>) -> bool {
             && let Err(error) = transact(state, view, edits)
         {
             match typed {
-                // The words typed stay in their cell, with why beside it.
+                // The words typed stay in their cell, with why beside it;
+                // the store's own account of why is the Console's.
                 Some(typed) => {
+                    state.record(
+                        crate::diagnostics::LogSeverity::Error,
+                        crate::diagnostics::LogSource::Studio,
+                        format!("The Measurements table did not keep what was typed: {error}"),
+                    );
                     let refused = CellDraft {
                         focus: true,
-                        refused: Some((typed.text.clone(), error)),
+                        refused: Some((typed.text.clone(), CELL_NOT_KEPT.to_owned())),
                         ..typed
                     };
                     ui.data_mut(|data| data.insert_temp(cell_draft_id(), refused));
                 }
-                None => state.report_failure("Measurement not changed", error),
+                None => state.report_failure_with_cause(
+                    "Measurement not changed",
+                    "Results could not keep this change to the Measurements table, so it is as \
+                     it was.",
+                    &error,
+                ),
             }
         }
     }
     true
 }
+
+/// What a cell says when the table did not keep what was typed in it.
+const CELL_NOT_KEPT: &str = "The table could not keep this; the Console says why.";
 
 /// The view's edits for what the reader asked.
 fn edits_for(state: ResultsReads<'_>, view: ResultDocumentId, asked: Asked) -> Vec<DocumentEdit> {

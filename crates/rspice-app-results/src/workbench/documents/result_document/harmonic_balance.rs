@@ -53,9 +53,10 @@ fn keep_settings(state: &mut ResultsParts<'_>, settings: CoefficientSettings) {
         settings: (settings != CoefficientSettings::default()).then_some(settings),
     };
     if let Err(error) = view_edits::apply(state, pane.document_id, revision, vec![edit]) {
-        state.report_failure(
+        state.report_failure_with_cause(
             "Change not kept",
-            format!("The view did not keep it: {error}"),
+            "Results could not keep this change to the harmonics, so the sheet is as it was.",
+            &error.to_string(),
         );
     }
 }

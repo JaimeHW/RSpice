@@ -549,7 +549,11 @@ fn answered(state: &mut ResultsParts<'_>, request: &Request, answer: worker::Ans
         ) {
             state.results.dialog_failure = Some(error);
         } else {
-            state.report_failure("Comparison not made", error);
+            state.report_failure_with_cause(
+                "Comparison not made",
+                "Results could not make the comparison, so the document is as it was.",
+                &error,
+            );
         }
     }
 }

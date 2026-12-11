@@ -965,9 +965,12 @@ pub(crate) fn toggle_source_visibility(
                 *revision,
                 vec![edit],
             ) {
-                state.report_failure(
+                state.report_failure_with_cause(
                     format!("{name} not plotted"),
-                    format!("The active pane did not keep it: {error}"),
+                    format!(
+                        "Results could not plot {name} in the active pane, so it is as it was."
+                    ),
+                    &error.to_string(),
                 );
                 return;
             }
@@ -997,9 +1000,10 @@ pub(crate) fn toggle_source_visibility(
                     edits,
                 )
             {
-                state.report_failure(
+                state.report_failure_with_cause(
                     "Trace not shown or hidden",
-                    format!("The view did not keep the change: {error}"),
+                    "Results could not keep this change to the traces, so they are as they were.",
+                    &error.to_string(),
                 );
                 return;
             }

@@ -617,7 +617,12 @@ pub(in crate::workbench) fn results(
                                 exact.len()
                             ),
                         ),
-                        Err(error) => state.report_failure("Data not copied", error),
+                        Err(error) => state.report_failure_with_cause(
+                            "Data not copied",
+                            "Results could not write the selection out as text, so nothing was \
+                             copied.",
+                            &error,
+                        ),
                     }
                     ui.close();
                 }

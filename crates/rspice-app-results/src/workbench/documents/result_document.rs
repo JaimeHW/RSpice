@@ -995,14 +995,35 @@ impl ResultsParts<'_> {
         self.model.report_failure(title, detail);
     }
 
+    /// [`Self::report_failure`] of a change the store refused: the notice
+    /// says `detail`, what was not done in the reader's words, and `cause`,
+    /// the store's own account, goes in the Console line only.
+    pub(crate) fn report_failure_with_cause(
+        &mut self,
+        title: impl Into<String>,
+        detail: impl Into<String>,
+        cause: &str,
+    ) {
+        self.model
+            .report_failure_with_cause(title, detail, Some(cause));
+    }
+
     /// Report a failure met again on every frame until its cause is undone
     /// once while it lasts: a notice when it is first met, or when what it
     /// says changes, and none on the frames after. [`Self::end_failure`]
-    /// after the next success lets it be said again.
-    pub(crate) fn report_lasting_failure(&mut self, title: &'static str, detail: String) {
-        if self.results.lasting_failures.get(title) != Some(&detail) {
-            self.results.lasting_failures.insert(title, detail.clone());
-            self.report_failure(title, detail);
+    /// after the next success lets it be said again. As
+    /// [`Self::report_failure_with_cause`], the notice says `detail` and the
+    /// Console line `cause` too.
+    pub(crate) fn report_lasting_failure(
+        &mut self,
+        title: &'static str,
+        detail: String,
+        cause: String,
+    ) {
+        let said = (detail, cause);
+        if self.results.lasting_failures.get(title) != Some(&said) {
+            self.report_failure_with_cause(title, said.0.clone(), &said.1);
+            self.results.lasting_failures.insert(title, said);
         }
     }
 
@@ -1208,6 +1229,14 @@ pub fn keep_for_next_run(
     true
 }
 
+/// What the notice says when a trace's colour, style or name was not kept.
+pub(crate) const TRACE_LOOK_NOT_KEPT: &str =
+    "Results could not keep this change to the trace, so it is drawn as it was.";
+
+/// What the notice says when a new marker was not made vertical.
+pub(crate) const MARKER_NOT_VERTICAL: &str =
+    "Results could not make the new marker vertical, so it stays a point marker.";
+
 /// Give the trace of `signal` on `analysis`'s strip the colour `color`, or
 /// with `None` its signal's own colour again, on the view that keeps the
 /// strip: the saved document's pane, or the run's working view. The run is
@@ -1351,7 +1380,11 @@ pub fn try_place_marker(
     ) {
         Ok(receipt) => receipt,
         Err(error) => {
-            state.report_failure("Marker not placed", error.to_string());
+            state.report_failure_with_cause(
+                "Marker not placed",
+                "Results could not keep the marker in the view, so none was placed.",
+                &error.to_string(),
+            );
             return Err(MarkerRefusal::Failed);
         }
     };
@@ -1409,7 +1442,11 @@ pub fn remove_marker(state: &mut ResultsParts<'_>, selector: MarkerSelector) {
             ),
         ],
     ) {
-        state.report_failure("Marker not removed", error.to_string());
+        state.report_failure_with_cause(
+            "Marker not removed",
+            "Results could not take the marker out of the view, so it stays.",
+            &error.to_string(),
+        );
         return;
     }
     state
@@ -1478,7 +1515,11 @@ pub fn move_marker(
             },
         ],
     ) {
-        state.report_failure("Marker not moved", error.to_string());
+        state.report_failure_with_cause(
+            "Marker not moved",
+            "Results could not keep the marker's new place, so it stays where it was.",
+            &error.to_string(),
+        );
         return;
     }
     // The overlay follows in the frame the reader moved it.
@@ -2113,10 +2154,10 @@ pub struct ResultsState {
     /// Why a key, a click or a cursor step on the plot did nothing, until the
     /// stack next draws and says it beside its place. Transient.
     pub(crate) pointer_refusal: Option<waves::pointer::RaisedRefusal>,
-    /// The failures said while they last, by title, each with what it said:
-    /// a write refused again on every frame raises one notice, not one a
-    /// frame. Transient.
-    pub(crate) lasting_failures: std::collections::BTreeMap<&'static str, String>,
+    /// The failures said while they last, by title, each with what its
+    /// notice said and why: a write refused again on every frame raises one
+    /// notice, not one a frame. Transient.
+    pub(crate) lasting_failures: std::collections::BTreeMap<&'static str, (String, String)>,
     /// The run whose attributed failure sites are currently marked on the
     /// drawing, if any.
     ///
@@ -3233,13 +3274,17 @@ fn switch_tracking(state: &mut ResultsParts<'_>, document: crate::product::Resul
         } else {
             "Result document is pinned to its current dataset."
         }),
-        Err(error) => state.report_failure(
-            if pinned {
-                "Latest run not followed"
-            } else {
-                "Document not pinned"
-            },
-            error.to_string(),
+        Err(error) if pinned => state.report_failure_with_cause(
+            "Latest run not followed",
+            "The document could not be made to follow the latest test run, so it still reads \
+             its pinned run.",
+            &error.to_string(),
+        ),
+        Err(error) => state.report_failure_with_cause(
+            "Document not pinned",
+            "The document could not be pinned to its run, so it still follows the latest test \
+             run.",
+            &error.to_string(),
         ),
     }
 }

@@ -145,12 +145,16 @@ pub fn edit_note(state: &mut ResultsParts<'_>, edit: NoteEdit) {
             note.note_id,
         ))]),
     };
-    let result = edits.and_then(|edits| {
-        view_edits::apply(state, document_id, revision, edits)
-            .map(|_| ())
-            .map_err(|error| error.to_string())
-    });
-    if let Err(error) = result {
-        state.report_failure("Note not kept", error);
+    match edits {
+        Ok(edits) => {
+            if let Err(error) = view_edits::apply(state, document_id, revision, edits) {
+                state.report_failure_with_cause(
+                    "Note not kept",
+                    "Results could not keep the note in the view, so the note is as it was.",
+                    &error.to_string(),
+                );
+            }
+        }
+        Err(refusal) => state.report_failure("Note not kept", refusal),
     }
 }

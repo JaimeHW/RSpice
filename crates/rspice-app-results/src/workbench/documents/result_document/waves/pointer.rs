@@ -179,7 +179,11 @@ pub(crate) fn act(state: &mut ResultsParts<'_>, action: AtPointer) {
                         "",
                         super::super::MarkerKind::Vertical,
                     ) {
-                        state.report_failure("Marker not made vertical", error);
+                        state.report_failure_with_cause(
+                            "Marker not made vertical",
+                            super::super::MARKER_NOT_VERTICAL,
+                            &error,
+                        );
                     }
                 }
                 AtPointer::DeltaMarker => {

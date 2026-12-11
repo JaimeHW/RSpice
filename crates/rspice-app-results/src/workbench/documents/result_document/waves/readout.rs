@@ -231,7 +231,12 @@ pub(super) fn add_offset_marker(
             by: rspice_results::result_presentation::CrossingLevel(-3.0),
         });
     if let Err(error) = super::super::commit_marker_edit(state, selector, "", kind) {
-        state.report_failure("Offset marker not made", error);
+        state.report_failure_with_cause(
+            "Offset marker not made",
+            "Results could not make the new marker an offset marker, so it stays a plain \
+             marker.",
+            &error,
+        );
         return None;
     }
     super::marker_dialog::open(state, selector);
@@ -388,7 +393,11 @@ fn add_marker(
             "",
             super::super::MarkerKind::Vertical,
         ) {
-            state.report_failure("Marker not made vertical", error);
+            state.report_failure_with_cause(
+                "Marker not made vertical",
+                super::super::MARKER_NOT_VERTICAL,
+                &error,
+            );
         }
     } else {
         super::marker_dialog::open(state, selector);
@@ -525,7 +534,11 @@ pub fn right_panel(ui: &mut Ui, state: &mut ResultsParts<'_>) {
             "Kept {} in the Measurements table",
             kept.expression
         )),
-        Err(error) => state.report_failure("Measurement not kept", error),
+        Err(error) => state.report_failure_with_cause(
+            "Measurement not kept",
+            "Results could not keep the measurement in the Measurements table.",
+            &error,
+        ),
     }
 }
 

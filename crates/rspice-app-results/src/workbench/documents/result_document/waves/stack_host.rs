@@ -361,7 +361,11 @@ fn show_unit_pane_header(
                         &signal,
                         own.with_changes(trace.style, style),
                     ) {
-                        self.state.report_failure("Trace style not changed", error);
+                        self.state.report_failure_with_cause(
+                            "Trace style not changed",
+                            super::super::TRACE_LOOK_NOT_KEPT,
+                            &error,
+                        );
                     }
                 }
                 return;

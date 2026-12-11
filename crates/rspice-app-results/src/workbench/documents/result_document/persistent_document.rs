@@ -1427,7 +1427,10 @@ pub fn capture_pane_presentation(
         // the reader's change is undone: it is said once while it lasts.
         Err(error) => state.report_lasting_failure(
             PANE_VIEW_NOT_KEPT,
-            format!("The document did not keep this pane's view and cursors: {error}"),
+            "The document could not keep this pane's view and cursors, so it keeps them as \
+             they were."
+                .to_owned(),
+            error.to_string(),
         ),
     }
 }

@@ -530,7 +530,12 @@ pub(super) fn show_banner(
     if let Some((previous, dataset_id)) = chosen
         && let Err(error) = repoint(state, document_id, previous, dataset_id)
     {
-        state.report_failure("Run not read", error);
+        state.report_failure_with_cause(
+            "Run not read",
+            "Results could not read the chosen run in this document, so it still reads the run \
+             it read.",
+            &error,
+        );
     }
 }
 

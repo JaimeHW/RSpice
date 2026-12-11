@@ -158,7 +158,11 @@ pub fn plot_expression(panel: &mut CalculatorPanel, state: &mut ResultsParts<'_>
     let added = match added {
         Ok(added) => added,
         Err(error) => {
-            state.report_failure("Expression not plotted", error);
+            state.report_failure_with_cause(
+                "Expression not plotted",
+                "Results could not plot the expression in the view, so the view is as it was.",
+                &error,
+            );
             return;
         }
     };

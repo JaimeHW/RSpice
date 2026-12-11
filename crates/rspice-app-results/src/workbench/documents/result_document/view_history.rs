@@ -243,9 +243,10 @@ fn restore(state: &mut ResultsParts<'_>, sheet: WaveSheet, view: &SheetView) {
     }
     let revision = document.revision();
     if let Err(error) = super::view_edits::apply(state, document_id, revision, edits) {
-        state.report_failure(
+        state.report_failure_with_cause(
             "Earlier view not shown",
-            format!("The view could not go back to it: {error}"),
+            "Results could not go back to the earlier view, so the view is as it was.",
+            &error.to_string(),
         );
     }
 }

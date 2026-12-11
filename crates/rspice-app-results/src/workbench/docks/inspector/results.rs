@@ -301,7 +301,11 @@ fn selected_result_trace(
             selected.source_name(),
             Some(chosen),
         ) {
-            state.report_failure("Trace colour not changed", error);
+            state.report_failure_with_cause(
+                "Trace colour not changed",
+                crate::workbench::documents::result_document::TRACE_LOOK_NOT_KEPT,
+                &error,
+            );
         }
     }
     trace_style_rows(ui, state, selected, &waveform_name);
@@ -764,7 +768,11 @@ fn trace_style_rows(
                 signal,
                 own.with_changes(look.style, style),
             ) {
-                state.report_failure("Trace style not changed", error);
+                state.report_failure_with_cause(
+                    "Trace style not changed",
+                    crate::workbench::documents::result_document::TRACE_LOOK_NOT_KEPT,
+                    &error,
+                );
             }
         }
     }

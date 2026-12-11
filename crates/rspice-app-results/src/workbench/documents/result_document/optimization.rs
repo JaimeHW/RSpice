@@ -323,7 +323,12 @@ fn commit_best(
             Ok(line)
         }
         Err(error) => {
-            state.report_failure("Best candidate not applied", error.clone());
+            state.report_failure_with_cause(
+                "Best candidate not applied",
+                "Results could not apply the best candidate to the test, so its design \
+                 variables are as they were.",
+                &error,
+            );
             Err(error)
         }
     }

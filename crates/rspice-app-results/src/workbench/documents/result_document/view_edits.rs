@@ -131,6 +131,29 @@ pub(crate) enum Step {
     Redo,
 }
 
+/// Why a history step was not taken: in the reader's words, and, when the
+/// store refused the step, its own account, which only the Console line
+/// carries.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct StepRefused {
+    pub(crate) said: String,
+    pub(crate) cause: Option<String>,
+}
+
+impl StepRefused {
+    /// The step `direction` that the store refused, for `cause`.
+    fn by_store(direction: Step, cause: impl std::fmt::Display) -> Self {
+        Self {
+            said: match direction {
+                Step::Undo => "This step can no longer be undone, so nothing changed.",
+                Step::Redo => "This step can no longer be redone, so nothing changed.",
+            }
+            .to_owned(),
+            cause: Some(cause.to_string()),
+        }
+    }
+}
+
 /// Whether an edit is one the reader made, as opposed to navigation or the
 /// view following a run.
 fn is_reader_edit(edit: &DocumentEdit) -> bool {
@@ -256,7 +279,7 @@ pub(crate) fn step(
     state: &mut ResultsParts<'_>,
     document_id: ResultDocumentId,
     direction: Step,
-) -> Result<(), String> {
+) -> Result<(), StepRefused> {
     settle(state, document_id);
     let Some(revision) = state
         .model
@@ -266,7 +289,10 @@ pub(crate) fn step(
         .map(VisualizationDocument::revision)
     else {
         state.results.view_edits.views.remove(&document_id);
-        return Err("The result view is no longer in the project.".to_owned());
+        return Err(StepRefused {
+            said: "The result view is no longer in the project.".to_owned(),
+            cause: None,
+        });
     };
     let Some(history) = state.results.view_edits.views.get_mut(&document_id) else {
         return Ok(());
@@ -288,12 +314,7 @@ pub(crate) fn step(
             super::working_view::still_followed(state, followed, receipt.committed_revision);
             reverse
         }
-        Err(error) => {
-            return Err(match direction {
-                Step::Undo => format!("This step can no longer be undone: {error}"),
-                Step::Redo => format!("This step can no longer be redone: {error}"),
-            });
-        }
+        Err(error) => return Err(StepRefused::by_store(direction, error)),
     };
     let stamp = state.results.view_edits.tick();
     state
@@ -367,14 +388,15 @@ pub(crate) fn step_shown_view(state: &mut ResultsParts<'_>, direction: Step) {
         Some(NextStep::Document) => step_document(state, direction),
         None => return,
     };
-    if let Err(reason) = outcome {
-        state.report_failure(
-            match direction {
-                Step::Undo => "Nothing undone",
-                Step::Redo => "Nothing redone",
-            },
-            reason,
-        );
+    if let Err(refused) = outcome {
+        let title = match direction {
+            Step::Undo => "Nothing undone",
+            Step::Redo => "Nothing redone",
+        };
+        match refused.cause {
+            Some(cause) => state.report_failure_with_cause(title, refused.said, &cause),
+            None => state.report_failure(title, refused.said),
+        }
     }
 }
 
@@ -479,7 +501,7 @@ fn take_out(
 /// reverses it on the other stack, and show the document it leaves in
 /// front. A step that can no longer be taken is dropped and the reason
 /// returned.
-fn step_document(state: &mut ResultsParts<'_>, direction: Step) -> Result<(), String> {
+fn step_document(state: &mut ResultsParts<'_>, direction: Step) -> Result<(), StepRefused> {
     let Some((_, next)) = state
         .results
         .view_edits
@@ -489,10 +511,8 @@ fn step_document(state: &mut ResultsParts<'_>, direction: Step) -> Result<(), St
     else {
         return Ok(());
     };
-    let (reverse, show) = take_document_step(state, next).map_err(|error| match direction {
-        Step::Undo => format!("This step can no longer be undone: {error}"),
-        Step::Redo => format!("This step can no longer be redone: {error}"),
-    })?;
+    let (reverse, show) =
+        take_document_step(state, next).map_err(|error| StepRefused::by_store(direction, error))?;
     let stamp = state.results.view_edits.tick();
     state
         .results
