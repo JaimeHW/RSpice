@@ -133,9 +133,10 @@ impl Engine {
                      measure it."
                 } else {
                     "The loop gain cannot yet be measured around this steady state: a device \
-                     in it keeps a state of its own that the loop cannot be followed through, \
-                     such as a magnetic core, a memristor, a self-heating resistor, a code \
-                     model, a B3SOI transistor or a model compiled from Verilog-A."
+                     in it keeps a state of its own, as a magnetic core, a memristor, a \
+                     self-heating resistor, a code model, a B3SOI transistor or a model \
+                     compiled from Verilog-A does, and the measurement cannot follow the loop \
+                     through that state."
                 }
                 .to_owned(),
                 None,
