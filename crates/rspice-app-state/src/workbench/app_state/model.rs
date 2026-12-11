@@ -20,6 +20,7 @@ mod gesture_hold;
 mod in_place_layout;
 mod library_catalog;
 mod library_files;
+mod model_file_status;
 mod named_sources;
 mod plan_model_files;
 mod plan_outcome;
@@ -50,6 +51,7 @@ pub use library_files::{
     ReferenceStatus, RefreshRow, RelinkOutcome, StatusMark, UnreadLibrary,
     close_views_of_unread_libraries,
 };
+pub use model_file_status::{ModelFileMark, ModelFileState, ModelFileStatus, SharedName};
 pub use plan_model_files::{PlanModelOrigin, PlanModelProblem};
 pub use plan_outcome::AnalysisLifecycleOutcome;
 pub use rspice_project::UnsavedModelEdit;
@@ -151,6 +153,9 @@ pub struct Model {
     /// The section each ticked model file of the open test runs, as last
     /// read, and what it was read from. Runtime only.
     sections_in_effect_memo: sections_in_effect::SectionsInEffectMemo,
+    /// The names each model file shares with another source the open test
+    /// reads, as last read, and what they were read from. Runtime only.
+    shared_names_memo: model_file_status::SharedNamesMemo,
     /// The pin renames each symbol's placed instances have taken since the
     /// symbol was last saved, which Revert to saved on the symbol takes back.
     /// Runtime only: a save of the symbol, or another project replacing this
