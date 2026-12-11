@@ -499,8 +499,16 @@ impl Engine {
         engine.config.locked_time_grid = Some(std::sync::Arc::new(mesh.to_vec()));
         engine.config.locked_time_step_sizes =
             steps.map(|steps| std::sync::Arc::new(steps.to_vec()));
+        // The segment's waveform is the engine's own, read by index for every
+        // node and branch: it records them all, whatever the deck prints,
+        // saves or measures, and writes none of the deck's files.
+        let mut recorded = netlist.clone();
+        recorded.saves = Default::default();
+        recorded.output_requests.clear();
+        recorded.measurements.clear();
+        recorded.wave_files.clear();
         let (result, _, _) = engine.run_tran_resolved_with_resume(
-            netlist,
+            &recorded,
             netlist,
             TransientRunWindow {
                 tstop,

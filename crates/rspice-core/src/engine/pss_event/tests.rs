@@ -2534,3 +2534,35 @@ l1 x 0 10u
         );
     }
 }
+
+/// The orbit's waveform is the engine's own: a deck that saves and prints
+/// one node still has every node and branch of its orbit, each sampled at
+/// every orbit time.
+#[test]
+fn event_shooting_keeps_the_whole_orbit_whatever_the_deck_prints() {
+    let deck = "switched rl that prints one node
+vdd in 0 dc 1
+vclk clk 0 pulse(0 1 0 1n 1n 499n 1u)
+s1 in x clk 0 sw1
+rf x 0 10
+l1 x 0 10u
+.model sw1 sw vt=0.5 vh=0 ron=10 roff=1e12
+.save v(x)
+.print pss v(x)
+.end
+";
+    let netlist = Netlist::parse(deck).expect("the printing switched RL parses");
+    let pss = Engine::new(SimulationConfig::default())
+        .run_pss(&netlist, PssConfig::new(1.0e6).with_tstab(20.0e-6))
+        .expect("the orbit is solved whatever the deck prints");
+    let result = &pss.result;
+    assert!(!result.time.is_empty());
+    assert!(
+        !result.branch_waveforms.is_empty(),
+        "{:?}",
+        result.branch_names
+    );
+    for waveform in result.waveforms.iter().chain(&result.branch_waveforms) {
+        assert_eq!(waveform.values.len(), result.time.len());
+    }
+}
