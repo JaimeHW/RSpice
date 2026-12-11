@@ -55,16 +55,17 @@ struct EventLoop {
 }
 
 impl Engine {
-    /// `.STB FROM=PSS` around an orbit event shooting solved; `None` where
+    /// `.STB FROM=PSS` around an orbit event shooting solved. Refused where
     /// the period's recurrence is not the period map's derivative (the Xyce
-    /// dialect, a device whose state a step does not take from its start).
+    /// dialect, a device whose state a step does not take from its start) and
+    /// where a Verilog-A instance's operator around its events is not formed.
     pub(in crate::engine) fn run_event_stb(
         &self,
         netlist: &Netlist,
         config: StbConfig,
         operating_point: &PssOperatingPoint,
         abort: &dyn AbortSignal,
-    ) -> Result<Option<StbAnalysisResult>, SimulationError> {
+    ) -> Result<StbAnalysisResult, SimulationError> {
         operating_point.authenticate_event_orbit_for_reuse(
             netlist,
             &self.config,
@@ -85,16 +86,28 @@ impl Engine {
             return Err(small_signal_refusal(
                 AnalysisKind::Stb,
                 EVENT_CARRIER,
-                format!(
-                    "STB cannot reproduce the event orbit: its coordinates at the reproduced \
-                     boundary are {:?}, the retained orbit's {:?}",
-                    prepared.basis.names(),
-                    operating_point.shooting_state_basis()
-                ),
+                "The loop gain cannot use the PSS result: the circuit rebuilt to measure it has \
+                 different state variables from the circuit the PSS solved. Run the PSS again, \
+                 then the loop-gain analysis."
+                    .to_owned(),
                 None,
             ));
         }
         let circuit = &prepared.image.circuit;
+        #[cfg(feature = "veriloga")]
+        if let Some(device) = circuit.veriloga_devices().iter().next() {
+            let instance = device.name.to_string();
+            return Err(small_signal_refusal(
+                AnalysisKind::Stb,
+                EVENT_CARRIER,
+                format!(
+                    "The loop gain cannot yet be measured through Verilog-A instance \
+                     '{instance}' around a steady state in which switches change. Put a \
+                     built-in device model in its place to measure it."
+                ),
+                Some(&instance),
+            ));
+        }
         let system = EventLoop::new(
             circuit,
             resolve_stb_probe(circuit, &probe_name)?,
@@ -111,7 +124,22 @@ impl Engine {
             AnalysisKind::Stb,
         )?;
         if !orbit.admits_variational(&start) {
-            return Ok(None);
+            return Err(small_signal_refusal(
+                AnalysisKind::Stb,
+                EVENT_CARRIER,
+                if self.config.spice_dialect == crate::SpiceDialect::Xyce {
+                    "The loop gain cannot be measured under the Xyce dialect around a steady \
+                     state in which switches change. Run the deck in the default dialect to \
+                     measure it."
+                } else {
+                    "The loop gain cannot yet be measured around this steady state: a device \
+                     in it keeps a state of its own that the loop cannot be followed through, \
+                     such as a magnetic core, a memristor, a self-heating resistor, a code \
+                     model, a B3SOI transistor or a model compiled from Verilog-A."
+                }
+                .to_owned(),
+                None,
+            ));
         }
         let retained = &operating_point.analysis().monodromy;
         let period_on = |mesh: &[Value]| -> Result<ForcedPeriod, SimulationError> {
@@ -119,7 +147,9 @@ impl Engine {
                 .forced_period(&start, z, mesh, retained)?
                 .ok_or_else(|| {
                     SimulationError::Circuit(
-                        "STB's linearized period does not form on a mesh the orbit admits"
+                        "The loop gain could not be followed through this period's switch \
+                         changes on the PSS's time steps. Tighten the relative tolerance \
+                         (reltol), then run the PSS and the loop-gain analysis again."
                             .to_owned(),
                     )
                 })
@@ -167,15 +197,19 @@ impl Engine {
                 }
                 MeshVerdict::Stalled { .. } => Some(MeshFailure::Stalled),
             };
-            if failure.is_some() {
+            if let Some(failure) = failure {
                 return Err(small_signal_refusal(
                     AnalysisKind::Stb,
                     SMALL_SIGNAL_MESH_UNCERTIFIED,
                     format!(
-                        "STB on the event orbit cannot certify its mesh: after {refinements} \
-                         bisections the loop gain at {:.6e} Hz still moves by {:.3e} times its \
-                         tolerance",
-                        worst.1, worst.0
+                        "The loop gain did not settle: with every time step halved {}, it \
+                         still changed by {} times its tolerance at {}, {}. {}, then run the \
+                         PSS and the loop-gain analysis again.",
+                        super::halvings(refinements),
+                        super::three_figures(worst.0),
+                        hertz(worst.1),
+                        failure.why(),
+                        failure.remedy()
                     ),
                     None,
                 ));
@@ -216,7 +250,7 @@ impl Engine {
             },
             &projection,
         )?;
-        progress.complete(result).map(Some)
+        progress.complete(result)
     }
 }
 
@@ -296,4 +330,15 @@ impl EventLoop {
             })
             .collect()
     }
+}
+
+/// `value` hertz with an SI prefix: `981 Hz`, `40.5 kHz`.
+fn hertz(value: Value) -> String {
+    let (scaled, unit) = match value.abs() {
+        v if v >= 1.0e9 => (value / 1.0e9, "GHz"),
+        v if v >= 1.0e6 => (value / 1.0e6, "MHz"),
+        v if v >= 1.0e3 => (value / 1.0e3, "kHz"),
+        _ => (value, "Hz"),
+    };
+    format!("{} {unit}", (scaled * 1.0e4).round() / 1.0e4)
 }

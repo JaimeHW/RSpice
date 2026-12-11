@@ -1627,15 +1627,14 @@ impl PssOperatingPoint {
                 AnalysisKind::Pxf => "PXF",
                 AnalysisKind::Hbxf => "every-source PXF",
                 AnalysisKind::Psp => "PSP",
-                AnalysisKind::Stb => "a periodic STB",
                 _ => "PAC",
             };
             let refusal = UnsupportedCapabilityError::new(
                 super::pss_event::EVENT_CARRIER,
                 format!(
                     "the periodic steady state was solved by event shooting; PAC, PXF, driven \
-                     PNOISE and PSTB run on its orbit, and {name} linearizes only an orbit native \
-                     shooting solved"
+                     PNOISE, STB and PSTB run on its orbit, and {name} linearizes only an \
+                     orbit native shooting solved"
                 ),
             )
             .for_analysis_kind(analysis);

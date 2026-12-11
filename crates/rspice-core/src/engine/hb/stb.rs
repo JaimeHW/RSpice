@@ -110,11 +110,8 @@ impl Engine {
             return Err(SimulationError::Aborted);
         }
         let engine = self.resolved_for_netlist(netlist);
-        if operating_point.is_event_orbit()
-            && let Some(result) =
-                engine.run_event_stb(netlist, config.clone(), operating_point, abort)?
-        {
-            return Ok(result);
+        if operating_point.is_event_orbit() {
+            return engine.run_event_stb(netlist, config, operating_point, abort);
         }
         engine.run_periodic_stb(
             netlist,
