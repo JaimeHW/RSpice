@@ -29,6 +29,7 @@ use crate::workbench::models::ModelsFeature;
 
 pub use catalog::{Catalog, DeviceClass, SourceKey};
 pub use editor::ModelEdit;
+pub(crate) use editor::ask_new;
 
 /// The page the part in hand shows under its facts.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

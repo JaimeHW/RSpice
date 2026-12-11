@@ -230,7 +230,7 @@ pub(super) fn go_on(workspace: &mut ModelsWorkspace, catalog: &Catalog, switch: 
 }
 
 /// Ask for a new model's name and type.
-pub(super) fn ask_new(workspace: &mut ModelsWorkspace) {
+pub(crate) fn ask_new(workspace: &mut ModelsWorkspace) {
     workspace.creating = Some(super::files::NewModel::default());
 }
 

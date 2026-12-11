@@ -23,7 +23,6 @@ use crate::workbench::framework::feature::{
     CommandSet, Cx, Feature, FeatureDialog, FeatureInspector, FeatureNavigator, FeatureRegistry,
     FeatureSurface, NoHandles, Reads,
 };
-use crate::workbench::models::workspace_state::ModelsWorkbenchDialog;
 use crate::workbench::slots::ModelsState;
 use crate::workbench::state::{WorkbenchSession, Workspace};
 use commands::ModelsCommand;
@@ -232,10 +231,7 @@ impl CommandSet for ModelsCommand {
             Self::ModelNew => {
                 cx.wb.activate(Workspace::Models);
                 cx.state.models_page = ModelsPage::Models;
-                cx.state.models_view.dialog = Some(ModelsWorkbenchDialog::NewModel {
-                    device: 0,
-                    name: String::new(),
-                });
+                crate::workbench::surfaces::workspace::ask_new(&mut cx.state.workspace);
             }
             // Disabled, with the reason, while nothing can be copied.
             Self::ModelCreateProjectCopy => {
