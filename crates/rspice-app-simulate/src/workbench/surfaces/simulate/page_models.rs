@@ -569,25 +569,15 @@ fn table(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, rows: &[Row]) {
         && column == Col::Section.index()
         && row < rows.len()
     {
-        // Under the pointer when a press opened it; under the cell when a
-        // key did.
+        // Under the cell, as every combo's list opens, whether a press or
+        // a key opened it, so the cell and the row's status stay in view.
         let t = crate::ui::tokens::Tokens::get(ui.ctx());
         let heights = LineHeights::standard(&t);
         let below = egui::pos2(
             top.x + widths[..column].iter().sum::<f32>(),
             top.y + heights.head + heights.row * (row + 1) as f32,
         );
-        let at = ui
-            .ctx()
-            .input(|input| {
-                input
-                    .pointer
-                    .any_click()
-                    .then(|| input.pointer.interact_pos())
-            })
-            .flatten()
-            .unwrap_or(below);
-        acts.push(Act::Sections(row, at));
+        acts.push(Act::Sections(row, below));
     }
 
     for act in acts {
