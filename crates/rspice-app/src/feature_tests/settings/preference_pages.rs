@@ -84,8 +84,8 @@ fn restoring_shortcuts_saves_the_shipped_profile_before_it_goes_live() {
 }
 
 /// The waveform defaults reach the viewer: a viewer cleared for a new
-/// project takes the minor grid the page asks for, and restoring the
-/// page starts the open viewer wrapped and without it again.
+/// project leaves out the minor grid when the page asks it to, and
+/// restoring the page starts the open viewer wrapped and with it again.
 #[test]
 fn waveform_defaults_reach_the_viewer() {
     let mut app = RSpiceApp::test_instance();
@@ -97,10 +97,10 @@ fn waveform_defaults_reach_the_viewer() {
     app.state
         .model
         .preferences
-        .set_toggle(TogglePreference::WaveMinorGrid, true);
+        .set_toggle(TogglePreference::WaveMinorGrid, false);
     app.state
         .replace_project_execution_context("Opened project.");
-    assert!(app.state.results.results.session.show_minor_grid);
+    assert!(!app.state.results.results.session.show_minor_grid);
 
     app.state.results.results.session.phase_continuous = true;
     restore_defaults(
@@ -110,5 +110,5 @@ fn waveform_defaults_reach_the_viewer() {
     );
     app.after_contribution();
     assert!(!app.state.results.results.session.phase_continuous);
-    assert!(!app.state.results.results.session.show_minor_grid);
+    assert!(app.state.results.results.session.show_minor_grid);
 }

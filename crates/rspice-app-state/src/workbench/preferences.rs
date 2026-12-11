@@ -628,9 +628,9 @@ impl TogglePreference {
     /// Off by default for the three that cost something the author did not
     /// ask for: an animation budget, a diagnostics upload, and a design-check
     /// pass on every save. An inverted wheel is off because it is the
-    /// exception, not the convention, the minor grid because a waveform
-    /// view has always started without it, and word wrap because a deck's
-    /// columns read best unbroken.
+    /// exception, not the convention, and word wrap because a deck's columns
+    /// read best unbroken. The minor grid is on: a waveform view starts with
+    /// the grid the stimulus editor draws its curve on.
     const fn default_value(self) -> bool {
         !matches!(
             self,
@@ -638,7 +638,6 @@ impl TogglePreference {
                 | Self::AutomaticDiagnostics
                 | Self::RunDesignChecksOnSave
                 | Self::InvertWheelZoom
-                | Self::WaveMinorGrid
                 | Self::EditorWordWrap
         )
     }

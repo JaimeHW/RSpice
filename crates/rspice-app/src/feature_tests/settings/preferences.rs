@@ -10,7 +10,7 @@ use rspice_app_workbench::workbench::routing::navigation::RouteTransitionSource;
 
 /// Restoring Results and precision starts the open waveform view from
 /// the restored defaults in the frame the reader confirms it, as a new
-/// view would start: wrapped, and without the minor grid.
+/// view would start: wrapped, and with the minor grid.
 #[test]
 fn restored_waveform_defaults_reach_the_open_view_in_the_same_frame() {
     let ctx = Context::default();
@@ -21,7 +21,7 @@ fn restored_waveform_defaults_reach_the_open_view_in_the_same_frame() {
         .navigate(preferences_route(), RouteTransitionSource::User);
     app.state.settings.preferences_open = true;
     app.state.results.results.session.phase_continuous = true;
-    app.state.results.results.session.show_minor_grid = true;
+    app.state.results.results.session.show_minor_grid = false;
     set_pending_restore(&ctx, Some(PreferenceCategory::Results));
 
     let _ = ctx.run_ui(egui::RawInput::default(), |ctx| {
@@ -51,7 +51,7 @@ fn restored_waveform_defaults_reach_the_open_view_in_the_same_frame() {
     );
     assert!(pending_restore(&ctx).is_none());
     assert!(!app.state.results.results.session.phase_continuous);
-    assert!(!app.state.results.results.session.show_minor_grid);
+    assert!(app.state.results.results.session.show_minor_grid);
     assert!(
         app.state
             .workbench
