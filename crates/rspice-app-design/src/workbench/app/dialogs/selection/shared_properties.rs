@@ -376,10 +376,6 @@ pub fn apply_model_to_instances(
             "model_library".to_owned(),
             PropertyValue::String(library.to_owned()),
         );
-        properties.insert(
-            "model_corner".to_owned(),
-            PropertyValue::String(String::new()),
-        );
         let mut candidate = expected.clone();
         apply_properties_to_component(&mut candidate, &properties, registry)
             .map_err(|error| format!("{}: {error}", expected.name))?;

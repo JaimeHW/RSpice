@@ -1323,9 +1323,8 @@ fn render_property_field(
             draft.set_value(&def.name, value);
             // A manually typed name has no proven catalog identity. Clear the
             // prior exact binding so a duplicate name cannot silently retain
-            // the wrong library or process corner.
+            // the wrong library.
             draft.set_value("model_library", PropertyValue::String(String::new()));
-            draft.set_value("model_corner", PropertyValue::String(String::new()));
         } else {
             let filled = def.preset_values(&value).to_vec();
             draft.set_value(&def.name, value);
