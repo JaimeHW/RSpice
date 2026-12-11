@@ -627,7 +627,9 @@ impl Vdmos {
     /// 5 V, QSPICE shows 1e-12 times the larger of 1/RD and 1/RS from drain to
     /// source at .options gmin 1e-12 and 1e-9 alike: 4.0e-11 S at RS=25m,
     /// 2.5e-11 S at RD=40m, 4.0e-11 S with both, 1.0e-10 S at RD=10m RS=25m
-    /// and 2.0e-12 S at RD=1 RS=0.5. LTspice 26.1.1 shows none.
+    /// and 2.0e-12 S at RD=1 RS=0.5. With neither resistance it shows 1e-12
+    /// times GMIN: 1e-24 S at gmin 1e-12, 1e-21 S at gmin 1e-9. LTspice 26.1.1
+    /// shows none.
     fn drain_source_conductance(&self) -> Value {
         if self.gmin_loading != VdmosGminLoading::Qspice {
             return self.drain_source_shunt;
@@ -635,7 +637,9 @@ impl Vdmos {
         let widest = [self.rd, self.rs]
             .into_iter()
             .filter(|ohms| *ohms > 1e-12)
-            .fold(0.0, |widest: Value, ohms| widest.max(1.0 / ohms));
+            .fold(self.junction_gmin, |widest: Value, ohms| {
+                widest.max(1.0 / ohms)
+            });
         self.drain_source_shunt + 1e-12 * widest
     }
 
@@ -2243,7 +2247,12 @@ impl Vdmos {
         (id_plus - id_minus) / (2.0 * delta)
     }
 
-    /// Calculate output conductance gds = dId/dVds
+    /// Calculate output conductance gds = dId/dVds. An off channel reads its
+    /// own derivative in the ngspice and default dialects: neither ngspice-46
+    /// nor QSPICE floors it. ngspice loads GMIN across the body diode instead,
+    /// and QSPICE a leak from drain to source. A card that loads no GMIN, as in
+    /// the Xyce dialect, keeps a 1e-12 S floor so that an off channel cannot
+    /// leave its drain floating.
     pub fn gds(&self, vgs: Value, vds: Value, vbs: Value) -> Value {
         if let Some(linearization) = self.xyce_level18_linearization(vgs, vds, vbs) {
             return linearization.gds;
@@ -2252,7 +2261,12 @@ impl Vdmos {
         let delta = 1e-6;
         let (id_plus, _) = self.calculate_id_with_body(vgs, vds + delta, vbs);
         let (id_minus, _) = self.calculate_id_with_body(vgs, vds - delta, vbs);
-        ((id_plus - id_minus) / (2.0 * delta)).max(1e-12)
+        let gds = (id_plus - id_minus) / (2.0 * delta);
+        if self.gmin_loading == VdmosGminLoading::None {
+            gds.max(1e-12)
+        } else {
+            gds
+        }
     }
 
     pub fn gmb(&self, vgs: Value, vds: Value, vbs: Value) -> Value {
