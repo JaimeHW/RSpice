@@ -171,13 +171,6 @@ fn project_definition_metadata(
         if let Some(source_path) = &model.source_path {
             metadata.insert("netlist.source_path".to_owned(), source_path.clone());
         }
-        if let Some(section) = &model.section {
-            metadata.insert("netlist.section".to_owned(), section.clone());
-            metadata.insert("model.section".to_owned(), section.clone());
-        } else {
-            metadata.remove("netlist.section");
-            metadata.remove("model.section");
-        }
         metadata.insert(
             "netlist.implementation_view".to_owned(),
             model.implementation_view.view_name().to_owned(),
@@ -187,8 +180,6 @@ fn project_definition_metadata(
         }
     } else {
         metadata.remove("netlist.source_path");
-        metadata.remove("netlist.section");
-        metadata.remove("model.section");
         metadata.remove("netlist.implementation_view");
         metadata.remove("veriloga.module");
     }

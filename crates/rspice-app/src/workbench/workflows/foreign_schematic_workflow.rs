@@ -1128,10 +1128,6 @@ fn spice_view(
         view.metadata
             .insert("netlist.template".to_owned(), template.clone());
     }
-    if let Some(section) = &source.section {
-        view.metadata
-            .insert("netlist.section".to_owned(), section.clone());
-    }
     Ok(view)
 }
 
