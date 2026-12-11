@@ -1,7 +1,0 @@
-# The SPICE data packs permitted in RSpice release artifacts: none. A device
-# with no chosen model runs the standard SPICE defaults, so RSpice ships no
-# model library of its own.
-# Repository presence and a pack's own licence metadata do not grant shipping
-# authority. Release tooling must fail closed on every pack not listed here.
-schema = 1
-packs = []

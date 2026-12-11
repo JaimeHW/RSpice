@@ -18,7 +18,7 @@ import tempfile
 import tomllib
 import zipfile
 from dataclasses import dataclass
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -101,140 +101,6 @@ def validate_inputs(
         raise PackageError("source-date epoch must be on or after 1980-01-01")
 
 
-def model_tree_payloads() -> list[Payload]:
-    """Ship only the packs authorized by models/spice/SHIPPING.toml.
-
-    The engine locates the tree relative to the binary (see
-    rspice-core's library::spice_packs), so the archive layout is the contract:
-    `models/spice/...` next to the executable is what `SpiceLibraryIndex`
-    discovers.
-
-    The complete repository corpus is a development input, never a release
-    payload. Generated shipped indexes must agree exactly with the independent
-    allowlist before this function stages any model bytes.
-    """
-    spice_root = ROOT / "models" / "spice"
-    if not spice_root.is_dir() or is_link_like(spice_root):
-        raise PackageError(f"model tree missing: {spice_root}")
-
-    shipping = spice_root / "SHIPPING.toml"
-    if not shipping.is_file() or is_link_like(shipping):
-        raise PackageError(f"model shipping allowlist missing: {shipping}")
-    with shipping.open("rb") as handle:
-        policy = tomllib.load(handle)
-    # An empty allowlist ships the indexes and no pack.
-    pack_ids = policy.get("packs")
-    if policy.get("schema") != 1 or not isinstance(pack_ids, list):
-        raise PackageError("models/spice/SHIPPING.toml must declare schema 1 and packs")
-    if any(
-        not isinstance(pack_id, str)
-        or not pack_id
-        or pack_id != pack_id.strip()
-        for pack_id in pack_ids
-    ):
-        raise PackageError("model shipping allowlist contains an invalid pack ID")
-    if len(set(pack_ids)) != len(pack_ids):
-        raise PackageError("model shipping allowlist contains duplicate pack IDs")
-
-    packs_index = spice_root / "SHIPPED-PACKS.tsv"
-    catalog_index = spice_root / "SHIPPED-CATALOG.tsv"
-    for index in (packs_index, catalog_index):
-        if not index.is_file() or is_link_like(index):
-            raise PackageError(
-                f"shipped model index missing: {index}; run tools/models/build_manifest.py"
-            )
-    pack_rows = [
-        line.split("\t")
-        for line in packs_index.read_text(encoding="utf-8").splitlines()
-        if line and not line.startswith("#")
-    ]
-    if any(len(fields) != 15 for fields in pack_rows):
-        raise PackageError(
-            "SHIPPED-PACKS.tsv contains a malformed row; "
-            "run tools/models/build_manifest.py"
-        )
-    indexed_ids = [fields[0] for fields in pack_rows if fields]
-    if indexed_ids != pack_ids:
-        raise PackageError(
-            "SHIPPED-PACKS.tsv does not exactly match SHIPPING.toml; "
-            "run tools/models/build_manifest.py"
-        )
-
-    allowed_ids = set(pack_ids)
-    for line_number, line in enumerate(
-        catalog_index.read_text(encoding="utf-8").splitlines(), start=1
-    ):
-        if not line or line.startswith("#"):
-            continue
-        fields = line.split("\t")
-        if len(fields) != 8 or fields[3] not in allowed_ids or fields[6] != "0":
-            raise PackageError(
-                f"SHIPPED-CATALOG.tsv has an invalid row at line {line_number}; "
-                "run tools/models/build_manifest.py"
-            )
-
-    candidates = [shipping, packs_index, catalog_index]
-    allowed_pack_paths = set()
-    for pack_id in pack_ids:
-        row = next((fields for fields in pack_rows if fields[0] == pack_id), None)
-        if row is None or len(row) < 3:
-            raise PackageError(f"shipped model pack is not indexed: {pack_id}")
-        indexed_path = PurePosixPath(row[2])
-        if (
-            indexed_path.is_absolute()
-            or not indexed_path.parts
-            or "\\" in row[2]
-            or any(part in {"", ".", ".."} for part in indexed_path.parts)
-        ):
-            raise PackageError(f"shipped model pack has an unsafe path: {row[2]!r}")
-        pack_root = spice_root.joinpath(*indexed_path.parts)
-        try:
-            pack_root.resolve().relative_to(spice_root.resolve())
-        except ValueError as error:
-            raise PackageError(
-                f"shipped model pack escapes the model root: {row[2]!r}"
-            ) from error
-        if not pack_root.is_dir() or is_link_like(pack_root):
-            raise PackageError(f"shipped model pack directory missing: {pack_root}")
-        allowed_pack_paths.add(row[2])
-        candidates.extend(pack_root.rglob("*"))
-
-    audit = spice_root / "LICENSE-AUDIT.tsv"
-    if not audit.is_file() or is_link_like(audit):
-        raise PackageError(
-            "models/spice/LICENSE-AUDIT.tsv is missing; run "
-            "tools/models/license_audit.py before packaging"
-        )
-    for line_number, line in enumerate(
-        audit.read_text(encoding="utf-8").splitlines(), start=1
-    ):
-        if not line or line.startswith("#"):
-            continue
-        fields = line.split("\t")
-        if len(fields) != 7:
-            raise PackageError(
-                f"LICENSE-AUDIT.tsv has an invalid row at line {line_number}; "
-                "run tools/models/license_audit.py"
-            )
-        if fields[0] in allowed_pack_paths and fields[3] == "restricted":
-            raise PackageError(
-                f"refusing to package restricted model source "
-                f"{fields[0]}/{fields[1]}"
-            )
-
-    payloads = []
-    for path in sorted(candidates, key=lambda p: p.as_posix()):
-        if is_link_like(path):
-            raise PackageError(f"model payload contains a link: {path}")
-        if path.is_dir():
-            continue
-        if not path.is_file():
-            raise PackageError(f"model payload contains a non-regular file: {path}")
-        relative = path.relative_to(ROOT).as_posix()
-        payloads.append(Payload(relative, path.read_bytes(), 0o644))
-    return payloads
-
-
 def is_link_like(path: Path) -> bool:
     """Reject symlinks and Windows junctions from immutable release inputs."""
     return path.is_symlink() or (
@@ -310,8 +176,8 @@ def apple_info_plist(version: str) -> bytes:
 def apple_bundle_payloads(ui_binary: Path, version: str) -> list[Payload]:
     """RSpice.app around the UI binary, and the top-level `rspice-app` that opens it.
 
-    The bundle sits beside `models/`, so the installation stays one folder: the
-    application finds the models above `RSpice.app/Contents/MacOS`.
+    The bundle sits beside the command-line binary, so the installation stays
+    one folder.
     """
     contents = f"{APPLE_BUNDLE}/Contents"
     launcher = (
@@ -345,7 +211,6 @@ def release_payloads(
     else:
         ui_executable = "rspice-app.exe" if "windows" in target else "rspice-app"
         payloads.append(file_payload(ui_executable, ui_binary, 0o755))
-    payloads.extend(model_tree_payloads())
     payloads.sort(key=lambda payload: payload.path)
     paths = [payload.path for payload in payloads]
     if len(paths) != len(set(paths)):

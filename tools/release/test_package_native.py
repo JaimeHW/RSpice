@@ -9,14 +9,11 @@ import tempfile
 import unittest
 import zipfile
 from pathlib import Path
-from unittest import mock
 
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import package_native  # noqa: E402
 from package_native import (  # noqa: E402
     PackageError,
-    model_tree_payloads,
     package_release,
     workspace_version,
 )
@@ -83,30 +80,7 @@ class NativeReleasePackageTests(unittest.TestCase):
                 "rspice-app",
             ]:
                 self.assertIn(required, payload_paths)
-            model_paths = [
-                path for path in payload_paths if path.startswith("models/spice/")
-            ]
-            self.assertEqual(
-                model_paths,
-                [
-                    "models/spice/SHIPPED-CATALOG.tsv",
-                    "models/spice/SHIPPED-PACKS.tsv",
-                    "models/spice/SHIPPING.toml",
-                ],
-            )
-            self.assertFalse(
-                any(
-                    f"models/spice/{category}/" in path
-                    for path in model_paths
-                    for category in (
-                        "academic",
-                        "builtin",
-                        "community",
-                        "foundry",
-                        "vendor",
-                    )
-                )
-            )
+            self.assertFalse(any(path.startswith("models/") for path in payload_paths))
 
     def test_macos_tar_carries_the_application_bundle_and_its_launcher(self) -> None:
         target = "aarch64-apple-darwin"
@@ -154,7 +128,6 @@ class NativeReleasePackageTests(unittest.TestCase):
                 "RSpice.app/Contents/MacOS/rspice-app",
                 "RSpice.app/Contents/Resources/RSpice.icns",
                 "rspice-app",
-                "models/spice/SHIPPING.toml",
             ]:
                 self.assertIn(required, payload_paths)
 
@@ -199,35 +172,6 @@ class NativeReleasePackageTests(unittest.TestCase):
                     source_date_epoch=EPOCH,
                     output_directory=root / "dist",
                 )
-
-    def test_restricted_file_in_allowlisted_pack_fails_closed(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            spice = root / "models" / "spice"
-            source = spice / "sample" / "lib" / "sample.lib"
-            source.parent.mkdir(parents=True)
-            source.write_text(".model D D\n", encoding="utf-8")
-            (spice / "sample" / "pack.toml").write_text("", encoding="utf-8")
-            (spice / "SHIPPING.toml").write_text(
-                'schema = 1\npacks = ["rspice-sample"]\n', encoding="utf-8"
-            )
-            (spice / "SHIPPED-PACKS.tsv").write_text(
-                "rspice-sample\tbuiltin\tsample\town\tLicenseRef-RSpice\t1\t"
-                "lib/sample.lib\t1\t0\t1\t0\t1\t11\tdiode\tSample\n",
-                encoding="utf-8",
-            )
-            (spice / "SHIPPED-CATALOG.tsv").write_text(
-                "D\tmodel\tdiode\trspice-sample\tlib/sample.lib\t1\t0\ttop\n",
-                encoding="utf-8",
-            )
-            (spice / "LICENSE-AUDIT.tsv").write_text(
-                "sample\tlib/sample.lib\tmarker\trestricted\t1\t1\tevidence\n",
-                encoding="utf-8",
-            )
-
-            with mock.patch.object(package_native, "ROOT", root):
-                with self.assertRaisesRegex(PackageError, "restricted model source"):
-                    model_tree_payloads()
 
     def test_missing_ui_binary_fails_closed(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

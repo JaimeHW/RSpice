@@ -153,12 +153,6 @@ jobs:
       - name: Native release packager tests
         if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
         run: python3 tools/release/test_package_native.py
-      - name: No restricted model files are vendored
-        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
-        run: python3 tools/models/license_audit.py --check
-      - name: Model pack manifest and catalog are current
-        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
-        run: python3 tools/models/build_manifest.py --check
       - name: Drawing-sheet qualification harness regressions
         if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
         run: python3 tools/ci/test_qualify_drawing_sheet.py

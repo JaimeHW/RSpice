@@ -4,14 +4,11 @@ The model libraries and model-format documents bundled with the repository.
 
 ## `spice/`
 
-SPICE model packs, with the generated pack and part indexes that runtime
-discovery reads. `spice/functional/` is the RSpice-authored functional part
-library compiled into every build, and `spice/SHIPPING.toml` is the sole
-product allowlist, which names no pack. Every pack in the tree is
-RSpice-authored; the repository carries no third-party SPICE model libraries.
-
-See [`spice/README.md`](spice/README.md) for the layout, the licensing tiers,
-and the index and audit tooling.
+`spice/functional/lib/functional.lib` is the RSpice-authored functional part
+library, the parts placed from the Component shelf, compiled into every build.
+RSpice ships no SPICE model card: a diode, transistor or FET with no chosen
+model runs the standard SPICE defaults. The repository carries no third-party
+SPICE model libraries.
 
 ## `veriloga/`
 

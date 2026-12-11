@@ -5,11 +5,8 @@ crates/rspice-veriloga/Cargo.toml text eol=lf
 crates/rspice-veriloga/src/** text eol=lf
 models/veriloga/** -text
 
-# The SPICE model tree must materialize identically on every platform. Its
-# generated indexes are compared byte-for-byte by `build_manifest.py --check`,
-# and `functional/lib/` is include_str!'d into the binary, so translation there
-# would make the compiled output differ by build host. Everything authored or
-# generated is pinned to LF; the tools emit LF to match.
+# `functional/lib/` is include_str!'d into the binary, so end-of-line
+# translation there would make the compiled output differ by build host.
 models/spice/** text eol=lf
 
 # The vendored Xyce regression identities were pinned from the upstream CRLF
