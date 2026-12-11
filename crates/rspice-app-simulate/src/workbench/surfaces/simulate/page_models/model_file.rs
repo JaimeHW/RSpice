@@ -155,10 +155,10 @@ pub(super) fn finish_read(ctx: &Context, cx: &mut Cx<'_, SimulateFeature>) {
         } else {
             Err("the project changed while it was read".to_owned())
         };
+        // The file's name leads, as it is written.
         if let Err(error) = added {
-            refused.push(super::super::page_variables::sentence(&format!(
-                "{file} was not added: {error}"
-            )));
+            let why = error.trim().trim_end_matches('.');
+            refused.push(format!("{file} was not added: {why}."));
         }
     }
     // What a read could not add is known only once it has read, and is one

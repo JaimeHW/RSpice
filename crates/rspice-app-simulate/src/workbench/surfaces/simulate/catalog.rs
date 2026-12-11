@@ -76,13 +76,13 @@ pub(super) fn analysis_catalog_window(
         .data(|data| data.get_temp::<(AnalysisKind, String)>(refusal_slot()))
         .filter(|(kind, _)| filtered_catalog_kinds(&query).get(active) == Some(kind))
         .map(|(_, reason)| reason);
-    let dialog = Dialog::new("Add analysis", "Add");
+    let dialog =
+        Dialog::new("Add analysis", "Add").description("Choose an analysis to add to the test.");
     let dialog = match refused {
         Some(reason) => dialog.hint(reason).hint_tone(DialogHintTone::Error),
         None => dialog,
     };
     let choice = dialog
-        .description("Choose an analysis to add to the test.")
         .size(DialogSize::WideWorkflow)
         .initial_focus(DialogInitialFocus::BodyControl)
         .primary_enabled(!filtered_catalog_kinds(&query).is_empty())

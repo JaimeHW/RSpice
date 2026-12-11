@@ -259,10 +259,10 @@ fn read_sheet(text: &str) -> Result<Sheet, String> {
 }
 
 /// The title of the notice an import that lands nothing raises.
-const NOT_IMPORTED: &str = "Run set not imported";
+const NOT_IMPORTED: &str = "Rows and corners not imported";
 
 /// The title of the notice an export that writes nothing raises.
-const NOT_EXPORTED: &str = "Run set not exported";
+const NOT_EXPORTED: &str = "Rows and corners not exported";
 
 /// Replace the run set's axes and corners with the ones `text` lists, as one
 /// step of Undo. Nothing lands when any line is refused; the refusal names
