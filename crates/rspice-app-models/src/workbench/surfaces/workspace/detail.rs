@@ -341,6 +341,7 @@ fn part_detail(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog, p
             });
             super::super::model_curves::show_part_curves(
                 ui,
+                &super::super::model_curves::RunReads::of(cx.model),
                 &library,
                 &part.card,
                 kind,

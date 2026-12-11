@@ -35,7 +35,7 @@ pub use overlay::{DatasheetPoints, fit_error_percent};
 
 /// The revision of the request and answer the browser worker exchanges.
 /// Bumped whenever either changes shape.
-pub const MODEL_CURVES_PROTOCOL_VERSION: u32 = 1;
+pub const MODEL_CURVES_PROTOCOL_VERSION: u32 = 2;
 
 /// Which way a device conducts: an n-type device, or its p-type mirror.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -176,11 +176,45 @@ pub enum CurveModelForm {
 }
 
 /// One file the model's text is read from, by its name relative to the
-/// first file of the model, which is its root.
+/// first file of its library, which is its root.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ModelSourceFile {
     pub name: String,
     pub text: String,
+}
+
+/// One library a deck reads: a model file of the project with the files it
+/// includes, or a card given as its text.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct CurveLibrary {
+    /// The name the project lists it by, which a part names its source by.
+    pub name: String,
+    /// Its files: the root first, then those it includes, each named from
+    /// the folder that holds them all.
+    pub sources: Vec<ModelSourceFile>,
+    /// The sections of the root the deck reads, in order, as a `.lib`
+    /// statement reads each; none reads the root whole.
+    pub sections: Vec<String>,
+    /// Whether the project keeps it as models of its own, each section of
+    /// which writes a whole card in place of its base card.
+    pub project_owned: bool,
+}
+
+impl CurveLibrary {
+    /// A library of one file, `name`, read whole.
+    #[must_use]
+    pub fn file(name: impl Into<String>, text: impl Into<String>) -> Self {
+        let name = name.into();
+        Self {
+            sources: vec![ModelSourceFile {
+                name: name.clone(),
+                text: text.into(),
+            }],
+            name,
+            sections: Vec::new(),
+            project_owned: false,
+        }
+    }
 }
 
 /// The model a fixture measures.
@@ -190,13 +224,15 @@ pub struct CurveModel {
     pub name: String,
     pub device: CurveDevice,
     pub form: CurveModelForm,
-    /// The model's text: the card, or the subcircuit with the cards and
-    /// subcircuits it calls; for a model file, the file and those it
-    /// includes. The first file is the root the deck reads.
-    pub sources: Vec<ModelSourceFile>,
-    /// The section of the root a `.lib` statement reads, for a file written
-    /// in sections.
-    pub section: Option<String>,
+    /// Every library the deck reads, in the order a run of the project
+    /// looks a name up in: the model's own, holding its card or its
+    /// subcircuit, and each other library the run reads, for the
+    /// parameters, cards and subcircuits they share.
+    pub libraries: Vec<CurveLibrary>,
+    /// Which of `libraries` holds the model. Its text comes first in the
+    /// deck, and of a name it and another library both define it keeps its
+    /// own definition, as a run keeps it for a part that names its library.
+    pub own: usize,
     /// Parameters written on the instance after the model's name, as
     /// `w=10u l=1u`.
     pub instance_parameters: String,
@@ -210,11 +246,8 @@ impl CurveModel {
             name: name.into(),
             device,
             form: CurveModelForm::Card,
-            sources: vec![ModelSourceFile {
-                name: "model.lib".to_owned(),
-                text: text.into(),
-            }],
-            section: None,
+            libraries: vec![CurveLibrary::file("model.lib", text)],
+            own: 0,
             instance_parameters: String::new(),
         }
     }
@@ -233,8 +266,14 @@ impl CurveModel {
         }
     }
 
-    /// The digest of everything the model's answer depends on: its text and
-    /// how the fixture instantiates it.
+    /// The library that holds the model.
+    #[must_use]
+    pub fn own_library(&self) -> Option<&CurveLibrary> {
+        self.libraries.get(self.own)
+    }
+
+    /// The digest of everything the model's answer depends on: the text of
+    /// every library the deck reads and how the fixture instantiates it.
     #[must_use]
     pub fn digest(&self) -> [u8; 32] {
         let mut hasher = Sha256::new();
@@ -245,11 +284,20 @@ impl CurveModel {
         field(self.name.as_bytes());
         field(format!("{:?}", self.device).as_bytes());
         field(format!("{:?}", self.form).as_bytes());
-        for file in &self.sources {
-            field(file.name.as_bytes());
-            field(file.text.as_bytes());
+        for library in &self.libraries {
+            field(library.name.as_bytes());
+            field(&(library.sources.len() as u64).to_le_bytes());
+            for file in &library.sources {
+                field(file.name.as_bytes());
+                field(file.text.as_bytes());
+            }
+            field(&(library.sections.len() as u64).to_le_bytes());
+            for section in &library.sections {
+                field(section.as_bytes());
+            }
+            field(&[u8::from(library.project_owned)]);
         }
-        field(self.section.as_deref().unwrap_or_default().as_bytes());
+        field(&(self.own as u64).to_le_bytes());
         field(self.instance_parameters.as_bytes());
         hasher.finalize().into()
     }
@@ -444,6 +492,17 @@ pub fn run(
     abort: &dyn rspice_core::abort_signal::AbortSignal,
 ) -> Result<CurveSet, CurveRunError> {
     solve::run(request, abort)
+}
+
+/// The model's text as every bench reads it: each library the deck reads
+/// under its sections, with one definition of each name kept as a run keeps
+/// it, the model's own library first. Reading a kit's files is long work,
+/// so this is no call for a frame.
+pub fn model_text(
+    model: &CurveModel,
+    abort: &dyn rspice_core::abort_signal::AbortSignal,
+) -> Result<String, CurveRunError> {
+    deck::model_text(model, abort)
 }
 
 /// The biases `fixture` takes for `model` when none are given: the card's

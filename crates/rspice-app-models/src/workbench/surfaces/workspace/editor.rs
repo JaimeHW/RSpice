@@ -325,6 +325,7 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, _catalog: &Catal
     // op-amp, gives its text and parameters the whole page.
     let curves = !read.problems.is_empty()
         || super::super::model_curves::text_has_bench(
+            &super::super::model_curves::RunReads::of(cx.model),
             library.as_ref(),
             &card_name,
             kind,
@@ -413,6 +414,7 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, _catalog: &Catal
         } else {
             super::super::model_curves::show_text_curves(
                 &mut right_ui,
+                &super::super::model_curves::RunReads::of(cx.model),
                 library.as_ref(),
                 &card_name,
                 kind,

@@ -190,25 +190,99 @@ fn a_loaded_librarys_part_is_measured_from_the_librarys_own_text() {
         .expect("the vendor file loads");
     let library = manager.get_library(&name).expect("the library is held");
 
-    let diode = curve_model_of_part(library, "DVENDOR", LibraryPartKind::Model)
+    let reads = RunReads::default();
+    let diode = curve_model_of_part(&reads, library, "DVENDOR", LibraryPartKind::Model)
         .expect("a diode card has a bench");
     assert_eq!(diode.device, CurveDevice::Diode);
     assert_eq!(diode.form, CurveModelForm::Card);
-    assert_eq!(diode.sources.len(), 1);
-    assert!(diode.sources[0].text.contains("DVENDOR"));
+    let own = diode.own_library().expect("the diode's own library");
+    assert_eq!(own.sources.len(), 1);
+    assert!(own.sources[0].text.contains("DVENDOR"));
 
     // A power MOSFET's card states its channel as a flag.
     for (part, polarity) in [("MPOWER", Polarity::N), ("MPPOWER", Polarity::P)] {
-        let mosfet = curve_model_of_part(library, part, LibraryPartKind::Model)
+        let mosfet = curve_model_of_part(&reads, library, part, LibraryPartKind::Model)
             .expect("a VDMOS card has a bench");
         assert_eq!(mosfet.device, CurveDevice::Mosfet(polarity), "{part}");
     }
 
-    let op_amp = curve_model_of_part(library, "OPV", LibraryPartKind::Subcircuit)
+    let op_amp = curve_model_of_part(&reads, library, "OPV", LibraryPartKind::Subcircuit)
         .expect("an op-amp subcircuit has a bench");
     assert_eq!(op_amp.device, CurveDevice::OpAmp);
 
-    let refusal = curve_model_of_part(library, "NOPART", LibraryPartKind::Model)
+    let refusal = curve_model_of_part(&reads, library, "NOPART", LibraryPartKind::Model)
         .expect_err("a part the library does not hold has no curves");
     assert!(refusal.0.contains("NOPART"), "{refusal:?}");
+}
+
+/// A foundry's diode: each corner reads the section of the same file that
+/// holds the card, and the card reads a switch it does not set.
+const KIT: &str = ".lib typical\n.lib 'kit.lib' diode_t\n.param dscale=1\n.endl typical\n\
+                   .lib ss\n.lib 'kit.lib' diode_t\n.param dscale=0.5\n.endl ss\n\
+                   .lib diode_t\n.model DKIT D(IS={is_kit*dscale} N=1.9)\n.endl diode_t\n";
+
+/// A part's curves read what a run of the open test reads: the part's own
+/// file under the section the test chooses, which reads the section holding
+/// the card, then every other file the test reads, for the switches the
+/// card names.
+#[test]
+fn a_parts_curves_read_what_a_run_of_the_open_test_reads() {
+    let mut model = crate::workbench::app_state::Model::session_start();
+    let manager = &mut model.model_library_manager;
+    manager.clear();
+    let kit = manager
+        .load_library_bytes("kit.lib", KIT.as_bytes().to_vec(), None)
+        .expect("the kit loads");
+    let switches = manager
+        .load_library_bytes("switches.lib", b".param is_kit=4.352n\n".to_vec(), None)
+        .expect("a file of switches loads");
+    model.sim_setup.model_file_choices = vec![crate::state::model_library::ModelFileChoice {
+        file: kit.clone(),
+        enabled: true,
+        sections: vec!["ss".to_owned()],
+    }];
+    let reads = RunReads::of(&model);
+    let library = model
+        .model_library_manager
+        .get_library(&kit)
+        .expect("the kit is held");
+    let diode = curve_model_of_part(&reads, library, "DKIT", LibraryPartKind::Model)
+        .expect("the kit's diode has a bench");
+    let read = diode
+        .libraries
+        .iter()
+        .map(|library| (library.name.as_str(), library.sections.clone()))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        read,
+        [
+            (kit.as_str(), vec!["ss".to_owned()]),
+            (switches.as_str(), Vec::new())
+        ],
+        "the kit under the section the test chooses, then the switches"
+    );
+    assert_eq!(diode.own, 0);
+    let text = rspice_simulation::model_curves::model_text(&diode, &rspice_core::NoAbort)
+        .expect("the files read together");
+    assert!(text.contains(".param dscale=0.5"), "{text}");
+    assert!(!text.contains(".param dscale=1"), "{text}");
+    assert!(text.contains("is_kit=4.352n"), "{text}");
+
+    // A test that leaves the switches out reads the kit alone.
+    model
+        .sim_setup
+        .model_file_choices
+        .push(crate::state::model_library::ModelFileChoice {
+            file: switches.clone(),
+            enabled: false,
+            sections: Vec::new(),
+        });
+    let reads = RunReads::of(&model);
+    let library = model
+        .model_library_manager
+        .get_library(&kit)
+        .expect("the kit is held");
+    let alone = curve_model_of_part(&reads, library, "DKIT", LibraryPartKind::Model)
+        .expect("the kit's diode has a bench");
+    assert_eq!(alone.libraries.len(), 1);
 }

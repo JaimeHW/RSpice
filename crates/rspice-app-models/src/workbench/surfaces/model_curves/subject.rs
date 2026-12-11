@@ -1,31 +1,131 @@
 //! A part a loaded library holds, as the engine measures it: the device its
 //! card declares, or the op-amp its subcircuit's pins describe, and the text
-//! the library was read from.
+//! a run of the open test reads with it.
 
+use std::hash::{Hash, Hasher};
 use std::path::{Component, Path, PathBuf};
 
 use rspice_simulation::model_curves::{
-    CurveDevice, CurveModel, CurveModelForm, ModelSourceFile, Polarity, Terminal,
+    CurveDevice, CurveLibrary, CurveModel, CurveModelForm, ModelSourceFile, Polarity, Terminal,
 };
 
 use crate::state::model_library::{
     DeviceModel, LibraryPartKind, ModelLevel, ModelLibrary, ModelType,
 };
 use crate::state::part_placement::{PinRole, infer_pin_roles};
+use crate::workbench::app_state::Model;
 
 /// Why a part has no curves: said where the curves would be.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NoBench(pub String);
 
-/// The model of `part_id` as the curve benches measure it.
+/// What a run of the open test reads: each library it reads, in the order a
+/// run looks a name up in, with the sections it reads of each at its
+/// nominal point. A part's curves read the same, so they measure it with
+/// the parameters, cards and subcircuits the rest of the project gives it.
+#[derive(Debug, Clone, Default)]
+pub struct RunReads<'a> {
+    libraries: Vec<(&'a ModelLibrary, Vec<String>)>,
+}
+
+impl<'a> RunReads<'a> {
+    /// What a run of `model`'s open test reads. A library whose text the
+    /// project does not hold cannot be read by a bench, so it is left out.
+    #[must_use]
+    pub fn of(model: &'a Model) -> Self {
+        let choices = &model.sim_setup.model_file_choices;
+        let nominal = model.sim_setup.run_set.nominal_sections();
+        Self {
+            libraries: model
+                .files_read()
+                .into_iter()
+                .filter(|library| {
+                    library.has_execution_source() && !library.source_contents.is_empty()
+                })
+                .map(|library| {
+                    let sections = rspice_model_library::sections_read(library, choices, &nominal);
+                    (library, sections)
+                })
+                .collect(),
+        }
+    }
+
+    /// The sections a run reads of `library`, where it reads the library.
+    fn sections_of(&self, library: &ModelLibrary) -> Option<&[String]> {
+        self.libraries
+            .iter()
+            .find(|(read, _)| read.name.eq_ignore_ascii_case(&library.name))
+            .map(|(_, sections)| sections.as_slice())
+    }
+
+    /// Everything the reads stand for, fed to `hasher`: which libraries,
+    /// the text each holds and the sections read of each.
+    pub(super) fn hash_into(&self, hasher: &mut impl Hasher) {
+        for (library, sections) in &self.libraries {
+            library.name.hash(hasher);
+            library.source_closure.hash(hasher);
+            library.source_contents.len().hash(hasher);
+            library.source_authority.is_project_owned().hash(hasher);
+            sections.hash(hasher);
+        }
+    }
+
+    /// `model`, whose own library is `own`, reading every library a run
+    /// reads, each in its place in the lookup order: `own` where the run
+    /// reads it, else first.
+    fn around(&self, own: CurveLibrary, mut model: CurveModel) -> CurveModel {
+        let mut libraries = Vec::with_capacity(self.libraries.len() + 1);
+        let mut own = Some(own);
+        let mut at = None;
+        for (library, sections) in &self.libraries {
+            if own
+                .as_ref()
+                .is_some_and(|own| own.name.eq_ignore_ascii_case(&library.name))
+            {
+                at = Some(libraries.len());
+                libraries.extend(own.take());
+            } else if let Some(sources) = library_files(library) {
+                libraries.push(CurveLibrary {
+                    name: library.name.clone(),
+                    sources,
+                    sections: sections.clone(),
+                    project_owned: library.source_authority.is_project_owned(),
+                });
+            }
+        }
+        if let Some(own) = own {
+            libraries.insert(0, own);
+        }
+        model.libraries = libraries;
+        model.own = at.unwrap_or(0);
+        model
+    }
+}
+
+/// The model of `part_id` as the curve benches measure it: its library under
+/// the sections a run of the open test reads of it, among every other
+/// library that run reads.
 pub fn curve_model_of_part(
+    reads: &RunReads<'_>,
     library: &ModelLibrary,
     part_id: &str,
     kind: LibraryPartKind,
 ) -> Result<CurveModel, NoBench> {
-    let (device, form, section) = match kind {
+    // A library the test does not read is read as a test that names none of
+    // its sections reads it.
+    let run = reads.sections_of(library).map_or_else(
+        || {
+            rspice_model_library::sections_read(
+                library,
+                &[],
+                &rspice_vocabulary::product::ModelSections::chosen(),
+            )
+        },
+        <[String]>::to_vec,
+    );
+    let (device, form, sections) = match kind {
         LibraryPartKind::Model => {
-            let (card, section) = card_of(library, part_id).ok_or_else(|| {
+            let (card, sections) = card_of(library, part_id, &run).ok_or_else(|| {
                 NoBench(format!("{} holds no card named {part_id}.", library.name))
             })?;
             let device = card_device(card).ok_or_else(|| {
@@ -34,7 +134,7 @@ pub fn curve_model_of_part(
                     card.model_type.display_name()
                 ))
             })?;
-            (device, CurveModelForm::Card, section)
+            (device, CurveModelForm::Card, sections)
         }
         LibraryPartKind::Subcircuit => {
             let interface = library.subcircuits.get(part_id).ok_or_else(|| {
@@ -52,57 +152,99 @@ pub fn curve_model_of_part(
                     )
                 },
             )?;
+            let sections = match interface.section.as_deref() {
+                Some(section) => sections_reading(library, &[section], &run),
+                None => Vec::new(),
+            };
             (
                 CurveDevice::OpAmp,
                 CurveModelForm::Subcircuit { pins },
-                interface.section.clone(),
+                sections,
             )
         }
     };
-    Ok(CurveModel {
-        name: part_id.to_owned(),
-        device,
-        form,
+    let own = CurveLibrary {
+        name: library.name.clone(),
         sources: sources_of(library, part_id)?,
-        section,
-        instance_parameters: String::new(),
-    })
+        sections,
+        project_owned: library.source_authority.is_project_owned(),
+    };
+    Ok(reads.around(
+        own,
+        CurveModel {
+            name: part_id.to_owned(),
+            device,
+            form,
+            libraries: Vec::new(),
+            own: 0,
+            instance_parameters: String::new(),
+        },
+    ))
 }
 
-/// The card `part_id` names, and the section a deck reads it from when no
-/// top-level card has the name: the section the library runs, else the
-/// first that holds it.
+/// The card `part_id` names, and the sections of its file a deck reads it
+/// under, where `run` are those a run reads: none for a card outside every
+/// section, which is read with the file read whole.
 fn card_of<'a>(
     library: &'a ModelLibrary,
     part_id: &str,
-) -> Option<(&'a DeviceModel, Option<String>)> {
+    run: &[String],
+) -> Option<(&'a DeviceModel, Vec<String>)> {
     if let Some(card) = library.top_level_models.get(part_id) {
-        return Some((card, None));
+        return Some((card, Vec::new()));
     }
-    // The section a test that names none of the file's reads.
+    // The sections holding it, the one a test naming none of the file's
+    // reads first.
     let first = library.first_section();
-    let chosen = first.as_deref();
-    let mut sections = library
+    let mut holding = library
         .section_models
         .iter()
         .filter(|(_, cards)| cards.contains_key(part_id))
         .collect::<Vec<_>>();
-    sections.sort_by_key(|(section, _)| (Some(section.as_str()) != chosen, section.as_str()));
-    // A foundry's corner reads its devices' sections in turn, with the
-    // parameters they share: a deck reads the corner, as a run does.
-    let run =
-        super::super::workspace::catalog::sections_run(library, &Vec::from_iter(first.clone()));
-    if let Some(chosen) = chosen
-        && let Some((_, cards)) = sections
-            .iter()
-            .find(|(section, _)| run.iter().any(|known| known.eq_ignore_ascii_case(section)))
-    {
-        return Some((&cards[part_id], Some(chosen.to_owned())));
+    if holding.is_empty() {
+        return library.models.get(part_id).map(|card| (card, Vec::new()));
     }
-    if let Some((section, cards)) = sections.first() {
-        return Some((&cards[part_id], Some((*section).clone())));
+    holding
+        .sort_by_key(|(section, _)| (Some(section.as_str()) != first.as_deref(), section.as_str()));
+    let names = holding
+        .iter()
+        .map(|(section, _)| section.as_str())
+        .collect::<Vec<_>>();
+    let sections = sections_reading(library, &names, run);
+    // The card as the sections read hold it.
+    let read = sections_run_of(library, &sections);
+    let (_, cards) = holding
+        .iter()
+        .find(|(section, _)| read.iter().any(|read| read.eq_ignore_ascii_case(section)))
+        .unwrap_or(&holding[0]);
+    Some((&cards[part_id], sections))
+}
+
+/// The sections of `library` a deck reads to read a definition the sections
+/// `holding` hold: those a run reads, `run`, where they reach one of them,
+/// as a foundry's corner reads its devices' sections in turn with the
+/// parameters they share; else the first of `holding`.
+fn sections_reading(library: &ModelLibrary, holding: &[&str], run: &[String]) -> Vec<String> {
+    let held = |sections: &[String]| {
+        sections.iter().any(|section| {
+            holding
+                .iter()
+                .any(|held| held.eq_ignore_ascii_case(section))
+        })
+    };
+    if !run.is_empty() && (held(run) || held(&sections_run_of(library, run))) {
+        return run.to_vec();
     }
-    library.models.get(part_id).map(|card| (card, None))
+    holding
+        .first()
+        .map(|section| vec![(*section).to_owned()])
+        .unwrap_or_default()
+}
+
+/// The sections a run reads of `library` when it reads `read`: those and
+/// every section they read in turn.
+fn sections_run_of(library: &ModelLibrary, read: &[String]) -> Vec<String> {
+    super::super::workspace::catalog::sections_run(library, read)
 }
 
 /// The device a card declares, as a bench instantiates it.
@@ -177,21 +319,30 @@ pub(super) fn op_amp_pins(
     .then_some(pins)
 }
 
-/// The text a part is read from: the library's own files, root first, named
-/// from the folder that holds them all so an include between them finds its
-/// file; or, for a part built into RSpice with no file, its card.
+/// The text a part is read from: its library's own files; or, for a part
+/// built into RSpice with no file, its card.
 fn sources_of(library: &ModelLibrary, part_id: &str) -> Result<Vec<ModelSourceFile>, NoBench> {
+    if let Some(files) = library_files(library) {
+        return Ok(files);
+    }
+    if let Some(family) = rspice_core::library::GenericDeviceFamily::named(part_id) {
+        return Ok(vec![ModelSourceFile {
+            name: "generic.lib".to_owned(),
+            text: family.card_source(),
+        }]);
+    }
+    Err(NoBench(format!(
+        "The text of {} is not held here, so its parts cannot be measured.",
+        library.name
+    )))
+}
+
+/// A library's own files, root first, named from the folder that holds them
+/// all so an include between them finds its file; none where the project
+/// does not hold its text.
+fn library_files(library: &ModelLibrary) -> Option<Vec<ModelSourceFile>> {
     if library.source_contents.is_empty() {
-        if let Some(family) = rspice_core::library::GenericDeviceFamily::named(part_id) {
-            return Ok(vec![ModelSourceFile {
-                name: "generic.lib".to_owned(),
-                text: family.card_source(),
-            }]);
-        }
-        return Err(NoBench(format!(
-            "The text of {} is not held here, so its parts cannot be measured.",
-            library.name
-        )));
+        return None;
     }
     let folder = common_folder(
         library
@@ -223,7 +374,7 @@ fn sources_of(library: &ModelLibrary, part_id: &str) -> Result<Vec<ModelSourceFi
     {
         files.swap(0, at);
     }
-    Ok(files)
+    Some(files)
 }
 
 /// The deepest folder every path stands in.
@@ -249,10 +400,11 @@ fn common_folder<'a>(paths: impl Iterator<Item = &'a Path>) -> PathBuf {
 }
 
 /// The model of `part_id` as `text` writes it in place of what its file
-/// holds: a card on its own, or a subcircuit read among the rest of its
-/// library's files. A card that is in no library yet is measured by the
-/// device its type names.
+/// holds: the text spliced into its library's files, or a card on its own,
+/// among the libraries a run of the open test reads. A card that is in no
+/// library yet is measured by the device its type names.
 pub fn curve_model_of_text(
+    reads: &RunReads<'_>,
     library: Option<&ModelLibrary>,
     part_id: &str,
     kind: LibraryPartKind,
@@ -260,24 +412,25 @@ pub fn curve_model_of_text(
     text: &str,
 ) -> Result<CurveModel, NoBench> {
     if let Some(library) = library
-        && let Ok(mut model) = curve_model_of_part(library, part_id, kind)
+        && let Ok(mut model) = curve_model_of_part(reads, library, part_id, kind)
     {
         // The text stands where the part's file writes it, so the parameters
         // and sections around it still read as they do in the file.
         let subcircuit = kind == LibraryPartKind::Subcircuit;
+        let own = &mut model.libraries[model.own];
         let mut placed = false;
-        for file in &mut model.sources {
+        for file in &mut own.sources {
             if let Some(spliced) = splice(&file.text, part_id, subcircuit, text) {
                 file.text = spliced;
                 placed = true;
             }
         }
         if !placed && !subcircuit {
-            model.sources = vec![ModelSourceFile {
+            own.sources = vec![ModelSourceFile {
                 name: "card.lib".to_owned(),
                 text: text.to_owned(),
             }];
-            model.section = None;
+            own.sections = Vec::new();
         }
         return Ok(model);
     }
@@ -300,7 +453,9 @@ pub fn curve_model_of_text(
             ));
         }
     };
-    Ok(CurveModel::card(part_id, device, text))
+    let mut card = CurveModel::card(part_id, device, text);
+    let own = card.libraries.remove(0);
+    Ok(reads.around(own, card))
 }
 
 /// `file` with the part `name` writes replaced by `text`, or `None` when the

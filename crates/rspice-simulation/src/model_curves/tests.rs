@@ -901,17 +901,21 @@ fn defaults_come_from_the_cards_ratings() {
 fn a_model_read_from_a_section_of_its_file_is_the_same_card() {
     let inline = CurveModel::card("D1N4148", CurveDevice::Diode, DIODE);
     let filed = CurveModel {
-        sources: vec![
-            ModelSourceFile {
-                name: "vendor.lib".to_owned(),
-                text: ".lib typical\n.include \"cards/typical.mod\"\n.endl typical\n.lib fast\n.model D1N4148 D(IS=10n N=1.9)\n.endl fast\n".to_owned(),
-            },
-            ModelSourceFile {
-                name: "cards/typical.mod".to_owned(),
-                text: format!("{DIODE}\n.end\n"),
-            },
-        ],
-        section: Some("typical".to_owned()),
+        libraries: vec![CurveLibrary {
+            name: "vendor".to_owned(),
+            sources: vec![
+                ModelSourceFile {
+                    name: "vendor.lib".to_owned(),
+                    text: ".lib typical\n.include \"cards/typical.mod\"\n.endl typical\n.lib fast\n.model D1N4148 D(IS=10n N=1.9)\n.endl fast\n".to_owned(),
+                },
+                ModelSourceFile {
+                    name: "cards/typical.mod".to_owned(),
+                    text: format!("{DIODE}\n.end\n"),
+                },
+            ],
+            sections: vec!["typical".to_owned()],
+            project_owned: false,
+        }],
         ..inline.clone()
     };
     let biases = vec![span(1.0e-6, 1.0e-2)];
@@ -919,6 +923,81 @@ fn a_model_read_from_a_section_of_its_file_is_the_same_card() {
     let from_file = solved(&filed, Fixture::DiodeForward, biases, &[25.0]);
     assert_eq!(from_inline.panes, from_file.panes);
     assert_ne!(inline.digest(), filed.digest());
+}
+
+/// A foundry's diode: its corner reads the section of the same file that
+/// holds the card, and the card reads a switch another of the project's
+/// files sets, as the GF180MCU kit's cards read `design.ngspice`.
+fn kit_diode(switches: &str) -> CurveModel {
+    let card = DIODE
+        .replace("D1N4148", "DKIT")
+        .replace("IS=4.352n", "IS={is_kit*dscale}");
+    CurveModel {
+        libraries: vec![
+            CurveLibrary {
+                name: "kit".to_owned(),
+                sources: vec![ModelSourceFile {
+                    name: "kit.lib".to_owned(),
+                    text: format!(
+                        ".lib typical\n.lib 'kit.lib' diode_t\n.param dscale=1\n.endl typical\n.lib ss\n.lib 'kit.lib' diode_t\n.param dscale=0.5\n.endl ss\n.lib diode_t\n{card}\n.endl diode_t\n"
+                    ),
+                }],
+                sections: vec!["typical".to_owned()],
+                project_owned: false,
+            },
+            CurveLibrary::file("switches.lib", switches),
+        ],
+        own: 0,
+        ..CurveModel::card("DKIT", CurveDevice::Diode, "")
+    }
+}
+
+/// A part reads the parameters another file of the project sets, as a run
+/// of the project reads them: the kit's card alone names a switch nothing
+/// it holds defines.
+#[test]
+fn a_kit_card_reads_the_switches_another_file_of_the_project_sets() {
+    let kit = kit_diode(".param is_kit=4.352n\n");
+    let biases = vec![span(1.0e-6, 1.0e-2)];
+    let inline = CurveModel::card("DKIT", CurveDevice::Diode, DIODE.replace("D1N4148", "DKIT"));
+    assert_eq!(
+        solved(&kit, Fixture::DiodeForward, biases.clone(), &[25.0]).panes,
+        solved(&inline, Fixture::DiodeForward, biases.clone(), &[25.0]).panes,
+        "the kit's card at its typical corner, with the switch the other file sets"
+    );
+    let alone = CurveModel {
+        libraries: kit.libraries[..1].to_vec(),
+        ..kit.clone()
+    };
+    let set = solved(&alone, Fixture::DiodeForward, biases, &[25.0]);
+    let Err(message) = &set.panes[0].curves[0].outcome else {
+        panic!("a card naming a switch nothing sets draws nothing");
+    };
+    assert!(message.to_ascii_lowercase().contains("is_kit"), "{message}");
+}
+
+/// Of a name two libraries define, the model keeps its own library's
+/// definition, which the deck reads first; the other library's is left out,
+/// as a run leaves it out for a part naming its library.
+#[test]
+fn a_name_another_library_defines_too_is_read_from_the_models_own() {
+    let mut kit = kit_diode(".param is_kit=4.352n\n.model DKIT D(IS=1e-6 N=3)\n");
+    kit.libraries.swap(0, 1);
+    kit.own = 1;
+    let text = model_text(&kit, &NoAbort).expect("the files read together");
+    assert!(
+        text.trim_start()
+            .starts_with(".model DKIT D(IS={is_kit*dscale}"),
+        "the model's own library comes first: {text}"
+    );
+    assert!(!text.contains("IS=1e-6"), "{text}");
+    assert!(text.contains(".param is_kit=4.352n"), "{text}");
+    let biases = vec![span(1.0e-6, 1.0e-2)];
+    let inline = CurveModel::card("DKIT", CurveDevice::Diode, DIODE.replace("D1N4148", "DKIT"));
+    assert_eq!(
+        solved(&kit, Fixture::DiodeForward, biases.clone(), &[25.0]).panes,
+        solved(&inline, Fixture::DiodeForward, biases, &[25.0]).panes
+    );
 }
 
 #[test]
@@ -1054,7 +1133,7 @@ fn a_request_is_known_by_its_models_text_its_fixture_and_its_biases() {
         biases: None,
     };
     let mut edited = request.clone();
-    edited.model.sources[0].text.push_str(" RS=1");
+    edited.model.libraries[0].sources[0].text.push_str(" RS=1");
     let mut other_fixture = request.clone();
     other_fixture.fixture = Fixture::DiodeReverse;
     let mut biased = request.clone();

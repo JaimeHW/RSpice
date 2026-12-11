@@ -36,7 +36,7 @@ use crate::ui::widgets::{
 };
 
 use solving::{Answer, Solving};
-pub use subject::{NoBench, curve_model_of_part};
+pub use subject::{NoBench, RunReads, curve_model_of_part};
 
 /// What the Curves view measures: a model, and points read off its
 /// datasheet to lay over the curves they plot.
@@ -132,10 +132,45 @@ impl ModelCurvesState {
     }
 }
 
-/// The curves of `part_id` in `library` in all of `ui`'s room; where the part
-/// has no bench, why.
+/// What the Curves view holds, for a test that reads what it drew.
+#[cfg(any(test, feature = "test-support"))]
+impl crate::workbench::slots::ModelsState {
+    /// Whether the Curves view is solving a request now.
+    #[must_use]
+    pub fn curves_solving(&self) -> bool {
+        self.model_curves.is_solving()
+    }
+
+    /// Every answer the Curves view drew this session.
+    #[must_use]
+    pub fn curve_answers(
+        &self,
+    ) -> Vec<Result<rspice_simulation::model_curves::CurveSet, CurveRunError>> {
+        self.model_curves
+            .answers
+            .values()
+            .map(|answer| (**answer).clone())
+            .collect()
+    }
+
+    /// The model the Curves view measures for the part last shown, or why
+    /// that part has no curves.
+    #[must_use]
+    pub fn curve_model_shown(&self) -> Option<Result<CurveModel, String>> {
+        self.model_curves.part.as_ref().map(|(_, subject)| {
+            subject
+                .as_ref()
+                .map(|subject| (*subject.model).clone())
+                .map_err(|NoBench(why)| why.clone())
+        })
+    }
+}
+
+/// The curves of `part_id` in `library` in all of `ui`'s room, read among
+/// what a run of the open test `reads`; where the part has no bench, why.
 pub fn show_part_curves(
     ui: &mut Ui,
+    reads: &RunReads<'_>,
     library: &ModelLibrary,
     part_id: &str,
     kind: LibraryPartKind,
@@ -149,10 +184,11 @@ pub fn show_part_curves(
         library.source_contents.len().hash(&mut hasher);
         part_id.hash(&mut hasher);
         matches!(kind, LibraryPartKind::Subcircuit).hash(&mut hasher);
+        reads.hash_into(&mut hasher);
         hasher.finish()
     };
     if state.part.as_ref().is_none_or(|(held, _)| *held != key) {
-        let subject = curve_model_of_part(library, part_id, kind).map(CurveSubject::new);
+        let subject = curve_model_of_part(reads, library, part_id, kind).map(CurveSubject::new);
         state.part = Some((key, subject));
     }
     match state.part.as_ref().map(|(_, subject)| subject.clone()) {
@@ -173,6 +209,7 @@ pub fn show_part_curves(
 /// subcircuit whose pins name no op-amp has none, so its editor gives the
 /// curves no room.
 pub fn text_has_bench(
+    reads: &RunReads<'_>,
     library: Option<&ModelLibrary>,
     part_id: &str,
     kind: LibraryPartKind,
@@ -181,15 +218,18 @@ pub fn text_has_bench(
     state: &mut ModelCurvesState,
 ) -> bool {
     matches!(
-        text_subject(library, part_id, kind, spice_type, text, state),
+        text_subject(reads, library, part_id, kind, spice_type, text, state),
         Some(Ok(_))
     )
 }
 
 /// The curves of `part_id` as `text` writes it, read in place of what its
-/// file holds, so they follow the text as it is edited.
+/// file holds among what a run of the open test `reads`, so they follow the
+/// text as it is edited.
+#[allow(clippy::too_many_arguments)]
 pub fn show_text_curves(
     ui: &mut Ui,
+    reads: &RunReads<'_>,
     library: Option<&ModelLibrary>,
     part_id: &str,
     kind: LibraryPartKind,
@@ -197,7 +237,7 @@ pub fn show_text_curves(
     text: &str,
     state: &mut ModelCurvesState,
 ) {
-    match text_subject(library, part_id, kind, spice_type, text, state) {
+    match text_subject(reads, library, part_id, kind, spice_type, text, state) {
         Some(Ok(subject)) => show_model_curves(ui, &subject, state),
         Some(Err(NoBench(why))) => {
             rspice_ui_kit::panels::empty_state(
@@ -214,6 +254,7 @@ pub fn show_text_curves(
 /// What the bench reads of `part_id` as `text` writes it, read again only
 /// when the text or the part changed.
 fn text_subject(
+    reads: &RunReads<'_>,
     library: Option<&ModelLibrary>,
     part_id: &str,
     kind: LibraryPartKind,
@@ -229,10 +270,11 @@ fn text_subject(
         matches!(kind, LibraryPartKind::Subcircuit).hash(&mut hasher);
         spice_type.hash(&mut hasher);
         text.hash(&mut hasher);
+        reads.hash_into(&mut hasher);
         hasher.finish()
     };
     if state.part.as_ref().is_none_or(|(held, _)| *held != key) {
-        let subject = subject::curve_model_of_text(library, part_id, kind, spice_type, text)
+        let subject = subject::curve_model_of_text(reads, library, part_id, kind, spice_type, text)
             .map(CurveSubject::new);
         state.part = Some((key, subject));
     }
@@ -307,7 +349,10 @@ pub fn show_model_curves(ui: &mut Ui, subject: &CurveSubject, state: &mut ModelC
         return;
     }
     // The strip shows the biases of what is drawn; before anything is, the
-    // ones the reader set, else the bench's defaults.
+    // ones the reader set, else the bench's defaults, read off the card
+    // where it is read on its own. A model read among other files waits for
+    // its first answer, which says the defaults it ran at: reading a kit's
+    // files is the solve's work, never a frame's.
     let shown_biases = drawn
         .as_deref()
         .and_then(|answer| answer.as_ref().ok())
@@ -319,8 +364,9 @@ pub fn show_model_curves(ui: &mut Ui, subject: &CurveSubject, state: &mut ModelC
                 .defaults
                 .entry(bench_of)
                 .or_insert_with(|| {
+                    let card = card_alone(&subject.model)?;
                     rspice_simulation::model_curves::default_biases(
-                        &subject.model,
+                        &card,
                         fixture,
                         &rspice_core::NoAbort,
                     )
@@ -369,6 +415,21 @@ pub fn show_model_curves(ui: &mut Ui, subject: &CurveSubject, state: &mut ModelC
             None => panes::message(ui, "Solving the curves.", false),
         }
     });
+}
+
+/// `model` reading its own card alone, where its own library is one file
+/// read whole: what a frame can read the card's ratings from without
+/// reading any other file.
+fn card_alone(model: &CurveModel) -> Option<CurveModel> {
+    let own = model.own_library()?;
+    (own.sources.len() == 1 && own.sections.is_empty()).then(|| CurveModel {
+        name: model.name.clone(),
+        device: model.device,
+        form: model.form.clone(),
+        libraries: vec![own.clone()],
+        own: 0,
+        instance_parameters: model.instance_parameters.clone(),
+    })
 }
 
 /// What the reader did in the bench band.

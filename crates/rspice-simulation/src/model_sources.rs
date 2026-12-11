@@ -574,7 +574,7 @@ impl SealedModelExecutionSources {
 /// A library, or a section, of Verilog-A alone — a connection library of
 /// connect rules, a set of behavioral devices — reaches the deck only as its
 /// runtimes, and has no cards to bind.
-fn without_veriloga_source_directives(cards: String) -> Option<String> {
+pub(crate) fn without_veriloga_source_directives(cards: String) -> Option<String> {
     if !cards
         .lines()
         .any(|line| rspice_core::netlist::parse_veriloga_source_directive(line).is_some())
