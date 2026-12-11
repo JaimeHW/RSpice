@@ -318,7 +318,7 @@ s1 out 0 ctrl 0 smod
 .model smod sw (vt=0 vh=0.1 ron=1 roff=1meg)
 .end
 ",
-            "requiring hysteresis",
+            "turns on and off within each period",
         ),
     ];
 

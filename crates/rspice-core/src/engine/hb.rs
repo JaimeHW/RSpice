@@ -1149,7 +1149,8 @@ impl std::error::Error for HbError {}
 pub(super) fn hb_kernel_failure(context: &str, error: crate::analysis::HbError) -> SimulationError {
     match error {
         error @ (crate::analysis::HbError::Aborted
-        | crate::analysis::HbError::Allocation { .. }) => hb_kernel_error(error),
+        | crate::analysis::HbError::Allocation { .. }
+        | crate::analysis::HbError::SwitchesToggle { .. }) => hb_kernel_error(error),
         other => SimulationError::Circuit(format!("{context}: {other}")),
     }
 }
@@ -1170,6 +1171,19 @@ pub(super) fn hb_kernel_error(error: crate::analysis::HbError) -> SimulationErro
             bytes,
             source,
         },
+        // A steady state that turns an ideal switch on and off is a
+        // capability boundary wherever the solve ran.
+        crate::analysis::HbError::SwitchesToggle {
+            ref fundamental_hz,
+            ref tones,
+            ..
+        } => {
+            let card =
+                crate::analysis::harmonic_balance::instead_card(*fundamental_hz, *tones, None);
+            super::UnsupportedCapabilityError::new(switching::HB_SWITCHING, error.to_string())
+                .with_suggestion(card)
+                .into()
+        }
         other => SimulationError::Circuit(other.to_string()),
     }
 }
@@ -2269,7 +2283,15 @@ impl Engine {
             .map_err(|error| HbError::InvalidConfig(error.to_string()))?;
         let switch_period =
             self.hb_switch_period(netlist, &circuit, &config, dc_seed, tahb_points, abort)?;
-        let held_switches = Self::hb_held_switches(&circuit, switch_period.as_ref())?;
+        Self::hb_refuse_toggling_switches(
+            netlist,
+            &circuit,
+            &config,
+            switch_period.as_ref(),
+            crate::identity::AnalysisKind::HarmonicBalance,
+        )?;
+        let held_switches =
+            Self::hb_held_switches(netlist, &circuit, &config, switch_period.as_ref())?;
         let mut tahb_transient = switch_period.and_then(|period| period.transient);
 
         // Create solver
@@ -2428,7 +2450,13 @@ impl Engine {
                 solved,
                 Ok(()) | Err(crate::analysis::HbError::ConvergenceFailed { .. })
             ) {
-                Self::hb_refuse_unheld_switches(&circuit, &state, &config, &held_switches)?;
+                Self::hb_refuse_unheld_switches(
+                    netlist,
+                    &circuit,
+                    &state,
+                    &config,
+                    &held_switches,
+                )?;
             }
             solved.map_err(|e| match e {
                 crate::analysis::HbError::ConvergenceFailed {
@@ -2439,6 +2467,17 @@ impl Engine {
                     residual,
                 }
                 .into(),
+                crate::analysis::HbError::SwitchesToggle {
+                    switches,
+                    sample_points,
+                    ..
+                } => switching::switching_refusal_error(
+                    &switches,
+                    crate::analysis::harmonic_balance::SwitchingReason::Sampled { sample_points },
+                    &config,
+                    switching::authored_harmonics(netlist, &config),
+                    crate::identity::AnalysisKind::HarmonicBalance,
+                ),
                 other => hb_kernel_failure("HB nonlinear solve failed", other),
             })?;
         } else {

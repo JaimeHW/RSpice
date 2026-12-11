@@ -196,6 +196,17 @@ pub enum HbError {
         bytes: usize,
         source: std::collections::TryReserveError,
     },
+    /// The steady state turns ideal switches (no `SMOOTH`) on and off within
+    /// the period. Harmonic balance can change a switch's state only at one
+    /// of its `sample_points` samples, so the answer is not the circuit's.
+    SwitchesToggle {
+        /// The switches, by name, in the order they were registered.
+        switches: Vec<String>,
+        sample_points: usize,
+        /// The first tone, for the shooting card the refusal names.
+        fundamental_hz: Value,
+        tones: usize,
+    },
 }
 
 impl std::fmt::Display for HbError {
@@ -225,6 +236,23 @@ impl std::fmt::Display for HbError {
             } => write!(
                 f,
                 "Unable to allocate {object}: {bytes} bytes were needed: {source}"
+            ),
+            Self::SwitchesToggle {
+                switches,
+                sample_points,
+                fundamental_hz,
+                tones,
+            } => f.write_str(
+                &super::switching_refusal(
+                    switches,
+                    super::SwitchingReason::Sampled {
+                        sample_points: *sample_points,
+                    },
+                    *fundamental_hz,
+                    *tones,
+                    None,
+                )
+                .0,
             ),
         }
     }

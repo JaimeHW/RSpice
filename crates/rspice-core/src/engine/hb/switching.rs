@@ -17,16 +17,23 @@
 //! held switch's own law is replayed over the solution's samples from the
 //! state it was held in, and a switch whose state the solution would change
 //! is refused rather than published.
+//!
+//! A switch that changes state within the period is refused before the
+//! solve, naming each such switch and the shooting card that solves the
+//! circuit (see [`switching_refusal`]); the solver refuses a steady state
+//! that turns an ideal switch on and off, for a circuit whose switching the
+//! transient from the operating point did not show.
 
 use crate::Netlist;
 use crate::Value;
 use crate::abort_signal::AbortSignal;
-use crate::analysis::harmonic_balance::HbFft;
+use crate::analysis::harmonic_balance::{HbFft, SwitchingReason, switching_refusal};
 use crate::analysis::{HbConfig, HbSolverState};
 use crate::circuit::CircuitData;
 use crate::device::{NonlinearDevice, SwitchState, VoltageSwitch};
 use crate::engine::transient::TransientIntegralTrace;
-use crate::engine::{Engine, SimulationError, TransientResult};
+use crate::engine::{Engine, SimulationError, TransientResult, UnsupportedCapabilityError};
+use crate::identity::AnalysisKind;
 
 /// The one-period first-tone transient a TAHB start transforms, with the
 /// integral states it traced.
@@ -380,25 +387,81 @@ impl Engine {
     /// switch holding one state, they are refused as HB has always refused
     /// them.
     pub(in crate::engine::hb) fn hb_held_switches(
+        netlist: &Netlist,
         circuit: &CircuitData,
+        config: &HbConfig,
         period: Option<&SwitchPeriod>,
     ) -> Result<Vec<(usize, HeldState)>, SimulationError> {
         let stateful = circuit
             .vswitches
             .iter()
             .filter(|switch| carries_state(switch))
-            .count();
-        if stateful == 0 {
+            .map(|switch| switch.name.clone())
+            .collect::<Vec<_>>();
+        if stateful.is_empty() {
             return Ok(Vec::new());
         }
         period
             .and_then(|period| period.held_stateful(circuit))
-            .ok_or_else(|| stateful_switch_refusal(stateful))
+            .ok_or_else(|| {
+                switching_refusal_error(
+                    &stateful,
+                    SwitchingReason::Unfollowed,
+                    config,
+                    authored_harmonics(netlist, config),
+                    AnalysisKind::HarmonicBalance,
+                )
+            })
     }
 
-    /// Refuse the solution `state` when it would move a held switch out of
-    /// the state it was held in.
+    /// Refuse the circuit when the one-period transient showed a switch HB
+    /// must look at changing state, naming every such switch.
+    pub(in crate::engine::hb) fn hb_refuse_toggling_switches(
+        netlist: &Netlist,
+        circuit: &CircuitData,
+        config: &HbConfig,
+        period: Option<&SwitchPeriod>,
+        kind: AnalysisKind,
+    ) -> Result<(), SimulationError> {
+        let Some(period) = period else {
+            return Ok(());
+        };
+        let toggling = period
+            .courses
+            .iter()
+            .filter(|(_, course)| !matches!(course, Course::Held(_)))
+            .map(|&(index, _)| &circuit.vswitches[index])
+            .collect::<Vec<_>>();
+        if toggling.is_empty() {
+            return Ok(());
+        }
+        let reason = if toggling.iter().any(|switch| is_ideal(switch)) {
+            SwitchingReason::Sampled {
+                sample_points: config
+                    .checked_fft_size()
+                    .map_err(|error| super::HbError::InvalidConfig(error.to_string()))?,
+            }
+        } else {
+            SwitchingReason::Remembered
+        };
+        let names = toggling
+            .iter()
+            .map(|switch| switch.name.clone())
+            .collect::<Vec<_>>();
+        Err(switching_refusal_error(
+            &names,
+            reason,
+            config,
+            authored_harmonics(netlist, config),
+            kind,
+        ))
+    }
+
+    /// Refuse the solution `state` when it would move a held smooth or
+    /// curve switch out of the state it was held in. The solver refuses a
+    /// steady state that turns an ideal switch, held or not, on and off.
     pub(in crate::engine::hb) fn hb_refuse_unheld_switches(
+        netlist: &Netlist,
         circuit: &CircuitData,
         state: &HbSolverState,
         config: &HbConfig,
@@ -406,20 +469,24 @@ impl Engine {
     ) -> Result<(), SimulationError> {
         let unheld = Self::hb_unheld_switches(circuit, state, config, held)?;
         if unheld.is_empty() {
-            Ok(())
-        } else {
-            Err(stateful_switch_refusal(unheld.len()))
+            return Ok(());
         }
+        let names = unheld
+            .iter()
+            .map(|&index| circuit.vswitches[index].name.clone())
+            .collect::<Vec<_>>();
+        Err(switching_refusal_error(
+            &names,
+            SwitchingReason::Remembered,
+            config,
+            authored_harmonics(netlist, config),
+            AnalysisKind::HarmonicBalance,
+        ))
     }
 
-    /// The held switches the solution `state` does not hold in one state.
-    ///
-    /// An ideal switch held at a threshold has one resistance throughout
-    /// when its control is on one side of that threshold at every sample;
-    /// that side is then a state the switch keeps, whichever it is (a switch
-    /// held off whose control sits above the turn-on threshold all period is
-    /// on all period). A smooth or curve switch's law was fixed by the state
-    /// it was held in, so its own law, replayed over the samples twice round
+    /// The held smooth and curve switches the solution `state` does not
+    /// hold in one state: the law each was given was fixed by the state it
+    /// was held in, so its own law, replayed over the samples twice round
     /// the period from that state, must keep it there.
     fn hb_unheld_switches(
         circuit: &CircuitData,
@@ -427,10 +494,15 @@ impl Engine {
         config: &HbConfig,
         held: &[(usize, HeldState)],
     ) -> Result<Vec<usize>, SimulationError> {
-        if held.is_empty() {
+        let replayed = held
+            .iter()
+            .filter(|(index, _)| !is_ideal(&circuit.vswitches[*index]))
+            .copied()
+            .collect::<Vec<_>>();
+        if replayed.is_empty() {
             return Ok(Vec::new());
         }
-        let switches = held.iter().map(|&(index, _)| index).collect::<Vec<_>>();
+        let switches = replayed.iter().map(|&(index, _)| index).collect::<Vec<_>>();
         let points = config
             .checked_fft_size()
             .map_err(|error| super::HbError::InvalidConfig(error.to_string()))?;
@@ -441,64 +513,82 @@ impl Engine {
             .filter(|&node| node <= state.x.len())
             .map(|node| (node, fft.to_time_domain(&state.x[node - 1])))
             .collect::<Vec<_>>();
-        let voltage = |node: usize, point: usize| {
-            samples
-                .iter()
-                .find(|(candidate, _)| *candidate == node)
-                .map_or(0.0, |(_, waveform)| waveform[point])
-        };
-        let (ideal, replayed): (Vec<_>, Vec<_>) = held.iter().partition(|(index, _)| {
-            let switch = &circuit.vswitches[*index];
-            switch.smooth == 0.0 && !switch.uses_xyce_curve_semantics()
-        });
-        let mut unheld = ideal
-            .into_iter()
-            .filter(|&&(index, held)| {
-                let switch = &circuit.vswitches[index];
-                let (threshold, _) = held_law(switch, held);
-                let on = |point| {
-                    voltage(switch.ctrl_pos, point) - voltage(switch.ctrl_neg, point) >= threshold
-                };
-                (1..points).any(|point| on(point) != on(0))
-            })
-            .map(|&(index, _)| index)
-            .collect::<Vec<_>>();
-        let replayed_switches = replayed
-            .iter()
-            .map(|&&(index, _)| index)
-            .collect::<Vec<_>>();
         let start = |index: usize| {
-            held.iter()
+            replayed
+                .iter()
                 .find(|(candidate, _)| *candidate == index)
                 .map(|&(_, state)| state)
         };
-        unheld.extend(
-            follow(
-                circuit,
-                &replayed_switches,
-                start,
-                2 * points,
-                |point, solution| {
-                    for (node, waveform) in &samples {
-                        solution[node - 1] = waveform[point % points];
-                    }
-                },
-            )
-            .into_iter()
-            .filter(|(_, course)| !matches!(course, Course::Held(_)))
-            .map(|(index, _)| index),
-        );
+        let mut unheld = follow(circuit, &switches, start, 2 * points, |point, solution| {
+            for (node, waveform) in &samples {
+                solution[node - 1] = waveform[point % points];
+            }
+        })
+        .into_iter()
+        .filter(|(_, course)| !matches!(course, Course::Held(_)))
+        .map(|(index, _)| index)
+        .collect::<Vec<_>>();
         unheld.sort_unstable();
         Ok(unheld)
     }
 }
 
-/// The refusal of `count` switches whose law carries a state HB could not
-/// hold.
-fn stateful_switch_refusal(count: usize) -> SimulationError {
-    let gap = crate::engine::periodic_capability::stateful_switch_gap(count);
-    super::HbError::UnsupportedNonlinearDevices(gap.detail).into()
+/// Whether a switch is ideal: exactly `RON` or `ROFF` by state, so HB can
+/// change its state only at a sample.
+fn is_ideal(switch: &VoltageSwitch) -> bool {
+    switch.smooth == 0.0 && !switch.uses_xyce_curve_semantics()
 }
+
+/// The first authored tone of `config`.
+fn first_tone(config: &HbConfig) -> crate::Value {
+    config
+        .tones
+        .first()
+        .map_or(config.fundamental_freq, |tone| tone.frequency)
+}
+
+/// The `HARMS=` the deck's `.HB` card at the first tone of `config` wrote,
+/// for the shooting card a refusal names.
+pub(in crate::engine::hb) fn authored_harmonics(
+    netlist: &Netlist,
+    config: &HbConfig,
+) -> Option<usize> {
+    let tone = first_tone(config);
+    netlist.analyses.iter().find_map(|analysis| match analysis {
+        crate::netlist::AnalysisCommand::Hb(card)
+            if card.frequencies.first() == Some(&tone) && card.frequencies.len() == 1 =>
+        {
+            card.harmonics.first().copied()
+        }
+        _ => None,
+    })
+}
+
+/// The refusal of `switches`, by name, for `reason`, in `kind`, with the
+/// line to write instead as its suggestion.
+pub(in crate::engine) fn switching_refusal_error(
+    switches: &[String],
+    reason: SwitchingReason,
+    config: &HbConfig,
+    harmonics: Option<usize>,
+    kind: AnalysisKind,
+) -> SimulationError {
+    let (sentence, card) = switching_refusal(
+        switches,
+        reason,
+        first_tone(config),
+        config.tones.len().max(1),
+        harmonics,
+    );
+    UnsupportedCapabilityError::new(HB_SWITCHING, sentence)
+        .with_suggestion(card)
+        .for_analysis_kind(kind)
+        .into()
+}
+
+/// The capability a switch that changes state within the period lacks
+/// under harmonic balance.
+pub(in crate::engine) const HB_SWITCHING: &str = "analysis.hb.switching";
 
 #[cfg(test)]
 mod tests {
@@ -586,6 +676,37 @@ mod tests {
         assert!(x < 1.0e-2, "the switch is on: v(x) = {x}");
     }
 
+    /// A switch the first period leaves off, whose threshold the steady
+    /// state's control ripples across, is refused by name once the solve
+    /// shows it: its switching instants would sit on the sample grid.
+    #[test]
+    fn a_steady_state_that_turns_an_ideal_switch_on_and_off_is_refused() {
+        let config = HbConfig::new(1.0e6).with_harmonics(16);
+        let off = run_hb(&peak_detector("Vt=10 Ron=1 Roff=1Meg"), config.clone())
+            .expect("a switch off all period runs");
+        // The switch loads nothing the detector drives, so a threshold at
+        // the control's mean is crossed by its ripple and changes nothing
+        // else.
+        let mean = dc(&off, "c");
+        let error = run_hb(
+            &peak_detector(&format!("Vt={mean:.15e} Ron=1 Roff=1Meg")),
+            config,
+        )
+        .expect_err("the steady state toggles the switch");
+        let SimulationError::UnsupportedCapability(refusal) = &error else {
+            panic!("a switching refusal: {error}");
+        };
+        assert_eq!(refusal.capability, HB_SWITCHING);
+        assert!(
+            refusal
+                .detail
+                .to_ascii_lowercase()
+                .contains("switch s1 turns on and off within each period"),
+            "{error}"
+        );
+        assert_eq!(refusal.suggestion.as_deref(), Some(".PSS FUND=1Meg"));
+    }
+
     /// A smooth switch with hysteresis held off takes the transition its
     /// off state centres; a steady state whose control turns it on is a
     /// state that law was never solved for, and is refused.
@@ -596,10 +717,18 @@ mod tests {
             HbConfig::new(1.0e6).with_harmonics(16),
         )
         .expect_err("the held law does not hold");
+        let SimulationError::UnsupportedCapability(refusal) = &error else {
+            panic!("a switching refusal: {error}");
+        };
+        assert_eq!(refusal.capability, HB_SWITCHING);
         assert!(
-            error.to_string().contains("requiring hysteresis"),
+            refusal
+                .detail
+                .to_ascii_lowercase()
+                .contains("switch s1 changes state"),
             "{error}"
         );
+        assert_eq!(refusal.suggestion.as_deref(), Some(".PSS FUND=1Meg"));
     }
 
     fn switch(params: &[(&str, Value)]) -> VoltageSwitch {

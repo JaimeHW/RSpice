@@ -24,6 +24,7 @@ mod config;
 mod fft;
 mod result;
 mod solver;
+mod switching;
 
 pub use config::{HbConfig, HbConfigError, HbTone};
 pub use fft::HbFft;
@@ -47,3 +48,4 @@ pub(crate) use solver::{
     PeriodicObservation, PeriodicSidebandWindow,
 };
 pub(crate) use solver::{ScaledNonnegative, normalize_scaled_noise_waveform};
+pub(crate) use switching::{SwitchingReason, instead_card, switching_refusal};

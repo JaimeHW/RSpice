@@ -1011,19 +1011,6 @@ enum SwitchStates {
     Held,
 }
 
-/// What a voltage switch whose law carries a state is missing where nothing
-/// holds that state, for `count` switches.
-pub(in crate::engine) fn stateful_switch_gap(count: usize) -> CapabilityGap {
-    CapabilityGap::new(
-        PeriodicDeviceFamily::VoltageSwitch,
-        format!(
-            "voltage-controlled switches requiring hysteresis or Xyce ON/OFF curve semantics \
-             not represented by exact HB ({count} {})",
-            count_noun(count)
-        ),
-    )
-}
-
 fn periodic_residual_gaps_in_context(
     circuit: &CircuitData,
     carrier: bool,
@@ -1169,13 +1156,17 @@ fn periodic_residual_gaps_in_context(
                 "voltage-controlled switches with invalid or nonrepresentable physical parameters",
             ));
         }
-        let stateful = circuit
+        let unsupported = circuit
             .vswitches
             .iter()
             .filter(|switch| switch.vh != 0.0 || switch.uses_xyce_curve_semantics())
             .count();
-        if stateful > 0 && switch_states == SwitchStates::Memoryless {
-            gaps.push(stateful_switch_gap(stateful));
+        if unsupported > 0 && switch_states == SwitchStates::Memoryless {
+            gaps.push(describe(
+                F::VoltageSwitch,
+                unsupported,
+                "voltage-controlled switches requiring hysteresis or Xyce ON/OFF curve semantics not represented by exact HB",
+            ));
         }
     }
 

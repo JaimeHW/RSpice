@@ -136,20 +136,8 @@ r1 mid 0 1k
 
 #[test]
 fn harmonic_balance_names_the_missing_residual_capability() {
-    let cases = [
-        (
-            "\
-* a hysteretic switch that changes state has no exact periodic state evolution
-v1 out 0 sin(0 1 1meg)
-vc ctrl 0 sin(0 1 1meg)
-s1 out 0 ctrl 0 smod
-.model smod sw (vt=0 vh=0.1 ron=1 roff=1meg)
-.end
-",
-            "requiring hysteresis or Xyce ON/OFF curve semantics",
-        ),
-        (
-            "\
+    let cases = [(
+        "\
 * a current-controlled switch needs its control-branch spectrum
 iin 0 out dc 0
 vctrl ctrl 0 dc 0
@@ -158,9 +146,8 @@ w1 out 0 vctrl csw
 r1 out 0 1k
 .end
 ",
-            "current-controlled switches requiring exact control-branch current spectra",
-        ),
-    ];
+        "current-controlled switches requiring exact control-branch current spectra",
+    )];
 
     for (deck, expected) in cases {
         let message = hb_error(deck);
@@ -171,6 +158,46 @@ r1 out 0 1k
         assert!(
             message.contains(expected),
             "the rejection must name the missing capability '{expected}': {message}"
+        );
+    }
+}
+
+/// A switch that changes state within the period is refused before the
+/// solve, by name, with the shooting card that solves the circuit; with or
+/// without hysteresis, since harmonic balance can change an ideal switch's
+/// state only at a sample.
+#[test]
+fn harmonic_balance_refuses_a_switch_that_changes_state_within_the_period() {
+    for vh in ["0", "0.1"] {
+        let deck = format!(
+            "\
+* a switch whose control swings through its threshold every period
+v1 out 0 sin(0 1 1meg)
+vc ctrl 0 sin(0 1 1meg)
+s1 out mid ctrl 0 smod
+r1 mid 0 1k
+.model smod sw (vt=0 vh={vh} ron=1 roff=1meg)
+.end
+"
+        );
+        let error = engine()
+            .run_hb(&parse(&deck), HbConfig::new(F0).with_harmonics(2))
+            .expect_err("a switch that toggles is refused");
+        let SimulationError::UnsupportedCapability(refusal) = &error else {
+            panic!("VH={vh}: a capability refusal, not {error}");
+        };
+        assert_eq!(refusal.capability, "analysis.hb.switching", "VH={vh}");
+        assert!(
+            refusal
+                .detail
+                .to_ascii_lowercase()
+                .contains("switch s1 turns on and off within each period"),
+            "VH={vh}: {error}"
+        );
+        assert_eq!(
+            refusal.suggestion.as_deref(),
+            Some(".PSS FUND=1Meg"),
+            "VH={vh}"
         );
     }
 }

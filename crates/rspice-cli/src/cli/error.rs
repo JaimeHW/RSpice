@@ -43,6 +43,9 @@ pub struct ErrorDetails {
     /// Dotted token naming a refused capability boundary.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub capability: Option<&'static str>,
+    /// What the refusal says to write instead, such as a deck line.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub suggestion: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub iterations: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -82,6 +85,7 @@ impl ErrorDetails {
             line: None,
             path: None,
             capability: None,
+            suggestion: None,
             iterations: None,
             resource: None,
             requested: None,
@@ -511,6 +515,9 @@ impl CliError {
             }
             _ => {
                 let details = self.details();
+                if let Some(suggestion) = details.suggestion {
+                    return Some(std::borrow::Cow::Owned(suggestion));
+                }
                 details.resource.map(|resource| {
                     std::borrow::Cow::Owned(format!(
                         "reduce the workload or raise resources.max_{resource} to at least {}",
@@ -597,6 +604,7 @@ impl CliError {
                     // the CLI ran one, stays the analysis it reports.
                     rspice_core::SimulationError::UnsupportedCapability(refusal) => {
                         details.capability = Some(refusal.capability);
+                        details.suggestion = refusal.suggestion.clone();
                         details.instance_name = refusal.instance.clone();
                         if details.analysis.is_none() {
                             details.analysis =
@@ -963,6 +971,24 @@ mod tests {
             );
         }
         assert_eq!(codes.len(), SimulationErrorCategory::ALL.len());
+    }
+
+    /// A refusal that says what to write instead hands it on as the
+    /// diagnostic's suggestion.
+    #[test]
+    fn a_refusal_names_its_replacement_as_the_suggestion() {
+        let refused = CliError::from(rspice_core::SimulationError::from(
+            rspice_core::UnsupportedCapabilityError::new("analysis.hb.switching", "detail")
+                .with_suggestion(".PSS FUND=100k"),
+        ));
+        assert_eq!(refused.suggestion().as_deref(), Some(".PSS FUND=100k"));
+        let reported = CliError::reported(refused.to_string(), Some(refused.details()));
+        assert_eq!(reported.suggestion().as_deref(), Some(".PSS FUND=100k"));
+        let bare = CliError::from(rspice_core::SimulationError::unsupported_capability(
+            "analysis.hb.device",
+            "no HB stamp",
+        ));
+        assert_eq!(bare.suggestion(), None);
     }
 
     #[test]

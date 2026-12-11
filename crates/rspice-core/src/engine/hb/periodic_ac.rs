@@ -275,6 +275,19 @@ impl Engine {
             ));
         }
 
+        // A steady state solved here would put the instants of a switch that
+        // changes state within the period on the sample grid; refuse it first.
+        if operating_point.is_none() {
+            let period = self.hb_switch_period(netlist, &circuit, &hb_config, None, None, abort)?;
+            Self::hb_refuse_toggling_switches(
+                netlist,
+                &circuit,
+                &hb_config,
+                period.as_ref(),
+                reuse_kind,
+            )?;
+        }
+
         let drive_tones = Self::hb_collect_drive_tones(&hb_config)?;
 
         let mut solver = self.new_hb_solver(hb_config.clone(), num_nodes)?;
@@ -354,6 +367,9 @@ impl Engine {
                     .solve_newton_with_abort(&mut state, abort)
                     .map_err(|e| match e {
                         crate::analysis::HbError::Aborted => SimulationError::Aborted,
+                        e @ crate::analysis::HbError::SwitchesToggle { .. } => {
+                            super::hb_kernel_error(e)
+                        }
                         _ => SimulationError::Circuit(format!(
                             "PAC operating-point solve failed: {e}"
                         )),

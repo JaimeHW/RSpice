@@ -1100,6 +1100,25 @@ impl HbSolver {
         // The limiting history belongs to the Newton solve alone.
         state.junction_bias = None;
         state.opening_junction_load = false;
+        // A steady state, or the last iterate of a solve that did not
+        // settle, that turns an ideal switch on and off has its switching
+        // instants on the sample grid: no answer to publish, and the likely
+        // reason a solve failed.
+        if matches!(solved, Ok(()) | Err(HbError::ConvergenceFailed { .. })) {
+            let switches = self.toggling_ideal_switches(state);
+            if !switches.is_empty() {
+                return Err(HbError::SwitchesToggle {
+                    switches,
+                    sample_points: self.fft.size(),
+                    fundamental_hz: self
+                        .config
+                        .tones
+                        .first()
+                        .map_or(self.config.fundamental_freq, |tone| tone.frequency),
+                    tones: self.config.tones.len().max(1),
+                });
+            }
+        }
         solved?;
         #[cfg(feature = "veriloga")]
         if state.converged {
@@ -1123,6 +1142,50 @@ impl HbSolver {
             }
         }
         Ok(())
+    }
+
+    /// The ideal switches (no `SMOOTH`) that `state` turns both on and off
+    /// across the samples of the period, by name.
+    fn toggling_ideal_switches(&mut self, state: &HbSolverState) -> Vec<String> {
+        let switches = self
+            .nonlinear_devices
+            .iter()
+            .enumerate()
+            .filter(|(_, device)| device.is_ideal_switch())
+            .map(|(index, _)| index)
+            .collect::<Vec<_>>();
+        if switches.is_empty() || state.x.len() < self.num_nodes {
+            return Vec::new();
+        }
+        let v_time: Vec<Vec<Value>> = (0..self.num_nodes)
+            .map(|node| self.fft.to_time_domain(&state.x[node]))
+            .collect();
+        let mut node_voltages = vec![0.0; self.num_nodes];
+        let mut first = vec![None; switches.len()];
+        let mut toggled = vec![false; switches.len()];
+        for t in 0..self.fft.size() {
+            for (node, waveform) in v_time.iter().enumerate() {
+                node_voltages[node] = waveform[t];
+            }
+            for (slot, &index) in switches.iter().enumerate() {
+                let on = self.nonlinear_devices[index].ideal_switch_is_on(&node_voltages);
+                match first[slot] {
+                    None => first[slot] = Some(on),
+                    Some(was) => toggled[slot] |= was != on,
+                }
+            }
+        }
+        switches
+            .iter()
+            .zip(toggled)
+            .filter(|&(_, toggled)| toggled)
+            .map(|(&index, _)| {
+                self.nonlinear_device_names
+                    .get(index)
+                    .cloned()
+                    .unwrap_or_else(|| format!("#{index}"))
+            })
+            .collect()
     }
 
     fn solve_newton_orbit(

@@ -41,6 +41,11 @@ pub struct UnsupportedCapabilityError {
     /// Human-facing explanation, naming the construct and the supported
     /// alternative where one exists.
     pub detail: String,
+    /// What to write instead, as a deck line or a short instruction, when
+    /// the refusal has one (`.PSS FUND=100k`). The detail already says it in
+    /// its sentence; this is the same advice for a frontend that shows it
+    /// on its own line.
+    pub suggestion: Option<String>,
     /// Netlist location that authored the refused construct, when known.
     pub location: Option<NetlistSourceLocation>,
 }
@@ -54,8 +59,16 @@ impl UnsupportedCapabilityError {
             instance: None,
             module: None,
             detail: detail.into(),
+            suggestion: None,
             location: None,
         }
+    }
+
+    /// Record what to write instead.
+    #[must_use]
+    pub fn with_suggestion(mut self, suggestion: impl Into<String>) -> Self {
+        self.suggestion = Some(suggestion.into());
+        self
     }
 
     #[must_use]

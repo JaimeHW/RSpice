@@ -1242,6 +1242,20 @@ impl NonlinearDeviceInstance {
         self.params.smooth = smooth;
     }
 
+    /// Whether this is an ideal voltage switch: no `SMOOTH`, so exactly
+    /// `RON` or `ROFF` at every sample.
+    pub(super) fn is_ideal_switch(&self) -> bool {
+        self.device_type == NonlinearDeviceType::VoltageSwitch && self.params.smooth == 0.0
+    }
+
+    /// Whether this ideal switch is on at the node voltages, by the law
+    /// [`Self::switch_conductance_and_derivative`] evaluates.
+    pub(super) fn ideal_switch_is_on(&self, node_voltages: &[Value]) -> bool {
+        let vctrl = self.get_terminal_voltage(node_voltages, 2)
+            - self.get_terminal_voltage(node_voltages, 3);
+        vctrl >= self.params.vth
+    }
+
     fn eval_voltage_switch(&self, node_voltages: &[Value]) -> Vec<(usize, Value)> {
         let vp = self.get_terminal_voltage(node_voltages, 0);
         let vn = self.get_terminal_voltage(node_voltages, 1);
