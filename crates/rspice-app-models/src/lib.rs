@@ -36,6 +36,7 @@
 
 // The model's, the services', the run tier's and the framework's modules, at
 // the paths the models feature has always named them by.
+#[cfg(not(target_arch = "wasm32"))]
 use rspice_app_services::io;
 use rspice_app_state::{diagnostics, product, quantity, state};
 use rspice_app_workbench::ui;

@@ -11,8 +11,6 @@ use egui::{CentralPanel, Context, Frame};
 use crate::workbench::session::project_transactions::{open_confirmed, request_example};
 use rspice_app_cloud::workbench::cloud::CloudFeature;
 use rspice_app_code::workbench::code::SourceFeature;
-#[cfg(target_arch = "wasm32")]
-use rspice_app_models::workbench::models::ModelsFeature;
 use rspice_app_results::workbench::results::ResultsFeature;
 use rspice_app_results::workbench::results::commands::ResultsCommand;
 use rspice_app_runs::workbench::preflight;
