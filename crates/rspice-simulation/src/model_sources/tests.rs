@@ -270,8 +270,9 @@ fn the_chosen_section_runs_once_and_at_every_point_of_a_run_set() {
         assert!(point.contains(card), "{point}");
     }
 
-    // With no section chosen, the single run is refused by the file's name
-    // rather than read at a section named after a process.
+    // With no section chosen, the single run is refused by the file's name,
+    // as the Models card names it, rather than read at a section named after
+    // a process.
     let (catalog, rows) = process_file(None);
     let unchosen = seal_plan_execution_sources(
         &catalog,
@@ -283,7 +284,7 @@ fn the_chosen_section_runs_once_and_at_every_point_of_a_run_set() {
     let refusal = unchosen
         .reference_model_execution_plan()
         .expect_err("a file with sections and none chosen is refused");
-    assert_eq!(refusal, format!("Choose a section for {}", rows[0].file));
+    assert_eq!(refusal, "Choose a section for process.lib");
 }
 
 /// A second file, `design.lib`, whose sections are `typical` and `slow`.

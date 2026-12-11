@@ -1172,12 +1172,16 @@ fn reads_whole(library: &SealedExecutionLibrary) -> bool {
 }
 
 /// The section the test chose of `library`, which every point that names
-/// none of the file's sections reads, or why there is none to read.
+/// none of the file's sections reads, or why there is none to read: the
+/// file is named as the Models card names it.
 fn chosen_section(library: &SealedExecutionLibrary) -> Result<&ProcessCorner, String> {
-    let chosen = library
-        .section_chosen
-        .as_deref()
-        .ok_or_else(|| format!("Choose a section for {}", library.name))?;
+    let chosen = library.section_chosen.as_deref().ok_or_else(|| {
+        let file = library.root_path.file_name().map_or_else(
+            || library.name.clone(),
+            |name| name.to_string_lossy().into_owned(),
+        );
+        format!("Choose a section for {file}")
+    })?;
     library
         .corners
         .iter()
