@@ -1205,8 +1205,10 @@ impl DataTable<'_> {
             } else {
                 cell.text.clone()
             };
+            // A refused box reads as unavailable, as it is drawn.
+            let usable = ui.is_enabled() && cell.check_refusal.is_none();
             check.widget_info(|| {
-                egui::WidgetInfo::selected(egui::WidgetType::Checkbox, ui.is_enabled(), on, &name)
+                egui::WidgetInfo::selected(egui::WidgetType::Checkbox, usable, on, &name)
             });
             #[cfg(any(test, feature = "test-support"))]
             crate::probe::probe(
