@@ -109,7 +109,6 @@ impl SimulationResult {
                 }
                 Self::Ac { waveforms, .. }
                 | Self::HarmonicBalance { waveforms, .. }
-                | Self::Pstb { waveforms, .. }
                 | Self::Qpss { waveforms, .. }
                 | Self::Qpac { waveforms, .. }
                 | Self::Qpxf { waveforms, .. }
@@ -166,8 +165,7 @@ impl SimulationResult {
                 | Self::SensitivityStudy { .. }
                 | Self::TransferFunction { .. }
                 | Self::DcMismatch { .. }
-                | Self::AcMismatch { .. }
-                | Self::Pstb { .. } => self.measurement(key),
+                | Self::AcMismatch { .. } => self.measurement(key),
                 Self::Fft { .. } | Self::Qpss { .. } => self.measurement(key),
                 Self::Qpnoise { .. } => self.qpnoise_study_scalar(key),
                 Self::Transient {
@@ -208,7 +206,6 @@ impl SimulationResult {
                 | Self::Transient { waveforms, .. }
                 | Self::Ac { waveforms, .. }
                 | Self::HarmonicBalance { waveforms, .. }
-                | Self::Pstb { waveforms, .. }
                 | Self::Qpss { waveforms, .. }
                 | Self::Qpac { waveforms, .. }
                 | Self::Qpxf { waveforms, .. }
@@ -315,38 +312,6 @@ impl SimulationResult {
                 "qpss.oscillator_frequency_hz" => operating_point.oscillator_frequency_hz(),
                 _ => None,
             },
-            SimulationResult::Pstb {
-                period,
-                fundamental_frequency,
-                stability_threshold,
-                detect_subharmonics,
-                modes,
-                min_stability_margin_db,
-                max_multiplier_magnitude,
-                num_unstable,
-                waveforms,
-                ..
-            } => {
-                if key.eq_ignore_ascii_case("pstb.period") {
-                    Some(*period)
-                } else if key.eq_ignore_ascii_case("pstb.fundamental_frequency") {
-                    Some(*fundamental_frequency)
-                } else if key.eq_ignore_ascii_case("pstb.stability_threshold") {
-                    Some(*stability_threshold)
-                } else if key.eq_ignore_ascii_case("pstb.detect_subharmonics") {
-                    Some(if *detect_subharmonics { 1.0 } else { 0.0 })
-                } else if key.eq_ignore_ascii_case("pstb.mode_count") {
-                    Some(modes.len() as f64)
-                } else if key.eq_ignore_ascii_case("pstb.unstable_mode_count") {
-                    Some(*num_unstable as f64)
-                } else if key.eq_ignore_ascii_case("pstb.max_multiplier_magnitude") {
-                    Some(*max_multiplier_magnitude)
-                } else if key.eq_ignore_ascii_case("pstb.min_stability_margin_db") {
-                    *min_stability_margin_db
-                } else {
-                    waveform_last_value_by_name(waveforms, key)
-                }
-            }
             SimulationResult::Parametric { waveforms, .. }
             | SimulationResult::Corner { waveforms, .. }
             | SimulationResult::Optimization { waveforms, .. } => {

@@ -30,27 +30,6 @@ impl TransferFunctionScalar {
     }
 }
 
-/// One retained Floquet mode from a periodic stability analysis.
-///
-/// The vector containing these records is the complete authenticated spectrum,
-/// sorted by decreasing multiplier magnitude. Presentation limits are applied
-/// only to the separate waveform vectors in the PSTB result.
-#[derive(Debug, Clone, PartialEq)]
-pub struct PstbFloquetMode {
-    /// Complex Floquet multiplier `(real, imaginary)`.
-    pub multiplier: (f64, f64),
-    /// Complex Floquet exponent `(real, imaginary)` in `1/s`.
-    pub exponent: (f64, f64),
-    /// Normalized participation of the configured PSTB probe in this mode.
-    pub probe_participation: f64,
-    /// Whether the mode lies outside the configured outer stability boundary.
-    pub is_unstable: bool,
-    /// Whether this is the explicitly authenticated autonomous phase mode.
-    pub is_trivial: bool,
-    /// Detected root-of-unity order, when subharmonic detection was enabled.
-    pub subharmonic_order: Option<usize>,
-}
-
 /// One committed event on an XSPICE digital node.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DigitalEventPoint {

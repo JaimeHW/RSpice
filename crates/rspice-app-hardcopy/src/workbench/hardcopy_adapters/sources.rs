@@ -941,7 +941,7 @@ pub fn quick_result_availability(
         ),
         ResultViewer::Floquet => matches!(
             analysis.result_payload.as_ref(),
-            Some(AnalysisResultPayload::PssFloquet { .. } | AnalysisResultPayload::Pstb { .. })
+            Some(AnalysisResultPayload::PssFloquet { .. })
         ),
         ResultViewer::Table => results.sheet_table_is_printable(model),
         ResultViewer::Events => matches!(

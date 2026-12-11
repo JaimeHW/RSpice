@@ -12,14 +12,6 @@ impl AnalysisResultPayload {
                 "pss_mode_count" => "count",
                 _ => return MeasurementUnit::Unknown,
             },
-            Self::Pstb { .. } => match name {
-                "pstb_period" => "s",
-                "pstb_fundamental_frequency" => "Hz",
-                "pstb_mode_count" | "pstb_unstable_mode_count" => "count",
-                "pstb_max_multiplier_magnitude" => "1",
-                "pstb_min_stability_margin_db" => "dB",
-                _ => return MeasurementUnit::Unknown,
-            },
             Self::DcMismatch { evidence } => &evidence.output_unit,
             Self::FftSpectrum { spectrum } => match name {
                 "fft_thd_db" | "fft_sndr_db" | "fft_snr_db" | "fft_sfdr_db" => "dB",

@@ -100,7 +100,6 @@ fn quantity_unit<'a>(
 /// density or a decibel magnitude as volts.
 pub const fn analysis_default_unit(analysis_type: AnalysisType) -> &'static str {
     match analysis_type {
-        AnalysisType::Pstb => "",
         kind if kind.is_bode_response() => "dB",
         AnalysisType::Noise | AnalysisType::Pnoise | AnalysisType::Hbnoise => "V^2/Hz",
         _ => "V",

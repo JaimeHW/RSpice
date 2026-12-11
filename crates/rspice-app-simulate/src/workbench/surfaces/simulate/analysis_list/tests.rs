@@ -472,7 +472,7 @@ fn an_analysis_whose_form_is_incomplete_says_what_it_needs() {
         let probe = probe.to_owned();
         move |draft: &mut AnalysisDraft| {
             if let AnalysisDraft::Pstb(draft) = draft {
-                draft.probe = probe;
+                draft.probe_source = probe;
             }
         }
     };

@@ -429,7 +429,7 @@ pub(super) fn series_unit(
         return unit.to_owned();
     }
     match analysis {
-        None | Some(AnalysisType::Pstb) => "",
+        None => "",
         Some(analysis) if analysis.is_bode_response() => "dB",
         Some(AnalysisType::Noise | AnalysisType::Pnoise | AnalysisType::Hbnoise) => "V^2/Hz",
         Some(_) => "V",

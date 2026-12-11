@@ -16,11 +16,9 @@
 //! because hand-written decks are a real workflow and the engine is the one
 //! entitled to refuse it.
 //!
-//! Both loop-stability analyses use it. PSTB breaks the same loop at the same
-//! element (a 0 V source in the feedback path, looked up by name), so both
-//! forms answer the same question the same way. The row takes the name and the
-//! reference rather than a dialog state, which is what lets one widget serve
-//! two drafts without either growing a copy of the other's fields.
+//! Every loop-stability analysis uses it: STB, HBSTB and PSTB break the same
+//! loop at the same element (a 0 V source in the feedback path, looked up by
+//! name), so their forms answer the same question the same way.
 
 use egui::Ui;
 

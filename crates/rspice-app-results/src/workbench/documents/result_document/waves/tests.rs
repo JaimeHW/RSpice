@@ -1628,7 +1628,7 @@ fn inline_readout_finds_a_noise_strip_behind_earlier_analyses() {
 }
 
 #[test]
-fn bode_models_include_pac_pxf_and_stb_but_exclude_pstb_mode_data() {
+fn bode_models_include_pac_pxf_and_stb() {
     let mut state = ResultsTestHost::default();
     let run = state.model.simulation.start_run();
     for (id, analysis_type, signal) in [
@@ -1663,17 +1663,6 @@ fn bode_models_include_pac_pxf_and_stb_but_exclude_pstb_mode_data() {
             RetainedTrace::new("|Nyquist L(jw)|", vec![1.0, 10.0], vec![1.0, 0.5], "#fff"),
         ]),
     );
-    run.add_analysis(
-        AnalysisResult::new(4, AnalysisType::Pstb, "PSTB").with_waveforms(vec![
-            RetainedTrace::new(
-                "Stability Margin (dB)",
-                vec![0.0, 1.0],
-                vec![12.0, 4.0],
-                "#0af",
-            ),
-        ]),
-    );
-
     state.results.results.session.viewer = super::super::ResultViewer::Bode;
     let presentation = state.model.preferences.result_presentation_policy();
     let models = cached_models(

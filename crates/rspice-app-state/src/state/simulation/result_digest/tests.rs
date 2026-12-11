@@ -5,53 +5,7 @@
 //! presentation does.
 
 use super::*;
-use rspice_results::floquet::{
-    PssFloquetMultiplierEvidence, PstbFloquetModeEvidence, PstbStabilityClassificationEvidence,
-};
-
-fn stable_pstb_result() -> AnalysisResult {
-    let certificate = FloquetSpectrumCertificateEvidence {
-        problem_order: 1,
-        max_backward_error: 0.0,
-        qualification_tolerance:
-            FloquetSpectrumCertificateEvidence::canonical_qualification_tolerance(1).unwrap(),
-    };
-    let multiplier = ComplexResultValue {
-        real: 0.5,
-        imaginary: 0.0,
-    };
-    AnalysisResult::new(1, AnalysisType::Pstb, "PSTB").with_result_payload(
-        AnalysisResultPayload::Pstb {
-            period_s: 1.0,
-            fundamental_frequency_hz: 1.0,
-            stability_threshold: 1.0,
-            probe_instance: "LPROBE".to_owned(),
-            detect_subharmonics: false,
-            modes: vec![PstbFloquetModeEvidence {
-                multiplier,
-                exponent: ComplexResultValue {
-                    real: 0.5_f64.ln(),
-                    imaginary: 0.0,
-                },
-                probe_participation: 0.25,
-                is_unstable: false,
-                is_trivial: false,
-                subharmonic_order: None,
-            }],
-            floquet_evidence: FloquetSpectrumEvidence::Qualified { certificate },
-            orbit_kind: FloquetOrbitKindEvidence::Driven,
-            trivial_multiplier_index: None,
-            stability_verdict: FloquetStabilityVerdictEvidence::Stable,
-            stability_classification: PstbStabilityClassificationEvidence::Stable,
-            min_stability_margin_db: Some(-20.0 * 0.5_f64.log10()),
-            max_multiplier_magnitude: 0.5,
-            num_unstable: 0,
-            subharmonics: Vec::new(),
-            converged: true,
-            iterations: 0,
-        },
-    )
-}
+use rspice_results::floquet::PssFloquetMultiplierEvidence;
 
 #[test]
 fn periodic_payload_fields_are_content_identity() {
@@ -89,74 +43,6 @@ fn periodic_payload_fields_are_content_identity() {
     };
     multipliers[0].multiplier.real = 0.25;
     assert_ne!(pss.result_data_digest(), changed_pss.result_data_digest());
-
-    let source = stable_pstb_result();
-    assert!(source.validate_retained_evidence().is_ok());
-    let baseline = source.result_data_digest();
-
-    macro_rules! assert_mutation_is_identity {
-        ($pattern:pat, $mutation:expr) => {{
-            let mut changed = source.clone();
-            let Some($pattern) = changed.result_payload.as_mut() else {
-                unreachable!()
-            };
-            $mutation;
-            assert_ne!(baseline, changed.result_data_digest());
-        }};
-    }
-
-    assert_mutation_is_identity!(
-        AnalysisResultPayload::Pstb { period_s, .. },
-        *period_s = 2.0
-    );
-    assert_mutation_is_identity!(
-        AnalysisResultPayload::Pstb {
-            stability_threshold,
-            ..
-        },
-        *stability_threshold = 1.1
-    );
-    assert_mutation_is_identity!(
-        AnalysisResultPayload::Pstb { probe_instance, .. },
-        *probe_instance = "LALT".to_owned()
-    );
-    assert_mutation_is_identity!(
-        AnalysisResultPayload::Pstb { modes, .. },
-        modes[0].probe_participation = 0.5
-    );
-    assert_mutation_is_identity!(
-        AnalysisResultPayload::Pstb {
-            floquet_evidence,
-            ..
-        },
-        *floquet_evidence = FloquetSpectrumEvidence::NotComputed
-    );
-    assert_mutation_is_identity!(
-        AnalysisResultPayload::Pstb {
-            stability_classification,
-            ..
-        },
-        *stability_classification = PstbStabilityClassificationEvidence::Marginal
-    );
-    assert_mutation_is_identity!(
-        AnalysisResultPayload::Pstb { iterations, .. },
-        *iterations = 1
-    );
-
-    let mut first_run = SimulationRun::new(1);
-    first_run.analyses = vec![source.clone()];
-    let mut second_run = first_run.clone();
-    let Some(AnalysisResultPayload::Pstb { modes, .. }) =
-        second_run.analyses[0].result_payload.as_mut()
-    else {
-        unreachable!()
-    };
-    modes[0].probe_participation = 0.75;
-    assert_ne!(
-        first_run.dataset_content_digest(),
-        second_run.dataset_content_digest(),
-        "a full mode hidden from presentation remains dataset identity"
-    );
 }
 
 #[test]

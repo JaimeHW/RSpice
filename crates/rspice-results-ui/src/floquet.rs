@@ -1,14 +1,12 @@
 //! Periodic stability on the unit circle: each Floquet multiplier of a PSS
-//! or PSTB orbit drawn on the complex plane, beside a table of its
-//! magnitude, phase, exponent, verdict and margin.
+//! orbit drawn on the complex plane, beside a table of its magnitude, phase,
+//! exponent, verdict and margin.
 
 use crate::fft::view::columns::{Fitting, fitted_widths};
 use crate::presentation::{PlotView, angle_readout, well_hint, with_table_state};
 use crate::strip::{self, LegendChip};
 use egui::Ui;
-use rspice_results::floquet::{
-    FloquetOrbitKindEvidence, FloquetStabilityVerdictEvidence, PstbStabilityClassificationEvidence,
-};
+use rspice_results::floquet::{FloquetOrbitKindEvidence, FloquetStabilityVerdictEvidence};
 use rspice_ui_kit::panels::section_header;
 use rspice_ui_kit::plot::{self, Axis, PlotSpec, XScale, fmt_column_reading};
 use rspice_ui_kit::tokens::Tokens;
@@ -23,13 +21,8 @@ pub struct FloquetMode {
     /// The exponent λ with μ = e^{λT}: its real part in 1/s, its imaginary
     /// part in rad/s.
     pub exponent: (f64, f64),
-    /// How much of the mode the probe sees, from 0 to 1, where the run
-    /// measured it.
-    pub participation: Option<f64>,
     /// The autonomous orbit's phase mode, which sits at 1 by construction.
     pub trivial: bool,
-    /// The root of unity the mode sits on, where the run looked for one.
-    pub subharmonic: Option<u64>,
 }
 
 /// What one mode says about the orbit.
@@ -102,11 +95,8 @@ pub struct FloquetData {
     /// 1 + `band` a mode is unstable.
     pub band: f64,
     pub verdict: FloquetStabilityVerdictEvidence,
-    pub classification: Option<PstbStabilityClassificationEvidence>,
     pub orbit: FloquetOrbitKindEvidence,
     pub period_s: f64,
-    /// The instance whose participation the run measured.
-    pub probe: Option<String>,
 }
 
 impl FloquetData {
@@ -135,29 +125,9 @@ pub const fn verdict_label(verdict: FloquetStabilityVerdictEvidence) -> &'static
     }
 }
 
-/// The bifurcation the run read off the spectrum, where it says more than
-/// the verdict does.
-const fn classification_label(
-    classification: PstbStabilityClassificationEvidence,
-) -> Option<&'static str> {
-    match classification {
-        PstbStabilityClassificationEvidence::UnstableReal => Some("real multiplier"),
-        PstbStabilityClassificationEvidence::UnstableComplex => Some("complex pair"),
-        PstbStabilityClassificationEvidence::PeriodDoubling => Some("period doubling"),
-        PstbStabilityClassificationEvidence::NeimarkSacker => Some("Neimark–Sacker"),
-        PstbStabilityClassificationEvidence::SaddleNode => Some("saddle-node"),
-        PstbStabilityClassificationEvidence::Stable
-        | PstbStabilityClassificationEvidence::Marginal
-        | PstbStabilityClassificationEvidence::Indeterminate => None,
-    }
-}
-
-/// The run's verdict, and the bifurcation where it names one.
+/// The run's verdict.
 pub fn verdict_text(data: &FloquetData) -> String {
-    match data.classification.and_then(classification_label) {
-        Some(kind) => format!("{} · {kind}", verdict_label(data.verdict)),
-        None => verdict_label(data.verdict).to_owned(),
-    }
+    verdict_label(data.verdict).to_owned()
 }
 
 /// What the sheet's interaction asked of the host.
@@ -433,7 +403,6 @@ fn mode_table(
         AngleDisplay::Degrees => ("∠μ (°)", "°"),
         AngleDisplay::Radians => ("∠μ (rad)", "rad"),
     };
-    let measured = data.modes.iter().any(|mode| mode.participation.is_some());
     let rows: Vec<Vec<Cell>> = data
         .modes
         .iter()
@@ -444,22 +413,19 @@ fn mode_table(
                 AngleDisplay::Radians => mode.angle_rad(),
             };
             let verdict = mode.verdict(data.band);
-            let mut words = verdict.label().to_owned();
-            if let Some(order) = mode.subharmonic {
-                words.push_str(&format!(" · 1/{order} subharmonic"));
-            }
-            let mut verdict_cell = Cell::text(words).sort_by(SortKey::Status(match verdict {
-                ModeVerdict::Phase => 0,
-                ModeVerdict::Stable => 1,
-                ModeVerdict::Marginal => 2,
-                ModeVerdict::Unstable => 3,
-            }));
+            let mut verdict_cell =
+                Cell::text(verdict.label()).sort_by(SortKey::Status(match verdict {
+                    ModeVerdict::Phase => 0,
+                    ModeVerdict::Stable => 1,
+                    ModeVerdict::Marginal => 2,
+                    ModeVerdict::Unstable => 3,
+                }));
             verdict_cell = match verdict {
                 ModeVerdict::Unstable => verdict_cell.toned(Tone::Error),
                 ModeVerdict::Marginal => verdict_cell.toned(Tone::Caution),
                 ModeVerdict::Stable | ModeVerdict::Phase => verdict_cell,
             };
-            let mut cells = vec![
+            vec![
                 Cell::number((index + 1).to_string()).sort_by(SortKey::Number((index + 1) as f64)),
                 figure(mode.magnitude(), "", digits),
                 figure(angle, angle_unit, digits),
@@ -468,29 +434,19 @@ fn mode_table(
                 mode.margin_db().map_or_else(Cell::absent, |margin| {
                     Cell::number(hundredths(margin)).sort_by(SortKey::Number(margin))
                 }),
-            ];
-            if measured {
-                cells.push(
-                    mode.participation
-                        .map_or_else(Cell::absent, |share| figure(share, "", digits)),
-                );
-            }
-            cells.push(verdict_cell);
-            cells
+                verdict_cell,
+            ]
         })
         .collect();
-    let mut heads = vec![
+    let heads = [
         "#",
         "|μ|",
         angle_head,
         "Re λ (1/s)",
         "Im λ (rad/s)",
         "Margin (dB)",
+        "Verdict",
     ];
-    if measured {
-        heads.push("Participation");
-    }
-    heads.push("Verdict");
     // Each column as wide as its words. The figures share the spare width,
     // so neither the mode's number nor its verdict takes it.
     let verdict_column = heads.len() - 1;
@@ -560,7 +516,7 @@ pub fn right_panel(ui: &mut Ui, data: Option<&FloquetData>, digits: usize) {
         );
         return;
     };
-    let mut rows: Vec<(&str, String, bool)> = vec![
+    let rows: Vec<(&str, String, bool)> = vec![
         ("Verdict", verdict_text(data), true),
         ("Unstable modes", data.unstable_count().to_string(), false),
         (
@@ -591,9 +547,6 @@ pub fn right_panel(ui: &mut Ui, data: Option<&FloquetData>, digits: usize) {
             false,
         ),
     ];
-    if let Some(probe) = &data.probe {
-        rows.push(("Probe", probe.clone(), false));
-    }
     crate::presentation::stat_table(ui, &rows);
 }
 
@@ -605,9 +558,7 @@ mod tests {
         FloquetMode {
             multiplier: (re, im),
             exponent: exponent_of((re, im), 1.0e-6),
-            participation: None,
             trivial: false,
-            subharmonic: None,
         }
     }
 

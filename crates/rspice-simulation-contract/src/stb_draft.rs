@@ -191,6 +191,12 @@ impl StbConfig {
         format!("{} FROM=HB", self.to_spice())
     }
 
+    /// The same measurement around the steady state of the `.PSS` before it:
+    /// the `.PSTB` card, which reads `.STB`'s sweep and probes.
+    pub fn to_spice_around_periodic_steady_state(&self) -> String {
+        self.to_spice().replacen(".stb ", ".pstb ", 1)
+    }
+
     /// The probe the engine breaks the loop at, and for a differential
     /// probe its second half and the loop the pair measures.
     pub fn probes(&self) -> (String, Option<StbProbePair>) {
@@ -416,6 +422,18 @@ mod tests {
         assert_eq!(
             config.to_spice_around_harmonic_balance(),
             ".stb dec 10 1 1000000000 probe=LSTB NYQUIST=yes FROM=HB"
+        );
+    }
+
+    /// Around a periodic steady state the card is `.PSTB`, with `.STB`'s
+    /// sweep and probe.
+    #[test]
+    fn the_periodic_directive_is_the_pstb_card() {
+        let config = StbConfig::default();
+
+        assert_eq!(
+            config.to_spice_around_periodic_steady_state(),
+            ".pstb dec 10 1 1000000000 probe=LSTB NYQUIST=yes"
         );
     }
 

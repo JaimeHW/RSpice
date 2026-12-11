@@ -305,10 +305,6 @@ const fn domain_meta(analysis: AnalysisType) -> DomainMeta {
             axis: "offset frequency",
             precision: "complex128",
         },
-        A::Pstb => DomainMeta {
-            axis: "Floquet mode index",
-            precision: "complex128",
-        },
         A::Pnoise | A::Hbnoise => DomainMeta {
             axis: "offset frequency",
             precision: "f64",
@@ -360,11 +356,7 @@ fn precision_label<W: AsRef<RetainedWaveform>>(analysis: &AnalysisResult<W>) -> 
         .any(|waveform| waveform.complex.is_some())
         || matches!(
             analysis.result_payload.as_ref(),
-            Some(
-                AnalysisResultPayload::PoleZero { .. }
-                    | AnalysisResultPayload::PssFloquet { .. }
-                    | AnalysisResultPayload::Pstb { .. }
-            )
+            Some(AnalysisResultPayload::PoleZero { .. } | AnalysisResultPayload::PssFloquet { .. })
         )
     {
         "complex128".to_owned()
@@ -589,21 +581,6 @@ fn payload_values_label(payload: &AnalysisResultPayload) -> String {
             floquet_manifest_evidence_label(floquet_evidence),
             floquet_manifest_verdict_label(*stability_verdict),
         ),
-        AnalysisResultPayload::Pstb {
-            modes,
-            floquet_evidence,
-            stability_verdict,
-            stability_classification,
-            num_unstable,
-            ..
-        } => format!(
-            "{} / {} unstable / {} / {} ({})",
-            floquet_manifest_count_label(modes.len(), floquet_evidence, "PSTB modes"),
-            num_unstable,
-            floquet_manifest_evidence_label(floquet_evidence),
-            floquet_manifest_verdict_label(*stability_verdict),
-            pstb_manifest_classification_label(*stability_classification),
-        ),
         AnalysisResultPayload::Sensitivity { rows, .. } => {
             format!("{} sensitivities", rows.len())
         }
@@ -719,22 +696,6 @@ const fn floquet_manifest_verdict_label(
         crate::floquet::FloquetStabilityVerdictEvidence::Unstable => "unstable",
         crate::floquet::FloquetStabilityVerdictEvidence::Marginal => "marginal",
         crate::floquet::FloquetStabilityVerdictEvidence::Indeterminate => "indeterminate",
-    }
-}
-
-const fn pstb_manifest_classification_label(
-    classification: crate::floquet::PstbStabilityClassificationEvidence,
-) -> &'static str {
-    use crate::floquet::PstbStabilityClassificationEvidence as Classification;
-    match classification {
-        Classification::Stable => "stable",
-        Classification::UnstableReal => "unstable real",
-        Classification::UnstableComplex => "unstable complex",
-        Classification::PeriodDoubling => "period doubling",
-        Classification::NeimarkSacker => "Neimark-Sacker",
-        Classification::SaddleNode => "saddle-node",
-        Classification::Marginal => "marginal",
-        Classification::Indeterminate => "indeterminate",
     }
 }
 
@@ -1067,7 +1028,6 @@ mod tests {
             AnalysisType::Pac,
             AnalysisType::Pnoise,
             AnalysisType::Pxf,
-            AnalysisType::Pstb,
             AnalysisType::Stb,
             AnalysisType::MonteCarlo,
             AnalysisType::Parametric,
@@ -1101,7 +1061,6 @@ mod tests {
     fn periodic_payload_manifest_uses_complete_floquet_semantics() {
         use crate::floquet::{
             FloquetOrbitKindEvidence, FloquetSpectrumEvidence, FloquetStabilityVerdictEvidence,
-            PstbStabilityClassificationEvidence,
         };
         let pss = AnalysisResult::new(1, AnalysisType::Pss, "PSS", 0.0).with_result_payload(
             AnalysisResultPayload::PssFloquet {
@@ -1116,42 +1075,12 @@ mod tests {
                 stability_verdict: FloquetStabilityVerdictEvidence::Stable,
             },
         );
-        let pstb = AnalysisResult::new(2, AnalysisType::Pstb, "PSTB", 0.0).with_result_payload(
-            AnalysisResultPayload::Pstb {
-                period_s: 1.0,
-                fundamental_frequency_hz: 1.0,
-                stability_threshold: 1.0,
-                probe_instance: "LPROBE".to_owned(),
-                detect_subharmonics: false,
-                modes: Vec::new(),
-                floquet_evidence: FloquetSpectrumEvidence::NoDynamicModes,
-                orbit_kind: FloquetOrbitKindEvidence::Driven,
-                trivial_multiplier_index: None,
-                stability_verdict: FloquetStabilityVerdictEvidence::Stable,
-                stability_classification: PstbStabilityClassificationEvidence::Stable,
-                min_stability_margin_db: None,
-                max_multiplier_magnitude: 0.0,
-                num_unstable: 0,
-                subharmonics: Vec::new(),
-                converged: true,
-                iterations: 0,
-            },
-        );
-
         let pss = row_for_analysis(pss);
-        let pstb = row_for_analysis(pstb);
-        assert_eq!(pstb.domain_axis, "Floquet mode index");
         assert_eq!(pss.precision, "complex128");
-        assert_eq!(pstb.precision, "complex128");
         assert!(
             pss.stored_values.contains("0 complete PSS multipliers"),
             "{}",
             pss.stored_values
-        );
-        assert!(
-            pstb.stored_values.contains("0 complete PSTB modes"),
-            "{}",
-            pstb.stored_values
         );
     }
 }

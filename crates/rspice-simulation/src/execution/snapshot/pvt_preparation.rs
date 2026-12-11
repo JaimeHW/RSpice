@@ -182,7 +182,7 @@ pub(super) fn expand_pvt_point_tasks(
                 | AnalysisSpec::Hbstb { .. }
                 | AnalysisSpec::Pxf
                 | AnalysisSpec::Pnoise
-                | AnalysisSpec::Pstb
+                | AnalysisSpec::Pstb { .. }
                 | AnalysisSpec::Psp { .. }
                 | AnalysisSpec::PssSpectrum { .. }
         ) && let Some(source) = inherited_op_source_override

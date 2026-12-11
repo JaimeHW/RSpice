@@ -102,47 +102,6 @@ impl WorkerSimulationResultTransport {
                     buffers,
                 ),
             },
-            WorkerSimulationResult::Pstb {
-                period,
-                fundamental_frequency,
-                stability_threshold,
-                probe_instance,
-                detect_subharmonics,
-                modes,
-                floquet_evidence,
-                orbit_kind,
-                trivial_multiplier_index,
-                stability_verdict,
-                stability_classification,
-                min_stability_margin_db,
-                max_multiplier_magnitude,
-                num_unstable,
-                subharmonics,
-                converged,
-                iterations,
-                mode_indices,
-                waveforms,
-            } => Self::Pstb {
-                period,
-                fundamental_frequency,
-                stability_threshold,
-                probe_instance,
-                detect_subharmonics,
-                modes: WorkerPstbModesTransport::from_modes(modes, buffers),
-                floquet_evidence,
-                orbit_kind,
-                trivial_multiplier_index,
-                stability_verdict,
-                stability_classification,
-                min_stability_margin_db,
-                max_multiplier_magnitude,
-                num_unstable,
-                subharmonics,
-                converged,
-                iterations,
-                mode_indices: WorkerF64Series::from_vec(mode_indices, buffers),
-                waveforms: transport_waveforms(waveforms, buffers),
-            },
             WorkerSimulationResult::Stb { response, measurements } => Self::Stb {
                 response: WorkerStbResultTransport::from_response(response, buffers)?, measurements,
             },
@@ -305,8 +264,7 @@ impl WorkerSimulationResultTransport {
             Self::Inline(result) => {
                 if matches!(
                     result,
-                    WorkerSimulationResult::Pstb { .. }
-                        | WorkerSimulationResult::Stb { .. }
+                    WorkerSimulationResult::Stb { .. }
                         | WorkerSimulationResult::Qpnoise { .. }
                         | WorkerSimulationResult::Transient { .. }
                         | WorkerSimulationResult::Ac { .. }
@@ -437,51 +395,6 @@ impl WorkerSimulationResultTransport {
                     .unwrap_or_default(),
                 operating_point: operating_point.into_operating_point(buffers)?,
             }),
-            Self::Pstb {
-                period,
-                fundamental_frequency,
-                stability_threshold,
-                probe_instance,
-                detect_subharmonics,
-                modes,
-                floquet_evidence,
-                orbit_kind,
-                trivial_multiplier_index,
-                stability_verdict,
-                stability_classification,
-                min_stability_margin_db,
-                max_multiplier_magnitude,
-                num_unstable,
-                subharmonics,
-                converged,
-                iterations,
-                mode_indices,
-                waveforms,
-            } => {
-                let result = WorkerSimulationResult::Pstb {
-                    period,
-                    fundamental_frequency,
-                    stability_threshold,
-                    probe_instance,
-                    detect_subharmonics,
-                    modes: modes.into_modes(buffers)?,
-                    floquet_evidence,
-                    orbit_kind,
-                    trivial_multiplier_index,
-                    stability_verdict,
-                    stability_classification,
-                    min_stability_margin_db,
-                    max_multiplier_magnitude,
-                    num_unstable,
-                    subharmonics,
-                    converged,
-                    iterations,
-                    mode_indices: mode_indices.into_vec(buffers)?,
-                    waveforms: worker_waveforms_from_transport(waveforms, buffers)?,
-                };
-                validate_worker_pstb_result(&result)?;
-                Ok(result)
-            }
             Self::Stb {
                 response,
                 measurements,

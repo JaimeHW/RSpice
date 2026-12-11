@@ -29,23 +29,48 @@ fn a_card_at_a_transient_state_is_refused_rather_than_queued_at_the_operating_po
     }
 }
 
+/// A loop gain around a shooting steady state, as `.STB FROM=PSS` or as
+/// `.PSTB`, queues the periodic loop gain the plan binds to the `.PSS`, with
+/// the probe and band its card names, its card written back as it came.
 #[test]
-fn a_loop_gain_around_a_shooting_steady_state_is_refused_with_its_alternatives() {
-    let errors = build_manual_deck_queue(
-        27.0,
-        "pumped loop\nV1 in 0 SIN(0 0.1 1Meg)\nE1 eo 0 in ctrl -2\nVprobe eo x DC 0\n\
-         R1 x ctrl 1k\nC1 ctrl 0 1n\n.pss fund=1Meg\n.stb dec 10 1k 100k probe=vprobe \
-         from=pss\n.end\n",
-    )
-    .expect_err("Simulate has no request for this loop gain");
-    assert!(
-        errors.iter().any(|error| error.contains(
-            ".STB FROM=PSS measures loop gain around a shooting steady state, which Simulate \
-             cannot run; measure around an .HB with FROM=HB, or run the deck from the command \
-             line"
-        )),
-        "{errors:?}"
-    );
+fn a_loop_gain_around_a_shooting_steady_state_queues_the_periodic_loop_gain() {
+    for (card, head, tail) in [
+        (
+            ".stb dec 10 1k 100k probe=vprobe from=pss",
+            ".stb ",
+            " FROM=PSS",
+        ),
+        (".pstb dec 10 1k 100k probe=vprobe", ".pstb ", "NYQUIST=yes"),
+    ] {
+        let queue = build_manual_deck_queue(
+            27.0,
+            &format!(
+                "pumped loop\nV1 in 0 SIN(0 0.1 1Meg)\nE1 eo 0 in ctrl -2\nVprobe eo x DC 0\n\
+                 R1 x ctrl 1k\nC1 ctrl 0 1n\n.pss fund=1Meg\n{card}\n.end\n"
+            ),
+        )
+        .unwrap_or_else(|errors| panic!("{card}: {errors:?}"));
+        let queued = queue
+            .iter()
+            .find(|queued| matches!(queued.spec, AnalysisSpec::Pstb { .. }))
+            .unwrap_or_else(|| panic!("{card} queues the periodic loop gain: {queue:?}"));
+        let AnalysisSpec::Pstb {
+            probe_node,
+            start_freq,
+            stop_freq,
+            ..
+        } = &queued.spec
+        else {
+            unreachable!("found by its variant above");
+        };
+        assert!(probe_node.eq_ignore_ascii_case("vprobe"), "{probe_node}");
+        assert_eq!((*start_freq, *stop_freq), (1.0e3, 1.0e5));
+        assert!(
+            queued.analysis_line.starts_with(head) && queued.analysis_line.ends_with(tail),
+            "{card}: {}",
+            queued.analysis_line
+        );
+    }
 }
 
 /// A periodic scattering card queues the request it states: its sweep,

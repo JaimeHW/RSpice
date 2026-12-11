@@ -212,10 +212,9 @@ impl AnalysisDraft {
             // A placed probe the drawing lost is refused by the stability
             // analyses' own check; a name typed by hand is the engine's to
             // refuse. A rename still carries either.
-            Self::Stb(setup) | Self::Hbstb(setup) => {
+            Self::Stb(setup) | Self::Hbstb(setup) | Self::Pstb(setup) => {
                 vec![field("Probe", Probe, &mut setup.probe_source).read_when(false)]
             }
-            Self::Pstb(setup) => vec![field("Probe", Probe, &mut setup.probe).read_when(false)],
             Self::Qpac(setup) => vec![
                 field("Input source", Source, &mut setup.input_source),
                 field("Output", Net, &mut setup.output_node),

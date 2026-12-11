@@ -1200,7 +1200,7 @@ fn source_role(draft: &AnalysisDraft, reference: &str, drive: SourceDrive) -> &'
                 None
             }
         }),
-        AnalysisDraft::Stb(stb) | AnalysisDraft::Hbstb(stb) => {
+        AnalysisDraft::Stb(stb) | AnalysisDraft::Hbstb(stb) | AnalysisDraft::Pstb(stb) => {
             named(&stb.probe_source, "loop probe source")
         }
         AnalysisDraft::TransferFunction(xf) => named(&xf.input_source, "transfer-function input"),
@@ -1236,7 +1236,6 @@ fn source_role(draft: &AnalysisDraft, reference: &str, drive: SourceDrive) -> &'
         | AnalysisDraft::DcMismatch(_)
         | AnalysisDraft::AcMismatch(_)
         | AnalysisDraft::Qpss(_)
-        | AnalysisDraft::Pstb(_)
         | AnalysisDraft::Hbsp(_)
         | AnalysisDraft::Psp(_)
         | AnalysisDraft::Qpsp(_) => None,

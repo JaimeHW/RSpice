@@ -452,7 +452,6 @@ pub(super) fn encode_analysis_spec(writer: &mut CanonicalWriter, spec: &Analysis
         | AnalysisSpec::Hbac
         | AnalysisSpec::Pnoise
         | AnalysisSpec::Pxf
-        | AnalysisSpec::Pstb
         | AnalysisSpec::Parametric => {}
         // Monte Carlo digested nothing, because the trial count and the spread
         // travel on the card rather than in the specification. The varied
@@ -768,6 +767,15 @@ pub(super) fn encode_analysis_spec(writer: &mut CanonicalWriter, spec: &Analysis
             probe_pair,
         }
         | AnalysisSpec::Hbstb {
+            probe_node,
+            start_freq,
+            stop_freq,
+            sweep,
+            points_per_decade,
+            compute_nyquist,
+            probe_pair,
+        }
+        | AnalysisSpec::Pstb {
             probe_node,
             start_freq,
             stop_freq,

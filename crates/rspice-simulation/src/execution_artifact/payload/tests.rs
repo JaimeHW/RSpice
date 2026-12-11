@@ -934,12 +934,7 @@ fn large_artifact_transfer_uses_constant_size_metadata_and_exact_buffers() {
 
 #[test]
 fn pss_consumers_require_a_shooting_periodic_state_contract() {
-    for consumer in [
-        AnalysisSpec::Pac,
-        AnalysisSpec::Pxf,
-        AnalysisSpec::Pnoise,
-        AnalysisSpec::Pstb,
-    ] {
+    for consumer in [AnalysisSpec::Pac, AnalysisSpec::Pxf, AnalysisSpec::Pnoise] {
         validate_prepared_dependency_contract(&consumer, &pss_spec(PssMethod::Shooting))
             .expect("shooting PSS satisfies the periodic-state contract");
         let error =

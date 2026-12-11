@@ -169,7 +169,6 @@ pub enum WorkerAnalysisSpec {
     Pac,
     Pxf,
     Pnoise,
-    Pstb,
     Parametric,
     MonteCarlo {
         #[serde(default)]
@@ -499,7 +498,6 @@ impl From<&AnalysisSpec> for WorkerAnalysisSpec {
             AnalysisSpec::Pac => Self::Pac,
             AnalysisSpec::Pxf => Self::Pxf,
             AnalysisSpec::Pnoise => Self::Pnoise,
-            AnalysisSpec::Pstb => Self::Pstb,
             AnalysisSpec::Parametric => Self::Parametric,
             AnalysisSpec::MonteCarlo {
                 variation_source,
@@ -717,6 +715,7 @@ impl From<&AnalysisSpec> for WorkerAnalysisSpec {
             | AnalysisSpec::Hbac
             | AnalysisSpec::AcMismatch { .. }
             | AnalysisSpec::Hbstb { .. }
+            | AnalysisSpec::Pstb { .. }
             // The FFT request is the card, which is already a stable serde
             // payload; a second mirror of it would add no transport behavior.
             | AnalysisSpec::Fft { .. } => Self::CanonicalSpec(value.clone()),
@@ -880,7 +879,6 @@ impl From<WorkerAnalysisSpec> for AnalysisSpec {
             WorkerAnalysisSpec::Pac => Self::Pac,
             WorkerAnalysisSpec::Pxf => Self::Pxf,
             WorkerAnalysisSpec::Pnoise => Self::Pnoise,
-            WorkerAnalysisSpec::Pstb => Self::Pstb,
             WorkerAnalysisSpec::Parametric => Self::Parametric,
             WorkerAnalysisSpec::MonteCarlo {
                 variation_source,

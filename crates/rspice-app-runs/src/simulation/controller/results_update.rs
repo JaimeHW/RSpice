@@ -111,7 +111,6 @@ impl SimulationController {
                 self.echo_measurements(state.model_mut(), measurements);
             }
             SimulationResult::DcOp(_)
-            | SimulationResult::Pstb { .. }
             | SimulationResult::PoleZero { .. }
             | SimulationResult::SensitivityStudy { .. }
             | SimulationResult::DcMismatch { .. }

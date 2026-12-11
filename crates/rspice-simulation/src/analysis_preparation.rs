@@ -16,7 +16,7 @@ pub use helpers::{map_frequency_sweep, parse_optional_spice_value, parse_positiv
 pub(crate) use helpers::{spell_expression_as_the_deck, spell_output_as_the_deck};
 pub use run_config::{
     corner_run_config_from_dialog, pac_run_config_from_dialog, pnoise_run_config_from_dialog,
-    pstb_run_config_from_dialog, pxf_run_config_from_dialog,
+    pxf_run_config_from_dialog,
 };
 pub use spec::{
     AnalysisInputs, analysis_spec_to_config, build_envelope_spec, build_fourier_spec,

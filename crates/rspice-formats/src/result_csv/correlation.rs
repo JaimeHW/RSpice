@@ -142,7 +142,6 @@ fn waveform_axis(
         | Kind::Hbac
         | Kind::Pnoise
         | Kind::Pxf
-        | Kind::Pstb
         | Kind::Stb
         | Kind::SParameter
         | Kind::Fourier

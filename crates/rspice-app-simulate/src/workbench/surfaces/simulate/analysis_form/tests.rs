@@ -275,7 +275,9 @@ fn select_graded_sweep_mode(draft: &mut AnalysisDraft, mode: usize) -> bool {
         AnalysisDraft::Ac(setup) => setup.sweep = mode,
         AnalysisDraft::Disto(setup) => setup.sweep.sweep = mode,
         AnalysisDraft::AcMismatch(setup) => setup.sweep.sweep = mode,
-        AnalysisDraft::Stb(setup) | AnalysisDraft::Hbstb(setup) => setup.sweep_type_idx = mode,
+        AnalysisDraft::Stb(setup) | AnalysisDraft::Hbstb(setup) | AnalysisDraft::Pstb(setup) => {
+            setup.sweep_type_idx = mode
+        }
         AnalysisDraft::SParameter(setup) => setup.sweep_type_idx = mode,
         AnalysisDraft::Pac(setup) | AnalysisDraft::Hbac(setup) => setup.sweep_type_idx = mode,
         AnalysisDraft::Pnoise(setup) => setup.sweep_type_idx = mode,
@@ -362,6 +364,7 @@ fn every_graded_sweep_form_names_what_a_point_is() {
             AnalysisKind::Pac,
             AnalysisKind::Pnoise,
             AnalysisKind::Pxf,
+            AnalysisKind::Pstb,
             AnalysisKind::Disto,
             AnalysisKind::Hbsp,
             AnalysisKind::Hbnoise,
@@ -409,11 +412,11 @@ fn every_catalog_kind_draws_a_form() {
 
 /// Every loop-stability form designates its probe the same way.
 ///
-/// STB, its loop around a harmonic-balance steady state, and PSTB break the
-/// same loop at the same element, and for a long time
-/// only one of them said so: PSTB's probe was free text, so a name that
-/// matched nothing on the drawing produced a run that failed in the solver
-/// against a source the schematic had never held. Rendering both and reading
+/// STB, and its loop around a harmonic-balance or a PSS steady state, break
+/// the same loop at the same element, and for a long time only one of them
+/// said so: the periodic probe was free text, so a name that matched nothing
+/// on the drawing produced a run that failed in the solver against a source
+/// the schematic had never held. Rendering both and reading
 /// the hint is what proves the field is the picker rather than a text box that
 /// happens to hold the same string — the hint is derived from the placed list,
 /// and a free-text field has nothing to derive it from.
@@ -461,7 +464,7 @@ fn both_loop_stability_forms_offer_the_probes_the_drawing_holds() {
     let AnalysisDraft::Pstb(setup) = &mut pstb else {
         unreachable!("for_kind returns the draft of the kind it was given");
     };
-    setup.probe = "VLOOP1".to_owned();
+    setup.probe_source = "VLOOP1".to_owned();
     setup.probe_reference = StbProbeReference::Placed;
 
     for draft in [stb, pstb] {

@@ -1,6 +1,6 @@
 //! The loop-stability forms: the probe the loop is broken at, and the band the
-//! response is measured over, at the operating point or around a
-//! harmonic-balance steady state.
+//! response is measured over, at the operating point or around a periodic
+//! steady state, a harmonic balance's or a PSS's.
 
 use egui::Ui;
 
@@ -15,12 +15,12 @@ use super::{
     sweep_point_field_label, switch_row,
 };
 
-/// What a swept frequency is around a harmonic-balance steady state: the
-/// loop's own sideband, the one the probe breaks it at. Every other sideband
-/// the pump converts through stays closed.
+/// What a swept frequency is around a periodic steady state: the loop's own
+/// sideband, the one the probe breaks it at. Every other sideband the pump
+/// converts through stays closed.
 const SIDEBAND_ZERO: &str = "sideband 0, the only one the probe breaks the loop at";
 
-/// What the contour is drawn from around a harmonic-balance steady state.
+/// What the contour is drawn from around a periodic steady state.
 const CONTOUR_AT_SIDEBAND_ZERO: &str = "drawn from the loop gain at sideband 0";
 
 /// Render the loop-stability fields.
@@ -34,10 +34,10 @@ pub(super) fn fields(
     loop_fields(ui, setup, names, policy, locale, false);
 }
 
-/// Render the fields of the loop gain around a harmonic-balance steady state:
-/// the same fields, whose band is the loop's own sideband, as their hovers
-/// say.
-pub(super) fn harmonic_balance_fields(
+/// Render the fields of the loop gain around a periodic steady state, a
+/// harmonic balance's or a PSS's: the same fields, whose band is the loop's
+/// own sideband, as their hovers say.
+pub(super) fn periodic_fields(
     ui: &mut Ui,
     setup: &mut StbDialogState,
     names: FormNames<'_>,

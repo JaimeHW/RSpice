@@ -38,7 +38,6 @@ mod pnoise;
 mod pole_zero;
 mod prerequisites;
 mod pss;
-mod pstb;
 mod pxf;
 mod quasi_periodic;
 mod recorded_fft;
@@ -168,8 +167,8 @@ pub(super) fn form(
             locale,
         ),
         AnalysisDraft::Stb(setup) => stb::fields(ui, setup, names, policy, locale),
-        AnalysisDraft::Hbstb(setup) => {
-            stb::harmonic_balance_fields(ui, setup, names, policy, locale)
+        AnalysisDraft::Hbstb(setup) | AnalysisDraft::Pstb(setup) => {
+            stb::periodic_fields(ui, setup, names, policy, locale)
         }
         AnalysisDraft::HarmonicBalance(setup) => {
             harmonic_balance::fields(ui, setup, names, policy, locale)
@@ -182,7 +181,6 @@ pub(super) fn form(
         }
         AnalysisDraft::Pnoise(setup) => pnoise::fields(ui, setup, names, policy, locale),
         AnalysisDraft::Pxf(setup) => pxf::fields(ui, setup, names, policy, locale),
-        AnalysisDraft::Pstb(setup) => pstb::fields(ui, setup, names),
         AnalysisDraft::TransferFunction(setup) => {
             transfer_function::fields(ui, setup, names, tf_inference, policy, locale)
         }

@@ -571,14 +571,18 @@ fn typed_scalar_payload_is_a_stable_exact_browser_artifact() {
     assert!(bundle.contains("settling_time"));
 }
 
-/// A zero-order periodic result: no dynamic modes, so nothing can be unstable.
-fn zero_mode_periodic(analysis_type: AnalysisType) -> Option<AnalysisResultPayload> {
+/// A periodic payload's row names the data and states the physics: how many
+/// multipliers, the orbit, and the stability verdict. How the spectrum was
+/// qualified is the engine's own bookkeeping and stays off the row. A
+/// steady state with no dynamic modes, so nothing can be unstable, is enough
+/// to show it.
+#[test]
+fn periodic_payload_artifacts_report_their_counts_and_verdicts() {
     use rspice_app_state::state::{
         FloquetOrbitKindEvidence, FloquetSpectrumEvidence, FloquetStabilityVerdictEvidence,
-        PstbStabilityClassificationEvidence,
     };
-    match analysis_type {
-        AnalysisType::Pss => Some(AnalysisResultPayload::PssFloquet {
+    let analysis = AnalysisResult::new(41, AnalysisType::Pss, "Floquet multipliers")
+        .with_result_payload(AnalysisResultPayload::PssFloquet {
             period_s: 1.0,
             fundamental_frequency_hz: 1.0,
             iterations: 1,
@@ -588,74 +592,28 @@ fn zero_mode_periodic(analysis_type: AnalysisType) -> Option<AnalysisResultPaylo
             orbit_kind: FloquetOrbitKindEvidence::Driven,
             trivial_multiplier_index: None,
             stability_verdict: FloquetStabilityVerdictEvidence::Stable,
-        }),
-        AnalysisType::Pstb => Some(AnalysisResultPayload::Pstb {
-            period_s: 1.0,
-            fundamental_frequency_hz: 1.0,
-            stability_threshold: 1.0,
-            probe_instance: "LPROBE".to_owned(),
-            detect_subharmonics: false,
-            modes: Vec::new(),
-            floquet_evidence: FloquetSpectrumEvidence::NoDynamicModes,
-            orbit_kind: FloquetOrbitKindEvidence::Driven,
-            trivial_multiplier_index: None,
-            stability_verdict: FloquetStabilityVerdictEvidence::Stable,
-            stability_classification: PstbStabilityClassificationEvidence::Stable,
-            min_stability_margin_db: None,
-            max_multiplier_magnitude: 0.0,
-            num_unstable: 0,
-            subharmonics: Vec::new(),
-            converged: true,
-            iterations: 0,
-        }),
-        _ => None,
-    }
-}
+        });
+    let mut run = SimulationRun::new(1);
+    run.add_analysis(analysis);
+    let presentation = AnalysisPresentationKey::new(run.dataset_id, &run.analyses[0]);
+    let artifacts = results_rows::retained_result_artifacts(&run.analyses[0], presentation);
+    let artifact = artifacts
+        .iter()
+        .find(|artifact| artifact.identity.canonical_name() == "payload/pss-floquet")
+        .expect("periodic payload is inventoried");
 
-/// A periodic payload's row names the data and states the physics: how many
-/// multipliers or modes, the orbit, and the stability verdict. How the
-/// spectrum was qualified is the engine's own bookkeeping and stays off the
-/// row.
-#[test]
-fn periodic_payload_artifacts_report_their_counts_and_verdicts() {
-    for (analysis_type, canonical, expected_name, noun) in [
-        (
-            AnalysisType::Pss,
-            "payload/pss-floquet",
-            "Floquet multipliers",
-            "multipliers",
-        ),
-        (
-            AnalysisType::Pstb,
-            "payload/pstb-floquet",
-            "Floquet modes",
-            "modes",
-        ),
-    ] {
-        let analysis = AnalysisResult::new(41, analysis_type, expected_name)
-            .with_result_payload(zero_mode_periodic(analysis_type).unwrap());
-        let mut run = SimulationRun::new(1);
-        run.add_analysis(analysis);
-        let presentation = AnalysisPresentationKey::new(run.dataset_id, &run.analyses[0]);
-        let artifacts = results_rows::retained_result_artifacts(&run.analyses[0], presentation);
-        let artifact = artifacts
-            .iter()
-            .find(|artifact| artifact.identity.canonical_name() == canonical)
-            .expect("periodic payload is inventoried");
-
-        assert_eq!(artifact.name, expected_name);
-        assert_eq!(artifact.kind, results::ResultArtifactKind::Array);
-        assert_eq!(artifact.meta, "0 values");
-        assert_eq!(
-            artifact.viewer,
-            rspice_app_results::workbench::documents::result_document::ResultViewer::Table
-        );
-        let value = artifact.value.as_deref().unwrap();
-        assert!(value.starts_with(&format!("0 {noun}")), "{value}");
-        assert!(value.contains(" · driven orbit · stable"), "{value}");
-        for internal in ["retained", "completeness", "legacy", "qualified"] {
-            assert!(!value.contains(internal), "{internal} in {value}");
-        }
+    assert_eq!(artifact.name, "Floquet multipliers");
+    assert_eq!(artifact.kind, results::ResultArtifactKind::Array);
+    assert_eq!(artifact.meta, "0 values");
+    assert_eq!(
+        artifact.viewer,
+        rspice_app_results::workbench::documents::result_document::ResultViewer::Table
+    );
+    let value = artifact.value.as_deref().unwrap();
+    assert!(value.starts_with("0 multipliers"), "{value}");
+    assert!(value.contains(" · driven orbit · stable"), "{value}");
+    for internal in ["retained", "completeness", "legacy", "qualified"] {
+        assert!(!value.contains(internal), "{internal} in {value}");
     }
 }
 

@@ -300,8 +300,8 @@ mod tests {
             viewer_compatibility("viewer-bode", empty),
             ViewerCompatibility::MissingAnalysis {
                 accepted_analysis_ids: &[
-                    "ac", "stb", "noise", "pac", "pnoise", "pstb", "hbnoise", "qpac", "qpnoise",
-                    "xf", "pxf", "qpxf"
+                    "ac", "stb", "noise", "pac", "pnoise", "hbnoise", "qpac", "qpnoise", "xf",
+                    "pxf", "qpxf"
                 ],
             }
         );
@@ -342,7 +342,7 @@ mod tests {
         assert_eq!(
             viewer_compatibility("viewer-table", empty),
             ViewerCompatibility::MissingAnalysis {
-                accepted_analysis_ids: &["op", "temp", "pss", "pstb"],
+                accepted_analysis_ids: &["op", "temp", "pss"],
             }
         );
         assert!(
@@ -350,16 +350,6 @@ mod tests {
                 "viewer-table",
                 ViewerCapabilities {
                     analysis_ids: &["op"],
-                    external_capabilities: &[],
-                },
-            )
-            .is_compatible()
-        );
-        assert!(
-            viewer_compatibility(
-                "viewer-table",
-                ViewerCapabilities {
-                    analysis_ids: &["pstb"],
                     external_capabilities: &[],
                 },
             )

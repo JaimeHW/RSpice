@@ -68,7 +68,6 @@
           "noise",
           "pac",
           "pnoise",
-          "pstb",
           "hbnoise",
           "qpac",
           "qpnoise",
@@ -458,8 +457,7 @@
         "analysisIds": [
           "op",
           "temp",
-          "pss",
-          "pstb"
+          "pss"
         ],
         "externalCapabilityId": null
       }
@@ -771,7 +769,6 @@
       },
       "inputAuthority": {
         "analysisIds": [
-          "pstb",
           "pss"
         ],
         "externalCapabilityId": null

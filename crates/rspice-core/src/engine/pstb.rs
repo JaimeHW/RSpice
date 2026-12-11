@@ -1,5 +1,5 @@
-//! Authored `.PSTB` runs, and the Floquet stability study the Studio still
-//! reads at one loop probe.
+//! Authored `.PSTB` runs, and the Floquet stability study at one loop probe
+//! that only the engine's own tests still read.
 //!
 //! A `.PSTB` is Spectre's pstb: the loop gain at a 0 V source around a
 //! retained shooting `.PSS`, with its crossover and margins. It measures what
@@ -8,8 +8,9 @@
 //! runs it as that card.
 //!
 //! [`run_floquet_stability_from_pss_with_abort`](Engine::run_floquet_stability_from_pss_with_abort)
-//! is the Studio's Floquet study: the spectrum of the retained monodromy,
-//! read at an inductor. An orbit event shooting solved carries the whole
+//! is the Floquet study: the spectrum of the retained monodromy, read at an
+//! inductor. Every PSS result carries its multipliers, so no product route
+//! reaches it. An orbit event shooting solved carries the whole
 //! solution as its coordinates, and a generated model's coordinates on native
 //! shooting may include a node its own branches tie to another; the spectrum
 //! is read over the coordinates the period remembers, the probe's first. The
@@ -29,8 +30,8 @@ use crate::{SimulationError, Value};
 
 use super::{Engine, PssOperatingPoint, StbAnalysisResult};
 
-/// The Studio's Floquet stability study at one loop probe: what to read the
-/// retained monodromy's spectrum at, and the boundary it is judged under.
+/// The Floquet stability study at one loop probe: what to read the retained
+/// monodromy's spectrum at, and the boundary it is judged under.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FloquetStabilityRequest {
     /// Instance name of the inductor whose branch current breaks the loop.

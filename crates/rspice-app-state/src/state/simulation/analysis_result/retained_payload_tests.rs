@@ -25,45 +25,6 @@ fn floquet_certificate(problem_order: u64) -> FloquetSpectrumCertificateEvidence
     }
 }
 
-fn stable_pstb_payload() -> AnalysisResultPayload {
-    let multiplier = ComplexResultValue {
-        real: 0.5,
-        imaginary: 0.0,
-    };
-    let exponent = num_complex::Complex64::from(multiplier).ln();
-    AnalysisResultPayload::Pstb {
-        period_s: 1.0,
-        fundamental_frequency_hz: 1.0,
-        stability_threshold: 1.0,
-        probe_instance: "LPROBE".to_owned(),
-        detect_subharmonics: false,
-        modes: vec![PstbFloquetModeEvidence {
-            multiplier,
-            exponent: ComplexResultValue {
-                real: exponent.re,
-                imaginary: exponent.im,
-            },
-            probe_participation: 0.25,
-            is_unstable: false,
-            is_trivial: false,
-            subharmonic_order: None,
-        }],
-        floquet_evidence: FloquetSpectrumEvidence::Qualified {
-            certificate: floquet_certificate(1),
-        },
-        orbit_kind: FloquetOrbitKindEvidence::Driven,
-        trivial_multiplier_index: None,
-        stability_verdict: FloquetStabilityVerdictEvidence::Stable,
-        stability_classification: PstbStabilityClassificationEvidence::Stable,
-        min_stability_margin_db: Some(-20.0 * 0.5_f64.log10()),
-        max_multiplier_magnitude: 0.5,
-        num_unstable: 0,
-        subharmonics: Vec::new(),
-        converged: true,
-        iterations: 0,
-    }
-}
-
 #[test]
 fn pss_floquet_payload_requires_core_authentic_complete_evidence() {
     let valid = AnalysisResultPayload::PssFloquet {
@@ -85,7 +46,7 @@ fn pss_floquet_payload_requires_core_authentic_complete_evidence() {
         stability_verdict: FloquetStabilityVerdictEvidence::Stable,
     };
     assert!(valid.validate_for(AnalysisType::Pss).is_ok());
-    assert!(valid.validate_for(AnalysisType::Pstb).is_err());
+    assert!(valid.validate_for(AnalysisType::Stb).is_err());
 
     let mut inflated = valid.clone();
     let AnalysisResultPayload::PssFloquet {
@@ -97,150 +58,6 @@ fn pss_floquet_payload_requires_core_authentic_complete_evidence() {
     };
     certificate.qualification_tolerance *= 2.0;
     assert!(inflated.validate_for(AnalysisType::Pss).is_err());
-}
-
-#[test]
-fn pstb_payload_recomputes_mode_flags_counts_metrics_and_classification() {
-    let valid = stable_pstb_payload();
-    assert!(valid.validate_for(AnalysisType::Pstb).is_ok());
-
-    let mutations: [fn(&mut AnalysisResultPayload); 3] = [
-        |payload: &mut AnalysisResultPayload| {
-            let AnalysisResultPayload::Pstb { num_unstable, .. } = payload else {
-                unreachable!()
-            };
-            *num_unstable = 1;
-        },
-        |payload: &mut AnalysisResultPayload| {
-            let AnalysisResultPayload::Pstb {
-                stability_classification,
-                ..
-            } = payload
-            else {
-                unreachable!()
-            };
-            *stability_classification = PstbStabilityClassificationEvidence::UnstableReal;
-        },
-        |payload: &mut AnalysisResultPayload| {
-            let AnalysisResultPayload::Pstb { probe_instance, .. } = payload else {
-                unreachable!()
-            };
-            *probe_instance = " LPROBE".to_owned();
-        },
-    ];
-    for mutate in mutations {
-        let mut tampered = valid.clone();
-        mutate(&mut tampered);
-        assert!(tampered.validate_for(AnalysisType::Pstb).is_err());
-    }
-}
-
-#[test]
-fn pstb_zero_dynamic_modes_and_single_autonomous_phase_are_json_safe() {
-    let zero_order = AnalysisResultPayload::Pstb {
-        period_s: 1.0,
-        fundamental_frequency_hz: 1.0,
-        stability_threshold: 1.0,
-        probe_instance: "LPROBE".to_owned(),
-        detect_subharmonics: false,
-        modes: Vec::new(),
-        floquet_evidence: FloquetSpectrumEvidence::NoDynamicModes,
-        orbit_kind: FloquetOrbitKindEvidence::Driven,
-        trivial_multiplier_index: None,
-        stability_verdict: FloquetStabilityVerdictEvidence::Stable,
-        stability_classification: PstbStabilityClassificationEvidence::Stable,
-        min_stability_margin_db: None,
-        max_multiplier_magnitude: 0.0,
-        num_unstable: 0,
-        subharmonics: Vec::new(),
-        converged: true,
-        iterations: 0,
-    };
-    assert!(zero_order.validate_for(AnalysisType::Pstb).is_ok());
-    serde_json::to_string(&zero_order).expect("zero-order PSTB payload is strict-JSON safe");
-
-    let multiplier = ComplexResultValue {
-        real: 1.0 + 0.5 * rspice_core::analysis::FLOQUET_UNIT_CIRCLE_BAND,
-        imaginary: 0.0,
-    };
-    let exponent = num_complex::Complex64::from(multiplier).ln();
-    let autonomous = AnalysisResultPayload::Pstb {
-        period_s: 1.0,
-        fundamental_frequency_hz: 1.0,
-        stability_threshold: 1.0,
-        probe_instance: "LPROBE".to_owned(),
-        detect_subharmonics: false,
-        modes: vec![PstbFloquetModeEvidence {
-            multiplier,
-            exponent: ComplexResultValue {
-                real: exponent.re,
-                imaginary: exponent.im,
-            },
-            probe_participation: 1.0,
-            is_unstable: false,
-            is_trivial: true,
-            subharmonic_order: None,
-        }],
-        floquet_evidence: FloquetSpectrumEvidence::Qualified {
-            certificate: floquet_certificate(1),
-        },
-        orbit_kind: FloquetOrbitKindEvidence::Autonomous,
-        trivial_multiplier_index: Some(0),
-        stability_verdict: FloquetStabilityVerdictEvidence::Stable,
-        stability_classification: PstbStabilityClassificationEvidence::Stable,
-        min_stability_margin_db: None,
-        max_multiplier_magnitude: num_complex::Complex64::from(multiplier).norm(),
-        num_unstable: 0,
-        subharmonics: Vec::new(),
-        converged: true,
-        iterations: 0,
-    };
-    assert!(autonomous.validate_for(AnalysisType::Pstb).is_ok());
-}
-
-#[test]
-fn durable_floquet_scalars_are_central_and_never_fabricate_a_stability_bool() {
-    let result = AnalysisResult::new(1, AnalysisType::Pstb, "PSTB")
-        .with_result_payload(stable_pstb_payload());
-    let scalar = |name: &str| {
-        let candidates = result.scalar_evidence(name);
-        assert_eq!(candidates.len(), 1, "missing scalar evidence {name}");
-        assert!(candidates[0].passed);
-        candidates[0].value.unwrap()
-    };
-
-    assert_eq!(scalar("pstb_period"), 1.0);
-    assert_eq!(scalar("PSTB_FUNDAMENTAL_FREQUENCY"), 1.0);
-    assert_eq!(scalar("pstb_mode_count"), 1.0);
-    assert_eq!(scalar("pstb_unstable_mode_count"), 0.0);
-    assert_eq!(scalar("pstb_max_multiplier_magnitude"), 0.5);
-    assert_eq!(
-        scalar("pstb_min_stability_margin_db"),
-        -20.0 * 0.5_f64.log10()
-    );
-    assert_eq!(
-        scalar("pstb.min_stability_margin_db"),
-        -20.0 * 0.5_f64.log10(),
-        "the established dotted runtime spelling remains compatible"
-    );
-    assert_eq!(
-        result.scalar_evidence_names(),
-        [
-            "pstb_period",
-            "pstb_fundamental_frequency",
-            "pstb_mode_count",
-            "pstb_unstable_mode_count",
-            "pstb_max_multiplier_magnitude",
-            "pstb_min_stability_margin_db",
-        ]
-    );
-    assert!(result.scalar_evidence("pstb.is_stable").is_empty());
-    assert!(
-        !result
-            .scalar_evidence_names()
-            .iter()
-            .any(|name| name == "pstb.is_stable" || name == "pstb.stability")
-    );
 }
 
 #[test]

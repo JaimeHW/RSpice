@@ -2,7 +2,7 @@ use super::*;
 use rspice_simulation_contract::periodic_carrier::PeriodicCarrier;
 use rspice_simulation_contract::worker_run_config::{
     WorkerPacRunConfig, WorkerPeriodicCarrier, WorkerPnoiseReference, WorkerPnoiseRunConfig,
-    WorkerPstbRunConfig, WorkerPxfRunConfig,
+    WorkerPxfRunConfig,
 };
 
 impl From<&PacRunConfig> for WorkerPacRunConfig {
@@ -153,34 +153,6 @@ impl From<WorkerPnoiseRunConfig> for PnoiseRunConfig {
             reltol: value.reltol,
             abstol: value.abstol,
             carrier: PeriodicCarrier::from(value.carrier),
-        }
-    }
-}
-
-impl From<&PstbRunConfig> for WorkerPstbRunConfig {
-    fn from(value: &PstbRunConfig) -> Self {
-        Self {
-            pss_fundamental_freq: value.pss_fundamental_freq,
-            pss_num_harmonics: value.pss_num_harmonics,
-            pss_tolerance: value.pss_tolerance,
-            probe_instance: value.probe_instance.clone(),
-            max_harmonics: value.max_harmonics,
-            stability_threshold: value.stability_threshold,
-            detect_subharmonics: value.detect_subharmonics,
-        }
-    }
-}
-
-impl From<WorkerPstbRunConfig> for PstbRunConfig {
-    fn from(value: WorkerPstbRunConfig) -> Self {
-        Self {
-            pss_fundamental_freq: value.pss_fundamental_freq,
-            pss_num_harmonics: value.pss_num_harmonics,
-            pss_tolerance: value.pss_tolerance,
-            probe_instance: value.probe_instance,
-            max_harmonics: value.max_harmonics,
-            stability_threshold: value.stability_threshold,
-            detect_subharmonics: value.detect_subharmonics,
         }
     }
 }

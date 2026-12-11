@@ -344,7 +344,7 @@ pub(super) fn run_spec_request_in_context(
         | AnalysisSpec::Pnoise
         | AnalysisSpec::Stb { .. }
         | AnalysisSpec::Hbstb { .. }
-        | AnalysisSpec::Pstb => {
+        | AnalysisSpec::Pstb { .. } => {
             frequency::run_frequency_spec(spec, options, netlist, dependencies, service_context)
         }
         AnalysisSpec::LegacyDcOp
@@ -447,7 +447,7 @@ fn spec_variant_name(spec: &AnalysisSpec) -> &'static str {
         AnalysisSpec::Pnoise => "AnalysisSpec::Pnoise",
         AnalysisSpec::Stb { .. } => "AnalysisSpec::Stb",
         AnalysisSpec::Hbstb { .. } => "AnalysisSpec::Hbstb",
-        AnalysisSpec::Pstb => "AnalysisSpec::Pstb",
+        AnalysisSpec::Pstb { .. } => "AnalysisSpec::Pstb",
         AnalysisSpec::Qpss { .. } => "AnalysisSpec::Qpss",
         AnalysisSpec::Hbsp { .. } => "AnalysisSpec::Hbsp",
         AnalysisSpec::Hbnoise { .. } => "AnalysisSpec::Hbnoise",

@@ -20,7 +20,6 @@ use crate::periodic_network_draft::{
 };
 use crate::pnoise_draft::PnoiseDialogState;
 use crate::pss_draft::PssDialogState;
-use crate::pstb_draft::PstbDialogState;
 use crate::pxf_draft::PxfDialogState;
 use crate::pz_draft::PzDialogState;
 use crate::quasi_periodic_draft::{
@@ -73,8 +72,10 @@ pub enum AnalysisDraft {
     Pnoise(PnoiseDialogState),
     #[serde(rename = "pxf")]
     Pxf(PxfDialogState),
+    /// The loop-stability draft, its loop gain measured around the periodic
+    /// steady state of the `.PSS` before it.
     #[serde(rename = "pstb")]
-    Pstb(PstbDialogState),
+    Pstb(StbDialogState),
     #[serde(rename = "xf")]
     TransferFunction(XfDialogState),
     #[serde(rename = "envelope")]
@@ -147,7 +148,7 @@ impl AnalysisDraft {
             AnalysisKind::Pac => Self::Pac(initialized_default!(PacDialogState)),
             AnalysisKind::Pnoise => Self::Pnoise(initialized_default!(PnoiseDialogState)),
             AnalysisKind::Pxf => Self::Pxf(initialized_default!(PxfDialogState)),
-            AnalysisKind::Pstb => Self::Pstb(initialized_default!(PstbDialogState)),
+            AnalysisKind::Pstb => Self::Pstb(initialized_default!(StbDialogState)),
             AnalysisKind::TransferFunction => {
                 Self::TransferFunction(initialized_default!(XfDialogState))
             }
@@ -319,15 +320,18 @@ impl AnalysisDraft {
     }
 
     /// The periodic solves a periodic small-signal draft can read: a shooting
-    /// `.PSS` or a `.HB`, the two families the engine's `FROM=` names. Empty
-    /// for every other draft, `.PSTB` included.
+    /// `.PSS` or a `.HB`, the two families the engine's `FROM=` names; for
+    /// `.PSTB`, the `.PSS` alone. Empty for every other draft.
     #[must_use]
     pub fn periodic_carrier_kinds(&self) -> &'static [AnalysisKind] {
         const EITHER_PERIODIC_SOLVE: &[AnalysisKind] =
             &[AnalysisKind::Pss, AnalysisKind::HarmonicBalance];
         const HB: &[AnalysisKind] = &[AnalysisKind::HarmonicBalance];
+        const PSS: &[AnalysisKind] = &[AnalysisKind::Pss];
         if matches!(self, Self::Hbac(_) | Self::Hbstb(_)) {
             HB
+        } else if matches!(self, Self::Pstb(_)) {
+            PSS
         } else if self.periodic_carrier().is_some() {
             EITHER_PERIODIC_SOLVE
         } else {
@@ -372,10 +376,6 @@ impl AnalysisDraft {
 
     /// The carrier a periodic small-signal draft linearizes around, or `None`
     /// for every draft that names no carrier.
-    ///
-    /// `.PSTB` is deliberately absent: its card has no `FROM=` arm, and the
-    /// engine binds it to the preceding `.PSS` unconditionally because only a
-    /// shooting solve carries a monodromy matrix.
     #[must_use]
     fn periodic_carrier(&self) -> Option<PeriodicCarrier> {
         match self {
@@ -385,6 +385,8 @@ impl AnalysisDraft {
             // `.STB FROM=HB` binds the nearest preceding `.HB`, as `.PAC
             // FROM=HB` does.
             Self::Hbac(_) | Self::Hbstb(_) => Some(PeriodicCarrier::Hb),
+            // `.PSTB` is `.STB FROM=PSS`: the nearest preceding `.PSS`.
+            Self::Pstb(_) => Some(PeriodicCarrier::Pss),
             _ => None,
         }
     }
@@ -405,7 +407,7 @@ impl AnalysisDraft {
             Self::PoleZero(state) => state.initialized = true,
             Self::Sensitivity(state) => state.initialized = true,
             Self::Pss(state) => state.initialized = true,
-            Self::Stb(state) | Self::Hbstb(state) => state.initialized = true,
+            Self::Stb(state) | Self::Hbstb(state) | Self::Pstb(state) => state.initialized = true,
             Self::HarmonicBalance(state) => state.initialized = true,
             Self::SParameter(state) => state.initialized = true,
             Self::Pac(state) => state.initialized = true,
@@ -415,7 +417,6 @@ impl AnalysisDraft {
             }
             Self::Pnoise(state) => state.initialized = true,
             Self::Pxf(state) => state.initialized = true,
-            Self::Pstb(state) => state.initialized = true,
             Self::TransferFunction(state) => state.prepare_after_restore(),
             Self::Envelope(state) => state.initialized = true,
             Self::Fourier(state) => state.initialized = true,

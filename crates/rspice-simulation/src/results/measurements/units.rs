@@ -133,17 +133,6 @@ impl SimulationResult {
                 }
                 _ => MeasurementUnit::Unknown,
             },
-            Self::Pstb { waveforms, .. } => match folded.as_str() {
-                "pstb.period" => unit("s"),
-                "pstb.fundamental_frequency" => unit("Hz"),
-                "pstb.min_stability_margin_db" => unit("dB"),
-                "pstb.mode_count" | "pstb.unstable_mode_count" => unit("count"),
-                "pstb.max_multiplier_magnitude"
-                | "pstb.stability_threshold"
-                | "pstb.detect_subharmonics" => unit("1"),
-                _ => last_waveform_by_name(waveforms, key)
-                    .map_or(MeasurementUnit::Unknown, |wave| unit(&wave.y_unit)),
-            },
             Self::Ac { waveforms, .. } => named_value(waveforms, key)
                 .map_or(MeasurementUnit::Unknown, |wave| unit(&wave.y_unit)),
             Self::Noise { summary, .. } => match folded.as_str() {

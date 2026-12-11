@@ -62,12 +62,11 @@ pub(crate) use rspice_simulation_contract::worker_result_values::{
     WorkerDigitalEventPoint, WorkerDigitalEventTrace, WorkerRealEventPoint, WorkerRealEventTrace,
 };
 pub(crate) use rspice_simulation_contract::worker_result_values::{
-    WorkerPstbFloquetMode, WorkerPstbStabilityClassification, WorkerTransferFunctionQuantity,
-    WorkerTransferFunctionScalar,
+    WorkerTransferFunctionQuantity, WorkerTransferFunctionScalar,
 };
 pub(crate) use rspice_simulation_contract::worker_run_config::{
-    WorkerCornerBaseMode, WorkerPacRunConfig, WorkerPnoiseRunConfig, WorkerPstbRunConfig,
-    WorkerPxfRunConfig, WorkerTempRunConfig,
+    WorkerCornerBaseMode, WorkerPacRunConfig, WorkerPnoiseRunConfig, WorkerPxfRunConfig,
+    WorkerTempRunConfig,
 };
 pub(crate) use rspice_simulation_contract::worker_spec::{
     WorkerAnalysisConfig, WorkerAnalysisSpec,
@@ -487,7 +486,6 @@ impl WorkerResponse {
     pub(crate) fn into_result(self) -> Result<SimulationResult, SimulationError> {
         match self.outcome {
             WorkerOutcome::Success(result) => {
-                validate_worker_pstb_result(&result).map_err(SimulationError::InvalidConfig)?;
                 validate_worker_qpss_result(&result).map_err(SimulationError::InvalidConfig)?;
                 validate_worker_qpac_result(&result).map_err(SimulationError::InvalidConfig)?;
                 validate_worker_qpxf_result(&result).map_err(SimulationError::InvalidConfig)?;
@@ -647,27 +645,6 @@ pub(crate) enum WorkerSimulationResult {
         #[serde(default)]
         noise_reference_temperature_kelvin: Option<f64>,
     },
-    Pstb {
-        period: f64,
-        fundamental_frequency: f64,
-        stability_threshold: f64,
-        probe_instance: String,
-        detect_subharmonics: bool,
-        modes: Vec<WorkerPstbFloquetMode>,
-        floquet_evidence: rspice_core::analysis::FloquetSpectrumEvidence,
-        orbit_kind: rspice_core::analysis::FloquetOrbitKind,
-        trivial_multiplier_index: Option<usize>,
-        stability_verdict: rspice_core::analysis::FloquetStabilityVerdict,
-        stability_classification: WorkerPstbStabilityClassification,
-        min_stability_margin_db: Option<f64>,
-        max_multiplier_magnitude: f64,
-        num_unstable: usize,
-        subharmonics: Vec<usize>,
-        converged: bool,
-        iterations: usize,
-        mode_indices: Vec<f64>,
-        waveforms: Vec<WorkerWaveform>,
-    },
     Qpac {
         frequencies: Vec<f64>,
         waveforms: Vec<WorkerWaveform>,
@@ -807,278 +784,6 @@ pub(crate) enum WorkerSimulationResult {
     },
 }
 
-fn validate_worker_pstb_result(result: &WorkerSimulationResult) -> Result<(), String> {
-    let WorkerSimulationResult::Pstb {
-        period,
-        fundamental_frequency,
-        stability_threshold,
-        probe_instance,
-        detect_subharmonics,
-        modes,
-        floquet_evidence,
-        orbit_kind,
-        trivial_multiplier_index,
-        stability_verdict,
-        stability_classification,
-        min_stability_margin_db,
-        max_multiplier_magnitude,
-        num_unstable,
-        subharmonics,
-        converged,
-        mode_indices,
-        waveforms,
-        ..
-    } = result
-    else {
-        return Ok(());
-    };
-
-    if !period.is_finite()
-        || *period <= 0.0
-        || !fundamental_frequency.is_finite()
-        || *fundamental_frequency <= 0.0
-        || *fundamental_frequency != 1.0 / *period
-        || !stability_threshold.is_finite()
-        || *stability_threshold < 1.0
-        || probe_instance.is_empty()
-        || probe_instance.trim() != probe_instance.as_str()
-        || !*converged
-    {
-        return Err("PSTB period, frequency, or convergence metadata is invalid".to_owned());
-    }
-
-    let multipliers = modes
-        .iter()
-        .map(|mode| num_complex::Complex64::new(mode.multiplier.0, mode.multiplier.1))
-        .collect::<Vec<_>>();
-    if !floquet_evidence.is_consistent_with(&multipliers) {
-        return Err("PSTB Floquet evidence is inconsistent with the complete spectrum".to_owned());
-    }
-    match floquet_evidence {
-        rspice_core::analysis::FloquetSpectrumEvidence::NoDynamicModes
-            if modes.is_empty()
-                && *orbit_kind == rspice_core::analysis::FloquetOrbitKind::Driven
-                && trivial_multiplier_index.is_none() => {}
-        rspice_core::analysis::FloquetSpectrumEvidence::Qualified { certificate }
-            if certificate.is_valid()
-                && !modes.is_empty()
-                && certificate.problem_order == modes.len() => {}
-        _ => {
-            return Err("PSTB result lacks a complete canonical Floquet certificate".to_owned());
-        }
-    }
-
-    let expected_trivial = if *orbit_kind == rspice_core::analysis::FloquetOrbitKind::Autonomous {
-        rspice_core::analysis::select_autonomous_phase_mode(&multipliers)
-    } else {
-        None
-    };
-    if *trivial_multiplier_index != expected_trivial {
-        return Err("PSTB trivial phase-mode index is inconsistent with the spectrum".to_owned());
-    }
-
-    if modes.windows(2).any(|pair| {
-        let left = num_complex::Complex64::new(pair[0].multiplier.0, pair[0].multiplier.1);
-        let right = num_complex::Complex64::new(pair[1].multiplier.0, pair[1].multiplier.1);
-        right
-            .norm()
-            .total_cmp(&left.norm())
-            .then_with(|| left.re.total_cmp(&right.re))
-            .then_with(|| left.im.total_cmp(&right.im))
-            .is_gt()
-    }) {
-        return Err("PSTB complete spectrum is not in canonical sorted order".to_owned());
-    }
-
-    let mut expected_subharmonics = Vec::new();
-    let mut expected_unstable = 0usize;
-    for (index, mode) in modes.iter().enumerate() {
-        let value = multipliers[index];
-        let magnitude = value.norm();
-        let expected_exponent = value.ln() / *period;
-        if !value.re.is_finite()
-            || !value.im.is_finite()
-            || !mode.exponent.0.is_finite()
-            || !mode.exponent.1.is_finite()
-            || mode.exponent != (expected_exponent.re, expected_exponent.im)
-            || !magnitude.is_finite()
-            || magnitude <= 0.0
-            || !mode.probe_participation.is_finite()
-            || !(0.0..=1.0).contains(&mode.probe_participation)
-            || mode.is_trivial != (*trivial_multiplier_index == Some(index))
-            || (mode.is_trivial && mode.is_unstable)
-        {
-            return Err(format!("PSTB Floquet mode {} is invalid", index + 1));
-        }
-        let detected_subharmonic = (2..=8).find(|order| {
-            let expected_angle = 2.0 * std::f64::consts::PI / *order as f64;
-            (magnitude - 1.0).abs() <= 0.01 && (value.arg().abs() - expected_angle).abs() < 0.01
-        });
-        let expected_subharmonic = (*detect_subharmonics)
-            .then_some(detected_subharmonic)
-            .flatten();
-        if mode.subharmonic_order != expected_subharmonic {
-            return Err(format!(
-                "PSTB Floquet mode {} has an inconsistent subharmonic order",
-                index + 1
-            ));
-        }
-        if let Some(order) = expected_subharmonic {
-            expected_subharmonics.push(order);
-        }
-        let is_unstable = !mode.is_trivial && magnitude > *stability_threshold;
-        if mode.is_unstable != is_unstable {
-            return Err(format!(
-                "PSTB Floquet mode {} has an inconsistent instability flag",
-                index + 1
-            ));
-        }
-        if is_unstable {
-            expected_unstable += 1;
-        }
-    }
-
-    if *num_unstable != expected_unstable || *subharmonics != expected_subharmonics {
-        return Err("PSTB aggregate mode counts or subharmonics are inconsistent".to_owned());
-    }
-    let expected_maximum = multipliers.first().map_or(0.0, |value| value.norm());
-    let expected_minimum_margin = modes
-        .iter()
-        .enumerate()
-        .filter(|(index, _)| *trivial_multiplier_index != Some(*index))
-        .map(|(index, _)| -20.0 * multipliers[index].norm().log10())
-        .min_by(f64::total_cmp);
-    if !max_multiplier_magnitude.is_finite()
-        || *max_multiplier_magnitude != expected_maximum
-        || min_stability_margin_db.is_some_and(|margin| !margin.is_finite())
-        || *min_stability_margin_db != expected_minimum_margin
-    {
-        return Err("PSTB global magnitude or margin metadata is inconsistent".to_owned());
-    }
-
-    let expected_verdict = rspice_core::analysis::classify_floquet_stability(
-        &multipliers,
-        floquet_evidence,
-        *orbit_kind,
-        *trivial_multiplier_index,
-        *stability_threshold - 1.0,
-    );
-    if *stability_verdict != expected_verdict {
-        return Err("PSTB stability verdict is inconsistent with the complete spectrum".to_owned());
-    }
-
-    let expected_classification = match stability_verdict {
-        rspice_core::analysis::FloquetStabilityVerdict::Stable => {
-            WorkerPstbStabilityClassification::Stable
-        }
-        rspice_core::analysis::FloquetStabilityVerdict::Indeterminate => {
-            WorkerPstbStabilityClassification::Indeterminate
-        }
-        rspice_core::analysis::FloquetStabilityVerdict::Unstable => {
-            let dominant = modes.iter().find(|mode| mode.is_unstable).ok_or_else(|| {
-                "PSTB unstable verdict has no unstable complete-spectrum mode".to_owned()
-            })?;
-            if dominant.multiplier.1.abs() > 0.01 {
-                WorkerPstbStabilityClassification::UnstableComplex
-            } else {
-                WorkerPstbStabilityClassification::UnstableReal
-            }
-        }
-        rspice_core::analysis::FloquetStabilityVerdict::Marginal => modes
-            .iter()
-            .enumerate()
-            .filter(|(index, _)| *trivial_multiplier_index != Some(*index))
-            .find_map(|(_, mode)| {
-                let value = num_complex::Complex64::new(mode.multiplier.0, mode.multiplier.1);
-                if (value + num_complex::Complex64::new(1.0, 0.0)).norm() < 0.01 {
-                    Some(WorkerPstbStabilityClassification::PeriodDoubling)
-                } else if (value - num_complex::Complex64::new(1.0, 0.0)).norm() < 0.01 {
-                    Some(WorkerPstbStabilityClassification::SaddleNode)
-                } else if (value.norm() - 1.0).abs() < 0.01 && value.im.abs() > 0.01 {
-                    Some(WorkerPstbStabilityClassification::NeimarkSacker)
-                } else {
-                    None
-                }
-            })
-            .unwrap_or(WorkerPstbStabilityClassification::Marginal),
-    };
-    if *stability_classification != expected_classification {
-        return Err("PSTB rich stability classification is inconsistent".to_owned());
-    }
-
-    validate_worker_pstb_display(mode_indices, waveforms, modes, &multipliers)
-}
-
-fn validate_worker_pstb_display(
-    mode_indices: &[f64],
-    waveforms: &[WorkerWaveform],
-    modes: &[WorkerPstbFloquetMode],
-    multipliers: &[num_complex::Complex64],
-) -> Result<(), String> {
-    if mode_indices.len() > modes.len()
-        || mode_indices
-            .iter()
-            .enumerate()
-            .any(|(index, value)| *value != (index + 1) as f64)
-    {
-        return Err(
-            "PSTB display mode axis is not a leading complete-spectrum projection".to_owned(),
-        );
-    }
-    const DISPLAY: [(&str, &str); 6] = [
-        ("Floquet |lambda|", ""),
-        ("Floquet Phase (deg)", "deg"),
-        ("Stability Margin (dB)", "dB"),
-        ("Mode Damping (1/s)", "1/s"),
-        ("Mode Frequency (Hz)", "Hz"),
-        ("Probe Mode Participation", ""),
-    ];
-    if waveforms.len() != DISPLAY.len() {
-        return Err("PSTB display does not contain the exact waveform projection".to_owned());
-    }
-    let waveforms = waveforms
-        .iter()
-        .map(|waveform| (waveform.name.as_str(), waveform))
-        .collect::<HashMap<_, _>>();
-    if waveforms.len() != DISPLAY.len() {
-        return Err("PSTB display contains duplicate waveform names".to_owned());
-    }
-    for (name, unit) in DISPLAY {
-        let waveform = waveforms
-            .get(name)
-            .ok_or_else(|| format!("PSTB display is missing waveform '{name}'"))?;
-        if waveform.name != name
-            || waveform.y_unit != unit
-            || waveform.is_complex
-            || waveform.y_imag.is_some()
-            || waveform.x_values.as_slice() != mode_indices
-            || waveform.y_values.len() != mode_indices.len()
-            || waveform.y_values.iter().any(|value| !value.is_finite())
-        {
-            return Err(format!("PSTB display waveform '{name}' is malformed"));
-        }
-        for index in 0..mode_indices.len() {
-            let expected = match name {
-                "Floquet |lambda|" => multipliers[index].norm(),
-                "Floquet Phase (deg)" => multipliers[index].arg() * 180.0 / std::f64::consts::PI,
-                "Stability Margin (dB)" => -20.0 * multipliers[index].norm().log10(),
-                "Mode Damping (1/s)" => -modes[index].exponent.0,
-                "Mode Frequency (Hz)" => {
-                    modes[index].exponent.1.abs() / (2.0 * std::f64::consts::PI)
-                }
-                "Probe Mode Participation" => modes[index].probe_participation,
-                _ => unreachable!("validated PSTB display name"),
-            };
-            if waveform.y_values[index] != expected {
-                return Err(format!(
-                    "PSTB display waveform '{name}' is not a leading complete-spectrum projection"
-                ));
-            }
-        }
-    }
-    Ok(())
-}
-
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct WorkerResponseTransport {
     pub protocol: u8,
@@ -1209,57 +914,6 @@ impl TryFrom<SimulationResult> for WorkerSimulationResult {
                 reference_impedances_ohm,
                 noise_reference_temperature_kelvin,
             }),
-            SimulationResult::Pstb {
-                period,
-                fundamental_frequency,
-                stability_threshold,
-                probe_instance,
-                detect_subharmonics,
-                modes,
-                floquet_evidence,
-                orbit_kind,
-                trivial_multiplier_index,
-                stability_verdict,
-                stability_classification,
-                min_stability_margin_db,
-                max_multiplier_magnitude,
-                num_unstable,
-                subharmonics,
-                converged,
-                iterations,
-                mode_indices,
-                waveforms,
-            } => {
-                let result = Self::Pstb {
-                    period,
-                    fundamental_frequency,
-                    stability_threshold,
-                    probe_instance,
-                    detect_subharmonics,
-                    modes: modes.into_iter().map(WorkerPstbFloquetMode::from).collect(),
-                    floquet_evidence,
-                    orbit_kind,
-                    trivial_multiplier_index,
-                    stability_verdict,
-                    stability_classification: WorkerPstbStabilityClassification::try_from(
-                        stability_classification,
-                    )
-                    .map_err(SimulationError::InvalidConfig)?,
-                    min_stability_margin_db,
-                    max_multiplier_magnitude,
-                    num_unstable,
-                    subharmonics,
-                    converged,
-                    iterations,
-                    mode_indices,
-                    waveforms: worker_waveforms(waveforms),
-                };
-                validate_worker_pstb_result(&result).map_err(SimulationError::InvalidConfig)?;
-                validate_worker_qpss_result(&result).map_err(SimulationError::InvalidConfig)?;
-                validate_worker_qpac_result(&result).map_err(SimulationError::InvalidConfig)?;
-                validate_worker_qpxf_result(&result).map_err(SimulationError::InvalidConfig)?;
-                Ok(result)
-            }
             SimulationResult::Stb {
                 response,
                 measurements,
@@ -1591,50 +1245,6 @@ impl From<WorkerSimulationResult> for SimulationResult {
                 measurements: measure_results(measurements),
                 reference_impedances_ohm,
                 noise_reference_temperature_kelvin,
-            },
-            WorkerSimulationResult::Pstb {
-                period,
-                fundamental_frequency,
-                stability_threshold,
-                probe_instance,
-                detect_subharmonics,
-                modes,
-                floquet_evidence,
-                orbit_kind,
-                trivial_multiplier_index,
-                stability_verdict,
-                stability_classification,
-                min_stability_margin_db,
-                max_multiplier_magnitude,
-                num_unstable,
-                subharmonics,
-                converged,
-                iterations,
-                mode_indices,
-                waveforms,
-            } => Self::Pstb {
-                period,
-                fundamental_frequency,
-                stability_threshold,
-                probe_instance,
-                detect_subharmonics,
-                modes: modes
-                    .into_iter()
-                    .map(crate::results::PstbFloquetMode::from)
-                    .collect(),
-                floquet_evidence,
-                orbit_kind,
-                trivial_multiplier_index,
-                stability_verdict,
-                stability_classification: stability_classification.into(),
-                min_stability_margin_db,
-                max_multiplier_magnitude,
-                num_unstable,
-                subharmonics,
-                converged,
-                iterations,
-                mode_indices,
-                waveforms: waveform_map(waveforms),
             },
             WorkerSimulationResult::Stb {
                 response,

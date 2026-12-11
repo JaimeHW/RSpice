@@ -181,16 +181,8 @@ impl StudyTask {
                 config.validate().map_err(|error| error.to_string())?;
                 options.pnoise = Some(config.clone());
             }
-            (AnalysisSpec::Pstb, Some(StudyPeriodicSettings::Pstb(config))) => {
-                config.validate()?;
-                options.pstb = Some(config.clone());
-            }
             (
-                AnalysisSpec::Pac
-                | AnalysisSpec::Hbac
-                | AnalysisSpec::Pxf
-                | AnalysisSpec::Pnoise
-                | AnalysisSpec::Pstb,
+                AnalysisSpec::Pac | AnalysisSpec::Hbac | AnalysisSpec::Pxf | AnalysisSpec::Pnoise,
                 _,
             ) => {
                 return Err("periodic settings must explicitly match the analysis kind".into());

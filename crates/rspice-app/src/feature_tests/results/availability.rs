@@ -7,7 +7,7 @@ use rspice_results_ui::session::PaneAxis;
 use crate::workbench::{AppState, RSpiceApp};
 use rspice_app_results::workbench::documents::result_document::ResultViewer;
 use rspice_app_results::workbench::documents::result_document::test_fixtures::{
-    events_analysis, network_matrix_analysis, optimization_analysis, pstb_analysis,
+    events_analysis, network_matrix_analysis, optimization_analysis, pss_floquet_analysis,
 };
 use rspice_app_results::workbench::documents::result_document::{
     ActivePaneFacts, AnalysisPresentationKey, WavePanePresentationKey, active_axis_is_pinned,
@@ -703,7 +703,7 @@ pub(super) fn app_showing(viewer: ResultViewer) -> RSpiceApp {
                 },
                 gain: Some(10.0),
             }),
-        ResultViewer::Floquet => pstb_analysis(),
+        ResultViewer::Floquet => pss_floquet_analysis(),
         ResultViewer::Events => events_analysis(),
         ResultViewer::Optimization => optimization_analysis(),
         // A `.STEP` over an operating point keeps one value per point.
@@ -973,8 +973,8 @@ pub(super) fn transfer_function_analysis() -> AnalysisResult {
 /// not: the native renderer table had no arm for their viewer documents.
 /// Nyquist is one tab of the catalog's "Bode / Nyquist" document, which
 /// opens on Bode: its locus is loaded for the run the quick view binds. The
-/// contract gives the table document OP, TEMP, PSS and PSTB results, so the
-/// table is opened over a PSS.
+/// contract gives the table document OP, TEMP and PSS results, so the table
+/// is opened over a PSS.
 #[test]
 fn every_sheet_opens_as_a_document_pane() {
     use rspice_app_results::workbench::documents::result_document::{

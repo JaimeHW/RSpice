@@ -91,7 +91,7 @@ fn draft_summary(draft: &AnalysisDraft, reference_celsius: f64) -> String {
         AnalysisDraft::Pss(pss) => {
             format!("f0 {} · {} harmonics", pss.fund_freq, pss.num_harmonics)
         }
-        AnalysisDraft::Stb(stb) | AnalysisDraft::Hbstb(stb) => format!(
+        AnalysisDraft::Stb(stb) | AnalysisDraft::Hbstb(stb) | AnalysisDraft::Pstb(stb) => format!(
             "{} · {} -> {}",
             stb.probe_source, stb.start_freq, stb.stop_freq
         ),
@@ -130,9 +130,6 @@ fn draft_summary(draft: &AnalysisDraft, reference_celsius: f64) -> String {
             "{} <- {} · {} -> {}",
             pxf.output_node, pxf.input_source, pxf.start_freq, pxf.stop_freq
         ),
-        AnalysisDraft::Pstb(pstb) => {
-            format!("probe {} · {} harmonics", pstb.probe, pstb.max_harmonics)
-        }
         AnalysisDraft::TransferFunction(xf) => format!(
             "{} <- {} - DC operating point",
             xf.output_expression, xf.input_source
@@ -176,7 +173,9 @@ fn draft_refusals(draft: &AnalysisDraft, reference_celsius: f64) -> Vec<FieldRef
         AnalysisDraft::PoleZero(pz) => pz.field_refusals(),
         AnalysisDraft::Sensitivity(sens) => sens.field_refusals(),
         AnalysisDraft::Pss(pss) => pss.field_refusals(),
-        AnalysisDraft::Stb(stb) | AnalysisDraft::Hbstb(stb) => stb.field_refusals(),
+        AnalysisDraft::Stb(stb) | AnalysisDraft::Hbstb(stb) | AnalysisDraft::Pstb(stb) => {
+            stb.field_refusals()
+        }
         AnalysisDraft::HarmonicBalance(hb) => hb.field_refusals(),
         // Design-blind, and it says so: this checks the sweep, the impedance
         // and the ad-hoc table the draft owns, and leaves the placed-port
@@ -185,7 +184,6 @@ fn draft_refusals(draft: &AnalysisDraft, reference_celsius: f64) -> Vec<FieldRef
         AnalysisDraft::Pac(pac) | AnalysisDraft::Hbac(pac) => pac.field_refusals(),
         AnalysisDraft::Pnoise(pnoise) => pnoise.field_refusals(),
         AnalysisDraft::Pxf(pxf) => pxf.field_refusals(),
-        AnalysisDraft::Pstb(pstb) => pstb.field_refusals(),
         AnalysisDraft::TransferFunction(xf) => xf.field_refusals(),
         AnalysisDraft::Envelope(envelope) => envelope.field_refusals(),
         AnalysisDraft::Fourier(fourier) => fourier.field_refusals(),

@@ -619,10 +619,7 @@ pub fn viewer_can_render(
                 || operating_point_evidence_is_renderable(analysis)
                 || matches!(
                     analysis.result_payload,
-                    Some(
-                        AnalysisResultPayload::PssFloquet { .. }
-                            | AnalysisResultPayload::Pstb { .. }
-                    )
+                    Some(AnalysisResultPayload::PssFloquet { .. })
                 )
         }
         ResultViewer::Hist => matches!(
@@ -641,7 +638,6 @@ pub fn viewer_can_render(
         ResultViewer::Floquet => {
             analysis.success
                 && match &analysis.result_payload {
-                    Some(AnalysisResultPayload::Pstb { modes, .. }) => !modes.is_empty(),
                     Some(AnalysisResultPayload::PssFloquet { multipliers, .. }) => {
                         !multipliers.is_empty()
                     }

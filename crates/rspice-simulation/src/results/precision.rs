@@ -22,7 +22,6 @@ impl SimulationResult {
             Self::DcSweep { waveforms, .. }
             | Self::Transient { waveforms, .. }
             | Self::Ac { waveforms, .. }
-            | Self::Pstb { waveforms, .. }
             | Self::HarmonicBalance { waveforms, .. }
             | Self::Parametric { waveforms, .. }
             | Self::Corner { waveforms, .. }

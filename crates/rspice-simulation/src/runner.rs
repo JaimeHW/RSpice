@@ -1161,19 +1161,17 @@ fn initial_status_for_spec(
                 stop_freq: pxf.stop_freq,
             }
         }
-        AnalysisSpec::Pstb => {
-            let pstb = options.pstb.as_ref().cloned().unwrap_or_default();
-            SimulationStatus::AcAnalysis {
-                freq: pstb.pss_fundamental_freq,
-                stop_freq: pstb.pss_fundamental_freq,
-            }
-        }
         AnalysisSpec::Stb {
             start_freq,
             stop_freq,
             ..
         }
         | AnalysisSpec::Hbstb {
+            start_freq,
+            stop_freq,
+            ..
+        }
+        | AnalysisSpec::Pstb {
             start_freq,
             stop_freq,
             ..

@@ -24,8 +24,7 @@ use crate::state::{
     AnalysisResult, AnalysisResultFamilyMetadata, AnalysisResultPayload, AnalysisType,
     ComplexResultValue, FloquetOrbitKindEvidence, FloquetSpectrumCertificateEvidence,
     FloquetSpectrumEvidence, FloquetStabilityVerdictEvidence, PssFloquetMultiplierEvidence,
-    PstbFloquetModeEvidence, PstbStabilityClassificationEvidence, RetainedTrace,
-    SensitivityResultMode, SensitivityResultRow, SimulationRun,
+    RetainedTrace, SensitivityResultMode, SensitivityResultRow, SimulationRun,
 };
 
 fn floquet_certificate(problem_order: u64) -> FloquetSpectrumCertificateEvidence {
@@ -846,96 +845,6 @@ fn typed_csv_exports_every_pss_multiplier_and_its_certificate() {
     assert!(csv.contents.contains("certificate_problem_order,2,"));
     assert!(csv.contents.contains("floquet_evidence_json"));
     assert!(csv.contents.contains("qualified"));
-}
-
-#[test]
-fn typed_csv_exports_complete_pstb_modes_and_all_stability_provenance() {
-    let first = ComplexResultValue {
-        real: 0.5,
-        imaginary: 0.0,
-    };
-    let second = ComplexResultValue {
-        real: 0.25,
-        imaginary: 0.0,
-    };
-    let payload = AnalysisResultPayload::Pstb {
-        period_s: 2.0,
-        fundamental_frequency_hz: 0.5,
-        stability_threshold: 1.0 + 1.0e-6,
-        probe_instance: "LPROBE".to_owned(),
-        detect_subharmonics: false,
-        modes: vec![
-            PstbFloquetModeEvidence {
-                multiplier: first,
-                exponent: ComplexResultValue {
-                    real: first.real.ln() / 2.0,
-                    imaginary: 0.0,
-                },
-                probe_participation: 0.25,
-                is_unstable: false,
-                is_trivial: false,
-                subharmonic_order: None,
-            },
-            PstbFloquetModeEvidence {
-                multiplier: second,
-                exponent: ComplexResultValue {
-                    real: second.real.ln() / 2.0,
-                    imaginary: 0.0,
-                },
-                probe_participation: 0.75,
-                is_unstable: false,
-                is_trivial: false,
-                subharmonic_order: None,
-            },
-        ],
-        floquet_evidence: FloquetSpectrumEvidence::Qualified {
-            certificate: floquet_certificate(2),
-        },
-        orbit_kind: FloquetOrbitKindEvidence::Driven,
-        trivial_multiplier_index: None,
-        stability_verdict: FloquetStabilityVerdictEvidence::Stable,
-        stability_classification: PstbStabilityClassificationEvidence::Stable,
-        min_stability_margin_db: Some(-20.0 * first.real.log10()),
-        max_multiplier_magnitude: first.real,
-        num_unstable: 0,
-        subharmonics: Vec::new(),
-        converged: true,
-        iterations: 0,
-    };
-    let analysis = AnalysisResult::new(1, AnalysisType::Pstb, "PSTB")
-        .with_waveforms(vec![waveform("bounded-display", vec![1.0], vec![0.5])])
-        .with_result_payload(payload);
-
-    let csv = prepare_typed_result_csv(&analysis).unwrap();
-
-    assert_eq!(csv.default_name, "pstb-floquet-evidence.csv");
-    assert_eq!(
-        csv.contents
-            .lines()
-            .filter(|line| line.starts_with("mode,"))
-            .count(),
-        2,
-        "display truncation must not truncate the authoritative mode export"
-    );
-    for field in [
-        "stability_threshold",
-        "probe_instance",
-        "detect_subharmonics",
-        "stability_verdict",
-        "stability_classification",
-        "min_stability_margin_db",
-        "max_multiplier_magnitude",
-        "num_unstable",
-        "subharmonics",
-        "certificate_problem_order",
-    ] {
-        assert!(csv.contents.contains(field), "missing {field}");
-    }
-    assert!(csv.contents.contains("LPROBE"));
-    assert!(
-        csv.contents
-            .contains("authenticated_complete_mode_count,2,count")
-    );
 }
 
 #[test]

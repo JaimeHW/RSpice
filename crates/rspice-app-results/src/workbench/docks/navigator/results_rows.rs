@@ -361,27 +361,6 @@ pub fn retained_result_artifacts(
                 )),
                 floquet_sheet(multipliers.is_empty()),
             ),
-            AnalysisResultPayload::Pstb {
-                modes,
-                orbit_kind,
-                stability_verdict,
-                stability_classification,
-                num_unstable,
-                ..
-            } => (
-                "payload/pstb-floquet",
-                "Floquet modes",
-                ResultArtifactKind::Array,
-                modes.len(),
-                Some(format!(
-                    "{} modes, {num_unstable} unstable{} · {} ({})",
-                    modes.len(),
-                    floquet_orbit_navigator_label(*orbit_kind),
-                    floquet_verdict_navigator_label(*stability_verdict),
-                    pstb_classification_navigator_label(*stability_classification),
-                )),
-                floquet_sheet(modes.is_empty()),
-            ),
             AnalysisResultPayload::Sensitivity { rows, .. } => (
                 "payload/sensitivity",
                 "Sensitivity coefficients",
@@ -650,22 +629,6 @@ const fn floquet_verdict_navigator_label(
         crate::state::FloquetStabilityVerdictEvidence::Unstable => "unstable",
         crate::state::FloquetStabilityVerdictEvidence::Marginal => "marginal",
         crate::state::FloquetStabilityVerdictEvidence::Indeterminate => "indeterminate",
-    }
-}
-
-const fn pstb_classification_navigator_label(
-    classification: crate::state::PstbStabilityClassificationEvidence,
-) -> &'static str {
-    use crate::state::PstbStabilityClassificationEvidence as Classification;
-    match classification {
-        Classification::Stable => "stable",
-        Classification::UnstableReal => "unstable real",
-        Classification::UnstableComplex => "unstable complex",
-        Classification::PeriodDoubling => "period doubling",
-        Classification::NeimarkSacker => "Neimark-Sacker",
-        Classification::SaddleNode => "saddle-node",
-        Classification::Marginal => "marginal",
-        Classification::Indeterminate => "indeterminate",
     }
 }
 

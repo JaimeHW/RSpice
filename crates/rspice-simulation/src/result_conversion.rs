@@ -8,7 +8,6 @@ use rspice_results::analysis_payload::AnalysisResultPayload;
 use rspice_results::analysis_result::AnalysisResult;
 use rspice_results::analysis_type::AnalysisType;
 use rspice_results::family_metadata::AnalysisResultFamilyMetadata;
-use rspice_results::floquet::PstbFloquetModeEvidence;
 use rspice_results::operating_point::DcOpResult;
 use rspice_results::operating_point::OperatingPointValue;
 use rspice_results::simulation_values::ComplexResultValue;
@@ -27,10 +26,7 @@ mod sensitivity;
 mod soa;
 mod swept_variable;
 mod waveforms;
-use floquet::{
-    retain_floquet_evidence, retain_floquet_orbit_kind, retain_floquet_verdict,
-    retain_pss_floquet_payload, retain_pstb_classification,
-};
+use floquet::retain_pss_floquet_payload;
 use operating_point::operating_point_payload;
 pub use periodic_noise::retain_periodic_noise_metadata;
 pub use recorded_fft::incomplete_history_notice;
@@ -306,102 +302,6 @@ impl<Clock: Fn() -> f64> ResultConversion<Clock> {
                     }
                 });
                 result
-            }
-
-            SimulationResult::Pstb {
-                period,
-                fundamental_frequency,
-                modes,
-                floquet_evidence,
-                orbit_kind,
-                stability_threshold,
-                probe_instance,
-                detect_subharmonics,
-                trivial_multiplier_index,
-                stability_verdict,
-                stability_classification,
-                min_stability_margin_db,
-                max_multiplier_magnitude,
-                num_unstable,
-                subharmonics,
-                converged,
-                iterations,
-                mode_indices,
-                waveforms,
-            } => {
-                let payload = (|| -> Result<AnalysisResultPayload, String> {
-                    Ok(AnalysisResultPayload::Pstb {
-                        period_s: period,
-                        fundamental_frequency_hz: fundamental_frequency,
-                        stability_threshold,
-                        probe_instance,
-                        detect_subharmonics,
-                        modes: modes
-                            .into_iter()
-                            .map(|mode| {
-                                Ok(PstbFloquetModeEvidence {
-                                    multiplier: ComplexResultValue {
-                                        real: mode.multiplier.0,
-                                        imaginary: mode.multiplier.1,
-                                    },
-                                    exponent: ComplexResultValue {
-                                        real: mode.exponent.0,
-                                        imaginary: mode.exponent.1,
-                                    },
-                                    probe_participation: mode.probe_participation,
-                                    is_unstable: mode.is_unstable,
-                                    is_trivial: mode.is_trivial,
-                                    subharmonic_order: mode
-                                        .subharmonic_order
-                                        .map(u64::try_from)
-                                        .transpose()
-                                        .map_err(|_| {
-                                            "PSTB subharmonic order does not fit durable storage"
-                                        })?,
-                                })
-                            })
-                            .collect::<Result<Vec<_>, String>>()?,
-                        floquet_evidence: retain_floquet_evidence(&floquet_evidence)?,
-                        orbit_kind: retain_floquet_orbit_kind(orbit_kind)?,
-                        trivial_multiplier_index: trivial_multiplier_index
-                            .map(u64::try_from)
-                            .transpose()
-                            .map_err(
-                                |_| "PSTB trivial Floquet index does not fit durable storage",
-                            )?,
-                        stability_verdict: retain_floquet_verdict(stability_verdict)?,
-                        stability_classification: retain_pstb_classification(
-                            stability_classification,
-                        )?,
-                        min_stability_margin_db,
-                        max_multiplier_magnitude,
-                        num_unstable: u64::try_from(num_unstable)
-                            .map_err(|_| "PSTB unstable count does not fit durable storage")?,
-                        subharmonics: subharmonics
-                            .into_iter()
-                            .map(u64::try_from)
-                            .collect::<Result<Vec<_>, _>>()
-                            .map_err(|_| "PSTB subharmonic order does not fit durable storage")?,
-                        converged,
-                        iterations: u64::try_from(iterations)
-                            .map_err(|_| "PSTB iteration count does not fit durable storage")?,
-                    })
-                })();
-                let payload = match payload {
-                    Ok(payload) => payload,
-                    Err(error) => {
-                        return AnalysisResult::failed(
-                            1,
-                            analysis_type,
-                            label.to_string(),
-                            format!("Invalid retained PSTB payload: {error}"),
-                            (self.now)(),
-                        );
-                    }
-                };
-                let result = AnalysisResult::new(1, analysis_type, label.to_string(), (self.now)())
-                    .with_waveforms(self.build_ac_waveforms_owned(mode_indices, waveforms));
-                self.attach_validated_payload(result, analysis_type, label, payload)
             }
 
             SimulationResult::Stb {

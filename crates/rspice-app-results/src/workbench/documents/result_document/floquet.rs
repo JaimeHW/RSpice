@@ -1,6 +1,5 @@
-//! Periodic stability: the Floquet spectrum of a PSTB run, or of a PSS run
-//! that computed its stability, read from its validated payload for the
-//! Floquet sheet.
+//! Periodic stability: the Floquet spectrum of a PSS run, read from its
+//! validated payload for the Floquet sheet.
 
 use super::{ResultViewer, ResultsParts, ResultsReads, ViewerAvailability};
 use crate::state::{AnalysisResult, AnalysisResultPayload};
@@ -14,82 +13,41 @@ fn data_of(analysis: &AnalysisResult) -> Option<view::FloquetData> {
         return None;
     }
     let payload = analysis.result_payload.as_ref()?;
-    match payload {
-        AnalysisResultPayload::Pstb { modes, .. } if modes.is_empty() => return None,
-        AnalysisResultPayload::PssFloquet { multipliers, .. } if multipliers.is_empty() => {
-            return None;
-        }
-        AnalysisResultPayload::Pstb { .. } | AnalysisResultPayload::PssFloquet { .. } => {}
-        _ => return None,
-    }
-    if payload.validate_for(analysis.analysis_type).is_err() {
+    let AnalysisResultPayload::PssFloquet {
+        period_s,
+        multipliers,
+        orbit_kind,
+        trivial_multiplier_index,
+        stability_verdict,
+        ..
+    } = payload
+    else {
+        return None;
+    };
+    if multipliers.is_empty() || payload.validate_for(analysis.analysis_type).is_err() {
         return None;
     }
-    Some(match payload {
-        AnalysisResultPayload::Pstb {
-            period_s,
-            stability_threshold,
-            probe_instance,
-            modes,
-            orbit_kind,
-            stability_verdict,
-            stability_classification,
-            ..
-        } => view::FloquetData {
-            label: analysis.label.clone(),
-            kind: "PSTB",
-            modes: modes
-                .iter()
-                .map(|mode| view::FloquetMode {
-                    multiplier: (mode.multiplier.real, mode.multiplier.imaginary),
-                    exponent: (mode.exponent.real, mode.exponent.imaginary),
-                    participation: Some(mode.probe_participation),
-                    trivial: mode.is_trivial,
-                    subharmonic: mode.subharmonic_order,
-                })
-                .collect(),
-            // The run's boundary is a magnitude; past it a mode is unstable.
-            band: stability_threshold - 1.0,
-            verdict: *stability_verdict,
-            classification: Some(*stability_classification),
-            orbit: *orbit_kind,
-            period_s: *period_s,
-            probe: Some(probe_instance.clone()),
-        },
-        AnalysisResultPayload::PssFloquet {
-            period_s,
-            multipliers,
-            orbit_kind,
-            trivial_multiplier_index,
-            stability_verdict,
-            ..
-        } => view::FloquetData {
-            label: analysis.label.clone(),
-            kind: "PSS",
-            modes: multipliers
-                .iter()
-                .enumerate()
-                .map(|(index, mode)| {
-                    let multiplier = (mode.multiplier.real, mode.multiplier.imaginary);
-                    view::FloquetMode {
-                        multiplier,
-                        exponent: view::exponent_of(multiplier, *period_s),
-                        participation: None,
-                        trivial: *trivial_multiplier_index == Some(index as u64),
-                        subharmonic: None,
-                    }
-                })
-                .collect(),
-            // A steady state is classified about the unit circle itself,
-            // within the solver's numerical band.
-            band: rspice_core::analysis::FLOQUET_UNIT_CIRCLE_BAND,
-            verdict: *stability_verdict,
-            classification: None,
-            orbit: *orbit_kind,
-            period_s: *period_s,
-            probe: None,
-        },
-        _ => return None,
+    Some(view::FloquetData {
+        label: analysis.label.clone(),
+        kind: "PSS",
+        modes: multipliers
+            .iter()
+            .enumerate()
+            .map(|(index, mode)| {
+                let multiplier = (mode.multiplier.real, mode.multiplier.imaginary);
+                view::FloquetMode {
+                    multiplier,
+                    exponent: view::exponent_of(multiplier, *period_s),
+                    trivial: *trivial_multiplier_index == Some(index as u64),
+                }
+            })
+            .collect(),
+        // A steady state is classified about the unit circle itself, within
+        // the solver's numerical band.
+        band: rspice_core::analysis::FLOQUET_UNIT_CIRCLE_BAND,
+        verdict: *stability_verdict,
+        orbit: *orbit_kind,
+        period_s: *period_s,
     })
 }
 
@@ -171,13 +129,10 @@ pub fn right_panel(ui: &mut Ui, state: &mut ResultsParts<'_>) {
 
 #[cfg(test)]
 mod tests {
-    use super::super::test_fixtures::pstb_analysis;
+    use super::super::test_fixtures::pss_floquet_analysis;
     use super::super::test_host::ResultsTestHost;
     use super::*;
-    use crate::state::{
-        FloquetStabilityVerdictEvidence, PstbStabilityClassificationEvidence, SimulationRun,
-        SimulationRunLifecycle,
-    };
+    use crate::state::{FloquetStabilityVerdictEvidence, SimulationRun, SimulationRunLifecycle};
 
     fn host_with(analysis: AnalysisResult) -> ResultsTestHost {
         let mut run = SimulationRun::new(1);
@@ -189,41 +144,30 @@ mod tests {
         state
     }
 
-    /// A stability run opens on its multipliers, and the sheet's verdict,
-    /// unstable count and margin are the ones the run's payload holds.
+    /// A steady state's multipliers reach the sheet with the verdict its
+    /// payload holds, and the outside multiplier is the one counted unstable.
     #[test]
-    fn a_stability_run_opens_on_the_floquet_sheet_with_the_verdict_its_payload_holds() {
-        let analysis = pstb_analysis();
-        let Some(AnalysisResultPayload::Pstb {
+    fn a_steady_state_draws_its_multipliers_with_the_verdict_its_payload_holds() {
+        let analysis = pss_floquet_analysis();
+        let Some(AnalysisResultPayload::PssFloquet {
             stability_verdict,
-            stability_classification,
-            min_stability_margin_db,
-            num_unstable,
-            modes,
+            multipliers,
             ..
         }) = analysis.result_payload.clone()
         else {
-            unreachable!("the fixture is a stability run");
+            unreachable!("the fixture is a steady state with its multipliers");
         };
         assert_eq!(stability_verdict, FloquetStabilityVerdictEvidence::Unstable);
-        assert_eq!(
-            stability_classification,
-            PstbStabilityClassificationEvidence::UnstableReal
-        );
         let mut state = host_with(analysis);
         state.quick_frame();
 
-        assert_eq!(
-            super::super::opening_sheet(state.results_reads()),
-            Some(ResultViewer::Floquet)
-        );
+        assert!(availability(state.results_reads()).available);
         let data = data(state.results_reads()).expect("the run's spectrum");
         assert_eq!(data.verdict, stability_verdict);
-        assert_eq!(data.classification, Some(stability_classification));
-        assert_eq!(view::verdict_text(&data), "Unstable · real multiplier");
-        assert_eq!(data.unstable_count() as u64, num_unstable);
-        assert_eq!(data.min_margin_db(), min_stability_margin_db);
-        assert_eq!(data.modes.len(), modes.len());
+        assert_eq!(view::verdict_text(&data), "Unstable");
+        assert_eq!(data.unstable_count(), 1);
+        assert_eq!(data.min_margin_db(), Some(-20.0 * 1.25_f64.log10()));
+        assert_eq!(data.modes.len(), multipliers.len());
         // The phase of the outside multiplier is the half-period flip.
         let flip = data.modes[0];
         assert_eq!(flip.magnitude(), 1.25);
@@ -237,8 +181,8 @@ mod tests {
     /// shows only what validates.
     #[test]
     fn a_spectrum_that_contradicts_its_verdict_is_not_drawn() {
-        let mut analysis = pstb_analysis();
-        if let Some(AnalysisResultPayload::Pstb {
+        let mut analysis = pss_floquet_analysis();
+        if let Some(AnalysisResultPayload::PssFloquet {
             stability_verdict, ..
         }) = analysis.result_payload.as_mut()
         {

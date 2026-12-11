@@ -15,7 +15,7 @@ use rspice_simulation_contract::saved_output::SavedOutput;
 use rspice_vocabulary::product::SimulationPlanId;
 use serde::{Deserialize, Serialize};
 
-use crate::periodic::{PacRunConfig, PnoiseRunConfig, PstbRunConfig, PxfRunConfig};
+use crate::periodic::{PacRunConfig, PnoiseRunConfig, PxfRunConfig};
 
 mod lowering;
 #[cfg(test)]
@@ -85,7 +85,6 @@ pub enum StudyPeriodicSettings {
     Pac(PacRunConfig),
     Pxf(PxfRunConfig),
     Pnoise(PnoiseRunConfig),
-    Pstb(PstbRunConfig),
 }
 
 #[derive(Debug, thiserror::Error)]

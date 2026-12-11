@@ -73,6 +73,26 @@ pub(crate) fn run_stb_analysis_from_hb_on_materialized(
     Ok(analysis.result)
 }
 
+/// Execute around the retained periodic steady state of the `.PSS` the plan
+/// bound the request to, on the circuit that steady state was solved for.
+/// The steady state is read as it is and never solved again.
+pub(crate) fn run_stb_analysis_from_pss_on_materialized(
+    netlist: &rspice_core::Netlist,
+    stb_config: rspice_core::analysis::stb::StbConfig,
+    operating_point: &rspice_core::engine::PssOperatingPoint,
+    context: super::ServiceContext<'_>,
+) -> ServiceRunResult<StbData> {
+    let abort = context.abort;
+    ensure_not_aborted(abort)?;
+    // The retained state authenticates the engine configuration it was
+    // solved under, so the run resolves with its tolerance.
+    let engine = context.periodic_engine(netlist, operating_point.config().tolerance)?;
+    let analysis =
+        engine.run_stb_from_pss_with_abort(netlist, stb_config, operating_point, abort)?;
+    ensure_not_aborted(abort)?;
+    Ok(analysis.result)
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::test_entry::ctx;

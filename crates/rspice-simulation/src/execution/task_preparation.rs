@@ -729,7 +729,7 @@ pub(super) fn executes_via_spec(spec: &AnalysisSpec) -> bool {
             | AnalysisSpec::Disto { .. }
             | AnalysisSpec::Pnoise
             | AnalysisSpec::Pxf
-            | AnalysisSpec::Pstb
+            | AnalysisSpec::Pstb { .. }
             | AnalysisSpec::Stb { .. }
             | AnalysisSpec::Hbstb { .. }
             | AnalysisSpec::MonteCarlo { .. }

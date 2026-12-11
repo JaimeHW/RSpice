@@ -92,10 +92,9 @@ impl AnalysisDraft {
                 ),
                 (pss.osc_mode && empty(&pss.osc_node), Field::OscillatorNode),
             ]),
-            Self::Stb(stb) | Self::Hbstb(stb) => {
+            Self::Stb(stb) | Self::Hbstb(stb) | Self::Pstb(stb) => {
                 first(&[(empty(&stb.probe_source), Field::LoopProbe)])
             }
-            Self::Pstb(pstb) => first(&[(empty(&pstb.probe), Field::LoopProbe)]),
             Self::Pac(pac) | Self::Hbac(pac) => first(&[
                 (empty(&pac.input_source), Field::InputSource),
                 (empty(&pac.output_node), Field::OutputNode),

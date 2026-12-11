@@ -140,17 +140,6 @@ pub struct WorkerPnoiseRunConfig {
     pub carrier: WorkerPeriodicCarrier,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct WorkerPstbRunConfig {
-    pub pss_fundamental_freq: f64,
-    pub pss_num_harmonics: usize,
-    pub pss_tolerance: f64,
-    pub probe_instance: String,
-    pub max_harmonics: usize,
-    pub stability_threshold: f64,
-    pub detect_subharmonics: bool,
-}
-
 /// The carrier a periodic small-signal request names, on the wire.
 ///
 /// The engine's `FROM=` vocabulary, spelled for transport. Defaulted on read

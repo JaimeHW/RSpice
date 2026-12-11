@@ -39,7 +39,6 @@ pub use rspice_simulation_contract::pss_draft::PssDialogState;
 // Re-exports - Periodic Small-Signal
 pub use rspice_simulation_contract::pac_draft::PacDialogState;
 pub use rspice_simulation_contract::pnoise_draft::{NoiseReferenceType, PnoiseDialogState};
-pub use rspice_simulation_contract::pstb_draft::PstbDialogState;
 pub use rspice_simulation_contract::pxf_draft::PxfDialogState;
 
 // Re-exports - RF/Microwave

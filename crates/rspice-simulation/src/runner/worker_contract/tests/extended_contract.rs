@@ -326,7 +326,15 @@ fn analysis_spec_round_trips_supported_variants() {
         AnalysisSpec::Pac,
         AnalysisSpec::Pxf,
         AnalysisSpec::Pnoise,
-        AnalysisSpec::Pstb,
+        AnalysisSpec::Pstb {
+            probe_node: "Vprobe".to_string(),
+            start_freq: 10.0,
+            stop_freq: 1e5,
+            sweep: FrequencySweep::Octave,
+            points_per_decade: 4,
+            compute_nyquist: true,
+            probe_pair: None,
+        },
         AnalysisSpec::Parametric,
         AnalysisSpec::MonteCarlo {
             variation_source: Default::default(),
@@ -566,7 +574,6 @@ fn worker_spec_request_preserves_monte_carlo() {
             assert!(options.pac.is_none());
             assert!(options.pxf.is_none());
             assert!(options.pnoise.is_none());
-            assert!(options.pstb.is_none());
         }
         other => panic!("expected Monte Carlo spec request, got {other:?}"),
     }
@@ -602,7 +609,6 @@ fn worker_spec_request_preserves_structured_tf_contract() {
             assert!(options.pac.is_none());
             assert!(options.pxf.is_none());
             assert!(options.pnoise.is_none());
-            assert!(options.pstb.is_none());
         }
         other => panic!("expected spec request, got {other:?}"),
     }
@@ -736,27 +742,10 @@ fn worker_spec_request_preserves_pnoise_pstb_execution_options() {
         abstol: 4.0e-18,
         carrier: crate::engine_services::PeriodicCarrier::Pss,
     };
-    let pstb = crate::periodic::PstbRunConfig {
-        pss_fundamental_freq: 4.0e6,
-        pss_num_harmonics: 11,
-        pss_tolerance: 9.0e-7,
-        probe_instance: "LLOOP".to_string(),
-        max_harmonics: 12,
-        stability_threshold: 1.0002,
-        detect_subharmonics: false,
-    };
-
     let pnoise_request = SimulationRequest::Spec {
         spec: Box::new(AnalysisSpec::Pnoise),
         options: Box::new(SpecExecutionOptions {
             pnoise: Some(pnoise.clone()),
-            ..SpecExecutionOptions::default()
-        }),
-    };
-    let pstb_request = SimulationRequest::Spec {
-        spec: Box::new(AnalysisSpec::Pstb),
-        options: Box::new(SpecExecutionOptions {
-            pstb: Some(pstb.clone()),
             ..SpecExecutionOptions::default()
         }),
     };
@@ -789,20 +778,6 @@ fn worker_spec_request_preserves_pnoise_pstb_execution_options() {
             );
         }
         other => panic!("expected PNOISE spec request, got {other:?}"),
-    }
-
-    let pstb_worker =
-        WorkerRequest::from_runner_parts(72, &pstb_request, &input).expect("PSTB converts");
-    let (pstb_round_tripped, _) = pstb_worker.into_runner_parts();
-    match pstb_round_tripped {
-        SimulationRequest::Spec { spec, options } => {
-            assert!(matches!(*spec, AnalysisSpec::Pstb));
-            assert_pstb_config_matches(
-                &options.pstb.expect("PSTB options survive worker contract"),
-                &pstb,
-            );
-        }
-        other => panic!("expected PSTB spec request, got {other:?}"),
     }
 }
 
@@ -1173,19 +1148,6 @@ fn assert_pnoise_config_matches(
     assert_eq!(actual.noise_summary, expected.noise_summary);
     assert_eq!(actual.reltol, expected.reltol);
     assert_eq!(actual.abstol, expected.abstol);
-}
-
-fn assert_pstb_config_matches(
-    actual: &crate::periodic::PstbRunConfig,
-    expected: &crate::periodic::PstbRunConfig,
-) {
-    assert_eq!(actual.pss_fundamental_freq, expected.pss_fundamental_freq);
-    assert_eq!(actual.pss_num_harmonics, expected.pss_num_harmonics);
-    assert_eq!(actual.pss_tolerance, expected.pss_tolerance);
-    assert_eq!(actual.probe_instance, expected.probe_instance);
-    assert_eq!(actual.max_harmonics, expected.max_harmonics);
-    assert_eq!(actual.stability_threshold, expected.stability_threshold);
-    assert_eq!(actual.detect_subharmonics, expected.detect_subharmonics);
 }
 
 fn assert_temp_config_matches(

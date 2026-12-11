@@ -1,9 +1,7 @@
 //! Bound OP environment must survive shooting and every PSS consumer.
 use super::*;
 use crate::netlist_preparation::splice_before_terminal_end_card;
-use crate::periodic::{
-    PacRunConfig, PnoiseReference, PnoiseRunConfig, PstbRunConfig, PxfRunConfig,
-};
+use crate::periodic::{PacRunConfig, PnoiseReference, PnoiseRunConfig, PxfRunConfig};
 use rspice_simulation_contract::analysis_spec::PssMethod;
 use rspice_simulation_contract::config::FrequencySweep;
 use rspice_simulation_contract::config::OpConfig;
@@ -160,18 +158,6 @@ fn pss_op_handoff_preserves_environment_for_all_consumers() {
         }),
         ..Default::default()
     };
-    let stability = SpecExecutionOptions {
-        pstb: Some(PstbRunConfig {
-            pss_fundamental_freq: 1000.0,
-            pss_num_harmonics: 3,
-            pss_tolerance: 1e-6,
-            probe_instance: "LPROBE".into(),
-            max_harmonics: 2,
-            stability_threshold: 1.01,
-            detect_subharmonics: false,
-        }),
-        ..Default::default()
-    };
     let network = AnalysisSpec::Psp {
         start_freq: 100.0,
         stop_freq: 200.0,
@@ -220,12 +206,6 @@ fn pss_op_handoff_preserves_environment_for_all_consumers() {
             h.re,
         ),
         (AnalysisSpec::Pnoise, noise, "bin:0:real:output_noise", psd),
-        (
-            AnalysisSpec::Pstb,
-            stability,
-            "scalar:pstb.max_multiplier_magnitude",
-            (-0.1_f64).exp(),
-        ),
         (
             network,
             Default::default(),

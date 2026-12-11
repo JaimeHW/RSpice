@@ -709,16 +709,6 @@ fn a_loop_phase_past_the_inversion_is_retained_continuous() {
     assert!(phase[phase.len() - 1] < -269.0);
 }
 
-#[test]
-fn pstb_mode_samples_never_impersonate_a_frequency_response() {
-    let analysis = response_analysis(
-        AnalysisType::Pstb,
-        vec![wave("Stability Margin (dB)", &[0.0, 1.0], &[12.0, 4.0])],
-    );
-
-    assert_eq!(summary(&analysis, 0), None);
-}
-
 /// A stored sweep is asked of the reader service, never read by the asker: no summary while the
 /// service reads it, and then the one the same sweep in memory gives.
 #[cfg(feature = "test-support")]

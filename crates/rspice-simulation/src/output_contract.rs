@@ -281,6 +281,7 @@ fn output_kind_supports_run_type(kind: SavedOutputKind, run_type: AnalysisRunTyp
                 | AnalysisRunType::Ac
                 | AnalysisRunType::Stb
                 | AnalysisRunType::Hbstb
+                | AnalysisRunType::Pstb
                 | AnalysisRunType::Transient
                 | AnalysisRunType::Noise
                 | AnalysisRunType::MonteCarlo

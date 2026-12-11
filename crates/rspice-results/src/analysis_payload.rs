@@ -9,8 +9,7 @@ use crate::events::{DigitalBusEvidence, DigitalEventTraceEvidence, RealEventTrac
 use crate::fft::spectrum::{FftMetricsEvidence, FftSpectrumEvidence};
 use crate::floquet::{
     FloquetOrbitKindEvidence, FloquetSpectrumEvidence, FloquetStabilityVerdictEvidence,
-    PssFloquetMultiplierEvidence, PssFloquetRef, PstbFloquetModeEvidence, PstbRef,
-    PstbStabilityClassificationEvidence,
+    PssFloquetMultiplierEvidence, PssFloquetRef,
 };
 use crate::operating_point::{
     OperatingPointAccuracyEvidence, OperatingPointAnnotationEvidence,
@@ -237,33 +236,6 @@ pub enum AnalysisResultPayload {
         trivial_multiplier_index: Option<u64>,
         stability_verdict: FloquetStabilityVerdictEvidence,
     },
-    /// Durable periodic-stability evidence. `modes` is the complete sorted
-    /// spectrum; ordinary result waveforms remain presentation-only subsets.
-    Pstb {
-        period_s: f64,
-        fundamental_frequency_hz: f64,
-        /// Exact outer multiplier-magnitude boundary used by the producer.
-        stability_threshold: f64,
-        /// Canonical circuit identity whose eigenvector participation is stored.
-        probe_instance: String,
-        /// Whether root-of-unity classification was requested.
-        detect_subharmonics: bool,
-        modes: Vec<PstbFloquetModeEvidence>,
-        floquet_evidence: FloquetSpectrumEvidence,
-        orbit_kind: FloquetOrbitKindEvidence,
-        trivial_multiplier_index: Option<u64>,
-        stability_verdict: FloquetStabilityVerdictEvidence,
-        stability_classification: PstbStabilityClassificationEvidence,
-        /// None is a real current result when there is no applicable
-        /// non-trivial mode; it is never represented by infinity.
-        min_stability_margin_db: Option<f64>,
-        max_multiplier_magnitude: f64,
-        num_unstable: u64,
-        subharmonics: Vec<u64>,
-        /// Validation refuses a payload whose orbit did not converge.
-        converged: bool,
-        iterations: u64,
-    },
     Sensitivity {
         output: String,
         result_mode: SensitivityResultMode,
@@ -392,54 +364,6 @@ impl AnalysisResultPayload {
                     None
                 }
             }
-            Self::Pstb {
-                period_s,
-                fundamental_frequency_hz,
-                modes,
-                floquet_evidence,
-                min_stability_margin_db,
-                max_multiplier_magnitude,
-                num_unstable,
-                ..
-            } => {
-                if native_scalar_name_matches(name, "pstb_period", "pstb.period") {
-                    Some(*period_s)
-                } else if native_scalar_name_matches(
-                    name,
-                    "pstb_fundamental_frequency",
-                    "pstb.fundamental_frequency",
-                ) {
-                    Some(*fundamental_frequency_hz)
-                } else if native_scalar_name_matches(name, "pstb_mode_count", "pstb.mode_count")
-                    && matches!(
-                        floquet_evidence,
-                        FloquetSpectrumEvidence::NoDynamicModes
-                            | FloquetSpectrumEvidence::Qualified { .. }
-                    )
-                {
-                    Some(modes.len() as f64)
-                } else if native_scalar_name_matches(
-                    name,
-                    "pstb_unstable_mode_count",
-                    "pstb.unstable_mode_count",
-                ) {
-                    Some(*num_unstable as f64)
-                } else if native_scalar_name_matches(
-                    name,
-                    "pstb_max_multiplier_magnitude",
-                    "pstb.max_multiplier_magnitude",
-                ) {
-                    Some(*max_multiplier_magnitude)
-                } else if native_scalar_name_matches(
-                    name,
-                    "pstb_min_stability_margin_db",
-                    "pstb.min_stability_margin_db",
-                ) {
-                    *min_stability_margin_db
-                } else {
-                    None
-                }
-            }
             // Bounding a quoted sigma is why an engineer runs this analysis,
             // so all five sigmas answer a specification by name.
             Self::DcMismatch { evidence } => dc_mismatch_scalar_evidence(evidence)
@@ -487,29 +411,6 @@ impl AnalysisResultPayload {
                         | FloquetSpectrumEvidence::Qualified { .. }
                 ) {
                     names.push("pss_mode_count".to_owned());
-                }
-                names
-            }
-            Self::Pstb {
-                floquet_evidence,
-                min_stability_margin_db,
-                ..
-            } => {
-                let mut names = vec![
-                    "pstb_period".to_owned(),
-                    "pstb_fundamental_frequency".to_owned(),
-                ];
-                if matches!(
-                    floquet_evidence,
-                    FloquetSpectrumEvidence::NoDynamicModes
-                        | FloquetSpectrumEvidence::Qualified { .. }
-                ) {
-                    names.push("pstb_mode_count".to_owned());
-                }
-                names.push("pstb_unstable_mode_count".to_owned());
-                names.push("pstb_max_multiplier_magnitude".to_owned());
-                if min_stability_margin_db.is_some() {
-                    names.push("pstb_min_stability_margin_db".to_owned());
                 }
                 names
             }
@@ -746,50 +647,6 @@ impl AnalysisResultPayload {
                 }
                 .validate()?;
             }
-            Self::Pstb {
-                period_s,
-                fundamental_frequency_hz,
-                stability_threshold,
-                probe_instance,
-                detect_subharmonics,
-                modes,
-                floquet_evidence,
-                orbit_kind,
-                trivial_multiplier_index,
-                stability_verdict,
-                stability_classification,
-                min_stability_margin_db,
-                max_multiplier_magnitude,
-                num_unstable,
-                subharmonics,
-                converged,
-                iterations: _,
-            } => {
-                if analysis_type != AnalysisType::Pstb {
-                    return Err(format!(
-                        "PSTB results do not match analysis type {analysis_type:?}"
-                    ));
-                }
-                PstbRef {
-                    period_s: *period_s,
-                    fundamental_frequency_hz: *fundamental_frequency_hz,
-                    stability_threshold: *stability_threshold,
-                    probe_instance,
-                    detect_subharmonics: *detect_subharmonics,
-                    modes,
-                    evidence: floquet_evidence,
-                    orbit_kind: *orbit_kind,
-                    trivial_multiplier_index: *trivial_multiplier_index,
-                    verdict: *stability_verdict,
-                    classification: *stability_classification,
-                    min_stability_margin_db: *min_stability_margin_db,
-                    max_multiplier_magnitude: *max_multiplier_magnitude,
-                    num_unstable: *num_unstable,
-                    subharmonics,
-                    converged: *converged,
-                }
-                .validate()?;
-            }
             Self::Sensitivity {
                 output,
                 result_mode,
@@ -969,7 +826,7 @@ impl AnalysisResultPayload {
     #[must_use]
     pub fn has_data(&self) -> bool {
         match self {
-            Self::Stb { .. } | Self::Qpac { .. } | Self::Qpxf { .. } | Self::Hbxf { .. } | Self::Qpnoise { .. } | Self::Qpss { .. } | Self::DcSweep { .. } | Self::OperatingPoint { .. } | Self::PoleZero { .. } | Self::PssFloquet { .. } | Self::Pstb { .. } | Self::Sensitivity { .. }
+            Self::Stb { .. } | Self::Qpac { .. } | Self::Qpxf { .. } | Self::Hbxf { .. } | Self::Qpnoise { .. } | Self::Qpss { .. } | Self::DcSweep { .. } | Self::OperatingPoint { .. } | Self::PoleZero { .. } | Self::PssFloquet { .. } | Self::Sensitivity { .. }
             // A study is an answer even when its filter selected nothing the
             // engine could differentiate: the refusal is the run's, and what
             // it retained states the filter that produced it.

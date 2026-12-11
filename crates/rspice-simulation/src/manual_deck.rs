@@ -266,7 +266,6 @@ fn queue_manual_deck_analyses(
                 | AnalysisCommand::Pac(_)
                 | AnalysisCommand::Pxf(_)
                 | AnalysisCommand::Hbxf(_)
-                | AnalysisCommand::Pstb(_)
                 | AnalysisCommand::Pnoise(_)
         ) {
             continue;
@@ -1383,19 +1382,16 @@ pub(crate) fn command_to_queue_item(
                 compute_nyquist: *compute_nyquist,
                 probe_pair,
             };
-            // The loop measured around the `.HB` steady state is its own
-            // request, which the task preparation binds to that `.HB`. No
-            // request here carries a shooting steady state to a loop gain.
+            // The loop measured around a periodic steady state is its own
+            // request, which the task preparation binds to that `.HB` or
+            // `.PSS`.
             let (spec, carrier) = match carrier {
                 rspice_core::netlist::StbCarrier::OperatingPoint => (spec, ""),
                 rspice_core::netlist::StbCarrier::HarmonicBalance => {
                     (spec.around_harmonic_balance(), " FROM=HB")
                 }
                 rspice_core::netlist::StbCarrier::Shooting => {
-                    return Err(".STB FROM=PSS measures loop gain around a shooting steady \
-                                state, which Simulate cannot run; measure around an .HB with \
-                                FROM=HB, or run the deck from the command line"
-                        .to_owned());
+                    (spec.around_periodic_steady_state(), " FROM=PSS")
                 }
             };
             Ok(QueuedAnalysis {
@@ -1413,6 +1409,19 @@ pub(crate) fn command_to_queue_item(
                     if *compute_nyquist { "yes" } else { "no" }
                 ),
             })
+        }
+        // `.PSTB` is `.STB FROM=PSS` under Spectre's name: the same request,
+        // its card written back as `.PSTB`.
+        AnalysisCommand::Pstb(card) => {
+            command_to_queue_item(reference_temperature_celsius, netlist, &card.as_stb()).map(
+                |mut item| {
+                    item.analysis_line = item
+                        .analysis_line
+                        .replacen(".stb ", ".pstb ", 1)
+                        .replace(" FROM=PSS", "");
+                    item
+                },
+            )
         }
         AnalysisCommand::Disto {
             variation,
@@ -1769,7 +1778,6 @@ pub(crate) fn command_to_queue_item(
         | AnalysisCommand::Pac(_)
         | AnalysisCommand::Pxf(_)
         | AnalysisCommand::Hbxf(_)
-        | AnalysisCommand::Pstb(_)
         | AnalysisCommand::Pnoise(_) => Err(format!(
             "{} is queued from the deck's own card by the periodic reader, which binds it to \
                  the PSS operating point; reaching this route means the deck walk did not skip it",

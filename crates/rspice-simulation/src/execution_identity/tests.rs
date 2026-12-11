@@ -621,7 +621,7 @@ fn an_unauthored_carrier_leaves_the_plan_digest_unchanged() {
     // The same primitives in the same order `analysis_config_digest` and
     // `encode_spec_options` used before the tail existed.
     let config = PacRunConfig::default();
-    let mut writer = CanonicalWriter::new("rspice.analysis-config/v5");
+    let mut writer = CanonicalWriter::new("rspice.analysis-config/v6");
     writer.domain("analysis-line");
     writer.string(".pac");
     encode_analysis_spec(&mut writer, &AnalysisSpec::Pac);
@@ -650,12 +650,10 @@ fn an_unauthored_carrier_leaves_the_plan_digest_unchanged() {
         writer.f64(config.reltol);
         writer.f64(config.abstol);
     });
-    // The `.PXF` slot, the retired TF flag, then `.PNOISE` and `.PSTB`.
+    // The `.PXF` slot, the retired TF flag, then `.PNOISE`.
     writer.option(None::<&()>, |_, _: &()| unreachable!());
     writer.bool(false);
-    for _ in 0..2 {
-        writer.option(None::<&()>, |_, _: &()| unreachable!());
-    }
+    writer.option(None::<&()>, |_, _: &()| unreachable!());
     encode_numeric_override(&mut writer, None);
 
     assert_eq!(
@@ -711,7 +709,7 @@ fn a_pss_carried_request_keeps_its_digest() {
         None,
     );
 
-    let mut writer = CanonicalWriter::new("rspice.analysis-config/v5");
+    let mut writer = CanonicalWriter::new("rspice.analysis-config/v6");
     writer.domain("analysis-line");
     writer.string(".pac");
     encode_analysis_spec(&mut writer, &AnalysisSpec::Pac);
@@ -745,9 +743,7 @@ fn a_pss_carried_request_keeps_its_digest() {
     });
     writer.option(None::<&()>, |_, _: &()| unreachable!());
     writer.bool(false);
-    for _ in 0..2 {
-        writer.option(None::<&()>, |_, _: &()| unreachable!());
-    }
+    writer.option(None::<&()>, |_, _: &()| unreachable!());
     encode_numeric_override(&mut writer, None);
 
     assert_eq!(

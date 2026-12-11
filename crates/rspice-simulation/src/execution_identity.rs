@@ -227,7 +227,7 @@ pub fn analysis_config_digest(
     options: &SpecExecutionOptions,
     numeric_override: Option<&AnalysisNumericOverride>,
 ) -> ContentDigest {
-    let mut writer = CanonicalWriter::new("rspice.analysis-config/v5");
+    let mut writer = CanonicalWriter::new("rspice.analysis-config/v6");
     writer.domain("analysis-line");
     writer.string(analysis_line);
     encode_analysis_spec(&mut writer, spec);
@@ -884,15 +884,6 @@ fn encode_spec_options(writer: &mut CanonicalWriter, options: &SpecExecutionOpti
             writer.i32(config.output_sideband);
         }
     });
-    writer.option(options.pstb.as_ref(), |writer, config| {
-        writer.f64(config.pss_fundamental_freq);
-        writer.usize(config.pss_num_harmonics);
-        writer.f64(config.pss_tolerance);
-        writer.string(&config.probe_instance);
-        writer.usize(config.max_harmonics);
-        writer.f64(config.stability_threshold);
-        writer.bool(config.detect_subharmonics);
-    });
 }
 
 fn encode_dc_modes(
@@ -1029,7 +1020,7 @@ pub const fn canonical_analysis_kind(spec: &AnalysisSpec) -> CanonicalAnalysisKi
         AnalysisSpec::Hbac => CanonicalAnalysisKind::Hbac,
         AnalysisSpec::Pnoise => CanonicalAnalysisKind::Pnoise,
         AnalysisSpec::Pxf => CanonicalAnalysisKind::Pxf,
-        AnalysisSpec::Pstb => CanonicalAnalysisKind::Pstb,
+        AnalysisSpec::Pstb { .. } => CanonicalAnalysisKind::Pstb,
         AnalysisSpec::Stb { .. } => CanonicalAnalysisKind::Stb,
         AnalysisSpec::Hbstb { .. } => CanonicalAnalysisKind::Hbstb,
         AnalysisSpec::MonteCarlo { .. } => CanonicalAnalysisKind::MonteCarlo,

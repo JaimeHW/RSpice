@@ -25,7 +25,6 @@ mod periodic_carrier;
 mod pnoise;
 mod psp;
 mod pss;
-mod pstb;
 mod qpac;
 mod qpnoise;
 mod qpsp;
@@ -40,7 +39,10 @@ mod soa;
 mod sparameter;
 pub(crate) use sparameter::run_sparameter_analysis_with_bias;
 mod stb;
-pub(crate) use stb::{run_stb_analysis_from_hb_on_materialized, run_stb_analysis_with_bias};
+pub(crate) use stb::{
+    run_stb_analysis_from_hb_on_materialized, run_stb_analysis_from_pss_on_materialized,
+    run_stb_analysis_with_bias,
+};
 mod sweeps;
 #[cfg(test)]
 pub(crate) mod test_entry;
@@ -117,7 +119,6 @@ pub(crate) use pss::run_pss_analysis_on_materialized_with_context;
 pub(crate) use pss::{
     PssSeedEnvironment, run_pss_analysis_with_context, run_pss_analysis_with_dc_seed_and_context,
 };
-pub(crate) use pstb::{PstbData, run_pstb_analysis_on_materialized_with_context};
 // DC sweep, noise, pole-zero, and sensitivity have no entry here, and that is
 // the module boundary rather than an omission. The seven fundamental analyses
 // -- DC op, DC sweep, transient, AC, noise, pole-zero, sensitivity -- ship

@@ -46,10 +46,6 @@ pub enum TypedCsvSummary {
         multiplier_count: usize,
         complete: bool,
     },
-    PstbFloquet {
-        mode_count: usize,
-        complete: bool,
-    },
     Sensitivity {
         row_count: usize,
     },
@@ -425,12 +421,6 @@ pub fn encode_typed_result_csv<W: AsRef<rspice_results::waveform::RetainedWavefo
                         String::new(),
                         String::new(),
                         String::new(),
-                        String::new(),
-                        String::new(),
-                        String::new(),
-                        String::new(),
-                        String::new(),
-                        String::new(),
                     ],
                 );
             }
@@ -438,127 +428,6 @@ pub fn encode_typed_result_csv<W: AsRef<rspice_results::waveform::RetainedWavefo
                 contents,
                 summary: TypedCsvSummary::PssFloquet {
                     multiplier_count: multipliers.len(),
-                    complete: matches!(
-                        floquet_evidence,
-                        rspice_results::floquet::FloquetSpectrumEvidence::Qualified { .. }
-                            | rspice_results::floquet::FloquetSpectrumEvidence::NoDynamicModes
-                    ),
-                },
-            })
-        }
-        AnalysisResultPayload::Pstb {
-            period_s,
-            fundamental_frequency_hz,
-            stability_threshold,
-            probe_instance,
-            detect_subharmonics,
-            modes,
-            floquet_evidence,
-            orbit_kind,
-            trivial_multiplier_index,
-            stability_verdict,
-            stability_classification,
-            min_stability_margin_db,
-            max_multiplier_magnitude,
-            num_unstable,
-            subharmonics,
-            converged,
-            iterations,
-        } => {
-            let mut contents = periodic_csv_header();
-            for (field, value, unit) in [
-                ("period_s", format!("{period_s:.17e}"), "s"),
-                (
-                    "fundamental_frequency_hz",
-                    format!("{fundamental_frequency_hz:.17e}"),
-                    "Hz",
-                ),
-                (
-                    "stability_threshold",
-                    format!("{stability_threshold:.17e}"),
-                    "multiplier_magnitude",
-                ),
-                ("probe_instance", probe_instance.clone(), ""),
-                ("detect_subharmonics", detect_subharmonics.to_string(), ""),
-                ("retained_mode_count", modes.len().to_string(), "count"),
-                (
-                    "authenticated_complete_mode_count",
-                    authenticated_floquet_count_csv(modes.len(), floquet_evidence),
-                    "count",
-                ),
-                (
-                    "floquet_evidence_json",
-                    serde_json::to_string(floquet_evidence)
-                        .expect("Floquet evidence is JSON-serializable"),
-                    "",
-                ),
-                ("orbit_kind", serialized_enum_name(orbit_kind), ""),
-                (
-                    "trivial_multiplier_index",
-                    optional_u64_csv(*trivial_multiplier_index),
-                    "zero_based",
-                ),
-                (
-                    "stability_verdict",
-                    serialized_enum_name(stability_verdict),
-                    "",
-                ),
-                (
-                    "stability_classification",
-                    serialized_enum_name(stability_classification),
-                    "",
-                ),
-                (
-                    "min_stability_margin_db",
-                    optional_f64_csv(*min_stability_margin_db),
-                    "dB",
-                ),
-                (
-                    "max_multiplier_magnitude",
-                    format!("{max_multiplier_magnitude:.17e}"),
-                    "",
-                ),
-                ("num_unstable", num_unstable.to_string(), "count"),
-                (
-                    "subharmonics",
-                    subharmonics
-                        .iter()
-                        .map(u64::to_string)
-                        .collect::<Vec<_>>()
-                        .join(";"),
-                    "orders",
-                ),
-                ("converged", converged.to_string(), ""),
-                ("iterations", iterations.to_string(), "count"),
-            ] {
-                append_periodic_metadata_csv(&mut contents, field, &value, unit);
-            }
-            append_floquet_certificate_csv(&mut contents, floquet_evidence);
-            for (index, mode) in modes.iter().enumerate() {
-                append_periodic_csv_row(
-                    &mut contents,
-                    [
-                        "mode".to_owned(),
-                        index.to_string(),
-                        format!("{:.17e}", mode.multiplier.real),
-                        format!("{:.17e}", mode.multiplier.imaginary),
-                        format!("{:.17e}", mode.exponent.real),
-                        format!("{:.17e}", mode.exponent.imaginary),
-                        format!("{:.17e}", mode.probe_participation),
-                        mode.is_unstable.to_string(),
-                        mode.is_trivial.to_string(),
-                        mode.subharmonic_order
-                            .map_or_else(String::new, |order| order.to_string()),
-                        String::new(),
-                        String::new(),
-                        String::new(),
-                    ],
-                );
-            }
-            Some(EncodedTypedCsv {
-                contents,
-                summary: TypedCsvSummary::PstbFloquet {
-                    mode_count: modes.len(),
                     complete: matches!(
                         floquet_evidence,
                         rspice_results::floquet::FloquetSpectrumEvidence::Qualified { .. }
@@ -954,10 +823,10 @@ fn impulse_event_csv(
 }
 
 fn periodic_csv_header() -> String {
-    "record,index,multiplier_real,multiplier_imaginary,exponent_real_per_s,exponent_imaginary_per_s,probe_participation,is_unstable,is_trivial,subharmonic_order,field,value,unit\n".to_owned()
+    "record,index,multiplier_real,multiplier_imaginary,field,value,unit\n".to_owned()
 }
 
-fn append_periodic_csv_row(contents: &mut String, fields: [String; 13]) {
+fn append_periodic_csv_row(contents: &mut String, fields: [String; 7]) {
     contents.push_str(
         &fields
             .iter()
@@ -973,12 +842,6 @@ fn append_periodic_metadata_csv(contents: &mut String, field: &str, value: &str,
         contents,
         [
             "metadata".to_owned(),
-            String::new(),
-            String::new(),
-            String::new(),
-            String::new(),
-            String::new(),
-            String::new(),
             String::new(),
             String::new(),
             String::new(),
@@ -1024,10 +887,6 @@ fn authenticated_floquet_count_csv(
     )
     .then(|| count.to_string())
     .unwrap_or_default()
-}
-
-fn optional_f64_csv(value: Option<f64>) -> String {
-    value.map_or_else(String::new, |value| format!("{value:.17e}"))
 }
 
 fn optional_u64_csv(value: Option<u64>) -> String {

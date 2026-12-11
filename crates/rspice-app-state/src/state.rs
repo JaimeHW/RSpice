@@ -163,11 +163,11 @@ pub use simulation::{
     ExecutedDeck, ExecutedDeckArchive, ExecutedDeckPoint, ExecutionTarget, FamilyMemberId,
     FloquetOrbitKindEvidence, FloquetStabilityVerdictEvidence, KeptCrossProbe, KeptSetups,
     MonteCarloVariableMetadata, OccurrenceProbeSpelling, OperatingPointAnnotationEvidence,
-    OperatingPointValue, PlannedTask, PreparedRunReceipt, PreparedSpecification,
-    PstbStabilityClassificationEvidence, QueuedRun, RealEventPointEvidence, RealEventTraceEvidence,
-    ResultImportFormat, ResultImportSource, ResultsStorageBudget, ResultsStorageStop,
-    RetainedSimulationState, RetainedTrace, RunAgainRequest, RunEnded, RunHistory, RunRetention,
-    RunningTask, SavedOutputMaterializationStatus, SharedWaveformValues, ShownWaveforms,
+    OperatingPointValue, PlannedTask, PreparedRunReceipt, PreparedSpecification, QueuedRun,
+    RealEventPointEvidence, RealEventTraceEvidence, ResultImportFormat, ResultImportSource,
+    ResultsStorageBudget, ResultsStorageStop, RetainedSimulationState, RetainedTrace,
+    RunAgainRequest, RunEnded, RunHistory, RunRetention, RunningTask,
+    SavedOutputMaterializationStatus, SharedWaveformValues, ShownWaveforms,
     SimulationCampaignMembership, SimulationExecutionState, SimulationRun, SimulationRunIntent,
     SimulationRunLifecycle, SimulationRunProvenance, SimulationSourceState, SimulationState,
     SimulationViewState, SoaEvaluationEvidence, SoaParameterEvidence, SoaRuleVerdictEvidence,
@@ -199,7 +199,7 @@ pub use simulation::{
     OperatingPointHomotopyEvidence, OperatingPointInitialGuessEvidence,
     OperatingPointNodeInitializationEvidence, OperatingPointPreviousStateEvidence,
     OperatingPointSaveDeviceEvidence, OperatingPointTemperatureEvidence,
-    PeriodicNoiseOutputQuantity, PssFloquetMultiplierEvidence, PstbFloquetModeEvidence,
+    PeriodicNoiseOutputQuantity, PssFloquetMultiplierEvidence,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use simulation::{SavedOutputAxis, SavedOutputBoundSource, SavedOutputSourceBindings};

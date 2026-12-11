@@ -55,13 +55,10 @@ pub use rspice_results::sensitivity::{
 #[cfg(any(test, feature = "test-support"))]
 pub use rspice_results::simulation_values::ComplexResultValue;
 
-pub use rspice_results::floquet::{
-    FloquetOrbitKindEvidence, FloquetStabilityVerdictEvidence, PstbStabilityClassificationEvidence,
-};
+pub use rspice_results::floquet::{FloquetOrbitKindEvidence, FloquetStabilityVerdictEvidence};
 #[cfg(any(test, feature = "test-support"))]
 pub use rspice_results::floquet::{
     FloquetSpectrumCertificateEvidence, FloquetSpectrumEvidence, PssFloquetMultiplierEvidence,
-    PstbFloquetModeEvidence,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use rspice_results::pole_zero::{PoleZeroRootSetEvidence, PoleZeroSpectrumCertificate};

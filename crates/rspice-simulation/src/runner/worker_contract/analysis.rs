@@ -56,7 +56,6 @@ pub(crate) struct WorkerSpecExecutionOptions {
     pub pac: Option<WorkerPacRunConfig>,
     pub pxf: Option<WorkerPxfRunConfig>,
     pub pnoise: Option<WorkerPnoiseRunConfig>,
-    pub pstb: Option<WorkerPstbRunConfig>,
     #[serde(default)]
     pub member: Option<crate::execution_options::FamilyMember>,
     #[serde(default)]
@@ -169,7 +168,6 @@ impl From<&SpecExecutionOptions> for WorkerSpecExecutionOptions {
             pac: value.pac.as_ref().map(WorkerPacRunConfig::from),
             pxf: value.pxf.as_ref().map(WorkerPxfRunConfig::from),
             pnoise: value.pnoise.as_ref().map(WorkerPnoiseRunConfig::from),
-            pstb: value.pstb.as_ref().map(WorkerPstbRunConfig::from),
             member: value.member,
             resume_at: value.resume_at,
             soa_checks: value
@@ -193,7 +191,6 @@ impl From<WorkerSpecExecutionOptions> for SpecExecutionOptions {
             pac: value.pac.map(crate::periodic::PacRunConfig::from),
             pxf: value.pxf.map(crate::periodic::PxfRunConfig::from),
             pnoise: value.pnoise.map(crate::periodic::PnoiseRunConfig::from),
-            pstb: value.pstb.map(crate::periodic::PstbRunConfig::from),
             member: value.member,
             resume_at: value.resume_at,
             soa_checks: value.soa_checks.map(|checks| Box::new((*checks).into())),

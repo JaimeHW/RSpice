@@ -283,7 +283,7 @@ pub(in crate::workbench::surfaces::simulate) fn settings_runs(
                 .muted(" harmonics");
             runs.labelled("settle", &pss.tstab, "s");
         }
-        AnalysisDraft::Stb(stb) | AnalysisDraft::Hbstb(stb) => {
+        AnalysisDraft::Stb(stb) | AnalysisDraft::Hbstb(stb) | AnalysisDraft::Pstb(stb) => {
             runs.named("probe", &stb.probe_source);
             match stb.pair {
                 Some(StbLoop::Differential) => {
@@ -362,9 +362,6 @@ pub(in crate::workbench::surfaces::simulate) fn settings_runs(
             runs.next().value(pxf.output_node.trim());
             runs.labelled("from", &pxf.start_freq, "Hz");
             runs.named("points", &pxf.num_points);
-        }
-        AnalysisDraft::Pstb(pstb) => {
-            runs.named("probe", &pstb.probe);
         }
         AnalysisDraft::TransferFunction(xf) if xf.swept => {
             let output = xf.output_expression.trim();

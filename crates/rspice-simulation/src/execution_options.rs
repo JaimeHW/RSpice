@@ -11,7 +11,6 @@ pub struct SpecExecutionOptions {
     pub pac: Option<crate::periodic::PacRunConfig>,
     pub pxf: Option<crate::periodic::PxfRunConfig>,
     pub pnoise: Option<crate::periodic::PnoiseRunConfig>,
-    pub pstb: Option<crate::periodic::PstbRunConfig>,
     /// The one member of the deck's own `.MC` study or `.STEP` sweep this
     /// analysis solves. `None` solves the deck as it stands.
     pub member: Option<FamilyMember>,

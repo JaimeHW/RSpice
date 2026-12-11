@@ -291,9 +291,6 @@ impl ResultViewer {
                 &[V::Bode, V::Table]
             }
             A::Stb => &[V::Bode, V::Nyquist, V::Table],
-            // A periodic stability result is indexed by Floquet mode, not by
-            // frequency: its multipliers are drawn on the unit circle.
-            A::Pstb => &[V::Floquet, V::Table],
             A::Transient | A::TransientNoise | A::Envelope => &[V::Waves, V::Events, V::Table],
             // A steady state opens on its waveforms; its stability, where
             // the run computed it, is a sheet beside them.
@@ -888,7 +885,7 @@ mod tests {
         assert!(trace.visible, "a trace written without visibility is shown");
     }
 
-    const EVERY_KIND: [AnalysisType; 33] = [
+    const EVERY_KIND: [AnalysisType; 32] = [
         AnalysisType::DcOp,
         AnalysisType::DcSweep,
         AnalysisType::Ac,
@@ -901,7 +898,6 @@ mod tests {
         AnalysisType::Pac,
         AnalysisType::Pnoise,
         AnalysisType::Pxf,
-        AnalysisType::Pstb,
         AnalysisType::Stb,
         AnalysisType::MonteCarlo,
         AnalysisType::Parametric,

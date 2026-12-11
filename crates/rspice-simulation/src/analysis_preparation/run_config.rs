@@ -266,37 +266,6 @@ fn deck_reference(authored: &str) -> Option<String> {
     })
 }
 
-pub fn pstb_run_config_from_dialog(
-    state: &SimulationSetup,
-    draft: &rspice_simulation_contract::pstb_draft::PstbDialogState,
-    producer: Option<&AnalysisDraft>,
-) -> Result<crate::periodic::PstbRunConfig, String> {
-    use crate::periodic::PstbRunConfig;
-
-    let mut pstb_state = draft.clone();
-    pstb_state.ensure_initialized();
-    let pstb_cfg = pstb_state
-        .to_config()
-        .map_err(|e| format!("invalid PSTB settings: {}", e))?;
-
-    let basis = PeriodicCarrierBasis::read(
-        state,
-        producer,
-        rspice_simulation_contract::periodic_carrier::PeriodicCarrier::Pss,
-        "PSTB",
-    )?;
-
-    Ok(PstbRunConfig {
-        pss_fundamental_freq: basis.fundamental_freq,
-        pss_num_harmonics: basis.num_harmonics,
-        pss_tolerance: basis.tolerance,
-        probe_instance: pstb_cfg.probe,
-        max_harmonics: pstb_cfg.max_harmonics as usize,
-        stability_threshold: pstb_cfg.stability_threshold,
-        detect_subharmonics: pstb_cfg.detect_subharmonics,
-    })
-}
-
 /// The corner contract `corner_cfg` runs, each point's models bound from
 /// `sealed_model_sources` at the sections it reads: those its section set
 /// names, and for every other file those the test chooses.

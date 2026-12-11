@@ -395,14 +395,15 @@ mod tests {
         assert_eq!(maximized.primary_analysis_index, Some(1));
     }
 
-    /// A zero-order periodic result: no dynamic modes, so nothing can be unstable.
-    fn zero_mode_periodic(analysis_type: AnalysisType) -> Option<AnalysisResultPayload> {
+    /// A steady state with no dynamic modes is still a result the table
+    /// reads, though it has no waveform.
+    #[test]
+    fn table_accepts_payload_only_and_zero_mode_periodic_results() {
         use crate::state::{
             FloquetOrbitKindEvidence, FloquetSpectrumEvidence, FloquetStabilityVerdictEvidence,
-            PstbStabilityClassificationEvidence,
         };
-        match analysis_type {
-            AnalysisType::Pss => Some(AnalysisResultPayload::PssFloquet {
+        let analysis = AnalysisResult::new(1, AnalysisType::Pss, "Periodic").with_result_payload(
+            AnalysisResultPayload::PssFloquet {
                 period_s: 1.0,
                 fundamental_frequency_hz: 1.0,
                 iterations: 1,
@@ -412,37 +413,9 @@ mod tests {
                 orbit_kind: FloquetOrbitKindEvidence::Driven,
                 trivial_multiplier_index: None,
                 stability_verdict: FloquetStabilityVerdictEvidence::Stable,
-            }),
-            AnalysisType::Pstb => Some(AnalysisResultPayload::Pstb {
-                period_s: 1.0,
-                fundamental_frequency_hz: 1.0,
-                stability_threshold: 1.0,
-                probe_instance: "LPROBE".to_owned(),
-                detect_subharmonics: false,
-                modes: Vec::new(),
-                floquet_evidence: FloquetSpectrumEvidence::NoDynamicModes,
-                orbit_kind: FloquetOrbitKindEvidence::Driven,
-                trivial_multiplier_index: None,
-                stability_verdict: FloquetStabilityVerdictEvidence::Stable,
-                stability_classification: PstbStabilityClassificationEvidence::Stable,
-                min_stability_margin_db: None,
-                max_multiplier_magnitude: 0.0,
-                num_unstable: 0,
-                subharmonics: Vec::new(),
-                converged: true,
-                iterations: 0,
-            }),
-            _ => None,
-        }
-    }
-
-    #[test]
-    fn table_accepts_payload_only_and_zero_mode_periodic_results() {
-        for analysis_type in [AnalysisType::Pss, AnalysisType::Pstb] {
-            let analysis = AnalysisResult::new(1, analysis_type, "Periodic")
-                .with_result_payload(zero_mode_periodic(analysis_type).unwrap());
-            assert!(analysis_supports_viewer(ResultViewer::Table, &analysis));
-            assert!(!analysis_supports_viewer(ResultViewer::Waves, &analysis));
-        }
+            },
+        );
+        assert!(analysis_supports_viewer(ResultViewer::Table, &analysis));
+        assert!(!analysis_supports_viewer(ResultViewer::Waves, &analysis));
     }
 }

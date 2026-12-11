@@ -32,7 +32,7 @@ pub fn execution_resource_policy_blocker(
             | AnalysisSpec::Hbac
             | AnalysisSpec::Pxf
             | AnalysisSpec::Pnoise
-            | AnalysisSpec::Pstb
+            | AnalysisSpec::Pstb { .. }
             | AnalysisSpec::Psp { .. }
             | AnalysisSpec::Hbsp { .. }
             | AnalysisSpec::Hbnoise { .. }

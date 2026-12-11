@@ -23,7 +23,7 @@ impl AnalysisSpec {
             AnalysisSpec::Pac => AnalysisRunType::Pac,
             AnalysisSpec::Pnoise => AnalysisRunType::Pnoise,
             AnalysisSpec::Pxf => AnalysisRunType::Pxf,
-            AnalysisSpec::Pstb => AnalysisRunType::Pstb,
+            AnalysisSpec::Pstb { .. } => AnalysisRunType::Pstb,
             AnalysisSpec::Stb { .. } => AnalysisRunType::Stb,
             AnalysisSpec::MonteCarlo { .. } => AnalysisRunType::MonteCarlo,
             AnalysisSpec::Parametric => AnalysisRunType::Parametric,

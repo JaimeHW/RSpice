@@ -34,7 +34,6 @@ fn rf_run_tasks() -> Vec<(CanonicalAnalysisKind, Vec<usize>)> {
 fn zero_mode_periodic(analysis_type: AnalysisType) -> Option<AnalysisResultPayload> {
     use crate::state::{
         FloquetOrbitKindEvidence, FloquetSpectrumEvidence, FloquetStabilityVerdictEvidence,
-        PstbStabilityClassificationEvidence,
     };
     match analysis_type {
         AnalysisType::Pss => Some(AnalysisResultPayload::PssFloquet {
@@ -47,25 +46,6 @@ fn zero_mode_periodic(analysis_type: AnalysisType) -> Option<AnalysisResultPaylo
             orbit_kind: FloquetOrbitKindEvidence::Driven,
             trivial_multiplier_index: None,
             stability_verdict: FloquetStabilityVerdictEvidence::Stable,
-        }),
-        AnalysisType::Pstb => Some(AnalysisResultPayload::Pstb {
-            period_s: 1.0,
-            fundamental_frequency_hz: 1.0,
-            stability_threshold: 1.0,
-            probe_instance: "LPROBE".to_owned(),
-            detect_subharmonics: false,
-            modes: Vec::new(),
-            floquet_evidence: FloquetSpectrumEvidence::NoDynamicModes,
-            orbit_kind: FloquetOrbitKindEvidence::Driven,
-            trivial_multiplier_index: None,
-            stability_verdict: FloquetStabilityVerdictEvidence::Stable,
-            stability_classification: PstbStabilityClassificationEvidence::Stable,
-            min_stability_margin_db: None,
-            max_multiplier_magnitude: 0.0,
-            num_unstable: 0,
-            subharmonics: Vec::new(),
-            converged: true,
-            iterations: 0,
         }),
         _ => None,
     }

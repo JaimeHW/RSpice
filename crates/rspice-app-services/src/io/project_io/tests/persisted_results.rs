@@ -163,25 +163,23 @@ fn a_retained_waveform_unit_survives_the_current_schema_round_trip() {
 
 #[test]
 fn current_schema_rejects_successful_periodic_results_without_the_typed_payload() {
-    for (analysis_type, label) in [(AnalysisType::Pss, "PSS"), (AnalysisType::Pstb, "PSTB")] {
-        let mut run = SimulationRun::new(351);
-        run.mark_running().expect("fixture run starts");
-        run.finish_lifecycle(SimulationRunLifecycle::Completed)
-            .expect("fixture run completes");
-        run.add_analysis(AnalysisResult::new(1, analysis_type, label));
-        seal_legacy_unattributed(&mut run);
-        let mut simulation = SimulationState::default();
-        simulation.retained.runs = vec![run].into();
-        simulation.retained.next_run_id = 351;
-        let current = crate::io::capture_simulation_results(&simulation);
-        let error = current
-            .validate()
-            .expect_err("current periodic success cannot omit its typed evidence");
-        assert!(
-            error.contains("must match successful periodic analysis type"),
-            "{error}"
-        );
-    }
+    let mut run = SimulationRun::new(351);
+    run.mark_running().expect("fixture run starts");
+    run.finish_lifecycle(SimulationRunLifecycle::Completed)
+        .expect("fixture run completes");
+    run.add_analysis(AnalysisResult::new(1, AnalysisType::Pss, "PSS"));
+    seal_legacy_unattributed(&mut run);
+    let mut simulation = SimulationState::default();
+    simulation.retained.runs = vec![run].into();
+    simulation.retained.next_run_id = 351;
+    let current = crate::io::capture_simulation_results(&simulation);
+    let error = current
+        .validate()
+        .expect_err("current periodic success cannot omit its typed evidence");
+    assert!(
+        error.contains("must match successful periodic analysis type"),
+        "{error}"
+    );
 }
 
 #[test]

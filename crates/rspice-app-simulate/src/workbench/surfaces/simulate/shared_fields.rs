@@ -132,7 +132,7 @@ fn band(draft: &mut AnalysisDraft) -> Option<Band<'_>> {
             points: &mut s.points,
             spacing: Spacing::Noise(&mut s.sweep),
         },
-        D::Stb(s) | D::Hbstb(s) => Band::indexed(
+        D::Stb(s) | D::Hbstb(s) | D::Pstb(s) => Band::indexed(
             &mut s.start_freq,
             &mut s.stop_freq,
             &mut s.num_points,

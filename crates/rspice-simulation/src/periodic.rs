@@ -4,7 +4,6 @@ mod hb;
 mod pac;
 mod pnoise;
 mod pss;
-mod pstb;
 mod pxf;
 mod worker;
 
@@ -13,7 +12,6 @@ pub use pac::PacRunConfig;
 pub(crate) use pac::core_pac_sweep;
 pub use pnoise::{PnoiseReference, PnoiseRunConfig, PnoiseRunError};
 pub use pss::{PssRunConfig, build_core_pss_config, validate_pss_config};
-pub use pstb::PstbRunConfig;
 pub use pxf::PxfRunConfig;
 // The sweep field type of the run configurations above.
 pub use rspice_simulation_contract::config::FrequencySweep;

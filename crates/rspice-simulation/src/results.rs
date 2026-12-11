@@ -68,7 +68,7 @@ pub struct StorageBudgetReached {
 pub const STB_NYQUIST_CONTOUR_WAVEFORM: &str = "Nyquist L(jw)";
 
 pub use rspice_results::simulation_values::{
-    DigitalEventPoint, EventNodeHistory, PstbFloquetMode, RealEventPoint, TransferFunctionQuantity,
+    DigitalEventPoint, EventNodeHistory, RealEventPoint, TransferFunctionQuantity,
     TransferFunctionScalar,
 };
 
@@ -172,33 +172,6 @@ pub enum SimulationResult {
         reference_impedances_ohm: Option<Vec<f64>>,
         /// Temperature qualifying SP Norton covariance and two-port noise factors.
         noise_reference_temperature_kelvin: Option<f64>,
-    },
-
-    /// Authenticated periodic stability result.
-    ///
-    /// `modes` always retains the complete sorted Floquet spectrum. The mode
-    /// axis and waveforms are display projections and may contain only the
-    /// configured leading modes.
-    Pstb {
-        period: f64,
-        fundamental_frequency: f64,
-        modes: Vec<PstbFloquetMode>,
-        floquet_evidence: rspice_core::analysis::FloquetSpectrumEvidence,
-        orbit_kind: rspice_core::analysis::FloquetOrbitKind,
-        stability_threshold: f64,
-        probe_instance: String,
-        detect_subharmonics: bool,
-        trivial_multiplier_index: Option<usize>,
-        stability_verdict: rspice_core::analysis::FloquetStabilityVerdict,
-        stability_classification: rspice_core::analysis::pstb::StabilityType,
-        min_stability_margin_db: Option<f64>,
-        max_multiplier_magnitude: f64,
-        num_unstable: usize,
-        subharmonics: Vec<usize>,
-        converged: bool,
-        iterations: usize,
-        mode_indices: Vec<f64>,
-        waveforms: HashMap<String, SampledWaveform>,
     },
 
     /// Harmonic-balance spectra plus the exact retained numerical state used

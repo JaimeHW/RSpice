@@ -78,16 +78,6 @@ pub(super) fn prepare_typed_result_csv(
                 floquet_export_count_label(multiplier_count, complete, "PSS Floquet multipliers")
             ),
         ),
-        TypedCsvSummary::PstbFloquet {
-            mode_count,
-            complete,
-        } => (
-            "pstb-floquet-evidence.csv",
-            format!(
-                "{} with qualification and stability results",
-                floquet_export_count_label(mode_count, complete, "PSTB Floquet modes")
-            ),
-        ),
         TypedCsvSummary::Sensitivity { row_count } => {
             ("sensitivity.csv", format!("{} sensitivity rows", row_count))
         }

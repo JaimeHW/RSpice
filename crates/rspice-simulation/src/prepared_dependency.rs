@@ -100,10 +100,9 @@ pub fn required_artifact_kinds(
         }
         AnalysisSpec::Pxf => for_carrier(options.pxf.as_ref().map(|config| config.carrier)),
         AnalysisSpec::Pnoise => for_carrier(options.pnoise.as_ref().map(|config| config.carrier)),
-        // `.PSTB` reads a monodromy matrix and only a shooting solve produces
-        // one, and the spectrum is a reading of the steady state its siblings
-        // consume. Neither has a carrier to choose.
-        AnalysisSpec::Pstb | AnalysisSpec::Psp { .. } | AnalysisSpec::PssSpectrum { .. } => {
+        // `.PSTB` is `.STB FROM=PSS`, and the spectrum is a reading of the
+        // steady state its siblings consume. Neither has a carrier to choose.
+        AnalysisSpec::Pstb { .. } | AnalysisSpec::Psp { .. } | AnalysisSpec::PssSpectrum { .. } => {
             PERIODIC
         }
         _ => NONE,
@@ -193,7 +192,7 @@ pub fn validate_prepared_dependency_contract_with_options(
             | AnalysisSpec::Hbac
             | AnalysisSpec::Pxf
             | AnalysisSpec::Pnoise
-            | AnalysisSpec::Pstb
+            | AnalysisSpec::Pstb { .. }
             | AnalysisSpec::Psp { .. }
     ) {
         let require_autonomous = matches!(consumer, AnalysisSpec::Pnoise)

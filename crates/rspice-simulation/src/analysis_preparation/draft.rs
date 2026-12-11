@@ -164,12 +164,7 @@ where
             AnalysisSpec::Pxf
         }
         AnalysisDraft::Pstb(draft) => {
-            let mut draft = draft.clone();
-            draft.ensure_initialized();
-            draft
-                .to_config()
-                .map_err(|error| format!("invalid PSTB settings: {error}"))?;
-            AnalysisSpec::Pstb
+            crate::analysis_preparation::build_stb_spec(draft)?.around_periodic_steady_state()
         }
         AnalysisDraft::Disto(draft) => AnalysisSpec::Disto {
             start_freq: parse_spice_value_checked(&draft.sweep.fstart)

@@ -19,7 +19,7 @@ use crate::family_metadata::{AnalysisResultFamilyMetadata, PeriodicNoiseOutputQu
 use crate::fft::spectrum::{FftSpectrumEvidence, FftSpectrumStatusEvidence};
 use crate::floquet::{
     FloquetOrbitKindEvidence, FloquetSpectrumCertificateEvidence, FloquetSpectrumEvidence,
-    FloquetStabilityVerdictEvidence, PstbStabilityClassificationEvidence,
+    FloquetStabilityVerdictEvidence,
 };
 use crate::monte_carlo::MonteCarloMeanConfidence;
 use crate::noise::NoiseSummary;
@@ -1013,61 +1013,6 @@ fn encode_result_payload(writer: &mut ResultDigestWriter, payload: &AnalysisResu
             });
             writer.u8(floquet_stability_verdict_tag(*stability_verdict));
         }
-        AnalysisResultPayload::Pstb {
-            period_s,
-            fundamental_frequency_hz,
-            stability_threshold,
-            probe_instance,
-            detect_subharmonics,
-            modes,
-            floquet_evidence,
-            orbit_kind,
-            trivial_multiplier_index,
-            stability_verdict,
-            stability_classification,
-            min_stability_margin_db,
-            max_multiplier_magnitude,
-            num_unstable,
-            subharmonics,
-            converged,
-            iterations,
-        } => {
-            writer.u8(9);
-            writer.f64(*period_s);
-            writer.f64(*fundamental_frequency_hz);
-            writer.f64(*stability_threshold);
-            writer.string(probe_instance);
-            writer.bool(*detect_subharmonics);
-            writer.sequence(modes.len());
-            for mode in modes {
-                encode_complex_result_value(writer, mode.multiplier);
-                encode_complex_result_value(writer, mode.exponent);
-                writer.f64(mode.probe_participation);
-                writer.bool(mode.is_unstable);
-                writer.bool(mode.is_trivial);
-                writer.option(mode.subharmonic_order.as_ref(), |writer, value| {
-                    writer.u64(*value)
-                });
-            }
-            encode_floquet_spectrum_evidence(writer, floquet_evidence);
-            writer.u8(floquet_orbit_kind_tag(*orbit_kind));
-            writer.option(trivial_multiplier_index.as_ref(), |writer, value| {
-                writer.u64(*value)
-            });
-            writer.u8(floquet_stability_verdict_tag(*stability_verdict));
-            writer.u8(pstb_stability_classification_tag(*stability_classification));
-            writer.option(min_stability_margin_db.as_ref(), |writer, value| {
-                writer.f64(*value)
-            });
-            writer.f64(*max_multiplier_magnitude);
-            writer.u64(*num_unstable);
-            writer.sequence(subharmonics.len());
-            for order in subharmonics {
-                writer.u64(*order);
-            }
-            writer.bool(*converged);
-            writer.u64(*iterations);
-        }
         AnalysisResultPayload::Sensitivity {
             output,
             result_mode,
@@ -1905,21 +1850,6 @@ const fn floquet_stability_verdict_tag(verdict: FloquetStabilityVerdictEvidence)
     }
 }
 
-const fn pstb_stability_classification_tag(
-    classification: PstbStabilityClassificationEvidence,
-) -> u8 {
-    match classification {
-        PstbStabilityClassificationEvidence::Stable => 0,
-        PstbStabilityClassificationEvidence::UnstableReal => 1,
-        PstbStabilityClassificationEvidence::UnstableComplex => 2,
-        PstbStabilityClassificationEvidence::PeriodDoubling => 3,
-        PstbStabilityClassificationEvidence::NeimarkSacker => 4,
-        PstbStabilityClassificationEvidence::SaddleNode => 5,
-        PstbStabilityClassificationEvidence::Marginal => 6,
-        PstbStabilityClassificationEvidence::Indeterminate => 7,
-    }
-}
-
 fn encode_pole_zero_root_evidence(
     writer: &mut ResultDigestWriter,
     evidence: &PoleZeroRootSetEvidence,
@@ -2328,7 +2258,6 @@ const fn analysis_type_tag(analysis_type: AnalysisType) -> u8 {
         AnalysisType::Pac => 9,
         AnalysisType::Pnoise => 10,
         AnalysisType::Pxf => 11,
-        AnalysisType::Pstb => 12,
         AnalysisType::Stb => 13,
         AnalysisType::MonteCarlo => 14,
         AnalysisType::Parametric => 15,

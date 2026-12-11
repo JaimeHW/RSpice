@@ -36,8 +36,6 @@ pub enum AnalysisType {
     Pnoise,
     /// Periodic transfer function analysis
     Pxf,
-    /// Periodic stability analysis
-    Pstb,
     /// Stability analysis
     Stb,
     /// Monte Carlo statistical analysis
@@ -162,7 +160,6 @@ impl AnalysisType {
             AnalysisType::Pac => ".pac",
             AnalysisType::Pnoise => ".pnoise",
             AnalysisType::Pxf => ".pxf",
-            AnalysisType::Pstb => ".pstb",
             AnalysisType::Stb => ".stb",
             AnalysisType::MonteCarlo => ".mc",
             AnalysisType::Parametric => ".step",
@@ -206,7 +203,6 @@ impl AnalysisType {
             AnalysisType::Pac => "PAC",
             AnalysisType::Pnoise => "PNoise",
             AnalysisType::Pxf => "PXF",
-            AnalysisType::Pstb => "PSTB",
             AnalysisType::Stb => "STB",
             AnalysisType::MonteCarlo => "Monte Carlo",
             AnalysisType::Parametric => "Parametric Sweep",
@@ -248,7 +244,6 @@ impl AnalysisType {
             AnalysisType::Pac => "PAC",
             AnalysisType::Pnoise => "PN",
             AnalysisType::Pxf => "PXF",
-            AnalysisType::Pstb => "PSTB",
             AnalysisType::Stb => "STB",
             AnalysisType::MonteCarlo => "MC",
             AnalysisType::Parametric => "PAR",
@@ -314,7 +309,6 @@ impl AnalysisType {
             AnalysisType::Qpss | AnalysisType::Hbsp | AnalysisType::Psp => {
                 ("Frequency", "Hz", "Magnitude", "V")
             }
-            AnalysisType::Pstb => ("Mode", "index", "Stability metric", ""),
             // Plain `.NOISE` sweeps a real absolute frequency about a DC
             // operating point; it is the periodic members of the family whose
             // abscissa is an offset from a carrier.
@@ -425,9 +419,5 @@ mod axis_tests {
     #[test]
     fn a_periodic_axis_that_is_not_a_frequency_is_not_renamed_to_one() {
         assert_eq!(AnalysisType::Pss.axis_info().0, "Time");
-        assert_eq!(
-            AnalysisType::Pstb.axis_info(),
-            ("Mode", "index", "Stability metric", "")
-        );
     }
 }

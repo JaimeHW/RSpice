@@ -203,17 +203,6 @@ pub(super) fn run_consumer_with_limit_checks(
         )
     };
     let result = run(limits).expect("consumer accepts the captured custom policy");
-    if matches!(spec, AnalysisSpec::Pstb) {
-        // This two-mode fixture fits the native eigensolver's reservation,
-        // but its complete modes plus six retained plots need 52 values.
-        let mut display_limited = limits;
-        display_limited.max_result_values = 48;
-        assert!(matches!(
-            run(display_limited),
-            Err(SimulationError::ResourceLimit { resource, requested: 52, limit: 48 })
-                if resource == "result_values"
-        ));
-    }
     if matches!(spec, AnalysisSpec::Psp { .. } | AnalysisSpec::Hbsp { .. }) {
         // Native scattering/covariance fits, but publishing the sideband paths
         // and direct aliases of this two-port fixture needs 684 scalar values.

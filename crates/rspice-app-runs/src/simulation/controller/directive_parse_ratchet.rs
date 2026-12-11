@@ -521,18 +521,86 @@ fn a_harmonic_balance_loop_gain_round_trips_through_the_deck_reader() {
     );
 }
 
-/// Every `.PXF` and `.PSTB` control the form holds reaches the engine's own
-/// card, valued as it was authored.
+/// The loop gain around the PSS writes the `.PSTB` card, and the deck reader
+/// reads that card back as the analysis that wrote it, broken at the probe
+/// and swept over the band the form named.
+#[test]
+fn a_periodic_loop_gain_round_trips_through_the_deck_reader() {
+    use crate::simulation::plan::AnalysisDraft;
+
+    let mut pstb_draft = fixture_draft(AnalysisKind::Pstb);
+    let AnalysisDraft::Pstb(pstb) = &mut pstb_draft else {
+        panic!("the periodic loop-gain kind carries a loop-stability draft");
+    };
+    pstb.initialized = true;
+    pstb.probe_source = "LPRB".to_owned();
+    pstb.start_freq = "10".to_owned();
+    pstb.stop_freq = "1Meg".to_owned();
+    pstb.num_points = "5".to_owned();
+
+    let controller = SimulationController::new();
+    let state = engine_facing_state();
+    let pstb_directive = controller
+        .analysis_draft_directive(&state.model, &pstb_draft)
+        .expect("a periodic loop-gain draft emits a card");
+    assert_eq!(
+        pstb_directive,
+        ".pstb dec 5 10 1000000 probe=LPRB NYQUIST=yes"
+    );
+
+    let pss_directive = controller
+        .analysis_draft_directive(
+            &engine_facing_state().model,
+            &fixture_draft(AnalysisKind::Pss),
+        )
+        .expect("a PSS draft emits a card");
+    let deck = format!("{FIXTURE_DECK}{pss_directive}\n{pstb_directive}\n.end\n");
+    rspice_core::netlist::parse_netlist(&deck)
+        .unwrap_or_else(|error| panic!("the engine must read the deck back: {error}\n{deck}"));
+    let queue = super::manual_deck::build_manual_deck_queue(
+        state.model.sim_setup.reference_pvt.temperature_celsius,
+        &deck,
+    )
+    .unwrap_or_else(|errors| panic!("the deck reader refused: {}", errors.join("; ")));
+    assert!(
+        !queue
+            .iter()
+            .any(|queued| matches!(queued.spec, AnalysisSpec::Stb { .. })),
+        "the card does not read back as a loop measured at the operating point"
+    );
+    let queued = queue
+        .iter()
+        .find(|queued| matches!(queued.spec, AnalysisSpec::Pstb { .. }))
+        .unwrap_or_else(|| panic!("the deck reader recovers the loop gain: {queue:?}"));
+    let AnalysisSpec::Pstb {
+        probe_node,
+        start_freq,
+        stop_freq,
+        points_per_decade,
+        ..
+    } = &queued.spec
+    else {
+        unreachable!("found by its variant above");
+    };
+    assert!(probe_node.eq_ignore_ascii_case("LPRB"), "{probe_node}");
+    assert_eq!((*start_freq, *stop_freq), (10.0, 1.0e6));
+    assert_eq!(*points_per_decade, 5);
+    assert!(
+        queued.analysis_line.starts_with(".pstb "),
+        "{}",
+        queued.analysis_line
+    );
+}
+
+/// Every `.PXF` control the form holds reaches the engine's own card, valued
+/// as it was authored.
 ///
-/// The fourth setting the parse walk cannot see, and the widest of them. Both
-/// emitters silently dropped fields: `PstbConfig::to_spice` wrote three of its
-/// six controls, so the stability threshold, the subharmonic switch and the
-/// eigenvalue tolerance never reached the line at all and the run took the
-/// card's defaults; `PxfConfig` had no input sideband to write, and the run
-/// configuration pinned it to a literal `1`. Neither showed up anywhere,
-/// because each emitter was asserted against its own expected string — the
-/// exact blind spot this module was opened for, one layer further in: a string
-/// assertion cannot see a key that was never written.
+/// The fourth setting the parse walk cannot see. `PxfConfig` had no input
+/// sideband to write, and the run configuration pinned it to a literal `1`.
+/// It showed up nowhere, because the emitter was asserted against its own
+/// expected string — the exact blind spot this module was opened for, one
+/// layer further in: a string assertion cannot see a key that was never
+/// written.
 ///
 /// So the assertion is not a string. Every field is set away from its default,
 /// the directive is written by the surface that writes it, the deck is read by
@@ -541,7 +609,7 @@ fn a_harmonic_balance_loop_gain_round_trips_through_the_deck_reader() {
 /// manual-deck reader a hand-written deck goes through, because the two are
 /// separate routes to the same run and only one of them existed before today.
 #[test]
-fn the_periodic_transfer_and_stability_controls_reach_the_engines_own_card() {
+fn the_periodic_transfer_controls_reach_the_engines_own_card() {
     use crate::simulation::plan::AnalysisDraft;
     use rspice_core::netlist::{AnalysisCommand, FreqVariation, PeriodicSourceSelector};
 
@@ -565,33 +633,19 @@ fn the_periodic_transfer_and_stability_controls_reach_the_engines_own_card() {
     pxf.input_sideband = "0".to_owned();
     pxf.max_sideband = "3".to_owned();
 
-    let mut pstb_draft = fixture_draft(AnalysisKind::Pstb);
-    let AnalysisDraft::Pstb(pstb) = &mut pstb_draft else {
-        panic!("the PSTB kind carries a PSTB draft");
-    };
-    pstb.initialized = true;
-    pstb.probe = "LPRB".to_owned();
-    pstb.max_harmonics = "6".to_owned();
-    pstb.stability_threshold = "1.25".to_owned();
-    pstb.detect_subharmonics = false;
-
     let controller = SimulationController::new();
     let pxf_state = engine_facing_state();
     let pxf_directive = controller
         .analysis_draft_directive(&pxf_state.model, &pxf_draft)
         .expect("a PXF draft emits a card");
-    let pstb_directive = controller
-        .analysis_draft_directive(&engine_facing_state().model, &pstb_draft)
-        .expect("a PSTB draft emits a card");
-
-    // Both are dependent cards, so the deck carries the `.PSS` they bind to,
-    // written by the same emitter rather than spelled here.
+    // A dependent card, so the deck carries the `.PSS` it binds to, written
+    // by the same emitter rather than spelled here.
     let pss_draft = fixture_draft(AnalysisKind::Pss);
     let pss_directive = controller
         .analysis_draft_directive(&engine_facing_state().model, &pss_draft)
         .expect("a PSS draft emits a card");
 
-    let deck = format!("{FIXTURE_DECK}{pss_directive}\n{pxf_directive}\n{pstb_directive}\n.end\n");
+    let deck = format!("{FIXTURE_DECK}{pss_directive}\n{pxf_directive}\n.end\n");
     let netlist = rspice_core::netlist::parse_netlist(&deck)
         .unwrap_or_else(|error| panic!("the engine must read the deck back: {error}\n{deck}"));
 
@@ -624,22 +678,6 @@ fn the_periodic_transfer_and_stability_controls_reach_the_engines_own_card() {
     assert_eq!(pxf_card.abstol, 1.0e-12);
     assert_eq!(pxf_card.source, PeriodicSourceSelector::Preceding);
 
-    let pstb_card = netlist
-        .analyses
-        .iter()
-        .find_map(|command| match command {
-            AnalysisCommand::Pstb(card) => Some(card),
-            _ => None,
-        })
-        .unwrap_or_else(|| panic!("the deck carries one .PSTB card: {:?}", netlist.analyses));
-    assert_eq!(pstb_card.probe_instance, "LPRB");
-    assert_eq!(pstb_card.max_harmonics, 6);
-    assert_eq!(pstb_card.stability_threshold, 1.25);
-    assert!(
-        !pstb_card.detect_subharmonics,
-        "subharmonic detection was switched off and the card must say so"
-    );
-
     // The same deck through the Studio's own reader, which is the route a
     // hand-written deck takes and the one that builds the typed run.
     let queue = super::manual_deck::build_manual_deck_queue(
@@ -656,14 +694,6 @@ fn the_periodic_transfer_and_stability_controls_reach_the_engines_own_card() {
     assert_eq!(pxf_run.max_sideband, 3);
     assert_eq!(pxf_run.points_per_unit, 7);
     assert_eq!(pxf_run.output_ref.as_deref(), Some("mid"));
-
-    let pstb_run = queue
-        .iter()
-        .find_map(|queued| queued.spec_options.pstb.as_ref())
-        .expect("the deck reader recovers the PSTB configuration");
-    assert_eq!(pstb_run.max_harmonics, 6);
-    assert!((pstb_run.stability_threshold - 1.25).abs() <= 1.0e-15);
-    assert!(!pstb_run.detect_subharmonics);
 }
 
 /// A periodic small-signal card names the carrier it linearizes around, and

@@ -192,8 +192,9 @@ const OBJECT_SEEDS: &[(AnalysisKind, &str, &str)] = &[
     // A differential loop probe's loop. `None` is the one probe; naming a
     // loop splits the probe into its two halves and writes `loop=cm`.
     (AnalysisKind::Stb, "pair", r#""CommonMode""#),
-    // The same loop measured around a harmonic balance.
+    // The same loop measured around a harmonic balance, and around a PSS.
     (AnalysisKind::Hbstb, "pair", r#""CommonMode""#),
+    (AnalysisKind::Pstb, "pair", r#""CommonMode""#),
 ];
 
 /// The engine-facing projection of one draft.

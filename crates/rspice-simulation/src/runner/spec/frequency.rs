@@ -10,7 +10,7 @@ use crate::error::SimulationError;
 use crate::execution_artifact::ResolvedExecutionDependencies;
 use crate::execution_artifact::materialize_periodic_consumer;
 use crate::execution_options::SpecExecutionOptions;
-use crate::results::{PstbFloquetMode, SampledWaveform, SimulationResult};
+use crate::results::{SampledWaveform, SimulationResult};
 use rspice_simulation_contract::analysis_spec::AnalysisSpec;
 use rspice_simulation_contract::analysis_spec::SpPort;
 use rspice_simulation_contract::config::FrequencySweep;
@@ -28,7 +28,28 @@ pub(super) fn run_frequency_spec(
         AnalysisSpec::Pac | AnalysisSpec::Hbac => run_pac(netlist, options, dependencies, context),
         AnalysisSpec::Pxf => run_pxf(netlist, options, dependencies, context),
         AnalysisSpec::Pnoise => run_pnoise(netlist, options, dependencies, context),
-        AnalysisSpec::Pstb => run_pstb(netlist, options, dependencies, context),
+        AnalysisSpec::Pstb {
+            probe_node,
+            start_freq,
+            stop_freq,
+            sweep,
+            points_per_decade,
+            compute_nyquist,
+            probe_pair,
+        } => run_pstb(
+            netlist,
+            core_stb_config(StbRequest {
+                probe_node,
+                start_freq,
+                stop_freq,
+                sweep,
+                points_per_decade,
+                compute_nyquist,
+                probe_pair,
+            }),
+            dependencies,
+            context,
+        ),
         AnalysisSpec::Hbstb {
             probe_node,
             start_freq,
@@ -1142,6 +1163,42 @@ fn run_hbstb(
     })
 }
 
+/// The loop gain around the periodic steady state of the `.PSS` the plan
+/// bound the request to, reported as every loop gain is.
+fn run_pstb(
+    netlist: &str,
+    mut config: rspice_core::analysis::stb::StbConfig,
+    dependencies: &ResolvedExecutionDependencies,
+    context: svc_runner::ServiceContext<'_>,
+) -> Result<SimulationResult, SimulationError> {
+    let abort = context.abort;
+    config.carrier = rspice_core::netlist::StbCarrier::Shooting;
+    let periodic_state = dependencies.periodic_state().map_err(|error| {
+        SimulationError::InvalidConfig(format!("PSTB periodic dependency is unavailable: {error}"))
+    })?;
+    let data = super::run_abort_aware_service(abort, || {
+        let circuit = materialize_periodic_consumer(
+            periodic_state.environment(),
+            netlist,
+            context.source_path,
+            dependencies,
+            context.limits,
+            abort,
+        )?;
+        svc_runner::run_stb_analysis_from_pss_on_materialized(
+            &circuit,
+            config,
+            periodic_state.operating_point(),
+            context,
+        )
+    })?;
+    super::ensure_not_aborted(abort)?;
+    Ok(SimulationResult::Stb {
+        measurements: stb_margin_measurements(&data.margins),
+        response: std::sync::Arc::new(data),
+    })
+}
+
 fn run_stb(
     netlist: &str,
     config: rspice_core::analysis::stb::StbConfig,
@@ -1241,136 +1298,6 @@ fn stb_sweep_type(sweep: FrequencySweep) -> rspice_core::analysis::stb::StbSweep
         FrequencySweep::Octave => rspice_core::analysis::stb::StbSweepType::Octave,
         FrequencySweep::Linear => rspice_core::analysis::stb::StbSweepType::Linear,
     }
-}
-
-fn run_pstb(
-    netlist: &str,
-    options: SpecExecutionOptions,
-    dependencies: &ResolvedExecutionDependencies,
-    context: svc_runner::ServiceContext<'_>,
-) -> Result<SimulationResult, SimulationError> {
-    let source_path = context.source_path;
-    let abort = context.abort;
-    let pstb_cfg = required_execution_option(
-        options.pstb,
-        "PSTB analysis requires explicit PSTB execution options",
-        abort,
-    )?;
-    let periodic_state = dependencies.periodic_state().map_err(|error| {
-        SimulationError::InvalidConfig(format!("PSTB periodic dependency is unavailable: {error}"))
-    })?;
-    periodic_state
-        .validate_consumer_basis(
-            "PSTB",
-            pstb_cfg.pss_fundamental_freq,
-            pstb_cfg.pss_num_harmonics,
-            pstb_cfg.pss_tolerance,
-            false,
-        )
-        .map_err(|error| SimulationError::InvalidConfig(error.to_string()))?;
-    let data = super::run_abort_aware_service(abort, || {
-        let circuit = materialize_periodic_consumer(
-            periodic_state.environment(),
-            netlist,
-            source_path,
-            dependencies,
-            context.limits,
-            abort,
-        )?;
-        svc_runner::run_pstb_analysis_on_materialized_with_context(
-            &circuit,
-            &pstb_cfg,
-            Some(periodic_state.operating_point()),
-            context,
-        )
-    })?;
-
-    project_pstb(data, abort)
-}
-
-fn project_pstb(
-    data: svc_runner::PstbData,
-    abort: &dyn AbortSignal,
-) -> Result<SimulationResult, SimulationError> {
-    let mut waveforms = HashMap::new();
-    super::ensure_not_aborted(abort)?;
-    insert_scalar_waveform(
-        &mut waveforms,
-        "Floquet |lambda|".to_string(),
-        data.mode_indices.clone(),
-        data.multiplier_magnitude,
-        "",
-    );
-    insert_scalar_waveform(
-        &mut waveforms,
-        "Floquet Phase (deg)".to_string(),
-        data.mode_indices.clone(),
-        data.multiplier_phase_deg,
-        "deg",
-    );
-    insert_scalar_waveform(
-        &mut waveforms,
-        "Stability Margin (dB)".to_string(),
-        data.mode_indices.clone(),
-        data.stability_margin_db,
-        "dB",
-    );
-    insert_scalar_waveform(
-        &mut waveforms,
-        "Mode Damping (1/s)".to_string(),
-        data.mode_indices.clone(),
-        data.mode_damping,
-        "1/s",
-    );
-    insert_scalar_waveform(
-        &mut waveforms,
-        "Mode Frequency (Hz)".to_string(),
-        data.mode_indices.clone(),
-        data.mode_frequency_hz,
-        "Hz",
-    );
-    insert_scalar_waveform(
-        &mut waveforms,
-        "Probe Mode Participation".to_string(),
-        data.mode_indices.clone(),
-        data.probe_mode_participation,
-        "",
-    );
-
-    let modes = data
-        .modes
-        .into_iter()
-        .map(|mode| PstbFloquetMode {
-            multiplier: mode.multiplier,
-            exponent: mode.exponent,
-            probe_participation: mode.probe_participation,
-            is_unstable: mode.is_unstable,
-            is_trivial: mode.is_trivial,
-            subharmonic_order: mode.subharmonic_order,
-        })
-        .collect();
-
-    Ok(SimulationResult::Pstb {
-        period: data.period,
-        fundamental_frequency: data.fundamental_frequency,
-        modes,
-        floquet_evidence: data.floquet_evidence,
-        orbit_kind: data.orbit_kind,
-        stability_threshold: data.stability_threshold,
-        probe_instance: data.probe_instance,
-        detect_subharmonics: data.detect_subharmonics,
-        trivial_multiplier_index: data.trivial_multiplier_index,
-        stability_verdict: data.stability_verdict,
-        stability_classification: data.stability_classification,
-        min_stability_margin_db: data.min_stability_margin_db,
-        max_multiplier_magnitude: data.max_multiplier_magnitude,
-        num_unstable: data.num_unstable,
-        subharmonics: data.subharmonics,
-        converged: data.converged,
-        iterations: data.iterations,
-        mode_indices: data.mode_indices,
-        waveforms,
-    })
 }
 
 fn pac_traces_to_complex_waveforms(

@@ -888,7 +888,7 @@ fn netlist_block(ui: &mut Ui, statement: &Result<String, String>, stated: &[&str
 }
 
 /// What the deck writer says is missing, without the settings wrapper it
-/// puts on it: "This analysis has no probe" from "invalid PSTB settings:
+/// puts on it: "This analysis has no probe" from "invalid STB settings:
 /// This analysis has no probe".
 fn netlist_reason(error: &str) -> &str {
     error

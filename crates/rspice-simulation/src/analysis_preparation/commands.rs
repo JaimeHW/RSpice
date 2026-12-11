@@ -101,11 +101,12 @@ fn analysis_card<R, A>(
             };
             build_pxf_command(draft)
         }
-        AnalysisSpec::Pstb => {
+        AnalysisSpec::Pstb { .. } => {
             let AnalysisDraft::Pstb(draft) = draft else {
                 return Err("PSTB specification requires its authored draft".into());
             };
-            build_pstb_command(state.schematic, draft)
+            stb_card_config(state.schematic, draft)
+                .map(|config| config.to_spice_around_periodic_steady_state())
         }
         AnalysisSpec::Psp { .. } => build_psp_command(spec),
         AnalysisSpec::Hbsp { .. } => build_hbsp_command(spec),
@@ -272,33 +273,6 @@ fn build_pxf_command(
         .to_config()
         .map_err(|e| format!("invalid PXF settings: {}", e))?;
     Ok(pxf_cfg.to_spice())
-}
-
-fn build_pstb_command(
-    schematic: &rspice_design::schematic::document::SchematicDocument,
-    draft: &rspice_simulation_contract::pstb_draft::PstbDialogState,
-) -> Result<String, String> {
-    let mut pstb_state = draft.clone();
-    pstb_state.ensure_initialized();
-    let mut pstb_cfg = pstb_state
-        .to_config()
-        .map_err(|e| format!("invalid PSTB settings: {}", e))?;
-    let placed = rspice_design::schematic::component_edit::placed_loop_probe_names(schematic);
-    // Named by the card the deck writes, as the stability directive is.
-    if pstb_cfg.probe_reference == rspice_simulation_contract::stb_draft::StbProbeReference::Placed
-        && let Some(written) =
-            rspice_design::schematic::component_edit::placed_loop_probe(&placed, &pstb_cfg.probe)
-    {
-        pstb_cfg.probe = written.to_owned();
-    }
-    // The same check the stability directive makes, at the same seam and
-    // for the same reason: this is the one path every surface takes to a
-    // directive, so a plan pointing at a probe the drawing no longer holds
-    // is refused by name here rather than in the solver.
-    if let Some(error) = pstb_cfg.deleted_probe_error(&placed) {
-        return Err(error);
-    }
-    Ok(pstb_cfg.to_spice())
 }
 
 fn build_disto_command(spec: &AnalysisSpec) -> Result<String, String> {
@@ -758,7 +732,6 @@ mod tests {
         use rspice_simulation_contract::stb_draft::StbProbeReference;
 
         let mut stb = rspice_simulation_contract::stb_draft::StbDialogState::default();
-        let mut pstb = rspice_simulation_contract::pstb_draft::PstbDialogState::default();
         let mut schematic = rspice_design::schematic::document::SchematicDocument::default();
         schematic.components.push(
             Component::new(1, ComponentType::LoopProbe, Point::new(0, 0))
@@ -767,58 +740,12 @@ mod tests {
         stb.ensure_initialized();
         stb.probe_source = "LOOP2".to_owned();
         stb.probe_reference = StbProbeReference::Placed;
-        pstb.ensure_initialized();
-        pstb.probe = "loop2".to_owned();
-        pstb.probe_reference = StbProbeReference::Placed;
 
         let directive =
             build_stb_command(&schematic, &stb).expect("the drawn name names the probe");
         assert!(directive.contains("probe=VLOOP2"), "{directive}");
-        let directive =
-            build_pstb_command(&schematic, &pstb).expect("the drawn name names the probe");
-        assert!(directive.contains("probe=VLOOP2"), "{directive}");
     }
 
-    /// PSTB designates the same element, so it is refused the same way.
-    ///
-    /// Its field was free text until the picker reached it, which meant a
-    /// periodic stability plan could name a probe the drawing had never held
-    /// and only find out in the solver. Both directions are checked here
-    /// because a refusal that fires unconditionally is as wrong as one that
-    /// never fires: a name entered by hand is a claim about someone else's
-    /// deck and must still reach the card.
-    #[test]
-    fn a_periodic_stability_plan_is_refused_by_the_same_probe_name() {
-        use rspice_design::schematic::{component::Component, component_type::ComponentType};
-        use rspice_design_model::primitives::Point;
-        use rspice_simulation_contract::stb_draft::StbProbeReference;
-
-        let mut pstb = rspice_simulation_contract::pstb_draft::PstbDialogState::default();
-        let mut schematic = rspice_design::schematic::document::SchematicDocument::default();
-        pstb.ensure_initialized();
-        pstb.probe = "VLOOP1".to_owned();
-        pstb.probe_reference = StbProbeReference::Placed;
-        schematic.components.push(
-            Component::new(1, ComponentType::LoopProbe, Point::new(0, 0))
-                .with_name_value("VLOOP2", ""),
-        );
-
-        let error = build_pstb_command(&schematic, &pstb)
-            .expect_err("a probe that is not on the schematic is refused");
-        assert!(error.contains("VLOOP1"), "{error}");
-        assert!(error.contains("VLOOP2"), "{error}");
-
-        pstb.probe_reference = StbProbeReference::Entered;
-        let directive = build_pstb_command(&schematic, &pstb)
-            .expect("a name entered by hand is the deck's claim, not this design's");
-        assert!(directive.contains("probe=VLOOP1"), "{directive}");
-
-        pstb.probe = "VLOOP2".to_owned();
-        pstb.probe_reference = StbProbeReference::Placed;
-        let directive =
-            build_pstb_command(&schematic, &pstb).expect("a placed probe reaches the deck");
-        assert!(directive.contains("probe=VLOOP2"), "{directive}");
-    }
     #[test]
     fn model_binding_is_inserted_after_hierarchical_subcircuits() {
         let deck = "hierarchical\n.subckt child in out\nR1 in out 1k\n.ends child\nX1 in out child\n.op\n.end\n";
@@ -1346,68 +1273,5 @@ mod tests {
         assert_eq!(recovered, expected, "{card}");
         check(parsed, card);
         card.to_owned()
-    }
-
-    use rspice_simulation_contract::pstb_draft::PstbDialogState;
-
-    /// A saved `.PSTB` dialog as a build that still carried `key` wrote it,
-    /// beside the same dialog without it: once as a project stores it (JSON)
-    /// and once as the eframe session does (RON, read the way the session
-    /// reader reads it).
-    fn saved_pstb_dialogs(key: &str, value: &str) -> [[PstbDialogState; 2]; 2] {
-        let fields = [
-            ("probe", r#""LP""#),
-            ("max_harmonics", r#""8""#),
-            ("num_multipliers", r#""6""#),
-            ("stability_threshold", r#""1.5""#),
-            ("detect_subharmonics", "false"),
-        ];
-        let absent: Vec<(&str, &str)> = fields
-            .into_iter()
-            .filter(|(name, _)| *name != key)
-            .collect();
-        let mut stated = absent.clone();
-        stated.push((key, value));
-        let json = |fields: &[(&str, &str)]| {
-            let body: Vec<String> = fields
-                .iter()
-                .map(|(name, value)| format!("\"{name}\":{value}"))
-                .collect();
-            serde_json::from_str::<PstbDialogState>(&format!("{{{}}}", body.join(",")))
-                .expect("a saved project dialog reads")
-        };
-        let ron = |fields: &[(&str, &str)]| {
-            let body: Vec<String> = fields
-                .iter()
-                .map(|(name, value)| format!("{name}:{value}"))
-                .collect();
-            ron::Options::default()
-                .with_default_extension(ron::extensions::Extensions::IMPLICIT_SOME)
-                .from_str::<PstbDialogState>(&format!("({})", body.join(",")))
-                .expect("a saved session dialog reads")
-        };
-        [[json(&stated), json(&absent)], [ron(&stated), ron(&absent)]]
-    }
-
-    /// The line a saved dialog writes, and what it saves again.
-    fn written(state: &PstbDialogState) -> (String, String) {
-        let line = state
-            .to_config()
-            .expect("the saved dialog converts")
-            .to_spice();
-        (line, serde_json::to_string(state).unwrap())
-    }
-
-    #[test]
-    fn retired_pstb_fields_in_a_saved_dialog_read_as_absent() {
-        for (field, value) in [
-            ("eigenvalue_tolerance", r#""1e-9""#),
-            ("num_multipliers", r#""3""#),
-        ] {
-            for [stated, absent] in saved_pstb_dialogs(field, value) {
-                assert_eq!(written(&stated), written(&absent));
-                assert!(!written(&stated).1.contains(field));
-            }
-        }
     }
 }

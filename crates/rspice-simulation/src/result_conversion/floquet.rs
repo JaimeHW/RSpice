@@ -6,7 +6,6 @@ use rspice_results::floquet::FloquetSpectrumCertificateEvidence;
 use rspice_results::floquet::FloquetSpectrumEvidence;
 use rspice_results::floquet::FloquetStabilityVerdictEvidence;
 use rspice_results::floquet::PssFloquetMultiplierEvidence;
-use rspice_results::floquet::PstbStabilityClassificationEvidence;
 use rspice_results::simulation_values::ComplexResultValue;
 
 pub(super) fn retain_floquet_evidence(
@@ -55,27 +54,6 @@ pub(super) fn retain_floquet_verdict(
         rspice_core::analysis::FloquetStabilityVerdict::Indeterminate => {
             Ok(FloquetStabilityVerdictEvidence::Indeterminate)
         }
-    }
-}
-
-pub(super) fn retain_pstb_classification(
-    classification: rspice_core::analysis::pstb::StabilityType,
-) -> Result<PstbStabilityClassificationEvidence, String> {
-    use rspice_core::analysis::pstb::StabilityType as CoreClassification;
-
-    match classification {
-        CoreClassification::Stable => Ok(PstbStabilityClassificationEvidence::Stable),
-        CoreClassification::UnstableReal => Ok(PstbStabilityClassificationEvidence::UnstableReal),
-        CoreClassification::UnstableComplex => {
-            Ok(PstbStabilityClassificationEvidence::UnstableComplex)
-        }
-        CoreClassification::PeriodDoubling => {
-            Ok(PstbStabilityClassificationEvidence::PeriodDoubling)
-        }
-        CoreClassification::NeimarkSacker => Ok(PstbStabilityClassificationEvidence::NeimarkSacker),
-        CoreClassification::SaddleNode => Ok(PstbStabilityClassificationEvidence::SaddleNode),
-        CoreClassification::Marginal => Ok(PstbStabilityClassificationEvidence::Marginal),
-        CoreClassification::Indeterminate => Ok(PstbStabilityClassificationEvidence::Indeterminate),
     }
 }
 

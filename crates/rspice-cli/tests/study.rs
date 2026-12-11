@@ -732,10 +732,10 @@ fn output_sampling_budget_failures_preserve_exit_code_and_existing_artifact() {
 #[test]
 fn periodic_studies_accept_and_enforce_custom_execution_limits() {
     use rspice_simulation::periodic::FrequencySweep;
-    use rspice_simulation::periodic::{PacRunConfig, PnoiseRunConfig, PstbRunConfig, PxfRunConfig};
+    use rspice_simulation::periodic::{PacRunConfig, PnoiseRunConfig, PxfRunConfig};
     let root = common::test_dir("study-periodic-execution-limits");
     let mut document = fixture(&root);
-    let source = "Periodic policy\nV1 in 0 SIN(0 .1 1k)\nR1 in out 1k\nR2 out 0 1k\nLPROBE lp 0 .01\nRPROBE lp 0 1\nP1 p1 0 PORT=1 Z0=50\nP2 p2 0 PORT=2 Z0=50\nRSP p1 p2 1k\n.end\n";
+    let source = "Periodic policy\nV1 in 0 SIN(0 .1 1k)\nR1 in out 1k\nR2 out 0 1k\nVPROBE lp lq 0\nLPROBE lq 0 .01\nRPROBE lp 0 1\nP1 p1 0 PORT=1 Z0=50\nP2 p2 0 PORT=2 Z0=50\nRSP p1 p2 1k\n.end\n";
     let qpss = json!({"Qpss": {
         "tones": [
             {"frequency": 1000.0, "harmonics": 1, "source": "V1", "name": null},
@@ -871,10 +871,9 @@ fn periodic_studies_accept_and_enforce_custom_execution_limits() {
         }
         if name == "pss" {
             document["tasks"].as_array_mut().unwrap().push(json!({
-                "id": "pstb", "depends_on": [name], "analysis": "Pstb",
-                "periodic": {"kind": "pstb", "settings": PstbRunConfig {
-                    pss_fundamental_freq: 1000.0, pss_num_harmonics: 3, pss_tolerance: 1e-6,
-                    max_harmonics: 2, ..Default::default()
+                "id": "pstb", "depends_on": [name], "analysis": {"Pstb": {
+                    "probe_node": "VPROBE", "start_freq": 10.0, "stop_freq": 100.0,
+                    "sweep": "Linear", "points_per_decade": 3, "compute_nyquist": false
                 }}
             }));
             document["tasks"].as_array_mut().unwrap().push(json!({

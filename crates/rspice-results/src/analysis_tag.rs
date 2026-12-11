@@ -288,11 +288,10 @@ impl CanonicalAnalysisKind {
             Self::Pac => AnalysisType::Pac,
             Self::Pnoise => AnalysisType::Pnoise,
             Self::Pxf => AnalysisType::Pxf,
-            Self::Pstb => AnalysisType::Pstb,
-            // The loop gain around a harmonic-balance steady state is the
-            // same loop gain, margins and contour as at the operating point,
-            // so it is kept and drawn as a stability result.
-            Self::Stb | Self::Hbstb => AnalysisType::Stb,
+            // The loop gain around a harmonic-balance or periodic steady
+            // state is the same loop gain, margins and contour as at the
+            // operating point, so it is kept and drawn as a stability result.
+            Self::Stb | Self::Hbstb | Self::Pstb => AnalysisType::Stb,
             Self::MonteCarlo => AnalysisType::MonteCarlo,
             Self::Parametric => AnalysisType::Parametric,
             Self::Corner => AnalysisType::Corner,

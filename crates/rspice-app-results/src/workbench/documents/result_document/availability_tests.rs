@@ -353,7 +353,7 @@ fn ordinary_noise_enables_noise_but_never_substitutes_for_bode() {
 }
 
 #[test]
-fn periodic_and_stability_responses_enable_bode_but_pstb_modes_do_not() {
+fn periodic_and_stability_responses_enable_bode() {
     for analysis_type in [AnalysisType::Pac, AnalysisType::Hbac, AnalysisType::Pxf] {
         let state = state_with_analysis(
             AnalysisResult::new(1, analysis_type, analysis_type.short_label()).with_waveforms(
@@ -389,20 +389,6 @@ fn periodic_and_stability_responses_enable_bode_but_pstb_modes_do_not() {
         ]),
     );
     assert!(viewer_availability(stb.results_reads(), ResultViewer::Bode).available);
-
-    let pstb = state_with_analysis(
-        AnalysisResult::new(1, AnalysisType::Pstb, "PSTB").with_waveforms(vec![
-            RetainedTrace::new(
-                "Stability Margin (dB)",
-                vec![0.0, 1.0],
-                vec![12.0, 4.0],
-                "#00aaff",
-            )
-            .with_unit("dB"),
-        ]),
-    );
-    assert!(!viewer_availability(pstb.results_reads(), ResultViewer::Bode).available);
-    assert!(viewer_availability(pstb.results_reads(), ResultViewer::Table).available);
 }
 
 #[test]

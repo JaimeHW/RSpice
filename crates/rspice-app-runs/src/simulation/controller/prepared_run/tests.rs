@@ -534,7 +534,7 @@ fn deferred_outputs_share_one_sealed_engine_source_budget_per_analysis() {
 fn manual_periodic_analyses_are_topologically_bound_to_seed_and_pss() {
     let mut state = RunTestHost::default();
     state.model.simulation.execution.run_intent = SimulationRunIntent::ManualDeck;
-    state.model.simulation.source.netlist_content.set("Periodic deck\nV1 in 0 SIN(0 1 1Meg)\nR1 in out 1k\nC1 out 0 1n\nLPROBE out sensed 1n\nR2 sensed 0 1k\n.pss fund=1Meg points=128 harms=8\n.pac dec 20 1k 100Meg input=V1 out=out\n.pnoise dec 10 1 1Meg out=out\n.pxf dec 10 1k 10Meg input=V1 out=out outsideband=1\n.pstb probe=LPROBE maxharm=8 nmults=6\n.end\n"
+    state.model.simulation.source.netlist_content.set("Periodic deck\nV1 in 0 SIN(0 1 1Meg)\nR1 in out 1k\nC1 out 0 1n\nVprobe out sensed 0\nR2 sensed 0 1k\n.pss fund=1Meg points=128 harms=8\n.pac dec 20 1k 100Meg input=V1 out=out\n.pnoise dec 10 1 1Meg out=out\n.pxf dec 10 1k 10Meg input=V1 out=out outsideband=1\n.pstb dec 10 1k 10Meg probe=Vprobe\n.end\n"
             .to_owned());
 
     let mut controller = SimulationController::new();
@@ -560,7 +560,7 @@ fn manual_periodic_analyses_are_topologically_bound_to_seed_and_pss() {
                 | AnalysisSpec::Pac
                 | AnalysisSpec::Pnoise
                 | AnalysisSpec::Pxf
-                | AnalysisSpec::Pstb
+                | AnalysisSpec::Pstb { .. }
         ));
         assert_eq!(consumer.dependencies(), &[tasks[1].instance_id()]);
     }

@@ -77,19 +77,6 @@ pub fn analysis_spec_execution_options(
                 ..Default::default()
             })
         }
-        AnalysisSpec::Pstb => {
-            let AnalysisDraft::Pstb(draft) = draft else {
-                return Err("PSTB specification requires its authored draft".into());
-            };
-            Ok(SpecExecutionOptions {
-                pstb: Some(crate::analysis_preparation::pstb_run_config_from_dialog(
-                    sim_setup,
-                    draft,
-                    periodic_producer,
-                )?),
-                ..Default::default()
-            })
-        }
         AnalysisSpec::Psp { .. } => Ok(SpecExecutionOptions::default()),
         _ => Ok(SpecExecutionOptions {
             mc_histogram_bins: None,
@@ -99,7 +86,6 @@ pub fn analysis_spec_execution_options(
             pac: None,
             pxf: None,
             pnoise: None,
-            pstb: None,
             member: None,
             resume_at: None,
             soa_checks: None,

@@ -58,9 +58,7 @@ use super::*;
 // different facts about one carrier, and a reader of this file needs to see
 // which one each site means.
 use crate::execution_options::SpecExecutionOptions;
-use crate::periodic::{
-    PacRunConfig, PnoiseReference, PnoiseRunConfig, PstbRunConfig, PxfRunConfig,
-};
+use crate::periodic::{PacRunConfig, PnoiseReference, PnoiseRunConfig, PxfRunConfig};
 use rspice_simulation_contract::analysis_spec::{AnalysisSpec, PssMethod};
 use rspice_simulation_contract::config::FrequencySweep;
 use rspice_simulation_contract::periodic_carrier::PeriodicCarrier as CarrierSelector;
@@ -107,7 +105,7 @@ pub(super) fn parse_periodic_tasks(
         let Some(head) = card.split_whitespace().next() else {
             continue;
         };
-        if !matches_ignore_ascii_case(head, &[".pss", ".pac", ".pnoise", ".pxf", ".pstb"]) {
+        if !matches_ignore_ascii_case(head, &[".pss", ".pac", ".pnoise", ".pxf"]) {
             continue;
         }
         match parse_card(&card) {
@@ -121,9 +119,7 @@ pub(super) fn parse_periodic_tasks(
 
     // The carrier selector is read before the precondition below, and not
     // inside each card's parser, because a malformed selector is not a card
-    // that forgot its carrier. `.PSTB` is deliberately absent: it has no
-    // `FROM=` key in either reader, so `from=` on one is an unknown keyword
-    // and stays one.
+    // that forgot its carrier.
     let mut selectors = HashMap::new();
     for (line, head, card) in &parsed {
         if !matches!(head.as_str(), ".pac" | ".pnoise" | ".pxf") {
@@ -165,9 +161,6 @@ pub(super) fn parse_periodic_tasks(
     let mut families = HashMap::new();
     for (line, head, _) in &parsed {
         let family = match head.as_str() {
-            // `.PSTB` reads a monodromy matrix and only a shooting solve
-            // produces one, so it has no family to resolve.
-            ".pstb" => CarrierSelector::Pss,
             ".pac" | ".pnoise" | ".pxf" => {
                 match selectors.get(line).copied().unwrap_or_default() {
                     CarrierSelector::Pss => CarrierSelector::Pss,
@@ -204,18 +197,6 @@ pub(super) fn parse_periodic_tasks(
         .filter(|family| matches!(family, CarrierSelector::Pss))
         .count();
     if dependents_needing_shooting > 0 && pss_cards.is_empty() {
-        // `.PSTB` reads a monodromy matrix and only a shooting solve produces
-        // one, so a deck whose nearest carrier is `.HB` is answered in the
-        // engine's own words rather than told it forgot a `.PSS` it may have
-        // meant to leave out. `DeckPlan::from_netlist` states the same thing
-        // for the same deck.
-        if hb_carrier.is_some() && parsed.iter().any(|(_, head, _)| head == ".pstb") {
-            return Err(vec![
-                ".PSTB requires a preceding .PSS; a harmonic-balance carrier has no monodromy matrix in the same deck."
-                    .to_owned(),
-            ]
-            .into());
-        }
         return Err(vec![
             ".PAC, .PNOISE, .PXF, and .PSTB require one .PSS directive in the same manual deck so the exact periodic operating point can be bound."
                 .to_owned(),
@@ -363,24 +344,6 @@ pub(super) fn parse_periodic_tasks(
                     config: None,
                     spec_options: SpecExecutionOptions {
                         pxf: Some(config),
-                        ..SpecExecutionOptions::default()
-                    },
-                    analysis_line: card.source.clone(),
-                }
-            }
-            ".pstb" => {
-                let config = parse_pstb(
-                    &card,
-                    &netlist.params,
-                    carrier,
-                )
-                .map_err(|error| vec![format!("line {line}: {error}")])?;
-                QueuedAnalysis {
-                    numeric_override: None,
-                    spec: AnalysisSpec::Pstb,
-                    config: None,
-                    spec_options: SpecExecutionOptions {
-                        pstb: Some(config),
                         ..SpecExecutionOptions::default()
                     },
                     analysis_line: card.source.clone(),
@@ -945,71 +908,6 @@ fn parse_pxf(
         .is_some_and(|reference| reference.eq_ignore_ascii_case(&config.output_node))
     {
         return Err(".PXF output node and reference node must differ".to_owned());
-    }
-    Ok(config)
-}
-
-fn parse_pstb(
-    card: &ParsedCard,
-    params: &ParamContext,
-    carrier: PeriodicCarrier,
-) -> Result<PstbRunConfig, String> {
-    reject_unsupported_keys(
-        card,
-        &[
-            "probe",
-            "maxharm",
-            "nmults",
-            "stabilitythreshold",
-            "detectsubharmonics",
-            "eigentol",
-        ],
-        ".PSTB",
-    )?;
-    if !card.positional.is_empty() {
-        return Err(".PSTB accepts keyed options only".to_owned());
-    }
-    let config = PstbRunConfig {
-        pss_fundamental_freq: carrier.fundamental_freq,
-        pss_num_harmonics: carrier.num_harmonics,
-        pss_tolerance: carrier.tolerance,
-        probe_instance: required_text(card, "probe", ".PSTB")?,
-        max_harmonics: optional_usize(card, "maxharm", 10, params)?,
-        stability_threshold: optional_value(card, "stabilitythreshold", 1.0 + 1.0e-6, params)?,
-        detect_subharmonics: optional_bool(card, "detectsubharmonics", true)?,
-    };
-    // Retired, as on the engine's card: read and checked so every line the
-    // Studio wrote still reads the same way, then dropped.
-    let retired_eigenvalue_tolerance = optional_value(card, "eigentol", 1.0e-10, params)?;
-    let retired_multiplier_count = optional_usize(card, "nmults", 10, params)?;
-    // `rspice_core::Engine::run_pstb_card_from_pss_with_abort` validates its
-    // card before it resolves a probe, and these are its three refusals in its
-    // own words. One refusal per field, and the field's value in the sentence:
-    // the single combined message this replaced named four keys and told the
-    // operator nothing about which of them the card got wrong.
-    //
-    // The threshold bound is the one that mattered. It admitted anything above
-    // zero, while the engine, and both copies of the check in
-    // `services::simulation_runner::pstb`, require a finite magnitude of at
-    // least one — the physical boundary is |lambda| = 1, so a threshold below
-    // it would call a mode sitting exactly on the unit circle unstable. So the
-    // Studio queued a run its own engine rejects, and the operator found out
-    // after the solve had started rather than when the deck was read.
-    if config.max_harmonics == 0 || retired_multiplier_count == 0 {
-        return Err(
-            ".PSTB requires at least one carrier harmonic and one reported multiplier".to_owned(),
-        );
-    }
-    if !config.stability_threshold.is_finite() || config.stability_threshold < 1.0 {
-        return Err(format!(
-            ".PSTB requires a finite stability threshold of at least one, got {}",
-            config.stability_threshold
-        ));
-    }
-    if !retired_eigenvalue_tolerance.is_finite() || retired_eigenvalue_tolerance <= 0.0 {
-        return Err(format!(
-            ".PSTB requires a positive eigenvalue tolerance, got {retired_eigenvalue_tolerance}"
-        ));
     }
     Ok(config)
 }
@@ -1788,13 +1686,12 @@ endmodule
 .pss fund={F0} tstabperiods=8 points=128 tol=1e-6 harms={NH}\n\
 .pac dec {NPTS} 1k 100Meg maxsideband=7 input=V1 out=V(out,0)\n\
 .pnoise dec 10 1 1Meg out=out maxsideband=9\n+ input=V1 from=pss inputsideband=-2 outsideband=1\n\
-.pxf dec 15 1k 10Meg input=V1 out=out inputsideband=-1 outsideband=2 maxsideband=5\n\
-.pstb probe=LPROBE maxharm=8 nmults=6 stabilitythreshold=1.0001 detectsubharmonics=no eigentol=1e-9\n.end\n";
+.pxf dec 15 1k 10Meg input=V1 out=out inputsideband=-1 outsideband=2 maxsideband=5\n.end\n";
         let netlist = Netlist::parse(source).unwrap();
 
         let tasks = parse_periodic_tasks(&netlist, source).unwrap();
 
-        assert_eq!(tasks.len(), 6);
+        assert_eq!(tasks.len(), 5);
         let AnalysisSpec::Pss {
             ref tone_sources,
             tstab_periods,
@@ -1828,35 +1725,6 @@ endmodule
         let pxf = tasks[4].spec_options.pxf.as_ref().unwrap();
         assert_eq!(pxf.input_sideband, -1);
         assert_eq!(pxf.output_sideband, 2);
-        let pstb = tasks[5].spec_options.pstb.as_ref().unwrap();
-        assert_eq!(pstb.probe_instance, "LPROBE");
-        assert!(!pstb.detect_subharmonics);
-    }
-
-    /// The run a hand-written `.PSTB` line builds, read through this reader.
-    fn pstb_run_of(card: &str) -> PstbRunConfig {
-        let source = format!(
-            "periodic\nV1 in 0 SIN(0 1 1Meg)\nR1 in out 1k\nL1 out 0 1u\n.pss fund=1Meg\n{card}\n.end\n"
-        );
-        let netlist = Netlist::parse(&source).unwrap();
-        parse_periodic_tasks(&netlist, &source)
-            .unwrap()
-            .into_iter()
-            .find_map(|task| task.spec_options.pstb)
-            .expect("the deck carries a .PSTB task")
-    }
-
-    /// Every line the Studio wrote states `eigentol=` and `nmults=`. Each still
-    /// reads, and builds the run the line would build without it.
-    #[test]
-    fn retired_pstb_keys_in_a_deck_read_as_absent() {
-        for retired in ["eigentol=1e-9", "nmults=3"] {
-            assert_eq!(
-                pstb_run_of(&format!(".pstb probe=L1 {retired}")),
-                pstb_run_of(".pstb probe=L1"),
-                "{retired}"
-            );
-        }
     }
 
     /// The five options that used to reach a run only through the Studio's
@@ -1991,21 +1859,6 @@ endmodule
             ".pxf dec 10 1k 1Meg input=V1 input=VLO out=out",
             ".pxf dec 10 1k 1Meg input=V1 out=out from=tran",
             ".pxf lin 10 1Meg 1k input=V1 out=out",
-            // `.PSTB`: the probe it cannot default, a threshold inside the
-            // unit circle, counts of nothing, a tolerance of zero, a switch
-            // that is neither state, a keyword the card does not carry, a
-            // carrier selector it deliberately does not offer, one quantity
-            // spelled twice, and a bare positional where a key belongs.
-            ".pstb maxharm=6",
-            ".pstb probe=l1 stabilitythreshold=0.5",
-            ".pstb probe=l1 maxharm=0",
-            ".pstb probe=l1 nmults=0",
-            ".pstb probe=l1 eigentol=0",
-            ".pstb probe=l1 detectsubharmonics=sometimes",
-            ".pstb probe=l1 sweeptype=dec",
-            ".pstb probe=l1 from=hb",
-            ".pstb probe=l1 probe=l2",
-            ".pstb l1",
         ] {
             let seed = if card.starts_with(".pss") { "" } else { SEED };
             let source = format!("{CIRCUIT}{seed}{card}\n.end\n");
@@ -2095,40 +1948,6 @@ endmodule
         }
     }
 
-    /// `.PSTB` after a harmonic balance is refused in the engine's own words.
-    ///
-    /// The engine's `resolve_periodic_source` never sees this card: the plan
-    /// binds `.PSTB` to the preceding `.PSS` unconditionally, because
-    /// `PssAnalysisResult` is the only thing carrying a monodromy matrix. A
-    /// deck whose only periodic solve is an `.HB` is refused there, and the
-    /// clause this asserts is the engine's own — taken off
-    /// `DeckPlan::from_netlist` rather than written out a second time.
-    #[test]
-    fn a_pstb_after_harmonic_balance_is_refused_in_the_engines_words() {
-        const CIRCUIT: &str = "periodic\nV1 in 0 SIN(0 1 1Meg)\nL1 in out 1u\nR1 out 0 1k\n";
-        let source = format!("{CIRCUIT}.hb 1Meg\n.pstb probe=L1\n.end\n");
-        let netlist = Netlist::parse(&source).expect("the engine reads the deck");
-        let engine_error = rspice_core::execution::DeckPlan::from_netlist(
-            &netlist,
-            &rspice_core::resource::ResourceLimits::default(),
-        )
-        .expect_err("a harmonic-balance carrier has no monodromy matrix")
-        .to_string();
-        assert!(
-            engine_error.contains("monodromy matrix"),
-            "the engine's own refusal must name the missing object: {engine_error}"
-        );
-
-        let errors = parse_periodic_tasks(&netlist, &source)
-            .expect_err("the Studio refuses the deck the engine refuses");
-        assert!(
-            errors
-                .iter()
-                .any(|error| error.contains("monodromy matrix") && error.contains(".PSS")),
-            "the Studio must answer in the engine's words: {errors:?}"
-        );
-    }
-
     /// The reader's key set is the engine's key set, key for key.
     ///
     /// The two tests above prove the readers agree on whole cards. This proves
@@ -2147,14 +1966,11 @@ endmodule
         const CIRCUIT: &str = "periodic\nV1 in 0 SIN(0 1 1Meg)\nR1 in out 1k\nC1 out 0 1n\n";
         const SEED: &str = ".pss fund=1Meg\n";
         const PXF_BASE: &str = ".pxf dec 10 1k 1Meg input=V1 out=out";
-        const PSTB_BASE: &str = ".pstb probe=l1";
         const PAC_BASE: &str = ".pac dec 10 1k 1Meg input=V1 out=out";
         const PNOISE_BASE: &str = ".pnoise dec 10 1 1Meg out=out";
 
         const PXF_EVERY_KEY: &str = ".pxf dec 10 1k 1Meg input=V1 out=out inputsideband=-1 \
              outsideband=2 maxsideband=4 reltol=1e-4 abstol=1e-14 from=pss";
-        const PSTB_EVERY_KEY: &str = ".pstb probe=l1 maxharm=8 nmults=6 stabilitythreshold=1.5 \
-             detectsubharmonics=no eigentol=1e-9";
         // `MAXSIDEBAND=` is deliberately absent beside the two ends: the card
         // refuses the two spellings together, so "every key" on `.PAC` is
         // every key one line may carry at once.
@@ -2165,13 +1981,12 @@ endmodule
 
         let mut cards = vec![
             PXF_EVERY_KEY.to_owned(),
-            PSTB_EVERY_KEY.to_owned(),
             PAC_EVERY_KEY.to_owned(),
             PNOISE_EVERY_KEY.to_owned(),
         ];
-        // One line per arm of `parse_pac_command`, `parse_pnoise_command`,
-        // `parse_pxf_command` and `parse_pstb_command`. `INPUT=`/`OUT=`/
-        // `PROBE=` are in the bases above because no card defaults them.
+        // One line per arm of `parse_pac_command`, `parse_pnoise_command` and
+        // `parse_pxf_command`. `INPUT=`/`OUT=` are in the bases above because
+        // no card defaults them.
         for (base, key, value) in [
             (PXF_BASE, "inputsideband", "-1"),
             (PXF_BASE, "outsideband", "2"),
@@ -2179,11 +1994,6 @@ endmodule
             (PXF_BASE, "reltol", "1e-4"),
             (PXF_BASE, "abstol", "1e-14"),
             (PXF_BASE, "from", "pss"),
-            (PSTB_BASE, "maxharm", "8"),
-            (PSTB_BASE, "nmults", "6"),
-            (PSTB_BASE, "stabilitythreshold", "1.5"),
-            (PSTB_BASE, "detectsubharmonics", "no"),
-            (PSTB_BASE, "eigentol", "1e-9"),
             (PAC_BASE, "maxsideband", "3"),
             (PAC_BASE, "sidebandmin", "-2"),
             (PAC_BASE, "sidebandmax", "4"),
@@ -2347,52 +2157,5 @@ endmodule
             .expect("the .PAC card is queued");
         assert_eq!(pac.carrier, CarrierSelector::Preceding);
         assert_eq!((pac.sideband_min, pac.sideband_max), (-5, 5));
-    }
-
-    /// A `.PSTB` card the engine's `validate_card` refuses is refused here, in
-    /// the engine's own sentence, before anything is queued.
-    ///
-    /// This reader admitted any threshold above zero. The engine entry
-    /// requires a finite magnitude of at least one, and so do both copies of
-    /// the check in `services::simulation_runner::pstb` — the physical
-    /// boundary is |lambda| = 1, and a threshold below it would call a mode
-    /// sitting exactly on the unit circle unstable. So the Studio queued a run
-    /// its own engine rejects, and the operator learned of it after the solve
-    /// had started rather than when the deck was read.
-    #[test]
-    fn a_sub_unit_stability_threshold_is_refused_before_the_run_is_queued() {
-        const CIRCUIT: &str = "periodic\nV1 in 0 SIN(0 1 1Meg)\nR1 in out 1k\nC1 out 0 1n\n";
-
-        // The engine's parser refuses the card outright, so the reader is
-        // exercised against the deck the engine could not read — which is what
-        // makes it a second line of defence rather than the only one.
-        let refused =
-            format!("{CIRCUIT}.pss fund=1Meg\n.pstb probe=l1 stabilitythreshold=0.5\n.end\n");
-        assert!(
-            Netlist::parse(&refused).is_err(),
-            "the premise of this test is that the engine refuses the card"
-        );
-        let seeded = Netlist::parse(&format!("{CIRCUIT}.pss fund=1Meg\n.end\n"))
-            .expect("the fixture circuit parses");
-        let errors = parse_periodic_tasks(&seeded, &refused)
-            .expect_err("a threshold inside the unit circle is not a stability contract");
-        assert!(
-            errors.iter().any(|error| {
-                error.contains("requires a finite stability threshold of at least one, got 0.5")
-            }),
-            "the refusal must be the engine's own sentence, with the value: {errors:?}"
-        );
-
-        // Unity itself is admissible, at both ends: it is the boundary, not a
-        // value inside it.
-        let boundary =
-            format!("{CIRCUIT}.pss fund=1Meg\n.pstb probe=l1 stabilitythreshold=1\n.end\n");
-        let netlist = Netlist::parse(&boundary).expect("the engine accepts the boundary itself");
-        let tasks = parse_periodic_tasks(&netlist, &boundary).expect("and so does the studio");
-        let pstb = tasks
-            .iter()
-            .find_map(|task| task.spec_options.pstb.as_ref())
-            .expect("the .PSTB card is queued");
-        assert_eq!(pstb.stability_threshold, 1.0);
     }
 }

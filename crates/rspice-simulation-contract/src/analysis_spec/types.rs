@@ -369,8 +369,6 @@ pub enum AnalysisSpec {
     Pnoise,
     /// Periodic transfer function
     Pxf,
-    /// Periodic stability
-    Pstb,
     /// Stability analysis
     Stb {
         probe_node: String,
@@ -699,6 +697,19 @@ pub enum AnalysisSpec {
         compute_nyquist: bool,
         probe_pair: Option<crate::stb_draft::StbProbePair>,
     },
+    /// Stability analysis around the periodic steady state of a `.PSS`,
+    /// `.PSTB` or `.STB FROM=PSS`: the loop broken at the probe for the swept
+    /// frequency, sideband zero, alone, each switch edge moving with the
+    /// loop. Its settings are [`Self::Stb`]'s.
+    Pstb {
+        probe_node: String,
+        start_freq: f64,
+        stop_freq: f64,
+        sweep: FrequencySweep,
+        points_per_decade: usize,
+        compute_nyquist: bool,
+        probe_pair: Option<crate::stb_draft::StbProbePair>,
+    },
 }
 
 impl AnalysisSpec {
@@ -717,6 +728,33 @@ impl AnalysisSpec {
                 compute_nyquist,
                 probe_pair,
             } => Self::Hbstb {
+                probe_node,
+                start_freq,
+                stop_freq,
+                sweep,
+                points_per_decade,
+                compute_nyquist,
+                probe_pair,
+            },
+            other => other,
+        }
+    }
+
+    /// This loop-stability request measured around the periodic steady
+    /// state of the `.PSS` before it rather than the operating point. Any
+    /// other request is returned as it is.
+    #[must_use]
+    pub fn around_periodic_steady_state(self) -> Self {
+        match self {
+            Self::Stb {
+                probe_node,
+                start_freq,
+                stop_freq,
+                sweep,
+                points_per_decade,
+                compute_nyquist,
+                probe_pair,
+            } => Self::Pstb {
                 probe_node,
                 start_freq,
                 stop_freq,

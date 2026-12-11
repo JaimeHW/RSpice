@@ -1331,10 +1331,6 @@ impl ProjectAnalysisResult {
                     self.result_payload.as_ref(),
                     Some(AnalysisResultPayload::PssFloquet { .. })
                 ),
-                AnalysisType::Pstb => matches!(
-                    self.result_payload.as_ref(),
-                    Some(AnalysisResultPayload::Pstb { .. })
-                ),
                 _ => true,
             };
             if !has_required_periodic_payload {
@@ -1583,7 +1579,6 @@ fn analysis_type_key(analysis_type: AnalysisType) -> &'static str {
         AnalysisType::Pac => "Pac",
         AnalysisType::Pnoise => "Pnoise",
         AnalysisType::Pxf => "Pxf",
-        AnalysisType::Pstb => "Pstb",
         AnalysisType::Stb => "Stb",
         AnalysisType::MonteCarlo => "MonteCarlo",
         AnalysisType::Parametric => "Parametric",
@@ -1624,7 +1619,6 @@ fn analysis_type_from_key(key: &str) -> Option<AnalysisType> {
         "Pac" | ".pac" => Some(AnalysisType::Pac),
         "Pnoise" | ".pnoise" => Some(AnalysisType::Pnoise),
         "Pxf" | ".pxf" => Some(AnalysisType::Pxf),
-        "Pstb" | ".pstb" => Some(AnalysisType::Pstb),
         "Stb" | ".stb" => Some(AnalysisType::Stb),
         "MonteCarlo" | ".mc" => Some(AnalysisType::MonteCarlo),
         "Parametric" | ".step" => Some(AnalysisType::Parametric),
