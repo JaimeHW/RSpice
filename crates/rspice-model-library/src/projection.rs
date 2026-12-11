@@ -269,10 +269,11 @@ impl ModelLibrary {
         if self.top_level_models.is_empty()
             && self.section_models.values().all(HashMap::is_empty)
             && self.subcircuits.is_empty()
+            && !sets_parameters(result)
             && !has_authenticated_veriloga_sources(result)?
         {
             return Err(format!(
-                "Model library '{}' contains no supported device models, addressable subcircuits or authenticated Verilog-A/AMS sources",
+                "Model library '{}' contains no supported device models, parameters, addressable subcircuits or authenticated Verilog-A/AMS sources",
                 diagnostic_name
             ));
         }
@@ -357,6 +358,19 @@ fn insert_parsed_subcircuits(
         }
         library.subcircuits.insert(key, interface);
     }
+}
+
+/// Whether the sources a parse read set a parameter: a file of a foundry's
+/// switches and corner values, which the files of its cards read, is a
+/// library a run reads for its parameters alone.
+fn sets_parameters(result: &rspice_core_netlist::library::LibParseResult) -> bool {
+    result.resolved_sources.iter().any(|source| {
+        source.content.lines().any(|line| {
+            line.split_whitespace()
+                .next()
+                .is_some_and(|word| word.eq_ignore_ascii_case(".param"))
+        })
+    })
 }
 
 /// Recognize HDL imports through the parser's captured resolution edges.

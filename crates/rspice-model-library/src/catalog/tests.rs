@@ -20,6 +20,31 @@ fn captured_parse(root: &Path, source: &str) -> LibParseResult {
     parsed
 }
 
+/// A file of parameters alone, the switches a foundry's cards read, is a
+/// library a run reads; a file that defines nothing is still refused.
+#[test]
+fn a_file_of_parameters_alone_is_a_library() {
+    let limits = ImportLimits {
+        max_total_bytes: 4096,
+    };
+    let mut catalog = ModelCatalog::default();
+    let switches = Path::new("/kit/design.ngspice");
+    let parsed = captured_parse(
+        switches,
+        "* switches\n.param\n+ sw_stat_global = 1\n+ fnoicor = 0\n",
+    );
+    let name = catalog
+        .import_external_library(switches, parsed, None, limits, |_| panic!("no HDL root"))
+        .expect("a file of parameters is a library");
+    assert_eq!(name, "design");
+    let notes = Path::new("/kit/notes.lib");
+    let parsed = captured_parse(notes, "* nothing but a comment\n");
+    let refused = catalog
+        .import_external_library(notes, parsed, None, limits, |_| panic!("no HDL root"))
+        .expect_err("a file that defines nothing is refused");
+    assert!(refused.contains("contains no supported"), "{refused}");
+}
+
 #[test]
 fn external_refresh_keeps_the_catalog_on_projection_limits_or_name_failure() {
     let root = Path::new("/models/owned.lib");
