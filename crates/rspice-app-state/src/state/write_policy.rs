@@ -144,27 +144,38 @@ impl LocalSafeModeState {
     }
 
     /// Why the project is read-only, as a greyed command's reason gives it:
-    /// [`Self::read_only_reason`] without the folder, the window or the time,
-    /// so it can be said before the press.
-    pub const fn read_only_summary(&self) -> Option<&'static str> {
+    /// a clause naming the folder that cannot be written, or the window that
+    /// holds the project and since when, as [`Self::read_only_reason`] names
+    /// them, so the greyed command says what the press said.
+    pub fn read_only_summary(&self) -> Option<String> {
         if self.safe_mode_read_only() {
-            return Some("safe mode opened this project read-only");
+            return Some("safe mode opened this project read-only".to_owned());
         }
-        match &self.opened_read_only {
-            None => None,
-            Some(OpenedReadOnly::FolderNotWritable { .. }) => {
-                Some("the project is open read-only because its folder cannot be written")
-            }
-            Some(OpenedReadOnly::FileReadOnly) => {
-                Some("the project is open read-only because its file is marked read-only")
-            }
-            Some(OpenedReadOnly::OpenElsewhere { .. }) if cfg!(target_arch = "wasm32") => Some(
-                "the project is open read-only because another tab of this browser has it open",
+        Some(match self.opened_read_only.as_ref()? {
+            OpenedReadOnly::FolderNotWritable { folder } => format!(
+                "the project is open read-only because its folder \u{201c}{}\u{201d} cannot be \
+                 written",
+                folder.display()
             ),
-            Some(OpenedReadOnly::OpenElsewhere { .. }) => {
-                Some("the project is open read-only because another RSpice window has it open")
+            OpenedReadOnly::FileReadOnly => {
+                "the project is open read-only because its file is marked read-only".to_owned()
             }
-        }
+            OpenedReadOnly::OpenElsewhere {
+                holder: Some(holder),
+            } => format!(
+                "the project is open read-only because {} has had it open since {}",
+                holder.display_name(),
+                crate::time_compat::local_stamp(holder.since_unix_ms)
+            ),
+            OpenedReadOnly::OpenElsewhere { holder: None } if cfg!(target_arch = "wasm32") => {
+                "the project is open read-only because another tab of this browser has it open"
+                    .to_owned()
+            }
+            OpenedReadOnly::OpenElsewhere { holder: None } => {
+                "the project is open read-only because another RSpice window has it open"
+                    .to_owned()
+            }
+        })
     }
 }
 

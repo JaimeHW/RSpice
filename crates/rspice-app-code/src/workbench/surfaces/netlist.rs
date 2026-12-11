@@ -412,8 +412,11 @@ pub fn show_prepared(ui: &mut Ui, cx: &mut Cx<'_, SourceFeature>) {
                     cx.model,
                     &cx.state.netlist,
                     !cx.platform.project_lifecycle.is_open(),
+                    messages,
                 )
-                .map(crate::workbench::chrome::title_bar::menu_entries::reason_sentence);
+                .map(|reason| {
+                    crate::workbench::chrome::title_bar::menu_entries::reason_sentence(&reason)
+                });
                 let refusal = refusal.as_deref();
                 let open_deck = messages.text(MessageId::NetlistOpenDeck);
                 empty_state_with_actions(

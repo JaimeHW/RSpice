@@ -676,16 +676,18 @@ impl AppState {
     }
 
     /// Why no deck can be opened now: a run in progress, or a project open
-    /// read-only that the deck would be added to.
+    /// read-only that the deck would be added to, naming the folder or the
+    /// window that keeps it so, as the greyed deck commands name it.
     fn deck_open_refusal(&self, new_project: bool) -> Option<String> {
-        let refusal = if self.model.simulation.execution.has_active_execution() {
-            MessageId::NetlistDeckOpenWhileRunning
-        } else if !new_project && self.model.safe_mode.project_read_only() {
-            MessageId::NetlistDeckAddReadOnly
-        } else {
+        let messages = self.workbench.messages();
+        if self.model.simulation.execution.has_active_execution() {
+            return Some(messages.text(MessageId::NetlistDeckOpenWhileRunning));
+        }
+        if new_project {
             return None;
-        };
-        Some(self.workbench.messages().text(refusal))
+        }
+        let reason = self.model.safe_mode.read_only_summary()?;
+        Some(messages.format(MessageId::NetlistDeckAddReadOnly, &[("reason", &reason)]))
     }
 
     /// Open the deck file at `path`, in a new project around it when

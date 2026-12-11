@@ -196,24 +196,40 @@ fn run_deck_readable(reads: &Reads<'_, SourceFeature>) -> bool {
 
 /// Why no deck can be opened or added now, as the shell's deck transactions
 /// refuse one: a run in progress, a project open read-only that the deck
-/// would be added to (none when `new_project` makes one for it), or a deck
-/// open with edits it would put away. `None` when one can.
+/// would be added to (none when `new_project` makes one for it), naming the
+/// folder or the window that keeps it so, or a deck open with edits it would
+/// put away, naming the file to save. `None` when one can.
 pub(crate) fn deck_open_refusal(
     model: &crate::workbench::app_state::Model,
     netlist: &crate::workbench::documents::netlist_document::NetlistDocumentState,
     new_project: bool,
-) -> Option<&'static str> {
+    messages: crate::workbench::MessageCatalog,
+) -> Option<std::borrow::Cow<'static, str>> {
+    use std::borrow::Cow;
     if model.simulation.execution.has_active_execution() {
-        return Some("a run is in progress");
+        return Some(Cow::Borrowed("a run is in progress"));
     }
     if !new_project && let Some(reason) = model.safe_mode.read_only_summary() {
-        return Some(reason);
+        return Some(Cow::Owned(reason));
     }
     netlist
         .open_deck
         .as_ref()
         .and_then(crate::workbench::documents::deck_files::OpenDeck::unsaved)
-        .map(|_| "the open deck has unsaved changes; save it before opening another")
+        .map(|unsaved| {
+            Cow::Owned(crate::workbench::documents::deck_files::save_first(
+                messages, unsaved,
+            ))
+        })
+}
+
+/// A command greyed for `reason`: a fixed clause as it is, and one that names
+/// a file, a folder or a window as a sentence built at run time.
+fn refused(reason: std::borrow::Cow<'static, str>) -> CommandAvailability {
+    match reason {
+        std::borrow::Cow::Borrowed(reason) => CommandAvailability::Disabled(reason),
+        std::borrow::Cow::Owned(reason) => CommandAvailability::refused(reason),
+    }
 }
 
 /// The dialog steps the feature draws, under the keys the shell's dialog
@@ -321,6 +337,7 @@ impl CommandSet for SourceCommand {
     fn availability(self, reads: &Reads<'_, SourceFeature>) -> CommandAvailability {
         let model = reads.model;
         let code = &reads.state.source_editing;
+        let messages = reads.wb.messages();
         let (enabled, reason) = match self {
             Self::NewVerilogADevice => (
                 new_veriloga_device_available_in(model),
@@ -330,8 +347,8 @@ impl CommandSet for SourceCommand {
             // could not be opened.
             Self::OpenNetlist | Self::NewDeck => {
                 let new_project = !reads.platform.project_lifecycle.is_open();
-                match deck_open_refusal(model, &reads.state.netlist, new_project) {
-                    Some(reason) => (false, reason),
+                match deck_open_refusal(model, &reads.state.netlist, new_project, messages) {
+                    Some(reason) => return refused(reason),
                     None => (true, UNAVAILABLE),
                 }
             }
@@ -344,8 +361,8 @@ impl CommandSet for SourceCommand {
                 },
             ),
             Self::SaveNetlistAsDeck => {
-                match deck_open_refusal(model, &reads.state.netlist, false) {
-                    Some(reason) => (false, reason),
+                match deck_open_refusal(model, &reads.state.netlist, false, messages) {
+                    Some(reason) => return refused(reason),
                     None => (
                         !model.netlist_artifacts.generated_source.trim().is_empty(),
                         "the netlist has not been generated",

@@ -972,7 +972,7 @@ define_messages! {
     NetlistCreatedDeck => "Created deck {name}.",
     NetlistOpenedDeck => "Opened deck {name}.",
     NetlistDeckOpenWhileRunning => "A deck cannot be opened while a simulation is running.",
-    NetlistDeckAddReadOnly => "A deck cannot be added: the project is open read-only.",
+    NetlistDeckAddReadOnly => "A deck cannot be added: {reason}.",
     NetlistFileNotAddedTitle => "File not added",
     NetlistDecksNotImportedTitle => "Decks not imported",
     NetlistDeckNotExportedTitle => "Deck not exported",

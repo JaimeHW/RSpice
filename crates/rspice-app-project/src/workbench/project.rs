@@ -16,6 +16,8 @@ mod read_only_notice;
 pub mod workspace_state;
 
 pub use dependency_status::{DependencyKind, DependencyLibrary};
+use std::borrow::Cow;
+
 use rspice_app_state::veriloga_library::builtin_veriloga_model;
 
 use crate::state::ViewType;
@@ -496,25 +498,37 @@ fn project_has_unsaved_changes(reads: &Reads<'_, ProjectFeature>) -> bool {
 /// browser's, is refused before anything is written, or `None` when it is
 /// not: a live session's mirror is never saved in place, and a project open
 /// read-only is not written.
-fn in_place_save_refusal(model: &Model) -> Option<&'static str> {
+fn in_place_save_refusal(model: &Model) -> Option<Cow<'static, str>> {
     crate::workbench::workflows::project_workflow::live_mirror_save_block(model, false)
-        .or_else(|| model.safe_mode.read_only_summary())
+        .map(Cow::Borrowed)
+        .or_else(|| model.safe_mode.read_only_summary().map(Cow::Owned))
 }
 
 /// Why a save to a file the reader picks is refused before the picker
 /// opens, or `None` when it is not: a mirror whose session allows no copy,
 /// or safe mode, which writes nothing. A project another window holds is
 /// kept by saving it somewhere else.
-fn copy_save_refusal(model: &Model) -> Option<&'static str> {
-    crate::workbench::workflows::project_workflow::live_mirror_save_block(model, true).or_else(
-        || {
+fn copy_save_refusal(model: &Model) -> Option<Cow<'static, str>> {
+    crate::workbench::workflows::project_workflow::live_mirror_save_block(model, true)
+        .map(Cow::Borrowed)
+        .or_else(|| {
             model
                 .safe_mode
                 .safe_mode_read_only()
                 .then(|| model.safe_mode.read_only_summary())
                 .flatten()
-        },
-    )
+                .map(Cow::Owned)
+        })
+}
+
+/// A command greyed for `reason`: a fixed clause as it is, and one that names
+/// the folder or the window that keeps the project read-only as a sentence
+/// built at run time.
+fn refused(reason: Cow<'static, str>) -> CommandAvailability {
+    match reason {
+        Cow::Borrowed(reason) => CommandAvailability::Disabled(reason),
+        Cow::Owned(reason) => CommandAvailability::refused(reason),
+    }
 }
 
 /// Whether a pack of the project is being written or opened.
@@ -531,7 +545,7 @@ const fn pack_in_progress(_platform: &PlatformState) -> bool {
 
 /// Why Create symbol cannot make a symbol for the cell of the schematic in
 /// front, or `None` when it can, or when the cell has a symbol to open.
-fn create_symbol_refusal(model: &Model) -> Option<&'static str> {
+fn create_symbol_refusal(model: &Model) -> Option<Cow<'static, str>> {
     let drawing = model.workspace.content.active_schematic_reference();
     if existing_symbol_view(model, &drawing.library, &drawing.cell).is_some() {
         return None;
@@ -541,9 +555,11 @@ fn create_symbol_refusal(model: &Model) -> Option<&'static str> {
         .get_library(&drawing.library)
         .is_some_and(|library| library.read_only)
     {
-        return Some("the cell's library is read-only, so no symbol can be made for it");
+        return Some(Cow::Borrowed(
+            "the cell's library is read-only, so no symbol can be made for it",
+        ));
     }
-    model.safe_mode.read_only_summary()
+    model.safe_mode.read_only_summary().map(Cow::Owned)
 }
 
 impl CommandSet for ProjectCommand {
@@ -573,14 +589,16 @@ impl CommandSet for ProjectCommand {
             // On the Netlist page Save may write the deck file shown there,
             // which a project kept read-only does not keep from being written.
             Self::Save => match in_place_save_refusal(reads.model) {
-                Some(reason) if reads.wb.workspace != Workspace::Netlist => (false, reason),
+                Some(reason) if reads.wb.workspace != Workspace::Netlist => {
+                    return refused(reason);
+                }
                 _ => (true, ""),
             },
             Self::SaveAs | Self::SaveCopy | Self::CloseProject if !open => {
                 (false, "no project is open")
             }
             Self::SaveAs | Self::SaveCopy => match copy_save_refusal(reads.model) {
-                Some(reason) => (false, reason),
+                Some(reason) => return refused(reason),
                 None => (true, ""),
             },
             Self::CloseProject => (true, ""),
@@ -597,7 +615,7 @@ impl CommandSet for ProjectCommand {
             ),
             Self::SaveAll if !open => (false, "no project is open"),
             Self::SaveAll => match in_place_save_refusal(reads.model) {
-                Some(reason) => (false, reason),
+                Some(reason) => return refused(reason),
                 None => (
                     project_has_unsaved_changes(reads),
                     "no unsaved project changes",
@@ -618,7 +636,7 @@ impl CommandSet for ProjectCommand {
             }
             // A cell that has a symbol opens it, wherever its library is.
             Self::CreateSymbol => match create_symbol_refusal(reads.model) {
-                Some(reason) => (false, reason),
+                Some(reason) => return refused(reason),
                 None => (true, ""),
             },
             Self::Properties => (open, "open a project"),
