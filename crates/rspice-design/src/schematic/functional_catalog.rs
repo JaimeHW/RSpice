@@ -1561,6 +1561,50 @@ mod tests {
     use super::*;
     use rspice_core_netlist::netlist::{lexer::parse_spice_value_complete, parse_netlist};
 
+    /// The shelf draws each part from its descriptor; the engine runs the
+    /// library's subcircuit. Each pin, in order, is the subcircuit's port of
+    /// that place, by the port's name or by the name the part's heading lists
+    /// it under (`IN+` for `INP`).
+    #[test]
+    fn every_descriptors_pins_are_its_library_parts_ports_in_order() {
+        for descriptor in functional_parts() {
+            let part = rspice_core_netlist::netlist::functional_library()
+                .iter()
+                .find(|part| part.name.eq_ignore_ascii_case(descriptor.subcircuit))
+                .unwrap_or_else(|| panic!("{} is not in the library", descriptor.display_name));
+            let listed = part.about.find("Pins:").map(|at| {
+                part.about[at + "Pins:".len()..]
+                    .split_once('.')
+                    .map_or(&part.about[at + "Pins:".len()..], |(pins, _)| pins)
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+            });
+            let pins = descriptor
+                .pins
+                .iter()
+                .map(|pin| pin.name)
+                .collect::<Vec<_>>();
+            assert_eq!(
+                pins.len(),
+                part.ports.len(),
+                "{} draws {pins:?}; the library's {} has ports {:?}",
+                descriptor.display_name,
+                part.name,
+                part.ports
+            );
+            for (index, (pin, port)) in pins.iter().zip(&part.ports).enumerate() {
+                let heading = listed.as_ref().and_then(|listed| listed.get(index));
+                assert!(
+                    pin.eq_ignore_ascii_case(port)
+                        || heading.is_some_and(|name| name.eq_ignore_ascii_case(pin)),
+                    "{} pin {index} is {pin}; the library's {} has {port} there",
+                    descriptor.display_name,
+                    part.name
+                );
+            }
+        }
+    }
+
     #[test]
     fn every_part_is_a_library_subcircuit_whose_parameters_are_its_sheet() {
         let library =
