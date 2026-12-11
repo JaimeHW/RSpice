@@ -539,6 +539,9 @@ fn an_edit_after_the_check_refuses_the_dispatch() {
         "the refusal prepares nothing: {prepared:?}"
     );
     assert_refused_for(&app, "the design");
+    let notices = app.state.model.notices.take();
+    assert_eq!(notices.len(), 1, "one notice says the run did not start");
+    assert_eq!(notices[0].title, "Run did not start");
 }
 
 /// A change to either library after the check refuses the dispatch: the

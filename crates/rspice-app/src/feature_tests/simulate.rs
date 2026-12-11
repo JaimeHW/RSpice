@@ -35,6 +35,7 @@ mod plan_removal;
 mod press_sweep;
 mod qpsp_port_noise;
 mod receipt_log;
+mod refusals;
 mod run_config_chip;
 mod run_host;
 mod run_set;

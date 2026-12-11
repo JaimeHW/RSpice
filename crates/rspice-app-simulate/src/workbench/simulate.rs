@@ -146,9 +146,10 @@ impl CommandSet for SimulateCommand {
         self.declared_spec()
     }
 
-    /// An unrunnable plan leaves Run enabled on purpose, so the run says why
-    /// it cannot start; Run is grey only while one runs. Stop is enabled
-    /// while a check or a run can take it, and names why not otherwise.
+    /// Run is grey while its run mode will not run, in the run chip's words,
+    /// while an optimization would start behind a run, and while the run it
+    /// started waits; its key still says why. Stop is enabled while a check
+    /// or a run can take it, and names why not otherwise.
     /// Preflight waits for the decks of the last check. The analysis
     /// catalogue edits the plan catalog through the active plan's
     /// stable identity, so a project whose plan never migrated to it has
