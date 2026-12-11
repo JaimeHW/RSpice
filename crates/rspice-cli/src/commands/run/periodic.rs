@@ -87,8 +87,10 @@ pub(super) fn run_pac_card(ctx: &RunContext<'_>, card: &PacCard) -> Result<(), C
 
     if !ctx.quiet {
         crate::console::line(format_args!(
-            "✓ PAC converged in {} iterations (residual {:.3e})",
-            result.result.iterations, result.result.residual
+            "✓ PAC complete: {} frequencies, sidebands {} to {}",
+            result.result.frequencies.len(),
+            card.sideband_min,
+            card.sideband_max
         ))?;
     }
     let Some(path) = &artifact.path else {
