@@ -1234,6 +1234,32 @@ fn validate_marker_placement(placement: &MarkerPlacement<'_>) -> Result<(), &'st
     Ok(())
 }
 
+/// Why a marker was not placed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MarkerRefusal {
+    /// Where it was asked for cannot hold it, for the reason given: the
+    /// caller says it where the reader asked.
+    Refused(String),
+    /// The view could not keep it; the failure has been reported.
+    Failed,
+}
+
+/// Place a marker as [`try_place_marker`] does, saying on the status line
+/// why when it cannot.
+pub fn place_marker(
+    state: &mut ResultsParts<'_>,
+    placement: MarkerPlacement<'_>,
+) -> Option<MarkerSelector> {
+    match try_place_marker(state, placement) {
+        Ok(selector) => Some(selector),
+        Err(MarkerRefusal::Refused(reason)) => {
+            state.prompt(reason);
+            None
+        }
+        Err(MarkerRefusal::Failed) => None,
+    }
+}
+
 /// Place a marker on the view that keeps the strip being drawn: the saved
 /// document's pane, or the working view's pane for the strip's analysis.
 ///
@@ -1242,13 +1268,14 @@ fn validate_marker_placement(placement: &MarkerPlacement<'_>) -> Result<(), &'st
 /// clicked signal; a click on something the view does not plot as a trace of
 /// its own (an expression, or a trace another document draws) places nothing
 /// and says why, rather than keeping the marker somewhere the view does not.
-pub fn place_marker(
+pub fn try_place_marker(
     state: &mut ResultsParts<'_>,
     placement: MarkerPlacement<'_>,
-) -> Option<MarkerSelector> {
+) -> Result<MarkerSelector, MarkerRefusal> {
     if let Err(error) = validate_marker_placement(&placement) {
-        state.prompt(format!("Could not place marker: {error}"));
-        return None;
+        return Err(MarkerRefusal::Refused(format!(
+            "Could not place marker: {error}"
+        )));
     }
     let retained_x = placement.retained_x();
     let MarkerPlacement {
@@ -1259,10 +1286,9 @@ pub fn place_marker(
         ..
     } = placement;
     let Some(context) = state.results.session.pane_for(analysis) else {
-        state.prompt(format!(
+        return Err(MarkerRefusal::Refused(format!(
             "No view keeps this strip, so the marker on '{trace_name}' was not placed."
-        ));
-        return None;
+        )));
     };
     let retained = state
         .model
@@ -1286,10 +1312,9 @@ pub fn place_marker(
             Some((document.revision(), trace.id, at))
         });
     let Some((revision, trace_id, at)) = retained else {
-        state.prompt(format!(
+        return Err(MarkerRefusal::Refused(format!(
             "'{trace_name}' is not a trace this view keeps, so the marker was not placed."
-        ));
-        return None;
+        )));
     };
 
     let receipt = match view_edits::apply(
@@ -1310,8 +1335,8 @@ pub fn place_marker(
     ) {
         Ok(receipt) => receipt,
         Err(error) => {
-            state.prompt(format!("Could not place marker: {error}"));
-            return None;
+            state.report_failure("Marker not placed", error.to_string());
+            return Err(MarkerRefusal::Failed);
         }
     };
     let marker_id = receipt
@@ -1320,7 +1345,8 @@ pub fn place_marker(
         .find_map(|entity| match entity {
             crate::results::visualization_document::EntityRef::Marker(id) => Some(id),
             _ => None,
-        })?;
+        })
+        .ok_or(MarkerRefusal::Failed)?;
     // The overlay is rebuilt by the next projection, but the marker has to be
     // on screen and addressable in the frame the reader placed it.
     state.results.session.document_markers.push(DocumentMarker {
@@ -1334,7 +1360,7 @@ pub fn place_marker(
         kind: MarkerKind::default(),
         note: String::new(),
     });
-    Some(MarkerSelector {
+    Ok(MarkerSelector {
         document_id: context.document_id,
         pane_id: context.pane_id,
         marker_id,
@@ -1367,7 +1393,7 @@ pub fn remove_marker(state: &mut ResultsParts<'_>, selector: MarkerSelector) {
             ),
         ],
     ) {
-        state.prompt(format!("Could not remove the marker: {error}"));
+        state.report_failure("Marker not removed", error.to_string());
         return;
     }
     state
@@ -1436,7 +1462,7 @@ pub fn move_marker(
             },
         ],
     ) {
-        state.prompt(format!("Could not move the marker: {error}"));
+        state.report_failure("Marker not moved", error.to_string());
         return;
     }
     // The overlay follows in the frame the reader moved it.
@@ -2068,6 +2094,9 @@ pub struct ResultsState {
     /// Whether an expression read since the last Waves frame has a job still
     /// out, so another frame is due to land it. Transient.
     pub(crate) expression_frame_due: bool,
+    /// Why a key, a click or a cursor step on the plot did nothing, until the
+    /// stack next draws and says it beside its place. Transient.
+    pub(crate) pointer_refusal: Option<waves::pointer::RaisedRefusal>,
     /// The run whose attributed failure sites are currently marked on the
     /// drawing, if any.
     ///

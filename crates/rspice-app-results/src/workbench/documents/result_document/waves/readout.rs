@@ -225,7 +225,7 @@ pub(super) fn add_offset_marker(
             by: rspice_results::result_presentation::CrossingLevel(-3.0),
         });
     if let Err(error) = super::super::commit_marker_edit(state, selector, "", kind) {
-        state.prompt(format!("Could not make the offset marker: {error}"));
+        state.report_failure("Offset marker not made", error);
         return None;
     }
     super::marker_dialog::open(state, selector);
@@ -382,7 +382,7 @@ fn add_marker(
             "",
             super::super::MarkerKind::Vertical,
         ) {
-            state.prompt(format!("Could not make the marker vertical: {error}"));
+            state.report_failure("Marker not made vertical", error);
         }
     } else {
         super::marker_dialog::open(state, selector);

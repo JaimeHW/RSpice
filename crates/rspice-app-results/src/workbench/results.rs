@@ -512,7 +512,10 @@ fn copy_cursor_readout(cx: &mut Cx<'_, ResultsFeature>) {
 fn jump(cx: &mut Cx<'_, ResultsFeature>, to: CursorJump) {
     let mut parts = results_parts(cx);
     if let Err(refusal) = jump_cursor(&mut parts, &rspice_ui_kit::tokens::Tokens::default(), to) {
-        parts.prompt(format!("{refusal}."));
+        crate::workbench::documents::result_document::waves::pointer::refuse_at_cursor(
+            &mut parts,
+            format!("{refusal}."),
+        );
     }
 }
 
@@ -852,10 +855,19 @@ impl CommandSet for ResultsCommand {
                         CommandAvailability::Disabled,
                     )
             }
-            Self::MarkerAtCursor => available_or(
-                plot_in_reach(workbench) && state.results.session.cursors.a.is_some(),
-                "place cursor A on a waveform in Results",
-            ),
+            Self::MarkerAtCursor => {
+                if !(plot_in_reach(workbench) && state.results.session.cursors.a.is_some()) {
+                    CommandAvailability::Disabled("place cursor A on a waveform in Results")
+                } else if let Some(reason) =
+                    crate::workbench::documents::result_document::waves::marker_at_cursor_a_refusal(
+                        state,
+                    )
+                {
+                    CommandAvailability::Disabled(reason)
+                } else {
+                    CommandAvailability::Available
+                }
+            }
             Self::FitYToVisibleX => available_or(
                 plot_in_reach(workbench) && zoom_gesture_available(state),
                 "open a waveform sheet in Results",

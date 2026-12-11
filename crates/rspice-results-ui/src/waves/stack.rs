@@ -901,6 +901,65 @@ pub(crate) fn last_strip_area(ctx: &egui::Context) -> Option<egui::Rect> {
     ctx.data(|data| data.get_temp(strip_area_id()))
 }
 
+/// One pane as the pass drew it: where its plot stood and the X window it
+/// showed, so a place on its strip can be found on the screen.
+#[derive(Debug, Clone)]
+struct PaneFrame {
+    analysis: AnalysisPresentationKey,
+    unit: String,
+    plot: egui::Rect,
+    x: (f64, f64),
+    x_scale: XScale,
+}
+
+fn pane_frames_id() -> egui::Id {
+    egui::Id::new("rspice.results.pane-frames")
+}
+
+/// Keep where `frame`'s pane was drawn this pass, in place of where it was
+/// drawn before.
+fn note_pane_frame(ctx: &egui::Context, frame: PaneFrame) {
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data_mut(|data| {
+        let frames = data.get_temp_mut_or_default::<(u64, Vec<PaneFrame>)>(pane_frames_id());
+        if frames.0 != pass {
+            *frames = (pass, Vec::new());
+        }
+        frames
+            .1
+            .retain(|held| held.analysis != frame.analysis || held.unit != frame.unit);
+        frames.1.push(frame);
+    });
+}
+
+/// Where `x` on the strip of `analysis` stands on the screen, as the last
+/// pass that drew the strip drew it: half way down the pane of `unit` when
+/// that pane was drawn, else the strip's first pane. A place the window
+/// does not show, or a strip not drawn, has none.
+#[must_use]
+pub fn strip_point(
+    ctx: &egui::Context,
+    analysis: AnalysisPresentationKey,
+    unit: Option<&str>,
+    x: f64,
+) -> Option<egui::Pos2> {
+    ctx.data(|data| {
+        let (_, frames) = data.get_temp::<(u64, Vec<PaneFrame>)>(pane_frames_id())?;
+        let mut strip = frames.iter().filter(|frame| frame.analysis == analysis);
+        let frame = unit
+            .and_then(|unit| strip.clone().find(|frame| frame.unit == unit))
+            .or_else(|| strip.next())?;
+        let along = frame.x_scale.normalize(x, frame.x.0, frame.x.1);
+        if !(0.0..=1.0).contains(&along) {
+            return None;
+        }
+        Some(egui::pos2(
+            frame.plot.left() + along as f32 * frame.plot.width(),
+            frame.plot.center().y,
+        ))
+    })
+}
+
 pub fn show(
     ui: &mut Ui,
     host: &mut impl StackHost,
@@ -2726,6 +2785,16 @@ fn show_unit_pane(
     };
     super::axes::note_room(ui.ctx(), model.analysis_key, room);
     let secondary_views = axes_response.ranges;
+    note_pane_frame(
+        ui.ctx(),
+        PaneFrame {
+            analysis: model.analysis_key,
+            unit: pane.unit.to_owned(),
+            plot: response.plot_rect,
+            x: response.axes.0,
+            x_scale: response.scales.0,
+        },
+    );
     if let Some(hover) = &drawn.hover {
         host.session_mut().plot_pointer = Some(crate::session::PlotPointer {
             analysis: model.analysis_key,

@@ -122,8 +122,12 @@ impl StackHost for WaveStackHost<'_, '_> {
             x,
             samples: &trace.x,
         };
-        if let Some(selector) = super::super::place_marker(self.0, placement) {
-            marker_dialog::open(self.0, selector);
+        match super::super::try_place_marker(self.0, placement) {
+            Ok(selector) => marker_dialog::open(self.0, selector),
+            Err(super::super::MarkerRefusal::Refused(reason)) => {
+                super::pointer::refuse_at_pointer(self.0, reason);
+            }
+            Err(super::super::MarkerRefusal::Failed) => {}
         }
     }
     fn note_sample_reads(&mut self, overview: usize, extrema: usize) {
@@ -131,7 +135,7 @@ impl StackHost for WaveStackHost<'_, '_> {
         frame_work::note_samples(FrameSampleRead::TraceExtremes, extrema);
     }
     fn refuse(&mut self, reason: String) {
-        self.0.prompt(reason);
+        super::pointer::refuse_at_pointer(self.0, reason);
     }
     fn offers_notes(&self, model: &StripModel) -> bool {
         self.0

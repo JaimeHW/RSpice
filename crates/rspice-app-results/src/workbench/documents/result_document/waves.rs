@@ -432,6 +432,15 @@ fn cursor_marker_target(
     })
 }
 
+/// Why no marker can be placed at cursor A, as the strips were last built:
+/// `None` when it can, or before any strip was built.
+pub(crate) fn marker_at_cursor_a_refusal(state: ResultsReads<'_>) -> Option<&'static str> {
+    let models = state.results.models.last_built()?;
+    cursor_marker_target(state, models)
+        .is_none()
+        .then_some("there is no visible trace under cursor A to mark")
+}
+
 pub(super) fn marker_at_cursor_a_available(state: &mut ResultsParts<'_>, t: &Tokens) -> bool {
     let presentation = state.results_reads().presentation_policy();
     let models = cached_models(
@@ -565,6 +574,8 @@ fn show_strips(ui: &mut Ui, state: &mut ResultsParts<'_>, stack: Stack) {
         &t,
     );
     if models.is_empty() {
+        // A refusal raised over strips no longer drawn has no place to stand.
+        state.results.pointer_refusal = None;
         if state.model.simulation.active_run().is_none() {
             let shortcut = state.model.preferences.shortcuts().resolved_label(
                 state.commands,
@@ -592,6 +603,7 @@ fn show_strips(ui: &mut Ui, state: &mut ResultsParts<'_>, stack: Stack) {
             .filter(|analysis| models.iter().any(|model| model.analysis_key == *analysis))
             .or_else(|| models.first().map(|model| model.analysis_key)),
     };
+    let zone = ui.available_rect_before_wrap();
     rspice_results_ui::waves::stack::show(
         ui,
         &mut stack_host::WaveStackHost(state),
@@ -608,6 +620,7 @@ fn show_strips(ui: &mut Ui, state: &mut ResultsParts<'_>, stack: Stack) {
     if rspice_results_ui::waves::cursor_table::snap_cursors(&mut state.results.session, &models) {
         ui.ctx().request_repaint();
     }
+    pointer::show_refusal(ui, state, &models, zone);
     // An expression evaluated off the frame lands on a frame after it is in.
     if std::mem::take(&mut state.results.expression_frame_due) {
         ui.ctx()

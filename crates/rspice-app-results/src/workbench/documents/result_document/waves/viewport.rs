@@ -679,7 +679,7 @@ pub(crate) fn poll_cursor_jump(state: &mut ResultsParts<'_>, tokens: &Tokens) ->
         return false;
     };
     if let Err(refusal) = land_answered_jump(state, tokens, pending) {
-        state.prompt(format!("{refusal}."));
+        super::pointer::refuse_at_cursor(state, format!("{refusal}."));
     }
     false
 }
