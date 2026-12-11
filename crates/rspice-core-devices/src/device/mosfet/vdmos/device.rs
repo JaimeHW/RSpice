@@ -31,6 +31,9 @@ pub struct VdmosNoiseOperatingPoint {
     pub drain_resistor: Option<(NodeId, NodeId, Value)>,
     /// `(pos, neg, RS)` of the series source resistor, when it is a branch.
     pub source_resistor: Option<(NodeId, NodeId, Value)>,
+    /// `(gate, internal gate, RG)` of the series gate resistor, when it is a
+    /// branch.
+    pub gate_resistor: Option<(NodeId, NodeId, Value)>,
     /// The channel's internal drain and source.
     pub channel: (NodeId, NodeId),
     /// Channel transconductance at the bias, the multiplicity included.
@@ -1627,6 +1630,11 @@ impl Vdmos {
                 self.source,
                 source_prime,
                 self.rs,
+            )),
+            gate_resistor: self.gate_resistance_enabled().then_some((
+                self.gate,
+                self.gate_prime(),
+                self.rg,
             )),
             channel: (drain_prime, source_prime),
             transconductance,
@@ -4270,6 +4278,7 @@ mod tests {
             );
 
             let noise = vdmos.noise_operating_point(&voltages);
+            assert_eq!(noise.gate_resistor, Some((2, 4, 3.0)));
             let channel_gm = |vg: Value| vdmos.linearized_operating_point(vg, 10.0 * p, 0.0).2;
             assert_eq!(noise.transconductance, channel_gm(4.5 * p));
             assert_ne!(noise.transconductance, channel_gm(5.0 * p));
@@ -4291,6 +4300,12 @@ mod tests {
             let mut stamps = EntryStamper::default();
             vdmos.stamp_nonlinear(&[10.0, 5.0, 0.0], &mut stamps, &mut []);
             assert_eq!(stamps.at(2, 2), 0.0);
+            assert!(
+                vdmos
+                    .noise_operating_point(&[10.0, 5.0, 0.0])
+                    .gate_resistor
+                    .is_none()
+            );
         }
     }
 

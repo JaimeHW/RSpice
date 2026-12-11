@@ -3047,3 +3047,55 @@ fn rg_is_the_real_part_of_a_vdmos_gate_input_impedance() {
         );
     }
 }
+
+#[test]
+fn rg_adds_its_thermal_noise_as_qspice_and_ltspice_do() {
+    // A common-source stage biased just above threshold, RG = 100 Ω. QSPICE
+    // at 1 kHz: V(onoise) = 1.02191e-7 V/√Hz, of which RG gives 1.01767e-7
+    // (LTspice 26.1.1's v(M1.rg): 1.0177e-7). The RG = 0 card reads
+    // 9.30196e-9 V/√Hz in QSPICE. ngspice's vdmosnoi.c has no RG source.
+    for (rg, total, from_rg) in [
+        ("100", 1.02191e-7, Some(1.01767e-7)),
+        ("0", 9.30196e-9, None),
+    ] {
+        let deck = format!(
+            "Rg noise\n{}\nVG g 0 DC 3.3 AC 1\nVDD vdd 0 DC 10\nRL vdd d 100\n\
+             M1 d g 0 XFET530\n.noise V(d) VG lin 1 1k 1k\n.end\n",
+            rg_bench_model(rg)
+        );
+        let netlist = Netlist::parse(&deck).expect("noise deck parses");
+        let engine = Engine::new(SimulationConfig::default());
+        let output = engine
+            .build_circuit(&netlist)
+            .expect("noise circuit builds")
+            .get_node_by_name("d")
+            .expect("output node d");
+        let point = engine
+            .run_noise_with_input_source(&netlist, output, None, "VG", &[1.0e3], 300.15)
+            .expect("noise runs")
+            .remove(0);
+        let got = point.output_noise_density.sqrt();
+        assert!(
+            (got / total - 1.0).abs() <= 2e-3,
+            "RG={rg}: output noise {got:e} V/rtHz against QSPICE's {total:e}"
+        );
+        let rg_part = point
+            .contributions
+            .iter()
+            .find(|c| {
+                c.identity.device.eq_ignore_ascii_case("m1")
+                    && c.identity.mechanism.as_deref() == Some("RG")
+            })
+            .map(|c| c.output_contribution.sqrt());
+        match from_rg {
+            Some(expected) => {
+                let got = rg_part.expect("an RG contribution");
+                assert!(
+                    (got / expected - 1.0).abs() <= 2e-3,
+                    "RG noise {got:e} V/rtHz against QSPICE's {expected:e}"
+                );
+            }
+            None => assert!(rg_part.is_none(), "no RG, no RG noise"),
+        }
+    }
+}

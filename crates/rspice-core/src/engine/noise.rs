@@ -2931,10 +2931,18 @@ impl Engine {
         // (`vdmos/vdmosset.c:233`) and takes the drain current with its
         // multiplicity. Xyce's VDMOS exports no noise; its LEVEL=18 card is
         // the same resistors and channel, so it carries the same sources.
+        // The series gate resistor RG is thermal noise too: QSPICE and
+        // LTspice both list it (`onoise_m1.rg`, `v(M1.rg)`, each 1.0177e-7
+        // V/√Hz at the drain of an RG = 100 Ω common-source stage at 1 kHz).
+        // `vdmosnoi.c` leaves it out; a resistor is noisy in every dialect.
         for vdmos in &circuit.vdmoses.devices {
             const VDMOS_OXIDE_CAPACITANCE: Value = 3.9 * 8.854214871e-12 / 1e-7;
             let op = vdmos.noise_operating_point(dc_solution);
-            for (mechanism, resistor) in [("RD", op.drain_resistor), ("RS", op.source_resistor)] {
+            for (mechanism, resistor) in [
+                ("RD", op.drain_resistor),
+                ("RS", op.source_resistor),
+                ("RG", op.gate_resistor),
+            ] {
                 if let Some((node_pos, node_neg, resistance)) = resistor {
                     noise_sources.push(
                         NoiseSource::thermal(vdmos.name.clone(), node_pos, node_neg, resistance)
