@@ -44,16 +44,18 @@ fn node(netlist: &Netlist, name: &str) -> usize {
 
 #[test]
 fn harmonic_balance_refuses_a_device_it_cannot_stamp() {
-    // A switch with hysteresis remembers which side of its threshold it was
-    // last on, and a harmonic residual has no state for that memory. The card
+    // A current-controlled switch reads the spectrum of its control
+    // branch's current, which the harmonic residual does not carry. The card
     // is one HB understands and declines rather than a bad card.
     let netlist = parse(
         "hb capability\n\
-         V1 ctrl 0 SIN(0 0.5 1e6)\n\
+         V1 in 0 SIN(0 0.5 1e6)\n\
+         Vctrl in ctrl 0\n\
+         R2 ctrl 0 1k\n\
          Vdd vdd 0 1\n\
          R1 vdd out 1k\n\
-         S1 out 0 ctrl 0 smod\n\
-         .model smod SW VT=0 VH=0.1 RON=1 ROFF=1meg\n\
+         W1 out 0 Vctrl wmod\n\
+         .model wmod ISWITCH (RON=1 ROFF=1meg ION=1m IOFF=0)\n\
          .end\n",
     );
     let error = Engine::default()
@@ -63,7 +65,7 @@ fn harmonic_balance_refuses_a_device_it_cannot_stamp() {
     // satisfy the namespace and hide the day this stamp arrives.
     assert_eq!(capability_token(&error), "analysis.hb.device");
     assert!(
-        error.to_string().contains("hysteresis"),
+        error.to_string().contains("current-controlled switches"),
         "the refusal must name the equations HB cannot stamp: {error}"
     );
 }
