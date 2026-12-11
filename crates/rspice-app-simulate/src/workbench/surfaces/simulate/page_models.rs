@@ -605,6 +605,9 @@ fn table(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, rows: &[Row]) {
             }
             Act::Sections(row, at) => {
                 cx.state.models.sections = Some((row, at));
+                // Kept open by egui, so Escape and a press outside close
+                // it and no shortcut takes a key while it is open.
+                egui::Popup::open_id(ui.ctx(), sections_menu_id());
                 ui.ctx().request_repaint();
             }
         }
@@ -747,6 +750,11 @@ fn locate_file(cx: &mut Cx<'_, SimulateFeature>, library: &str) {
         });
 }
 
+/// The id egui keeps the Section menu's open state under.
+fn sections_menu_id() -> egui::Id {
+    egui::Id::new((TABLE_ID, "sections"))
+}
+
 /// The section menu of one row: a tick for each of the file's sections, the
 /// ones the test reads ticked. It stays open while sections are ticked, so
 /// several are chosen in one visit.
@@ -758,8 +766,7 @@ fn section_menu(ui: &Ui, cx: &mut Cx<'_, SimulateFeature>, rows: &[Row]) {
         cx.state.models.sections = None;
         return;
     };
-    let menu_id = egui::Id::new((TABLE_ID, "sections"));
-    let mut open = true;
+    let menu_id = sections_menu_id();
     let mut chosen: Option<Vec<String>> = None;
     crate::ui::widgets::menu_popup_at(
         menu_id,
@@ -767,7 +774,7 @@ fn section_menu(ui: &Ui, cx: &mut Cx<'_, SimulateFeature>, rows: &[Row]) {
         egui::PopupAnchor::Position(position),
         ui.layer_id(),
     )
-    .open_bool(&mut open)
+    .open_memory(None::<egui::SetOpenCommand>)
     .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
     .show(|ui| {
         // As tall as the room under its top, scrolling when the file
@@ -793,7 +800,7 @@ fn section_menu(ui: &Ui, cx: &mut Cx<'_, SimulateFeature>, rows: &[Row]) {
                 }
             });
     });
-    if !open {
+    if !egui::Popup::is_id_open(ui.ctx(), menu_id) {
         cx.state.models.sections = None;
     }
     if let Some(sections) = chosen {

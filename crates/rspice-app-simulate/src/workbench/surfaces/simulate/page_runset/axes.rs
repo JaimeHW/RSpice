@@ -124,6 +124,13 @@ struct SectionsMenu {
     at: egui::Pos2,
 }
 
+impl SectionsMenu {
+    /// The id egui keeps the menu's open state under.
+    fn id(&self) -> egui::Id {
+        egui::Id::new(("run-set-sections", &self.corner, &self.axis))
+    }
+}
+
 #[derive(Debug, Clone)]
 pub(super) struct RefusedCell {
     pub(super) place: Place,
@@ -902,6 +909,9 @@ pub(super) fn show(
                 open_cell(cx, place);
                 if let Some(menu) = cx.state.run_set.axes.sections.as_mut() {
                     menu.at = opened_at.left_bottom();
+                    // Kept open by egui, so Escape and a press outside
+                    // close it and no shortcut takes a key while it is open.
+                    egui::Popup::open_id(ui.ctx(), menu.id());
                     ui.ctx().request_repaint();
                 }
                 if let Some(popover) = cx.state.run_set.axes.values.as_mut() {
@@ -963,15 +973,15 @@ fn sections_menu(ui: &Ui, cx: &mut Cx<'_, SimulateFeature>) {
         .model_file_named(&file)
         .map(|file| file.sections)
         .unwrap_or_default();
-    let mut menu_open = true;
+    let menu_id = open.id();
     let mut chosen: Option<Vec<String>> = None;
     crate::ui::widgets::menu_popup_at(
-        egui::Id::new(("run-set-sections", &open.corner, &open.axis)),
+        menu_id,
         ui.ctx().clone(),
         egui::PopupAnchor::Position(open.at),
         ui.layer_id(),
     )
-    .open_bool(&mut menu_open)
+    .open_memory(None::<egui::SetOpenCommand>)
     .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
     .show(|ui| {
         // As tall as the room under its top, scrolling when the file
@@ -997,7 +1007,7 @@ fn sections_menu(ui: &Ui, cx: &mut Cx<'_, SimulateFeature>) {
                 }
             });
     });
-    if !menu_open {
+    if !egui::Popup::is_id_open(ui.ctx(), menu_id) {
         cx.state.run_set.axes.sections = None;
     }
     if let Some(sections) = chosen {
