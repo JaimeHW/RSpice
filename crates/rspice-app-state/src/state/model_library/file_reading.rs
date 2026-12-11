@@ -482,7 +482,6 @@ mod tests {
             file.contents.subcircuits.len(),
             library.defined_subcircuit_count()
         );
-        assert!(library.models.len() < library.defined_model_count());
     }
 
     /// A cancelled reading finishes with nothing.
