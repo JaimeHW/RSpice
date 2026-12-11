@@ -50,24 +50,49 @@ pub(super) fn show(ui: &mut Ui, state: &mut ResultsParts<'_>) {
 }
 
 /// The Plot page's tools on its band: the cursor tools, box zoom and pan,
-/// zoom and fit, + Trace and log X, the Results instrument's own, acting on
-/// the strip the page draws of `shown`, the analysis it shows, whatever the
-/// Results sheet hides or maximizes.
+/// and the strip's + Trace and log X, the Results instrument's own, acting
+/// on the strip the page draws of `shown`, the analysis it shows, whatever
+/// the Results sheet hides or maximizes.
 pub(super) fn show_plot_tools(
     ui: &mut Ui,
     state: &mut ResultsParts<'_>,
     shown: Option<super::AnalysisPresentationKey>,
 ) {
+    with_plot_page_host(ui, state, shown, |ui, host| {
+        instrument::show_plot_tools(ui, host);
+    });
+}
+
+/// The Plot page's Zoom in, Zoom out and Fit, at its band's right end,
+/// acting on the strip the page draws of `shown`.
+pub(super) fn show_plot_view_tools(
+    ui: &mut Ui,
+    state: &mut ResultsParts<'_>,
+    shown: Option<super::AnalysisPresentationKey>,
+) {
+    with_plot_page_host(ui, state, shown, |ui, host| {
+        instrument::show_plot_view_tools(ui, host);
+    });
+}
+
+/// `draw` with the host of the strip the Plot page draws of `shown`.
+fn with_plot_page_host(
+    ui: &mut Ui,
+    state: &mut ResultsParts<'_>,
+    shown: Option<super::AnalysisPresentationKey>,
+    draw: impl FnOnce(&mut Ui, &mut Host<'_, '_>),
+) {
     let t = Tokens::get(ui.ctx());
     let surface = waves::StripSurface::Fitted(waves::reconcile_plot_page_pane(state, &t, shown));
     let active_strip = waves::active_strip_name(state, &t, surface);
     let strip_tools = Some(waves::active_strip_tools(state, &t, surface));
-    instrument::show_plot_tools(
+    let ctx = ui.ctx().clone();
+    draw(
         ui,
         &mut Host {
             state,
             tokens: &t,
-            ctx: ui.ctx().clone(),
+            ctx,
             active_strip,
             strip_tools,
             strip_field: None,

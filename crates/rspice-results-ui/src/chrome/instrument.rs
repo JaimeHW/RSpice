@@ -126,6 +126,12 @@ pub fn show(ui: &mut Ui, availability: InstrumentAvailability, host: &mut impl W
     let t = Tokens::get(ui.ctx());
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
         host.export(export_menu(ui));
+        // Zoom in, Zoom out and Fit stand beside the export, where every
+        // plot sheet's bar has them, and never fold.
+        instrument_separator(ui);
+        if let Some(gesture) = view_tools(ui, &strip_phrase(&*host), None) {
+            host.request(InstrumentAction::View(gesture));
+        }
         // The collapsed readout's numbers ride the bar's right edge, where
         // the strip that owns them would otherwise be.
         if let Some(readout) = host.inline_cursor_readout() {
@@ -193,11 +199,12 @@ pub fn show(ui: &mut Ui, availability: InstrumentAvailability, host: &mut impl W
 
 /// The plot tools a page beside a document offers on its toolbar band, at
 /// the band's control height: the A/B and horizontal cursors, box zoom and
-/// pan, zoom and fit, and, where the host has a strip, its + Trace and
-/// log X, all acting on the active strip. They are the bar's own controls,
-/// in its order and with its actions: the cursor tools its segments, lit by
-/// the neutral fill, the glyphs its flat tools and + Trace and log X its
-/// buttons, at the band's height, so the band reads as the bar does. The
+/// pan, and, where the host has a strip, its + Trace and log X, all acting
+/// on the active strip. They are the bar's own controls, in its order and
+/// with its actions: the cursor tools its segments, lit by the neutral
+/// fill, the glyphs its flat tools and + Trace and log X its buttons, at
+/// the band's height, so the band reads as the bar does. Zoom in, Zoom out
+/// and Fit stand at the band's right end, see [`show_plot_view_tools`]; the
 /// display toggles, the exports and maximize stay on the Results sheet.
 pub fn show_plot_tools(ui: &mut Ui, host: &mut impl WaveInstrumentHost) {
     let availability = InstrumentAvailability {
@@ -209,12 +216,7 @@ pub fn show_plot_tools(ui: &mut Ui, host: &mut impl WaveInstrumentHost) {
     // exports and maximize stay in Results, and the dock maximizes itself.
     let controls: Vec<BarControl> = bar_controls(&availability, &*host)
         .into_iter()
-        .filter(|control| {
-            matches!(
-                control.group,
-                CURSOR_GROUP | GESTURE_GROUP | ZOOM_GROUP | STRIP_GROUP
-            )
-        })
+        .filter(|control| matches!(control.group, CURSOR_GROUP | GESTURE_GROUP | STRIP_GROUP))
         .collect();
     let height = Some(ui.spacing().interact_size.y);
     ui.spacing_mut().item_spacing.x = CONTROL_GAP;
@@ -235,6 +237,16 @@ pub fn show_plot_tools(ui: &mut Ui, host: &mut impl WaveInstrumentHost) {
     }
     if folded {
         more_menu(ui, host, &controls[shown..], height, false);
+    }
+}
+
+/// Zoom in, Zoom out and Fit on a page's toolbar band, at the band's
+/// control height, acting on the active strip: the bar's view group, which
+/// stands at the band's right end as it stands at the bar's.
+pub fn show_plot_view_tools(ui: &mut Ui, host: &mut impl WaveInstrumentHost) {
+    let height = Some(ui.spacing().interact_size.y);
+    if let Some(gesture) = view_tools(ui, &strip_phrase(&*host), height) {
+        host.request(InstrumentAction::View(gesture));
     }
 }
 
@@ -280,8 +292,8 @@ fn more_menu(
     });
 }
 
-/// The groups of the bar's controls a page beside a document offers: the
-/// cursor tools, box zoom and pan, zoom and fit, and the strip's own tools.
+/// The groups of the bar's controls: the cursor tools, box zoom and pan,
+/// zoom and fit, and the strip's own tools.
 const CURSOR_GROUP: u8 = 0;
 const GESTURE_GROUP: u8 = 1;
 const ZOOM_GROUP: u8 = 2;
@@ -490,16 +502,15 @@ impl BarControl {
     }
 }
 
-/// The bar's controls, in order, as the controls and availability read now.
+/// The bar's controls that stand from its left and fold behind "More" when
+/// it runs short, in order, as the controls and availability read now. Zoom
+/// in, Zoom out and Fit are not among them: they stand by the export.
 fn bar_controls(
     availability: &InstrumentAvailability,
     host: &impl WaveInstrumentHost,
 ) -> Vec<BarControl> {
     let controls = host.controls();
-    let strip = host.active_strip().map_or_else(
-        || "the active strip".to_owned(),
-        |name| format!("the {name} strip"),
-    );
+    let strip = strip_phrase(host);
     let control = BarControl::new;
     let mut bar = vec![
         control(
@@ -540,9 +551,6 @@ fn bar_controls(
             true,
             || Some(InstrumentAction::Tool(ResultPlotTool::Pan)),
         ),
-    ];
-    bar.extend(view_controls(&strip));
-    bar.extend([
         control(
             3,
             ControlKind::Toggle("Limits".to_owned()),
@@ -587,7 +595,7 @@ fn bar_controls(
             || Some(InstrumentAction::DropMarker),
         )
         .unavailable("Place cursor A on a trace to drop a marker there".to_owned()),
-    ]);
+    ];
     // The active strip's own tools: what its row carried before the bar
     // took them. They act on the active strip, as zoom and fit do.
     if let Some(tools) = host.strip_tools() {
@@ -691,8 +699,14 @@ fn view_controls(target: &str) -> [BarControl; 3] {
 /// on the sheet's plot, left to right at the bar's control height, as the
 /// waveform bar draws them. Returns the gesture pressed.
 pub fn plot_view_tools(ui: &mut Ui) -> Option<ViewGesture> {
-    let controls = view_controls("the plot");
-    let width = needed_widths(ui, &controls, None).iter().sum::<f32>() - CONTROL_GAP;
+    view_tools(ui, "the plot", None)
+}
+
+/// The view group acting on `target`, left to right, at the bar's control
+/// height or `compact` tall on a band. Returns the gesture pressed.
+fn view_tools(ui: &mut Ui, target: &str, compact: Option<f32>) -> Option<ViewGesture> {
+    let controls = view_controls(target);
+    let width = needed_widths(ui, &controls, compact).iter().sum::<f32>() - CONTROL_GAP;
     let height = ui.available_height();
     ui.allocate_ui_with_layout(
         egui::vec2(width, height),
@@ -701,7 +715,7 @@ pub fn plot_view_tools(ui: &mut Ui) -> Option<ViewGesture> {
             ui.spacing_mut().item_spacing.x = CONTROL_GAP;
             let mut pressed = None;
             for control in &controls {
-                if control.show_on_bar(ui).clicked()
+                if control.show(ui, compact).clicked()
                     && let Some(InstrumentAction::View(gesture)) = control.action()
                 {
                     pressed = Some(gesture);
@@ -711,6 +725,15 @@ pub fn plot_view_tools(ui: &mut Ui) -> Option<ViewGesture> {
         },
     )
     .inner
+}
+
+/// What the bar's tooltips call the strip its tools act on: "the V(out)
+/// strip", or "the active strip" while the host names none.
+fn strip_phrase(host: &impl WaveInstrumentHost) -> String {
+    host.active_strip().map_or_else(
+        || "the active strip".to_owned(),
+        |name| format!("the {name} strip"),
+    )
 }
 
 /// `text` with its first letter a capital, as a sentence opens.

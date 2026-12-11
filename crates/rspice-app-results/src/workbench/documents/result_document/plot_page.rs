@@ -81,8 +81,9 @@ pub fn show_plot_page(ui: &mut Ui, state: &mut ResultsParts<'_>) {
 /// The Plot page's band: the result's state when it is not complete, the
 /// analysis when the run has more than one with something plotted, the
 /// sheet when the analysis has more than one to plot on, the cursor tools,
-/// box zoom and pan, zoom and fit, + Trace and log X, and at its right end
-/// what the cursors read and Open in Results. Returns whether Open in
+/// box zoom and pan, + Trace and log X, and at its right end what the
+/// cursors read, Zoom in, Zoom out and Fit, and Open in Results, as the
+/// Results bar ends in its view tools and Export. Returns whether Open in
 /// Results was pressed.
 fn band(
     ui: &mut Ui,
@@ -101,6 +102,9 @@ fn band(
                 .show(ui)
                 .on_hover_text("Open this plot in Results: measurements, cursors and every sheet")
                 .clicked();
+            instrument::separator(ui);
+            let shown = shown_analysis(state.results_reads());
+            instrument::show_plot_view_tools(ui, state, shown);
             let t = Tokens::get(ui.ctx());
             if let Some(readout) = waves::inline_cursor_readout(state, &t) {
                 ui.label(

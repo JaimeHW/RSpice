@@ -44,11 +44,7 @@ impl PlotView {
 /// two widens it 2x. A `logarithmic` range is scaled in decades about its
 /// geometric centre, so a zoom in and a zoom back out return where they
 /// began. `None` for a range or factor that cannot be scaled.
-pub fn scaled_range(
-    range: (f64, f64),
-    factor: f64,
-    logarithmic: bool,
-) -> Option<(f64, f64)> {
+pub fn scaled_range(range: (f64, f64), factor: f64, logarithmic: bool) -> Option<(f64, f64)> {
     if !factor.is_finite() || factor <= 0.0 || !range.0.is_finite() || !range.1.is_finite() {
         return None;
     }
