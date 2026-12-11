@@ -140,6 +140,9 @@ pub struct PartRow {
     pub also_in: Vec<String>,
     /// A run reads this copy: no source before it defines the name.
     pub runs: bool,
+    /// A run of the open test reads the section that holds it; a part
+    /// outside every section is always read.
+    pub read: bool,
     /// The design's components that name it.
     pub used_by: Vec<String>,
     /// Ratings read off the card: (column, value).
@@ -452,6 +455,7 @@ pub fn build(model: &Model) -> Catalog {
                 text: Some(family.card_source().trim().to_owned()),
                 also_in: Vec::new(),
                 runs,
+                read: true,
                 used_by: used.get(&upper).cloned().unwrap_or_default(),
                 ratings: Vec::new(),
             }
@@ -572,6 +576,11 @@ fn library_parts(
     // A card outside every section first, then one in a section a run
     // reads, so a part shows the copy the project's corner reads.
     let run = sections_run(library, read);
+    let reads = |section: &Option<String>| {
+        section
+            .as_deref()
+            .is_none_or(|name| run.iter().any(|known| known.eq_ignore_ascii_case(name)))
+    };
     let order = |section: &Option<String>| match section {
         None => 0,
         Some(name) if run.iter().any(|known| known.eq_ignore_ascii_case(name)) => 1,
@@ -642,6 +651,7 @@ fn library_parts(
             continue;
         }
         let text = text_of(card.file_path.as_ref(), &card.name, false);
+        let read = reads(&section);
         parts.push(PartRow {
             key: format!("{}\u{1f}{name}", library.name),
             card: card.name.clone(),
@@ -660,6 +670,7 @@ fn library_parts(
             text: text.map(|text| text.text),
             also_in: Vec::new(),
             runs: true,
+            read,
             used_by: Vec::new(),
             ratings: ratings(card),
         });
@@ -715,6 +726,7 @@ fn library_parts(
             text: text.map(|text| text.text),
             also_in: Vec::new(),
             runs: true,
+            read: reads(&interface.section),
             used_by: Vec::new(),
             ratings: Vec::new(),
         });

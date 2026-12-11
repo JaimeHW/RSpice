@@ -276,6 +276,16 @@ fn footer(target: &Target, picked: Option<&PartRow>, any: bool) -> (String, Dial
             true,
         );
     }
+    if let (false, Some(section)) = (part.read, part.section.as_deref()) {
+        return (
+            format!(
+                "{hint} The test does not read section {section}, which holds it, so a run \
+                 will not find it until that section is chosen on Simulate."
+            ),
+            DialogHintTone::Warn,
+            true,
+        );
+    }
     (hint, DialogHintTone::Neutral, true)
 }
 
