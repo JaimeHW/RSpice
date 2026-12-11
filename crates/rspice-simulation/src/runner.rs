@@ -779,6 +779,15 @@ pub(crate) fn shared_task_pool() -> Result<Arc<rayon::ThreadPool>, SimulationErr
     .map_err(SimulationError::InvalidConfig)
 }
 
+/// Do `work` on the pool of task threads every run of the process shares:
+/// work a view starts off its frame shares the machine's cores with the
+/// runs rather than making threads of its own.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn spawn_on_shared_pool(work: impl FnOnce() + Send + 'static) -> Result<(), SimulationError> {
+    shared_task_pool()?.spawn(work);
+    Ok(())
+}
+
 /// A pool of task threads a test sizes, for the runs it gives it to
 /// ([`SimulationRunner::solve_in`]) in place of the pool every runner of the
 /// process shares.
