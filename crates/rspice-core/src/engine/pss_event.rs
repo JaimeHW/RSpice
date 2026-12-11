@@ -354,6 +354,9 @@ struct Prepared {
     /// The relative tolerance and the absolute ones of a node voltage and of
     /// a branch current, by the rule native shooting certifies its mesh by.
     mesh_tolerance: (Value, Value, Value),
+    /// The run's absolute tolerances of a voltage and of a current (VNTOL and
+    /// ABSTOL).
+    abstol: (Value, Value),
     period: Value,
     max_step: Value,
     guard: Value,
@@ -379,6 +382,7 @@ impl Prepared {
             max_step: self.max_step,
             guard: self.guard,
             mesh_tolerance: self.mesh_tolerance,
+            abstol: self.abstol,
             abort,
         }
     }
@@ -556,6 +560,7 @@ impl Engine {
                     refinement.abstol(resolved.current_abstol()),
                 )
             },
+            abstol: (resolved.voltage_abstol(), resolved.current_abstol()),
             traversals,
             period,
             max_step,

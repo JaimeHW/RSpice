@@ -1,7 +1,8 @@
 //! Certification of an event orbit before it is published.
 //!
 //! - **Periodicity** is the Newton exit itself: every coordinate closes to
-//!   its relative or absolute tolerance, and the discrete state comes back.
+//!   its tolerance, the correction Newton would still make is within it, and
+//!   the discrete state comes back.
 //! - **Mesh**: the orbit on the bisected mesh agrees with the orbit on the
 //!   nominal one at every nominal point and every event, within the engine's
 //!   transient tolerances. The state is compared pointwise, as SPICE holds

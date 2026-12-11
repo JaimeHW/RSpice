@@ -5,15 +5,34 @@
 //! inner Newton iteration solves `Π(z) − z = 0` with the discrete state held,
 //! from `Φ = ∂Π/∂z`: the variational recurrence of the accepted steps
 //! ([`super::variational`]) where it is exact, finite-difference columns
-//! elsewhere. Every trial keeps the
-//! orbit's event signature (the ordered list of the discrete changes a
-//! period makes), and a step that changes it is halved, up to eight times.
+//! elsewhere.
+//!
+//! - **Periodicity.** Each coordinate is held to the card's TOL of its
+//!   largest magnitude over the period, as Spectre's `relref=sigglobal`
+//!   holds a signal, and never below the run's own resolution of it (VNTOL
+//!   for a voltage, ABSTOL for a current) or the card's ABSTOL. The orbit is
+//!   periodic when both the period's closing error and the correction Newton
+//!   would still make are within it: along a slow mode (a multiplier `μ` near
+//!   one) the residual is the start's error scaled by `1 − μ`, so the
+//!   residual alone passes far from the orbit, as native shooting knows.
+//! - **Damping.** A step is accepted by Deuflhard's natural monotonicity
+//!   test: the simplified correction from the step's end, solved with the
+//!   same factorization, must be shorter than the full correction by
+//!   `1 − λ/4`. The test measures the start's error, not the residual, so it
+//!   does not cut a step along a slow mode, whose small residual stands for a
+//!   large correction. A rejected step is shortened to the damping the test's
+//!   own estimate of the map's curvature admits, between a tenth and a half
+//!   of it.
+//! - **Events.** Every trial keeps the orbit's event signature (the ordered
+//!   list of the discrete changes a period makes); a step that changes it is
+//!   halved.
 
 use super::Refusal;
-use super::basis::{DiscreteFingerprint, ShootingBasis};
+use super::basis::{CoordinateUnit, DiscreteFingerprint, ShootingBasis};
 use super::boundary::{self, ObservedEvent};
 use crate::abort_signal::AbortSignal;
 use crate::analysis::PssConfig;
+use crate::engine::pss::PssDenseLu;
 use crate::engine::transient::state_capture::{
     AcceptedPointObserver, AcceptedStep, CapturedTransientState,
 };
@@ -21,14 +40,17 @@ use crate::engine::{Engine, SimulationError, TransientResult};
 use crate::{CircuitData, Netlist, Value};
 
 /// The finite-difference step, relative to each coordinate's scale: well
-/// above what a traversal's Newton tolerance leaves in its end state, and
-/// small enough that the map's curvature stays below 1e-4 of a column.
+/// above what a traversal's Newton tolerance leaves in its end state, so a
+/// difference over it is the map's and not the traversal's.
 pub(super) const FD_STEP: Value = 1.0e-4;
-/// How many times a Newton step that changes the event signature is halved.
-const SIGNATURE_HALVINGS: usize = 8;
+/// The shortest damped Newton step tried: eight halvings of the full one.
+const MIN_DAMPING: Value = 1.0 / 256.0;
 /// How many Newton steps in a row may be cut by the signature before the
 /// orbit's event structure is declared unreachable from the boundary.
 const SIGNATURE_CUT_STREAK: usize = 4;
+/// The natural contraction of an accepted step past which the next
+/// correction forms a fresh Jacobian; a faster one keeps it.
+const JACOBIAN_REUSE_CONTRACTION: Value = 0.1;
 
 /// What one period from an image produced.
 #[derive(Clone, Debug)]
@@ -39,6 +61,8 @@ pub(super) struct Traversal {
     pub(super) events: Vec<ObservedEvent>,
     /// The cross detectors' expression values at every accepted point.
     pub(super) crossings: Vec<(Value, Vec<Value>)>,
+    /// Every MNA unknown's largest magnitude over the accepted points.
+    pub(super) peaks: Vec<Value>,
 }
 
 /// A converged inner iteration.
@@ -68,6 +92,9 @@ pub(super) struct Orbit<'a> {
     /// current, an orbit's mesh is certified against, by the rule native
     /// shooting reads ([`crate::engine::Engine::periodic_refinement_tolerances`]).
     pub(super) mesh_tolerance: (Value, Value, Value),
+    /// The run's absolute tolerances of a voltage and of a current (VNTOL and
+    /// ABSTOL): no periodicity finer than these is asked of a coordinate.
+    pub(super) abstol: (Value, Value),
     pub(super) abort: &'a dyn AbortSignal,
 }
 
@@ -77,6 +104,91 @@ pub(super) fn signature(events: &[ObservedEvent]) -> Vec<(usize, u64)> {
         .iter()
         .map(|event| (event.quantity, event.value))
         .collect()
+}
+
+/// `Φ − I`, factored on the coordinates the map moves.
+struct Correction {
+    n: usize,
+    /// A coordinate the map leaves untouched (its row of `Φ` is the unit
+    /// row) is periodic at any value, so it is held and its equation dropped.
+    active: Vec<usize>,
+    lu: Option<PssDenseLu>,
+}
+
+impl Correction {
+    fn factor(phi: &[Vec<Value>]) -> Result<Self, SimulationError> {
+        let n = phi.len();
+        let active: Vec<usize> = (0..n)
+            .filter(|&row| {
+                !phi[row].iter().enumerate().all(|(column, value)| {
+                    let unit = if row == column { 1.0 } else { 0.0 };
+                    (value - unit).abs() <= 1.0e-12
+                })
+            })
+            .collect();
+        if active.is_empty() {
+            return Ok(Self {
+                n,
+                active,
+                lu: None,
+            });
+        }
+        let matrix: Vec<Vec<Value>> = active
+            .iter()
+            .map(|&row| {
+                active
+                    .iter()
+                    .map(|&column| phi[row][column] - if row == column { 1.0 } else { 0.0 })
+                    .collect()
+            })
+            .collect();
+        let lu = PssDenseLu::factor(&matrix).ok_or_else(|| {
+            SimulationError::Circuit(
+                "PSS event shooting: the Newton system Φ − I is singular at the boundary; the \
+                 orbit has a neutral direction no event fixes"
+                    .to_string(),
+            )
+        })?;
+        Ok(Self {
+            n,
+            active,
+            lu: Some(lu),
+        })
+    }
+
+    /// The correction `Δ` with `(Φ − I)·Δ = −r`.
+    fn solve(&self, residual: &[Value]) -> Vec<Value> {
+        let mut delta = vec![0.0; self.n];
+        if let Some(lu) = &self.lu {
+            let rhs: Vec<Value> = self.active.iter().map(|&row| -residual[row]).collect();
+            for (value, &index) in lu.solve(&rhs).into_iter().zip(&self.active) {
+                delta[index] = value;
+            }
+        }
+        delta
+    }
+}
+
+/// The largest of `values` in units of their `tolerances`.
+fn scaled_max(values: &[Value], tolerances: &[Value]) -> Value {
+    values
+        .iter()
+        .zip(tolerances)
+        .map(|(value, tolerance)| value.abs() / tolerance)
+        .fold(0.0, Value::max)
+}
+
+/// The root mean square of `values` in units of their `tolerances`.
+fn scaled_rms(values: &[Value], tolerances: &[Value]) -> Value {
+    if values.is_empty() {
+        return 0.0;
+    }
+    let sum: Value = values
+        .iter()
+        .zip(tolerances)
+        .map(|(value, tolerance)| (value / tolerance).powi(2))
+        .sum();
+    (sum / values.len() as Value).sqrt()
 }
 
 impl Orbit<'_> {
@@ -92,13 +204,18 @@ impl Orbit<'_> {
         }
         let start = self.basis.write(image, z)?;
         let probes = std::cell::RefCell::new(Vec::with_capacity(mesh.len() + 8));
+        let peaks: std::cell::RefCell<Vec<Value>> =
+            std::cell::RefCell::new(vec![0.0; start.solution.len()]);
         let observer = |time: Value,
                         circuit: &CircuitData,
-                        _solution: &[Value],
+                        solution: &[Value],
                         _step: Option<AcceptedStep>| {
             probes
                 .borrow_mut()
                 .push(super::basis::probe(time, circuit)?);
+            for (peak, value) in peaks.borrow_mut().iter_mut().zip(solution) {
+                *peak = peak.max(value.abs());
+            }
             Ok(())
         };
         let observer: &AcceptedPointObserver<'_> = &observer;
@@ -128,22 +245,40 @@ impl Orbit<'_> {
             result,
             events,
             crossings,
+            peaks: peaks.into_inner(),
         })
     }
 
-    /// Each coordinate's periodicity tolerance: relative to its value, or
-    /// the configured absolute floor.
-    fn tolerance(&self, value: Value, end: Value) -> Value {
-        (self.config.tolerance * value.abs().max(end.abs())).max(self.config.abstol)
+    /// Coordinate `index`'s periodicity tolerance in a period over which its
+    /// largest magnitude is `peak`.
+    fn tolerance(&self, index: usize, peak: Value) -> Value {
+        let resolution = match self.basis.unit(index) {
+            CoordinateUnit::Volt => self.abstol.0,
+            CoordinateUnit::Ampere => self.abstol.1,
+            CoordinateUnit::Model => 0.0,
+        };
+        (self.config.tolerance * peak)
+            .max(resolution)
+            .max(self.config.abstol)
     }
 
-    /// The largest residual in units of its coordinate's tolerance; one or
-    /// less is periodic.
-    pub(super) fn scaled_residual(&self, z: &[Value], z_end: &[Value]) -> Value {
+    /// Every coordinate's periodicity tolerance over the period `traversal`
+    /// took from `z`.
+    pub(super) fn tolerances(&self, z: &[Value], traversal: &Traversal) -> Vec<Value> {
         z.iter()
-            .zip(z_end)
-            .map(|(start, end)| (end - start).abs() / self.tolerance(*start, *end))
-            .fold(0.0, Value::max)
+            .zip(&traversal.z_end)
+            .enumerate()
+            .map(|(index, (start, end))| {
+                let peak = traversal
+                    .peaks
+                    .get(index)
+                    .copied()
+                    .unwrap_or(0.0)
+                    .max(start.abs())
+                    .max(end.abs());
+                self.tolerance(index, peak)
+            })
+            .collect()
     }
 
     /// `Φ` at `z`, and whether it is exact: the variational recurrence of the
@@ -269,48 +404,8 @@ impl Orbit<'_> {
         Ok(None)
     }
 
-    /// The Newton correction `Δ` with `(Φ − I) Δ = −r`.
-    ///
-    /// A coordinate the map leaves untouched (its row of `Φ` is the unit row)
-    /// is periodic at any value, so it is held and its equation dropped.
-    fn newton_step(phi: &[Vec<Value>], residual: &[Value]) -> Result<Vec<Value>, SimulationError> {
-        let n = residual.len();
-        let active: Vec<usize> = (0..n)
-            .filter(|&row| {
-                !phi[row].iter().enumerate().all(|(column, value)| {
-                    let unit = if row == column { 1.0 } else { 0.0 };
-                    (value - unit).abs() <= 1.0e-12
-                })
-            })
-            .collect();
-        let mut delta = vec![0.0; n];
-        if active.is_empty() {
-            return Ok(delta);
-        }
-        let matrix: Vec<Vec<Value>> = active
-            .iter()
-            .map(|&row| {
-                active
-                    .iter()
-                    .map(|&column| phi[row][column] - if row == column { 1.0 } else { 0.0 })
-                    .collect()
-            })
-            .collect();
-        let rhs: Vec<Value> = active.iter().map(|&row| -residual[row]).collect();
-        let lu = crate::engine::pss::PssDenseLu::factor(&matrix).ok_or_else(|| {
-            SimulationError::Circuit(
-                "PSS event shooting: the Newton system Φ − I is singular at the boundary; the \
-                 orbit has a neutral direction no event fixes"
-                    .to_string(),
-            )
-        })?;
-        for (value, &index) in lu.solve(&rhs).into_iter().zip(&active) {
-            delta[index] = value;
-        }
-        Ok(delta)
-    }
-
-    /// The inner iteration from `image` with its discrete state held.
+    /// The inner iteration from `image` with its discrete state held. `reuse`
+    /// is a Jacobian to start from, and whether it is exact.
     pub(super) fn solve(
         &self,
         image: &CapturedTransientState,
@@ -320,6 +415,7 @@ impl Orbit<'_> {
         let mut z = self.basis.read(image)?;
         let mut traversal = self.traverse(image, &z, mesh)?;
         let mut phi = reuse;
+        // Whether `phi` was formed at `z`.
         let mut fresh = false;
         let mut iterations = 0;
         let mut cut_streak = 0;
@@ -330,12 +426,21 @@ impl Orbit<'_> {
                 .zip(&z)
                 .map(|(end, start)| end - start)
                 .collect();
-            let scaled = self.scaled_residual(&z, &traversal.z_end);
-            if scaled <= 1.0 {
-                let (jacobian, exact) = match phi {
-                    Some(phi) if fresh => phi,
-                    _ => self.jacobian(image, &z, &traversal, mesh)?,
-                };
+            let tolerances = self.tolerances(&z, &traversal);
+            let scaled = scaled_max(&residual, &tolerances);
+            // A closed period is judged by the correction a Jacobian formed
+            // at it still asks for.
+            if scaled <= 1.0 && !fresh {
+                phi = None;
+            }
+            if phi.is_none() {
+                phi = Some(self.jacobian(image, &z, &traversal, mesh)?);
+                fresh = true;
+            }
+            let correction = Correction::factor(&phi.as_ref().expect("a Jacobian").0)?;
+            let delta = correction.solve(&residual);
+            if scaled <= 1.0 && scaled_max(&delta, &tolerances) <= 1.0 {
+                let (jacobian, exact) = phi.expect("a Jacobian");
                 return Ok(Solved {
                     z,
                     traversal,
@@ -352,44 +457,66 @@ impl Orbit<'_> {
                     self.config.max_iterations
                 )));
             }
-            if phi.is_none() {
-                phi = Some(self.jacobian(image, &z, &traversal, mesh)?);
-                fresh = true;
-            }
-            let delta = Self::newton_step(&phi.as_ref().expect("jacobian").0, &residual)?;
             let wanted = signature(&traversal.events);
-            let mut lambda = 1.0;
+            let full = scaled_rms(&delta, &tolerances);
+            let mut lambda: Value = 1.0;
             let mut accepted = None;
             let mut changed = None;
-            for _ in 0..=SIGNATURE_HALVINGS {
+            while lambda >= MIN_DAMPING {
                 let trial: Vec<Value> = z
                     .iter()
                     .zip(&delta)
                     .map(|(value, step)| value + lambda * step)
                     .collect();
                 let candidate = self.traverse(image, &trial, mesh)?;
-                let kept = signature(&candidate.events) == wanted;
-                if kept && self.scaled_residual(&trial, &candidate.z_end) < scaled {
-                    accepted = Some((trial, candidate));
+                if signature(&candidate.events) != wanted {
+                    if changed.is_none() {
+                        changed = Some(candidate.events.clone());
+                    }
+                    lambda *= 0.5;
+                    continue;
+                }
+                let left: Vec<Value> = candidate
+                    .z_end
+                    .iter()
+                    .zip(&trial)
+                    .map(|(end, start)| end - start)
+                    .collect();
+                let simplified = correction.solve(&left);
+                let contraction = if full > 0.0 {
+                    scaled_rms(&simplified, &tolerances) / full
+                } else {
+                    0.0
+                };
+                if contraction <= 1.0 - lambda / 4.0 {
+                    accepted = Some((trial, candidate, contraction));
                     break;
                 }
-                if !kept && changed.is_none() {
-                    changed = Some(candidate.events.clone());
-                }
-                lambda *= 0.5;
+                // How far the simplified correction strays from the linear
+                // model's `(1 − λ)·Δ` measures the map's curvature, and with it
+                // the damping the step admits.
+                let stray: Vec<Value> = simplified
+                    .iter()
+                    .zip(&delta)
+                    .map(|(simplified, full)| simplified - (1.0 - lambda) * full)
+                    .collect();
+                let stray = scaled_rms(&stray, &tolerances);
+                let admitted = if stray > 0.0 {
+                    lambda * lambda * full / (2.0 * stray)
+                } else {
+                    0.5 * lambda
+                };
+                lambda = admitted.clamp(0.1 * lambda, 0.5 * lambda);
             }
             iterations += 1;
             match accepted {
-                Some((trial, candidate)) => {
-                    let contraction = self.scaled_residual(&trial, &candidate.z_end) / scaled;
+                Some((trial, candidate, contraction)) => {
                     cut_streak = if changed.is_some() { cut_streak + 1 } else { 0 };
                     if cut_streak >= SIGNATURE_CUT_STREAK {
                         return Err(self
                             .refuse_unstable(&traversal, changed.as_deref().unwrap_or_default()));
                     }
-                    // A slow contraction asks for a fresh Jacobian; a fast
-                    // one keeps it for the next correction.
-                    if contraction > 0.1 {
+                    if contraction > JACOBIAN_REUSE_CONTRACTION {
                         phi = None;
                     }
                     fresh = false;
@@ -397,6 +524,19 @@ impl Orbit<'_> {
                     traversal = candidate;
                 }
                 None if !fresh => phi = None,
+                // A closed period whose correction no step shortens is as
+                // periodic as the traversals resolve.
+                None if scaled <= 1.0 => {
+                    let (jacobian, exact) = phi.expect("a Jacobian");
+                    return Ok(Solved {
+                        z,
+                        traversal,
+                        jacobian,
+                        exact,
+                        iterations,
+                        residual: scaled,
+                    });
+                }
                 None => {
                     return Err(
                         self.refuse_unstable(&traversal, changed.as_deref().unwrap_or_default())
