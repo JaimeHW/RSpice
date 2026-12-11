@@ -122,14 +122,17 @@ pub(crate) fn said(refusal: &ResourceLimitError) -> String {
     format!("{sentence} ({refusal})")
 }
 
-/// What `error` says, a limit the run went past said as [`said`] says it.
+/// What `error` says, a limit the run went past said as [`said`] says it,
+/// and any other failure in the engine's words without the label of their
+/// category ("Circuit error: "): the line that prints them already says the
+/// simulation failed.
 pub(crate) fn simulation_words(error: &rspice_core::SimulationError) -> String {
     match error {
         rspice_core::SimulationError::ResourceLimit(refusal) => said(refusal),
         rspice_core::SimulationError::DeviceResourceLimit { instance, source } => {
             format!("Device '{instance}': {}", said(source))
         }
-        other => other.to_string(),
+        other => other.sentence(),
     }
 }
 
@@ -195,5 +198,17 @@ mod tests {
             "This circuit has more than 250,000 devices with its subcircuits expanded; a circuit \
              can have at most 250,000."
         ));
+    }
+
+    /// Any other failure is said in the engine's words, without the label
+    /// of their category: the line that prints them says the run failed.
+    #[test]
+    fn a_failure_is_said_without_the_label_of_its_category() {
+        assert_eq!(
+            simulation_words(&rspice_core::SimulationError::Circuit(
+                "matrix is singular".to_owned()
+            )),
+            "matrix is singular"
+        );
     }
 }
