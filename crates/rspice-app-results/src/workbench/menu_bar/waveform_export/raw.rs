@@ -25,7 +25,9 @@
 //! download takes the same bytes.
 
 use super::job::ResultExportJob;
-use super::members::{ExportFile, OwnedMembers, exported_members, publish_export, read_samples};
+use super::members::{
+    ExportFile, Member, OwnedMembers, exported_members, publish_export, read_samples,
+};
 use super::{ExportedSignals, event_nodes};
 use crate::workbench::documents::result_document::view_context::ResolvedResultView;
 use crate::workbench::documents::result_document::{ResultsParts, ResultsReads};
@@ -81,6 +83,21 @@ pub(super) fn plotted_event_lane(
     })
 }
 
+/// The analyses a rawfile of `displayed` writes, or why it cannot.
+pub(super) fn raw_members<'a>(
+    reads: ResultsReads<'a>,
+    displayed: &'a ResolvedResultView,
+    signals: ExportedSignals,
+) -> Result<Vec<Member<'a>>, String> {
+    let members = exported_members(reads, displayed, signals)?;
+    if let Some(refusal) = members.iter().find_map(|(analysis, waveforms)| {
+        check_result_raw(*analysis, waveforms, exported_waveform_limits()).err()
+    }) {
+        return Err(refusal.to_string());
+    }
+    Ok(members)
+}
+
 pub(super) fn export_raw(
     state: &mut ResultsParts<'_>,
     io: &(impl ExportWorkflowIo + ?Sized),
@@ -89,20 +106,14 @@ pub(super) fn export_raw(
     signals: ExportedSignals,
 ) -> Option<ResultExportJob> {
     let reads = state.results_reads();
-    let members = match exported_members(reads, displayed, signals) {
+    // A refused export never asks the reader for a destination it cannot fill.
+    let members = match raw_members(reads, displayed, signals) {
         Ok(members) => members,
-        Err(message) => {
-            state.prompt(message);
+        Err(refusal) => {
+            state.prompt(refusal);
             return None;
         }
     };
-    // A refused export never asks the reader for a destination it cannot fill.
-    if let Some(refusal) = members.iter().find_map(|(analysis, waveforms)| {
-        check_result_raw(*analysis, waveforms, exported_waveform_limits()).err()
-    }) {
-        state.prompt(refusal.to_string());
-        return None;
-    }
     // What the job writes is fixed now: each analysis, the signals by their place in it, and
     // the event lanes that ride along.
     let lanes = members

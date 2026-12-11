@@ -26,10 +26,11 @@
 
 use super::job::ResultExportJob;
 use super::members::{
-    ExportFile, OwnedMembers, export_members, exported_members, publish_export, read_samples,
+    ExportFile, Member, OwnedMembers, export_members, exported_members, publish_export,
+    read_samples,
 };
-use crate::workbench::documents::result_document::ResultsParts;
 use crate::workbench::documents::result_document::view_context::ResolvedResultView;
+use crate::workbench::documents::result_document::{ResultsParts, ResultsReads};
 use crate::workbench::workflows::export_workflow::ExportWorkflowIo;
 use crate::workbench::workflows::result_import_workflow::exported_waveform_limits;
 
@@ -44,24 +45,32 @@ const EXTENSION: &str = "h5";
 /// How many column names a completion message spells before it summarises.
 const MAX_STATED_COLUMNS: usize = 12;
 
+/// The analyses an HDF5 export of `displayed` writes, or why it cannot.
+pub(super) fn hdf5_members<'a>(
+    reads: ResultsReads<'a>,
+    displayed: &'a ResolvedResultView,
+    signals: super::ExportedSignals,
+) -> Result<Vec<Member<'a>>, String> {
+    let members = exported_members(reads, displayed, signals)?;
+    check_hdf5(&export_members(&members), exported_waveform_limits())
+        .map_err(|error| error.to_string())?;
+    Ok(members)
+}
+
 pub(super) fn export_hdf5(
     state: &mut ResultsParts<'_>,
     io: &(impl ExportWorkflowIo + ?Sized),
     displayed: &ResolvedResultView,
     signals: super::ExportedSignals,
 ) -> Option<ResultExportJob> {
-    let members = match exported_members(state.results_reads(), displayed, signals) {
+    // A refused export never asks the reader for a destination it cannot fill.
+    let members = match hdf5_members(state.results_reads(), displayed, signals) {
         Ok(members) => members,
-        Err(message) => {
-            state.prompt(message);
+        Err(refusal) => {
+            state.prompt(refusal);
             return None;
         }
     };
-    // A refused export never asks the reader for a destination it cannot fill.
-    if let Err(error) = check_hdf5(&export_members(&members), exported_waveform_limits()) {
-        state.prompt(error.to_string());
-        return None;
-    }
     let samples = read_samples(&members);
     let owned = OwnedMembers::of(&members);
     publish_export(

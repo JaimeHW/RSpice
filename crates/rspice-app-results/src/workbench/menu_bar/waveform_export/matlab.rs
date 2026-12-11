@@ -38,10 +38,11 @@ use rspice_formats::matlab as writer;
 
 use super::job::ResultExportJob;
 use super::members::{
-    ExportFile, OwnedMembers, export_members, exported_members, publish_export, read_samples,
+    ExportFile, Member, OwnedMembers, export_members, exported_members, publish_export,
+    read_samples,
 };
-use crate::workbench::documents::result_document::ResultsParts;
 use crate::workbench::documents::result_document::view_context::ResolvedResultView;
+use crate::workbench::documents::result_document::{ResultsParts, ResultsReads};
 use crate::workbench::workflows::export_workflow::ExportWorkflowIo;
 use crate::workbench::workflows::result_import_workflow::exported_waveform_limits;
 use writer::result::{MatlabFacts, check_matlab, write_matlab};
@@ -70,29 +71,38 @@ fn event_only_refusal(analysis: &crate::state::AnalysisResult) -> Option<String>
     })
 }
 
+/// The analyses a MATLAB export of `displayed` writes, or why it cannot.
+pub(super) fn matlab_members<'a>(
+    reads: ResultsReads<'a>,
+    displayed: &'a ResolvedResultView,
+    signals: super::ExportedSignals,
+) -> Result<Vec<Member<'a>>, String> {
+    let members = exported_members(reads, displayed, signals).map_err(|message| {
+        displayed
+            .analyses(reads)
+            .find(|analysis| analysis.waveforms.is_empty())
+            .and_then(event_only_refusal)
+            .unwrap_or(message)
+    })?;
+    check_matlab(&export_members(&members), exported_waveform_limits())
+        .map_err(|error| error.to_string())?;
+    Ok(members)
+}
+
 pub(super) fn export_matlab(
     state: &mut ResultsParts<'_>,
     io: &(impl ExportWorkflowIo + ?Sized),
     displayed: &ResolvedResultView,
     signals: super::ExportedSignals,
 ) -> Option<ResultExportJob> {
-    let reads = state.results_reads();
-    let members = match exported_members(reads, displayed, signals) {
+    // A refused export never asks the reader for a destination it cannot fill.
+    let members = match matlab_members(state.results_reads(), displayed, signals) {
         Ok(members) => members,
-        Err(message) => {
-            let refusal = displayed
-                .analyses(reads)
-                .find(|analysis| analysis.waveforms.is_empty())
-                .and_then(event_only_refusal);
-            state.prompt(refusal.unwrap_or(message));
+        Err(refusal) => {
+            state.prompt(refusal);
             return None;
         }
     };
-    // A refused export never asks the reader for a destination it cannot fill.
-    if let Err(error) = check_matlab(&export_members(&members), exported_waveform_limits()) {
-        state.prompt(error.to_string());
-        return None;
-    }
     let samples = read_samples(&members);
     let owned = OwnedMembers::of(&members);
     publish_export(

@@ -337,6 +337,24 @@ fn render_dataset_export(cx: &mut Cx<'_, ResultsFeature>, ctx: &egui::Context) {
         );
         cx.state.dataset_export_form = Some(Box::new(form));
     }
+    // The form greys Export with what the export would refuse its choice
+    // with, read again whenever the choice or the results change.
+    if let Some(picker) = cx.state.dataset_export
+        && let Some(mut form) = cx.state.dataset_export_form.take()
+    {
+        let busy = cx.state.dataset_export_job.is_some();
+        let generation = (
+            cx.model.simulation.view.data_version,
+            cx.model.simulation.retained.runs.len(),
+        );
+        let reads = cx.state.reads(cx.model, cx.wb);
+        form.check_choice(picker.format, generation, busy, |format, choice| {
+            crate::workbench::menu_bar::waveform_export::dataset_export_refusal(
+                reads, format, choice,
+            )
+        });
+        cx.state.dataset_export_form = Some(form);
+    }
     if let Some(choice) = crate::workbench::menu_bar::show_dataset_export_picker(
         ctx,
         &mut cx.state.dataset_export,
@@ -344,10 +362,8 @@ fn render_dataset_export(cx: &mut Cx<'_, ResultsFeature>, ctx: &egui::Context) {
         &mut cx.model.preferences,
     ) {
         if cx.state.dataset_export_job.is_some() {
-            results_parts(cx).prompt(
-                "An export is being written. Wait for it to finish, or cancel it in the status \
-                 bar, then export again.",
-            );
+            results_parts(cx)
+                .prompt(crate::workbench::menu_bar::waveform_export::EXPORT_BUSY_REFUSAL);
             return;
         }
         let io = cx.handles.export_io;

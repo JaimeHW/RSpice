@@ -37,10 +37,11 @@
 
 use super::job::ResultExportJob;
 use super::members::{
-    ExportFile, OwnedMembers, export_members, exported_members, publish_export, read_samples,
+    ExportFile, Member, OwnedMembers, export_members, exported_members, publish_export,
+    read_samples,
 };
-use crate::workbench::documents::result_document::ResultsParts;
 use crate::workbench::documents::result_document::view_context::ResolvedResultView;
+use crate::workbench::documents::result_document::{ResultsParts, ResultsReads};
 use crate::workbench::workflows::export_workflow::ExportWorkflowIo;
 use crate::workbench::workflows::result_import_workflow::exported_waveform_limits;
 
@@ -123,6 +124,28 @@ fn column_order(export: &NumpyFacts) -> String {
     order
 }
 
+/// The analyses a NumPy export of `displayed` writes, or why it cannot.
+pub(super) fn numpy_members<'a>(
+    reads: ResultsReads<'a>,
+    displayed: &'a ResolvedResultView,
+    kind: NumpyKind,
+    signals: super::ExportedSignals,
+) -> Result<Vec<Member<'a>>, String> {
+    let members = exported_members(reads, displayed, signals)?;
+    if kind == NumpyKind::Array && members.len() > 1 {
+        return Err(ONE_ARRAY_REFUSAL.to_owned());
+    }
+    match kind {
+        NumpyKind::Array => {
+            let (analysis, waveforms) = &members[0];
+            check_npy(*analysis, waveforms, exported_waveform_limits())
+        }
+        NumpyKind::Archive => check_npz(&export_members(&members), exported_waveform_limits()),
+    }
+    .map_err(|error| error.to_string())?;
+    Ok(members)
+}
+
 pub(super) fn export_numpy(
     state: &mut ResultsParts<'_>,
     io: &(impl ExportWorkflowIo + ?Sized),
@@ -130,30 +153,14 @@ pub(super) fn export_numpy(
     kind: NumpyKind,
     signals: super::ExportedSignals,
 ) -> Option<ResultExportJob> {
-    let reads = state.results_reads();
-    let members = match exported_members(reads, displayed, signals) {
+    // A refused export never asks the reader for a destination it cannot fill.
+    let members = match numpy_members(state.results_reads(), displayed, kind, signals) {
         Ok(members) => members,
-        Err(message) => {
-            state.prompt(message);
+        Err(refusal) => {
+            state.prompt(refusal);
             return None;
         }
     };
-    if kind == NumpyKind::Array && members.len() > 1 {
-        state.prompt(ONE_ARRAY_REFUSAL);
-        return None;
-    }
-    // A refused export never asks the reader for a destination it cannot fill.
-    let checked = match kind {
-        NumpyKind::Array => {
-            let (analysis, waveforms) = &members[0];
-            check_npy(*analysis, waveforms, exported_waveform_limits())
-        }
-        NumpyKind::Archive => check_npz(&export_members(&members), exported_waveform_limits()),
-    };
-    if let Err(error) = checked {
-        state.prompt(error.to_string());
-        return None;
-    }
     // NumPy files carry arrays and nothing else, so which member of a family an `.npy` is goes
     // to the reader instead.
     let member = (members.len() == 1)

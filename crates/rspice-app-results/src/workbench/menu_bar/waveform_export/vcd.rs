@@ -25,8 +25,9 @@
 use super::NO_ACTIVE_ANALYSIS_MESSAGE;
 use super::job::ResultExportJob;
 use super::members::{ExportFile, publish_export};
-use crate::workbench::documents::result_document::ResultsParts;
+use crate::state::AnalysisResult;
 use crate::workbench::documents::result_document::view_context::ResolvedResultView;
+use crate::workbench::documents::result_document::{ResultsParts, ResultsReads};
 use crate::workbench::workflows::export_workflow::ExportWorkflowIo;
 
 use rspice_formats::vcd::{check_result_vcd, write_result_vcd};
@@ -34,6 +35,18 @@ use rspice_formats::vcd::{check_result_vcd, write_result_vcd};
 /// VCD is ASCII text. There is no registered media type for it, and claiming
 /// one would be an invention rather than a fact about the bytes.
 const MIME_TYPE: &str = "text/plain;charset=utf-8";
+
+/// The analysis a dump of `displayed` is written from, or why none can be.
+pub(super) fn dumped_analysis<'a>(
+    reads: ResultsReads<'a>,
+    displayed: &ResolvedResultView,
+) -> Result<&'a AnalysisResult, String> {
+    let analysis = displayed
+        .primary_analysis(reads)
+        .ok_or_else(|| NO_ACTIVE_ANALYSIS_MESSAGE.to_owned())?;
+    check_result_vcd(analysis).map_err(|error| error.to_string())?;
+    Ok(analysis)
+}
 
 /// A dump is written on a Results job where this process writes the file, as
 /// every export of a run is: the history is in memory beside the run, and the
@@ -43,15 +56,13 @@ pub(super) fn export_vcd(
     io: &(impl ExportWorkflowIo + ?Sized),
     displayed: &ResolvedResultView,
 ) -> Option<ResultExportJob> {
-    let Some(analysis) = displayed.primary_analysis(state.results_reads()) else {
-        state.prompt(NO_ACTIVE_ANALYSIS_MESSAGE);
-        return None;
+    let analysis = match dumped_analysis(state.results_reads(), displayed) {
+        Ok(analysis) => analysis.clone(),
+        Err(refusal) => {
+            state.prompt(refusal);
+            return None;
+        }
     };
-    if let Err(error) = check_result_vcd(analysis) {
-        state.prompt(error.to_string());
-        return None;
-    }
-    let analysis = analysis.clone();
     publish_export(
         state,
         io,

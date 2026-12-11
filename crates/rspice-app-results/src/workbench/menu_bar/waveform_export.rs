@@ -24,8 +24,8 @@ use rspice_results_ui::eye_diagram::EyeTimebaseProvenance;
 use typed_csv::prepare_typed_result_csv;
 
 pub use format_picker::{
-    DatasetExportChoice, DatasetExportForm, DatasetExportPicker, ExportedSignals,
-    dataset_export_form, dataset_export_picker, show_dataset_export_picker,
+    DatasetExportChoice, DatasetExportForm, DatasetExportPicker, EXPORT_BUSY_REFUSAL,
+    ExportedSignals, dataset_export_form, dataset_export_picker, show_dataset_export_picker,
 };
 pub use job::{ResultExportJob, finish_export_job};
 
@@ -239,6 +239,187 @@ pub fn action_export_result_selection_with_io(
     }
 }
 
+/// The view an export of `choice` writes: the displayed one, narrowed to the
+/// analysis the form chose.
+fn chosen_view(
+    state: ResultsReads<'_>,
+    choice: &DatasetExportChoice,
+) -> Result<crate::workbench::documents::result_document::view_context::ResolvedResultView, String>
+{
+    let mut displayed =
+        crate::workbench::documents::result_document::view_context::resolve_displayed_result_view(
+            state,
+        )?;
+    // The analysis the form chose stands in for the view's own, so every
+    // route below writes it exactly as it writes a maximized strip.
+    if let Some(index) = choice.analysis {
+        if !displayed.analysis_indices.contains(&index) {
+            return Err(
+                "The analysis chosen for export is no longer displayed. Export again.".to_owned(),
+            );
+        }
+        displayed.analysis_indices = vec![index];
+        displayed.primary_analysis_index = Some(index);
+    }
+    Ok(displayed)
+}
+
+/// Whether `format` holds one analysis: a dump, one array and one PWL source.
+const fn holds_one_analysis(format: EngineeringExportFormat) -> bool {
+    match format {
+        EngineeringExportFormat::ValueChangeDump
+        | EngineeringExportFormat::NumpyArray
+        | EngineeringExportFormat::SpicePwl => true,
+        EngineeringExportFormat::Csv
+        | EngineeringExportFormat::Tsv
+        | EngineeringExportFormat::TouchstoneWhereCompatible
+        | EngineeringExportFormat::RSpiceResultBundle
+        | EngineeringExportFormat::RSpiceDatasetBundle
+        | EngineeringExportFormat::NumpyArchive
+        | EngineeringExportFormat::Hdf5EngineeringDataset
+        | EngineeringExportFormat::MatlabV5File
+        | EngineeringExportFormat::SpiceRawBinary
+        | EngineeringExportFormat::SpiceRawAscii => false,
+    }
+}
+
+/// Why a native bundle refuses a view that owns a table of its own.
+const NATIVE_BUNDLE_TABLE_REFUSAL: &str = "RSpice bundles export one waveform analysis with a \
+     shared x-axis. Select a waveform sheet, or choose CSV/TSV for this derived or tabular view.";
+
+/// The first error the stored analyses of `displayed` verify with, if any.
+fn stored_result_error(
+    state: ResultsReads<'_>,
+    displayed: &crate::workbench::documents::result_document::view_context::ResolvedResultView,
+) -> Option<String> {
+    displayed.run(state).and_then(|run| {
+        run.analyses
+            .iter()
+            .find_map(|analysis| analysis.validate_retained_evidence().err())
+    })
+}
+
+/// Why the displayed result cannot be written in the format stored at
+/// `format` (the form's index) as `choice` says: each refusal the export
+/// makes before it asks where to write. The form greys Export with it, so
+/// no save dialog opens for a file that cannot be written; only a failure to
+/// write or encode is left for the export to report.
+pub(crate) fn dataset_export_refusal(
+    state: ResultsReads<'_>,
+    format: usize,
+    choice: &DatasetExportChoice,
+) -> Result<(), String> {
+    let Ok(format) = EngineeringExportFormat::from_runtime_index(format) else {
+        return Ok(());
+    };
+    let displayed = chosen_view(state, choice)?;
+    // A trace still being read from its store has not failed: the export
+    // answers for it when it is chosen.
+    if let Some(error) = stored_result_error(state, &displayed)
+        && !rspice_results::waveform::is_pending_read(&error)
+    {
+        return Err(format!("The stored result did not verify: {error}"));
+    }
+    if holds_one_analysis(format) && displayed.analysis_indices.len() > 1 {
+        return Err(ONE_ANALYSIS_REFUSAL.to_owned());
+    }
+    let signals = choice.signals;
+    let drop_members = |members: Vec<members::Member<'_>>| drop(members);
+    match format {
+        EngineeringExportFormat::RSpiceResultBundle
+        | EngineeringExportFormat::RSpiceDatasetBundle => {
+            let kind = if format == EngineeringExportFormat::RSpiceResultBundle {
+                rspice_formats::native_bundle::NativeBundleKind::Result
+            } else {
+                rspice_formats::native_bundle::NativeBundleKind::Dataset
+            };
+            if prepare_displayed_table(state, &displayed).is_some() {
+                return Err(NATIVE_BUNDLE_TABLE_REFUSAL.to_owned());
+            }
+            if let Some(refusal) = native_domain_refusal(state, &displayed, kind) {
+                return Err(refusal);
+            }
+            let members = members::exported_members(state, &displayed, signals)?;
+            rspice_formats::native_bundle::result::check_native_bundle(&members::export_members(
+                &members,
+            ))
+            .map(|_| ())
+            .map_err(|error| error.to_string())
+        }
+        EngineeringExportFormat::ValueChangeDump => {
+            vcd::dumped_analysis(state, &displayed).map(|_| ())
+        }
+        EngineeringExportFormat::NumpyArray => {
+            numpy::numpy_members(state, &displayed, numpy::NumpyKind::Array, signals)
+                .map(drop_members)
+        }
+        EngineeringExportFormat::NumpyArchive => {
+            numpy::numpy_members(state, &displayed, numpy::NumpyKind::Archive, signals)
+                .map(drop_members)
+        }
+        EngineeringExportFormat::Hdf5EngineeringDataset => {
+            hdf5::hdf5_members(state, &displayed, signals).map(drop_members)
+        }
+        EngineeringExportFormat::MatlabV5File => {
+            matlab::matlab_members(state, &displayed, signals).map(drop_members)
+        }
+        EngineeringExportFormat::SpiceRawBinary | EngineeringExportFormat::SpiceRawAscii => {
+            raw::raw_members(state, &displayed, signals).map(drop_members)
+        }
+        EngineeringExportFormat::SpicePwl => {
+            pwl::pwl_source(state, &displayed, choice.trace.as_deref()).map(|_| ())
+        }
+        EngineeringExportFormat::Csv => {
+            table_refusal(state, &displayed, TabularExportFormat::Csv, signals)
+        }
+        EngineeringExportFormat::Tsv => {
+            table_refusal(state, &displayed, TabularExportFormat::Tsv, signals)
+        }
+        EngineeringExportFormat::TouchstoneWhereCompatible => table_refusal(
+            state,
+            &displayed,
+            TabularExportFormat::TouchstoneWhereCompatible,
+            signals,
+        ),
+    }
+}
+
+/// Why a table of `displayed` cannot be written in `format`, routed as the
+/// export routes it: the table the view owns, the long-form table of several
+/// analyses, a network, or the analysis' traces.
+fn table_refusal(
+    state: ResultsReads<'_>,
+    displayed: &crate::workbench::documents::result_document::view_context::ResolvedResultView,
+    format: TabularExportFormat,
+    signals: ExportedSignals,
+) -> Result<(), String> {
+    if let Some(table) = prepare_displayed_table(state, displayed) {
+        let (_, touchstone_refusal) = table?;
+        return match format {
+            TabularExportFormat::TouchstoneWhereCompatible => Err(touchstone_refusal.to_owned()),
+            TabularExportFormat::Csv | TabularExportFormat::Tsv => Ok(()),
+        };
+    }
+    if displayed.analysis_indices.len() > 1 {
+        return match format {
+            TabularExportFormat::Csv | TabularExportFormat::Tsv => {
+                stack_members(state, displayed, signals).map(drop)
+            }
+            TabularExportFormat::TouchstoneWhereCompatible => {
+                Err(ANALYSIS_STACK_TOUCHSTONE_REFUSAL.to_owned())
+            }
+        };
+    }
+    let member = displayed_member(state, displayed, signals)?;
+    match format {
+        TabularExportFormat::TouchstoneWhereCompatible => touchstone_ports(&member).map(|_| ()),
+        TabularExportFormat::Csv | TabularExportFormat::Tsv => {
+            rspice_formats::waveform_io::result::check_delimited_waveforms(member.0, &member.1)
+                .map_err(|error| error.to_string())
+        }
+    }
+}
+
 /// Export the displayed result in the stored format, narrowed to what the
 /// export form chose: one of the displayed analyses, and the plotted signals
 /// or every one the analysis retains. An export written as it is read
@@ -251,32 +432,18 @@ pub fn action_export_dataset_with_io(
 ) -> Option<ResultExportJob> {
     // The export takes the verdicts it needs, rather than finding an analysis still validated.
     let _waited = state.results.verdicts_waited_for();
-    let mut displayed = match crate::workbench::documents::result_document::view_context::resolve_displayed_result_view(state.results_reads()) {
+    let displayed = match chosen_view(state.results_reads(), choice) {
         Ok(displayed) => displayed,
         Err(message) => {
             state.prompt(message);
             return None;
         }
     };
-    // The analysis the form chose stands in for the view's own, so every
-    // route below writes it exactly as it writes a maximized strip.
-    if let Some(index) = choice.analysis {
-        if !displayed.analysis_indices.contains(&index) {
-            state.prompt("The analysis chosen for export is no longer displayed. Export again.");
-            return None;
-        }
-        displayed.analysis_indices = vec![index];
-        displayed.primary_analysis_index = Some(index);
-    }
     let signals = choice.signals;
     // Viewer compatibility intentionally excludes quarantined analyses. Check
     // the retained dataset itself here so that filtering cannot turn corrupt
     // evidence into an apparently empty, exportable presentation.
-    if let Some(error) = displayed.run(state.results_reads()).and_then(|run| {
-        run.analyses
-            .iter()
-            .find_map(|analysis| analysis.validate_retained_evidence().err())
-    }) {
+    if let Some(error) = stored_result_error(state.results_reads(), &displayed) {
         state.report_failure(
             "Result export failed",
             format!("the stored result did not verify: {error}"),
@@ -311,22 +478,7 @@ pub fn action_export_dataset_with_io(
     // Every other format writes every displayed analysis, each member of a family its own
     // plot, group, structure or dataset. Enforce that before any route selects the primary
     // analysis and discards other strips.
-    let single_analysis_export = match export_format {
-        EngineeringExportFormat::ValueChangeDump
-        | EngineeringExportFormat::NumpyArray
-        | EngineeringExportFormat::SpicePwl => true,
-        EngineeringExportFormat::Csv
-        | EngineeringExportFormat::Tsv
-        | EngineeringExportFormat::TouchstoneWhereCompatible
-        | EngineeringExportFormat::RSpiceResultBundle
-        | EngineeringExportFormat::RSpiceDatasetBundle
-        | EngineeringExportFormat::NumpyArchive
-        | EngineeringExportFormat::Hdf5EngineeringDataset
-        | EngineeringExportFormat::MatlabV5File
-        | EngineeringExportFormat::SpiceRawBinary
-        | EngineeringExportFormat::SpiceRawAscii => false,
-    };
-    if single_analysis_export && displayed.analysis_indices.len() > 1 {
+    if holds_one_analysis(export_format) && displayed.analysis_indices.len() > 1 {
         state.prompt(ONE_ANALYSIS_REFUSAL);
         return None;
     }
@@ -345,10 +497,7 @@ pub fn action_export_dataset_with_io(
         let owns_non_waveform_view =
             prepare_displayed_table(state.results_reads(), &displayed).is_some();
         if owns_non_waveform_view {
-            state.prompt(
-                "RSpice bundles export one waveform analysis with a shared x-axis. Select a \
-                 waveform sheet, or choose CSV/TSV for this derived or tabular view.",
-            );
+            state.prompt(NATIVE_BUNDLE_TABLE_REFUSAL);
             return None;
         }
         return export_native_result_bundle(state, io, &displayed, kind, signals);
@@ -919,20 +1068,18 @@ pub(crate) fn publish_result_text(
     }
 }
 
-fn export_native_result_bundle(
-    state: &mut ResultsParts<'_>,
-    io: &(impl ExportWorkflowIo + ?Sized),
+/// Why a native bundle cannot carry an analysis of `displayed`, if one is of
+/// a kind it does not hold.
+fn native_domain_refusal(
+    state: ResultsReads<'_>,
     displayed: &crate::workbench::documents::result_document::view_context::ResolvedResultView,
     kind: rspice_formats::native_bundle::NativeBundleKind,
-    signals: ExportedSignals,
-) -> Option<ResultExportJob> {
-    use rspice_formats::native_bundle::result::{
-        check_native_bundle, native_domain, write_native_bundle,
-    };
-
-    let refusal = displayed
-        .analyses(state.results_reads())
-        .find(|analysis| native_domain(analysis.analysis_type).is_none())
+) -> Option<String> {
+    displayed
+        .analyses(state)
+        .find(|analysis| {
+            rspice_formats::native_bundle::result::native_domain(analysis.analysis_type).is_none()
+        })
         .map(|other| {
             format!(
                 "{} export carries transient, AC and DC sweep results; it cannot carry the \
@@ -940,8 +1087,19 @@ fn export_native_result_bundle(
                 kind.display_name(),
                 other.analysis_type.short_label(),
             )
-        });
-    if let Some(refusal) = refusal {
+        })
+}
+
+fn export_native_result_bundle(
+    state: &mut ResultsParts<'_>,
+    io: &(impl ExportWorkflowIo + ?Sized),
+    displayed: &crate::workbench::documents::result_document::view_context::ResolvedResultView,
+    kind: rspice_formats::native_bundle::NativeBundleKind,
+    signals: ExportedSignals,
+) -> Option<ResultExportJob> {
+    use rspice_formats::native_bundle::result::{check_native_bundle, write_native_bundle};
+
+    if let Some(refusal) = native_domain_refusal(state.results_reads(), displayed, kind) {
         state.prompt(refusal);
         return None;
     }
@@ -1122,18 +1280,15 @@ fn export_touchstone(
             return None;
         }
     };
-    let names = member
-        .1
-        .iter()
-        .flat_map(|waveform| match &waveform.complex {
-            Some(complex) => vec![
-                format!("Re({})", complex.source_name),
-                format!("Im({})", complex.source_name),
-            ],
-            None => vec![waveform.name.clone()],
-        })
-        .collect::<Vec<_>>();
-    let quasi_periodic = member.0.analysis_type == crate::state::AnalysisType::Qpsp;
+    // An incompatible result never asks the reader for a destination it cannot publish, and its
+    // refusal is the failed export's, as the writer's own refusals are.
+    let ports = match touchstone_ports(&member) {
+        Ok(ports) => ports,
+        Err(reason) => {
+            state.report_failure(TOUCHSTONE_FAILED, reason);
+            return None;
+        }
+    };
     // A term at another sideband has no row in the file, which holds one frequency per point.
     let other_sidebands = member.1.iter().any(|waveform| {
         rspice_results::network_matrix::reads_another_sideband(
@@ -1145,39 +1300,9 @@ fn export_touchstone(
                 }),
         )
     });
-    let mixed_mode = member.1.iter().any(|waveform| {
-        waveform
-            .complex
-            .as_ref()
-            .and_then(|complex| {
-                rspice_results::network_matrix::trace_identity(&complex.source_name)
-            })
-            .is_some_and(|identity| !identity.physical_ports)
-    });
     let chosen = [member];
     let samples = members::read_samples(&chosen);
     let owned = members::OwnedMembers::of(&chosen);
-    // An incompatible result never asks the reader for a destination it cannot publish, and its
-    // refusal is the failed export's, as the writer's own refusals are.
-    let Some(ports) =
-        crate::io::WaveformWriter::touchstone_ports_named(names.iter().map(String::as_str))
-    else {
-        let reason = if quasi_periodic && mixed_mode {
-            MIXED_MODE_TOUCHSTONE_REFUSAL
-        } else if quasi_periodic {
-            QPSP_TOUCHSTONE_REFUSAL
-        } else {
-            NO_MATRIX_TOUCHSTONE_REFUSAL
-        };
-        state.report_failure(TOUCHSTONE_FAILED, reason);
-        return None;
-    };
-    // Every reason the file cannot be written, the noise it would carry among them, is the
-    // exported signals' own, so it is said before the reader is asked where to write.
-    if let Err(reason) = touchstone_text(chosen[0].0, &chosen[0].1, true) {
-        state.report_failure(TOUCHSTONE_FAILED, reason);
-        return None;
-    }
     let network_extension = format!("s{ports}p");
     let file = members::ExportFile {
         label: "Touchstone",
@@ -1220,6 +1345,47 @@ fn export_touchstone(
             detail
         })
     })
+}
+
+/// The port count of the network `member` holds, read off its signals' names, or why a
+/// Touchstone file cannot hold it: every reason, the noise it would carry among them, is the
+/// signals' own, so it is known before the reader is asked where to write.
+fn touchstone_ports(member: &members::Member<'_>) -> Result<usize, String> {
+    let names = member
+        .1
+        .iter()
+        .flat_map(|waveform| match &waveform.complex {
+            Some(complex) => vec![
+                format!("Re({})", complex.source_name),
+                format!("Im({})", complex.source_name),
+            ],
+            None => vec![waveform.name.clone()],
+        })
+        .collect::<Vec<_>>();
+    let quasi_periodic = member.0.analysis_type == crate::state::AnalysisType::Qpsp;
+    let mixed_mode = member.1.iter().any(|waveform| {
+        waveform
+            .complex
+            .as_ref()
+            .and_then(|complex| {
+                rspice_results::network_matrix::trace_identity(&complex.source_name)
+            })
+            .is_some_and(|identity| !identity.physical_ports)
+    });
+    let Some(ports) =
+        crate::io::WaveformWriter::touchstone_ports_named(names.iter().map(String::as_str))
+    else {
+        let reason = if quasi_periodic && mixed_mode {
+            MIXED_MODE_TOUCHSTONE_REFUSAL
+        } else if quasi_periodic {
+            QPSP_TOUCHSTONE_REFUSAL
+        } else {
+            NO_MATRIX_TOUCHSTONE_REFUSAL
+        };
+        return Err(reason.to_owned());
+    };
+    touchstone_text(member.0, &member.1, true)?;
+    Ok(ports)
 }
 
 /// The Touchstone text of `waveforms`: version 2 when `version_two` or when the network does not
@@ -1407,6 +1573,19 @@ fn stacked<'a>(
         .collect()
 }
 
+/// The analyses the long-form table of `displayed` writes, each with its
+/// exported traces, or why the table cannot be written.
+fn stack_members<'a>(
+    state: ResultsReads<'a>,
+    displayed: &'a crate::workbench::documents::result_document::view_context::ResolvedResultView,
+    signals: ExportedSignals,
+) -> Result<Vec<members::Member<'a>>, String> {
+    let members = members::exported_members(state, displayed, signals)?;
+    rspice_formats::result_csv::check_analysis_stack(&stacked(&members))
+        .map_err(|error| error.to_string())?;
+    Ok(members)
+}
+
 /// Long-form export for a viewer that is displaying more than one analysis.
 /// Each row carries its immutable dataset and run-local analysis identity, and
 /// a member of a family its parameter values, so different coordinate grids
@@ -1420,20 +1599,16 @@ fn export_displayed_stack(
     delimiter: rspice_formats::result_csv::StackDelimiter,
     signals: ExportedSignals,
 ) -> Option<ResultExportJob> {
-    use rspice_formats::result_csv::{StackDelimiter, check_analysis_stack, write_analysis_stack};
+    use rspice_formats::result_csv::{StackDelimiter, write_analysis_stack};
 
-    let members = match members::exported_members(state.results_reads(), displayed, signals) {
+    // A refused export never asks the reader for a destination it cannot fill.
+    let members = match stack_members(state.results_reads(), displayed, signals) {
         Ok(members) => members,
-        Err(message) => {
-            state.prompt(message);
+        Err(refusal) => {
+            state.prompt(refusal);
             return None;
         }
     };
-    // A refused export never asks the reader for a destination it cannot fill.
-    if let Err(error) = check_analysis_stack(&stacked(&members)) {
-        state.prompt(error.to_string());
-        return None;
-    }
     let samples = members::read_samples(&members);
     let owned = members::OwnedMembers::of(&members);
     let dataset_id = displayed.dataset_id;

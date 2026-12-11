@@ -90,7 +90,24 @@ pub struct DatasetExportForm {
     signals: ExportedSignals,
     /// The PWL trace chosen, by name; `None` for the analysis' first.
     trace: Option<String>,
+    /// What the export answered the choice last checked.
+    checked: Option<CheckedChoice>,
 }
+
+/// The refusal the export answers a choice with, and the choice and the
+/// state of the results it was checked against.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct CheckedChoice {
+    format: usize,
+    choice: DatasetExportChoice,
+    generation: (u64, usize),
+    busy: bool,
+    refusal: Option<String>,
+}
+
+/// Why Export waits while an export is still being written.
+pub const EXPORT_BUSY_REFUSAL: &str = "An export is being written. Wait for it to finish, or \
+     cancel it in the status bar, then export again.";
 
 /// One format the export writes: its name and the extension it writes, as
 /// the list shows it.
@@ -262,10 +279,56 @@ pub fn dataset_export_form(state: ResultsReads<'_>) -> DatasetExportForm {
         active,
         signals: ExportedSignals::Plotted,
         trace: None,
+        checked: None,
     }
 }
 
 impl DatasetExportForm {
+    /// Ask `check`, the export's own refusals, about the choice the form
+    /// shows for `format`, unless it was asked about that choice against
+    /// `generation` of the results (their data version and how many runs are
+    /// kept) already. While `busy`, an export is still being written, and
+    /// Export waits for it whatever the choice.
+    pub fn check_choice(
+        &mut self,
+        format: usize,
+        generation: (u64, usize),
+        busy: bool,
+        check: impl FnOnce(usize, &DatasetExportChoice) -> Result<(), String>,
+    ) {
+        let choice = self.choice(format);
+        let current = self.checked.as_ref().is_some_and(|checked| {
+            checked.format == format
+                && checked.choice == choice
+                && checked.generation == generation
+                && checked.busy == busy
+        });
+        if current {
+            return;
+        }
+        let refusal = if busy {
+            Some(EXPORT_BUSY_REFUSAL.to_owned())
+        } else {
+            check(format, &choice).err()
+        };
+        self.checked = Some(CheckedChoice {
+            format,
+            choice,
+            generation,
+            busy,
+            refusal,
+        });
+    }
+
+    /// Why the export refuses the choice the form shows for `format`, as
+    /// it was last checked.
+    fn checked_refusal(&self, format: usize) -> Option<String> {
+        self.checked
+            .as_ref()
+            .filter(|checked| checked.format == format && checked.choice == self.choice(format))
+            .and_then(|checked| checked.refusal.clone())
+    }
+
     /// The position of the analysis `format` writes: the one chosen, else
     /// the active strip's for a one-analysis format, else every one.
     fn written_position(&self, format: usize) -> Option<usize> {
@@ -357,6 +420,9 @@ pub fn show_dataset_export_picker(
     let asks_signals =
         move |format: usize| !owns_table && !matches!(format, VCD | PWL) && offers_analyses;
     let (plotted, all) = draft.signal_counts(picker.format);
+    // What the export would refuse the choice with, so Export is greyed
+    // with it before any save dialog opens.
+    let checked = draft.checked_refusal(picker.format);
     let refusal = if asks_signals(picker.format)
         && draft.signals == ExportedSignals::Plotted
         && plotted == 0
@@ -366,7 +432,7 @@ pub fn show_dataset_export_picker(
     } else if picker.format == PWL && offers_analyses && draft.pwl_trace(PWL).is_none() {
         Some("A PWL source is a waveform in time. Choose a transient analysis.")
     } else {
-        None
+        checked.as_deref()
     };
     // Each question stands on the label/value grid every form uses, its
     // control across the control column.

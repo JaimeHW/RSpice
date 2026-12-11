@@ -37,8 +37,8 @@ use super::NO_ACTIVE_ANALYSIS_MESSAGE;
 use super::job::ResultExportJob;
 use super::members::{ExportFile, publish_export};
 use crate::state::{AnalysisResult, AnalysisType, RetainedTrace};
-use crate::workbench::documents::result_document::ResultsParts;
 use crate::workbench::documents::result_document::view_context::ResolvedResultView;
+use crate::workbench::documents::result_document::{ResultsParts, ResultsReads};
 use crate::workbench::workflows::export_workflow::ExportWorkflowIo;
 
 const LABEL: &str = "SPICE PWL";
@@ -303,14 +303,15 @@ pub(super) fn write_pwl(
     })
 }
 
-pub(super) fn export_pwl(
-    state: &mut ResultsParts<'_>,
-    io: &(impl ExportWorkflowIo + ?Sized),
+/// The analysis and the trace a PWL source of `displayed` is written from:
+/// `trace` as the form names it, else the first one on the plot. Why none
+/// can be, when none can.
+pub(super) fn pwl_source<'a>(
+    reads: ResultsReads<'a>,
     displayed: &ResolvedResultView,
     trace: Option<&str>,
-) -> Option<ResultExportJob> {
-    let reads = state.results_reads();
-    let chosen = match displayed.primary_analysis(reads) {
+) -> Result<(&'a AnalysisResult, &'a RetainedTrace), String> {
+    match displayed.primary_analysis(reads) {
         Some(analysis) if !carries_time_waveforms(analysis.analysis_type) => Err(format!(
             "A PWL source is a waveform in time, and '{}' is a {} result. Choose a transient \
              analysis.",
@@ -339,8 +340,16 @@ pub(super) fn export_pwl(
             }
         }
         None => Err(NO_ACTIVE_ANALYSIS_MESSAGE.to_owned()),
-    };
-    let (label, waveform) = match chosen {
+    }
+}
+
+pub(super) fn export_pwl(
+    state: &mut ResultsParts<'_>,
+    io: &(impl ExportWorkflowIo + ?Sized),
+    displayed: &ResolvedResultView,
+    trace: Option<&str>,
+) -> Option<ResultExportJob> {
+    let (label, waveform) = match pwl_source(state.results_reads(), displayed, trace) {
         Ok((analysis, waveform)) => (analysis.label.clone(), waveform.clone()),
         Err(message) => {
             state.prompt(message);

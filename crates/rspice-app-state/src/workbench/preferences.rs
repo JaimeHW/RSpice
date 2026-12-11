@@ -229,7 +229,8 @@ impl EngineeringExportFormat {
         }
     }
 
-    fn from_runtime_index(index: usize) -> Result<Self, &'static str> {
+    /// The format the stored choice `index` names.
+    pub fn from_runtime_index(index: usize) -> Result<Self, &'static str> {
         match index {
             0 => Ok(Self::Csv),
             1 => Ok(Self::TouchstoneWhereCompatible),
