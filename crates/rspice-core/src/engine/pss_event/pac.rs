@@ -48,7 +48,7 @@ use super::forced::ForcedPeriod;
 use super::monodromy::Monodromy;
 use super::newton::Orbit;
 use super::pnoise::{NoiseCatalog, PointNoise};
-use super::{DISCRETE_ITERATIONS, EVENT_CARRIER, boundary};
+use super::{DISCRETE_ITERATIONS, EVENT_CARRIER, MeshFailure, boundary};
 use crate::abort_signal::AbortSignal;
 use crate::analysis::pac::{PacConfig, PacResult};
 use crate::engine::ac::SmallSignalAnalysisKind;
@@ -376,23 +376,32 @@ impl Engine {
                             worst
                         }
                     });
-                match convergence.judge(worst.0) {
+                let failure = match convergence.judge(worst.0) {
                     MeshVerdict::Converged { .. } => return Ok(Some(fine)),
-                    MeshVerdict::Refine { needed }
-                        if orbit.mesh_resolves(refinements + needed.unwrap_or(1)) => {}
-                    _ => {
-                        return Err(refusal(
-                            SMALL_SIGNAL_MESH_UNCERTIFIED,
-                            format!(
-                                "PAC's answer did not settle: with every time step halved \
-                                 {refinements} times, the response at V({}) still changed by \
-                                 {:.1} times its tolerance. Tighten the relative tolerance \
-                                 (reltol), then run the PSS and this PAC again.",
-                                node_names.get(worst.1).map_or("?", String::as_str),
-                                worst.0
-                            ),
-                        ));
+                    MeshVerdict::Refine { needed } => {
+                        if orbit.mesh_resolves(refinements + needed.unwrap_or(1)) {
+                            None
+                        } else {
+                            Some(MeshFailure::TooFine)
+                        }
                     }
+                    MeshVerdict::Stalled { .. } => Some(MeshFailure::Stalled),
+                };
+                if let Some(failure) = failure {
+                    let node = node_names.get(worst.1).map_or("?", String::as_str);
+                    return Err(refusal(
+                        SMALL_SIGNAL_MESH_UNCERTIFIED,
+                        format!(
+                            "PAC's answer did not settle: with every time step halved {}, the \
+                             response at {} still changed by {} times its tolerance, {}. {}, then \
+                             run the PSS and this PAC again.",
+                            super::halvings(refinements),
+                            super::plain_name(&format!("V({node})")),
+                            super::three_figures(worst.0),
+                            failure.why(),
+                            failure.remedy()
+                        ),
+                    ));
                 }
                 coarse_spectra = fine_spectra;
                 coarse_mesh = fine_mesh;
