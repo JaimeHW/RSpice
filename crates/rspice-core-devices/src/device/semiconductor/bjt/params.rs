@@ -2840,6 +2840,10 @@ mod tests {
         }
     }
 
+    /// The law runs in the log domain: at 10 K, 0.7 V is 812 thermal
+    /// voltages. At 300.15 K the junction stays under the default dialect's
+    /// 1000 S knee (0.22 S at 0.7 V); at 1.1 V the exponential's 1.1e6 S
+    /// is past it, where QSPICE runs the junction on its tangent.
     #[test]
     fn legacy_current_range_survives_temperature_refresh_and_overflow() {
         let mut model = model_with(&[("IS", 1e-14)]);
@@ -2847,11 +2851,11 @@ mod tests {
             model.set_temperature(temperature);
             let ratio = temperature / 300.15;
             let log_is = 1e-14_f64.ln() + (ratio - 1.0) * 1.11 / model.vt + 3.0 * ratio.ln();
-            let expected = (log_is + 1.1 / model.vt).exp() - log_is.exp();
+            let expected = (log_is + 0.7 / model.vt).exp() - log_is.exp();
             let (current, slope) =
-                model.legacy_junction_iv(LegacyCurrent::Forward, model.is, 1.1, 1.0);
+                model.legacy_junction_iv(LegacyCurrent::Forward, model.is, 0.7, 1.0);
             assert!((current / expected - 1.0).abs() < 1e-11);
-            assert!((slope / ((log_is + 1.1 / model.vt).exp() / model.vt) - 1.0).abs() < 1e-11);
+            assert!((slope / ((log_is + 0.7 / model.vt).exp() / model.vt) - 1.0).abs() < 1e-11);
             let (_, critical, _) = model.legacy_limiting_parameters(0.0);
             let expected_critical =
                 model.vt * (model.vt.ln() - 0.5 * core::f64::consts::LN_2 - log_is);
@@ -2962,6 +2966,9 @@ mod tests {
         }
     }
 
+    /// IS, IKF and IKR scaled down by 1e-300 scale the transport with them.
+    /// The biases keep IS=1e-10 under the default dialect's 1000 S knee,
+    /// past which QSPICE's current no longer follows IS.
     #[test]
     fn bjt_subnormal_knees_keep_finite_transport_and_derivatives() {
         for level in [1.0, 4.0] {
@@ -2973,7 +2980,7 @@ mod tests {
             };
             let base = make(1e-10);
             let small = make(1e-310);
-            for (vbe, vbc) in [(0.1, -0.1), (0.7, -0.2), (-0.1, 0.7)] {
+            for (vbe, vbc) in [(0.1, -0.1), (0.6, -0.2), (-0.1, 0.6)] {
                 let reference = base.transport_charge_state(vbe, vbc);
                 let actual = small.transport_charge_state(vbe, vbc);
                 for (actual, expected) in [
