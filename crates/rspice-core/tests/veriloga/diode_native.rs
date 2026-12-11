@@ -466,10 +466,11 @@ fn diode_rsw_puts_the_sidewall_behind_its_own_resistance_like_ngspice46() {
         let result = Engine::new(config.clone())
             .run_dc_op(&netlist)
             .expect("RSW deck converges");
-        // The diode keeps the exact SI k/q in every non-Xyce dialect. Against
-        // ngspice's CODATA 2014 pair that moves BestAvailable's forward
-        // currents by up to 1e-5, and the breakdown exponent (about 20 at
-        // d4) amplifies it to 1.5e-6 in both, with or without RSW.
+        // The ngspice dialect reads ngspice's own CODATA 2014 pair, and its
+        // forward rows meet ngspice's to 3e-12. The default dialect reads
+        // QSPICE's CODATA 2018, which moves them by up to 4e-6. d4, in
+        // breakdown, stands 2e-6 off ngspice's even with the pair matched,
+        // which is the floor its row keeps.
         let rel_tol: f64 = if dialect == SpiceDialect::Ngspice {
             1.0e-6
         } else {
