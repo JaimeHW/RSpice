@@ -10,7 +10,6 @@ use crate::workbench::diagnostic_routes::apply_remediation;
 use rspice_app_runs::simulation::controller::HeldStage;
 use rspice_app_runs::workbench::preflight::{
     collect_report, poll, preparation_remediation, queue_retained_run, start,
-    temperature_validity_advisories,
 };
 use rspice_app_simulate::workbench::simulate::commands::SimulateCommand;
 use rspice_app_state::state::{
@@ -591,72 +590,6 @@ fn a_file_with_no_section_chosen_is_one_models_row() {
     assert_eq!(
         models[0].remediation,
         PreflightRemediation::PlanModels { library: None }
-    );
-}
-
-/// A run outside a corner's qualified range warns; it does not refuse.
-///
-/// It is the foundry that declines to vouch for the point, not the tool
-/// that can prove it wrong — so the report says so, offers the page where
-/// the range is authored, and lets the run proceed.
-#[test]
-fn a_run_outside_a_corner_s_qualified_range_advises_rather_than_blocks() {
-    let mut state = AppState::default();
-    state.model.model_library_manager.clear();
-    let mut library = rspice_app_state::state::model_library::ModelLibrary::new("pdk");
-    let mut corner = rspice_app_state::state::model_library::ProcessCorner::new("hot");
-    corner.minimum_temperature_c = Some(-40.0);
-    corner.maximum_temperature_c = Some(125.0);
-    library.corners.clear();
-    library.corners.insert("hot".to_owned(), corner);
-    state.model.model_library_manager.add_library(library);
-
-    // The reference point is inside the range, so nothing is said.
-    state.model.sim_setup.reference_pvt.temperature_celsius = 27.0;
-    assert!(
-        temperature_validity_advisories(&state.model).is_empty(),
-        "a corner that covers the run set is silent"
-    );
-
-    state.model.sim_setup.reference_pvt.temperature_celsius = 150.0;
-    let advisories = temperature_validity_advisories(&state.model);
-    assert_eq!(advisories.len(), 1);
-    assert!(
-        advisories[0].message.contains("hot")
-            && advisories[0].message.contains("-40.000 to 125.000 °C")
-            && advisories[0].message.contains("150 °C"),
-        "the advisory names the corner, its range and the request: {}",
-        advisories[0].message
-    );
-    assert_eq!(
-        advisories[0].remediation,
-        Some(PreflightRemediation::PlanModels {
-            library: Some("pdk".to_owned())
-        }),
-        "and routes to the test's Models page, on the file that holds the corner"
-    );
-
-    // The endpoint itself is qualified, which is the rule the corner owns.
-    state.model.sim_setup.reference_pvt.temperature_celsius = 125.0;
-    assert!(temperature_validity_advisories(&state.model).is_empty());
-
-    // And it is an advisory: the report it lands in blocks on nothing.
-    state.model.sim_setup.reference_pvt.temperature_celsius = 150.0;
-    let report = collect_report(&state);
-    assert!(
-        report
-            .advisories
-            .iter()
-            .any(|advisory| advisory.message.contains("qualified")),
-        "{:?}",
-        report.advisories
-    );
-    assert!(
-        !report
-            .blockers
-            .iter()
-            .any(|blocker| blocker.observed.contains("qualified")),
-        "temperature validity never blocks a run"
     );
 }
 
@@ -1650,34 +1583,6 @@ fn each_file_lacking_its_section_is_its_own_blocker() {
         .collect::<Vec<_>>();
     expected.sort_by_key(|remediation| format!("{remediation:?}"));
     assert_eq!(opened, expected, "{report:?}");
-}
-
-/// A corner's temperature finding opens the test's Models page, where the
-/// test chooses what it reads of the file that holds the corner.
-#[test]
-fn a_corner_finding_opens_the_tests_models_page() {
-    let mut app = RSpiceApp::test_instance();
-    app.state.open_project_session();
-    app.state.model.model_library_manager.clear();
-    let mut library = rspice_app_state::state::model_library::ModelLibrary::new("pdk");
-    let mut corner = rspice_app_state::state::model_library::ProcessCorner::new("hot");
-    corner.minimum_temperature_c = Some(-40.0);
-    corner.maximum_temperature_c = Some(125.0);
-    library.corners.clear();
-    library.corners.insert("hot".to_owned(), corner);
-    app.state.model.model_library_manager.add_library(library);
-    app.state.model.sim_setup.reference_pvt.temperature_celsius = 150.0;
-
-    let advisories = temperature_validity_advisories(&app.state.model);
-    let remediation = advisories[0]
-        .remediation
-        .clone()
-        .expect("a corner advisory names where it is put right");
-    app.state.workbench.activate(Workspace::Verify);
-    apply_remediation(&mut app, remediation);
-
-    assert_eq!(app.state.workbench.workspace, Workspace::Simulate);
-    assert_eq!(app.state.simulate.simulation_page, SimulationPage::Models);
 }
 
 /// A sweep of a variable the test does not have is refused as the run is

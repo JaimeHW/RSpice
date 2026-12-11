@@ -1144,8 +1144,6 @@ fn collect(model: &Model, facts: SlotFacts) -> Option<PreflightReport> {
     }
 
     unless_stopped()?;
-    advisories.extend(temperature_validity_advisories(model));
-    unless_stopped()?;
     advisories.extend(unknown_output_signals(model));
     unless_stopped()?;
     let (unmeasured, acceptance) = specification_findings(model);
@@ -1266,58 +1264,6 @@ fn unknown_output_signals(model: &Model) -> Vec<PreflightAdvisory> {
                     name: Some(output.name.clone()),
                 }),
                 about: ("unknown-output-signal", output.id.to_string()),
-            })
-        })
-        .collect()
-}
-
-/// Corners the run set asks to run outside the range the PDK qualified them for.
-///
-/// An advisory rather than a blocker, deliberately. A run at 150 °C against a
-/// corner qualified to 125 °C is a run the foundry does not vouch for — it is
-/// not a run the tool can prove wrong, and refusing it would be the tool
-/// substituting its judgement for the engineer's. What the tool owes is the
-/// sentence, once, before the run rather than after it.
-///
-/// Only the sections the test reads of each file it reads are checked here:
-/// those a run reads.
-pub fn temperature_validity_advisories(model: &Model) -> Vec<PreflightAdvisory> {
-    let requested = model.sim_setup.requested_temperatures_celsius();
-    let choices = &model.sim_setup.model_file_choices;
-    model
-        .model_library_manager
-        .libraries_sorted()
-        .into_iter()
-        .filter(|library| crate::state::model_library::reads_model_file(choices, &library.name))
-        .flat_map(|library| {
-            model
-                .sections_read(library)
-                .into_iter()
-                .map(move |section| (library, section))
-        })
-        .filter_map(|(library, section)| {
-            let corner = library
-                .corners
-                .values()
-                .find(|corner| corner.name.eq_ignore_ascii_case(&section))?;
-            let outside = corner.temperatures_outside_qualified_range(&requested);
-            (!outside.is_empty()).then(|| PreflightAdvisory {
-                message: format!(
-                    "Section '{}' of '{}' is qualified {}; this run asks for {}",
-                    corner.name,
-                    library.name,
-                    corner.qualified_range_label(),
-                    crate::state::model_library::stated_temperatures(&outside)
-                ),
-                // The test chooses the section it reads of the file on its
-                // Models page, which opens on this file.
-                remediation: Some(PreflightRemediation::PlanModels {
-                    library: Some(library.name.clone()),
-                }),
-                about: (
-                    "corner-qualification",
-                    format!("{}:{}", library.name, corner.name),
-                ),
             })
         })
         .collect()

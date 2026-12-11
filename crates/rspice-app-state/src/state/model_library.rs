@@ -22,9 +22,7 @@ pub use compatibility::{
 pub use rspice_model_library::ProjectModelDefinition;
 pub use rspice_model_library::RetainedClosure;
 pub use rspice_model_library::device_class::{SUBCIRCUIT_CLASS, card_device};
-pub use rspice_model_library::{
-    CornerSectionBinding, CornerSectionDomain, ProcessCorner, stated_temperatures,
-};
+pub use rspice_model_library::{CornerSectionBinding, CornerSectionDomain, ProcessCorner};
 pub use rspice_model_library::{
     CorrelationMatrix, FiniteBounds, FiniteF64, LookupInterpolation, ModelDefinitionMetadata,
     ModelFileIdentity, ModelSectionDefinition, ParameterDataType, ParameterDefinition,

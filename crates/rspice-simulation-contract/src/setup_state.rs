@@ -119,25 +119,6 @@ impl SimulationSetup {
         Ok(())
     }
 
-    /// Every temperature this run set asks the engine for, in °C.
-    ///
-    /// The same rule the corner projection uses: a declared temperature axis
-    /// is the request, and without one the reference point is the request —
-    /// exactly once, because a plan with no axis runs at one temperature. It
-    /// is stated here so a surface asking "is this corner qualified for what
-    /// we are about to run" reads the run set rather than guessing from the
-    /// reference point alone.
-    #[must_use]
-    pub fn requested_temperatures_celsius(&self) -> Vec<f64> {
-        match self
-            .run_set
-            .enabled_dimension_of(RunSetDimensionKind::Temperature)
-        {
-            Some(dimension) => dimension.canonical_values(),
-            None => vec![self.reference_pvt.temperature_celsius],
-        }
-    }
-
     /// Commit globally validated options.
     pub fn commit_options(&mut self, options: &crate::options::SimulationOptions) {
         self.options = options.clone();
