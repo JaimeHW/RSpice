@@ -75,7 +75,7 @@ struct Reading {
     followed: bool,
     project: ProjectId,
     revision: u64,
-    catalog: [u64; 2],
+    catalog: u64,
     answer: Answer,
 }
 

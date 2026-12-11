@@ -38,7 +38,7 @@ struct BrowserPendingModelRoot {
 struct BrowserModelImportAuthority {
     project_id: Option<String>,
     project_revision: u64,
-    catalog_revision: [u64; 2],
+    catalog_revision: u64,
     replace_library: Option<String>,
 }
 
@@ -60,7 +60,7 @@ use rspice_simulation::model_import::{
 struct NativeModelImportAuthority {
     project_id: Option<String>,
     project_revision: u64,
-    catalog_revision: [u64; 2],
+    catalog_revision: u64,
 }
 
 #[cfg(not(target_arch = "wasm32"))]

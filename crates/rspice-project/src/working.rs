@@ -151,15 +151,12 @@ enum RunRecords {
 
 impl ProjectFile {
     /// Identity of authoritative schematic generator inputs. Retained results,
-    /// result views and their plot annotations, validation receipts and decks
-    /// are excluded; project sources, model bindings and plans remain.
+    /// result views and their plot annotations and decks are excluded;
+    /// project sources, model bindings and plans remain.
     pub fn generated_netlist_input_digest(
         mut self,
     ) -> Result<ContentDigest, ProjectLifecycleError> {
         self.simulation_results = ProjectSimulationResults::default();
-        if let Some(context) = self.execution_context.as_mut() {
-            context.model_validation_receipt = None;
-        }
         self.result_signal_sets.clear();
         self.workspace.visualization_documents.clear();
         self.workspace.decks.clear();

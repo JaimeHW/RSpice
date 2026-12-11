@@ -61,8 +61,7 @@ fn libraries(workspace: &ProjectWorkspace) -> ProjectLibraries {
 fn execution_context() -> Result<ProjectExecutionContext, ProjectLifecycleError> {
     let mut setup = SimulationSetup::default();
     setup.analysis_plan = Some(SimulationPlan::new());
-    ProjectExecutionContext::from_setup(setup, vec![], None)
-        .map_err(ProjectLifecycleError::InvalidState)
+    ProjectExecutionContext::from_setup(setup, vec![]).map_err(ProjectLifecycleError::InvalidState)
 }
 
 fn pending_schematic(x: i32) -> Schematic {
@@ -314,14 +313,14 @@ fn held_document_digests_follow_each_edit_as_a_capture_would() {
     let mut libraries = libraries(&workspace);
     let mut active = Schematic::default();
     let mut context = execution_context().unwrap();
-    let mut stamps = (1_u64, [1_u64; 3]);
+    let mut stamps = (1_u64, [1_u64; 2]);
     let mut held = WorkingDocuments::default();
     let presentation = crate::registry::digest(&Vec::<SignalSet>::new()).unwrap();
     let mut step = |workspace: &ProjectWorkspace,
                     active: &Schematic,
                     libraries: &ProjectLibraries,
                     context: &ProjectExecutionContext,
-                    stamps: (u64, [u64; 3])| {
+                    stamps: (u64, [u64; 2])| {
         DOCUMENT_DIGESTS.with(|count| count.set(0));
         let changed = held
             .update(

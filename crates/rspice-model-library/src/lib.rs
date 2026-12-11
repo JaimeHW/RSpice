@@ -23,7 +23,6 @@ pub mod source_bundle;
 pub mod source_paths;
 pub mod symbol;
 mod types;
-mod validation;
 
 pub use authoring::*;
 pub use bin_family::{BinFamily, BinRow, BindableModel, model_bin_family};
@@ -44,8 +43,6 @@ pub use corner_expansion::RetainedClosure;
 pub use facts::envelope_is_invalid;
 pub use library::*;
 pub use project_revision::*;
-
-pub use validation::*;
 
 pub use execution::{
     MaterializedPlanBinding, ModelExecutionPlan, NamedModelSources,

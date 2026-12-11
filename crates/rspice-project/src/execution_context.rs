@@ -13,10 +13,9 @@ use sha2::{Digest as _, Sha256};
 
 use rspice_model_library::{
     DeviceModel, ModelDefinitionMetadata, ModelLibrary, ModelSourceAuthority, ModelSourceContent,
-    ModelSourceEdge, ModelSourcePin, ModelSubcircuitInterface, ModelValidationReceipt,
-    ParameterDataType, ParameterValue, ProcessCorner as LibraryProcessCorner,
-    ProjectModelDefinition, ProjectModelRevisionDefinition, first_unreachable_source,
-    is_portable_absolute_path, subcircuit_interface_key,
+    ModelSourceEdge, ModelSourcePin, ModelSubcircuitInterface, ParameterDataType, ParameterValue,
+    ProcessCorner as LibraryProcessCorner, ProjectModelDefinition, ProjectModelRevisionDefinition,
+    first_unreachable_source, is_portable_absolute_path, subcircuit_interface_key,
 };
 use rspice_simulation_contract::analysis_draft::AnalysisDraft;
 use rspice_simulation_contract::setup_state::SimulationSetup;
@@ -30,8 +29,6 @@ pub struct ProjectExecutionContext {
     pub schema_version: u32,
     pub simulation_plan: SimulationSetup,
     pub model_libraries: Vec<ProjectModelLibrary>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub model_validation_receipt: Option<ModelValidationReceipt>,
 }
 
 /// Serializable model-library data that affects model and section bindings.
@@ -79,7 +76,6 @@ impl ProjectExecutionContext {
     pub fn from_setup(
         mut simulation_plan: SimulationSetup,
         model_libraries: Vec<ProjectModelLibrary>,
-        model_validation_receipt: Option<ModelValidationReceipt>,
     ) -> Result<Self, String> {
         simulation_plan
             .analysis_plan
@@ -91,7 +87,6 @@ impl ProjectExecutionContext {
             schema_version: PROJECT_EXECUTION_CONTEXT_SCHEMA_VERSION,
             simulation_plan,
             model_libraries,
-            model_validation_receipt,
         };
         // The authenticated source closure is the persistence authority for
         // the complete section catalog. Rebuild these derived maps at the save
@@ -134,9 +129,6 @@ impl ProjectExecutionContext {
         }
         validate_simulation_plan(&self.simulation_plan)?;
         validate_model_libraries(&self.model_libraries)?;
-        if let Some(receipt) = self.model_validation_receipt.as_ref() {
-            receipt.verify()?;
-        }
         Ok(())
     }
 }

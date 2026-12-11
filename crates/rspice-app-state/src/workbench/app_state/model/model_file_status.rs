@@ -292,7 +292,7 @@ impl Model {
     /// moves.
     fn shared_names(&self) -> Arc<BTreeMap<String, Vec<SharedName>>> {
         let key = [
-            self.model_library_manager.content_stamp()[0],
+            self.model_library_manager.content_stamp(),
             self.sim_setup.setup.content_stamp(),
         ];
         if let Some((read, shared)) = &*self.shared_names_memo.0.borrow()

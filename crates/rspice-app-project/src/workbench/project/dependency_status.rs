@@ -536,7 +536,7 @@ pub struct DependencyStatusKey {
     /// The catalogue, the references and what this session read of each
     /// library's folder.
     design: [u64; 3],
-    models: [u64; 2],
+    models: u64,
     /// The open test, whose ticks and sections say which names a model
     /// file shares with another.
     test: u64,

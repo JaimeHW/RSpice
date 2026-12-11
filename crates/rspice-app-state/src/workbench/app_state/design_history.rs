@@ -223,7 +223,7 @@ pub(crate) struct SymbolDefinitionHistoryEntry {
 /// revision boundary and add one guarded global undo step.
 pub(crate) fn publish_model_definition_candidate(
     state: &mut Model,
-    mut candidate: ModelLibraryManager,
+    candidate: ModelLibraryManager,
     commit: ProjectModelCommit,
     description: impl Into<String>,
 ) -> Result<ObjectRevision, String> {
@@ -292,7 +292,6 @@ pub(crate) fn publish_model_definition_candidate(
         .advance_revision()
         .map_err(|error| error.to_string())?;
     debug_assert_eq!(committed_revision, expected_revision);
-    candidate.invalidate_model_validation_receipt();
     state.model_library_manager = candidate;
     state.workspace.content.project_metadata_dirty = true;
     if commit.affects_execution {
@@ -317,7 +316,7 @@ pub(crate) fn publish_model_definition_candidate(
 /// still participate in undo conflict checks and execution invalidation.
 pub fn publish_model_library_candidate(
     state: &mut Model,
-    mut candidate: ModelLibraryManager,
+    candidate: ModelLibraryManager,
     library_name: &str,
     description: impl Into<String>,
 ) -> Result<ObjectRevision, String> {
@@ -358,7 +357,6 @@ pub fn publish_model_library_candidate(
         .project
         .advance_revision()
         .map_err(|error| error.to_string())?;
-    candidate.invalidate_model_validation_receipt();
     state.model_library_manager = candidate;
     state.workspace.content.project_metadata_dirty = true;
     state.design_execution_epoch = state.design_execution_epoch.wrapping_add(1);
@@ -379,7 +377,7 @@ pub fn publish_model_library_candidate(
 /// revision and one guarded global Undo step.
 pub fn publish_model_library_set_candidate(
     state: &mut Model,
-    mut candidate: ModelLibraryManager,
+    candidate: ModelLibraryManager,
     description: impl Into<String>,
 ) -> Result<Option<ObjectRevision>, String> {
     if !state.project_open.is_open() {
@@ -399,7 +397,6 @@ pub fn publish_model_library_set_candidate(
         .project
         .advance_revision()
         .map_err(|error| error.to_string())?;
-    candidate.invalidate_model_validation_receipt();
     state.model_library_manager = candidate;
     state.workspace.content.project_metadata_dirty = true;
     state.design_execution_epoch = state.design_execution_epoch.wrapping_add(1);
@@ -1683,9 +1680,6 @@ fn replace_model_library_snapshot(
     state
         .model_library_manager
         .replace_library_snapshot(replacement.to_vec())?;
-    state
-        .model_library_manager
-        .invalidate_model_validation_receipt();
     state
         .workspace
         .content

@@ -20,12 +20,8 @@ use std::collections::{BTreeMap, HashMap};
 
 use rspice_vocabulary::stamped::Stamped;
 
-#[cfg(test)]
-use rspice_model_library::ModelValidationFindingSeverity;
+use rspice_model_library::ModelFileChoice;
 use rspice_model_library::lookup::{DefinitionKind, Lookup, ModelLookup, ModelSource};
-use rspice_model_library::{
-    ModelFileChoice, ModelValidationFinding, ModelValidationReceipt, ModelValidationReceiptInput,
-};
 
 #[cfg(test)]
 use super::ModelSourceAuthority;
@@ -40,27 +36,12 @@ use rspice_model_library::CornerModelBinding;
 
 pub use rspice_model_library::ProjectModelCommit;
 
-const fn model_validation_platform() -> &'static str {
-    if cfg!(target_arch = "wasm32") {
-        "browser-wasm32"
-    } else if cfg!(target_os = "windows") {
-        "desktop-windows"
-    } else if cfg!(target_os = "macos") {
-        "desktop-macos"
-    } else if cfg!(target_os = "linux") {
-        "desktop-linux"
-    } else {
-        "desktop-unsupported"
-    }
-}
-
 /// Manager for all model libraries
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ModelLibraryManager {
-    /// All libraries. This and the receipt below are what a project
-    /// saves of the manager, so each is stamped: a mutable access to it
-    /// issues a new stamp, and what is derived from them is reused exactly
-    /// until one does.
+    /// All libraries: what a project saves of the manager, so it is
+    /// stamped: a mutable access to it issues a new stamp, and what is
+    /// derived from it is reused exactly until one does.
     #[serde(rename = "libraries")]
     catalog: Stamped<rspice_model_library::ModelCatalog>,
     /// Currently selected library
@@ -69,117 +50,13 @@ pub struct ModelLibraryManager {
     pub filter_text: String,
     /// Filter by model type
     pub filter_type: Option<ModelType>,
-    #[serde(default)]
-    validation_receipt: Stamped<Option<ModelValidationReceipt>>,
 }
 
 impl ModelLibraryManager {
-    #[must_use]
-    pub fn model_validation_receipt(&self) -> Option<&ModelValidationReceipt> {
-        self.validation_receipt.as_ref()
-    }
-
-    /// The stamps of what a project saves of the manager, as they stand:
-    /// equal stamps, equal catalog and receipt. See
-    /// [`rspice_vocabulary::stamped`].
-    pub const fn content_stamp(&self) -> [u64; 2] {
-        [self.catalog.stamp(), self.validation_receipt.stamp()]
-    }
-
-    pub(crate) fn invalidate_model_validation_receipt(&mut self) {
-        *self.validation_receipt = None;
-    }
-
-    pub fn restore_model_validation_receipt(
-        &mut self,
-        receipt: Option<ModelValidationReceipt>,
-    ) -> Result<(), String> {
-        if let Some(receipt) = receipt.as_ref() {
-            receipt.verify()?;
-        }
-        *self.validation_receipt = receipt;
-        Ok(())
-    }
-
-    pub fn issue_model_validation_receipt(
-        &mut self,
-        project_revision: ObjectRevision,
-        plan_digest: ContentDigest,
-        pdk_archive_digest: Option<ContentDigest>,
-        execution_schema_version: u32,
-        findings: Vec<ModelValidationFinding>,
-    ) -> Result<ModelValidationReceipt, String> {
-        let (source_count, source_closure_digest) = self.model_validation_source_identity();
-        let receipt = ModelValidationReceipt::issue(ModelValidationReceiptInput {
-            project_revision,
-            model_execution_plan_digest: plan_digest,
-            execution_catalog_digest: self.execution_catalog_digest(),
-            source_count,
-            source_closure_digest,
-            pdk_archive_digest,
-            engine_version: env!("CARGO_PKG_VERSION").to_owned(),
-            execution_schema_version,
-            platform: model_validation_platform().to_owned(),
-            findings,
-            validated_at_unix_ms: crate::time_compat::checked_unix_time_ms().map_err(|error| {
-                format!("system clock cannot timestamp model validation: {error}")
-            })?,
-        })?;
-        *self.validation_receipt = Some(receipt.clone());
-        Ok(receipt)
-    }
-
-    pub fn validate_model_validation_receipt(
-        &self,
-        project_revision: ObjectRevision,
-        plan_digest: ContentDigest,
-        pdk_archive_digest: Option<ContentDigest>,
-        execution_schema_version: u32,
-    ) -> Result<&ModelValidationReceipt, String> {
-        let receipt = self.validation_receipt.as_ref().ok_or_else(|| {
-            "No durable model-validation receipt exists for this project revision.".to_owned()
-        })?;
-        receipt.verify()?;
-        if receipt.project_revision != project_revision {
-            return Err(
-                "Model-validation receipt is stale after a project revision change.".to_owned(),
-            );
-        }
-        if receipt.model_execution_plan_digest != plan_digest {
-            return Err(
-                "Model-validation receipt is stale after the execution plan changed.".to_owned(),
-            );
-        }
-        if receipt.execution_catalog_digest != self.execution_catalog_digest() {
-            return Err(
-                "Model-validation receipt is stale after the model catalog changed.".to_owned(),
-            );
-        }
-        if receipt.pdk_archive_digest != pdk_archive_digest {
-            return Err("Model-validation receipt is stale after the PDK changed.".to_owned());
-        }
-        if receipt.execution_schema_version != execution_schema_version
-            || receipt.engine_version != env!("CARGO_PKG_VERSION")
-            || receipt.platform != model_validation_platform()
-        {
-            return Err(
-                "Model-validation receipt was produced by a different engine, schema, or platform."
-                    .to_owned(),
-            );
-        }
-        let (source_count, source_closure_digest) = self.model_validation_source_identity();
-        if receipt.source_count != source_count
-            || receipt.source_closure_digest != source_closure_digest
-        {
-            return Err(
-                "Model-validation receipt is stale after source digests changed.".to_owned(),
-            );
-        }
-        Ok(receipt)
-    }
-
-    fn model_validation_source_identity(&self) -> (u64, ContentDigest) {
-        self.catalog.model_validation_source_identity()
+    /// The stamp of what a project saves of the manager, as it stands:
+    /// equal stamps, equal catalog. See [`rspice_vocabulary::stamped`].
+    pub const fn content_stamp(&self) -> u64 {
+        self.catalog.stamp()
     }
 
     /// The order a test making `choices` looks a name up in, its run set's

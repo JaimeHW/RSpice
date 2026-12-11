@@ -31,7 +31,6 @@ mod durable_content;
 mod fingerprint_cache;
 mod idle_frames;
 #[cfg(not(target_arch = "wasm32"))]
-mod model_evidence;
 mod result_cache;
 mod working_subjects;
 
@@ -46,16 +45,6 @@ fn insert_ac_analysis(state: &mut AppState) -> rspice_app_state::product::Analys
         .insert(AnalysisKind::Ac)
         .expect("AC analysis inserts")
         .0
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn has_ac_analysis(setup: &rspice_simulation_contract::setup_state::SimulationSetup) -> bool {
-    setup
-        .stable_analysis_plan()
-        .expect("current project owns a stable plan")
-        .instances()
-        .iter()
-        .any(|instance| instance.kind() == AnalysisKind::Ac)
 }
 
 #[cfg(target_arch = "wasm32")]

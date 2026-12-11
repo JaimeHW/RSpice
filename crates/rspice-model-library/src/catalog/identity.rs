@@ -1,6 +1,5 @@
 //! Stable source and execution identities for the portable model catalog.
 
-use super::ModelCatalog;
 use crate::ModelLibrary;
 use rspice_vocabulary::product::ContentDigest;
 use sha2::{Digest as _, Sha256};
@@ -36,67 +35,4 @@ pub fn model_library_source_digest(library: &ModelLibrary) -> ContentDigest {
         .and_then(|canonical| serde_json::to_vec(&canonical))
         .unwrap_or_else(|error| format!("serialization-error:{error}").into_bytes());
     ContentDigest::from_bytes(Sha256::digest(bytes).into())
-}
-
-fn hash_validation_source_field(hasher: &mut Sha256, value: &[u8]) {
-    hasher.update((value.len() as u64).to_le_bytes());
-    hasher.update(value);
-}
-
-impl ModelCatalog {
-    /// Stable identity of the ordered source closure retained by the catalog.
-    pub fn model_validation_source_identity(&self) -> (u64, ContentDigest) {
-        let mut identities = self
-            .libraries_sorted()
-            .into_iter()
-            .flat_map(|library| {
-                library
-                    .source_closure
-                    .iter()
-                    .map(move |source| (library.name.clone(), source.digest.to_string()))
-            })
-            .collect::<Vec<_>>();
-        identities.sort();
-        let source_count = identities.len() as u64;
-        let mut hasher = Sha256::new();
-        hasher.update(b"rspice.model-validation-source-closure/v1\0");
-        for (library, digest) in identities {
-            hash_validation_source_field(&mut hasher, library.as_bytes());
-            hash_validation_source_field(&mut hasher, digest.as_bytes());
-        }
-        (
-            source_count,
-            ContentDigest::from_bytes(hasher.finalize().into()),
-        )
-    }
-
-    /// Durable execution identity; serializes each library.
-    pub fn execution_catalog_digest(&self) -> ContentDigest {
-        let mut libraries = self.libraries().collect::<Vec<_>>();
-        libraries.sort_by(|left, right| left.name.cmp(&right.name));
-        let mut hasher = Sha256::new();
-        hasher.update(b"rspice.model-execution-catalog/v5\0");
-        // The order decides which of two files defining a name is read.
-        for name in &self.order {
-            hasher.update(name.as_bytes());
-            hasher.update(b"\0");
-        }
-        for library in libraries {
-            // A library owns several `HashMap` fields, so serializing it
-            // directly emits their entries in per-instance iteration order and
-            // yields a different digest for identical content. Route through
-            // `serde_json::Value`, whose objects are key-sorted maps, so the
-            // catalogue identity depends only on the content itself. A prepared
-            // run compares this digest before dispatch; an order-dependent one
-            // expires authorized runs at random.
-            #[cfg(any(test, feature = "catalog-test-observation"))]
-            CATALOG_LIBRARY_SERIALIZATIONS.with(|count| count.set(count.get() + 1));
-            let bytes = serde_json::to_value(library)
-                .and_then(|canonical| serde_json::to_vec(&canonical))
-                .unwrap_or_else(|error| format!("serialization-error:{error}").into_bytes());
-            hasher.update((bytes.len() as u64).to_le_bytes());
-            hasher.update(bytes);
-        }
-        ContentDigest::from_bytes(hasher.finalize().into())
-    }
 }

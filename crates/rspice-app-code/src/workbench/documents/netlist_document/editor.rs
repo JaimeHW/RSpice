@@ -1091,7 +1091,7 @@ impl SealingInputs {
     fn of(manager: &crate::state::model_library::ModelLibraryManager) -> Arc<Self> {
         static HELD: std::sync::Mutex<Option<(u64, Arc<SealingInputs>)>> =
             std::sync::Mutex::new(None);
-        let [catalog, _] = manager.content_stamp();
+        let catalog = manager.content_stamp();
         let mut held = HELD
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);

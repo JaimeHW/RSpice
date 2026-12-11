@@ -66,8 +66,8 @@ pub struct WorkingStamp {
     libraries: (u64, u64),
     /// The persisted simulation plan.
     simulation_plan: u64,
-    /// The model catalog, its resolution records and its validation receipt.
-    model_catalog: [u64; 2],
+    /// The model catalog and its resolution records.
+    model_catalog: u64,
     /// The retained results by identity: each run by its header.
     results: u64,
     /// The Results presentation a save keeps, which its feature owns and
@@ -518,11 +518,7 @@ fn working_source<'a>(
         workspace_stamp: stamp.workspace,
         active_schematic: model.schematic.editor_ref().design,
         libraries: &model.library_manager,
-        execution_stamp: [
-            stamp.simulation_plan,
-            stamp.model_catalog[0],
-            stamp.model_catalog[1],
-        ],
+        execution_stamp: [stamp.simulation_plan, stamp.model_catalog],
         results_stamp: (stamp.results, presentation),
     }
 }

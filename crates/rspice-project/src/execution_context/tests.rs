@@ -4,7 +4,7 @@ use super::*;
 
 #[test]
 fn current_schema_rejects_every_retired_singleton_analysis_field() {
-    let context = ProjectExecutionContext::from_setup(SimulationSetup::new(), Vec::new(), None)
+    let context = ProjectExecutionContext::from_setup(SimulationSetup::new(), Vec::new())
         .expect("baseline context validates");
     let baseline = serde_json::to_value(context).expect("context serializes");
 
@@ -51,7 +51,7 @@ fn the_shared_variables_are_saved_with_the_tests() {
     )
     .expect("a well-formed variable");
     setup.shared_variables = vec![vdd.clone()];
-    let context = ProjectExecutionContext::from_setup(setup, Vec::new(), None)
+    let context = ProjectExecutionContext::from_setup(setup, Vec::new())
         .expect("a context with shared variables validates");
     let saved = serde_json::to_string(&context).expect("the context serializes");
     let mut restored: ProjectExecutionContext =
@@ -91,7 +91,7 @@ fn each_tests_model_file_choices_are_saved() {
         enabled: true,
         sections: vec!["typical".to_owned()],
     }];
-    let context = ProjectExecutionContext::from_setup(setup, Vec::new(), None)
+    let context = ProjectExecutionContext::from_setup(setup, Vec::new())
         .expect("a context with choices validates");
     let saved = serde_json::to_value(&context).expect("the context serializes");
     let restored: ProjectExecutionContext =

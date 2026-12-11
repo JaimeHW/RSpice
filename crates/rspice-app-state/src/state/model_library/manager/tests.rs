@@ -914,65 +914,6 @@ e1 out 0 in 0 9
 }
 
 #[test]
-fn durable_validation_receipt_is_bound_to_revision_plan_catalog_and_sources() {
-    let (directory, path) = model_fixture();
-    let mut manager = ModelLibraryManager::new();
-    manager
-        .load_library_file(&path, None)
-        .expect("load authenticated model fixture");
-    let plan = manager
-        .seal_execution_sources()
-        .expect("seal fixture")
-        .reference_model_execution_plan()
-        .expect("build validation plan");
-    let expected_source_count = manager.model_validation_source_identity().0;
-    let receipt = manager
-        .issue_model_validation_receipt(
-            ObjectRevision::INITIAL,
-            plan.digest(),
-            None,
-            16,
-            vec![ModelValidationFinding {
-                code: "SPICE_NAMESPACE_COMPILED".to_owned(),
-                severity: ModelValidationFindingSeverity::Information,
-                message: "The frozen test namespace compiled.".to_owned(),
-            }],
-        )
-        .expect("issue durable validation receipt");
-    receipt.verify().expect("receipt self-authenticates");
-    assert!(expected_source_count > 0);
-    assert_eq!(receipt.source_count, expected_source_count);
-    let encoded = serde_json::to_string(&receipt).expect("receipt serializes");
-    assert!(
-        !encoded.contains("shared.inc") && !encoded.contains("source_digests"),
-        "a durable receipt must not duplicate source paths or per-file records"
-    );
-    manager
-        .validate_model_validation_receipt(ObjectRevision::INITIAL, plan.digest(), None, 16)
-        .expect("exact inputs retain validation authority");
-    let stale = manager
-        .validate_model_validation_receipt(
-            ObjectRevision::new(2).expect("revision two"),
-            plan.digest(),
-            None,
-            16,
-        )
-        .expect_err("project revision changes invalidate the receipt");
-    assert!(stale.contains("project revision"), "{stale}");
-
-    let mut tampered = serde_json::to_value(&receipt).expect("receipt serializes");
-    tampered["validated_at_unix_ms"] = serde_json::json!(receipt.validated_at_unix_ms + 1);
-    let tampered: ModelValidationReceipt =
-        serde_json::from_value(tampered).expect("tampered shape remains parseable");
-    let error = tampered
-        .verify()
-        .expect_err("payload tampering must invalidate the receipt digest");
-    assert!(error.contains("digest"), "{error}");
-
-    fs::remove_dir_all(directory).expect("remove validation receipt fixture");
-}
-
-#[test]
 fn failed_section_refresh_is_transactional() {
     let (directory, path) = model_fixture();
     let mut manager = ModelLibraryManager::new();
@@ -1661,44 +1602,6 @@ fn browser_selected_sources_remain_generic_project_imports() {
         .expect("imported library retained");
     assert!(!imported.models.contains_key("unrelated"));
     assert_eq!(imported.source_contents.len(), 1);
-}
-
-#[test]
-fn execution_catalog_digest_is_invariant_under_model_map_iteration_order() {
-    let mut deck = String::new();
-    for index in 0..16 {
-        deck.push_str(&format!(
-            ".model nch_{index:02} NMOS (LEVEL=1 KP={}e-3)\n",
-            index + 1
-        ));
-    }
-    let mut manager = ModelLibraryManager::new();
-    let library_name = manager
-        .load_library_bytes("catalog-order.lib", deck.into_bytes(), None)
-        .expect("catalogue imports");
-    let baseline = manager.execution_catalog_digest();
-
-    // Re-collecting rebuilds the map behind an independent hasher, which is
-    // what happens whenever the catalogue is reconstructed instead of cloned.
-    // A prepared run rebuilds its snapshot before dispatch and rejects it when
-    // this digest moves, so identical content has to hash identically.
-    let reordered = manager
-        .get_library(&library_name)
-        .expect("library retained")
-        .models
-        .clone()
-        .into_iter()
-        .collect::<std::collections::HashMap<_, _>>();
-    manager
-        .get_library_mut(&library_name)
-        .expect("library retained")
-        .models = reordered;
-
-    assert_eq!(
-        manager.execution_catalog_digest(),
-        baseline,
-        "catalogue identity must depend on content, never on map iteration order"
-    );
 }
 
 /// The GlobalFoundries GF180MCU top file selects device sections of its own

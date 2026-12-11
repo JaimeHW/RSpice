@@ -50,9 +50,6 @@ impl ProjectFile {
                 destination
                     .model_libraries
                     .clone_from(&source.model_libraries);
-                destination
-                    .model_validation_receipt
-                    .clone_from(&source.model_validation_receipt);
             }
             ProjectDocumentId::ResultHistory => {
                 self.simulation_results = working.simulation_results.clone();

@@ -1,15 +1,11 @@
-//! What this catalogue says it is, to whoever is asking.
+//! What this catalogue says it is, to an inspection surface.
 //!
-//! Two answers, because there are two questions. A prepared run and a
-//! model-validation receipt need a *durable* identity that survives a project
-//! file and can be compared years later, and they ask a handful of times per
-//! session — [`ModelLibraryManager::execution_catalog_digest`] serializes every
-//! library whole to give it. An inspection surface needs a repaint cache key
-//! and asks on every frame, so it cannot afford that answer at all; it gets
+//! An inspection surface needs a repaint cache key and asks on every frame,
+//! so it cannot afford to serialize the catalogue; it gets
 //! [`ModelLibraryManager::design_inspection_catalog_key`], which hashes only
-//! what a prepared deck reads. Both are content, so both expire when the
-//! catalogue is replaced wholesale — the property a revision counter could not
-//! have offered either of them.
+//! what a prepared deck reads. The key is content, so it expires when the
+//! catalogue is replaced wholesale, the property a revision counter could
+//! not have offered.
 
 #[cfg(test)]
 mod tests;
@@ -20,20 +16,6 @@ use std::hash::{Hash as _, Hasher as _};
 use super::*;
 
 impl ModelLibraryManager {
-    /// Stable identity of the persisted model catalogue relevant to source
-    /// preparation. Browser filters, selection, and audit ledgers are
-    /// deliberately excluded.
-    ///
-    /// This is the durable one. It is written into a model-validation receipt
-    /// and compared before a run is dispatched, so its bytes are a
-    /// compatibility surface and the whole library participates. Nothing that
-    /// repaints may ask for it; see
-    /// [`Self::design_inspection_catalog_key`] for the answer that can be
-    /// asked per frame.
-    pub fn execution_catalog_digest(&self) -> ContentDigest {
-        self.catalog.execution_catalog_digest()
-    }
-
     /// Cheap identity of everything the analysis-independent design inspection
     /// reads from this catalogue.
     ///
@@ -79,8 +61,7 @@ impl ModelLibraryManager {
     /// read again with other bytes still moves the key.
     ///
     /// Deliberately absent: `selected_library`, `filter_text`, and
-    /// `filter_type` (browser presentation); the model-validation receipt (a
-    /// claim *about* the catalogue that the inspection never reads); and every authoring,
+    /// `filter_type` (browser presentation); and every authoring,
     /// qualification, correlation, provenance, and presentation field a library
     /// owns. Their absence is the point — expanding a library row in the
     /// browser used to expire the exact model-bin inspection.

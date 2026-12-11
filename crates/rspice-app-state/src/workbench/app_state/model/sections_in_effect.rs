@@ -30,7 +30,7 @@ impl Model {
     /// those the test chooses of it.
     pub fn sections_in_effect(&self) -> Arc<SectionsInEffect> {
         let key = [
-            self.model_library_manager.content_stamp()[0],
+            self.model_library_manager.content_stamp(),
             self.sim_setup.setup.content_stamp(),
         ];
         if let Some((read, sections)) = &*self.sections_in_effect_memo.0.borrow()
