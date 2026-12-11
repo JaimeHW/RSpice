@@ -77,7 +77,7 @@ fn take_deck(
 ) -> Option<(ManualDeckCopy, Vec<deck_files::EditedFile>)> {
     // A deck still being read is the deck Run runs once it is read.
     if let Some(refusal) = land_deck_read(cx) {
-        cx.wb.prompt(refusal);
+        report_unread_deck(cx, refusal);
         return None;
     }
     if cx.wb.workspace != Workspace::Netlist && !bring_project_deck(cx) {
@@ -213,11 +213,17 @@ fn bring_project_deck(cx: &mut Cx<'_, SourceFeature>) -> bool {
         cx.runs,
         cx.wb.messages(),
     );
-    if let Some(refusal) = land_deck_read(cx) {
-        cx.wb.prompt(refusal);
+    let unread = land_deck_read(cx);
+    let reported = unread.is_some();
+    if let Some(refusal) = unread {
+        report_unread_deck(cx, refusal);
     }
     if cx.state.netlist.open_deck.is_some() {
         return true;
+    }
+    // One notice for the press: the read's own reason is it.
+    if reported {
+        return false;
     }
     let messages = cx.wb.messages();
     let netlist = &cx.state.netlist;
@@ -248,9 +254,16 @@ fn bring_project_deck(cx: &mut Cx<'_, SourceFeature>) -> bool {
             Some(messages.format(MessageId::NetlistDeckUnreadable, &[("name", &deck.name())]))
         });
     if let Some(notice) = notice {
-        cx.wb.prompt(notice);
+        let title = messages.text(MessageId::NetlistDeckNotOpenedTitle);
+        cx.model.report_failure(title, notice);
     }
     false
+}
+
+/// Say that the deck Run runs did not read, and why, as a failure notice.
+fn report_unread_deck(cx: &mut Cx<'_, SourceFeature>, refusal: String) {
+    let title = cx.wb.messages().text(MessageId::NetlistDeckNotReadTitle);
+    cx.model.report_failure(title, refusal);
 }
 
 /// Take the deck being read, waiting for its read: why it did not read,
@@ -334,7 +347,8 @@ fn land_disk_looks(cx: &mut Cx<'_, SourceFeature>) {
 fn land_deck_saves(cx: &mut Cx<'_, SourceFeature>) {
     for saved in cx.state.deck_saves.take_landed() {
         if let Some(why) = deck_files::land_saved_before_run(&mut cx.state.netlist, saved) {
-            cx.wb.prompt(why);
+            let title = cx.wb.messages().text(MessageId::NetlistDeckNotSavedTitle);
+            cx.model.report_failure(title, why);
         }
     }
 }
@@ -610,14 +624,16 @@ fn refuse(
 ) {
     deck_files::show_deck(cx.model, &mut cx.state.netlist);
     let messages = cx.wb.messages();
-    let (at_line, without_line) = match verdict {
+    let (at_line, without_line, title) = match verdict {
         Verdict::DidNotRun => (
             MessageId::NetlistDeckDidNotRunAt,
             MessageId::NetlistDeckDidNotRun,
+            MessageId::NetlistDeckDidNotRunTitle,
         ),
         Verdict::CannotRun => (
             MessageId::NetlistDeckCannotRunAt,
             MessageId::NetlistDeckCannotRun,
+            MessageId::NetlistDeckCannotRunTitle,
         ),
     };
     // A run that needs more memory than the machine has is said of the deck:
@@ -667,9 +683,7 @@ fn refuse(
             ],
         ),
     };
-    cx.model
-        .record(LogSeverity::Error, LogSource::Netlist, notice.clone());
-    cx.wb.prompt(notice);
+    cx.model.report_failure(messages.text(title), notice);
 }
 
 /// The line of the deck the check's failure is on: the line it names, or

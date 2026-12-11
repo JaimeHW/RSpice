@@ -901,8 +901,16 @@ impl SourceFeature {
             false,
             cx.wb.messages(),
         ) {
-            let (Ok(said) | Err(said)) = said;
-            cx.wb.prompt(said);
+            match said {
+                Ok(said) => cx.wb.prompt(said),
+                // A deck opened from disk is the shell's to report, which
+                // made a project around it.
+                Err(_) if cx.state.netlist.refused_open.is_some() => {}
+                Err(refusal) => {
+                    let title = cx.wb.messages().text(MessageId::NetlistDeckNotReadTitle);
+                    cx.model.report_failure(title, refusal);
+                }
+            }
         }
         // A source import records intent and completes from the frame loop.
         // It was driven from nowhere once, so a requested import stayed

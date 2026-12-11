@@ -330,8 +330,11 @@ fn a_refused_paste_says_how_to_paste_from_the_keyboard() {
     deliver_browser_paste(&ctx, editor, BrowserPaste::Refused);
     frame(&ctx, &mut app, DESKTOP);
     assert_eq!(
-        app.state.prompt_text(),
-        Some("The browser did not let RSpice read the clipboard. Press Ctrl+V to paste.")
+        super::notices_said(&mut app),
+        [(
+            "Nothing pasted".to_owned(),
+            "The browser did not let RSpice read the clipboard. Press Ctrl+V to paste.".to_owned()
+        )]
     );
 
     // An answer pastes at the caret like the keyboard's paste.

@@ -14,6 +14,7 @@ use crate::state::{
     LibraryManager, MAX_PROJECT_CODE_SOURCE_BYTES, ProjectSourceBundle, ProjectSourceFile,
     ProjectSourceId,
 };
+use crate::workbench::MessageId;
 use crate::workbench::documents::source_editing::SourceEditingParts;
 use rspice_app_state::workbench::app_state::model::Model;
 
@@ -110,11 +111,8 @@ pub fn poll_veriloga_import(
             Ok(picked) => apply_import(model, code, wb, picked),
             Err(error) => {
                 abandon_pick(&mut code.veriloga);
-                model.record(
-                    LogSeverity::Error,
-                    LogSource::Studio,
-                    format!("Verilog-A/AMS import failed: {error}"),
-                );
+                let title = wb.messages().text(MessageId::VerilogANotImportedTitle);
+                model.report_failure(title, error);
             }
         }
     }
@@ -127,7 +125,8 @@ pub fn poll_veriloga_import(
             Ok(token) => token,
             Err(error) => {
                 abandon_pick(&mut code.veriloga);
-                wb.prompt(format!("Verilog-A/AMS import failed: {error}"));
+                let title = wb.messages().text(MessageId::VerilogANotImportedTitle);
+                model.report_failure(title, error);
                 return;
             }
         };
@@ -207,11 +206,8 @@ fn poll_browser_import_completion(
         Ok(None) => abandon_pick(&mut code.veriloga),
         Err(error) => {
             abandon_pick(&mut code.veriloga);
-            model.record(
-                LogSeverity::Error,
-                LogSource::Studio,
-                format!("Verilog-A/AMS import failed: {error}"),
-            );
+            let title = wb.messages().text(MessageId::VerilogANotImportedTitle);
+            model.report_failure(title, error);
         }
     }
 }
@@ -232,15 +228,16 @@ fn apply_import(
     veriloga.import_requested = false;
     if let Some(target) = veriloga.import_target.take() {
         veriloga.replace_target = None;
+        let not_added = wb.messages().text(MessageId::VerilogAFilesNotAddedTitle);
         if !import_target_is_current(model, &target) {
-            model.record(
-                LogSeverity::Error,
-                LogSource::Studio,
+            model.report_failure(
+                not_added,
                 "The files were not added: the source changed while the picker was open.",
             );
             return;
         }
         let mut added = Vec::new();
+        let mut refused = Vec::new();
         for file in picked {
             let logical_path = suggested_import_path(&target.importer_path, &file.name);
             match add_bundle_file(
@@ -253,14 +250,12 @@ fn apply_import(
             ) {
                 Ok(true) => added.push(logical_path),
                 Ok(false) => {}
-                Err(error) => {
-                    model.record(
-                        LogSeverity::Error,
-                        LogSource::Studio,
-                        format!("{} was not added: {error}", file.name),
-                    );
-                }
+                Err(error) => refused.push(format!("{} was not added: {error}", file.name)),
             }
+        }
+        // One notice for the pick, however many of its files were refused.
+        if !refused.is_empty() {
+            model.report_failure(not_added, refused.join(" "));
         }
         if !added.is_empty() {
             model.record(
@@ -278,9 +273,9 @@ fn apply_import(
             return;
         };
         if current_replace_bundle(model, &target).is_none() {
-            model.record(
-                LogSeverity::Error,
-                LogSource::Studio,
+            let title = wb.messages().text(MessageId::VerilogANotReplacedTitle);
+            model.report_failure(
+                title,
                 format!(
                     "Replacing {} from {} was discarded because the source changed while the picker was open.",
                     target.logical_path, file.name
@@ -306,7 +301,8 @@ fn apply_import(
     // File > Import never touches an open view: the file becomes cell views
     // of its own, and the form says which, and where, before any is made.
     if let Err(error) = open_veriloga_import_forms(model, &mut code.veriloga, picked) {
-        wb.prompt(error);
+        let title = wb.messages().text(MessageId::VerilogANotImportedTitle);
+        model.report_failure(title, error);
     }
 }
 

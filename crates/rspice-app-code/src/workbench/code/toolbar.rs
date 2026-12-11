@@ -457,7 +457,11 @@ fn compare_deck_menu(cx: &mut Cx<'_, SourceFeature>, ui: &mut egui::Ui, layout: 
             cx.wb.messages(),
         )
     {
-        cx.wb.prompt(error);
+        let title = cx
+            .wb
+            .messages()
+            .text(MessageId::NetlistDecksNotComparedTitle);
+        cx.model.report_failure(title, error);
     }
 }
 

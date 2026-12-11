@@ -270,7 +270,9 @@ fn answer_missing(
                 ],
             )),
             Ok(false) => {}
-            Err(error) => cx.wb.prompt(error),
+            Err(error) => cx
+                .model
+                .report_failure(messages.text(MessageId::NetlistDeckNotLocatedTitle), error),
         }
     }
     #[cfg(target_arch = "wasm32")]

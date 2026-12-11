@@ -107,7 +107,8 @@ pub fn answer(cx: &mut Cx<'_, SourceFeature>, request: SourceRequest) -> Option<
                     if let Err(error) = source_editing::request_veriloga_compile(
                         &mut SourceFeature::workspace_parts(cx),
                     ) {
-                        cx.wb.prompt(error);
+                        let title = cx.wb.messages().text(MessageId::VerilogACompileNotStartedTitle);
+                        cx.model.report_failure(title, error);
                     }
                 }
                 Ok(_) => {}
@@ -152,7 +153,10 @@ pub fn answer(cx: &mut Cx<'_, SourceFeature>, request: SourceRequest) -> Option<
             };
             match replace_deck_files(cx.model, &mut cx.state.netlist, vec![edit], cx.wb.messages()) {
                 Ok(_) => cx.wb.prompt(selected),
-                Err(error) => cx.wb.prompt(error),
+                Err(error) => {
+                    let title = cx.wb.messages().text(MessageId::NetlistSectionNotChangedTitle);
+                    cx.model.report_failure(title, error);
+                }
             }
         }
         SourceRequest::SourceFileAction {
@@ -215,7 +219,8 @@ pub fn answer(cx: &mut Cx<'_, SourceFeature>, request: SourceRequest) -> Option<
                 &mut cx.state.netlist,
                 cx.wb.messages(),
             ) {
-                cx.wb.prompt(error);
+                let title = cx.wb.messages().text(MessageId::NetlistFileNotSavedTitle);
+                cx.model.report_failure(title, error);
             }
         }
         SourceRequest::OpenDroppedDeck(dropped) => {
@@ -248,8 +253,14 @@ pub fn answer_netlist_editor(cx: &mut Cx<'_, SourceFeature>, request: NetlistEdi
             now,
         ),
         NetlistEditorRequest::StepHistory(step) => {
-            if let Err(error) = step_history(cx, step == StandardCommand::Undo) {
-                cx.wb.prompt(error);
+            let undo = step == StandardCommand::Undo;
+            if let Err(error) = step_history(cx, undo) {
+                let title = cx.wb.messages().text(if undo {
+                    MessageId::NetlistEditNotUndoneTitle
+                } else {
+                    MessageId::NetlistEditNotRedoneTitle
+                });
+                cx.model.report_failure(title, error);
             }
         }
     }

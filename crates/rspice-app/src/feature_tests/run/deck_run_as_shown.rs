@@ -112,14 +112,12 @@ fn a_deck_typed_with_an_error_in_the_frame_of_run_is_refused() {
         "the editor shows the typed deck"
     );
     assert!(!anything_ran(&replay), "nothing runs");
-    let notice = replay
-        .app
-        .state
-        .prompt_text()
-        .unwrap_or_default()
-        .to_owned();
     assert_eq!(
-        notice, "deck1.cir did not run: line 3: Unterminated expression",
-        "the notice names the deck, the line and the line's finding"
+        crate::feature_tests::code::notices_said(&mut replay.app),
+        [(
+            "Deck did not run".to_owned(),
+            "deck1.cir did not run: line 3: Unterminated expression".to_owned()
+        )],
+        "one failure notice names the deck, the line and the line's finding"
     );
 }

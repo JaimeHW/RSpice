@@ -476,7 +476,10 @@ fn the_check_and_the_run_hold_a_deck_to_the_same_limits() {
         .map(|finding| finding.message.clone())
         .find(|message| message.contains("of memory this computer has"))
         .expect("the check finds the deck too large for the machine");
-    let notice = replay.app.state.prompt_text().unwrap_or_default();
+    let notices = super::notices_said(&mut replay.app);
+    let [(_, notice)] = notices.as_slice() else {
+        panic!("one notice: {notices:?}");
+    };
     assert!(
         notice.starts_with("tall.cir did not run: ") && notice.ends_with(&found),
         "Run refuses it as the check found it: {notice}"

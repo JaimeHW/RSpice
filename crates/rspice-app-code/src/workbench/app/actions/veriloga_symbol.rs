@@ -106,7 +106,10 @@ pub fn update_active_veriloga_symbol_in(
             Some((active_veriloga_symbol(model), added))
         }
         Err(message) => {
-            wb.prompt(message);
+            let title = wb
+                .messages()
+                .text(crate::workbench::MessageId::VerilogASymbolNotUpdatedTitle);
+            model.report_failure(title, message);
             None
         }
     }

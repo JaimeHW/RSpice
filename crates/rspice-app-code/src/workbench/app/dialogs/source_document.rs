@@ -10,7 +10,6 @@
 
 use egui::{Context, Ui};
 
-use crate::diagnostics::{LogSeverity, LogSource};
 use crate::ui::icons::Icon;
 use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
@@ -220,11 +219,14 @@ pub fn apply_lifecycle_action(
         Report::Console => None,
     };
     // Nothing owns the failure when the draft it belonged to was cleared
-    // by the same call, so the console states it instead of losing it.
+    // by the same call, or there was none, so a failure notice states it
+    // instead of losing it.
     if stated.is_none() {
-        parts
-            .model
-            .record(LogSeverity::Error, LogSource::Studio, error);
+        let title = parts.wb.messages().text(match action {
+            LifecycleAction::ReplaceFromFile => MessageId::VerilogANotReplacedTitle,
+            LifecycleAction::Commit => MessageId::VerilogAFileNotChangedTitle,
+        });
+        parts.model.report_failure(title, error);
     }
 }
 

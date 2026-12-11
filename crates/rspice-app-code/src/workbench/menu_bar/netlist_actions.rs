@@ -79,18 +79,18 @@ fn check_exported_models(
     }
 }
 
-/// Record in the Console what the checks of exported netlists that have
-/// ended found: what Run refuses in a deck, in Run's words.
+/// Say in a warning notice what the checks of exported netlists that have
+/// ended found: what Run refuses in a deck, in Run's words. The file was
+/// written; it will not run as it stands.
 pub fn land_export_model_checks(
     model: &mut Model,
     checks: &mut ExportModelChecks,
     messages: MessageCatalog,
 ) {
     for reason in checks.take_landed().into_iter().flatten() {
-        model.record(
-            LogSeverity::Warning,
-            LogSource::Studio,
-            messages.format(MessageId::NetlistExportRunRefuses, &[("reason", &reason)]),
+        model.report_warning(
+            messages.text(MessageId::NetlistExportWillNotRunTitle),
+            reason,
         );
     }
 }
@@ -180,6 +180,24 @@ pub fn action_export_netlist_with_io(
             }
         };
     record_netlist_warnings_in(model, exported.warnings.clone());
+    // Where a saved file cannot be opened again, a netlist that names its
+    // Verilog-A sources beside it is refused before the file is asked for.
+    if !io.saved_paths_are_reopenable()
+        && !super::netlist_compat::spice_export(
+            &exported.netlist,
+            &model.workspace,
+            &exported.model_library_veriloga,
+            "netlist",
+        )
+        .sources
+        .is_empty()
+    {
+        model.report_failure(
+            failed,
+            messages.text(MessageId::NetlistExportVerilogANeedsZip),
+        );
+        return;
+    }
 
     let extension = "spice";
     let default_name = format!("{}.{extension}", model.export_file_stem("circuit"));
@@ -207,7 +225,10 @@ pub fn action_export_netlist_with_io(
             );
             let (netlist_content, sources) = (export.netlist, export.sources);
             if !sources.is_empty() && !io.saved_paths_are_reopenable() {
-                wb.prompt(messages.text(MessageId::NetlistExportVerilogANeedsZip));
+                model.report_failure(
+                    failed,
+                    messages.text(MessageId::NetlistExportVerilogANeedsZip),
+                );
                 return;
             }
             let folder = path.parent().map(std::path::Path::to_path_buf);

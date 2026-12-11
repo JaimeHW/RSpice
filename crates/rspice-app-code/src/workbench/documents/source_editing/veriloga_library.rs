@@ -16,7 +16,6 @@ use std::collections::BTreeSet;
 #[cfg(not(target_arch = "wasm32"))]
 use std::path::{Path, PathBuf};
 
-use crate::diagnostics::{LogSeverity, LogSource};
 use crate::state::workspace::VERILOGA_LIBRARY_NAME;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::state::{
@@ -100,15 +99,11 @@ pub fn restore_global_veriloga_library(
     }
 }
 
-/// Save the user's Verilog-A library, stating in the log why it could not
-/// be saved.
+/// Save the user's Verilog-A library, saying in a failure notice why it
+/// could not be saved.
 pub fn persist_global_veriloga_library(model: &mut Model) {
     if let Err(err) = save_global_veriloga_library(&model.library_manager, &model.workspace) {
-        model.record(
-            LogSeverity::Warning,
-            LogSource::Studio,
-            format!("The Verilog-A library could not be saved: {err}"),
-        );
+        model.report_failure("Verilog-A library not saved", err);
     }
 }
 

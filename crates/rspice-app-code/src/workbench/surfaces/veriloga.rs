@@ -8,7 +8,6 @@
 
 use egui::{Align, Layout, Sense, Stroke, Ui, Vec2};
 
-use crate::diagnostics::{LogSeverity, LogSource};
 use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
 use crate::ui::widgets::Button;
@@ -261,11 +260,8 @@ fn handle_veriloga_file_drop(ctx: &egui::Context, cx: &mut Cx<'_, SourceFeature>
             )
         });
     if let Err(error) = result {
-        cx.model.record(
-            LogSeverity::Error,
-            LogSource::Studio,
-            format!("Verilog-A/AMS drop import failed: {error}"),
-        );
+        let title = cx.wb.messages().text(MessageId::VerilogANotImportedTitle);
+        cx.model.report_failure(title, error);
     }
 }
 
@@ -501,8 +497,11 @@ fn source_editor(
                     Ok(true) => {}
                     Ok(false) => {}
                     Err(error) => {
-                        cx.wb
-                            .prompt(format!("Could not update {active_path}: {error}"));
+                        let title = cx.wb.messages().text(MessageId::VerilogAEditNotKeptTitle);
+                        cx.model.report_failure(
+                            title,
+                            format!("Could not update {active_path}: {error}"),
+                        );
                         // The editor goes back to the source as it is stored.
                         crate::workbench::text_editor::virtual_text_editor::resynchronize(
                             ui.ctx(),
@@ -552,7 +551,16 @@ fn source_editor(
                 bundle_id,
             ),
             Ok(false) => {}
-            Err(error) => cx.wb.prompt(error),
+            Err(error) => {
+                let title = cx.wb.messages().text(
+                    if step == crate::workbench::framework::requests::StandardCommand::Undo {
+                        MessageId::NetlistEditNotUndoneTitle
+                    } else {
+                        MessageId::NetlistEditNotRedoneTitle
+                    },
+                );
+                cx.model.report_failure(title, error);
+            }
         }
     }
     super::netlist::settle_source_editor(
@@ -600,7 +608,8 @@ fn source_editor(
         bundle_id,
         active_path,
     ) {
-        cx.wb.prompt(error);
+        let title = cx.wb.messages().text(MessageId::VerilogANotFormattedTitle);
+        cx.model.report_failure(title, error);
     }
     pressed
 }

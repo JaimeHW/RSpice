@@ -155,11 +155,13 @@ fn a_missing_deck_refuses_run_from_the_project_workspace_with_its_reason() {
 
     reopened.execute_command_key(ids::RUN_SIMULATION);
 
-    let notice = reopened.state.prompt_text().unwrap_or_default().to_owned();
     assert_eq!(
-        notice,
-        format!("front_end.sp is not at {}.", path.display()),
-        "the refusal says where the deck was"
+        super::notices_said(&mut reopened),
+        [(
+            "Deck not opened".to_owned(),
+            format!("front_end.sp is not at {}.", path.display())
+        )],
+        "one failure notice says where the deck was"
     );
     assert!(!deck_run_started(&reopened), "nothing runs");
     assert!(

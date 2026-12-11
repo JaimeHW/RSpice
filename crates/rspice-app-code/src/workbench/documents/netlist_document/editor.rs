@@ -433,11 +433,15 @@ pub fn show(
         editor_response.rect,
     );
     if paste_refused {
+        let messages = workbench.messages();
         let refusal = crate::workbench::text_editor::virtual_text_editor::paste_refused_text(
             ui.ctx(),
-            workbench.messages(),
+            messages,
         );
-        workbench.prompt(refusal);
+        model.report_failure(
+            messages.text(crate::workbench::MessageId::NetlistNothingPastedTitle),
+            refusal,
+        );
     }
     // The editor's history starts again whenever the document is replaced
     // underneath it, so once it is spent the next older step is the

@@ -55,3 +55,16 @@ mod veriloga_panel;
 mod veriloga_parameter;
 mod veriloga_placement;
 mod veriloga_symbol;
+
+/// Every notice `app` has raised and not yet let go, as its toasts hold
+/// them, a notice not yet toasted included: each one's title and sentence.
+pub(super) fn notices_said(app: &mut crate::workbench::RSpiceApp) -> Vec<(String, String)> {
+    app.state.drain_notices(&egui::Context::default());
+    app.state
+        .workbench
+        .toasts
+        .queued()
+        .iter()
+        .map(|toast| (toast.title().to_owned(), toast.message().to_owned()))
+        .collect()
+}

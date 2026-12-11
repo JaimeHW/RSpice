@@ -32,6 +32,15 @@ fn press_run(app: &mut RSpiceApp) {
     app.execute_command_key(ids::RUN_SIMULATION);
 }
 
+/// The one failure notice the press raised, let go once read: its title
+/// and its sentence.
+fn failure_notice(app: &mut RSpiceApp) -> (String, String) {
+    let notices = super::notices_said(app);
+    app.state.workbench.toasts = Default::default();
+    assert_eq!(notices.len(), 1, "one notice: {notices:?}");
+    notices[0].clone()
+}
+
 /// Whether the press started a run of the deck as written.
 fn deck_run_started(app: &RSpiceApp) -> bool {
     let execution = &app.state.model.simulation.execution;
@@ -132,7 +141,8 @@ fn a_deck_with_an_error_does_not_run_and_the_notice_names_the_line() {
     press_run(&mut app);
 
     assert!(!deck_run_started(&app), "nothing starts");
-    let notice = app.state.prompt_text().unwrap_or_default().to_owned();
+    let (title, notice) = failure_notice(&mut app);
+    assert_eq!(title, "Deck did not run");
     assert!(
         notice.starts_with("amp_tb.cir did not run: "),
         "the notice names the deck: {notice}"
@@ -179,14 +189,22 @@ fn a_deck_with_no_analysis_says_so_in_one_sentence() {
 
         app.execute_command_key(ids::CHECK_AND_NETLIST);
         assert_eq!(
-            app.state.prompt_text(),
-            Some("dollar-1.cir cannot run: the deck has no analysis, such as .op, .ac or .tran"),
+            failure_notice(&mut app),
+            (
+                "Deck cannot run".to_owned(),
+                "dollar-1.cir cannot run: the deck has no analysis, such as .op, .ac or .tran"
+                    .to_owned()
+            ),
             "{source}"
         );
         press_run(&mut app);
         assert_eq!(
-            app.state.prompt_text(),
-            Some("dollar-1.cir did not run: the deck has no analysis, such as .op, .ac or .tran"),
+            failure_notice(&mut app),
+            (
+                "Deck did not run".to_owned(),
+                "dollar-1.cir did not run: the deck has no analysis, such as .op, .ac or .tran"
+                    .to_owned()
+            ),
             "{source}"
         );
     }
@@ -351,7 +369,7 @@ fn run_resolves_an_include_only_a_library_folder_holds() {
         !deck_run_started(&app),
         "nothing the deck is searched from holds device.inc"
     );
-    let notice = app.state.prompt_text().unwrap_or_default().to_owned();
+    let (_, notice) = failure_notice(&mut app);
     assert!(
         notice.contains("device.inc"),
         "the notice says which include is missing: {notice}"
@@ -487,7 +505,7 @@ fn check_and_netlist_names_the_line_a_deck_cannot_run_from() {
 
     app.execute_command_key(ids::CHECK_AND_NETLIST);
 
-    let notice = app.state.prompt_text().unwrap_or_default().to_owned();
+    let (_, notice) = failure_notice(&mut app);
     assert!(
         notice.starts_with("amp_tb.cir cannot run: line 3"),
         "the notice names the deck and the line: {notice}"
@@ -520,13 +538,13 @@ fn a_missing_library_reads_the_same_in_its_finding_and_its_refusals() {
     press_run(&mut replay.app);
     assert!(!deck_run_started(&replay.app), "nothing starts");
     assert_eq!(
-        replay.app.state.prompt_text().unwrap_or_default(),
+        failure_notice(&mut replay.app).1,
         format!("amp_tb.cir did not run: line 2: {said}")
     );
 
     replay.app.execute_command_key(ids::CHECK_AND_NETLIST);
     assert_eq!(
-        replay.app.state.prompt_text().unwrap_or_default(),
+        failure_notice(&mut replay.app).1,
         format!("amp_tb.cir cannot run: line 2: {said}")
     );
 }
@@ -573,7 +591,7 @@ fn every_missing_file_is_a_problem_at_its_own_line() {
 
     press_run(&mut replay.app);
     assert_eq!(
-        replay.app.state.prompt_text().unwrap_or_default(),
+        failure_notice(&mut replay.app).1,
         format!("amp_tb.cir did not run: line 5: corners.lib not found {looked}")
     );
 }

@@ -460,8 +460,19 @@ fn an_export_of_a_design_run_refuses_says_what_run_refuses() {
         .expect("Run refuses the model");
     assert_eq!(
         warnings,
-        [format!("Run refuses this netlist: {}", refusal.observed)],
+        [format!(
+            "Exported netlist will not run: {}",
+            refusal.observed
+        )],
         "the export says what Run refuses, in Run's words"
+    );
+    assert_eq!(
+        super::notices_said(&mut user.app),
+        [(
+            "Exported netlist will not run".to_owned(),
+            refusal.observed.clone()
+        )],
+        "one warning notice says it"
     );
 
     // A transient whose stop time is not a time.

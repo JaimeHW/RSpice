@@ -323,11 +323,15 @@ fn a_save_made_while_the_run_waits_to_save_is_kept() {
     assert_eq!(text_run(&app).as_deref(), Some(EDITED));
 }
 
-/// What a press of Run on a deck whose save fails comes to: the notice says
-/// why as a save says it, nothing runs, the file is as it was and the tab
-/// keeps its edits.
-fn assert_the_failed_save_held_the_run(app: &RSpiceApp, path: &Path, message: &str) {
-    assert_eq!(app.state.prompt_text(), Some(message));
+/// What a press of Run on a deck whose save fails comes to: one failure
+/// notice says why as a save says it, nothing runs, the file is as it was
+/// and the tab keeps its edits.
+fn assert_the_failed_save_held_the_run(app: &mut RSpiceApp, path: &Path, message: &str) {
+    assert_eq!(
+        super::notices_said(app),
+        [("Deck not saved".to_owned(), message.to_owned())],
+        "one failure notice says why"
+    );
     assert!(app.state.runs.preparing_deck.is_none());
     assert!(!deck_run_started(app), "nothing runs");
     assert_eq!(std::fs::read_to_string(path).expect("the deck"), DECK);
@@ -352,7 +356,7 @@ fn a_failed_save_stops_the_run_with_the_saves_message() {
 
     app.execute_command_key(ids::RUN_SIMULATION);
 
-    assert_the_failed_save_held_the_run(&app, &path, &message);
+    assert_the_failed_save_held_the_run(&mut app, &path, &message);
 }
 
 /// A save that fails before the run holds it, where a worker prepares the
@@ -369,5 +373,5 @@ fn a_failed_save_on_a_worker_stops_the_run_with_the_saves_message() {
     release(hold);
     frame(&ctx, &mut app, DESKTOP);
 
-    assert_the_failed_save_held_the_run(&app, &path, &message);
+    assert_the_failed_save_held_the_run(&mut app, &path, &message);
 }
