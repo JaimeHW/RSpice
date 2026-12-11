@@ -1,8 +1,9 @@
 //! Where a library cell is placed: the schematic instances that bind it.
 //!
 //! The library's Where used report, the inspector's consumer count, the
-//! deletion reviews and the Verilog-A navigator's Used in section all ask
-//! this one question, so it is answered once. Every schematic of the project
+//! deletion reviews, the Verilog-A navigator's Used in section and the
+//! Models page's newer functional models all ask this one question, so it
+//! is answered once. Every schematic of the project
 //! is in the workspace's buffers; the one open in the editor is read from
 //! the editor instead, because its buffer is only brought up to date when the
 //! view is left.
@@ -19,7 +20,7 @@ use std::sync::Arc;
 use rspice_design::schematic::document::SchematicDocument;
 use rspice_project::ProjectWorkspace;
 
-use crate::state::{CellViewRef, ViewType};
+use crate::state::{CellViewRef, Component, ViewType};
 use crate::workbench::app_state::model::Model;
 
 #[cfg(any(test, feature = "test-support"))]
@@ -113,6 +114,18 @@ pub struct CellInstanceUse {
     pub instance: String,
     /// The instance's component identity in that schematic.
     pub component_id: u64,
+}
+
+/// A placement of a functional part that keeps older text than this build's
+/// library writes for it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OlderKeptPlacement {
+    /// The schematic the placement is drawn in.
+    pub schematic: CellViewRef,
+    /// The placement's name in that schematic, `X3`.
+    pub instance: String,
+    /// The text it keeps.
+    pub kept: rspice_design::schematic::component::KeptPartText,
 }
 
 impl Model {
@@ -246,6 +259,84 @@ impl Model {
             instances: uses,
             consumers: consumers.into(),
         }
+    }
+
+    /// Every placement of the functional part `subcircuit` that keeps older
+    /// text than this build's library writes for it, by schematic and then by
+    /// instance name.
+    pub fn placements_keeping_older_text(&self, subcircuit: &str) -> Vec<OlderKeptPlacement> {
+        self.cell_instances("rspice", subcircuit, Some("functional"))
+            .into_iter()
+            .filter_map(|usage| {
+                let component = self.component_drawn_in(&usage.schematic, usage.component_id)?;
+                let kept = rspice_design::schematic::functional_catalog::older_kept_text(
+                    component.library_cell.as_ref()?,
+                )?
+                .clone();
+                Some(OlderKeptPlacement {
+                    schematic: usage.schematic,
+                    instance: usage.instance,
+                    kept,
+                })
+            })
+            .collect()
+    }
+
+    /// Give every placement of the functional part `subcircuit` that keeps
+    /// older text the text this build's library writes, as one step of the
+    /// project's history, whichever cell views they are drawn in. Returns
+    /// how many placements changed.
+    pub fn update_functional_part(&mut self, subcircuit: &str) -> Result<usize, String> {
+        let mut edits: Vec<(CellViewRef, Vec<(Component, Component)>)> = Vec::new();
+        for usage in self.cell_instances("rspice", subcircuit, Some("functional")) {
+            let Some(component) = self.component_drawn_in(&usage.schematic, usage.component_id)
+            else {
+                continue;
+            };
+            let Some(binding) = component.library_cell.as_ref().filter(|binding| {
+                rspice_design::schematic::functional_catalog::older_kept_text(binding).is_some()
+            }) else {
+                continue;
+            };
+            let mut updated = component.clone();
+            updated.library_cell =
+                Some(rspice_design::schematic::functional_catalog::with_library_text(binding));
+            let pair = (component.clone(), updated);
+            match edits
+                .iter_mut()
+                .find(|(schematic, _)| *schematic == usage.schematic)
+            {
+                Some((_, pairs)) => pairs.push(pair),
+                None => edits.push((usage.schematic, vec![pair])),
+            }
+        }
+        if edits.is_empty() {
+            return Ok(0);
+        }
+        let part = rspice_design::schematic::functional_catalog::functional_parts()
+            .iter()
+            .find(|part| part.subcircuit.eq_ignore_ascii_case(subcircuit))
+            .map_or(subcircuit, |part| part.display_name);
+        self.replace_components_across_cell_views(&edits, &format!("Update {part}"))
+    }
+
+    /// The component `id` of the drawing `schematic`: read from the editor
+    /// when it holds that drawing, else from its buffer.
+    fn component_drawn_in(&self, schematic: &CellViewRef, id: u64) -> Option<&Component> {
+        let content = &self.workspace.content;
+        let document = if live_drawing(content).is_some_and(|live| live == schematic) {
+            self.schematic.as_ref()
+        } else {
+            content
+                .schematic_buffers
+                .iter()
+                .find(|(key, _)| key.eq_ignore_ascii_case(&schematic.key()))
+                .map(|(_, buffer)| buffer.as_ref())?
+        };
+        document
+            .components
+            .iter()
+            .find(|component| component.id == id)
     }
 
     /// Take a removed cell out of every workspace collection that names it,
