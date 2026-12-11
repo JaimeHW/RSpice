@@ -167,7 +167,7 @@ pub(super) fn ident(text: impl Into<String>) -> Cell {
 
 /// The Instances table's columns: the tree's, which the pattern rows above
 /// it share. The tree's order is the hierarchy's, so no head sorts it.
-fn instance_columns() -> [Column; 7] {
+fn instance_columns() -> [Column; 6] {
     [
         Column::name("Instance", 140.0).unsortable(),
         Column::name("Cell", 120.0).unsortable(),
@@ -179,7 +179,6 @@ fn instance_columns() -> [Column; 7] {
         // A pattern's row says which platforms it is limited to here, so
         // the column takes a share of the room the page has.
         Column::name("Bound by", 132.0).unsortable(),
-        Column::words("Model section", 104.0).unsortable(),
     ]
 }
 
@@ -367,9 +366,6 @@ fn pattern_cells(row: &PatternRow) -> Vec<Cell> {
         Cell::absent(),
         view_list(&row.views),
         Cell::text(bound_by),
-        row.model_section
-            .as_deref()
-            .map_or_else(Cell::absent, ident),
     ]
 }
 
@@ -468,10 +464,5 @@ fn instance_cells(
         found,
         to_use,
         Cell::text(rule_label(binding.rule)),
-        if binding.model_section.is_empty() {
-            Cell::absent()
-        } else {
-            ident(&binding.model_section)
-        },
     ]
 }
