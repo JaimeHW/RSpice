@@ -1427,6 +1427,7 @@ pub fn capture_pane_presentation(
         // the reader's change is undone: it is said once while it lasts.
         Err(error) => state.report_lasting_failure(
             PANE_VIEW_NOT_KEPT,
+            PANE_VIEW_NOT_KEPT,
             "The document could not keep this pane's view and cursors, so it keeps them as \
              they were."
                 .to_owned(),
@@ -1436,7 +1437,7 @@ pub fn capture_pane_presentation(
 }
 
 /// The title a pane's view and cursors that the document did not keep are
-/// said under.
+/// said under, and the site that meets it.
 const PANE_VIEW_NOT_KEPT: &str = "Pane view not kept";
 
 /// The edit that makes the pane keep the X scale the reader chose for its

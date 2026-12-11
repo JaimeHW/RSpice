@@ -1009,27 +1009,28 @@ impl ResultsParts<'_> {
     }
 
     /// Report a failure met again on every frame until its cause is undone
-    /// once while it lasts: a notice when it is first met, or when what it
-    /// says changes, and none on the frames after. [`Self::end_failure`]
-    /// after the next success lets it be said again. As
-    /// [`Self::report_failure_with_cause`], the notice says `detail` and the
-    /// Console line `cause` too.
+    /// once while it lasts at `site`, the place that meets it: a notice when
+    /// it is first met there, or when what it says changes, and none on the
+    /// frames after. [`Self::end_failure`] at the site's next success lets it
+    /// be said again. As [`Self::report_failure_with_cause`], the notice says
+    /// `detail` and the Console line `cause` too.
     pub(crate) fn report_lasting_failure(
         &mut self,
+        site: &'static str,
         title: &'static str,
         detail: String,
         cause: String,
     ) {
         let said = (detail, cause);
-        if self.results.lasting_failures.get(title) != Some(&said) {
+        if self.results.lasting_failures.get(site) != Some(&said) {
             self.report_failure_with_cause(title, said.0.clone(), &said.1);
-            self.results.lasting_failures.insert(title, said);
+            self.results.lasting_failures.insert(site, said);
         }
     }
 
-    /// The failure said under `title` is over.
-    pub(crate) fn end_failure(&mut self, title: &'static str) {
-        self.results.lasting_failures.remove(title);
+    /// The failure met at `site` is over.
+    pub(crate) fn end_failure(&mut self, site: &'static str) {
+        self.results.lasting_failures.remove(site);
     }
 
     /// Show a part of the open drawing in Design, selected and centred on the
@@ -2154,9 +2155,9 @@ pub struct ResultsState {
     /// Why a key, a click or a cursor step on the plot did nothing, until the
     /// stack next draws and says it beside its place. Transient.
     pub(crate) pointer_refusal: Option<waves::pointer::RaisedRefusal>,
-    /// The failures said while they last, by title, each with what its
-    /// notice said and why: a write refused again on every frame raises one
-    /// notice, not one a frame. Transient.
+    /// The failures said while they last, by the site that met them, each
+    /// with what its notice said and why: a write refused again on every
+    /// frame raises one notice, not one a frame. Transient.
     pub(crate) lasting_failures: std::collections::BTreeMap<&'static str, (String, String)>,
     /// The run whose attributed failure sites are currently marked on the
     /// drawing, if any.
