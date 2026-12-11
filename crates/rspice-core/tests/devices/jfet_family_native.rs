@@ -834,6 +834,85 @@ fn level1_jfet_follows_qspice_temperature_law_in_the_default_dialect() {
     }
 }
 
+/// QSPICE loads a level-1 gate's GMIN as GMIN/10 times M from the gate to
+/// whichever of source and drain acts as the source, in DC and transient,
+/// and none in AC. At gmin 1e-9 each gate sits 1 V below that terminal:
+/// QSPICE draws 1.0e-10 A from the source of J1, from the drain of J3 (VDS
+/// = -1 V) and 2.0e-10 A at M=2, and J1's AC gate admittance is its
+/// junctions' 1.2516e-45 S. ngspice loads GMIN across each junction: 2.0e-9
+/// A at J1's gate, half of it from the drain.
+#[test]
+fn level1_jfet_loads_qspice_gate_gmin_in_the_default_dialect() {
+    let deck = Netlist::parse(
+        "* JFET gate GMIN\n\
+         .model jn njf(vto=-2 beta=1e-4 is=1e-30)\n\
+         vg g 0 dc -1 ac 1\nvd d 0 dc 0\nvs s 0 dc 0\nj1 d g s jn\n\
+         vg3 g3 0 dc -1\nvd3 d3 0 dc 0\nvs3 s3 0 dc 1\nj3 d3 g3 s3 jn\n\
+         vg4 g4 0 dc -1\nj4 0 g4 0 jn m=2\n\
+         .options gmin=1e-9\n.end\n",
+    )
+    .expect("JFET deck parses");
+    for (dialect, expected) in [
+        (
+            SpiceDialect::BestAvailable,
+            [
+                ("vg", 1.0e-10),
+                ("vd", -1.0e-30),
+                ("vs", -1.0e-10),
+                ("vg3", 1.0e-10),
+                ("vd3", 9.999_99e-5),
+                ("vs3", -1.0e-4),
+                ("vg4", 2.0e-10),
+            ],
+        ),
+        (
+            SpiceDialect::Ngspice,
+            [
+                ("vg", 2.0e-9),
+                ("vd", -1.0e-9),
+                ("vs", -1.0e-9),
+                ("vg3", 3.0e-9),
+                ("vd3", 9.999_9e-5),
+                ("vs3", -1.000_02e-4),
+                ("vg4", 4.0e-9),
+            ],
+        ),
+    ] {
+        let engine = Engine::new(SimulationConfig {
+            spice_dialect: dialect,
+            ..Default::default()
+        });
+        let op = engine.run_dc_op(&deck).expect("JFET deck converges");
+        // QSPICE's 1e-30 A at J1's drain and its 1.25e-45 S at J1's gate are
+        // the junctions alone; the solve resolves currents to some 1e-34 A,
+        // far below the 1e-9 A of GMIN in question.
+        for (branch, current) in expected {
+            let actual = op.branch_current_named(branch).expect("source current");
+            assert!(
+                (actual - current).abs() <= 1e-9 * current.abs() + 1e-24,
+                "{dialect:?} i({branch}): {actual:.12e} against {current:.12e}"
+            );
+        }
+        let ac = engine
+            .run_ac(&deck, &[1e3])
+            .expect("JFET deck solves in AC");
+        let gate = ac[0]
+            .branch_names
+            .iter()
+            .position(|name| name.eq_ignore_ascii_case("vg"))
+            .expect("gate source");
+        let admittance = -ac[0].currents[gate].re;
+        let expected = match dialect {
+            SpiceDialect::BestAvailable => 1.251_565_473_291e-45,
+            _ => 2.0e-9,
+        };
+        assert!(
+            (admittance - expected).abs() <= 1e-6 * expected + 1e-24,
+            "{dialect:?} AC gate admittance {admittance:.12e} against {expected:.12e}"
+        );
+    }
+}
+
 /// Xyce's `DEVICE VOLTLIM=0` drops the JFET and MESFET initJct seed and
 /// gate-junction limiting (N_DEV_JFET.C:1031, 1077; N_DEV_MESFET.C:1010,
 /// 1056). That changes the Newton path and nothing else: a self-biased stage

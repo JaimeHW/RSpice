@@ -757,6 +757,9 @@ pub struct Jfet {
     /// Scale a level-1 gate's IS, VTO and BETA by QSPICE's temperature law
     /// (the default dialect), not ngspice's.
     qspice_temperature_law: bool,
+    /// Load a level-1 gate's GMIN as QSPICE does (the default dialect): see
+    /// [`Self::set_qspice_gate_gmin`].
+    qspice_gate_gmin: bool,
     /// Optional instance DTEMP offset added when TEMP is not given.
     instance_dtemp: Value,
     /// Circuit analysis temperature in Kelvin, before instance TEMP/DTEMP.

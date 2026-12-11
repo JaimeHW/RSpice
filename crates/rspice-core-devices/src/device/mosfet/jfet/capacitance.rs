@@ -380,10 +380,20 @@ impl Jfet {
             return (pol * igs_int, pol * igd_int, ggs, ggd);
         }
 
-        let igs = pol * self.junction_diode_current(vgs_int, temp_common);
-        let igd = pol * self.junction_diode_current(vgd_int, temp_common);
-        let ggs = self.junction_diode_conductance(vgs_int, temp_common);
-        let ggd = self.junction_diode_conductance(vgd_int, temp_common);
+        let mut igs = pol * self.junction_diode_current(vgs_int, temp_common);
+        let mut igd = pol * self.junction_diode_current(vgd_int, temp_common);
+        let mut ggs = self.junction_diode_conductance(vgs_int, temp_common);
+        let mut ggd = self.junction_diode_conductance(vgd_int, temp_common);
+        let leak = self.qspice_gate_gmin();
+        if leak > 0.0 {
+            if vgs_int >= vgd_int {
+                igs += pol * leak * vgs_int;
+                ggs += leak;
+            } else {
+                igd += pol * leak * vgd_int;
+                ggd += leak;
+            }
+        }
         (igs, igd, ggs, ggd)
     }
 
@@ -711,6 +721,7 @@ impl Jfet {
         // so dropping them here is reference-exact.
         let (ids_base, gm_base, gds_base, _, igd_base, ggs, ggd, _, _gmg, _gmd) =
             self.compute_operating_terms_with_terminals(vgs, vds, vgd, external_vd, external_vs);
+        let (ggs, ggd) = self.without_qspice_gate_gmin(vgs, vgd, ggs, ggd);
 
         let (gm, gds) = match self.params.channel_model {
             JfetChannelModel::ShichmanHodges

@@ -153,6 +153,54 @@ impl Jfet {
         self.eval_valid = false;
     }
 
+    /// Load a level-1 gate's GMIN as QSPICE does: GMIN/10 times M from the
+    /// gate to whichever of source and drain acts as the source, and none
+    /// across the junctions, in DC and transient; AC loads none. With GMIN
+    /// at 1e-9 and the gate 1 V below both, QSPICE draws 1.0e-10 A at the
+    /// gate, all of it from the source, and 2.0e-10 A at M=2 or 1.0e-10 A
+    /// at AREA=3; with VDS=-1 V it comes from the drain; its AC gate
+    /// admittance is the junctions' 1.25e-45 S. ngspice loads GMIN across
+    /// each junction, 2.0e-9 A here. The engine sets it in the default
+    /// dialect.
+    #[doc(hidden)]
+    pub fn set_qspice_gate_gmin(&mut self, enabled: bool) {
+        self.qspice_gate_gmin = enabled;
+        self.eval_valid = false;
+    }
+
+    /// The conductance QSPICE loads from a level-1 gate to the acting
+    /// source, or zero where [`Self::set_qspice_gate_gmin`] does not apply.
+    #[inline]
+    pub(super) fn qspice_gate_gmin(&self) -> Value {
+        if self.qspice_gate_gmin
+            && matches!(self.params.channel_model, JfetChannelModel::ShichmanHodges)
+        {
+            self.junction_gmin.max(0.0) * self.m / 10.0
+        } else {
+            0.0
+        }
+    }
+
+    /// The gate-source and gate-drain conductances without QSPICE's gate
+    /// GMIN, which it loads in DC and transient but not in AC.
+    #[inline]
+    pub(super) fn without_qspice_gate_gmin(
+        &self,
+        vgs: Value,
+        vgd: Value,
+        ggs: Value,
+        ggd: Value,
+    ) -> (Value, Value) {
+        let leak = self.qspice_gate_gmin();
+        if leak == 0.0 {
+            (ggs, ggd)
+        } else if self.jfet_type.polarity() * (vgs - vgd) >= 0.0 {
+            (ggs - leak, ggd)
+        } else {
+            (ggs, ggd - leak)
+        }
+    }
+
     /// The pair ngspice's own JFET laws read: its level-1 temperature law,
     /// the level-1 junction capacitance law and JFET2. The default dialect
     /// runs ngspice's law for the last two, so it reads ngspice's pair with
@@ -409,7 +457,11 @@ impl Jfet {
     /// - explicit `+ gmin` small-signal conductance floor
     #[inline]
     pub(super) fn junction_diode_terms(&self, v_ak: Value, temp: Value) -> (Value, Value) {
-        let gmin = self.junction_gmin * self.m;
+        let gmin = if self.qspice_gate_gmin() > 0.0 {
+            0.0
+        } else {
+            self.junction_gmin * self.m
+        };
         let temp_k = if temp.is_finite() && temp > 0.0 {
             temp
         } else {
@@ -803,8 +855,9 @@ impl Jfet {
         }
     }
 
-    /// The conductance loaded beside each gate junction: the junction GMIN
-    /// times the instance multiplier, as the Level-1 gate law stamps it.
+    /// The conductance ngspice's level-1 gate law loads beside each gate
+    /// junction: the junction GMIN times the instance multiplier. Harmonic
+    /// balance loads it in every dialect.
     #[inline]
     #[doc(hidden)]
     pub fn stamped_junction_gmin(&self) -> Value {
