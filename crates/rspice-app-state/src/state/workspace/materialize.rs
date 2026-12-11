@@ -31,49 +31,23 @@ pub(super) fn source_paths_match(left: &Path, right: &Path) -> bool {
     false
 }
 
-pub(super) fn configured_source_identity(path: &Path) -> String {
-    #[cfg(not(target_arch = "wasm32"))]
-    let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    #[cfg(target_arch = "wasm32")]
-    let path = path.to_path_buf();
-    path.to_string_lossy()
-        .replace('\\', "/")
-        .to_ascii_lowercase()
-}
-
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) fn validate_source_file(
     source_path: &Path,
     view_type: ViewType,
     binding: &LibraryCellInstance,
 ) -> Result<(), String> {
-    let source = if let Some(section) = binding.model_section.as_deref() {
-        let mut processor = rspice_core::netlist::IncludeProcessor::new(source_path);
-        processor
-            .process_lib(&source_path.to_string_lossy(), Some(section))
-            .map_err(|error| {
-                format!(
-                    "source-backed binding {}/{}/{} cannot resolve model section '{}' from {}: {error}",
-                    binding.library,
-                    binding.cell,
-                    binding.view,
-                    section,
-                    source_path.display()
-                )
-            })?
-    } else {
-        std::fs::read(source_path)
-            .and_then(|bytes| rspice_core::netlist::decode_source_bytes(&bytes))
-            .map_err(|error| {
-                format!(
-                    "source-backed binding {}/{}/{} cannot read {}: {error}",
-                    binding.library,
-                    binding.cell,
-                    binding.view,
-                    source_path.display()
-                )
-            })?
-    };
+    let source = std::fs::read(source_path)
+        .and_then(|bytes| rspice_core::netlist::decode_source_bytes(&bytes))
+        .map_err(|error| {
+            format!(
+                "source-backed binding {}/{}/{} cannot read {}: {error}",
+                binding.library,
+                binding.cell,
+                binding.view,
+                source_path.display()
+            )
+        })?;
     let master = binding
         .module_name
         .as_deref()

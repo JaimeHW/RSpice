@@ -30,9 +30,6 @@ impl HierarchySourceFiles for NoSourceFiles {
     fn source_paths_match(&self, _left: &Path, _right: &Path) -> bool {
         panic!("schematic-only hierarchy must not query host files")
     }
-    fn configured_source_identity(&self, _path: &Path) -> String {
-        panic!("schematic-only hierarchy must not query host files")
-    }
     fn validate_source_file(
         &self,
         _path: &Path,

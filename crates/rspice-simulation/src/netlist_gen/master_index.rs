@@ -667,7 +667,6 @@ impl<'a> MasterWalk<'a> {
                 master_closure_digest(
                     &reference,
                     self.hierarchy.resolved_view_type(&reference),
-                    None,
                     false,
                     None,
                     &children,

@@ -160,10 +160,6 @@ pub fn materialize_authoritative_source_binding(
         &["netlist.template", "netlist_template"],
     );
     materialized.model_card = placed.model_card.clone();
-    materialized.model_section = metadata_value(
-        [&view.metadata, &cell.metadata],
-        &["netlist.section", "model.section"],
-    );
     materialized.reference_prefix = metadata_value(
         [&view.metadata, &cell.metadata],
         &["reference.prefix", "reference_prefix"],

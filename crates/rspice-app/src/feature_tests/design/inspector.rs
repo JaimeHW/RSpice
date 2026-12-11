@@ -37,7 +37,6 @@ pub(super) fn app_with_model_bound_instance() -> (RSpiceApp, u64) {
     let mut binding = LibraryCellInstance::new("vendor_analog", "OPA189", "spice");
     binding.module_name = Some("OPA189_A".to_owned());
     binding.netlist_template = Some("X{name} {nodes} {model} {params}".to_owned());
-    binding.model_section = Some("tt".to_owned());
     let component = Component::new(41, ComponentType::CellInstance, Point::origin())
         .with_library_cell(binding)
         .with_name_value("XU1", "OPA189");

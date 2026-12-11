@@ -312,7 +312,6 @@ pub fn bind_instances_to_sources(
         };
         binding.view = "spice".to_owned();
         binding.source_path = Some(source.path.clone());
-        binding.model_section.clone_from(&source.section);
     }
 }
 

@@ -23,8 +23,7 @@ fn accessibility_tree_exposes_the_bulk_edit_actions_and_the_ticked_part() {
     ctx.enable_accesskit();
     rspice_app_workbench::ui::Theme::default().apply(&ctx);
     let mut app = RSpiceApp::test_instance();
-    app.state.model.schematic.document_mut_for_test().components =
-        vec![component(1, "X1", Some("tt"))];
+    app.state.model.schematic.document_mut_for_test().components = vec![component(1, "X1")];
     app.state
         .model
         .schematic

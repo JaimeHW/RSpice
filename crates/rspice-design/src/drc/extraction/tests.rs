@@ -578,16 +578,12 @@ impl HierarchyDocuments for Buffers<'_> {
     }
 }
 
-/// Sources that are all project keys: an identity is the key itself, and a
-/// host file is never read.
+/// Sources that are all project keys: a host file is never read.
 struct ProjectKeysOnly;
 
 impl HierarchySourceFiles for ProjectKeysOnly {
     fn source_paths_match(&self, _left: &Path, _right: &Path) -> bool {
         panic!("a project-owned source must not be compared as a host file")
-    }
-    fn configured_source_identity(&self, path: &Path) -> String {
-        path.display().to_string()
     }
     fn validate_source_file(
         &self,

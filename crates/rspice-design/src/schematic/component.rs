@@ -58,10 +58,6 @@ pub struct LibraryCellInstance {
     /// standard X-instance form.
     #[serde(default)]
     pub netlist_template: Option<String>,
-    /// Optional named `.lib` section required to expose this model from its
-    /// authoritative source file.
-    #[serde(default)]
-    pub model_section: Option<String>,
     /// The model card a Verilog-A instance binds: the instance line names the
     /// card, and the card names the module and carries its model parameters.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -225,7 +221,6 @@ impl LibraryCellInstance {
             source_path: None,
             module_name: None,
             netlist_template: None,
-            model_section: None,
             model_card: None,
             source_module: None,
             reference_prefix: None,

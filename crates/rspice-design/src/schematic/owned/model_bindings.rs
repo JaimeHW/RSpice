@@ -27,7 +27,6 @@ impl Schematic {
         binding.module_name = Some(candidate_name);
         if candidate_source.is_some() && binding.source_path != candidate_source {
             binding.source_path = candidate_source;
-            binding.model_section = None;
             changed = true;
         }
         if changed {

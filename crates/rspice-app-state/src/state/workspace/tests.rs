@@ -18,31 +18,6 @@ fn symbol_reference(cell: &str) -> CellViewRef {
 
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
-fn model_bound_source_validation_resolves_the_selected_lib_section() {
-    let path = std::env::temp_dir().join(format!(
-        "rspice-model-bound-section-{}.lib",
-        uuid::Uuid::new_v4()
-    ));
-    std::fs::write(
-            &path,
-            ".lib TT\n.model nmos_18 nmos level=1\n.endl TT\n.lib FF\n.model nmos_18_fast nmos level=1\n.endl FF\n",
-        )
-        .expect("write sectioned model fixture");
-    let mut binding = LibraryCellInstance::new("models", "nmos_18", "spice");
-    binding.module_name = Some("nmos_18".to_owned());
-    binding.netlist_template = Some("M{name} {nodes} {model} {params}".to_owned());
-    binding.model_section = Some("TT".to_owned());
-
-    validate_source_file(&path, ViewType::Spice, &binding)
-        .expect("selected section declares the executable model");
-    binding.model_section = Some("FF".to_owned());
-    assert!(validate_source_file(&path, ViewType::Spice, &binding).is_err());
-
-    std::fs::remove_file(path).expect("remove sectioned model fixture");
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-#[test]
 fn a_library_saved_in_a_legacy_encoding_still_declares_its_subcircuit() {
     let path = std::env::temp_dir().join(format!(
         "rspice-legacy-encoded-{}.lib",

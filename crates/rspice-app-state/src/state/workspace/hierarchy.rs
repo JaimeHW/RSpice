@@ -69,10 +69,6 @@ impl HierarchySourceFiles for WorkspaceSourceFiles {
         source_paths_match(left, right)
     }
 
-    fn configured_source_identity(&self, path: &Path) -> String {
-        configured_source_identity(path)
-    }
-
     fn validate_source_file(
         &self,
         source_path: &Path,

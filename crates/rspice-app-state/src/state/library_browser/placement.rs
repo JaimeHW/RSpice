@@ -162,10 +162,6 @@ fn view_candidate(
                 [&view.metadata, &cell.metadata],
                 &["netlist.template", "netlist_template"],
             );
-            binding.model_section = metadata_owned(
-                [&view.metadata, &cell.metadata],
-                &["netlist.section", "model.section"],
-            );
             binding.reference_prefix = metadata_owned(
                 [&view.metadata, &cell.metadata],
                 &["reference.prefix", "reference_prefix"],
@@ -503,9 +499,6 @@ mod tests {
             .insert("netlist.model".to_owned(), "nmos_18".to_owned());
         spice
             .metadata
-            .insert("netlist.section".to_owned(), "TT".to_owned());
-        spice
-            .metadata
             .insert("reference.prefix".to_owned(), "M".to_owned());
         let mut cell = Cell::new("nmos_18");
         cell.add_view(spice);
@@ -519,7 +512,6 @@ mod tests {
             .expect("model candidate");
         assert!(candidate.ready, "{}", candidate.unavailable_reason);
         assert_eq!(candidate.binding.module_name.as_deref(), Some("nmos_18"));
-        assert_eq!(candidate.binding.model_section.as_deref(), Some("TT"));
         assert_eq!(candidate.binding.reference_prefix.as_deref(), Some("M"));
 
         libraries

@@ -273,50 +273,6 @@ fn remove_empty_library_include_sections(lines: &mut Vec<(String, WrittenLine)>)
 mod tests {
     use super::*;
 
-    /// The section a placed part recorded does not reach the deck: the
-    /// test's choice for the file is the only section a run reads.
-    #[test]
-    fn a_placed_parts_section_does_not_reach_the_deck() {
-        let mut schematic = rspice_design::schematic::owned::Schematic::default();
-        let mut binding = rspice_design::schematic::component::LibraryCellInstance::new(
-            "models", "nmos_18", "spice",
-        );
-        binding.source_path = Some(std::path::PathBuf::from("C:/models/foundry.lib"));
-        binding.model_section = Some("tt".to_owned());
-        binding.terminal_order = vec!["d".to_owned(), "g".to_owned()];
-        binding.interface_bound = true;
-        schematic.document_mut_for_test().components.push(
-            rspice_design::schematic::component::Component::new(
-                1,
-                rspice_design::schematic::component_type::ComponentType::CellInstance,
-                rspice_design_model::Point::origin(),
-            )
-            .with_library_cell(binding),
-        );
-        let mut generator =
-            NetlistGenerator::new(&schematic, crate::netlist_gen::NetlistSourceData::fixture());
-
-        generator.generate_library_view_includes();
-
-        assert!(generator.errors.is_empty(), "{:?}", generator.errors);
-        assert!(
-            generator
-                .lines
-                .iter()
-                .any(|line| line == ".include \"C:/models/foundry.lib\""),
-            "{:#?}",
-            generator.lines
-        );
-        assert!(
-            !generator
-                .lines
-                .iter()
-                .any(|line| line.to_ascii_lowercase().starts_with(".lib ")),
-            "{:#?}",
-            generator.lines
-        );
-    }
-
     #[test]
     fn hierarchical_veriloga_directives_are_hoisted_and_deduplicated_once() {
         let schematic = rspice_design::schematic::owned::Schematic::default();

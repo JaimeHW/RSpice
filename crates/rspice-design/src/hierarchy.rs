@@ -82,7 +82,6 @@ pub trait HierarchyDocuments {
 /// Host operations needed to validate a filesystem-backed source binding.
 pub trait HierarchySourceFiles {
     fn source_paths_match(&self, left: &Path, right: &Path) -> bool;
-    fn configured_source_identity(&self, path: &Path) -> String;
     fn validate_source_file(
         &self,
         source_path: &Path,
@@ -125,7 +124,6 @@ pub struct ConfigurationExecutionBinding {
     resolved_reference: CellViewRef,
     resolved_view_type: ViewType,
     materialized_binding: Option<LibraryCellInstance>,
-    model_section: Option<String>,
     stop_boundary: bool,
     project_veriloga: Option<ConfigurationVerilogABinding>,
     /// Digest over everything this occurrence and its whole descendant subtree
@@ -184,10 +182,6 @@ impl ConfigurationExecutionBinding {
 
     pub const fn materialized_binding(&self) -> Option<&LibraryCellInstance> {
         self.materialized_binding.as_ref()
-    }
-
-    pub fn model_section(&self) -> Option<&str> {
-        self.model_section.as_deref()
     }
 
     pub const fn stop_boundary(&self) -> bool {
@@ -389,7 +383,6 @@ impl ConfigurationExecutionPlan {
 pub fn master_closure_digest(
     reference: &CellViewRef,
     view_type: ViewType,
-    model_section: Option<&str>,
     stop_boundary: bool,
     project_veriloga: Option<ContentDigest>,
     children: &[ContentDigest],
@@ -402,11 +395,6 @@ pub fn master_closure_digest(
     let mut hasher = sha2::Sha256::new();
     absorb(&mut hasher, &reference.key().to_ascii_lowercase());
     absorb(&mut hasher, view_type.display_name());
-    absorb(
-        &mut hasher,
-        &model_section.unwrap_or_default().to_ascii_lowercase(),
-    );
-    hasher.update([u8::from(model_section.is_some())]);
     hasher.update([u8::from(stop_boundary)]);
     match project_veriloga {
         Some(digest) => {
@@ -493,7 +481,6 @@ struct PendingExecutionBinding {
     resolved_reference: CellViewRef,
     resolved_view_type: ViewType,
     materialized_binding: Option<LibraryCellInstance>,
-    model_section: Option<String>,
     stop_boundary: bool,
     project_veriloga: Option<ConfigurationVerilogABinding>,
 }
@@ -812,17 +799,6 @@ impl<'a, D: HierarchyDocuments, F: HierarchySourceFiles> HierarchyResolver<'a, D
             );
             self.list(row, occurrence);
         }
-        if let Some(error) = self.execution_model_section_conflict() {
-            let row = self.binding_row(
-                root.clone(),
-                None,
-                &design_root,
-                0,
-                true,
-                (HierarchyBindingStatus::Unresolved, Some(error)),
-            );
-            self.list(row, design_root);
-        }
         graph.listed = std::mem::take(&mut self.listed);
         let masters = seal_plan(&mut graph, std::mem::take(&mut self.pending));
         let graph = Arc::new(graph);
@@ -1133,24 +1109,6 @@ impl<'a, D: HierarchyDocuments, F: HierarchySourceFiles> HierarchyResolver<'a, D
                 "binding at {instance_path} declares Browser eligibility, but its filesystem-backed source is unavailable in this browser session"
             ));
         }
-        let model_section = master
-            .as_ref()
-            .and_then(|master| master.materialized_binding.as_ref())
-            .and_then(|binding| binding.model_section.clone());
-        if let Some(section) = model_section.as_deref()
-            && status.is_resolved()
-            && master
-                .as_ref()
-                .and_then(|value| value.view_type)
-                .is_some_and(|view_type| {
-                    !matches!(view_type, ViewType::Spice | ViewType::Extracted)
-                })
-        {
-            status = HierarchyBindingStatus::Unresolved;
-            diagnostic = Some(format!(
-                "model section '{section}' at {instance_path} requires a source-backed SPICE or extracted view"
-            ));
-        }
         let project_veriloga = if status.is_resolved()
             && master
                 .as_ref()
@@ -1216,7 +1174,6 @@ impl<'a, D: HierarchyDocuments, F: HierarchySourceFiles> HierarchyResolver<'a, D
                     resolved_reference: resolved_reference.clone(),
                     resolved_view_type: view_type,
                     materialized_binding,
-                    model_section: model_section.clone(),
                     stop_boundary,
                     project_veriloga,
                 },
@@ -1376,7 +1333,6 @@ impl<'a, D: HierarchyDocuments, F: HierarchySourceFiles> HierarchyResolver<'a, D
                     resolved_reference: requested.clone(),
                     resolved_view_type: ViewType::Custom,
                     materialized_binding: Some(binding.clone()),
-                    model_section: None,
                     stop_boundary: true,
                     project_veriloga: None,
                 },
@@ -1432,7 +1388,6 @@ impl<'a, D: HierarchyDocuments, F: HierarchySourceFiles> HierarchyResolver<'a, D
                     resolved_reference: requested.clone(),
                     resolved_view_type: ViewType::VerilogA,
                     materialized_binding: Some(binding.clone()),
-                    model_section: None,
                     stop_boundary: true,
                     project_veriloga: None,
                 },
@@ -1832,38 +1787,6 @@ impl<'a, D: HierarchyDocuments, F: HierarchySourceFiles> HierarchyResolver<'a, D
     /// Retain what one node runs for the plan this resolution seals.
     fn stage_binding(&mut self, node: usize, binding: PendingExecutionBinding) {
         self.pending[node] = Some(binding);
-    }
-
-    fn execution_model_section_conflict(&self) -> Option<String> {
-        let mut sources = HashMap::<String, (Option<&str>, &InstancePath)>::new();
-        for binding in self.pending.iter().flatten() {
-            let Some(materialized) = binding.materialized_binding.as_ref() else {
-                continue;
-            };
-            let Some(source_path) = materialized.source_path.as_deref() else {
-                continue;
-            };
-            let key = self
-                .context
-                .source_files
-                .configured_source_identity(source_path);
-            let section = binding.model_section.as_deref();
-            if let Some((existing_section, existing_path)) = sources.get(&key).copied() {
-                if existing_section != section {
-                    return Some(format!(
-                        "source '{}' has conflicting model-section bindings '{}' at {} and '{}' at {}",
-                        source_path.display(),
-                        existing_section.unwrap_or("<entire source>"),
-                        existing_path,
-                        section.unwrap_or("<entire source>"),
-                        binding.instance_path
-                    ));
-                }
-            } else {
-                sources.insert(key, (section, &binding.instance_path));
-            }
-        }
-        None
     }
 
     /// `instance` is the name a refusal of the placement calls it by.
@@ -2340,7 +2263,6 @@ fn seal_plan(
         digests[node] = Some(master_closure_digest(
             &binding.resolved_reference,
             binding.resolved_view_type,
-            binding.model_section.as_deref(),
             binding.stop_boundary,
             binding
                 .project_veriloga
@@ -2405,7 +2327,6 @@ fn seal_plan(
             resolved_reference: pending.resolved_reference,
             resolved_view_type: pending.resolved_view_type,
             materialized_binding: pending.materialized_binding,
-            model_section: pending.model_section,
             stop_boundary: pending.stop_boundary,
             project_veriloga: pending.project_veriloga,
             binding_closure_digest: closure,

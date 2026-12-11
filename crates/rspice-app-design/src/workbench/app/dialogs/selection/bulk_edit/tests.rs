@@ -12,13 +12,10 @@ use crate::state::{LibraryCellInstance, Point};
 #[cfg(test)]
 use crate::workbench::design::test_host::DesignTestHost;
 
-pub fn component(id: u64, name: &str, section: Option<&str>) -> Component {
-    let mut component = Component::new(id, ComponentType::CellInstance, Point::new(id as i32, 0))
-        .with_name_value(name, "OPA189");
-    let mut binding = LibraryCellInstance::new("analog", "OPA189", "symbol");
-    binding.model_section = section.map(str::to_owned);
-    component.library_cell = Some(binding);
-    component
+pub fn component(id: u64, name: &str) -> Component {
+    Component::new(id, ComponentType::CellInstance, Point::new(id as i32, 0))
+        .with_name_value(name, "OPA189")
+        .with_library_cell(LibraryCellInstance::new("analog", "OPA189", "symbol"))
 }
 
 #[test]
@@ -73,7 +70,7 @@ fn a_pattern_is_exact_unless_a_star_is_typed_and_a_star_finds_any_run() {
 #[test]
 fn bulk_edit_opens_with_no_value_and_apply_waits_for_one() {
     let mut state = DesignTestHost::default();
-    state.model.schematic.document_mut_for_test().components = vec![component(1, "X1", None)];
+    state.model.schematic.document_mut_for_test().components = vec![component(1, "X1")];
 
     open_selection_bulk_edit_dialog(
         &mut state.design.selection_bulk_edit,
@@ -259,7 +256,7 @@ fn temperature_reaches_only_parts_that_take_one() {
 fn invalid_target_preflight_never_partially_mutates() {
     let mut schematic = SchematicState::default();
     schematic.document_mut_for_test().components =
-        vec![resistor(1, "R1", "1k"), component(2, "X2", None)];
+        vec![resistor(1, "R1", "1k"), component(2, "X2")];
     let before = schematic.document().components.clone();
     let ids = BTreeSet::from([1, 2]);
 
@@ -281,8 +278,7 @@ fn invalid_target_preflight_never_partially_mutates() {
 #[test]
 fn a_bulk_edit_is_one_undo_boundary() {
     let mut schematic = SchematicState::default();
-    schematic.document_mut_for_test().components =
-        vec![component(1, "X1", None), component(2, "X2", None)];
+    schematic.document_mut_for_test().components = vec![component(1, "X1"), component(2, "X2")];
     let ids = BTreeSet::from([1, 2]);
     let receipt = apply_bulk_edit(
         &mut schematic,
@@ -304,9 +300,9 @@ fn a_bulk_edit_is_one_undo_boundary() {
 #[test]
 fn restore_and_leave_unchanged_have_distinct_semantics() {
     let mut schematic = SchematicState::default();
-    let mut first = component(1, "X1", None);
+    let mut first = component(1, "X1");
     first.params = "temp=27".to_owned();
-    let second = component(2, "X2", None);
+    let second = component(2, "X2");
     schematic.document_mut_for_test().components = vec![first, second];
     let ids = BTreeSet::from([1, 2]);
 
@@ -339,7 +335,7 @@ fn restore_and_leave_unchanged_have_distinct_semantics() {
 #[test]
 fn display_override_changes_durable_component_state() {
     let mut schematic = SchematicState::default();
-    schematic.document_mut_for_test().components = vec![component(1, "X1", None)];
+    schematic.document_mut_for_test().components = vec![component(1, "X1")];
     let ids = BTreeSet::from([1]);
     apply_bulk_edit(
         &mut schematic,
@@ -384,7 +380,7 @@ fn a_distribution_bulk_edit_reaches_the_parts_it_applies_to() {
     );
 
     let mut state = DesignTestHost::default();
-    state.model.schematic.document_mut_for_test().components = vec![component(1, "X1", None)];
+    state.model.schematic.document_mut_for_test().components = vec![component(1, "X1")];
     open_ticking_all(&mut state);
     state.design.selection_bulk_edit.property = SelectionBulkProperty::ToleranceDistribution;
     state.design.selection_bulk_edit.new_value = "uniform".to_owned();
@@ -397,7 +393,7 @@ fn a_distribution_bulk_edit_reaches_the_parts_it_applies_to() {
 #[test]
 fn parameter_override_uses_current_property_key_and_restores_inheritance() {
     let mut schematic = SchematicState::default();
-    schematic.document_mut_for_test().components = vec![component(1, "X1", None)];
+    schematic.document_mut_for_test().components = vec![component(1, "X1")];
     let ids = BTreeSet::from([1]);
     apply_bulk_edit(
         &mut schematic,
@@ -425,7 +421,7 @@ fn parameter_override_uses_current_property_key_and_restores_inheritance() {
 #[test]
 fn invalid_numeric_value_leaves_document_and_undo_history_unchanged() {
     let mut schematic = SchematicState::default();
-    schematic.document_mut_for_test().components = vec![component(1, "X1", None)];
+    schematic.document_mut_for_test().components = vec![component(1, "X1")];
     let before = schematic.document().components.clone();
     let ids = BTreeSet::from([1]);
     assert!(
@@ -448,7 +444,7 @@ fn invalid_numeric_value_leaves_document_and_undo_history_unchanged() {
 fn the_plan_is_exact_without_touching_the_document() {
     let mut state = DesignTestHost::default();
     state.model.schematic.document_mut_for_test().components =
-        vec![component(1, "X1", None), component(2, "X2", None)];
+        vec![component(1, "X1"), component(2, "X2")];
     let rows = build_rows(&state.model, &SelectionBulkFilter::default());
     let selected = rows.iter().map(|row| row.key.clone()).collect();
 
@@ -478,7 +474,7 @@ fn the_plan_is_exact_without_touching_the_document() {
 #[test]
 fn authority_rejects_active_selection_and_external_buffer_drift() {
     let mut state = DesignTestHost::default();
-    state.model.schematic.document_mut_for_test().components = vec![component(1, "X1", Some("tt"))];
+    state.model.schematic.document_mut_for_test().components = vec![component(1, "X1")];
     state
         .model
         .schematic
@@ -510,7 +506,7 @@ fn authority_rejects_active_selection_and_external_buffer_drift() {
         .editor
         .document_mut_for_test()
         .components
-        .push(component(2, "X2", Some("tt")));
+        .push(component(2, "X2"));
     assert!(authority.stale_reason(&state.model).is_some());
 }
 
@@ -519,15 +515,15 @@ fn authority_rejects_active_selection_and_external_buffer_drift() {
 #[test]
 fn complete_project_rows_are_editable_unless_their_cell_view_is_read_only() {
     let mut state = DesignTestHost::default();
-    state.model.schematic.document_mut_for_test().components = vec![component(1, "X1", Some("tt"))];
+    state.model.schematic.document_mut_for_test().components = vec![component(1, "X1")];
     let mut external = SchematicState::default();
-    external.document_mut_for_test().components = vec![component(2, "X2", Some("ff"))];
+    external.document_mut_for_test().components = vec![component(2, "X2")];
     state
         .model
         .workspace
         .insert_schematic_editor("user/child/schematic".to_owned(), external);
     let mut vendor = SchematicState::default();
-    vendor.document_mut_for_test().components = vec![component(3, "X3", Some("ss"))];
+    vendor.document_mut_for_test().components = vec![component(3, "X3")];
     state
         .model
         .workspace
@@ -721,7 +717,7 @@ fn a_display_edit_reports_no_analyses_affected() {
 fn two_parts() -> DesignTestHost {
     let mut state = DesignTestHost::default();
     state.model.schematic.document_mut_for_test().components =
-        vec![component(1, "X1", None), component(2, "X2", None)];
+        vec![component(1, "X1"), component(2, "X2")];
     state.model.schematic.init_undo_history();
     open_selection_bulk_edit_dialog(
         &mut state.design.selection_bulk_edit,

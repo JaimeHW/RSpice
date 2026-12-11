@@ -944,7 +944,6 @@ pub fn validate_builtin_xspice_binding(
         || !binding.view.eq_ignore_ascii_case(&expected.view)
         || binding.source_path.is_some()
         || binding.netlist_template.is_some()
-        || binding.model_section.is_some()
         || binding.module_name != expected.module_name
         || binding.reference_prefix != expected.reference_prefix
         || binding.parameter_order != expected.parameter_order
