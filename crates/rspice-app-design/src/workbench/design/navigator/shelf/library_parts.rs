@@ -98,6 +98,8 @@ struct EveryPart {
     hits: Vec<ShelfHit>,
     /// What the search reads of each row, in lower case.
     said: Vec<String>,
+    /// What the shelf ranks each row by, folded.
+    terms: Vec<FoldedTerms>,
 }
 
 /// Every library part, from the last frame's while the parts index stands.
@@ -120,11 +122,13 @@ fn every_part(ctx: &egui::Context, model: &Model) -> Arc<EveryPart> {
         .iter()
         .map(|row| library_part_hit(row, MatchRank::LAST))
         .collect();
+    let terms = rows.iter().map(library_part_terms).collect();
     let made = Arc::new(EveryPart {
         index,
         rows,
         hits,
         said,
+        terms,
     });
     ctx.data_mut(|data| data.insert_temp(id, Arc::clone(&made)));
     made
@@ -187,11 +191,7 @@ pub(super) fn shelf_library_parts(
             .iter()
             .enumerate()
             .filter(|(_, said)| words.iter().all(|word| said.contains(word.as_str())))
-            .map(|(place, _)| {
-                let row = &every.rows[place];
-                let rank = library_part_rank(&query, &row.part_id, &row.device, &row.source);
-                (rank, place)
-            })
+            .map(|(place, _)| (library_part_rank(&query, &every.terms[place]), place))
             .collect::<Vec<_>>();
         ranked.sort_by_key(|&(rank, _)| rank);
         ranked
@@ -212,7 +212,7 @@ pub(super) fn library_part_hits(query: &ShelfQuery, rows: &[LibraryPartRow]) -> 
     let mut hits = rows
         .iter()
         .map(|row| {
-            let rank = library_part_rank(query, &row.part_id, &row.device, &row.source);
+            let rank = library_part_rank(query, &library_part_terms(row));
             library_part_hit(row, rank)
         })
         .collect::<Vec<_>>();
@@ -251,18 +251,21 @@ fn library_part_hit(row: &LibraryPartRow, rank: MatchRank) -> ShelfHit {
     }
 }
 
-/// How one library part ranks against a query among the shelf's other rows.
-/// Its name and file are part numbers and its device class supplies the
-/// words; a part the query finds only in what it says of itself ranks after
-/// every row its name or words find.
-fn library_part_rank(query: &ShelfQuery, part_id: &str, device: &str, source: &str) -> MatchRank {
-    query
-        .rank(&ShelfTerms {
-            label: "",
-            keywords: device_class_keywords(device),
-            part_numbers: &[part_id, source],
-        })
-        .unwrap_or(MatchRank::LAST)
+/// What one library part offers a search among the shelf's other rows: its
+/// name and file are part numbers and its device class supplies the words.
+fn library_part_terms(row: &LibraryPartRow) -> FoldedTerms {
+    FoldedTerms::new(&ShelfTerms {
+        label: "",
+        keywords: device_class_keywords(&row.device),
+        part_numbers: &[&row.part_id, &row.source],
+    })
+}
+
+/// How one library part ranks against a query among the shelf's other rows;
+/// a part the query finds only in what it says of itself ranks after every
+/// row its name or words find.
+fn library_part_rank(query: &ShelfQuery, terms: &FoldedTerms) -> MatchRank {
+    query.rank_folded(terms).unwrap_or(MatchRank::LAST)
 }
 
 /// The device class a part is filed under: its card's, or a subcircuit's.

@@ -63,7 +63,7 @@ use crate::workbench::docks::navigator::{
     search_focus_requested,
 };
 use rspice_app_state::workbench::app::schematic::placement::arm_cell_instance;
-use search::{MatchRank, ShelfQuery, ShelfTerms};
+use search::{FoldedTerms, MatchRank, ShelfQuery, ShelfTerms};
 
 /// The family glyph a functional group's row carries.
 ///

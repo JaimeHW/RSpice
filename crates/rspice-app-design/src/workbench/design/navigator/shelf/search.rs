@@ -60,6 +60,44 @@ pub struct ShelfTerms<'a> {
     pub part_numbers: &'a [&'a str],
 }
 
+/// One row's terms, folded once, for rows a search ranks on every keystroke.
+pub(in super::super) struct FoldedTerms {
+    label: Folded,
+    keywords: Vec<Folded>,
+    part_numbers: Vec<String>,
+}
+
+/// One folded term and the offset at which each of its words starts.
+struct Folded {
+    text: String,
+    starts: Vec<usize>,
+}
+
+impl Folded {
+    fn new(text: &str) -> Self {
+        let (text, starts) = fold(text);
+        Self { text, starts }
+    }
+}
+
+impl FoldedTerms {
+    pub(in super::super) fn new(terms: &ShelfTerms<'_>) -> Self {
+        Self {
+            label: Folded::new(terms.label),
+            keywords: terms
+                .keywords
+                .iter()
+                .map(|keyword| Folded::new(keyword))
+                .collect(),
+            part_numbers: terms
+                .part_numbers
+                .iter()
+                .map(|number| fold(number).0)
+                .collect(),
+        }
+    }
+}
+
 impl ShelfQuery {
     pub fn new(raw: &str) -> Self {
         let mut words = raw
@@ -84,6 +122,11 @@ impl ShelfQuery {
     /// How `terms` answers this query, or `None` when it does not. An empty
     /// query answers every row at the bottom tier.
     pub fn rank(&self, terms: &ShelfTerms<'_>) -> Option<MatchRank> {
+        self.rank_folded(&FoldedTerms::new(terms))
+    }
+
+    /// [`Self::rank`], for terms folded already.
+    pub(in super::super) fn rank_folded(&self, terms: &FoldedTerms) -> Option<MatchRank> {
         if self.is_empty() {
             return Some(MatchRank {
                 tier: MatchTier::PartNumberSubstring,
@@ -91,51 +134,19 @@ impl ShelfQuery {
                 label_trails: true,
             });
         }
-        let label_trails = !fold(terms.label).0.starts_with(&self.folded);
-        let worded = std::iter::once((terms.label, false))
-            .chain(terms.keywords.iter().map(|keyword| (*keyword, true)))
-            .filter_map(|(text, by_keyword)| {
-                self.worded_tier(text).map(|tier| MatchRank {
-                    tier,
-                    by_keyword,
-                    label_trails,
-                })
-            });
-        let numbered = terms.part_numbers.iter().filter_map(|number| {
-            let (folded, _) = fold(number);
-            let tier = if folded.starts_with(&self.folded) {
-                MatchTier::PartNumberPrefix
-            } else if folded.contains(&self.folded) {
-                MatchTier::PartNumberSubstring
-            } else {
-                return None;
-            };
-            Some(MatchRank {
-                tier,
-                by_keyword: true,
-                label_trails,
-            })
-        });
-        worded
-            .chain(numbered)
-            .min()
-            .or_else(|| self.rank_each_word(terms))
+        rank_as_one(&self.folded, terms).or_else(|| self.rank_each_word(terms))
     }
 
     /// The rank of a row that answers every word of a query of several, each
     /// in any of its terms: the weakest word's, never better than a word
     /// prefix, since no one term answered the whole query.
-    fn rank_each_word(&self, terms: &ShelfTerms<'_>) -> Option<MatchRank> {
+    fn rank_each_word(&self, terms: &FoldedTerms) -> Option<MatchRank> {
         if self.words.is_empty() {
             return None;
         }
         let mut weakest: Option<MatchRank> = None;
         for word in &self.words {
-            let rank = Self {
-                folded: word.clone(),
-                words: Vec::new(),
-            }
-            .rank(terms)?;
+            let rank = rank_as_one(word, terms)?;
             weakest = Some(weakest.map_or(rank, |kept| kept.max(rank)));
         }
         weakest.map(|rank| MatchRank {
@@ -143,17 +154,45 @@ impl ShelfQuery {
             ..rank
         })
     }
+}
 
-    fn worded_tier(&self, text: &str) -> Option<MatchTier> {
-        let (folded, starts) = fold(text);
-        if folded == self.folded {
-            return Some(MatchTier::Exact);
-        }
-        starts
-            .iter()
-            .any(|start| folded[*start..].starts_with(&self.folded))
-            .then_some(MatchTier::WordPrefix)
+/// How `terms` answers the folded, nonempty `query` taken as one word.
+fn rank_as_one(query: &str, terms: &FoldedTerms) -> Option<MatchRank> {
+    let label_trails = !terms.label.text.starts_with(query);
+    let worded = std::iter::once((&terms.label, false))
+        .chain(terms.keywords.iter().map(|keyword| (keyword, true)))
+        .filter_map(|(term, by_keyword)| {
+            worded_tier(query, term).map(|tier| MatchRank {
+                tier,
+                by_keyword,
+                label_trails,
+            })
+        });
+    let numbered = terms.part_numbers.iter().filter_map(|number| {
+        let tier = if number.starts_with(query) {
+            MatchTier::PartNumberPrefix
+        } else if number.contains(query) {
+            MatchTier::PartNumberSubstring
+        } else {
+            return None;
+        };
+        Some(MatchRank {
+            tier,
+            by_keyword: true,
+            label_trails,
+        })
+    });
+    worded.chain(numbered).min()
+}
+
+fn worded_tier(query: &str, term: &Folded) -> Option<MatchTier> {
+    if term.text == query {
+        return Some(MatchTier::Exact);
     }
+    term.starts
+        .iter()
+        .any(|start| term.text[*start..].starts_with(query))
+        .then_some(MatchTier::WordPrefix)
 }
 
 /// `text` lowercased with everything but letters and digits removed, and the
