@@ -7,7 +7,7 @@
 use super::waveform;
 
 use rspice_core::circuit::DeviceOpEntry;
-use rspice_core::engine::{DcSweepRange, Engine, SimulationConfig};
+use rspice_core::engine::{DcSweepRange, Engine, SimulationConfig, SpiceDialect};
 use rspice_core::netlist::{AnalysisCommand, Netlist};
 use waveform::interpolate;
 
@@ -855,39 +855,18 @@ fn nsub_preprocessing_deck(temperature: &str, card_tail: &str) -> String {
     )
 }
 
-#[test]
-fn classic_mos_nsub_preprocessing_runs_at_model_tnom_like_ngspice46() {
-    // ngspice 46 (`set numdgt=12`, `op`) on these decks. mos1temp.c,
-    // mos2temp.c and mos3temp.c derive PHI = 2*vtnom*ln(NSUB/ni), GAMMA and
-    // VTO with vtnom = k*TNOM/q and the TNOM bandgap; MOS3 also moves ni to
-    // TNOM. At TNOM=80 C the 27 C derivation was off by 2-15%; at the
-    // default TNOM the rounded 25.85 mV thermal voltage was off by 4e-4.
+/// The drain currents of the NSUB decks at TNOM=80 C and at the default
+/// TNOM, in `dialect`, against `expected` to `rel`.
+fn assert_nsub_preprocessing(dialect: SpiceDialect, expected: [[f64; 4]; 2], rel: f64) {
     let at_tnom_80 = nsub_preprocessing_deck("80", "tnom=80");
     let at_default_tnom = nsub_preprocessing_deck("27", "");
-    for (deck, label, expected) in [
-        (
-            &at_tnom_80,
-            "TNOM=80",
-            [
-                -3.673_330_797_16e-4,
-                -4.131_641_724_14e-4,
-                -4.604_735_797_60e-4,
-                -1.464_136_439_26e-4,
-            ],
-        ),
-        (
-            &at_default_tnom,
-            "default TNOM",
-            [
-                -4.212_189_819_80e-4,
-                -4.715_172_214_04e-4,
-                -4.297_870_528_37e-4,
-                -1.432_719_855_56e-4,
-            ],
-        ),
-    ] {
+    let engine = Engine::new(SimulationConfig::default().with_spice_dialect(dialect));
+    for ((deck, label), expected) in [(&at_tnom_80, "TNOM=80"), (&at_default_tnom, "default TNOM")]
+        .into_iter()
+        .zip(expected)
+    {
         let netlist = Netlist::parse(deck).expect("deck parses");
-        let result = engine().run_dc_op(&netlist).expect("op converges");
+        let result = engine.run_dc_op(&netlist).expect("op converges");
         for (index, expected) in expected.into_iter().enumerate() {
             let branch = format!("vd{}", index + 1);
             let position = result
@@ -896,14 +875,67 @@ fn classic_mos_nsub_preprocessing_runs_at_model_tnom_like_ngspice46() {
                 .position(|name| name.eq_ignore_ascii_case(&branch))
                 .unwrap_or_else(|| panic!("missing {branch} in {:?}", result.branch_names));
             assert_close(
-                &format!("{label} i({branch})"),
+                &format!("{dialect:?} {label} i({branch})"),
                 result.branch_currents[position],
                 expected,
-                1.0e-6,
+                rel,
                 0.0,
             );
         }
     }
+}
+
+#[test]
+fn classic_mos_nsub_preprocessing_runs_at_model_tnom_like_ngspice46() {
+    // ngspice 46 (`set numdgt=12`, `op`) on these decks. mos1temp.c,
+    // mos2temp.c and mos3temp.c derive PHI = 2*vtnom*ln(NSUB/ni), GAMMA and
+    // VTO with vtnom = k*TNOM/q and the TNOM bandgap; MOS3 also moves ni to
+    // TNOM. At TNOM=80 C the 27 C derivation was off by 2-15%; at the
+    // default TNOM the rounded 25.85 mV thermal voltage was off by 4e-4.
+    assert_nsub_preprocessing(
+        SpiceDialect::Ngspice,
+        [
+            [
+                -3.673_330_797_16e-4,
+                -4.131_641_724_14e-4,
+                -4.604_735_797_60e-4,
+                -1.464_136_439_26e-4,
+            ],
+            [
+                -4.212_189_819_80e-4,
+                -4.715_172_214_04e-4,
+                -4.297_870_528_37e-4,
+                -1.432_719_855_56e-4,
+            ],
+        ],
+        1.0e-6,
+    );
+}
+
+/// QSPICE on the same decks. Its level 3 derives PHI with 1.45e10 cm^-3 at
+/// any TNOM, as its level 1 and 2 do, so the level-3 drain current reads
+/// 0.18 below ngspice's at TNOM=80 C and 5.6e-4 below at the default TNOM;
+/// the default dialect read ngspice's.
+#[test]
+fn classic_mos_nsub_preprocessing_follows_qspice_in_the_default_dialect() {
+    assert_nsub_preprocessing(
+        SpiceDialect::BestAvailable,
+        [
+            [
+                -3.673_329_737_188e-4,
+                -4.131_640_565_866e-4,
+                -3.764_850_799_005e-4,
+                -1.464_136_522_655e-4,
+            ],
+            [
+                -4.212_188_848_618e-4,
+                -4.715_171_160_480e-4,
+                -4.295_448_483_867e-4,
+                -1.432_719_938_597e-4,
+            ],
+        ],
+        1.0e-9,
+    );
 }
 
 /// Cross-coupled MOS3 pair with two stable DC operating points. Which one the

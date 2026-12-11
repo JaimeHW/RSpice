@@ -195,6 +195,7 @@ impl Mosfet {
             native_xyce_transient_convergence: false,
             ngspice_dialect: true,
             physical_constants: crate::constants::PhysicalConstants::CODATA_2018,
+            fixed_intrinsic_density: false,
             xyce_initial_fix: false,
             voltage_limiting: true,
             level2_vbin_cutoff: true,
@@ -933,8 +934,8 @@ impl Mosfet {
         // Berkeley NSUB preprocessing runs at the model's nominal temperature:
         // vtnom = k·TNOM/q and the TNOM bandgap egfet1. MOS3/MOS9 also move
         // the intrinsic density to TNOM (`mos3temp.c:51-53`); MOS1/2/6 keep
-        // 1.45e10 cm^-3. Every level needs an oxide capacitance first, which
-        // MOS1/MOS6 have only when TOX is authored.
+        // 1.45e10 cm^-3, and so does QSPICE's MOS3. Every level needs an oxide
+        // capacitance first, which MOS1/MOS6 have only when TOX is authored.
         let tnom = if tnom_kelvin.is_finite() && tnom_kelvin > 0.0 {
             tnom_kelvin
         } else {
@@ -944,7 +945,7 @@ impl Mosfet {
         let q_e = self.physical_constants.electron_charge;
         let vtnom = k_over_q * tnom;
         let egfet1 = 1.16 - (7.02e-4 * tnom * tnom) / (tnom + 1108.0);
-        let ni_cm3 = if matches!(self.level, 3 | 9) {
+        let ni_cm3 = if self.level == 9 || (self.level == 3 && !self.fixed_intrinsic_density) {
             let ratio = tnom / 300.0;
             N_I_CM3
                 * ratio

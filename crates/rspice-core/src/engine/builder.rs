@@ -9538,6 +9538,9 @@ impl Engine {
                     });
                     mosfet.set_ngspice_dialect(self.config.spice_dialect != SpiceDialect::Xyce);
                     mosfet.set_physical_constants(self.config.spice_dialect.physical_constants());
+                    mosfet.set_fixed_intrinsic_density(
+                        self.config.spice_dialect == SpiceDialect::BestAvailable,
+                    );
                     mosfet
                         .set_level2_vbin_cutoff(self.config.spice_dialect == SpiceDialect::Ngspice);
                     mosfet.set_xyce_initial_fix(self.config.spice_dialect == SpiceDialect::Xyce);

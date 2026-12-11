@@ -543,6 +543,10 @@ pub struct Mosfet {
     /// dialect follows: the thermal voltage, the NSUB preprocessing and the
     /// fast-surface-state charge read them.
     physical_constants: crate::constants::PhysicalConstants,
+    /// Derive a level-3 PHI from NSUB with an intrinsic density of
+    /// 1.45e10 cm^-3 at any TNOM, as QSPICE does, not with ngspice's density
+    /// moved to TNOM.
+    fixed_intrinsic_density: bool,
     /// Cut a level-2 channel without fast surface states off at VBIN, as
     /// ngspice does (the ngspice dialect), not at VON as QSPICE, LTspice and
     /// Xyce do.
@@ -806,6 +810,18 @@ impl Mosfet {
         self.physical_constants = constants;
         self.linearization_cache_valid = false;
         self.forget_level2_bias_states();
+    }
+
+    /// Derive a level-3 PHI from NSUB with an intrinsic density of
+    /// 1.45e10 cm^-3 at any TNOM, as MOS1 and MOS2 do, instead of ngspice's
+    /// density moved to TNOM (`mos3temp.c:49-53`). QSPICE runs it: a level-3
+    /// card with NSUB=1e16 and NFS=1e11 draws the same subthreshold current as
+    /// one whose PHI is `2*k*TNOM/q*ln(1e16/1.45e10)`, at TNOM 27 C and 127 C
+    /// alike, where the density at TNOM would move it by 3.5e-4 and 0.84.
+    /// Set it before the model card. The engine sets it in the default dialect.
+    #[doc(hidden)]
+    pub fn set_fixed_intrinsic_density(&mut self, enabled: bool) {
+        self.fixed_intrinsic_density = enabled;
     }
 
     /// Without fast surface states, cut a level-2 channel off at
