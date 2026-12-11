@@ -77,6 +77,11 @@ pub struct SimulationExecutionState {
     /// The runs waiting for the running one to end, first to start first.
     pub queued_runs: Vec<QueuedRun>,
 
+    /// The tests whose runs wait to start, first to start first: the
+    /// enabled tests the running ones have not reached yet, then the tests
+    /// of the runs waiting behind them. A deck's run names no test.
+    pub queued_tests: Vec<crate::product::SimulationPlanId>,
+
     /// A waiting run the reader asked to remove, by its place in the queue's
     /// numbering ([`QueuedRun::ticket`]), for the controller to take out.
     pub cancel_queued_run: Option<u64>,

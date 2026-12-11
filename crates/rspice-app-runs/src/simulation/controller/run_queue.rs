@@ -222,5 +222,37 @@ impl SimulationController {
         if execution.queued_runs != queued {
             execution.queued_runs = queued;
         }
+        let tests = self.queued_tests();
+        if execution.queued_tests != tests {
+            execution.queued_tests = tests;
+        }
+    }
+
+    /// The tests whose runs wait to start, first to start first: the
+    /// enabled tests the running campaign has not reached, then each
+    /// waiting run's test, or its campaign's.
+    fn queued_tests(&self) -> Vec<crate::product::SimulationPlanId> {
+        let campaign = |campaign: &ActiveSimulationCampaign| {
+            campaign
+                .pending
+                .iter()
+                .filter_map(|member| member.snapshot.simulation_plan_id())
+                .collect::<Vec<_>>()
+        };
+        let mut tests = self
+            .active_campaign
+            .as_ref()
+            .map_or_else(Vec::new, campaign);
+        for work in &self.run_queue {
+            match work {
+                QueuedWork::Run { dispatch, .. } => tests.extend(dispatch.simulation_plan_id()),
+                QueuedWork::Campaign {
+                    campaign: waiting, ..
+                } => {
+                    tests.extend(campaign(waiting));
+                }
+            }
+        }
+        tests
     }
 }

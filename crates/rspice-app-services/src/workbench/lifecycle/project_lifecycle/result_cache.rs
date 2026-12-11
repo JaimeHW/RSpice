@@ -141,6 +141,7 @@ impl ResultKey {
                     ended: _,
                     started_tasks: _,
                     queued_runs: _,
+                    queued_tests: _,
                     cancel_queued_run: _,
                     run_again: _,
                 },
