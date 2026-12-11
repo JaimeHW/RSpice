@@ -157,6 +157,10 @@ pub struct WaiverDraft {
     /// Whether the reason field has yet to take the keyboard: true on the
     /// frame the draft opens, so the reader types straight into it.
     pub(in crate::workbench) focus: bool,
+    /// Why the waiver was not recorded the last time the reader asked,
+    /// stated in the popup that keeps their reason: a project open
+    /// read-only made writable, or a document opened, lets them ask again.
+    pub(in crate::workbench) refusal: Option<String>,
 }
 
 impl WaiverDraft {
@@ -165,6 +169,7 @@ impl WaiverDraft {
             finding,
             reason: String::new(),
             focus: true,
+            refusal: None,
         }
     }
 }

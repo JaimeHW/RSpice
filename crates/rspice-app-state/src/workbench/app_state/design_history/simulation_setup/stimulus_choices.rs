@@ -331,8 +331,8 @@ impl Model {
     /// setup history, whether or not the source is still drawn: the way out
     /// the pre-run check gives for a choice whose source is gone.
     pub fn clear_test_choice(&mut self, source: &TestbenchSource) -> Result<String, String> {
-        if self.safe_mode.project_read_only() {
-            return Err(READ_ONLY.to_owned());
+        if let Some(refusal) = self.clear_test_choice_refusal(source) {
+            return Err(refusal);
         }
         let (test, _) = self
             .active_plan_revision()
@@ -374,6 +374,25 @@ impl Model {
                 .ok_or_else(|| "This test no longer chooses a stimulus for that source.".to_owned())
         })?;
         Ok(detail)
+    }
+
+    /// Why [`Self::clear_test_choice`] would refuse to drop the open test's
+    /// choice for `source`, known before it is asked, or `None` when it
+    /// would drop it: a project open read-only, no test open, or a test that
+    /// no longer chooses a stimulus for that source.
+    #[must_use]
+    pub fn clear_test_choice_refusal(&self, source: &TestbenchSource) -> Option<String> {
+        if self.safe_mode.project_read_only() {
+            return Some(READ_ONLY.to_owned());
+        }
+        if self.active_plan_revision().is_none() {
+            return Some("Open a test first.".to_owned());
+        }
+        (!self
+            .open_test_choices()
+            .iter()
+            .any(|choice| choice.source == *source))
+        .then(|| "This test no longer chooses a stimulus for that source.".to_owned())
     }
 
     /// Make `choices` the stimulus choices of `test`, for a step outside

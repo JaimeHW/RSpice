@@ -18,7 +18,7 @@ use egui::Ui;
 
 use super::super::{CONSOLE_BODY_PADDING_X, CONSOLE_COLUMN_GAP};
 use crate::ui::theme;
-use crate::ui::widgets::{Button, MenuRowReason};
+use crate::ui::widgets::{Button, MenuRowReason, Problem};
 use crate::workbench::app_state::diagnostic_store::DiagnosticRoute;
 use crate::workbench::app_state::diagnostic_store::listing::{DiagnosticRow, RowStanding};
 use crate::workbench::app_state::session::shortcuts::report_escape_owner;
@@ -79,19 +79,22 @@ const fn waiver_verb(action: &WaiverAction) -> &'static str {
 /// waiver, then copying.
 ///
 /// Following the finding is not among them: a click on the row does that,
-/// and the first of the producer's verbs is that click. `waiver_refusal` is
-/// why the waiver cannot be changed here, which greys its verb and says why.
+/// and the first of the producer's verbs is that click. `refusals` says why
+/// the waiver cannot be changed here, why the fix cannot be applied, and why
+/// a verb's or a place's route cannot be followed; each greys its row and
+/// says why.
 pub(super) fn menu(
     ui: &mut Ui,
     row: &DiagnosticRow<'_>,
     listed: Listed,
-    waiver_refusal: Option<&str>,
+    refusals: &Refusals<'_>,
 ) -> Option<RowChoice> {
     let mut choice = None;
     let mut above = false;
     for verb in row.verbs.iter().skip(1) {
         above = true;
-        if described(ui, &verb.label, &verb.description) {
+        let refusal = (refusals.route)(&verb.route);
+        if described(ui, &verb.label, &verb.description, refusal.as_deref()) {
             choice = Some(RowChoice::Go(verb.route.clone()));
         }
     }
@@ -101,7 +104,12 @@ pub(super) fn menu(
     // than a verb that fails when it is pressed.
     if let Some(fix) = applicable_fix(row) {
         above = true;
-        if described(ui, &fix.label, &format!("Apply the fix: {}", fix.label)) {
+        if described(
+            ui,
+            &fix.label,
+            &format!("Apply the fix: {}", fix.label),
+            refusals.fix,
+        ) {
             choice = Some(RowChoice::Fix);
         }
     }
@@ -110,7 +118,13 @@ pub(super) fn menu(
         above = true;
         crate::ui::widgets::menu_button(ui, "Go to", |ui| {
             for (label, route) in places {
-                if ui.button(label).clicked() {
+                let refusal = (refusals.route)(&route);
+                let pressed = ui.add_enabled(refusal.is_none(), egui::Button::new(label));
+                let pressed = match refusal {
+                    Some(refusal) => pressed.menu_row_reason(refusal),
+                    None => pressed,
+                };
+                if pressed.clicked() {
                     choice = Some(RowChoice::Go(route));
                 }
             }
@@ -123,10 +137,10 @@ pub(super) fn menu(
     if let Some(action) = row.waiver_action {
         above = true;
         let verb = ui.add_enabled(
-            waiver_refusal.is_none(),
+            refusals.waiver.is_none(),
             egui::Button::new(waiver_verb(action)),
         );
-        let verb = match waiver_refusal {
+        let verb = match refusals.waiver {
             Some(refusal) => verb.menu_row_reason(refusal),
             None => verb,
         };
@@ -161,12 +175,25 @@ pub(super) fn menu(
     choice
 }
 
+/// Why the rows of a finding's menu cannot do what they say, each greying
+/// its row: the waiver's verb, the fix, and a verb's or a place's route.
+pub(super) struct Refusals<'a> {
+    pub(super) waiver: Option<&'a str>,
+    pub(super) fix: Option<&'a str>,
+    pub(super) route: &'a dyn Fn(&DiagnosticRoute) -> Option<String>,
+}
+
 /// One row of the menu, named `label` and described to a screen reader as
-/// `description`. Returns whether it was pressed.
-fn described(ui: &mut Ui, label: &str, description: &str) -> bool {
-    let response = ui.button(label);
+/// `description`, greyed saying `refusal` while there is one. Returns
+/// whether it was pressed.
+fn described(ui: &mut Ui, label: &str, description: &str, refusal: Option<&str>) -> bool {
+    let response = ui.add_enabled(refusal.is_none(), egui::Button::new(label));
     ui.ctx()
         .accesskit_node_builder(response.id, |node| node.set_description(description));
+    let response = match refusal {
+        Some(refusal) => response.menu_row_reason(refusal),
+        None => response,
+    };
     response.clicked()
 }
 
@@ -426,6 +453,9 @@ pub(super) fn waiver_popup(
                     step = Some(WaiverStep::Record);
                 }
             });
+            if let Some(refusal) = &draft.refusal {
+                let _ = crate::ui::widgets::problem_line(ui, Problem::Failure, refusal);
+            }
         });
     step.or_else(|| (!open).then_some(WaiverStep::Cancel))
 }

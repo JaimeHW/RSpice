@@ -412,12 +412,12 @@ pub(in crate::workbench) fn carry_out_code_hand_off(app: &mut RSpiceApp, hand_of
             let new_project = !app.state.platform.project_lifecycle.is_open();
             app.state.open_dropped_deck(&dropped, new_project);
         }
-        CodeHandOff::AddDeckFile(request) => {
-            let (Ok(said) | Err(said)) = app.state.add_deck_file(request);
-            if !said.is_empty() {
-                app.state.prompt(said);
-            }
-        }
+        CodeHandOff::AddDeckFile(request) => match app.state.add_deck_file(request) {
+            // A closed picker says nothing.
+            Ok(said) if said.is_empty() => {}
+            Ok(said) => app.state.prompt(said),
+            Err(refused) => app.state.report_failure("File not added", refused),
+        },
         // A run that needs more memory than is free may take the machine
         // down with it: the work it could lose is kept before it starts.
         CodeHandOff::RunAnyway => {

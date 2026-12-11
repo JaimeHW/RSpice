@@ -37,6 +37,7 @@ use rspice_app_simulate::workbench::simulate::SimulateFeature;
 use rspice_app_state::diagnostics::LogAnchor;
 use rspice_app_state::state::command_catalog::{CommandKey, CommandPlatform};
 use rspice_app_state::state::{CellViewRef, VerificationPage, ViewType};
+use rspice_app_state::workbench::app_state::diagnostic_store::DiagnosticRoute;
 use rspice_app_state::workbench::app_state::model::Model;
 use rspice_app_state::workbench::app_state::waivers::WaiverTarget;
 use rspice_app_state::workbench::workspace::Workspace;
@@ -1035,6 +1036,14 @@ impl ConsoleHost for AppState {
             &self.model,
             anchor,
         )
+    }
+
+    fn diagnostic_route_refusal(&self, route: &DiagnosticRoute) -> Option<String> {
+        crate::workbench::diagnostic_routes::route_refusal(self, route)
+    }
+
+    fn quick_fix_refusal(&self, finding: uuid::Uuid) -> Option<String> {
+        crate::workbench::diagnostic_routes::quick_fix_refusal(self, finding)
     }
 
     fn waive_finding(&mut self, target: &WaiverTarget, reason: &str) -> Result<(), String> {

@@ -301,9 +301,13 @@ pub fn problems(ui: &mut Ui, state: &mut impl ConsoleHost) -> bool {
     }
     if let Some(finding) = intent.fix {
         // A fix that asks for a file says nothing when the picker is closed.
-        let (Ok(text) | Err(text)) = state.apply_quick_fix(finding);
-        if !text.is_empty() {
-            state.workbench_mut().prompt(text);
+        // What is refused before the press greys the fix; what fails once it
+        // is pressed, a file that does not read or text that moved, is
+        // raised where the reader is looking.
+        match state.apply_quick_fix(finding) {
+            Ok(text) if text.is_empty() => {}
+            Ok(text) => state.workbench_mut().prompt(text),
+            Err(refused) => state.model_mut().report_failure("Fix not applied", refused),
         }
     }
     intent
@@ -318,15 +322,30 @@ pub fn problems(ui: &mut Ui, state: &mut impl ConsoleHost) -> bool {
 /// it, so what the reader typed is not lost to a refusal they can repair —
 /// a read-only project made writable, a cellview opened.
 fn apply_waiver_edit(state: &mut impl ConsoleHost, edit: WaiverEdit) -> bool {
-    let outcome = match edit {
-        WaiverEdit::Record { target, reason } => state
-            .waive_finding(&target, &reason)
-            .map(|()| state.workbench_mut().problems_view.waiving = None),
-        WaiverEdit::Remove(target) => state.remove_finding_waiver(&target),
-    };
-    outcome
-        .map_err(|refused| state.workbench_mut().prompt(refused))
-        .is_ok()
+    match edit {
+        // The popup stays open with the reason typed, and says why there.
+        WaiverEdit::Record { target, reason } => match state.waive_finding(&target, &reason) {
+            Ok(()) => {
+                state.workbench_mut().problems_view.waiving = None;
+                true
+            }
+            Err(refused) => {
+                if let Some(draft) = state.workbench_mut().problems_view.waiving.as_mut() {
+                    draft.refusal = Some(refused);
+                }
+                false
+            }
+        },
+        WaiverEdit::Remove(target) => match state.remove_finding_waiver(&target) {
+            Ok(()) => true,
+            Err(refused) => {
+                state
+                    .model_mut()
+                    .report_failure("Waiver not removed", refused);
+                false
+            }
+        },
+    }
 }
 
 /// Everything the table needs to draw itself, so the row loop takes one
@@ -606,7 +625,17 @@ fn finding_row(
     crate::ui::widgets::context_menu_popup(&response)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .show(|ui| {
-            choice = row_actions::menu(ui, &row, listed, waiver_refusal.as_deref());
+            // Asked only while the menu is open, not for every row drawn.
+            let fix_refusal = row
+                .current()
+                .then(|| state.quick_fix_refusal(row.id))
+                .flatten();
+            let refusals = row_actions::Refusals {
+                waiver: waiver_refusal.as_deref(),
+                fix: fix_refusal.as_deref(),
+                route: &|route| route_refusal(state, route),
+            };
+            choice = row_actions::menu(ui, &row, listed, &refusals);
             if choice.is_some() {
                 ui.close();
             }
@@ -909,22 +938,15 @@ const fn lands_on_canvas(route: &DiagnosticRoute) -> bool {
 
 /// Why a row carrying `route` cannot be followed, or `None` if it can.
 ///
-/// Only an anchor resolved by name can have lost its target since the finding
-/// was made; the rest address a document or a workspace destination that the
-/// route itself re-resolves when it is applied.
-fn route_refusal(state: &impl ConsoleHost, route: &DiagnosticRoute) -> Option<String> {
+/// What a route names can have gone since the finding was made, an anchor's
+/// objects by name and the rest's documents, analyses and parts by identity,
+/// and a route that changes what it lands on can meet a document that cannot
+/// be changed here. Each is asked of the shell, which reads the target as
+/// following the route would.
+pub(super) fn route_refusal(state: &impl ConsoleHost, route: &DiagnosticRoute) -> Option<String> {
     match route {
         DiagnosticRoute::Anchor(anchor) => state.log_anchor_refusal(anchor),
-        DiagnosticRoute::NetlistDiagnostic(_)
-        | DiagnosticRoute::CodeDocument { .. }
-        | DiagnosticRoute::DeckPlace { .. }
-        | DiagnosticRoute::Repair(_)
-        | DiagnosticRoute::RunLogLine { .. }
-        | DiagnosticRoute::SheetOverflow { .. }
-        | DiagnosticRoute::PartsNeedingModel { .. }
-        | DiagnosticRoute::MarkNoConnect { .. }
-        | DiagnosticRoute::UpdateSymbolPins { .. }
-        | DiagnosticRoute::Stimulus { .. } => None,
+        _ => state.diagnostic_route_refusal(route),
     }
 }
 

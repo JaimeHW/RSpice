@@ -1897,6 +1897,26 @@ pub fn apply_quick_fix_for_finding(
     apply_quick_fix(model, netlist, &fix, messages)
 }
 
+/// Why the fix the finding `finding` offered cannot be applied now, read
+/// without applying anything, or `None` when it can: Add file… needs the
+/// open deck kept in the project and a name to keep the file under, and an
+/// edit needs the text in front to take edits.
+#[must_use]
+pub fn quick_fix_refusal(
+    model: &Model,
+    netlist: &NetlistDocumentState,
+    finding: uuid::Uuid,
+    messages: MessageCatalog,
+) -> Option<String> {
+    if let Some(request) = add_file_request_for_finding(netlist, finding) {
+        return crate::workbench::documents::deck_files::add_file_refusal(
+            netlist, &request, messages,
+        );
+    }
+    (!super::active_netlist_source_is_editable_in(model, netlist))
+        .then(|| messages.text(MessageId::NetlistQuickFixReadOnly))
+}
+
 /// The file the finding `finding` offers to add to its deck, when its fix
 /// is Add file…: the fix asks the reader for a file before it edits.
 #[must_use]

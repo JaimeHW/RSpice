@@ -22,6 +22,7 @@
 use egui::Context;
 
 use crate::workbench::RSpiceApp;
+use crate::workbench::app_state::AppState;
 use crate::workbench::commands::vocabulary::ShellCommand;
 use rspice_app_design::workbench::design::commands::DesignCommand;
 use rspice_app_models::workbench::models::commands::ModelsCommand;
@@ -335,8 +336,10 @@ fn open_code_document(
         .workspace
         .active_source_bundle()
         .map(rspice_app_state::state::ProjectSourceBundle::id);
+    // Found only on the way, once the owner was asked to open.
     if active != Some(bundle) {
-        app.state.prompt(said(MessageId::ProblemRouteEditorHeld));
+        app.state
+            .report_failure("Source not opened", said(MessageId::ProblemRouteEditorHeld));
         return;
     }
     if source_editing::select_source_document(
@@ -522,25 +525,8 @@ pub(crate) fn apply_remediation(app: &mut RSpiceApp, remediation: PreflightRemed
             object: DrawnObject::Note { id, line },
         } => show_directive_note(app, cell_view, id, line),
         PreflightRemediation::Drawing { cell_view, object } => {
-            use rspice_design::drc::DrcLocation;
-
-            let location = match &object {
-                DrawnObject::Net { wire: Some(id), .. } => DrcLocation::Wire { id: *id },
-                DrawnObject::Component { id, name }
-                | DrawnObject::Net {
-                    component: Some(id),
-                    name,
-                    ..
-                } => DrcLocation::Component {
-                    id: *id,
-                    name: name.clone(),
-                },
-                // Located by the name the drawing is searched for.
-                DrawnObject::Net { name, .. } => DrcLocation::Node {
-                    net_name: name.clone(),
-                    terminals: Vec::new(),
-                },
-                DrawnObject::Note { .. } => return,
+            let Some(location) = drawn_location(&object) else {
+                return;
             };
             app.state.open_workspace_view(cell_view.clone());
             match rspice_app_state::workbench::app_state::design_checks::model_location_anchor(
@@ -562,6 +548,32 @@ pub(crate) fn apply_remediation(app: &mut RSpiceApp, remediation: PreflightRemed
             }
         }
     }
+}
+
+/// Where `object` stands in its drawing, as the design checks locate it:
+/// a net by its wire or a part on it, else by its name. A note is found by
+/// its own identity, so it has none.
+fn drawn_location(object: &DrawnObject) -> Option<rspice_design::drc::DrcLocation> {
+    use rspice_design::drc::DrcLocation;
+
+    Some(match object {
+        DrawnObject::Net { wire: Some(id), .. } => DrcLocation::Wire { id: *id },
+        DrawnObject::Component { id, name }
+        | DrawnObject::Net {
+            component: Some(id),
+            name,
+            ..
+        } => DrcLocation::Component {
+            id: *id,
+            name: name.clone(),
+        },
+        // Located by the name the drawing is searched for.
+        DrawnObject::Net { name, .. } => DrcLocation::Node {
+            net_name: name.clone(),
+            terminals: Vec::new(),
+        },
+        DrawnObject::Note { .. } => return None,
+    })
 }
 
 /// The Analyses page, on `analysis` when one is named and the plan still
@@ -694,6 +706,225 @@ pub(crate) fn open_in_verify(
         }
     }
     app.execute_command_key(SimulateCommand::Verify(page).key());
+}
+
+/// Why following `route` would be refused now, or `None` when it would
+/// land: what the route names, read as following it reads it, without
+/// opening anything. The Problems page asks before it draws a row, so a
+/// finding whose target has gone, or cannot be changed here, is drawn as no
+/// jump and says why. What can be found only on the way, such as an
+/// inspector edit that will not let its view go, is still said when the
+/// route is followed.
+pub(crate) fn route_refusal(state: &AppState, route: &DiagnosticRoute) -> Option<String> {
+    use rspice_app_code::workbench::documents::netlist_document;
+
+    let messages = state.workbench.messages();
+    match route {
+        DiagnosticRoute::NetlistDiagnostic(diagnostic_id) => {
+            netlist_document::diagnostic_location_refusal(
+                &state.code.netlist,
+                *diagnostic_id,
+                messages,
+            )
+        }
+        DiagnosticRoute::DeckPlace { include, .. } => netlist_document::deck_place_refusal(
+            &state.model,
+            &state.code.netlist,
+            include.as_deref(),
+            messages,
+        ),
+        DiagnosticRoute::CodeDocument {
+            bundle,
+            logical_path,
+            ..
+        } => code_document_refusal(state, *bundle, logical_path),
+        DiagnosticRoute::Repair(remediation) => remediation_refusal(state, remediation),
+        DiagnosticRoute::MarkNoConnect {
+            cell_view,
+            component_id,
+            ..
+        } => mark_no_connect_refusal(state, cell_view, *component_id),
+        DiagnosticRoute::Stimulus { stimulus, .. } => state
+            .model
+            .workspace
+            .content
+            .stimulus_library
+            .get(*stimulus)
+            .is_none()
+            .then(|| "The stimulus this finding is about is no longer in the project.".to_owned()),
+        DiagnosticRoute::Anchor(_)
+        | DiagnosticRoute::RunLogLine { .. }
+        | DiagnosticRoute::SheetOverflow { .. }
+        | DiagnosticRoute::PartsNeedingModel { .. }
+        | DiagnosticRoute::UpdateSymbolPins { .. } => None,
+    }
+}
+
+/// Why the quick fix the netlist finding `finding` offered cannot be
+/// applied now, or `None` when it can.
+pub(crate) fn quick_fix_refusal(state: &AppState, finding: uuid::Uuid) -> Option<String> {
+    rspice_app_code::workbench::documents::netlist_document::language::quick_fix_refusal(
+        &state.model,
+        &state.code.netlist,
+        finding,
+        state.workbench.messages(),
+    )
+}
+
+/// Why the document `logical_path` of source bundle `bundle` cannot be
+/// opened: the bundle has gone, or the project keeps it outside every cell
+/// view, so no editor holds it.
+fn code_document_refusal(
+    state: &AppState,
+    bundle: rspice_app_state::state::ProjectSourceId,
+    logical_path: &str,
+) -> Option<String> {
+    use rspice_app_state::state::ProjectSourceOwner;
+
+    let messages = state.workbench.messages();
+    let said = |id| messages.format(id, &[("file", logical_path)]);
+    match state
+        .model
+        .workspace
+        .content
+        .project_sources
+        .get_bundle(bundle)
+        .map(|bundle| bundle.owner())
+    {
+        None => Some(said(MessageId::ProblemRouteSourceGone)),
+        Some(ProjectSourceOwner::ProjectWide) => Some(said(MessageId::ProblemRouteNoEditor)),
+        Some(ProjectSourceOwner::CellView { .. }) => None,
+    }
+}
+
+/// Why the destination a dispatch finding named for itself cannot be
+/// reached now: the analysis, library, note, object or specification it
+/// names has gone, the deck it names was never generated, or the choice it
+/// would drop cannot be dropped.
+fn remediation_refusal(state: &AppState, remediation: &PreflightRemediation) -> Option<String> {
+    let model = &state.model;
+    let messages = state.workbench.messages();
+    match remediation {
+        PreflightRemediation::SimulationPlan {
+            analysis: Some(analysis),
+        }
+        | PreflightRemediation::AnalysisField { analysis, .. } => (!model
+            .sim_setup
+            .stable_analysis_plan()
+            .is_ok_and(|plan| plan.instance(*analysis).is_some()))
+        .then(|| messages.text(MessageId::ProblemRouteAnalysisGone)),
+        PreflightRemediation::DropTestStimulus { source } => {
+            model.clear_test_choice_refusal(source)
+        }
+        PreflightRemediation::Models {
+            library: Some(library),
+            ..
+        } => (!model
+            .model_library_manager
+            .catalog()
+            .contains_library(library))
+        .then(|| format!("Model library \u{201c}{library}\u{201d} is no longer in this project.")),
+        PreflightRemediation::NetlistSource { .. } => model
+            .netlist_artifacts
+            .generated_document
+            .is_none()
+            .then(|| messages.text(MessageId::ProblemRouteNoGeneratedNetlist)),
+        PreflightRemediation::Drawing {
+            cell_view,
+            object: DrawnObject::Note { id, .. },
+        } => {
+            let held = model
+                .workspace
+                .schematic_of_root(
+                    cell_view,
+                    &model.workspace.content.active_view,
+                    &model.schematic,
+                )
+                .is_some_and(|drawing| {
+                    drawing
+                        .design
+                        .document()
+                        .design_notes
+                        .iter()
+                        .any(|note| note.id == *id)
+                });
+            (!held).then(|| {
+                messages.format(
+                    MessageId::ProblemRouteNoDirectiveNote,
+                    &[("view", &cell_view.display_path())],
+                )
+            })
+        }
+        PreflightRemediation::Drawing { cell_view, object } => {
+            let location = drawn_location(object)?;
+            rspice_app_state::workbench::app_state::design_checks::model_location_anchor(
+                model, cell_view, &location,
+            )
+            .is_none()
+            .then(|| {
+                messages.format(
+                    MessageId::ProblemRouteNoLongerDrawn,
+                    &[
+                        ("view", &cell_view.display_path()),
+                        ("object", object.name()),
+                    ],
+                )
+            })
+        }
+        PreflightRemediation::Specification {
+            measurement: Some(measurement),
+        } => model
+            .simulation
+            .verification_sheet()
+            .is_some_and(|sheet| {
+                !sheet
+                    .rows
+                    .iter()
+                    .any(|row| row.measurement.eq_ignore_ascii_case(measurement))
+            })
+            .then(|| {
+                messages.format(
+                    MessageId::ProblemRouteNoSpecification,
+                    &[("measurement", measurement)],
+                )
+            }),
+        _ => None,
+    }
+}
+
+/// Why pin no-connect cannot be marked on the part `component_id` of
+/// `cell_view`: the part is no longer in its drawing, or the drawing cannot
+/// be changed here.
+fn mark_no_connect_refusal(
+    state: &AppState,
+    cell_view: &CellViewRef,
+    component_id: u64,
+) -> Option<String> {
+    let model = &state.model;
+    let drawn = model
+        .workspace
+        .schematic_of_root(
+            cell_view,
+            &model.workspace.content.active_view,
+            &model.schematic,
+        )
+        .is_some_and(|drawing| {
+            drawing
+                .design
+                .document()
+                .components
+                .iter()
+                .any(|component| component.id == component_id)
+        });
+    if !drawn {
+        return Some("That part is no longer in the drawing.".to_owned());
+    }
+    let read_only = model.safe_mode.project_read_only()
+        || model
+            .library_manager
+            .get_library(&cell_view.library)
+            .is_some_and(|library| library.read_only);
+    read_only.then(|| format!("{} is read-only.", cell_view.display_path()))
 }
 
 #[cfg(test)]

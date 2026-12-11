@@ -10,6 +10,7 @@ use super::host::{DocumentHost, Host, ProblemsHost};
 use crate::diagnostics::LogAnchor;
 use crate::state::CellViewRef;
 use crate::workbench::app_state::Model;
+use crate::workbench::app_state::diagnostic_store::DiagnosticRoute;
 use crate::workbench::app_state::diagnostic_store::listing::ListingSource;
 use crate::workbench::app_state::waivers::WaiverTarget;
 use crate::workbench::layout::LayoutSpec;
@@ -110,6 +111,16 @@ pub trait ConsoleHost: ProblemsHost + ListingSource {
 
     /// Why a line carrying `anchor` cannot be followed, or `None` if it can.
     fn log_anchor_refusal(&self, anchor: &LogAnchor) -> Option<String>;
+
+    /// Why a finding carrying `route`, a route that is not an anchor, cannot
+    /// be followed now, or `None` if it can: what it names has gone since the
+    /// finding was made, or cannot be changed here. Asked before the row is
+    /// drawn, so the row is drawn as no jump and says why.
+    fn diagnostic_route_refusal(&self, route: &DiagnosticRoute) -> Option<String>;
+
+    /// Why the quick fix offered for the netlist finding `finding` cannot be
+    /// applied now, or `None` if it can, asked before its menu row is drawn.
+    fn quick_fix_refusal(&self, finding: uuid::Uuid) -> Option<String>;
 
     /// Waive the finding at `target` for `reason`, as an edit of the document
     /// that stores it.
