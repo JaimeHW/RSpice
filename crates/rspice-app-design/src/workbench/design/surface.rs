@@ -459,6 +459,8 @@ fn breadcrumb_crumb(
         let text = egui::RichText::new(crumb.label.as_str())
             .font(theme::sans(CANVAS_BREADCRUMB_FONT_SIZE, FontWeight::Medium))
             .color(t.color.text_faint);
+        // accessibility-pointer-shim: a greyed crumb takes no focus; its
+        // sense only hears a press, to say why the level cannot be opened.
         let response = ui.add_enabled(
             false,
             egui::Label::new(text)
