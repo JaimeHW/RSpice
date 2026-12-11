@@ -3531,6 +3531,14 @@ impl Engine {
                 omitted.join(", ")
             )));
         }
+        // Event shooting starts its orbit after the stabilization, so a
+        // startup that has ended by then is no part of it.
+        if super::pss_event::takes_event_shooting(&circuit) {
+            return match super::pss_event::unrepeated_source(&circuit, config) {
+                Some(refusal) => Err(refusal),
+                None => Ok(()),
+            };
+        }
         let mut circuit = circuit;
         let basis = crate::circuit::SourceTimeBasis {
             tstep: config.period() / config.points_per_period as Value,

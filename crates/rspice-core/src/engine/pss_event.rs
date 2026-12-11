@@ -473,7 +473,38 @@ pub(in crate::engine) fn admission_refusal(
                 .to_string(),
         ));
     }
-    opaque_veriloga_refusal(circuit)
+    unrepeated_source(circuit, config).or_else(|| opaque_veriloga_refusal(circuit))
+}
+
+/// The first independent source that does not repeat with the period from
+/// the earliest instant the orbit can start at, one period before the
+/// stabilization ends. A startup that ends before then, as a soft-start
+/// ramp, is history the orbit never sees.
+pub(in crate::engine) fn unrepeated_source(
+    circuit: &CircuitData,
+    config: &PssConfig,
+) -> Option<SimulationError> {
+    let period = config.period();
+    let start = config.effective_tstab().max(2.0 * period) - period;
+    let (name, _) = circuit
+        .independent_sources_repeating_from(period, start)
+        .find(|(_, repeats)| !repeats)?;
+    Some(
+        UnsupportedCapabilityError::new(
+            "analysis.pss.driven_source_waveform",
+            format!(
+                "PSS cannot find a steady state: source '{name}' does not repeat every {} \
+                 from {} on, one period before the stabilization time (tstab) ends. Raise tstab \
+                 to at least one period past the source's last change, or make the source repeat \
+                 with the period.",
+                instant(period),
+                instant(start)
+            ),
+        )
+        .for_analysis_kind(AnalysisKind::Pss)
+        .for_instance(name)
+        .into(),
+    )
 }
 
 /// A runtime Verilog-A instance whose operator state is a history no

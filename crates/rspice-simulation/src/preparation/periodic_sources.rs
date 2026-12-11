@@ -61,6 +61,8 @@ pub(crate) fn validate_prepared_periodic_sources<'a>(
             points_per_period,
             num_harmonics,
             oscillator_mode,
+            tstab,
+            tstab_periods,
             ..
         } = spec
         else {
@@ -75,7 +77,9 @@ pub(crate) fn validate_prepared_periodic_sources<'a>(
                 tone_sources,
                 &rspice_core::analysis::PssConfig::new(*fundamental_freq)
                     .with_points_per_period(*points_per_period)
-                    .with_harmonics((*num_harmonics).max(1)),
+                    .with_harmonics((*num_harmonics).max(1))
+                    .with_tstab_periods(*tstab_periods)
+                    .with_tstab(*tstab),
                 &rspice_core::abort_signal::NoAbort,
             )
             .map_err(|error| {

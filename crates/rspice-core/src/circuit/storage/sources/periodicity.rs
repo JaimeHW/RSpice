@@ -667,6 +667,61 @@ impl VoltageSources {
         }
     }
 
+    /// Whether the waveform holds one value from `time` on: a source whose
+    /// startup has ended, as a PWL table past its last knot. A waveform that
+    /// only approaches its value, as EXP does, never holds it.
+    pub(super) fn settled_by(spec: &crate::netlist::SourceSpec, time: Value) -> bool {
+        use crate::netlist::SourceSpec;
+        match spec {
+            SourceSpec::Distortion { inner, .. }
+            | SourceSpec::DcTransient {
+                transient: inner, ..
+            }
+            | SourceSpec::AcTransient {
+                transient: inner, ..
+            }
+            | SourceSpec::DcAcTransient {
+                transient: inner, ..
+            } => Self::settled_by(inner, time),
+            SourceSpec::RfPort { inner, port } => {
+                port.drive_tone()
+                    .is_none_or(|(amplitude, frequency, _)| amplitude == 0.0 || frequency == 0.0)
+                    && Self::settled_by(inner, time)
+            }
+            SourceSpec::Dc(_)
+            | SourceSpec::Ac { .. }
+            | SourceSpec::DcAc { .. }
+            | SourceSpec::TrNoise { .. }
+            | SourceSpec::TrRandom { .. } => true,
+            SourceSpec::Sin { amplitude, .. } => *amplitude == 0.0,
+            SourceSpec::Pulse { v1, v2, .. } => v1 == v2,
+            SourceSpec::Exp { v1, v2, .. } => v1 == v2,
+            SourceSpec::Pwl {
+                points,
+                delay,
+                repeat_from,
+            } => {
+                repeat_from.is_none()
+                    && points
+                        .last()
+                        .is_none_or(|&(last, _)| (delay + last).is_finite() && delay + last <= time)
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether the waveform repeats with `period` from `start` on: it repeats
+    /// from the source's time origin, or it has settled by `start`.
+    pub(super) fn periodic_from(
+        spec: &crate::netlist::SourceSpec,
+        period: Value,
+        start: Value,
+        context: Option<TransientSourceContext>,
+        pwl: PwlSnapshot<'_>,
+    ) -> bool {
+        Self::periodic_waveform(spec, period, context, pwl, false) || Self::settled_by(spec, start)
+    }
+
     pub(super) fn periodic_waveform(
         spec: &crate::netlist::SourceSpec,
         period: Value,

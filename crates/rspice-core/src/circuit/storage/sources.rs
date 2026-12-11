@@ -342,6 +342,31 @@ impl crate::circuit::CircuitData {
             })
     }
 
+    /// Whether each independent source repeats with `period` from `start` on,
+    /// by name: the sources an orbit that begins at `start` sees.
+    pub(crate) fn independent_sources_repeating_from(
+        &self,
+        period: Value,
+        start: Value,
+    ) -> impl Iterator<Item = (&str, bool)> {
+        self.voltage_sources
+            .transient_specs_named_with_pwl()
+            .map(|(name, spec, pwl)| (name, spec, pwl, self.voltage_sources.transient_context))
+            .chain(
+                self.current_sources
+                    .transient_specs_named_with_pwl()
+                    .map(|(name, spec, pwl)| {
+                        (name, spec, pwl, self.current_sources.transient_context)
+                    }),
+            )
+            .map(move |(name, spec, pwl, context)| {
+                (
+                    name,
+                    VoltageSources::periodic_from(spec, period, start, context, pwl),
+                )
+            })
+    }
+
     /// How each independent source drives a steady-state run, by name, read
     /// from the waveforms the run plays.
     pub(crate) fn independent_source_steady_drives(

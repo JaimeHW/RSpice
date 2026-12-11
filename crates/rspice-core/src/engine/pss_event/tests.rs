@@ -2473,3 +2473,62 @@ fn a_comparators_control_noise_is_the_switchs_timing_jitter() {
         );
     }
 }
+
+/// A source that settles before the orbit can start is constant on it: a
+/// soft-start supply ramping to 1 V over the first 5 µs drives the switched
+/// RL's orbit once the stabilization runs a period past the ramp, at
+/// TSTAB = 20 µs, and the app's preflight agrees. At TSTAB = 5 µs the orbit
+/// may start at 4 µs, inside the ramp, and both refuse the supply by name.
+#[test]
+fn event_shooting_takes_a_source_that_settles_before_the_orbit_starts() {
+    let deck = "soft-started switched rl
+vdd in 0 pwl(0 0 5u 1)
+vclk clk 0 pulse(0 1 0 1n 1n 499n 1u)
+s1 in x clk 0 sw1
+rf x 0 10
+l1 x 0 10u
+.model sw1 sw vt=0.5 vh=0 ron=10 roff=1e12
+.end
+";
+    let netlist = Netlist::parse(deck).expect("the soft-started switched RL parses");
+    let engine = Engine::new(SimulationConfig::default());
+    let sources = ["vdd".to_owned(), "vclk".to_owned()];
+    let settled = PssConfig::new(1.0e6).with_tstab(20.0e-6);
+    engine
+        .validate_pss_source_contract_with_abort(&netlist, &sources, &settled, &NoAbort)
+        .expect("the preflight takes a supply that settled before the orbit");
+    let point = engine
+        .run_pss_operating_point_with_abort(&netlist, settled, &NoAbort)
+        .expect("event shooting solves the settled supply's orbit");
+    assert!(point.is_event_orbit());
+
+    let ramping = PssConfig::new(1.0e6).with_tstab(5.0e-6);
+    let refusals = [
+        engine
+            .validate_pss_source_contract_with_abort(&netlist, &sources, &ramping, &NoAbort)
+            .expect_err("the preflight refuses a supply still ramping"),
+        engine
+            .run_pss_operating_point_with_abort(&netlist, ramping, &NoAbort)
+            .expect_err("event shooting refuses a supply still ramping"),
+    ];
+    for refusal in refusals {
+        let crate::SimulationError::UnsupportedCapability(refusal) = refusal else {
+            panic!("a capability refusal: {refusal}");
+        };
+        assert_eq!(refusal.capability, "analysis.pss.driven_source_waveform");
+        assert!(
+            refusal
+                .detail
+                .contains("does not repeat every 1 us from 4 us on"),
+            "{}",
+            refusal.detail
+        );
+        assert!(
+            refusal
+                .instance
+                .as_deref()
+                .is_some_and(|name| name.eq_ignore_ascii_case("vdd")),
+            "{refusal:?}"
+        );
+    }
+}
