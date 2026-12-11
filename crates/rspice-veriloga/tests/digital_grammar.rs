@@ -3010,6 +3010,51 @@ fn a_port_a_mixed_modules_analog_block_and_digital_instance_share_converts_at_th
     );
 }
 
+/// A port of a mixed module that neither of its blocks uses and that joins
+/// an analog child's port is continuous (Annex F.2.1 step 4b), so it joins
+/// the parent's electrical net as a node with nothing to convert. The
+/// module's digital content made it a wire, which met the child's
+/// continuous port inside the design.
+#[test]
+fn a_mixed_modules_port_that_joins_an_analog_child_is_a_node() {
+    let artifact = VerilogACompiler::new(CompilerOptions {
+        enable_ams: true,
+        ..CompilerOptions::default()
+    })
+    .compile_canonical_ir_module(
+        &hierarchy(
+            "module amp(a, y);\n\
+             \x20   input a; output y; electrical y;\n\
+             \x20   analog V(y) <+ 2.0 * V(a);\n\
+             endmodule\n\
+             module mixed(c, b, y, z);\n\
+             \x20   input c, b; output y, z; electrical y;\n\
+             \x20   reg r;\n\
+             \x20   always @(c) r = c;\n\
+             \x20   amp an(b, z);\n\
+             \x20   analog V(y) <+ 1.0;\n\
+             endmodule\n",
+            "    reg e;\n     electrical m, o;\n     mixed s(e, m, p, o);",
+        ),
+        Some("top"),
+    )
+    .unwrap_or_else(|error| panic!("the mixed module compiles: {error}"));
+    assert!(
+        artifact.hir.hoisted_ports.is_empty(),
+        "{:?}",
+        artifact.hir.hoisted_ports
+    );
+    let plan = &artifact.digital;
+    let digital: Vec<&str> = plan
+        .signals
+        .iter()
+        .map(|signal| signal.name.as_str())
+        .chain(plan.signal_aliases.iter().map(|alias| alias.name.as_str()))
+        .collect();
+    assert!(digital.contains(&"s.c"), "{digital:?}");
+    assert!(!digital.contains(&"s.b"), "{digital:?}");
+}
+
 /// Both connection forms describe the same design, so they must elaborate to
 /// the same plan — the same nets, the same drivers, the same identities. A
 /// test that only checked one form would not notice a binder that read the

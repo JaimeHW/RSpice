@@ -84,15 +84,16 @@ fn ports_an_assign_reads_and_drives_are_discrete() {
     assert_eq!(ports(&found, "buf1"), ["a", "y"]);
     assert_eq!(ports(&found, "wrap"), ["a", "y"]);
 
-    // A task's own argument of the same name is not the port.
-    let found = implicit(
-        "module shadow(a, y);\n\
-         \x20   input a; output y; electrical y;\n\
+    // A task's own argument of the same name is not the port, which takes
+    // the domain of the analog port it joins.
+    let found = implicit(&format!(
+        "{AMP}module shadow(a, y);\n\
+         \x20   input a; output y;\n\
          \x20   integer r;\n\
          \x20   task t; input a; begin r = a; end endtask\n\
-         \x20   analog V(y) <+ 1.0;\n\
-         endmodule\n",
-    );
+         \x20   amp an(a, y);\n\
+         endmodule\n"
+    ));
     assert_eq!(ports(&found, "shadow"), Vec::<String>::new());
 }
 
@@ -171,4 +172,25 @@ fn an_unused_port_is_discrete_only_where_its_module_is_digital() {
     assert_eq!(ports(&found, "idle"), ["clk"]);
     assert_eq!(ports(&found, "wrap"), ["clk", "y"]);
     assert_eq!(ports(&found, "stub"), Vec::<String>::new());
+}
+
+/// A port of a module with an analog block and digital content that neither
+/// block uses takes the domain of the ports it joins below (Annex F.2.1 step
+/// 4b): discrete where they all are, continuous where one is, and an analog
+/// node where one is a cell the source does not define. One that joins
+/// nothing is the wire the module's digital content makes it.
+#[test]
+fn a_mixed_modules_unused_port_takes_the_domain_of_the_ports_it_joins() {
+    let found = implicit(&format!(
+        "{BUF}{AMP}module mixed(c, d, a, s, u, y, q, z);\n\
+         \x20   input c, d, a, s, u; output y, q, z; electrical y;\n\
+         \x20   reg r;\n\
+         \x20   always @(c) r = c;\n\
+         \x20   buf1 b1(q, d);\n\
+         \x20   amp a1(a, z);\n\
+         \x20   spice_cell x1(s);\n\
+         \x20   analog V(y) <+ 1.0;\n\
+         endmodule\n"
+    ));
+    assert_eq!(ports(&found, "mixed"), ["c", "d", "q", "u"]);
 }

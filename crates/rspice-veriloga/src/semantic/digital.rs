@@ -2219,13 +2219,12 @@ impl SemanticAnalyzer {
     /// such as `logic` still declares a wire when no explicit storage type is
     /// present, for both ports and internal nets.
     ///
-    /// In a module with no digital content of its own, only the ports that
-    /// join discrete ports below them (`implicit_discrete_ports`) are wires.
-    /// A port that declares nothing and that an analog block probes,
-    /// contributes to or declares a branch on is never one: it is a
-    /// continuous node (Annex F.2.1), as `implicit_discrete_ports` resolves
-    /// it, and a discrete port that meets it converts through a connect
-    /// module.
+    /// In a module with no digital content of its own, and in one with an
+    /// analog block, a port that declares nothing is a wire only where Annex
+    /// F.2.1 resolves it discrete (`implicit_discrete_ports`). One that an
+    /// analog block probes, contributes to or declares a branch on, or that
+    /// joins a continuous port below it, is a continuous node, and a discrete
+    /// port that meets it converts through a connect module.
     fn push_implicit_port_nets(
         &mut self,
         module: &Module,
@@ -2234,6 +2233,10 @@ impl SemanticAnalyzer {
         seen: &mut HashMap<SmolStr, Span>,
     ) {
         let implicit = self.implicit_discrete_ports.get(&module.name).cloned();
+        let resolved_only = implicit_only
+            || module.analog_block.is_some()
+            || module.analog_initial.is_some()
+            || module.analog_final.is_some();
         let analog: std::collections::HashSet<&SmolStr> = module
             .nets
             .iter()
@@ -2262,9 +2265,9 @@ impl SemanticAnalyzer {
             for name in &declaration.names {
                 if seen.contains_key(name)
                     || analog.contains(name)
-                    || (implicit_only
+                    || (resolved_only
+                        && super::interconnect::declares_nothing(module, name, &self.disciplines)
                         && !implicit.as_ref().is_some_and(|ports| ports.contains(name)))
-                    || super::interconnect::undeclared_analog_port(module, name, &self.disciplines)
                 {
                     continue;
                 }

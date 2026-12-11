@@ -167,13 +167,14 @@ impl Resolver<'_> {
     /// [`Self::domain`] for a port its module declares nothing for.
     ///
     /// An analog block's use makes it continuous, and digital code's use
-    /// makes it discrete (Annex F.2.1 step 4a's first sentence). Otherwise, in
-    /// a module with no analog block, it takes the one domain every port it
-    /// joins below shares, continuous winning over discrete (step 4b); one
-    /// that joins nothing is discrete where the module has discrete content,
-    /// which section 12.3.3 makes it a wire of. In an analog module a port
-    /// neither block uses is left undetermined, the analog node it has
-    /// always been.
+    /// makes it discrete (Annex F.2.1 step 4a's first sentence). Otherwise it
+    /// takes the one domain every port it joins below shares, continuous
+    /// winning over discrete (step 4b), and is undetermined, an analog node,
+    /// where one of them is; one that joins nothing is discrete where the
+    /// module has discrete content, which section 12.3.3 makes it a wire of.
+    /// In a module with an analog block and no discrete content, a port
+    /// neither block uses is left undetermined, the analog node it has always
+    /// been.
     fn undeclared_domain(&mut self, module: &Module, name: &str, depth: usize) -> Option<Domain> {
         if analog_node(module, name) {
             return Some(Domain::Continuous);
@@ -181,7 +182,7 @@ impl Resolver<'_> {
         if digital_uses(module, name) {
             return Some(Domain::Discrete);
         }
-        if analog_blocks(module).next().is_some() {
+        if analog_blocks(module).next().is_some() && !discrete_content(module, self.db) {
             return None;
         }
         let mut joined = false;
@@ -257,12 +258,10 @@ fn names(connection: &Connection, name: &str) -> bool {
     matches!(signal, Some(Expression::Identifier(identifier)) if identifier.name == name)
 }
 
-/// Whether `name` is a port its module declares nothing for and one of its
-/// analog blocks uses as a node. Such a port is continuous however the
-/// module's digital code uses it too, so the module's own analysis keeps it
-/// a node rather than the wire its other undeclared ports are.
-pub(super) fn undeclared_analog_port(module: &Module, name: &str, db: &DisciplineDb) -> bool {
-    declared_domain(module, name, db).is_none() && analog_node(module, name)
+/// Whether `name` is a port its module declares no discipline and no storage
+/// for, whose domain [`implicitly_discrete_ports`] decides.
+pub(super) fn declares_nothing(module: &Module, name: &str, db: &DisciplineDb) -> bool {
+    declared_domain(module, name, db).is_none()
 }
 
 /// Whether an analog block of the module uses `name` as a node.
