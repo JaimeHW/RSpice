@@ -404,6 +404,9 @@ pub fn build(model: &Model) -> Catalog {
     let mut used: BTreeMap<String, Vec<String>> = BTreeMap::new();
     // The first spelling the design gives each name.
     let mut spelled: BTreeMap<String, String> = BTreeMap::new();
+    // The file the first part naming one for each name names, as a run
+    // takes it.
+    let mut named: BTreeMap<String, String> = BTreeMap::new();
     for component in &model.schematic.document().components {
         if let Some(name) = crate::state::explicit_component_model(component) {
             let name = name.trim();
@@ -411,6 +414,13 @@ pub fn build(model: &Model) -> Catalog {
             spelled
                 .entry(upper.clone())
                 .or_insert_with(|| name.to_owned());
+            if let Some(library) = crate::state::parse_params_string(&component.params)
+                .remove("model_library")
+                .map(|library| library.trim().to_owned())
+                .filter(|library| !library.is_empty())
+            {
+                named.entry(upper.clone()).or_insert(library);
+            }
             used.entry(upper).or_default().push(component.name.clone());
         }
     }
@@ -441,10 +451,6 @@ pub fn build(model: &Model) -> Catalog {
                 .or_default()
                 .push(name.clone());
             part.runs = !first_source.contains_key(&upper);
-            // A design's part uses the copy a run reads, never one shadowed.
-            if part.runs {
-                part.used_by = users(&used, part);
-            }
             first_source
                 .entry(upper)
                 .or_insert_with(|| part.key.clone());
@@ -476,10 +482,11 @@ pub fn build(model: &Model) -> Catalog {
             sections,
             includes,
             about,
-            used: parts.iter().map(|part| part.used_by.len()).sum(),
+            used: 0,
         });
         catalog.parts.extend(parts);
     }
+    give_users(&mut catalog, &used, &named, model);
     // The RSpice library: each bare device, run at SPICE's defaults.
     let generic = rspice_core::library::GenericDeviceFamily::ALL
         .iter()
@@ -557,17 +564,71 @@ pub fn build(model: &Model) -> Catalog {
     catalog
 }
 
-/// The design's parts that use `part`: by its name, or, for a family of
-/// size bins, by the name of one of its bins.
-fn users(used: &BTreeMap<String, Vec<String>>, part: &PartRow) -> Vec<String> {
-    let upper = part.name.to_ascii_uppercase();
-    let family = part.card != part.name;
-    used.iter()
-        .filter(|(model, _)| {
-            **model == upper || (family && bin_base(model) == Some(upper.as_str()))
-        })
-        .flat_map(|(_, parts)| parts.iter().cloned())
-        .collect()
+/// Each name's users given to the copy of it a run reads, as
+/// `resolve_materialized_definition_namespace` picks it: the copy in the
+/// file a part names, when the test reads it, else the first copy the test
+/// reads, in lookup order. Where the test reads no copy, the named copy,
+/// else the first, so the parts still show where they point. Each file's
+/// count follows.
+fn give_users(
+    catalog: &mut Catalog,
+    used: &BTreeMap<String, Vec<String>>,
+    named: &BTreeMap<String, String>,
+    model: &Model,
+) {
+    for (name, parts) in used {
+        let copies = catalog
+            .parts
+            .iter()
+            .enumerate()
+            .filter(|(_, part)| {
+                // A family of size bins is used by its name and by its bins'.
+                part.library.is_some()
+                    && (part.name.eq_ignore_ascii_case(name)
+                        || (part.card != part.name
+                            && bin_base(name)
+                                .is_some_and(|base| base.eq_ignore_ascii_case(&part.name))))
+            })
+            .map(|(index, _)| index)
+            .collect::<Vec<_>>();
+        let parts_of = |index: usize| &catalog.parts[index];
+        let read = |index: &usize| {
+            let part = parts_of(*index);
+            part.read
+                && part.library.as_deref().is_some_and(|library| {
+                    rspice_model_library::reads_model_file(
+                        &model.sim_setup.model_file_choices,
+                        library,
+                    )
+                })
+        };
+        let in_named = |index: &usize| {
+            named.get(name).is_some_and(|named| {
+                parts_of(*index)
+                    .library
+                    .as_deref()
+                    .is_some_and(|library| library.eq_ignore_ascii_case(named))
+            })
+        };
+        let copy = copies
+            .iter()
+            .find(|index| read(index) && in_named(index))
+            .or_else(|| copies.iter().find(|index| read(index)))
+            .or_else(|| copies.iter().find(|index| in_named(index)))
+            .or_else(|| copies.first())
+            .copied();
+        if let Some(index) = copy {
+            catalog.parts[index].used_by.extend(parts.iter().cloned());
+        }
+    }
+    for source in &mut catalog.sources {
+        source.used = catalog
+            .parts
+            .iter()
+            .filter(|part| part.source == source.key)
+            .map(|part| part.used_by.len())
+            .sum();
+    }
 }
 
 /// The name a file goes by: its file name, or the library's for one with
@@ -1175,4 +1236,74 @@ pub fn is_op_amp(ports: &[String], description: Option<&str>) -> bool {
     ]
     .into_iter()
     .all(|wanted| roles.iter().filter(|role| **role == wanted).count() == 1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn used_by(catalog: &Catalog, library: &str, name: &str) -> Vec<String> {
+        catalog
+            .parts
+            .iter()
+            .find(|part| part.library.as_deref() == Some(library) && part.name == name)
+            .map(|part| part.used_by.clone())
+            .unwrap_or_else(|| panic!("{library} holds {name}"))
+    }
+
+    /// A part's users go on the copy of its model a run reads: the copy in
+    /// the file a part names, when the test reads it, for every part that
+    /// uses the name; else the first copy the test reads.
+    #[test]
+    fn a_parts_users_go_on_the_copy_a_run_reads() {
+        let mut model = Model::session_start();
+        model.model_library_manager.clear();
+        for (file, text) in [
+            ("early.lib", ".model fast D(Is=1n)\n"),
+            (
+                "late.lib",
+                ".model fast D(Is=2n)\n.lib dio\n.model slow D(Is=3n)\n.endl dio\n\
+                 .lib tt\n.model spare D(Is=5n)\n.endl tt\n",
+            ),
+            ("last.lib", ".model slow D(Is=4n)\n"),
+        ] {
+            model
+                .model_library_manager
+                .load_library_bytes(file, text.as_bytes().to_vec(), None)
+                .expect("the fixture source parses");
+        }
+        model
+            .sim_setup
+            .model_file_choices
+            .push(crate::state::model_library::ModelFileChoice {
+                file: "late".to_owned(),
+                enabled: true,
+                sections: vec!["tt".to_owned()],
+            });
+        let diode = |id: u64, name: &str, card: &str, params: &str| {
+            let mut diode = crate::state::Component::new(
+                id,
+                ComponentType::Diode,
+                crate::state::Point::new(40 * id as i32, 0),
+            )
+            .with_name_value(name, card);
+            diode.params = params.to_owned();
+            diode
+        };
+        model.schematic.document_mut_for_test().components = vec![
+            diode(1, "D1", "fast", "model_library=late"),
+            diode(2, "D2", "fast", ""),
+            diode(3, "D3", "slow", "model_library=late"),
+        ];
+
+        let catalog = build(&model);
+
+        assert_eq!(used_by(&catalog, "late", "fast"), ["D1", "D2"]);
+        assert!(used_by(&catalog, "early", "fast").is_empty());
+        assert!(
+            used_by(&catalog, "late", "slow").is_empty(),
+            "the test does not read section dio"
+        );
+        assert_eq!(used_by(&catalog, "last", "slow"), ["D3"]);
+    }
 }
