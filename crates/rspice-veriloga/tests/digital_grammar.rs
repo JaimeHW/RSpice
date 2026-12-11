@@ -3206,6 +3206,60 @@ fn a_continuous_output_on_a_variable_is_a_compile_error() {
     }
 }
 
+/// Nothing below an `input` port may drive its net: IEEE 1364-2005 section
+/// 12.3.8 coerces an input port driven inside its module to inout, which this
+/// compiler does only for the module's own statements. The discrete binder
+/// refuses a child's discrete output there, and a child's continuous output
+/// or inout is refused the same way, citing the same rule, however many
+/// levels below the port it is.
+#[test]
+fn a_continuous_driver_of_a_net_received_through_an_input_port_is_a_compile_error() {
+    let wrap = |modules: &str, statement: &str| {
+        format!(
+            "{CONTINUOUS_CHILDREN}{modules}\
+             module wrap(x);\n\
+             \x20   input x; wire x; reg r;\n\
+             \x20   always @(x) r = x;\n\
+             \x20   {statement}\n\
+             endmodule\n"
+        )
+    };
+    let inner = "module inner(x);\n\
+                 \x20   inout x; wire x; reg r;\n\
+                 \x20   always @(x) r = x;\n\
+                 \x20   source u(x);\n\
+                 endmodule\n";
+    for (label, children) in [
+        ("an output", wrap("", "source u(x);")),
+        ("an inout", wrap("", "load u(x);")),
+        (
+            "an output one level further down",
+            wrap(inner, "inner i(x);"),
+        ),
+    ] {
+        let message = VerilogACompiler::new(CompilerOptions {
+            enable_ams: true,
+            ..CompilerOptions::default()
+        })
+        .compile_canonical_ir_module(
+            &hierarchy(
+                &children,
+                "    reg d; wire w;\n     initial d = 1'b1;\n     assign w = d;\n     wrap v(w);",
+            ),
+            Some("top"),
+        )
+        .map(|_| ())
+        .expect_err("a continuous driver below an input port is refused")
+        .to_string();
+        assert!(
+            message.contains("receives through an input port")
+                && message.contains("12.3.8")
+                && !message.contains("Unsupported feature"),
+            "{label}: {message}"
+        );
+    }
+}
+
 /// A vector net reaches a scalar converter one bit at a time, so a vector on
 /// a continuous port is refused with what to do instead.
 #[test]

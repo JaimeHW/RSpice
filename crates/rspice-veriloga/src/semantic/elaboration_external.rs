@@ -274,8 +274,7 @@ impl HierarchyElaborator<'_> {
     /// below the root (empty at the root) whose source is `parent_source`.
     pub(super) fn discrete_boundary(
         &mut self,
-        parent: &str,
-        parent_source: &Module,
+        (parent, parent_source, parent_scope): (&str, &Module, &ScopeMap),
         net: &Identifier,
         port: &AnalyzedPort,
         path: &str,
@@ -310,6 +309,15 @@ impl HierarchyElaborator<'_> {
                 net.span,
             )
             .into());
+        }
+        // A net the parent receives through an `input` port may not be driven
+        // from below it, by a continuous port any more than by a discrete one.
+        if driven && parent_scope.input_nets.contains(&net.name) {
+            return Err(
+                crate::semantic::digital_elaborate::input_port_connection_error(
+                    &signal, port, path, net.span,
+                ),
+            );
         }
         let binding = |node: SmolStr| NodeBinding {
             port_boundaries: Vec::new(),

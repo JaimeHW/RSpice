@@ -1000,7 +1000,12 @@ impl DigitalElaborator<'_> {
                                 return Err(variable_connection_error(&outer, port, path, span));
                             }
                             if outer.is_input_port {
-                                return Err(input_port_connection_error(&outer, port, path, span));
+                                return Err(input_port_connection_error(
+                                    &outer.elaborated,
+                                    port,
+                                    path,
+                                    span,
+                                ));
                             }
                             // The port drives some of the parent's bits:
                             // `assign bus[3] = u1.y;`
@@ -1018,7 +1023,12 @@ impl DigitalElaborator<'_> {
                                 return Err(variable_connection_error(&outer, port, path, span));
                             }
                             if outer.is_input_port {
-                                return Err(input_port_connection_error(&outer, port, path, span));
+                                return Err(input_port_connection_error(
+                                    &outer.elaborated,
+                                    port,
+                                    path,
+                                    span,
+                                ));
                             }
                             let coordinates = select.coordinates(span)?;
                             if outer.width == 0
@@ -1129,7 +1139,12 @@ impl DigitalElaborator<'_> {
                             return Err(variable_connection_error(&outer, port, path, span));
                         }
                         if outer.is_input_port {
-                            return Err(input_port_connection_error(&outer, port, path, span));
+                            return Err(input_port_connection_error(
+                                &outer.elaborated,
+                                port,
+                                path,
+                                span,
+                            ));
                         }
                     }
 
@@ -1404,7 +1419,12 @@ impl ConnectionForm<'_> {
                 return Err(variable_connection_error(&outer, port, path, span));
             }
             if outer.is_input_port {
-                return Err(input_port_connection_error(&outer, port, path, span));
+                return Err(input_port_connection_error(
+                    &outer.elaborated,
+                    port,
+                    path,
+                    span,
+                ));
             }
             Ok(outer)
         };
@@ -1727,8 +1747,8 @@ fn variable_connection_error(
     )
 }
 
-fn input_port_connection_error(
-    outer: &Binding,
+pub(super) fn input_port_connection_error(
+    net: &str,
     port: &crate::semantic::AnalyzedPort,
     path: &str,
     span: Span,
@@ -1740,7 +1760,7 @@ fn input_port_connection_error(
              `{}` of instance `{path}` would drive; IEEE 1364-2005 section 12.3.8 coerces an \
              input port driven inside its module to inout, and this compiler coerces one only \
              for a driver in the module's own statements, not for an instance's port",
-            outer.elaborated,
+            net,
             direction_keyword(port.direction),
             port.name
         )),

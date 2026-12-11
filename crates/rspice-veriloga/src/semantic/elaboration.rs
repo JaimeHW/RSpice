@@ -200,6 +200,11 @@ struct EffectiveParameterArrayShape {
 struct ScopeMap {
     connections: super::node_vectors::ConnectionScope,
     discrete_nets: HashSet<SmolStr>,
+    /// The discrete nets this occurrence receives through an `input` port,
+    /// accumulated down the hierarchy as the discrete binder accumulates them:
+    /// nothing below such a port may drive the net. The root's own ports are
+    /// the design's boundary with the circuit, so the root has none.
+    input_nets: HashSet<SmolStr>,
     nodes: HashMap<SmolStr, NodeBinding>,
     parameters: HashMap<SmolStr, SmolStr>,
     parameter_given: HashMap<SmolStr, bool>,
@@ -822,7 +827,7 @@ impl<'a> HierarchyElaborator<'a> {
         self.references
             .extend_inventory(child_source, child, relative, &mut branch_inventory);
         let parent_relative = relative.rsplit_once('.').map_or("", |(parent, _)| parent);
-        let connections = self.bind_connections(
+        let (connections, input_nets) = self.bind_connections(
             instance,
             child,
             parent_scope,
@@ -849,6 +854,7 @@ impl<'a> HierarchyElaborator<'a> {
                 .map(|signal| signal.name.clone())
                 .collect(),
             ground_nodes: child.ground_nodes.clone(),
+            input_nets,
             instance_path: Some(path.into()),
             noise_process_range: Some((noise_process_base, child.noise_process_count)),
             ..ScopeMap::default()
@@ -1571,7 +1577,7 @@ impl<'a> HierarchyElaborator<'a> {
         parent_scope: &ScopeMap,
         (parent, parent_source): (&str, &Module),
         path: &str,
-    ) -> CompileResult<Vec<Option<NodeBinding>>> {
+    ) -> CompileResult<(Vec<Option<NodeBinding>>, HashSet<SmolStr>)> {
         let connections = super::node_vectors::bind_connections(
             instance,
             child,
@@ -1579,12 +1585,26 @@ impl<'a> HierarchyElaborator<'a> {
             path,
         )?;
         let mut bindings = Vec::with_capacity(child.ports.len());
+        let mut input_nets = HashSet::new();
         for (actual, port) in connections.iter().zip(&child.ports) {
             let discrete_port = child
                 .digital
                 .signals
                 .iter()
                 .any(|signal| signal.name == port.name);
+            // A discrete port is an `input` view of its net when it is declared
+            // `input`, or when it joins a net its parent receives as one.
+            let receives = |name: &SmolStr| parent_scope.input_nets.contains(name);
+            if discrete_port
+                && (port.direction == crate::ast::PortDirection::Input
+                    || match actual {
+                        Some(Expression::Identifier(identifier)) => receives(&identifier.name),
+                        Some(Expression::ArrayAccess(access)) => receives(&access.array),
+                        _ => false,
+                    })
+            {
+                input_nets.insert(port.name.clone());
+            }
             let binding = match actual {
                 _ if discrete_port => None,
                 None => None,
@@ -1593,7 +1613,12 @@ impl<'a> HierarchyElaborator<'a> {
                 Some(Expression::Identifier(identifier))
                     if parent_scope.discrete_nets.contains(&identifier.name) =>
                 {
-                    Some(self.discrete_boundary(parent, parent_source, identifier, port, path)?)
+                    Some(self.discrete_boundary(
+                        (parent, parent_source, parent_scope),
+                        identifier,
+                        port,
+                        path,
+                    )?)
                 }
                 Some(Expression::ArrayAccess(access))
                     if parent_scope.discrete_nets.contains(&access.array) =>
@@ -1619,7 +1644,7 @@ impl<'a> HierarchyElaborator<'a> {
             };
             bindings.push(binding);
         }
-        Ok(bindings)
+        Ok((bindings, input_nets))
     }
 
     fn digital_signal_name(&self, path: &str, local: &str) -> CompileResult<SmolStr> {
