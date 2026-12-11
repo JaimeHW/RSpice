@@ -217,6 +217,19 @@ impl Model {
         Ok(line)
     }
 
+    /// Why a source of the open sheet cannot be edited now, where the sheet
+    /// alone says so: [`Self::make_local_copies`] refuses with it, and the
+    /// verbs that call it are greyed with it.
+    #[must_use]
+    pub fn source_edit_refusal(&self) -> Option<&'static str> {
+        let document = self.workspace.content.active_schematic_reference();
+        if !self.project_open.is_open() || super::document_read_only(self, &document) {
+            return Some(SOURCE_EDIT_READ_ONLY);
+        }
+        self.canvas_gesture_in_progress()
+            .then_some(SOURCE_EDIT_GESTURE)
+    }
+
     /// Replace several sources of the open sheet, none renamed, as one undo
     /// step, under the same rules one component edit keeps.
     fn edit_sources_transaction(
@@ -231,15 +244,10 @@ impl Model {
             return Ok(false);
         }
         if !writable {
-            return Err(
-                "Component editing requires an open, writable project and document.".to_owned(),
-            );
+            return Err(SOURCE_EDIT_READ_ONLY.to_owned());
         }
         if prepared.has_pending_operation() {
-            return Err(
-                "Finish or cancel the active schematic gesture before editing properties."
-                    .to_owned(),
-            );
+            return Err(SOURCE_EDIT_GESTURE.to_owned());
         }
         prepared.commit_local(description);
         self.schematic.session.is_dirty = true;
@@ -331,3 +339,12 @@ fn references_of(edits: &[(crate::state::Component, crate::state::Component)]) -
         Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
     }
 }
+
+/// The sentence a source edit is refused with while the project is closed
+/// or the sheet is read-only.
+const SOURCE_EDIT_READ_ONLY: &str =
+    "Component editing requires an open, writable project and document.";
+/// The sentence a source edit is refused with while a canvas gesture is
+/// still editing the drawing.
+const SOURCE_EDIT_GESTURE: &str =
+    "Finish or cancel the active schematic gesture before editing properties.";

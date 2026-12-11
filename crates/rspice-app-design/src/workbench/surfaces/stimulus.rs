@@ -111,8 +111,17 @@ pub(super) enum StageAction {
         /// The file, read beside the window.
         file: rspice_app_services::io::file_exchange::PickedBinary,
     },
-    /// Tell the reader why what they asked for was not done.
-    Refused(String),
+    /// Tell the reader why what they asked for was not done: a notice
+    /// titled `title`, with `reason` under it, and the Console line.
+    Refused {
+        /// What was not done, such as `File not imported`.
+        title: &'static str,
+        /// Why.
+        reason: String,
+    },
+    /// Answer a key whose command is greyed on screen with the reason it
+    /// gives on hover, on the status line.
+    Said(String),
     /// Copy text to the clipboard.
     Copy(String),
 }
@@ -906,7 +915,8 @@ fn apply(cx: &mut Cx<'_, DesignFeature>, stage: &Stage, action: StageAction) {
             | StageAction::MoveCursor(..)
             | StageAction::ClearCursors
             | StageAction::Copy(_)
-            | StageAction::Refused(_)
+            | StageAction::Refused { .. }
+            | StageAction::Said(_)
     );
     if leaves_the_field {
         stimulus::commit_pending_field(
@@ -981,14 +991,8 @@ fn apply(cx: &mut Cx<'_, DesignFeature>, stage: &Stage, action: StageAction) {
             into,
             file,
         ),
-        StageAction::Refused(text) => {
-            cx.model.record(
-                crate::diagnostics::LogSeverity::Warning,
-                crate::diagnostics::LogSource::Studio,
-                text.clone(),
-            );
-            cx.wb.prompt(text);
-        }
+        StageAction::Refused { title, reason } => cx.model.report_failure(title, reason),
+        StageAction::Said(text) => cx.wb.prompt(text),
         StageAction::Copy(text) => cx
             .wb
             .outbox

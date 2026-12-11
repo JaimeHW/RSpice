@@ -165,17 +165,13 @@ pub fn open_stimulus_link(
     if mode == StimulusLinkMode::Use {
         return open_stimulus_use(link, model, &[component_id]);
     }
-    let Some(component) = stimulus_link_target(model, component_id) else {
-        return Err(
-            "Select one independent source on an editable sheet to save it as a stimulus."
-                .to_owned(),
-        );
-    };
-    let component = component.clone();
-    let library = &model.workspace.content.stimulus_library;
-    if matches!(library.drive_of(&component), Drive::Missing(_)) {
-        return Err(format!("{DELETED_STIMULUS_SAVE_REFUSAL}."));
+    if let Some(refusal) = stimulus_save_refusal(model, component_id) {
+        return Err(refusal);
     }
+    let Some(component) = stimulus_link_target(model, component_id).cloned() else {
+        return Ok(());
+    };
+    let library = &model.workspace.content.stimulus_library;
     let reference = component.spice_instance_name();
     // A name the library does not hold yet, so the dialog never opens on a
     // refusal of the name it suggested itself.
@@ -193,22 +189,34 @@ pub fn open_stimulus_link(
     Ok(())
 }
 
-/// Open the Use dialog over one source or several, showing the first.
-///
-/// Every source must be an independent source on the editable sheet, all of
-/// one quantity, and the library must hold a stimulus of that quantity:
-/// otherwise the sentence to show the reader says which of those to change.
-pub fn open_stimulus_use(
-    link: &mut StimulusLinkDialogState,
-    model: &Model,
-    component_ids: &[u64],
-) -> Result<(), String> {
+/// Why the source `component_id` cannot be saved as a stimulus: it is not
+/// an independent source on an editable sheet, or it follows a deleted
+/// stimulus. The editor greys Save as stimulus with it.
+pub fn stimulus_save_refusal(model: &Model, component_id: u64) -> Option<String> {
+    let Some(component) = stimulus_link_target(model, component_id) else {
+        return Some(
+            "Select one independent source on an editable sheet to save it as a stimulus."
+                .to_owned(),
+        );
+    };
+    matches!(
+        model.workspace.content.stimulus_library.drive_of(component),
+        Drive::Missing(_)
+    )
+    .then(|| format!("{DELETED_STIMULUS_SAVE_REFUSAL}."))
+}
+
+/// Why a stimulus cannot be used on the sources `component_ids`: they are
+/// not all independent sources on the editable sheet, they mix voltage and
+/// current, or the library holds no stimulus of their quantity. The editor
+/// greys Use stimulus with it.
+pub fn stimulus_use_refusal(model: &Model, component_ids: &[u64]) -> Option<String> {
     let sources: Option<Vec<&Component>> = component_ids
         .iter()
         .map(|&id| stimulus_link_target(model, id))
         .collect();
     let Some(sources) = sources.filter(|sources| !sources.is_empty()) else {
-        return Err(
+        return Some(
             "Select independent sources on an editable sheet to use a stimulus on them.".to_owned(),
         );
     };
@@ -220,26 +228,46 @@ pub fn open_stimulus_use(
         .iter()
         .any(|kind| Some(kind) != quantities.first())
     {
-        return Err(
+        return Some(
             "The selection holds voltage and current sources. A stimulus drives one quantity: \
              select only voltage sources or only current sources."
                 .to_owned(),
         );
     }
     let library = &model.workspace.content.stimulus_library;
-    if let Some(kind) = quantities.first()
-        && !library
-            .definitions()
-            .iter()
-            .any(|definition| definition.kind() == *kind)
-    {
-        return Err(format!(
+    let kind = quantities.first()?;
+    (!library
+        .definitions()
+        .iter()
+        .any(|definition| definition.kind() == *kind))
+    .then(|| {
+        format!(
             "This project has no {} stimulus yet. Save a {} source as one first, or author one \
              in the Stimulus Library.",
             kind.word(),
             kind.word()
-        ));
+        )
+    })
+}
+
+/// Open the Use dialog over one source or several, showing the first.
+///
+/// Every source must be an independent source on the editable sheet, all of
+/// one quantity, and the library must hold a stimulus of that quantity:
+/// otherwise the sentence to show the reader says which of those to change.
+pub fn open_stimulus_use(
+    link: &mut StimulusLinkDialogState,
+    model: &Model,
+    component_ids: &[u64],
+) -> Result<(), String> {
+    if let Some(refusal) = stimulus_use_refusal(model, component_ids) {
+        return Err(refusal);
     }
+    let sources: Vec<&Component> = component_ids
+        .iter()
+        .filter_map(|&id| stimulus_link_target(model, id))
+        .collect();
+    let library = &model.workspace.content.stimulus_library;
     let lead = sources[0].clone();
     // The stimulus the sources already follow, when they all follow one;
     // otherwise the first one whose drive the shown local source already

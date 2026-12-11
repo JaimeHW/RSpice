@@ -543,9 +543,14 @@ fn component_stimulus_context(
         }
         crate::state::stimulus_library::follow::Drive::Missing(_) => SourceFollows::Missing,
     };
+    // The dialog closes before a verb's refusal could show, so each verb is
+    // greyed with it instead.
     Some(StimulusEditorContext {
         follows,
         library_is_empty: library.is_empty(),
+        use_refusal: super::stimulus_link::stimulus_use_refusal(model, &[component.id]),
+        save_refusal: super::stimulus_link::stimulus_save_refusal(model, component.id),
+        local_copy_refusal: model.source_edit_refusal().map(str::to_owned),
     })
 }
 

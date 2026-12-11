@@ -37,7 +37,8 @@ pub use library::{
 };
 pub(crate) use library::{
     LibraryParts, chosen_stimuli, copy_stimuli, delete_definitions, duplicate_definitions,
-    edit_kind, new_definition, paste_stimuli, rename_stimulus, request_delete, stored_data_file,
+    edit_kind, kind_refusal, new_definition, paste_stimuli, rename_stimulus, request_delete,
+    stored_data_file,
 };
 pub(crate) use on_source::make_local_copy;
 pub use on_source::place_selected_definition;

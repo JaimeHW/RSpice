@@ -15,6 +15,7 @@ use egui::{Pos2, Rect, Sense, Ui, Vec2};
 use crate::state::stimulus_library::definition::{StimulusFamily, StimulusKind};
 use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
+use crate::ui::widgets::MenuRowReason as _;
 use crate::workbench::MessageId;
 use crate::workbench::design::DesignFeature;
 use crate::workbench::framework::feature::Cx;
@@ -386,12 +387,22 @@ fn kind_combo(
         fact(ui, &label, &word(current), KIND_WIDTH);
         return;
     }
+    // A stimulus sources follow or tests choose keeps its quantity: the
+    // other one is greyed, saying why.
+    let refusal = crate::workbench::app::actions::stimulus::kind_refusal(cx.model, stage.held.id());
     let response = crate::ui::widgets::Combo::from_id_salt("workbench.stimulus.identity.kind")
         .width(KIND_WIDTH)
         .selected_text(word(current))
         .show_ui(ui, |ui| {
             for kind in [StimulusKind::Voltage, StimulusKind::Current] {
-                if ui.selectable_label(kind == current, word(kind)).clicked() && kind != current {
+                let refused = refusal.as_deref().filter(|_| kind != current);
+                let row = ui.add_enabled(
+                    refused.is_none(),
+                    egui::Button::selectable(kind == current, word(kind)),
+                );
+                if let Some(reason) = refused {
+                    row.menu_row_reason(reason);
+                } else if row.clicked() && kind != current {
                     actions.push(StageAction::SetKind(kind));
                 }
             }

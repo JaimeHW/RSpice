@@ -726,6 +726,15 @@ impl CommandSet for DesignCommand {
             Self::NewStimulusDefinition | Self::ImportStimuli | Self::CopyStimuliFromProject => {
                 None
             }
+            // A delete refused before its question asks is greyed with why.
+            Self::DeleteStimulusDefinition if selected => reads
+                .model
+                .stimuli_delete_refusal(&stimulus::chosen_stimuli(
+                    reads.state.selected_stimulus_definition.as_deref(),
+                    &reads.state.stimulus_browser,
+                    reads.model,
+                ))
+                .map(|refusal| kept_sentence(&refusal)),
             // Writing a file reads the project, so a read-only one exports.
             Self::ExportStimuli
             | Self::DuplicateStimulusDefinition
@@ -1375,7 +1384,7 @@ fn take_source_verb(cx: &mut Cx<'_, DesignFeature>, verb: SourceVerb) {
     );
     match outcome {
         Ok(Some(line)) => stimulus::report(cx.model, cx.wb, line),
-        Err(refusal) => cx.wb.prompt(refusal),
+        Err(refusal) => on_source::say_refusal(cx.model, cx.wb, verb, refusal),
         Ok(None) => {}
     }
 }

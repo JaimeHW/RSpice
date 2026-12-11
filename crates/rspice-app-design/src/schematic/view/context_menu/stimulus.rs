@@ -63,7 +63,7 @@ pub(super) fn execute(action: ContextAction, state: &mut CanvasParts<'_>) {
     );
     match outcome {
         Ok(Some(line)) => report(state.model, state.workbench, line),
-        Err(refusal) => state.prompt(refusal),
+        Err(refusal) => on_source::say_refusal(state.model, state.workbench, verb, refusal),
         Ok(None) => {}
     }
 }

@@ -95,16 +95,25 @@ pub(super) fn collect_import(
         // The browser's picker answers while the page goes on, so the type
         // may have changed while the file was being chosen.
         Ok(Some(file)) if !into.takes(stage.held.family()) => {
-            actions.push(StageAction::Refused(cx.wb.messages().format(
-                MessageId::StimulusImportTypeChanged,
-                &[("name", file.name())],
-            )));
+            actions.push(StageAction::Refused {
+                title: FILE_NOT_IMPORTED,
+                reason: cx.wb.messages().format(
+                    MessageId::StimulusImportTypeChanged,
+                    &[("name", file.name())],
+                ),
+            });
         }
         Ok(Some(file)) => actions.push(StageAction::Imported { into, file }),
         Ok(None) => {}
-        Err(refusal) => actions.push(StageAction::Refused(refusal)),
+        Err(reason) => actions.push(StageAction::Refused {
+            title: FILE_NOT_IMPORTED,
+            reason,
+        }),
     }
 }
+
+/// The title of the notice an import that took nothing raises.
+pub(super) const FILE_NOT_IMPORTED: &str = "File not imported";
 
 /// The stored file the line reads, if the stimulus stores the one it names.
 fn stored(stage: &Stage) -> Option<&StoredDataFile> {
@@ -166,9 +175,12 @@ fn file_bar(
                 22.0,
             )
             .clicked()
-                && let Err(refusal) = open_import(ui, stage.held.id(), ImportInto::File)
+                && let Err(reason) = open_import(ui, stage.held.id(), ImportInto::File)
             {
-                trailing.push(StageAction::Refused(refusal));
+                trailing.push(StageAction::Refused {
+                    title: FILE_NOT_IMPORTED,
+                    reason,
+                });
             }
         },
     );

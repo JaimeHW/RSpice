@@ -146,7 +146,7 @@ fn stimulus_body(
     if !stimulus.library_is_empty {
         verbs.push(Verb {
             label: "Use stimulus…",
-            unavailable: unapplied,
+            unavailable: unapplied.or(stimulus.use_refusal.as_deref()),
             hover: "Make this source follow a stimulus from the project's library; it keeps its \
                     own resistances, capacitance and model",
             result: ComponentPropertyDialogResult::UseStimulus,
@@ -155,7 +155,7 @@ fn stimulus_body(
     if follows {
         verbs.push(Verb {
             label: "Make local copy",
-            unavailable: unapplied,
+            unavailable: unapplied.or(stimulus.local_copy_refusal.as_deref()),
             hover: "Give this source its stimulus's values as its own and stop following it",
             result: ComponentPropertyDialogResult::MakeLocalCopy,
         });
@@ -168,7 +168,7 @@ fn stimulus_body(
     } else if matches!(stimulus.follows, SourceFollows::Missing) {
         verbs.push(Verb {
             label: "Make local copy",
-            unavailable: unapplied,
+            unavailable: unapplied.or(stimulus.local_copy_refusal.as_deref()),
             hover: "Stop following the deleted stimulus and give this source its type's default \
                     values as its own",
             result: ComponentPropertyDialogResult::MakeLocalCopy,
@@ -176,7 +176,7 @@ fn stimulus_body(
     } else {
         verbs.push(Verb {
             label: "Save as stimulus…",
-            unavailable: unapplied,
+            unavailable: unapplied.or(stimulus.save_refusal.as_deref()),
             hover: "Save this source's waveform as a project stimulus that this source then \
                     follows",
             result: ComponentPropertyDialogResult::SaveAsStimulus,
@@ -333,6 +333,9 @@ mod tests {
             stimulus: Some(super::super::StimulusEditorContext {
                 follows,
                 library_is_empty: false,
+                use_refusal: None,
+                save_refusal: None,
+                local_copy_refusal: None,
             }),
             ..ComponentEditorContext::default()
         }

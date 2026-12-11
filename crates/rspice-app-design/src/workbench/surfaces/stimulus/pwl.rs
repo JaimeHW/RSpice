@@ -864,7 +864,8 @@ fn row_menu(
         menu_id,
         ui.ctx().clone(),
         egui::PopupAnchor::Position(position),
-        egui::LayerId::new(egui::Order::Foreground, menu_id),
+        // The layer it opens from, so a greyed row's reason shows on hover.
+        ui.layer_id(),
     )
     .open_bool(&mut open)
     .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
@@ -1018,8 +1019,9 @@ fn run(
             if selected.is_empty() {
                 return;
             }
+            // Delete is greyed with this on screen; the key says it too.
             if selected.len() >= rows {
-                trailing.push(StageAction::Refused(
+                trailing.push(StageAction::Said(
                     messages.text(MessageId::StimulusPwlKeepOnePoint),
                 ));
                 return;
@@ -1037,12 +1039,18 @@ fn run(
         Op::Sort => match table.sort_by_time() {
             Ok(()) if table != parsed.table => set_rows(trailing, view, &table, Vec::new()),
             Ok(()) => {}
-            Err(refusal) => trailing.push(StageAction::Refused(refusal)),
+            Err(reason) => trailing.push(StageAction::Refused {
+                title: "Points not sorted",
+                reason,
+            }),
         },
         Op::Shift(time, level) => match table.transform(time, level) {
             Ok(()) if table != parsed.table => set_rows(trailing, view, &table, selected),
             Ok(()) => {}
-            Err(refusal) => trailing.push(StageAction::Refused(refusal)),
+            Err(reason) => trailing.push(StageAction::Refused {
+                title: "Points not shifted",
+                reason,
+            }),
         },
         Op::OpenShift => {
             view.shift = ["1", "0", "1", "0"].map(str::to_owned);
@@ -1075,13 +1083,17 @@ fn run(
                 };
                 set_rows(trailing, view, &table, range.collect());
             }
-            Err(reason) => trailing.push(StageAction::Refused(
-                messages.format(MessageId::StimulusPwlNotPasted, &[("reason", &reason)]),
-            )),
+            Err(reason) => trailing.push(StageAction::Refused {
+                title: "Nothing pasted",
+                reason: messages.format(MessageId::StimulusPwlNotPasted, &[("reason", &reason)]),
+            }),
         },
         Op::Import => {
-            if let Err(refusal) = open_import(ui, stage.held.id(), ImportInto::Points) {
-                trailing.push(StageAction::Refused(refusal));
+            if let Err(reason) = open_import(ui, stage.held.id(), ImportInto::Points) {
+                trailing.push(StageAction::Refused {
+                    title: super::data_file::FILE_NOT_IMPORTED,
+                    reason,
+                });
             }
         }
     }

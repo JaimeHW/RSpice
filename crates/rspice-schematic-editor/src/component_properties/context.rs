@@ -37,6 +37,13 @@ pub struct StimulusEditorContext {
     /// Whether the project has any stimulus at all: with none, there is
     /// nothing to use and the verb is not offered.
     pub library_is_empty: bool,
+    /// Why Use stimulus cannot be taken now, where the sheet or the library
+    /// says so: the verb is greyed with it.
+    pub use_refusal: Option<String>,
+    /// Why Save as stimulus cannot be taken now.
+    pub save_refusal: Option<String>,
+    /// Why Make local copy cannot be taken now.
+    pub local_copy_refusal: Option<String>,
 }
 
 /// What a source follows, as the editor states it.

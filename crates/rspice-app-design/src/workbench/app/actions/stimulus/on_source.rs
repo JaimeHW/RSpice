@@ -302,7 +302,28 @@ pub(crate) fn take(
 pub(crate) fn make_local_copy(model: &mut Model, wb: &mut WorkbenchSession, component_id: u64) {
     match model.make_local_copy(component_id) {
         Ok(line) => super::report(model, wb, line),
-        Err(refusal) => wb.prompt(refusal),
+        Err(refusal) => model.report_failure(LOCAL_COPY_NOT_MADE, refusal),
+    }
+}
+
+/// The title of the notice a local copy refused on the press raises: what
+/// only the disk shows, such as a data file that is not there.
+pub(crate) const LOCAL_COPY_NOT_MADE: &str = "Local copy not made";
+
+/// Say why `verb` did not act. Each verb's control is greyed with what the
+/// selection shows; a local copy is refused after that only for what the
+/// disk shows, which a notice says. Any other refusal goes to the status
+/// line.
+pub(crate) fn say_refusal(
+    model: &mut Model,
+    wb: &mut WorkbenchSession,
+    verb: SourceVerb,
+    refusal: String,
+) {
+    if verb == SourceVerb::MakeLocalCopy {
+        model.report_failure(LOCAL_COPY_NOT_MADE, refusal);
+    } else {
+        wb.prompt(refusal);
     }
 }
 

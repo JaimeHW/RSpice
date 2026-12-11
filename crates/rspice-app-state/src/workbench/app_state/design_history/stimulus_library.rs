@@ -344,6 +344,36 @@ impl Model {
         Ok(count)
     }
 
+    /// Why [`Self::delete_stimuli`] would refuse `stimuli`, where that is
+    /// known without reading a file: the project is read-only, a canvas
+    /// gesture is still editing the drawing, or a source that follows one of
+    /// them is drawn in a read-only drawing, where its own copy cannot be
+    /// written. Nothing changes here: Delete is greyed with it.
+    pub fn stimuli_delete_refusal(&self, stimuli: &[StimulusId]) -> Option<String> {
+        if let Some(refusal) = self.stimuli_refusal() {
+            return Some(refusal.to_owned());
+        }
+        if self.canvas_gesture_in_progress() {
+            return Some(
+                "Finish or cancel the active schematic gesture before changing the stimuli."
+                    .to_owned(),
+            );
+        }
+        stimuli.iter().find_map(|&stimulus| {
+            self.stimulus_users(stimulus).into_iter().find_map(|user| {
+                super::document_read_only(self, &user.cell_view).then(|| {
+                    let source = placed_source(self, &user.cell_view, user.component_id)
+                        .map(|source| source.spice_instance_name())
+                        .unwrap_or_default();
+                    format!(
+                        "{source} cannot change: '{}' is read-only.",
+                        user.cell_view.display_path()
+                    )
+                })
+            })
+        })
+    }
+
     /// The sentence every change to the stimuli is refused with while the
     /// project is open read-only, or `None` while they can change.
     #[must_use]

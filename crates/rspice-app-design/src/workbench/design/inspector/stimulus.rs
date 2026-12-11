@@ -130,7 +130,7 @@ fn users_section(
         muted_inspector_copy(ui, sentence);
         ui.add_space(ACTION_GAP_Y);
         ui.push_id(("chosen by test", index), |ui| {
-            if verb_row(ui, &[messages.text(MessageId::StimulusShowTest)]).is_some() {
+            if verb_row(ui, &[(messages.text(MessageId::StimulusShowTest), None)]).is_some() {
                 verbs.push(Verb::ShowTest(*test, sentence.clone()));
             }
         });
@@ -226,10 +226,14 @@ fn user_verbs(
     verbs: &mut Vec<Verb>,
 ) {
     let messages = cx.wb.messages();
-    let mut labels = vec![messages.text(MessageId::StimulusShowInSchematic)];
+    let mut labels = vec![(messages.text(MessageId::StimulusShowInSchematic), None)];
     if on_screen {
-        labels.push(messages.text(MessageId::StimulusOpenPropertiesShort));
-        labels.push(messages.text(MessageId::StimulusMakeLocalCopy));
+        labels.push((messages.text(MessageId::StimulusOpenPropertiesShort), None));
+        // Greyed with why while the sheet takes no source edit.
+        labels.push((
+            messages.text(MessageId::StimulusMakeLocalCopy),
+            cx.model.source_edit_refusal(),
+        ));
     }
     ui.add_space(ACTION_GAP_Y);
     match verb_row(ui, &labels) {
@@ -246,8 +250,9 @@ fn user_verbs(
 /// Each button is as wide as its words and an equal share of the room the row
 /// has over, or gives up an equal share of its padding when the row is a
 /// little short. A row too narrow even for that stacks the buttons, one a
-/// line, each the row's width. Returns which was pressed.
-fn verb_row(ui: &mut Ui, labels: &[String]) -> Option<usize> {
+/// line, each the row's width. A verb with a reason beside its label is
+/// greyed, saying it on hover. Returns which was pressed.
+fn verb_row(ui: &mut Ui, labels: &[(String, Option<&str>)]) -> Option<usize> {
     if labels.is_empty() {
         return None;
     }
@@ -256,7 +261,7 @@ fn verb_row(ui: &mut Ui, labels: &[String]) -> Option<usize> {
     let gaps = ACTION_GAP * (count - 1.0);
     let natural: Vec<f32> = labels
         .iter()
-        .map(|label| verb(label).measured_width(ui))
+        .map(|(label, _)| verb(label, None).measured_width(ui))
         .collect();
     let share = (width - gaps - natural.iter().sum::<f32>()) / count;
     let widths: Vec<f32> = natural.iter().map(|natural| natural + share).collect();
@@ -264,14 +269,14 @@ fn verb_row(ui: &mut Ui, labels: &[String]) -> Option<usize> {
         + labels
             .iter()
             .zip(&widths)
-            .map(|(label, &width)| verb(label).width(width).measured_width(ui))
+            .map(|((label, _), &width)| verb(label, None).width(width).measured_width(ui))
             .sum::<f32>();
     let mut pressed = None;
     if laid <= width + 0.5 {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = ACTION_GAP;
-            for (index, (label, width)) in labels.iter().zip(widths).enumerate() {
-                if verb(label).width(width).show(ui).clicked() {
+            for (index, ((label, refusal), width)) in labels.iter().zip(widths).enumerate() {
+                if verb(label, *refusal).width(width).show(ui).clicked() {
                     pressed = Some(index);
                 }
             }
@@ -279,8 +284,8 @@ fn verb_row(ui: &mut Ui, labels: &[String]) -> Option<usize> {
     } else {
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = ACTION_GAP_Y;
-            for (index, label) in labels.iter().enumerate() {
-                if verb(label).width(width).show(ui).clicked() {
+            for (index, (label, refusal)) in labels.iter().enumerate() {
+                if verb(label, *refusal).width(width).show(ui).clicked() {
                     pressed = Some(index);
                 }
             }
@@ -289,9 +294,10 @@ fn verb_row(ui: &mut Ui, labels: &[String]) -> Option<usize> {
     pressed
 }
 
-/// One verb: the kit's bordered button, compact for a row under a line.
-fn verb(label: &str) -> Button<'_> {
-    Button::new(label).compact()
+/// One verb: the kit's bordered button, compact for a row under a line,
+/// greyed for `refusal` when there is one.
+fn verb<'a>(label: &'a str, refusal: Option<&str>) -> Button<'a> {
+    Button::new(label).compact().unavailable(refusal)
 }
 
 /// The variables of the active test the stimulus's fields read, each with

@@ -156,7 +156,7 @@ pub(crate) fn request_delete(
     }
     // Refused before anything is asked: a question whose answer is then
     // refused would have asked for nothing.
-    if let Some(refusal) = model.stimuli_refusal() {
+    if let Some(refusal) = model.stimuli_delete_refusal(&ids) {
         wb.prompt(refusal);
         return;
     }
@@ -364,22 +364,32 @@ pub(crate) fn delete_definitions(
             };
             super::report(model, wb, said);
         }
-        Err(refusal) => wb.prompt(refusal),
+        // What only the files show, such as a follower's data file that is
+        // not on disk, is found once the delete runs.
+        Err(refusal) => {
+            let title = if stimuli.len() == 1 {
+                "Stimulus not deleted"
+            } else {
+                "Stimuli not deleted"
+            };
+            model.report_failure(title, refusal);
+        }
     }
 }
 
 /// Name `stimulus` what was typed into its row. A name the library refuses
-/// changes nothing, and the reason is the answer.
+/// changes nothing, and the reason is the answer, which the row says under
+/// its field.
 pub(crate) fn rename_stimulus(
     stimulus: StimulusId,
     name: &str,
     parts: LibraryParts<'_>,
     model: &mut Model,
     wb: &mut WorkbenchSession,
-) {
-    if let Err(error) = rename(stimulus, parts.selection, model, wb, name) {
-        wb.prompt(error);
-    }
+) -> Result<(), String> {
+    rename(stimulus, parts.selection, model, wb, name).inspect_err(|error| {
+        wb.prompt(error.clone());
+    })
 }
 
 /// Copy the stimuli `ids` name, as a stimulus file holds them, tables and
@@ -598,20 +608,31 @@ pub(crate) fn edit_kind(
     else {
         return;
     };
-    let uses = model.stimulus_uses(id);
-    let (followers, tests) = (uses.followers.len(), uses.tests.len());
+    let refusal = kind_refusal(model, id);
     edit_stimulus(model, wb, id, "change the quantity of", |held| {
-        if followers + tests > 0 && held.kind() != kind {
-            return Err(StimulusDefinitionError::QuantityInUse {
-                name: held.name().to_owned(),
-                followers,
-                tests,
-            }
-            .to_string());
+        if let Some(refusal) = refusal.filter(|_| held.kind() != kind) {
+            return Err(refusal);
         }
         *held = held.with_kind(kind);
         Ok(())
     });
+}
+
+/// Why the stimulus `id` keeps its quantity: sources follow it, or tests
+/// choose it for a source. Nothing changes here: the editor greys the other
+/// quantity with it.
+pub(crate) fn kind_refusal(model: &Model, id: StimulusId) -> Option<String> {
+    let uses = model.stimulus_uses(id);
+    let (followers, tests) = (uses.followers.len(), uses.tests.len());
+    let held = model.workspace.content.stimulus_library.get(id)?;
+    (followers + tests > 0).then(|| {
+        StimulusDefinitionError::QuantityInUse {
+            name: held.name().to_owned(),
+            followers,
+            tests,
+        }
+        .to_string()
+    })
 }
 
 /// Write one field of the stimulus `stimulus`, in the instance's own
@@ -693,7 +714,7 @@ fn write_typed_or_keep(
 }
 
 /// Write a field the reader has gone away from. Text the field cannot hold
-/// is not written, and the console says so: the reader is somewhere else now,
+/// is not written, and a notice says so: the reader is somewhere else now,
 /// and the field it was typed into is no longer on screen to say it.
 fn write_typed_or_say(
     stimulus: StimulusId,
@@ -703,7 +724,12 @@ fn write_typed_or_say(
     typed: (&str, &str),
 ) {
     if let Err(reason) = write_typed(stimulus, selection, model, wb, typed) {
-        wb.prompt(reason);
+        let title = if typed.0 == NAME_FIELD {
+            "Stimulus not renamed"
+        } else {
+            "Stimulus value not applied"
+        };
+        model.report_failure(title, reason);
     }
 }
 

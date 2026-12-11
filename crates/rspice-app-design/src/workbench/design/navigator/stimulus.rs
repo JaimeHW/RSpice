@@ -431,19 +431,22 @@ fn tree(
             let paint = |painter: &egui::Painter, slot: Rect| {
                 source_preview::paint_mini(painter, &t, slot, curve, gap, true);
             };
-            let field = rename
-                .as_mut()
-                .filter(|field| field.id == id)
-                .map(|field| ListRename {
-                    text: &mut field.text,
-                    focus: std::mem::take(&mut field.focus),
-                });
+            let renaming = rename.as_mut().filter(|field| field.id == id);
+            let refusal = renaming
+                .as_deref()
+                .and_then(StimulusRename::refusal)
+                .map(str::to_owned);
+            let field = renaming.map(|field| ListRename {
+                text: &mut field.text,
+                focus: std::mem::take(&mut field.focus),
+            });
             let mut listed = ListRow::new(&row.name)
                 .thumbnail(source_preview::MINI_SIZE, &paint)
                 .open(drawn.open == Some(id))
                 .selected(drawn.browser.selection().contains(&id))
                 .problem(row.problem)
-                .renaming(field);
+                .renaming(field)
+                .rename_refusal(refusal.as_deref());
             if !row.meta.is_empty() {
                 listed = listed.meta(&row.meta);
             }
@@ -1081,14 +1084,17 @@ fn apply(cx: &mut Cx<'_, DesignFeature>, open: Option<StimulusId>, action: Asked
                 cx.state.stimulus_browser.start_rename(id, &name);
             }
         }
+        // A refused name stays in its field, with why under it.
         Asked::Rename(id, name) => {
-            stimulus_actions::rename_stimulus(
+            if let Err(reason) = stimulus_actions::rename_stimulus(
                 id,
                 &name,
                 cx.state.stimulus_parts(),
                 cx.model,
                 cx.wb,
-            );
+            ) {
+                cx.state.stimulus_browser.refuse_rename(id, &name, reason);
+            }
         }
         Asked::Duplicate(ids) => {
             stimulus_actions::duplicate_definitions(

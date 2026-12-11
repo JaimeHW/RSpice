@@ -982,10 +982,15 @@ pub(super) fn follows_row(
     if !editable {
         return;
     }
-    let pressed =
-        rspice_ui_kit::panels::property_row_actions(ui, "", "", vec![Button::new(action)])
-            .first()
-            .is_some_and(egui::Response::clicked);
+    let refusal = cx.model.source_edit_refusal();
+    let pressed = rspice_ui_kit::panels::property_row_actions(
+        ui,
+        "",
+        "",
+        vec![Button::new(action).unavailable(refusal)],
+    )
+    .first()
+    .is_some_and(egui::Response::clicked);
     if pressed && commit_pending_inspector_edit(cx.model, cx.wb) {
         match cx.model.make_local_copies(ids) {
             Ok(line) => {
@@ -995,7 +1000,10 @@ pub(super) fn follows_row(
                 );
                 cx.wb.prompt(line);
             }
-            Err(refusal) => cx.wb.prompt(refusal),
+            Err(refusal) => cx.model.report_failure(
+                crate::workbench::app::actions::stimulus::on_source::LOCAL_COPY_NOT_MADE,
+                refusal,
+            ),
         }
     }
 }

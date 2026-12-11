@@ -216,7 +216,15 @@ pub(super) const ROUTED_REFUSALS: &[RoutedRefusal<DesignFeature>] = &[
     },
     RoutedRefusal {
         key: ids::DELETE,
-        refusal: |reads| symbol_vertex_delete_refusal(reads).map(str::to_owned),
+        refusal: delete_refusal,
+    },
+    RoutedRefusal {
+        key: ids::CUT,
+        refusal: |reads| {
+            in_stimulus_library(reads)
+                .then(|| stimuli_delete_refusal(reads))
+                .flatten()
+        },
     },
     RoutedRefusal {
         key: ids::UNDO,
@@ -492,7 +500,7 @@ fn can_duplicate(reads: &Reads<'_, DesignFeature>) -> bool {
 
 fn can_delete(reads: &Reads<'_, DesignFeature>) -> bool {
     if in_stimulus_library(reads) {
-        reads.model.stimuli_refusal().is_none() && has_chosen_stimulus(reads)
+        has_chosen_stimulus(reads) && stimuli_delete_refusal(reads).is_none()
     } else if symbol_editor(reads.wb.workspace, reads.model) {
         symbol_selection_editable(reads) && symbol_vertex_delete_refusal(reads).is_none()
     } else {
@@ -500,6 +508,31 @@ fn can_delete(reads: &Reads<'_, DesignFeature>) -> bool {
             && (schematic_selection_has_deletable_object(&reads.model.schematic)
                 || super::hover_fallback(reads.state, reads.model).is_some())
     }
+}
+
+/// Why Delete refuses what is chosen: in the Stimulus Library, the delete
+/// of the chosen stimuli; in the symbol editor, the picked point's.
+fn delete_refusal(reads: &Reads<'_, DesignFeature>) -> Option<String> {
+    if in_stimulus_library(reads) {
+        stimuli_delete_refusal(reads)
+    } else {
+        symbol_vertex_delete_refusal(reads).map(str::to_owned)
+    }
+}
+
+/// Why deleting the stimuli the library chooses is refused, where that is
+/// known before the press. The read-only project keeps the shell's
+/// sentence.
+fn stimuli_delete_refusal(reads: &Reads<'_, DesignFeature>) -> Option<String> {
+    let chosen = stimulus::chosen_stimuli(
+        reads.state.selected_stimulus_definition.as_deref(),
+        &reads.state.stimulus_browser,
+        reads.model,
+    );
+    if chosen.is_empty() || reads.model.stimuli_refusal().is_some() {
+        return None;
+    }
+    reads.model.stimuli_delete_refusal(&chosen)
 }
 
 /// Why Delete in the symbol editor leaves the picked point on its line: a

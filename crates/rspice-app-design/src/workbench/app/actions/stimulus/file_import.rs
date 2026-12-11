@@ -16,7 +16,6 @@ use rspice_app_services::io::file_exchange::PickedBinary;
 use rspice_app_services::workbench::results_job::{JobOutcome, ResultsJob};
 
 use super::library::{edit_field, edit_stimulus, stored_data_file};
-use crate::diagnostics::{LogSeverity, LogSource};
 use crate::state::stimulus_library::definition::{
     StimulusFamily, StimulusId, StoredDataFile, WAVE_CHANNEL,
 };
@@ -217,7 +216,7 @@ fn take_in(
 ) {
     let imported = match outcome {
         JobOutcome::Done(imported) => imported,
-        JobOutcome::Failed(reason) => return refuse(model, wb, reason),
+        JobOutcome::Failed(reason) => return refuse(model, reason),
         JobOutcome::Cancelled => return,
     };
     let Some(family) = model
@@ -234,12 +233,12 @@ fn take_in(
             MessageId::StimulusImportTypeChanged,
             &[("name", &import.name)],
         );
-        return refuse(model, wb, refusal);
+        return refuse(model, refusal);
     }
     match imported {
         Imported::Refused(reason) => {
             let refusal = format!("'{}' was not imported: {reason}", import.name);
-            refuse(model, wb, refusal);
+            refuse(model, refusal);
         }
         Imported::Points(table) => edit_field(import.stimulus, model, wb, POINTS_FIELD, &table),
         Imported::File { stored, channels } => {
@@ -275,10 +274,9 @@ fn take_in(
     }
 }
 
-/// Say `refusal` in the status line and keep it in the log.
-fn refuse(model: &mut Model, wb: &mut WorkbenchSession, refusal: String) {
-    model.record(LogSeverity::Warning, LogSource::Studio, refusal.clone());
-    wb.prompt(refusal);
+/// Say `refusal` in a notice, which the Console keeps.
+fn refuse(model: &mut Model, refusal: String) {
+    model.report_failure("File not imported", refusal);
 }
 
 #[cfg(test)]

@@ -112,6 +112,20 @@ pub struct StimulusRename {
     pub text: String,
     /// Whether the field takes the keyboard on the next frame.
     pub focus: bool,
+    /// The name last refused here, and why: said under the row while the
+    /// field still holds that name.
+    pub refused: Option<(String, String)>,
+}
+
+impl StimulusRename {
+    /// Why the field's name was refused, while it still holds that name.
+    #[must_use]
+    pub fn refusal(&self) -> Option<&str> {
+        self.refused
+            .as_ref()
+            .filter(|(text, _)| *text == self.text)
+            .map(|(_, reason)| reason.as_str())
+    }
 }
 
 /// What the library browser is showing, and the waveforms it has evaluated.
@@ -334,6 +348,18 @@ impl StimulusBrowserState {
             id,
             text: name.to_owned(),
             focus: true,
+            refused: None,
+        });
+    }
+
+    /// Keep typing `name` for `id`, refused for `reason`: the field stays
+    /// open with the name, and the reason stands under the row.
+    pub fn refuse_rename(&mut self, id: StimulusId, name: &str, reason: String) {
+        self.rename = Some(StimulusRename {
+            id,
+            text: name.to_owned(),
+            focus: true,
+            refused: Some((name.to_owned(), reason)),
         });
     }
 
