@@ -8,6 +8,12 @@ use crate::SpiceDialect;
 /// iter"), the default ITL1.
 const NGSPICE_NIITER_FLOOR: usize = 100;
 
+/// Relative rounding of an assembled row per unit of `sum |J_ij x_j|`, the
+/// allowance the charge events give a rounded state: one ulp reading the
+/// state, one forming a junction voltage, one in the exponential, with a
+/// factor of two to spare.
+const SOLVE_ROUNDING: Value = 8.0 * Value::EPSILON;
+
 /// The relative tolerance and absolute-tolerance scale a periodic orbit's
 /// refinement certificate holds it to; see
 /// [`Engine::periodic_refinement_tolerances`].
@@ -356,6 +362,100 @@ impl Engine {
             self.current_abstol(),
             self.voltage_reltol(),
         )
+    }
+
+    /// Whether every device accepts the iterate `solution`, which solving
+    /// `matrix` x = `rhs` produced; `voltage_converged` says it passed the
+    /// node update test.
+    ///
+    /// A device's absolute voltage-step test can ask for less than the solve
+    /// resolves. Under VNTOL=1e-15, a diode at 0.62 V behind a 0.5 ohm RS
+    /// steps by up to 4e-14 V from one converged iterate to the next, and
+    /// whether Newton ever lands a step under 1e-15 V depends on how the
+    /// platform rounds. So once the update test passes, a device that refuses
+    /// is asked again, tolerating the rounding the solve leaves in a voltage
+    /// between two nodes ([`Self::solve_voltage_resolution`]).
+    pub(in crate::engine) fn devices_converged_after_solve(
+        &self,
+        circuit: &CircuitData,
+        matrix: &mut StaticMatrix,
+        rhs: &[Value],
+        solution: &[Value],
+        voltage_converged: bool,
+    ) -> bool {
+        let criteria = self.device_convergence_criteria();
+        if circuit.nonlinear_converged(criteria) {
+            return true;
+        }
+        // The extra solve is worth it only when a voltage step is all that
+        // keeps a device from accepting.
+        if !voltage_converged
+            || !circuit.nonlinear_converged(criteria.with_voltage_resolution(Value::MAX))
+        {
+            return false;
+        }
+        let resolution = Self::solve_voltage_resolution(circuit, matrix, rhs, solution);
+        resolution > 0.0
+            && circuit.nonlinear_converged(criteria.with_voltage_resolution(resolution))
+    }
+
+    /// The rounding a solve of `matrix` x = `rhs` leaves in a voltage between
+    /// two nodes of its solution `solution`.
+    ///
+    /// A row balances only to the rounding of its terms, [`SOLVE_ROUNDING`]
+    /// times `sum_j |J_ij x_j| + |rhs_i|`, and the factors carry those row
+    /// errors to the unknowns. A node pair tied by a stiff conductance and
+    /// held to ground by a weak one moves together by the row error over the
+    /// weak conductance: 0.62 V on each side of a 2 S RS gives 4e-15 A,
+    /// which the 7 mS junction turns into 1e-12 V. A voltage between two
+    /// nodes takes up to twice the largest node error. Zero when the solve
+    /// fails.
+    fn solve_voltage_resolution(
+        circuit: &CircuitData,
+        matrix: &mut StaticMatrix,
+        rhs: &[Value],
+        solution: &[Value],
+    ) -> Value {
+        if solution.len() != rhs.len() {
+            return 0.0;
+        }
+        let magnitudes: Vec<Value> = {
+            let (values, _) = matrix.values_and_remainders_mut();
+            values.iter().map(|value| value.abs()).collect()
+        };
+        let state: Vec<Value> = solution.iter().map(|value| value.abs()).collect();
+        let mut terms = Vec::new();
+        if matrix
+            .matrix_vector_product_with_values_into(&magnitudes, &state, &mut terms)
+            .is_err()
+        {
+            return 0.0;
+        }
+        let row_rounding: Vec<Value> = terms
+            .iter()
+            .zip(rhs)
+            .map(|(terms, rhs)| SOLVE_ROUNDING * (terms + rhs.abs()))
+            .collect();
+        let mut carried = Vec::new();
+        if matrix
+            .solve_into_with_factorization(
+                &row_rounding,
+                &mut carried,
+                crate::solver::FactorizationRequest::Automatic,
+            )
+            .is_err()
+        {
+            return 0.0;
+        }
+        let nodes = circuit.num_nodes().min(carried.len());
+        let largest = carried[..nodes]
+            .iter()
+            .fold(0.0, |largest: Value, error| largest.max(error.abs()));
+        if largest.is_finite() {
+            2.0 * largest
+        } else {
+            0.0
+        }
     }
 
     /// Device convergence criteria for a transient Newton solve. Xyce's

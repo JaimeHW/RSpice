@@ -795,7 +795,7 @@ impl Engine {
                 self.update_device_states_for_dc(circuit, &new_solution);
                 solution = new_solution;
                 let device_converged =
-                    circuit.nonlinear_converged(self.device_convergence_criteria());
+                    self.devices_converged_after_solve(circuit, matrix, &rhs, &solution, converged);
                 let nonlinear_residual_converged = converged
                     && device_converged
                     && self.try_nonlinear_residual_converged_with_pseudo_transient(
@@ -1518,7 +1518,13 @@ impl Engine {
                 &new_solution,
                 junction_gmin,
             );
-            let device_converged = circuit.nonlinear_converged(self.device_convergence_criteria());
+            let device_converged = self.devices_converged_after_solve(
+                circuit,
+                matrix,
+                &rhs,
+                &new_solution[..],
+                voltage_converged,
+            );
             // The residual check evaluates the devices at the new iterate; a
             // non-finite evaluation there fails the stage, as one at this
             // corrector's own stamp above does.

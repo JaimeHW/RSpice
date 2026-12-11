@@ -1262,7 +1262,13 @@ impl Engine {
                 iteration,
             );
             self.update_device_states_for_dc(circuit, &new_solution);
-            let device_converged = circuit.nonlinear_converged(self.device_convergence_criteria());
+            let device_converged = self.devices_converged_after_solve(
+                circuit,
+                matrix,
+                &rhs,
+                &new_solution[..],
+                voltage_converged,
+            );
             let nonlinear_residual_converged = voltage_converged
                 && device_converged
                 && self.constrained_dc_residual_converged(
@@ -1945,7 +1951,13 @@ impl Engine {
             };
             // Device convergence must be checked at the candidate iterate, not the prior iterate.
             self.update_device_states_for_dc(circuit, new_solution);
-            let device_converged = circuit.nonlinear_converged(self.device_convergence_criteria());
+            let device_converged = self.devices_converged_after_solve(
+                circuit,
+                matrix,
+                &rhs,
+                &new_solution[..],
+                voltage_converged,
+            );
             if std::env::var("RSPICE_DC_TRACE").as_deref() == Ok("1") {
                 let max_dv = solution
                     .iter()
@@ -2784,7 +2796,13 @@ impl Engine {
                     junction_gmin,
                 },
             );
-            let device_converged = circuit.nonlinear_converged(self.device_convergence_criteria());
+            let device_converged = self.devices_converged_after_solve(
+                circuit,
+                matrix,
+                &rhs,
+                &new_solution[..],
+                voltage_converged,
+            );
             let nonlinear_residual_converged = voltage_converged
                 && device_converged
                 && self.constrained_transient_op_residual_converged(
@@ -3494,7 +3512,13 @@ impl Engine {
                     junction_gmin,
                 },
             );
-            let device_converged = circuit.nonlinear_converged(self.device_convergence_criteria());
+            let device_converged = self.devices_converged_after_solve(
+                circuit,
+                matrix,
+                &rhs,
+                &new_solution[..],
+                voltage_converged,
+            );
             let nonlinear_residual_converged = if !voltage_converged || !device_converged {
                 false
             } else if node_constraints.is_empty() {
