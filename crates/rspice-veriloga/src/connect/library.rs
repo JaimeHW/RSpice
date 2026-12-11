@@ -50,8 +50,8 @@
 //! supply and the edge times only) still delegate, so a deck carrying a
 //! verbatim copy of one keeps working. A legacy copy accepts only the
 //! parameters it declares, and its declared edge-time defaults are not
-//! applied: they never were, and the converter's own defaults stand in for
-//! them, exactly as before.
+//! applied: they never were, and the full declaration's defaults stand in
+//! for them, exactly as before.
 //!
 //! # Shipped rule sets
 //!
@@ -60,10 +60,12 @@
 //! fixed-supply sets such as `rspice_3v3_fast`, and the supply-tracking
 //! `rspice_track_fast`/`rspice_track_slow`.
 //!
-//! The defaults that name another parameter (`vthi = fthi * vsup`, `rx =
-//! min(rlo, rhi)`, ...) do not fold here; the engine reads them as the
-//! declarations state them, and a supply bound live to a net makes the
-//! supply-relative ones track it.
+//! The declarations are the one statement of the converters' defaults: the
+//! engine resolves every parameter a delegating module leaves unset with
+//! [`resolve_declared_parameters`], defaults that name another parameter
+//! (`vthi = fthi * vsup`, `rx = min(rlo, rhi)`, ...) included, and a supply
+//! bound live to a net makes the ones that follow the supply track it. The
+//! record of each converter quotes the declaration's rule for such a default.
 //!
 //! # Real-valued boundaries
 //!
@@ -487,6 +489,218 @@ pub(crate) fn shipped_module(name: &str) -> Option<crate::ast::Module> {
             crate::ast::Item::ConnectModule(module) => Some(module),
             _ => None,
         })
+}
+
+/// One parameter of a shipped connect module, resolved as its declaration
+/// states it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DeclaredParameter {
+    pub name: smol_str::SmolStr,
+    /// The connect statement's value, else the declared default evaluated
+    /// over the parameters declared before it.
+    pub value: f64,
+    /// Whether the connect statement gave it.
+    pub given: bool,
+    /// The declared default as the declaration writes it (`fthi * vsup`),
+    /// where it names other parameters; `None` for a number.
+    pub rule: Option<String>,
+    /// Whether the value follows the supply: a default that names `vsup`, or
+    /// a parameter whose value follows it.
+    pub follows_supply: bool,
+}
+
+/// The declaration of the shipped module `module` under `signature`.
+fn declaration(module: &str, signature: BuiltinSignature) -> Option<&'static str> {
+    let modules: &[(&str, &str)] = match signature {
+        BuiltinSignature::Full => &BUILTIN_CONNECT_MODULES,
+        BuiltinSignature::Absolute => &ABSOLUTE_BUILTIN_CONNECT_MODULES,
+        BuiltinSignature::Legacy => &LEGACY_BUILTIN_CONNECT_MODULES,
+    };
+    modules
+        .iter()
+        .chain(match signature {
+            BuiltinSignature::Full => BUILTIN_REAL_CONNECT_MODULES.iter(),
+            _ => [].iter(),
+        })
+        .find(|(name, _)| *name == module)
+        .map(|(_, text)| *text)
+}
+
+/// The parameter declarations of `text`'s one connect module.
+fn parameter_declarations(text: &str) -> Option<Vec<crate::ast::ParameterDecl>> {
+    let tokens = crate::lexer::Lexer::new(text, crate::source::SourceId::new(0))
+        .collect_tokens()
+        .ok()?;
+    crate::parser::Parser::new(&tokens)
+        .parse()
+        .ok()?
+        .items
+        .into_iter()
+        .find_map(|item| match item {
+            crate::ast::Item::ConnectModule(module) => Some(module.parameters),
+            _ => None,
+        })
+}
+
+/// The names of the parameters the shipped module `module` declares under
+/// `signature`, in declaration order; `None` for a module the library does
+/// not ship under it.
+pub fn declared_parameter_names(
+    module: &str,
+    signature: BuiltinSignature,
+) -> Option<Vec<smol_str::SmolStr>> {
+    let declarations = parameter_declarations(declaration(module, signature)?)?;
+    Some(
+        declarations
+            .into_iter()
+            .map(|parameter| parameter.name)
+            .collect(),
+    )
+}
+
+/// Every parameter of the shipped module `module`'s declaration under
+/// `signature`, in declaration order: the value `given` names, else the
+/// declared default, evaluated over the parameters before it with `vsup` at
+/// `supply`. `vsup` is the supply, so it is `supply` whatever `given` says.
+///
+/// The declaration is the one statement of the module's defaults, so a
+/// converter the library delegates to converts at what it says, and the
+/// record of the converter quotes it.
+pub fn resolve_declared_parameters(
+    module: &str,
+    signature: BuiltinSignature,
+    supply: f64,
+    given: &[(&str, f64)],
+) -> Result<Vec<DeclaredParameter>, String> {
+    let text = declaration(module, signature)
+        .ok_or_else(|| format!("the library ships no '{module}' with that signature"))?;
+    let declarations = parameter_declarations(text)
+        .ok_or_else(|| format!("the shipped declaration of '{module}' does not parse"))?;
+    let mut resolved: Vec<DeclaredParameter> = Vec::with_capacity(declarations.len());
+    for parameter in declarations {
+        let default = parameter.default.as_ref().ok_or_else(|| {
+            format!(
+                "the shipped declaration of '{module}' gives '{}' no default",
+                parameter.name
+            )
+        })?;
+        let mut names = Vec::new();
+        named_parameters(default, &mut names);
+        names.retain(|name| name != "inf");
+        let declared = |name: &str| resolved.iter().find(|earlier| earlier.name == name);
+        if let Some(missing) = names.iter().find(|name| declared(name).is_none()) {
+            return Err(format!(
+                "the shipped declaration of '{module}' defaults '{}' to '{missing}', which it \
+                 does not declare before it",
+                parameter.name
+            ));
+        }
+        let is_supply = parameter.name == "vsup";
+        let stated = given
+            .iter()
+            .find(|(name, _)| !is_supply && parameter.name == *name)
+            .map(|(_, value)| *value);
+        let value = match stated {
+            _ if is_supply => supply,
+            Some(value) => value,
+            None => evaluate(default, &|name| declared(name).map(|earlier| earlier.value))
+                .ok_or_else(|| {
+                    format!(
+                        "the shipped declaration of '{module}' gives '{}' a default this \
+                         library cannot evaluate",
+                        parameter.name
+                    )
+                })?,
+        };
+        let follows_supply = is_supply
+            || (stated.is_none()
+                && names
+                    .iter()
+                    .any(|name| declared(name).is_some_and(|earlier| earlier.follows_supply)));
+        let rule = (!names.is_empty()).then(|| {
+            let span = default.span();
+            text.get(span.start as usize..span.end as usize)
+                .unwrap_or_default()
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+        });
+        resolved.push(DeclaredParameter {
+            name: parameter.name,
+            value,
+            given: stated.is_some(),
+            rule,
+            follows_supply,
+        });
+    }
+    Ok(resolved)
+}
+
+/// The identifiers `expression` reads, in order.
+fn named_parameters(expression: &crate::ast::Expression, names: &mut Vec<smol_str::SmolStr>) {
+    use crate::ast::Expression;
+    match expression {
+        Expression::Identifier(identifier) => {
+            if !names.contains(&identifier.name) {
+                names.push(identifier.name.clone());
+            }
+        }
+        Expression::Binary(binary) => {
+            named_parameters(&binary.left, names);
+            named_parameters(&binary.right, names);
+        }
+        Expression::Unary(unary) => named_parameters(&unary.operand, names),
+        Expression::Call(call) => {
+            for argument in &call.args {
+                named_parameters(argument, names);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The value of a declared default: numbers, `inf`, the parameters before
+/// it, the four arithmetic operators, negation, and `min` and `max`, which is
+/// every form the shipped declarations write. `None` for anything else.
+fn evaluate(
+    expression: &crate::ast::Expression,
+    parameter: &dyn Fn(&str) -> Option<f64>,
+) -> Option<f64> {
+    use crate::ast::{BinaryOp, Expression, UnaryOp};
+    match expression {
+        Expression::Number(number) => Some(number.value),
+        Expression::Identifier(identifier) if identifier.name == "inf" => Some(f64::INFINITY),
+        Expression::Identifier(identifier) => parameter(&identifier.name),
+        Expression::Unary(unary) => {
+            let operand = evaluate(&unary.operand, parameter)?;
+            match unary.op {
+                UnaryOp::Neg => Some(-operand),
+                UnaryOp::Pos | UnaryOp::ToReal => Some(operand),
+                _ => None,
+            }
+        }
+        Expression::Binary(binary) => {
+            let left = evaluate(&binary.left, parameter)?;
+            let right = evaluate(&binary.right, parameter)?;
+            match binary.op {
+                BinaryOp::Add => Some(left + right),
+                BinaryOp::Sub => Some(left - right),
+                BinaryOp::Mul => Some(left * right),
+                BinaryOp::Div => Some(left / right),
+                _ => None,
+            }
+        }
+        Expression::Call(call) if call.args.len() == 2 => {
+            let left = evaluate(&call.args[0], parameter)?;
+            let right = evaluate(&call.args[1], parameter)?;
+            match call.name.as_str() {
+                "min" => Some(left.min(right)),
+                "max" => Some(left.max(right)),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
 }
 
 /// The first-shipped full signatures, which still delegate.

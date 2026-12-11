@@ -1,8 +1,5 @@
-//! The engine's half of the delegation contract.
-//!
-//! The other half is `rspice_veriloga::connect::library`'s parameter pin. The
-//! two exist so that a rename on either side fails a test rather than
-//! producing a bridge with a threshold nobody asked for.
+//! The engine's half of the delegation: selection, and the converter law it
+//! reads from the shipped declarations.
 
 use super::*;
 use rspice_veriloga::VerilogACompiler;
@@ -93,57 +90,47 @@ fn delegated(kind: Kind, source: &str, vcc: crate::Value) -> Vec<(String, crate:
         .model_parameters()
 }
 
-/// With no section 7.7.3 override the converter takes the shipped
-/// declaration's defaults, the levels derived from the deck's supply.
+/// The built-in converters take their defaults from the shipped declarations
+/// and from nowhere else. A converter no connect rule reaches records every
+/// parameter its declaration states, at the value the declaration gives it
+/// with the deck's supply, as the built-in rule set's, quoting the
+/// declaration's own rule for a default that names other parameters.
 #[test]
-fn an_unparameterized_connect_module_stamps_the_declarations_defaults() {
-    let source = builtin_connect_library_source();
-    let vcc = 3.3;
-    let half = vcc / 2.0;
-    let named = |values: &[(&str, f64)]| -> Vec<(String, f64)> {
-        values
-            .iter()
-            .map(|(name, value)| (name.to_string(), *value))
-            .collect()
-    };
-    assert_eq!(
-        delegated(Kind::Adc, &source, vcc),
-        named(&[
-            ("vsupmin", 0.0),
-            ("vthi", half),
-            ("vtlo", half),
-            ("tdrise", 0.0),
-            ("tdfall", 0.0),
-        ])
-    );
-    assert_eq!(
-        delegated(Kind::Dac, &source, vcc),
-        named(&[
-            ("vsupmin", 0.0),
-            ("vlo", 0.0),
-            ("vhi", vcc),
-            ("rlo", 20.0),
-            ("rhi", 20.0),
-            ("rpull", 10e3),
-            ("rweak", 100e3),
-            ("trise", 0.0),
-            ("tfall", 0.0),
-            ("tdelay", 0.0),
-        ])
-    );
-}
-
-/// A default the converter derives from other parameters (`vx`, `vz`, `rx`,
-/// `rsup`) is left to it: stamping one would be a second statement of what
-/// the midpoint, or the stiffest strong drive, is.
-#[test]
-fn derived_defaults_are_left_to_the_converter() {
-    let stamped = delegated(Kind::Dac, &builtin_connect_library_source(), 5.0);
-    for derived in ["vx", "vz", "rx", "rsup"] {
-        assert!(
-            !stamped.iter().any(|(name, _)| name == derived),
-            "{derived} must be derived, not restated: {stamped:?}"
-        );
+fn the_rule_sets_defaults_are_the_shipped_declarations() {
+    use rspice_veriloga::connect::library::{BuiltinSignature, resolve_declared_parameters};
+    let vcc = 5.0;
+    for (kind, module) in [
+        (Kind::Adc, "a2d"),
+        (Kind::Dac, "d2a"),
+        (Kind::Bidi, "bidir"),
+    ] {
+        let law = ConverterLaw::resolve(
+            kind,
+            None,
+            ConverterSupply::new(vcc, None, ParameterSource::Default(vcc)),
+        )
+        .unwrap_or_else(|error| panic!("{module} resolves: {error}"));
+        let declared: Vec<_> =
+            resolve_declared_parameters(module, BuiltinSignature::Full, vcc, &[])
+                .expect("the declaration resolves")
+                .into_iter()
+                .filter(|parameter| parameter.name != "vsup")
+                .map(|parameter| (parameter.name.to_string(), parameter.value, parameter.rule))
+                .collect();
+        let recorded: Vec<_> = law
+            .record()
+            .into_iter()
+            .map(|parameter| {
+                assert_eq!(
+                    parameter.source,
+                    ParameterSource::RuleSet(crate::circuit::BUILTIN_RULE_SET.into()),
+                    "{module} {}",
+                    parameter.name
+                );
+                (parameter.name, parameter.value, parameter.rule)
+            })
+            .collect();
+        assert_eq!(recorded, declared, "{module}");
     }
 }
 

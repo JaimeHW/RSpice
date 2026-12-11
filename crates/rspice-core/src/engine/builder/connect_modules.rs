@@ -418,7 +418,7 @@ pub(super) fn converter_law(
             })?;
             (Some(selected), signature)
         }
-        None => (None, BuiltinSignature::Legacy),
+        None => (None, BuiltinSignature::Full),
     };
     ConverterLaw::resolve(
         kind,

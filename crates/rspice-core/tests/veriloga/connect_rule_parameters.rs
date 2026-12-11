@@ -289,7 +289,10 @@ fn a_statement_beats_the_module_default_which_beats_the_rule_set() {
         assert!(d2a.contains(fragment), "{fragment:?} in {d2a}");
     }
     let a2d = record_of(&lines, "a2d");
-    assert!(a2d.contains("vthi=1.65 V (module default vsup/2)"), "{a2d}");
+    assert!(
+        a2d.contains("vthi=1.65 V (module default fthi * vsup)"),
+        "{a2d}"
+    );
     assert!(a2d.contains("txdel=inf (module default)"), "{a2d}");
 
     // A legacy copy declares only a supply and the edge times; everything
@@ -615,7 +618,7 @@ fn a_live_bidirectional_port_tracks_its_supply() {
         "{bidir}"
     );
     assert!(
-        bidir.contains("vthi=1.65 V (module default vsup/2, tracks)"),
+        bidir.contains("vthi=1.65 V (module default fthi * vsup, tracks)"),
         "{bidir}"
     );
 
@@ -834,7 +837,7 @@ fn c9_live_records_the_statement_binding_vdd_live() {
             assert_eq!((tdrise.value, tdrise.tracks), (0.0, false));
             let vthi = parameter(record, "vthi");
             assert_eq!((vthi.value, vthi.tracks), (1.65, true));
-            assert_eq!(vthi.rule.as_deref(), Some("vsup/2"));
+            assert_eq!(vthi.rule.as_deref(), Some("fthi * vsup"));
         } else {
             let vhi = parameter(record, "vhi");
             assert_eq!((vhi.value, vhi.tracks), (3.3, true));

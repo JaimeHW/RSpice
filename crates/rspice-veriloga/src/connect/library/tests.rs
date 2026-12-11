@@ -250,111 +250,54 @@ endmodule
 // The delegation contract
 // ---------------------------------------------------------------------------
 
-/// The parameter names and folded defaults the engine's delegation reads.
-///
-/// This is the front end's half of a contract whose other half is pinned in
-/// `rspice-core`. Renaming a parameter here, or changing what it folds to,
-/// without moving that pin is the exact drift two independent transcriptions
-/// of one bridge semantics produced once already.
-///
-/// The count is asserted too: a parameter added here that the delegation does
-/// not read would be a knob a deck can set and nothing can hear.
+/// The declaration's defaults resolve as it writes them: each default over
+/// the parameters before it with `vsup` at the supply given, a value the
+/// statement gives in place of the default, and a default that names the
+/// supply, or a parameter that follows it, following it too.
 #[test]
-fn the_delegated_parameters_are_named_and_defaulted_as_the_engine_reads_them() {
-    /// A default that names another parameter, which does not fold.
-    const DEPENDENT: f64 = f64::NAN;
-    const A2D_FULL: &[(&str, f64)] = &[
-        ("vsup", 3.3),
-        ("vsupmin", 0.0),
-        ("fthi", 0.5),
-        ("ftlo", 0.5),
-        ("vthi", DEPENDENT),
-        ("vtlo", DEPENDENT),
-        ("txdel", f64::INFINITY),
-        ("tdrise", 0.0),
-        ("tdfall", 0.0),
-    ];
-    const D2A_FULL: &[(&str, f64)] = &[
-        ("vsup", 3.3),
-        ("vsupmin", 0.0),
-        ("vlo", 0.0),
-        ("vhi", DEPENDENT),
-        ("vx", DEPENDENT),
-        ("vz", DEPENDENT),
-        ("rlo", 20.0),
-        ("rhi", 20.0),
-        ("rx", DEPENDENT),
-        ("rz", f64::INFINITY),
-        ("rsup", DEPENDENT),
-        ("rpull", 10e3),
-        ("rweak", 100e3),
-        ("trise", 0.0),
-        ("tfall", 0.0),
-        ("tdelay", 0.0),
-    ];
-    let bidir_full: Vec<(&str, f64)> = A2D_FULL
-        .iter()
-        .chain(D2A_FULL.iter().skip(2))
-        .copied()
-        .collect();
-    let expected: [(&str, &str, &[(&str, f64)]); 6] = [
-        ("a2d", A2D, A2D_FULL),
-        ("d2a", D2A, D2A_FULL),
-        ("bidir", BIDIR, &bidir_full),
-        (
-            "a2d",
-            LEGACY_BUILTIN_CONNECT_MODULES[0].1,
-            &[("vsup", 3.3), ("tdrise", 1e-9), ("tdfall", 1e-9)],
-        ),
-        (
-            "d2a",
-            LEGACY_BUILTIN_CONNECT_MODULES[1].1,
-            &[("vsup", 3.3), ("trise", 1e-9), ("tfall", 1e-9)],
-        ),
-        (
-            "bidir",
-            LEGACY_BUILTIN_CONNECT_MODULES[2].1,
-            &[("vsup", 3.3), ("trise", 1e-9), ("tfall", 1e-9)],
-        ),
-    ];
+fn the_declared_defaults_resolve_over_the_supply() {
+    let value = |parameters: &[DeclaredParameter], name: &str| {
+        parameters
+            .iter()
+            .find(|parameter| parameter.name == name)
+            .unwrap_or_else(|| panic!("{name} is declared"))
+            .clone()
+    };
+    let d2a = resolve_declared_parameters("d2a", BuiltinSignature::Full, 1.8, &[("vsup", 9.0)])
+        .expect("d2a resolves");
+    let (vsup, vlo, vhi, vx) = (
+        value(&d2a, "vsup"),
+        value(&d2a, "vlo"),
+        value(&d2a, "vhi"),
+        value(&d2a, "vx"),
+    );
+    assert_eq!(
+        vsup.value, 1.8,
+        "vsup is the supply given, whatever the statement says"
+    );
+    assert_eq!((vhi.value, vhi.follows_supply), (1.8, true));
+    assert_eq!(vhi.rule.as_deref(), Some("vsup"));
+    assert_eq!(vx.value, (vlo.value + vhi.value) / 2.0);
+    assert!(vx.follows_supply && !vlo.follows_supply);
+    assert_eq!(vx.rule.as_deref(), Some("(vlo + vhi) / 2"));
+    assert_eq!(vlo.rule, None, "a number is no rule");
 
-    for (name, source, parameters) in expected {
-        let file = parse(&as_plain_module(source));
-        let mut analyzer = crate::semantic::SemanticAnalyzer::new();
-        let analyzed = analyzer
-            .analyze(&file)
-            .unwrap_or_else(|error| panic!("{name} analyzes: {error:?}"));
-        let module = analyzed
-            .modules
-            .get(name)
-            .unwrap_or_else(|| panic!("{name} is analyzed"));
-        assert_eq!(
-            module.parameters.len(),
-            parameters.len(),
-            "{name} declares exactly the delegated parameters"
-        );
-        for (parameter_name, value) in parameters {
-            let parameter = module
-                .parameters
-                .iter()
-                .find(|parameter| parameter.name == *parameter_name)
-                .unwrap_or_else(|| panic!("{name} declares {parameter_name}"));
-            if value.is_nan() {
-                assert!(
-                    parameter.default.is_none() && parameter.default_expr.is_some(),
-                    "{name} parameter {parameter_name} defaults to an expression"
-                );
-                continue;
-            }
-            let default = parameter
-                .default
-                .unwrap_or_else(|| panic!("{name} folds {parameter_name} to a constant"));
-            assert!(
-                default == *value || (default - value).abs() <= 1e-12,
-                "{name} parameter {parameter_name} defaults to {default}, expected {value}"
-            );
-        }
-    }
+    let given = resolve_declared_parameters("d2a", BuiltinSignature::Full, 1.8, &[("vhi", 1.2)])
+        .expect("d2a resolves");
+    let (vhi, vx) = (value(&given, "vhi"), value(&given, "vx"));
+    assert!(vhi.given && !vhi.follows_supply && vhi.value == 1.2);
+    assert!(!vx.follows_supply && vx.value == 0.6, "{vx:?}");
+
+    let a2d =
+        resolve_declared_parameters("a2d", BuiltinSignature::Full, 3.0, &[]).expect("a2d resolves");
+    let (fthi, vthi) = (value(&a2d, "fthi"), value(&a2d, "vthi"));
+    assert_eq!(vthi.value, fthi.value * 3.0);
+    assert_eq!(
+        declared_parameter_names("d2a", BuiltinSignature::Legacy)
+            .expect("legacy d2a")
+            .len(),
+        3
+    );
 }
 
 /// A verbatim copy of either signature delegates, and says which; a copy
