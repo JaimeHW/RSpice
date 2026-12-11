@@ -7,6 +7,8 @@
 #[cfg(not(target_arch = "wasm32"))]
 mod browser_path;
 mod commands;
+#[cfg(not(target_arch = "wasm32"))]
+mod gf180_kit;
 mod model_files;
 mod moved_project;
 mod studio;
