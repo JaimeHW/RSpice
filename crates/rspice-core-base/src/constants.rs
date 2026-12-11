@@ -300,7 +300,9 @@ mod tests {
 
     /// Each dialect reads its oracle's pair, and each pair's k/q is the one
     /// that oracle's diode drop gives (IS=1e-14, N=1, 1 mA, TNOM=TEMP at
-    /// -40, 27 and 127 C), to the ten digits the drop resolves.
+    /// -40, 27 and 127 C). The GMIN beside the junction moves the drop by
+    /// about 3e-11 of k/q, so the pairs are told apart to 1e-10; the nearest
+    /// two, CODATA 2018 and 2014, differ by 3.4e-7.
     #[test]
     fn each_dialect_reads_the_pair_its_oracle_measures() {
         assert_eq!(
@@ -321,7 +323,7 @@ mod tests {
             (PhysicalConstants::XYCE_7_10, 8.6170869178e-5),
         ] {
             let k_over_q = constants.thermal_voltage_per_kelvin;
-            assert!((k_over_q / measured - 1.0).abs() < 2e-11, "{k_over_q:e}");
+            assert!((k_over_q / measured - 1.0).abs() < 1e-10, "{k_over_q:e}");
         }
         assert_eq!(
             PhysicalConstants::CODATA_2018.thermal_voltage(TEMP_REFERENCE),
