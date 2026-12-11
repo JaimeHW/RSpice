@@ -1210,7 +1210,13 @@ fn render_property_field(
     let mut editor_id = None;
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
-        let browse_button = rspice_ui_kit::widgets::Button::new("Browse");
+        // A model is chosen among those that fit, as the inspector's Model
+        // row chooses one; a data file is browsed for.
+        let browse_button = rspice_ui_kit::widgets::Button::new(if picks_data_file {
+            "Browse"
+        } else {
+            "Choose\u{2026}"
+        });
         // The button as it will be drawn, measured. A 58-point allowance for
         // it was eight short, so the row ran past the column's edge and every
         // grid after it was laid out that much wider than the ones above.

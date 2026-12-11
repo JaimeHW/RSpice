@@ -190,7 +190,7 @@ impl ComponentPropertyServices for ComponentDialogServices<'_> {
 }
 
 /// Open Choose model… for the instance `draft` edits, as the editor's
-/// Browse beside a model's name does: speaking to the designator the draft
+/// Choose… beside a model's name does: speaking to the designator the draft
 /// holds, so a rename typed first is the name it speaks to.
 fn open_choose_model(
     choose_model: &mut ChooseModelState,
