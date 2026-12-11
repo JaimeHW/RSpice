@@ -132,6 +132,7 @@ pub fn show(ui: &mut Ui, availability: InstrumentAvailability, host: &mut impl W
         if let Some(gesture) = view_tools(ui, &strip_phrase(&*host), None) {
             host.request(InstrumentAction::View(gesture));
         }
+        ui.add_space(VIEW_GROUP_AIR);
         // The collapsed readout's numbers ride the bar's right edge, where
         // the strip that owns them would otherwise be.
         if let Some(readout) = host.inline_cursor_readout() {
@@ -307,6 +308,9 @@ const LOG_X_NAME: &str = "Logarithmic X axis";
 
 /// The gap between two controls of the bar.
 const CONTROL_GAP: f32 = 4.0;
+/// The air the bar keeps before its view group, so the controls that stand
+/// from its left never run up against it on a narrow bar.
+pub(super) const VIEW_GROUP_AIR: f32 = 8.0;
 /// The width a separator takes, its gap included.
 const SEPARATOR_WIDTH: f32 = 7.0 + CONTROL_GAP;
 /// The control the bar folds the controls it has no room for behind.

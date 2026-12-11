@@ -495,6 +495,7 @@ pub fn show(
                 if let Some(gesture) = super::instrument::plot_view_tools(ui) {
                     host.view_gesture(gesture);
                 }
+                ui.add_space(super::instrument::VIEW_GROUP_AIR);
             }
             let remaining = ui.available_size();
             ui.allocate_ui_with_layout(
