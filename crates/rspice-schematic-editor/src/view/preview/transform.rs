@@ -13,7 +13,7 @@ use super::super::{
 };
 use super::PreviewView;
 use crate::{session::visibility::SchematicParameterLabelVisibility, symbols::SymbolLibrary};
-use egui::{Painter, Rect, Response, Stroke, Vec2};
+use egui::{Painter, Response};
 use rspice_design::schematic::{
     array::SchematicArrayPreview,
     bus::{Bus, BusTap},
@@ -25,7 +25,11 @@ use rspice_design::schematic::{
     wire::Wire,
 };
 use rspice_design_model::design_management::SheetTextVariables;
-use rspice_ui_kit::{palette::Palette, tokens::Tokens};
+use rspice_ui_kit::{
+    palette::Palette,
+    tokens::Tokens,
+    widgets::{PointerNoteTone, paint_pointer_note},
+};
 use std::collections::HashMap;
 
 pub struct TransformPreviewStyle<'a> {
@@ -233,54 +237,24 @@ fn draw_changed_documentation_shapes(
     }
 }
 
+/// Paint a move's readout, or why it is refused, beside the pointer in the
+/// kit's pointer note.
 pub fn draw_transform_feedback(
     painter: &Painter,
     response: &Response,
     valid: bool,
     detail: String,
 ) {
-    let palette = Tokens::get(painter.ctx()).color;
-    let color = if valid { palette.ok } else { palette.err };
-    let clip = painter.clip_rect();
-    // Wide enough that a distance read in both units on an inch sheet, with
-    // the mode beside it, stays one line.
-    let tooltip_width = (clip.width() * 0.7).clamp(80.0, 420.0);
-    let galley = painter.layout(detail, feedback_font(), color, tooltip_width);
-    let requested = response
+    let anchor = response
         .hover_pos()
         .or_else(|| response.interact_pointer_pos())
-        .unwrap_or_else(|| clip.center())
-        + Vec2::new(12.0, 12.0);
-    let background_size = galley.size() + Vec2::splat(10.0);
-    let inset = clip.shrink(4.0);
-    let background_min = egui::pos2(
-        (requested.x - 5.0).clamp(
-            inset.left(),
-            (inset.right() - background_size.x).max(inset.left()),
-        ),
-        (requested.y - 5.0).clamp(
-            inset.top(),
-            (inset.bottom() - background_size.y).max(inset.top()),
-        ),
-    );
-    let background = Rect::from_min_size(background_min, background_size);
-    let position = background.min + Vec2::splat(5.0);
-    painter.rect_filled(background, 5.0, palette.bg_inset.gamma_multiply(0.96));
-    painter.rect_stroke(
-        background,
-        5.0,
-        Stroke::new(1.0, color.gamma_multiply(0.75)),
-        egui::StrokeKind::Inside,
-    );
-    painter.galley(position, galley, color);
-}
-
-/// The face [`draw_transform_feedback`] letters its readout in.
-fn feedback_font() -> egui::FontId {
-    rspice_ui_kit::theme::mono(
-        rspice_ui_kit::tokens::FS_0,
-        rspice_ui_kit::theme::FontWeight::Medium,
-    )
+        .unwrap_or_else(|| painter.clip_rect().center());
+    let tone = if valid {
+        PointerNoteTone::Accepted
+    } else {
+        PointerNoteTone::Refused
+    };
+    paint_pointer_note(painter, anchor, detail, tone);
 }
 
 #[cfg(test)]
@@ -298,7 +272,7 @@ mod tests {
                 .show(ui, |ui| {
                     ui.label(
                         egui::RichText::new(text)
-                            .font(feedback_font())
+                            .font(rspice_ui_kit::widgets::pointer_note_font())
                             .color(egui::Color32::WHITE),
                     );
                 });

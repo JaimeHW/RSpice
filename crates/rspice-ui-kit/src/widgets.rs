@@ -77,6 +77,7 @@ mod page_bar;
 #[cfg(all(any(test, feature = "test-support"), not(target_arch = "wasm32")))]
 pub mod painted_runs;
 mod pane;
+mod pointer_note;
 mod searchable_select;
 mod segmented;
 mod select;
@@ -139,6 +140,7 @@ pub use pane::{
     PANE_FOOTER_H, PANE_HEADER_H, PANE_INSET, PANE_RAIL_W, PaneSide, pane_footer,
     pane_footer_inset, pane_header, pane_header_height, pane_header_inset, two_pane,
 };
+pub use pointer_note::{PointerNoteTone, PointerRefusal, paint_pointer_note, pointer_note_font};
 pub use searchable_select::{SelectGroup, searchable_select};
 pub use segmented::{
     SegmentedWidth, segmented, segmented_fitted_width, segmented_natural_width, segmented_where,
