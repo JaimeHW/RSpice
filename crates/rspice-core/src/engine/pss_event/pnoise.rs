@@ -69,7 +69,7 @@ use super::pac::{
     LinearPeriod, RESPONSES_PER_BLOCK, SMALL_SIGNAL_MESH_UNCERTIFIED, hertz, input_excitation,
     output_selection, probe_frequencies, reproduce_boundary, seconds, small_signal_refusal,
 };
-use super::{EVENT_CARRIER, boundary};
+use super::{EVENT_CARRIER, MeshFailure, boundary, halvings, three_figures};
 use crate::abort_signal::AbortSignal;
 use crate::analysis::noise::{NoiseInputQuantity, NoiseSourceType};
 use crate::analysis::pnoise::{PeriodicNoiseEdge, PeriodicNoiseEdgeDirection};
@@ -1257,23 +1257,29 @@ impl Engine {
                         worst = (value, offset);
                     }
                 }
-                let refine = match convergence.judge(worst.0) {
+                let failure = match convergence.judge(worst.0) {
                     MeshVerdict::Converged { .. } => return Ok(Some((fine, fine_totals[0]))),
                     MeshVerdict::Refine { needed } => {
-                        orbit.mesh_resolves(refinements + needed.unwrap_or(1))
+                        if orbit.mesh_resolves(refinements + needed.unwrap_or(1)) {
+                            None
+                        } else {
+                            Some(MeshFailure::TooFine)
+                        }
                     }
-                    MeshVerdict::Stalled { .. } => false,
+                    MeshVerdict::Stalled { .. } => Some(MeshFailure::Stalled),
                 };
-                if !refine {
+                if let Some(failure) = failure {
                     return Err(refusal(
                         SMALL_SIGNAL_MESH_UNCERTIFIED,
                         format!(
-                            "PNOISE's answer did not settle: with every time step halved \
-                             {refinements} times, the noise at an offset of {} still changed by \
-                             {:.1} times its tolerance. Tighten the relative tolerance (reltol), \
-                             then run the PSS and this PNOISE again.",
+                            "PNOISE's answer did not settle: with every time step halved {}, the \
+                             noise at an offset of {} still changed by {} times its tolerance, \
+                             {}. {}, then run the PSS and this PNOISE again.",
+                            halvings(refinements),
                             hertz(worst.1),
-                            worst.0
+                            three_figures(worst.0),
+                            failure.why(),
+                            failure.remedy()
                         ),
                         None,
                     ));
