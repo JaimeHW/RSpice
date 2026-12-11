@@ -58,15 +58,18 @@
 //!   and a source on a device's private noise nodes are refused by name, and
 //!   so is edge or delay sampling on the theta steps.
 //! - **Certification.** The sweep's endpoints and middle are recomputed on
-//!   the bisected mesh and must agree within the run's relative voltage
-//!   tolerance, applied to the noise amplitude.
+//!   each bisection of the mesh, and how far two meshes' noise amplitudes
+//!   differ, in the run's relative voltage tolerance, is judged by the
+//!   orbit's own Richardson rule ([`super::certify::MeshConvergence`]), as
+//!   PAC's response is.
 
+use super::certify::{MeshConvergence, MeshVerdict};
 use super::forced::{ForcedPeriod, Functional};
 use super::pac::{
     LinearPeriod, RESPONSES_PER_BLOCK, SMALL_SIGNAL_MESH_UNCERTIFIED, input_excitation,
     output_selection, probe_frequencies, reproduce_boundary, small_signal_refusal,
 };
-use super::{EVENT_CARRIER, MESH_REFINEMENTS, boundary};
+use super::{EVENT_CARRIER, boundary};
 use crate::abort_signal::AbortSignal;
 use crate::analysis::noise::{NoiseInputQuantity, NoiseSourceType};
 use crate::analysis::pnoise::{PeriodicNoiseEdge, PeriodicNoiseEdgeDirection};
@@ -1171,6 +1174,7 @@ impl Engine {
             };
             let mut coarse_totals = totals(&coarse, &probes)?;
             let mut refinements = 1;
+            let mut convergence = MeshConvergence::default();
             loop {
                 refinements += 1;
                 let fine_mesh = boundary::bisect(&coarse_mesh, start.time);
@@ -1186,10 +1190,14 @@ impl Engine {
                         worst = (value, offset);
                     }
                 }
-                if worst.0 <= 1.0 {
-                    return Ok(Some((fine, fine_totals[0])));
-                }
-                if refinements > MESH_REFINEMENTS {
+                let refine = match convergence.judge(worst.0) {
+                    MeshVerdict::Converged { .. } => return Ok(Some((fine, fine_totals[0]))),
+                    MeshVerdict::Refine { needed } => {
+                        orbit.mesh_resolves(refinements + needed.unwrap_or(1))
+                    }
+                    MeshVerdict::Stalled { .. } => false,
+                };
+                if !refine {
                     return Err(refusal(
                         SMALL_SIGNAL_MESH_UNCERTIFIED,
                         format!(

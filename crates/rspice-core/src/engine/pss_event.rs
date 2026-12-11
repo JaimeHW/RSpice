@@ -71,10 +71,6 @@ pub(in crate::engine) const EVENT_BASIS_PREFIX: &str = "event:";
 /// How many instants of the last stabilization period are offered as the
 /// boundary.
 const BOUNDARY_CANDIDATES: usize = 16;
-/// How many times PNOISE bisects its mesh before a noise that keeps moving
-/// with it is refused. The orbit and PAC bisect by Richardson's rule
-/// ([`certify::MeshConvergence`]) instead.
-const MESH_REFINEMENTS: usize = 3;
 /// How many periods the outer iteration advances the discrete state before
 /// it refuses an orbit whose discrete state does not come back.
 const DISCRETE_ITERATIONS: usize = 8;
