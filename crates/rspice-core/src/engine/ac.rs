@@ -2327,14 +2327,16 @@ impl Engine {
             let d1_vds = vdmos.d1_charge_branch_voltage_at(op_voltages);
             let (_, cd1) = vdmos.d1_charge_and_capacitance_at(d1_vds);
 
+            // The gate capacitances hang from the internal gate behind RG.
+            let gate = vdmos.gate_prime();
             if cgs.is_finite() && cgs > 0.0 {
-                Self::stamp_imag_two_terminal(matrix, vdmos.gate, source, omega * cgs);
+                Self::stamp_imag_two_terminal(matrix, gate, source, omega * cgs);
             }
             if cgd.is_finite() && cgd > 0.0 {
-                Self::stamp_imag_two_terminal(matrix, vdmos.gate, drain, omega * cgd);
+                Self::stamp_imag_two_terminal(matrix, gate, drain, omega * cgd);
             }
             if cgb.is_finite() && cgb > 0.0 {
-                Self::stamp_imag_two_terminal(matrix, vdmos.gate, vdmos.bulk, omega * cgb);
+                Self::stamp_imag_two_terminal(matrix, gate, vdmos.bulk, omega * cgb);
             }
             if cds.is_finite() && cds > 0.0 {
                 Self::stamp_imag_two_terminal(matrix, drain, source, omega * cds);

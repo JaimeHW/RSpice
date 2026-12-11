@@ -105,7 +105,7 @@ impl Engine {
 
     /// Seed each VDMOS's private nodes from the terminals they hang from.
     ///
-    /// The device stamps its own series drain, source and body-diode
+    /// The device stamps its own series drain, source, gate and body-diode
     /// resistors, so the linear presolve sees those nodes connected to
     /// nothing and leaves them at 0 V while their terminals stand at the
     /// supply. No current flows through a resistor before Newton has
@@ -141,6 +141,9 @@ impl Engine {
             }
             for node in [vdmos.source_int, vdmos.d1_prime].into_iter().flatten() {
                 set_voltage(guess, node, vdmos.source);
+            }
+            if let Some(node) = vdmos.gate_int {
+                set_voltage(guess, node, vdmos.gate);
             }
         }
     }

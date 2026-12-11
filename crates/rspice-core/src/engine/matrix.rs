@@ -341,7 +341,8 @@ impl Engine {
         }
 
         // Native VDMOS stamps external drain/source, optional internal
-        // drain/source nodes, and transconductance columns from the gate.
+        // drain/source/gate nodes, and transconductance columns from the
+        // gate.
         for vdmos in &circuit.vdmoses.devices {
             let d = vdmos.drain;
             let g = vdmos.gate;
@@ -351,8 +352,9 @@ impl Engine {
             let dd = vdmos.drain_drift.unwrap_or(di);
             let si = vdmos.source_int.unwrap_or(s);
             let d1p = vdmos.d1_prime.unwrap_or(s);
-            for &row in &[d, g, s, b, dd, di, si, d1p] {
-                for &col in &[d, g, s, b, dd, di, si, d1p] {
+            let gi = vdmos.gate_prime();
+            for &row in &[d, g, s, b, dd, di, si, d1p, gi] {
+                for &col in &[d, g, s, b, dd, di, si, d1p, gi] {
                     if row > 0 && col > 0 {
                         triplets.push((row - 1, col - 1, 0.0));
                     }

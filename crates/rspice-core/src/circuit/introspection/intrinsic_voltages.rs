@@ -76,7 +76,7 @@ impl CircuitData {
             fet!(
                 &dev.name,
                 dev.drain_int.unwrap_or(dev.drain),
-                dev.gate,
+                dev.gate_prime(),
                 dev.source_int.unwrap_or(dev.source),
                 dev.bulk
             );

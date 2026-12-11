@@ -219,6 +219,7 @@ impl CircuitData {
                     di,
                     d.source_int.unwrap_or(d.source),
                     d.d1_prime.unwrap_or(d.source),
+                    d.gate_prime(),
                 ];
                 (&d.name, nodes, Vec::new())
             }

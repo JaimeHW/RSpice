@@ -215,6 +215,7 @@ impl CircuitData {
                         .unwrap_or_else(|| vdmos.drain_int.unwrap_or(vdmos.drain)),
                     vdmos.drain_int.unwrap_or(vdmos.drain),
                     vdmos.source_int.unwrap_or(vdmos.source),
+                    vdmos.gate_prime(),
                 ],
             );
         }

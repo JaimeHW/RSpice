@@ -2904,3 +2904,146 @@ fn vdmos_solves_with_voltage_limiting_disabled() {
         );
     }
 }
+
+/// The gate-charge and switching benches' N-channel card at gate resistance `rg`.
+fn rg_bench_model(rg: &str) -> String {
+    format!(
+        ".model XFET530 VDMOS(Rg={rg} Vto=3.2 Rd=40m Rs=25m Rb=50m Kp=8 Lambda=0.01 \
+         Cgdmax=1.1n Cgdmin=50p Cgs=700p Cjo=450p Is=10p Vds=100 Qg=26n)"
+    )
+}
+
+/// Where `values` first crosses `level` at or after `after`, interpolated.
+fn first_crossing(time: &[f64], values: &[f64], level: f64, after: f64) -> f64 {
+    (1..values.len())
+        .filter(|&k| time[k] >= after)
+        .find(|&k| {
+            (values[k - 1] - level) * (values[k] - level) <= 0.0 && values[k] != values[k - 1]
+        })
+        .map(|k| {
+            time[k - 1]
+                + (time[k] - time[k - 1]) * (level - values[k - 1]) / (values[k] - values[k - 1])
+        })
+        .unwrap_or_else(|| panic!("the waveform crosses {level} after {after:e}"))
+}
+
+#[test]
+fn rg_drops_the_gate_drive_between_the_terminal_and_the_internal_gate() {
+    // The gate-charge bench: 1 mA into the gate, which RG = 3 Ω carries to
+    // the internal gate. QSPICE (RELTOL=1e-5) at 2 µs: V(g) = 2.60629 V,
+    // V(g) - V(m1#gate) = 3.0000 mV; the same card with RG = 0 reads
+    // 2.60329 V. ngspice-46: 2.60621 V and 2.60321 V. The 80 µV between
+    // the two oracles is there at RG = 0 too; the 3 mV is RG's.
+    for (rg, terminal) in [("3", 2.60629), ("0", 2.60329)] {
+        let deck = format!(
+            "Gate charge n\n{}\n\
+             IG 0 g PULSE(0 1m 0 52n 52n 520u 1.04m)\n\
+             VDD vdd 0 DC 50\nRL vdd d 50\n\
+             DCL g gcl DCLAMP\nVCL gcl 0 DC 10\n.model DCLAMP D(IS=1e-14)\n\
+             .ic V(g)=0\nM1 d g 0 XFET530\n.options reltol=1e-5\n.tran 26n 4u\n.end\n",
+            rg_bench_model(rg)
+        );
+        let netlist = Netlist::parse(&deck).expect("gate-charge deck parses");
+        let result = Engine::new(SimulationConfig::default())
+            .run_tran(&netlist, 4e-6, 26e-9)
+            .expect("gate-charge transient solves");
+        let gate = result.try_voltage_waveform_named("g").expect("V(g)");
+        let at_2us = interpolate(&result.time, gate, 2e-6);
+        assert!(
+            (at_2us - terminal).abs() <= 1.5e-4,
+            "RG={rg}: V(g) at 2 us within 150 uV of QSPICE's {terminal} V, got {at_2us}"
+        );
+        let internal = result.try_voltage_waveform_named("M1.__gint");
+        if rg == "0" {
+            assert!(internal.is_none(), "RG=0 adds no internal gate");
+        } else {
+            let drop = at_2us - interpolate(&result.time, internal.expect("V(M1.__gint)"), 2e-6);
+            assert!(
+                (drop - 3.0e-3).abs() <= 1e-7,
+                "RG=3 drops RG times 1 mA, QSPICE's 3.0000 mV, got {drop:e}"
+            );
+        }
+    }
+}
+
+#[test]
+fn rg_sets_a_vdmos_switching_time_as_qspice_does() {
+    // 0 -> 10 V in 5 ns at 100 ns, through RX into the gate; the drain at
+    // 50 V through 50 Ω. QSPICE (RELTOL=1e-5): peak gate current, delay
+    // from the edge to the drain's 90 %, drain fall 90-10 % and, after the
+    // 3.1 us turn-off edge, drain rise 10-90 %.
+    //   RG=100 RX=1:  95.731 mA, 38.94 ns, 57.04 ns, 104.96 ns
+    //   RG=10  RX=10: 423.602 mA, 10.20 ns, 11.48 ns, 24.93 ns
+    // ngspice-46: 95.733 mA, 38.65, 57.22, 106.04 ns; 423.584 mA, 10.17,
+    // 11.55, 24.84 ns. Without RG the bench switches in 2.92/1.46/16.67 ns.
+    for (rg, rx, peak, delay, fall, rise) in [
+        ("100", 1.0, 95.731e-3, 38.94e-9, 57.04e-9, 104.96e-9),
+        ("10", 10.0, 423.602e-3, 10.20e-9, 11.48e-9, 24.93e-9),
+    ] {
+        let deck = format!(
+            "Rg switching\n{}\n\
+             VG drv 0 PULSE(0 10 100n 5n 5n 3u 6u)\nRX drv g {rx}\n\
+             VDD vdd 0 DC 50\nRL vdd d 50\nM1 d g 0 XFET530\n\
+             .options reltol=1e-5\n.tran 1n 4u\n.end\n",
+            rg_bench_model(rg)
+        );
+        let netlist = Netlist::parse(&deck).expect("switching deck parses");
+        let result = Engine::new(SimulationConfig::default())
+            .run_tran(&netlist, 4e-6, 1e-9)
+            .expect("switching transient solves");
+        let drive = result.try_voltage_waveform_named("drv").expect("V(drv)");
+        let gate = result.try_voltage_waveform_named("g").expect("V(g)");
+        let drain = result.try_voltage_waveform_named("d").expect("V(d)");
+        let got_peak = drive
+            .iter()
+            .zip(gate)
+            .map(|(drive, gate)| (drive - gate) / rx)
+            .fold(f64::MIN, f64::max);
+        let t90 = first_crossing(&result.time, drain, 45.0, 100e-9);
+        let t10 = first_crossing(&result.time, drain, 5.0, 100e-9);
+        let r10 = first_crossing(&result.time, drain, 5.0, 3.1e-6);
+        let r90 = first_crossing(&result.time, drain, 45.0, 3.1e-6);
+        for (label, got, expected, tolerance) in [
+            ("peak gate current", got_peak, peak, 1e-3),
+            ("turn-on delay", t90 - 100e-9, delay, 0.02),
+            ("drain fall", t10 - t90, fall, 0.02),
+            ("drain rise", r90 - r10, rise, 0.02),
+        ] {
+            assert!(
+                (got / expected - 1.0).abs() <= tolerance,
+                "RG={rg} RX={rx}: {label} {got:e} against QSPICE's {expected:e}"
+            );
+        }
+    }
+}
+
+#[test]
+fn rg_is_the_real_part_of_a_vdmos_gate_input_impedance() {
+    // Z = 1/I(VG) with the drain on an ideal 25 V supply, at 1 MHz.
+    // QSPICE and ngspice-46 agree to every printed digit (LTspice 26.1.1
+    // too at RG=3, VG=2):
+    //   RG=3, VG=2 (off): 3.021094 - 207.3013j Ω; VG=5 (on): 3.01917 - 260.42j Ω
+    //   RG=0, VG=2: 0.021094 - 207.3013j Ω (RS and RD's share).
+    for (rg, vg, real, imag) in [
+        ("3", "2", 3.021094, -207.3013),
+        ("3", "5", 3.01917, -260.42),
+        ("0", "2", 0.021094, -207.3013),
+    ] {
+        let deck = format!(
+            "Gate impedance\n{}\nVG g 0 DC {vg} AC 1\nVDD d 0 DC 25\nM1 d g 0 XFET530\n\
+             .ac lin 1 1meg 1meg\n.end\n",
+            rg_bench_model(rg)
+        );
+        let netlist = Netlist::parse(&deck).expect("gate impedance deck parses");
+        let point = Engine::new(SimulationConfig::default())
+            .run_ac(&netlist, &[1.0e6])
+            .expect("gate impedance AC runs")
+            .pop()
+            .expect("one AC point");
+        let z = -1.0 / ac_branch_current_named(&point, "vg");
+        assert!(
+            (z.re - real).abs() <= 2e-5 && (z.im / imag - 1.0).abs() <= 2e-5,
+            "RG={rg} VG={vg}: Z = {z} against QSPICE's {real}{imag:+}j"
+        );
+    }
+}

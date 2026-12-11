@@ -303,8 +303,9 @@ fn without_uic_dot_ic_holds_a_vdmos_gate_off_under_a_high_drain_supply() {
     // drain, which the bias solution must bring up to the supply with the
     // gate held. QSPICE and ngspice-46 run the deck from V(g)=0; QSPICE puts
     // the gate at 3.5325 V when the drain has fallen to half the supply
-    // (ngspice-46: 3.5282 V). Both reach 10 V after 22.150 nC at RELTOL=1e-5
-    // and 22.151 nC at 1e-7. At the default 1e-3 both accept plateau
+    // (ngspice-46: 3.5282 V), 3 mV of it across the card's RG = 3 Ω at the
+    // 1 mA drive (3.5295 V with RG = 0). Both reach 10 V after 22.150 nC at
+    // RELTOL=1e-5 and 22.151 nC at 1e-7. At the default 1e-3 both accept plateau
     // iterates whose stored gate charge runs about 75 pC ahead of the charge
     // the drive delivered, and read 22.077 nC.
     let deck = "\
@@ -347,8 +348,8 @@ M1 d g 0 XFET530
     let (k, f) = crossing(drain, 25.0);
     let plateau = gate[k - 1] + f * (gate[k] - gate[k - 1]);
     assert!(
-        (plateau - 3.5325).abs() <= 0.03,
-        "the Miller plateau sits within 30 mV of QSPICE's 3.5325 V, got {plateau}"
+        (plateau - 3.5325).abs() <= 1e-3,
+        "the Miller plateau sits within 1 mV of QSPICE's 3.5325 V, got {plateau}"
     );
     let (k, f) = crossing(gate, 10.0 - 1e-3);
     let time = result.time[k - 1] + f * (result.time[k] - result.time[k - 1]);

@@ -22,7 +22,7 @@ pub struct VdmosIndices {
     pub rhs_si: Option<usize>,
 }
 
-/// The quantities ngspice's VDMOS noise sources are evaluated from.
+/// The quantities the VDMOS noise sources are evaluated from.
 #[derive(Debug, Clone, Copy)]
 #[doc(hidden)]
 pub struct VdmosNoiseOperatingPoint {
@@ -76,6 +76,8 @@ struct VdmosLinearization {
 /// Internal nodes:
 /// - Di: Internal drain (after Rd)
 /// - Si: Internal source (after Rs)
+/// - Gi: Internal gate (after Rg), which the channel and the gate
+///   capacitances see
 #[derive(Debug, Clone)]
 pub struct Vdmos {
     /// Device instance name
@@ -93,6 +95,7 @@ pub struct Vdmos {
     pub drain_int: Option<NodeId>,
     pub drain_drift: Option<NodeId>,
     pub source_int: Option<NodeId>,
+    pub gate_int: Option<NodeId>,
     pub d1_prime: Option<NodeId>,
 
     //=========================================================================
@@ -400,6 +403,7 @@ impl Vdmos {
             drain_int: None,
             drain_drift: None,
             source_int: None,
+            gate_int: None,
             d1_prime: None,
 
             // Default power MOSFET parameters (typical values)
@@ -616,6 +620,8 @@ impl Vdmos {
             self.cgs0 = 0.0;
             self.cgd0 = 0.0;
             self.cds = 0.0;
+            // Xyce's RG defaults to 0: no gate resistor, no internal gate.
+            self.rg = 0.0;
         } else {
             // A `.model ... VDMOS` card takes its dialect's documented defaults
             // for omitted parameters rather than the convenience values used
@@ -1191,9 +1197,12 @@ impl Vdmos {
                 self.rd /= multiplier;
                 self.rq /= multiplier;
                 self.rs /= multiplier;
-                self.rg /= multiplier;
                 self.d1_rs /= multiplier;
             }
+            // M parallel gates put their RG in parallel in every simulator:
+            // QSPICE and LTspice show RG/M at M=2, ngspice and Xyce divide
+            // it by M (`gateCond = numberParallel/RG`).
+            self.rg /= multiplier;
             self.is *= multiplier;
             self.source_area = source_area * multiplier;
             self.drain_area = drain_area * multiplier;
@@ -1216,6 +1225,26 @@ impl Vdmos {
 
     pub fn set_drain_drift_node(&mut self, drain_drift: NodeId) {
         self.drain_drift = Some(drain_drift);
+    }
+
+    /// Set the internal gate node behind `RG` (called during elaboration
+    /// when the card's RG is positive).
+    pub fn set_gate_internal_node(&mut self, gate_int: NodeId) {
+        self.gate_int = Some(gate_int);
+    }
+
+    /// The gate the channel and the gate capacitances see: the internal
+    /// gate behind RG when the card has one, otherwise the terminal.
+    #[inline]
+    pub fn gate_prime(&self) -> NodeId {
+        self.gate_int.unwrap_or(self.gate)
+    }
+
+    /// `RG` is a branch from the gate terminal to the internal gate. QSPICE,
+    /// LTspice, ngspice and Xyce all route the gate through it.
+    #[inline]
+    fn gate_resistance_enabled(&self) -> bool {
+        self.rg.is_finite() && self.rg > 1e-12 && self.gate_prime() != self.gate
     }
 
     pub fn set_d1_prime_node(&mut self, d1_prime: NodeId) {
@@ -1579,7 +1608,7 @@ impl Vdmos {
         let vsi = voltage(source_prime);
         let vds = voltage(drain_prime) - vsi;
         let (drain_current, _, transconductance, _, _, _) = self.linearized_operating_point(
-            voltage(self.gate) - vsi,
+            voltage(self.gate_prime()) - vsi,
             vds,
             voltage(self.bulk) - vsi,
         );
@@ -2538,29 +2567,32 @@ impl Vdmos {
     #[inline]
     #[doc(hidden)]
     pub fn gate_source_charge_nodes(&self) -> (NodeId, NodeId) {
+        let gi = self.gate_prime();
         let si = self.source_int.unwrap_or(self.source);
         match self.vdmos_type {
-            VdmosType::NVdmos => (self.gate, si),
-            VdmosType::PVdmos => (si, self.gate),
+            VdmosType::NVdmos => (gi, si),
+            VdmosType::PVdmos => (si, gi),
         }
     }
 
     #[inline]
     #[doc(hidden)]
     pub fn gate_drain_charge_nodes(&self) -> (NodeId, NodeId) {
+        let gi = self.gate_prime();
         let di = self.drain_int.unwrap_or(self.drain);
         match self.vdmos_type {
-            VdmosType::NVdmos => (self.gate, di),
-            VdmosType::PVdmos => (di, self.gate),
+            VdmosType::NVdmos => (gi, di),
+            VdmosType::PVdmos => (di, gi),
         }
     }
 
     #[inline]
     #[doc(hidden)]
     pub fn gate_bulk_charge_nodes(&self) -> (NodeId, NodeId) {
+        let gi = self.gate_prime();
         match self.vdmos_type {
-            VdmosType::NVdmos => (self.gate, self.bulk),
-            VdmosType::PVdmos => (self.bulk, self.gate),
+            VdmosType::NVdmos => (gi, self.bulk),
+            VdmosType::PVdmos => (self.bulk, gi),
         }
     }
 
@@ -2614,7 +2646,7 @@ impl Vdmos {
         &self,
         voltages: &[Value],
     ) -> (Value, Value, Value, Value) {
-        let g = self.gate;
+        let g = self.gate_prime();
         let di = self.drain_int.unwrap_or(self.drain);
         let si = self.source_int.unwrap_or(self.source);
         let b = self.bulk;
@@ -3078,7 +3110,7 @@ impl Vdmos {
     pub fn stamp_direct(&self, matrix: &mut StaticMatrix, rhs: &mut [Value], voltages: &[Value]) {
         let d = self.drain;
         let s = self.source;
-        let g = self.gate;
+        let g = self.gate_prime();
         let b = self.bulk;
         let di = self.drain_int.unwrap_or(d);
         let dd = self.drain_drift_node();
@@ -3134,6 +3166,10 @@ impl Vdmos {
             if let Some(idx) = self.indices.si_si {
                 matrix.stamp_direct(idx, gs);
             }
+        }
+
+        if self.gate_resistance_enabled() {
+            Self::stamp_direct_conductance(matrix, self.gate, g, 1.0 / self.rg);
         }
 
         if self.d1_series_resistance_enabled() {
@@ -3226,7 +3262,7 @@ impl NonlinearDevice for Vdmos {
     }
 
     fn update(&mut self, voltages: &[Value]) {
-        let g = self.gate;
+        let g = self.gate_prime();
         let b = self.bulk;
         let di = self.drain_int.unwrap_or(self.drain);
         let si = self.source_int.unwrap_or(self.source);
@@ -3351,7 +3387,7 @@ impl NonlinearDevice for Vdmos {
     ) {
         let d = self.drain;
         let s = self.source;
-        let g = self.gate;
+        let g = self.gate_prime();
         let b = self.bulk;
         let di = self.drain_int.unwrap_or(d);
         let dd = self.drain_drift_node();
@@ -3448,6 +3484,14 @@ impl NonlinearDevice for Vdmos {
             matrix.stamp(s, si, -gs);
             matrix.stamp(si, s, -gs);
             matrix.stamp(si, si, gs);
+        }
+
+        if self.gate_resistance_enabled() {
+            let gg = 1.0 / self.rg;
+            matrix.stamp(self.gate, self.gate, gg);
+            matrix.stamp(self.gate, g, -gg);
+            matrix.stamp(g, self.gate, -gg);
+            matrix.stamp(g, g, gg);
         }
 
         if self.d1_series_resistance_enabled() {
@@ -4161,5 +4205,109 @@ mod tests {
         let vcrit = vt * (vt / (std::f64::consts::SQRT_2 * isat)).ln();
         let first = vcrit + vt * (2.0 + ((5.0 - vcrit) / vt - 2.0).ln());
         assert_eq!(fresh.id_diode, fresh.d1_current_and_conductance(first).0);
+    }
+
+    /// The conductance entries one stamp leaves, summed per `(row, col)`.
+    #[derive(Default)]
+    struct EntryStamper(HashMap<(NodeId, NodeId), Value>);
+
+    impl MatrixStamper for EntryStamper {
+        fn stamp(&mut self, row: NodeId, col: NodeId, value: Value) {
+            *self.0.entry((row, col)).or_default() += value;
+        }
+
+        fn stamp_rhs(&mut self, _index: NodeId, _value: Value) {}
+    }
+
+    impl EntryStamper {
+        fn at(&self, row: NodeId, col: NodeId) -> Value {
+            self.0.get(&(row, col)).copied().unwrap_or(0.0)
+        }
+    }
+
+    #[test]
+    fn rg_puts_the_channel_and_the_gate_charges_behind_an_internal_gate() {
+        // Node 1 drain, 2 gate terminal, 3 source, 4 the internal gate.
+        for vdmos_type in [VdmosType::NVdmos, VdmosType::PVdmos] {
+            let params = HashMap::from([
+                ("RG".to_string(), 3.0),
+                ("VTO".to_string(), 3.2),
+                ("KP".to_string(), 8.0),
+            ]);
+            let mut vdmos = Vdmos::new("m1".to_string(), vdmos_type, 1, 2, 3)
+                .with_params(&params, SpiceDialect::BestAvailable);
+            vdmos.set_gate_internal_node(4);
+            assert_eq!(vdmos.gate_prime(), 4);
+            let p = vdmos.polarity();
+            let gate_first = |pair: (NodeId, NodeId)| if p > 0.0 { pair } else { (pair.1, pair.0) };
+            assert_eq!(gate_first(vdmos.gate_source_charge_nodes()), (4, 3));
+            assert_eq!(gate_first(vdmos.gate_drain_charge_nodes()), (4, 1));
+            assert_eq!(gate_first(vdmos.gate_bulk_charge_nodes()), (4, 3));
+
+            // The terminal 0.5 V past the internal gate: the channel sees
+            // the internal gate's 4.5 V.
+            let voltages = [10.0 * p, 5.0 * p, 0.0, 4.5 * p];
+            let (vgs, vgd, _, _) = vdmos.transient_charge_branch_voltages_at(&voltages);
+            assert_eq!((vgs, vgd), (4.5, -5.5));
+            vdmos.update(&voltages);
+            let mut stamps = EntryStamper::default();
+            vdmos.stamp_nonlinear(&voltages, &mut stamps, &mut []);
+            let gg = 1.0 / 3.0;
+            assert_eq!(stamps.at(2, 2), gg);
+            assert_eq!(stamps.at(2, 4), -gg);
+            assert_eq!(stamps.at(4, 2), -gg);
+            assert_eq!(stamps.at(4, 4), gg);
+            assert!(vdmos.gm != 0.0);
+            assert_eq!(
+                stamps.at(1, 4),
+                vdmos.gm,
+                "the channel takes vgs at the internal gate"
+            );
+            assert_eq!(
+                stamps.at(1, 2),
+                0.0,
+                "the gate terminal drives the channel only through RG"
+            );
+
+            let noise = vdmos.noise_operating_point(&voltages);
+            let channel_gm = |vg: Value| vdmos.linearized_operating_point(vg, 10.0 * p, 0.0).2;
+            assert_eq!(noise.transconductance, channel_gm(4.5 * p));
+            assert_ne!(noise.transconductance, channel_gm(5.0 * p));
+        }
+    }
+
+    #[test]
+    fn without_rg_the_gate_terminal_is_the_gate() {
+        for params in [
+            HashMap::new(),
+            HashMap::from([("RG".to_string(), 0.0)]),
+            HashMap::from([("LEVEL".to_string(), 18.0)]),
+        ] {
+            let vdmos = Vdmos::new_nvdmos("m1".to_string(), 1, 2, 3)
+                .with_params(&params, SpiceDialect::BestAvailable);
+            assert_eq!(vdmos.rg, 0.0, "{params:?}: a card without RG has none");
+            assert_eq!(vdmos.gate_prime(), 2);
+            assert_eq!(vdmos.gate_source_charge_nodes(), (2, 3));
+            let mut stamps = EntryStamper::default();
+            vdmos.stamp_nonlinear(&[10.0, 5.0, 0.0], &mut stamps, &mut []);
+            assert_eq!(stamps.at(2, 2), 0.0);
+        }
+    }
+
+    #[test]
+    fn m_parallel_gates_divide_rg_on_every_card() {
+        // QSPICE and LTspice show RG/2 at M=2 (3 Ω card: 1.510547 Ω real input
+        // impedance at 1 MHz against 3.021094 Ω at M=1); ngspice and Xyce
+        // divide the gate conductance's RG by M.
+        for level in [None, Some(18.0)] {
+            let mut params = HashMap::from([("RG".to_string(), 3.0)]);
+            if let Some(level) = level {
+                params.insert("LEVEL".to_string(), level);
+            }
+            let vdmos = Vdmos::new_nvdmos("m1".to_string(), 1, 2, 3)
+                .with_params(&params, SpiceDialect::BestAvailable)
+                .with_instance_params(&params, &[("M".to_string(), 2.0)]);
+            assert_eq!(vdmos.rg, 1.5, "LEVEL {level:?}");
+        }
     }
 }

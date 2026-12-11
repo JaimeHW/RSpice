@@ -944,6 +944,13 @@ impl Engine {
         } else {
             source
         };
+        // RG sits between the gate terminal and an internal gate that the
+        // channel and the gate capacitances see, as in QSPICE, LTspice,
+        // ngspice and Xyce; without RG the gate is the terminal.
+        if vdmos.rg.is_finite() && vdmos.rg > 1e-12 {
+            let gate_int = circuit.get_or_create_node(&format!("{}.__gint", element.name));
+            vdmos.set_gate_internal_node(gate_int);
+        }
 
         if drain_int != drain || source_int != source {
             vdmos.set_internal_nodes(drain_int, source_int);
