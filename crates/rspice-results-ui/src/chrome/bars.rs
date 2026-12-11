@@ -516,10 +516,15 @@ pub fn show(
                     if drew {
                         return;
                     }
-                    ui.label(
-                        egui::RichText::new(host.purpose())
-                            .font(theme::mono(tokens::FS_0, FontWeight::Regular))
-                            .color(t.color.text_dim),
+                    // The line ends where the bar's controls begin: one too
+                    // long for the room is elided, its whole text on hover.
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(host.purpose())
+                                .font(theme::mono(tokens::FS_0, FontWeight::Regular))
+                                .color(t.color.text_dim),
+                        )
+                        .truncate(),
                     );
                 },
             );

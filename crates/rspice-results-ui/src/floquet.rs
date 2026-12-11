@@ -547,13 +547,17 @@ fn mode_table(
 }
 
 /// The run's verdict and what makes it, at the reader's `digits`; with no
-/// spectrum, the note `empty` says why.
-pub fn right_panel(ui: &mut Ui, data: Option<&FloquetData>, digits: usize, empty: &str) {
-    section_header(ui, "Stability", None);
+/// spectrum, the note `empty` says why, and with no note the section is not
+/// drawn.
+pub fn right_panel(ui: &mut Ui, data: Option<&FloquetData>, digits: usize, empty: Option<&str>) {
     let Some(data) = data else {
-        crate::presentation::panel_note(ui, empty);
+        if let Some(empty) = empty {
+            section_header(ui, "Stability", None);
+            crate::presentation::panel_note(ui, empty);
+        }
         return;
     };
+    section_header(ui, "Stability", None);
     let rows: Vec<(&str, String, bool)> = vec![
         ("Verdict", verdict_text(data), true),
         ("Unstable modes", data.unstable_count().to_string(), false),

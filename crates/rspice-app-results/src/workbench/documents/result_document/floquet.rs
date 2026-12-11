@@ -143,11 +143,9 @@ pub fn show(ui: &mut Ui, state: &mut ResultsParts<'_>) {
 
 pub fn right_panel(ui: &mut Ui, state: &mut ResultsParts<'_>) {
     let reads = state.results_reads();
-    let empty = if failed_pss(reads) {
-        "The PSS failed, so it has no multipliers."
-    } else {
-        "Multipliers appear once a PSS run finishes."
-    };
+    // A failed PSS's Failed card says why it has no multipliers; the panel
+    // does not say it again.
+    let empty = (!failed_pss(reads)).then_some("Multipliers appear once a PSS run finishes.");
     view::right_panel(ui, data(reads).as_ref(), digits(reads), empty);
 }
 

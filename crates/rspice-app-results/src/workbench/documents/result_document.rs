@@ -1706,7 +1706,7 @@ fn remembered_incomplete_reason(
     analysis: &AnalysisResult,
 ) -> Option<&'static str> {
     if !analysis.success {
-        return Some("the run did not complete — these samples stop where it failed");
+        return failed_run_caution(analysis);
     }
     // A stored trace still being read has not failed.
     retained_evidence_verdict_in(
@@ -3348,7 +3348,7 @@ fn hidden_wave_strip_count(state: ResultsReads<'_>) -> usize {
 /// from a sweep that was specified to end there.
 pub(crate) fn incomplete_evidence_reason(analysis: &AnalysisResult) -> Option<&'static str> {
     if !analysis.success {
-        return Some("the run did not complete — these samples stop where it failed");
+        return failed_run_caution(analysis);
     }
     frame_work::note(frame_work::DatasetWalk::EvidenceValidation);
     // A stored trace still being read has not failed.
@@ -3359,6 +3359,14 @@ pub(crate) fn incomplete_evidence_reason(analysis: &AnalysisResult) -> Option<&'
         return Some("the saved results failed validation");
     }
     None
+}
+
+/// What a sheet says of an analysis that failed: that its samples stop
+/// where it failed, when it kept any. One that kept none says nothing here:
+/// its Failed card gives the reason.
+fn failed_run_caution(analysis: &AnalysisResult) -> Option<&'static str> {
+    (!analysis.waveforms.is_empty())
+        .then_some("the run did not complete — these samples stop where it failed")
 }
 
 /// The same question, answered from the memo instead of the validator.
@@ -3372,7 +3380,7 @@ fn memoized_incomplete_evidence_reason(
     analysis: &AnalysisResult,
 ) -> Option<&'static str> {
     if !analysis.success {
-        return Some("the run did not complete — these samples stop where it failed");
+        return failed_run_caution(analysis);
     }
     (!analysis_evidence_is_valid(state, dataset_id, analysis))
         .then_some("the saved results failed validation")
@@ -3412,13 +3420,23 @@ pub fn sheet_purpose(state: ResultsReads<'_>) -> String {
             .active_analysis()
             .map(|analysis| analysis.label.as_str())
     };
-    let availability = viewer_availability(state, viewer);
     let mut parts = vec![viewer.tab_label().to_owned()];
     parts.extend(
         subject
             .filter(|subject| !subject.is_empty())
             .map(str::to_owned),
     );
+    // An analysis that failed and kept nothing is drawn as its Failed card,
+    // which says why: the bar names the sheet and the analysis, and repeats
+    // nothing of the card.
+    if !viewer_uses_wave_stack(viewer)
+        && simulation.active_analysis().is_some_and(|analysis| {
+            operational_state::analysis_failed(analysis) && analysis.waveforms.is_empty()
+        })
+    {
+        return parts.join(" · ");
+    }
+    let availability = viewer_availability(state, viewer);
     if !availability.available {
         parts.push(availability.reason.to_owned());
     }

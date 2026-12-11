@@ -300,7 +300,7 @@ fn failed_status(run: &SimulationRun, blocks_visuals: bool) -> ResultOperational
 /// Whether `analysis` failed. A live partial is written `success == false`
 /// with a reserved message, so it is told from a real failure first: an
 /// analysis still streaming has not failed.
-fn analysis_failed(analysis: &AnalysisResult) -> bool {
+pub(crate) fn analysis_failed(analysis: &AnalysisResult) -> bool {
     !analysis.success && !analysis.is_live_partial()
 }
 
