@@ -39,8 +39,9 @@ const DIRECTION_AGREEMENT: Value = 1.0e-4;
 /// The relative tolerance of a `cross` expression, against the largest value
 /// the expression takes over the orbit.
 const EXPRESSION_TOLERANCE: Value = 1.0e-6;
-/// The observed order below which bisection is not converging: a consistent
-/// integration's error falls at least in proportion to its step.
+/// The least order a bisection's prediction assumes: once its steps resolve
+/// the waveform, a consistent integration's error falls at least in
+/// proportion to its step, though short of that it may fall slower.
 const MIN_MESH_ORDER: Value = 1.0;
 
 /// The deviation between two orbits, in units of the transient tolerances,
@@ -54,7 +55,9 @@ pub(super) struct MeshDeviation {
 /// Richardson's rule over a sequence of bisected meshes. From the deviation
 /// `D_k` between each mesh's answer and its bisection's, in tolerances, the
 /// observed order `p = log2(D_(k-1)/D_k)` and the error it extrapolates to
-/// the finer mesh, `D_k/(2^p - 1)`, decide whether to bisect again.
+/// the finer mesh, `D_k/(2^p - 1)`, decide whether to bisect again. An order
+/// below the first is taken as the first: a deviation near tolerance, where
+/// the traversals' own errors weigh, falls irregularly.
 #[derive(Debug, Default)]
 pub(super) struct MeshConvergence {
     previous: Option<Value>,
@@ -68,8 +71,7 @@ pub(super) enum MeshVerdict {
     /// The error is above tolerance; `needed` more bisections bring it
     /// within at the observed order, when one is known.
     Refine { needed: Option<usize> },
-    /// The deviation fell at less than first order, or rose: halving the
-    /// steps does not converge.
+    /// The deviation did not fall: halving the steps does not converge.
     Stalled { order: Value },
 }
 
@@ -84,9 +86,10 @@ impl MeshConvergence {
             return MeshVerdict::Refine { needed: None };
         };
         let order = (previous / deviation).log2();
-        if order.is_nan() || order < MIN_MESH_ORDER {
+        if order.is_nan() || order <= 0.0 {
             return MeshVerdict::Stalled { order };
         }
+        let order = order.max(MIN_MESH_ORDER);
         let error = deviation / (order.exp2() - 1.0);
         if error <= 1.0 {
             return MeshVerdict::Converged { error };
@@ -458,20 +461,37 @@ mod tests {
     }
 
     /// The DCM buck without a snubber: the deviation falls from 649 to 203
-    /// and then to 133 tolerances, slower than first order, so bisection is
-    /// not converging.
+    /// and then to 133 tolerances, slower than first order. At first order
+    /// 133 tolerances take eight more bisections, which the caller weighs
+    /// against the guard.
     #[test]
-    fn richardsons_rule_stops_a_mesh_that_converges_slower_than_first_order() {
+    fn richardsons_rule_predicts_a_slow_mesh_at_first_order() {
         let mut rule = MeshConvergence::default();
         assert_eq!(rule.judge(648.94), MeshVerdict::Refine { needed: None });
         assert!(matches!(
             rule.judge(203.12),
-            MeshVerdict::Refine { needed: Some(_) }
+            MeshVerdict::Refine { needed: Some(4) }
         ));
-        assert!(matches!(rule.judge(132.83), MeshVerdict::Stalled { order } if order < 1.0));
+        assert_eq!(rule.judge(132.83), MeshVerdict::Refine { needed: Some(8) });
+    }
+
+    /// The switch across its own control at RELTOL=5e-5: 1.40 and then 1.21
+    /// tolerances, near tolerance where the deviation falls irregularly, is
+    /// bisected once more; a deviation that rises or holds is refused.
+    #[test]
+    fn richardsons_rule_stops_only_a_mesh_whose_deviation_does_not_fall() {
+        let mut near = MeshConvergence::default();
+        near.judge(1.401_080_9);
+        assert_eq!(
+            near.judge(1.213_797_7),
+            MeshVerdict::Refine { needed: Some(1) }
+        );
         let mut rising = MeshConvergence::default();
         rising.judge(3.0);
         assert!(matches!(rising.judge(4.0), MeshVerdict::Stalled { .. }));
+        let mut holding = MeshConvergence::default();
+        holding.judge(5.0);
+        assert!(matches!(holding.judge(5.0), MeshVerdict::Stalled { .. }));
     }
 
     #[test]
