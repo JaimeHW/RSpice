@@ -291,7 +291,9 @@ fn a_point_is_carried_into_the_family_view_as_a_filter_over_its_own_axes() {
     );
     assert_eq!(
         app.state.prompt_text(),
-        Some("The retained family holds no member at temperature = -40, so nothing was opened.")
+        Some(
+            "The retained family holds no member at temperature = -40, so there is nothing to open."
+        )
     );
     assert_eq!(
         app.state.model.log_buffer.revision(),

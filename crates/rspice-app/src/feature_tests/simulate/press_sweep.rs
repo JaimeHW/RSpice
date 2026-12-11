@@ -1518,7 +1518,17 @@ fn run_set_sheet_presses_answer_without_a_dialog() {
         sweep.settle(&name);
     };
     import(&mut sweep);
-    let refusal = sweep.receipt().1;
+    // The import's refusal is a notice, whose line the Console keeps.
+    let refusal = sweep
+        .app
+        .state
+        .model
+        .log_buffer
+        .entries()
+        .filter(|entry| entry.message.starts_with("Rows and corners not imported: "))
+        .last()
+        .map(|entry| entry.message.clone())
+        .unwrap_or_default();
     assert!(
         refusal.contains("running nowhere") && !refusal.contains("dimension-"),
         "the refusal names the points the sheet would drop: {refusal:?}"

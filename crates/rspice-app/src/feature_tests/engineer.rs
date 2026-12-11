@@ -723,18 +723,21 @@ impl Engineer {
                 .map(|library| library.name.clone())
                 .collect::<Vec<_>>()
         };
-        let status = |engineer: &Self| {
+        // A refusal is a notice, whose line the Console keeps.
+        let refusals = |engineer: &Self| {
             engineer
                 .replay
                 .app
                 .state
                 .model
-                .analysis_lifecycle_status
-                .message()
-                .to_owned()
+                .log_buffer
+                .entries()
+                .filter(|entry| entry.message.contains(" was not added: "))
+                .map(|entry| entry.message.clone())
+                .collect::<Vec<_>>()
         };
         let before = listed(self);
-        let said = status(self);
+        let said = refusals(self).len();
         take_pickers_opened();
         script_next_choice(match files {
             [file] => ScriptedChoice::Chose(file.clone()),
@@ -749,9 +752,9 @@ impl Engineer {
         let started = Instant::now();
         loop {
             self.step(Vec::new());
-            let now = status(self);
-            if now != said && now.contains(" was not added: ") {
-                return Err(now);
+            let now = refusals(self);
+            if let Some(refusal) = now.get(said) {
+                return Err(refusal.clone());
             }
             let after = listed(self);
             if after.len() >= before.len() + files.len() {
@@ -759,7 +762,7 @@ impl Engineer {
             }
             assert!(
                 started.elapsed() < Duration::from_secs(60),
-                "{files:?} were neither added nor refused: {now}"
+                "{files:?} were neither added nor refused: {now:?}"
             );
             std::thread::sleep(Duration::from_millis(20));
         }

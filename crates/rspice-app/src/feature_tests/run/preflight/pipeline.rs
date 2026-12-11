@@ -285,7 +285,7 @@ fn an_edit_at_a_stage_queues_nothing_and_stales_what_the_pass_found(stage: HeldS
         BatchStanding::Stale
     );
     assert!(
-        stated(&app, "Check stopped: the design changed"),
+        stated(&app, "Run did not start: The design changed"),
         "the staleness is stated"
     );
 }
@@ -366,7 +366,8 @@ fn a_run_press_after_an_edit_restarts_the_pass_on_the_edited_design() {
 
     assert!(stated(&app, "Check started again"), "the restart is stated");
     assert!(
-        !stated(&app, "Check stopped: the design changed"),
+        !stated(&app, "Run did not start: The design changed")
+            && !stated(&app, "Check did not finish: The design changed"),
         "the press was not absorbed into the stale pass"
     );
     assert!(

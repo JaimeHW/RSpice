@@ -162,7 +162,7 @@ fn a_run_set_sheet_that_does_not_read_raises_one_notice() {
 
     let toasts = replay.app.state.workbench.toasts.queued();
     assert_eq!(toasts.len(), 1, "one notice for one import");
-    assert_eq!(toasts[0].title(), "Run set not imported");
+    assert_eq!(toasts[0].title(), "Rows and corners not imported");
     assert_eq!(
         replay.app.state.model.sim_setup.run_set, before,
         "nothing was imported"
