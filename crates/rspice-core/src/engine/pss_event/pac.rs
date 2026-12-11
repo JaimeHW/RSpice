@@ -190,13 +190,52 @@ impl SmallSignalPeriod {
 }
 
 /// The refusal of a frequency whose rotation over the period is a
-/// multiplier of the orbit.
+/// multiplier of the orbit: an undamped natural response at that frequency.
 pub(super) fn singular_refusal(omega: Value) -> SimulationError {
+    let frequency = hertz(omega / std::f64::consts::TAU);
     carrier_refusal(format!(
-        "PAC on the event orbit is singular at {:.6e} Hz: e^(jωT) is a Floquet \
-         multiplier of the orbit",
-        omega / std::f64::consts::TAU
+        "PAC cannot solve at {frequency}: in its periodic steady state the circuit has an \
+         undamped natural response at this frequency, so the small-signal response there is \
+         unbounded. Sweep frequencies that avoid {frequency}, or add the loss the real circuit \
+         has."
     ))
+}
+
+/// `value` hertz with an SI prefix: `1 MHz`, `40.5 kHz`.
+fn hertz(value: Value) -> String {
+    const PREFIXES: [(Value, &str); 5] =
+        [(1e12, "T"), (1e9, "G"), (1e6, "M"), (1e3, "k"), (1.0, "")];
+    let (scale, prefix) = PREFIXES
+        .into_iter()
+        .find(|(scale, _)| value.abs() >= *scale * (1.0 - 1e-12))
+        .unwrap_or((1.0, ""));
+    let digits = format!("{:.6}", value / scale);
+    let digits = digits.trim_end_matches('0').trim_end_matches('.');
+    format!("{digits} {prefix}Hz")
+}
+
+/// A time in seconds to four significant digits: `5.505 us`.
+fn seconds(value: Value) -> String {
+    const PREFIXES: [(Value, &str); 5] = [
+        (1.0, "s"),
+        (1e-3, "ms"),
+        (1e-6, "us"),
+        (1e-9, "ns"),
+        (1e-12, "ps"),
+    ];
+    let (scale, unit) = PREFIXES
+        .into_iter()
+        .find(|&(scale, _)| value.abs() >= scale)
+        .unwrap_or(PREFIXES[PREFIXES.len() - 1]);
+    let scaled = value / scale;
+    let decimals = if scaled.abs() >= 100.0 {
+        1
+    } else if scaled.abs() >= 10.0 {
+        2
+    } else {
+        3
+    };
+    format!("{scaled:.decimals$} {unit}")
 }
 
 impl Engine {
@@ -236,12 +275,12 @@ impl Engine {
         let pss_config = operating_point.config();
         let prepared = self.prepare_event_orbit(netlist, None, pss_config, None, abort)?;
         if prepared.basis.names() != operating_point.shooting_state_basis() {
-            return Err(carrier_refusal(format!(
-                "PAC cannot reproduce the event orbit: its coordinates at the reproduced \
-                 boundary are {:?}, the retained orbit's {:?}",
-                prepared.basis.names(),
-                operating_point.shooting_state_basis()
-            )));
+            return Err(carrier_refusal(
+                "PAC cannot use the PSS result: the circuit rebuilt for this PAC has different \
+                 state variables from the circuit the PSS solved. Run the PSS again, then this \
+                 PAC."
+                    .to_string(),
+            ));
         }
         let circuit = &prepared.image.circuit;
         #[cfg(feature = "veriloga")]
@@ -251,9 +290,9 @@ impl Engine {
                 AnalysisKind::Pac,
                 EVENT_CARRIER,
                 format!(
-                    "PAC on an event orbit linearizes switches and the native devices between \
-                     their changes; the operator of Verilog-A instance '{instance}' around its \
-                     events is not formed"
+                    "PAC cannot yet linearize Verilog-A instance '{instance}' around a steady \
+                     state in which switches change. Put a built-in device model in its place \
+                     to run this PAC."
                 ),
                 Some(&instance),
             ));
@@ -341,9 +380,10 @@ impl Engine {
                     return Err(refusal(
                         SMALL_SIGNAL_MESH_UNCERTIFIED,
                         format!(
-                            "PAC on the event orbit cannot certify its mesh: after {refinements} \
-                             bisections the response at V({}) still moves by {:.3e} times its \
-                             tolerance",
+                            "PAC's answer did not settle: with every time step halved \
+                             {refinements} times, the response at V({}) still changed by {:.1} \
+                             times its tolerance. Tighten the relative tolerance (reltol), then \
+                             run the PSS and this PAC again.",
                             node_names.get(worst.1).map_or("?", String::as_str),
                             worst.0
                         ),
@@ -639,9 +679,10 @@ pub(super) fn reproduce_boundary(
                     analysis,
                     EVENT_CARRIER,
                     format!(
-                        "{name} cannot reproduce the event orbit: from its retained coordinates \
-                         {} misses its start after one period by {:.3e} times the transient \
-                         tolerance",
+                        "{name} cannot rebuild the periodic steady state the PSS found: started \
+                         from the PSS result, {} does not come back to its starting value after \
+                         one period, missing it by {:.1} times the tolerance. Run the PSS \
+                         again, then this {name}.",
                         orbit.basis.name(worst.1),
                         worst.0
                     ),
@@ -657,8 +698,9 @@ pub(super) fn reproduce_boundary(
         analysis,
         EVENT_CARRIER,
         format!(
-            "{name} cannot reproduce the event orbit: its discrete state does not come back at \
-             the reproduced boundary"
+            "{name} cannot rebuild the periodic steady state the PSS found: started from the PSS \
+             result, the circuit's switches are not in the same states after one period. Run \
+             the PSS again, then this {name}."
         ),
         None,
     ))
@@ -786,8 +828,10 @@ impl Orbit<'_> {
                 analysis,
                 EVENT_CARRIER,
                 format!(
-                    "{} on an event orbit splits the small-signal operator into G + jωC, and a \
-                     device in this circuit stamps a response that is not linear in frequency",
+                    "{} on a switching circuit needs every device's small-signal response to be \
+                     a conductance plus a capacitance, and a device in this circuit responds to \
+                     frequency in another way. Replace that device with a lumped model to run \
+                     this analysis.",
                     analysis_name(analysis)
                 ),
                 None,
@@ -1222,11 +1266,13 @@ impl LinearPeriod {
                         AnalysisKind::Pac,
                         EVENT_CARRIER,
                         format!(
-                            "PAC on the event orbit refuses switch '{name}': its control \
-                             carries {value:.3e} of small signal where it changes at {:.6e} s, \
-                             so its crossing moves with the input and the impulse that adds is \
-                             not formed",
-                            self.phases[point].rem_euclid(self.period)
+                            "PAC cannot follow switch '{name}': the input reaches its control, \
+                             so the input moves the instant the switch changes state ({} into \
+                             the period). PAC moves a switch's instants only in the native SPICE \
+                             dialect, with devices that keep all their state in node voltages \
+                             and branch currents. Run this circuit in the native dialect, or \
+                             keep the input away from the switch's control.",
+                            seconds(self.phases[point].rem_euclid(self.period))
                         ),
                         Some(&name),
                     ));
