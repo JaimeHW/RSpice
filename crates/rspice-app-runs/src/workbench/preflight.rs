@@ -194,7 +194,7 @@ pub fn start(state: &mut impl RunHost, controller: &mut SimulationController, qu
     publish_stopped_design_checks(state, controller);
     state.sync_active_schematic_to_workspace();
     // The model files are judged as they are on disk at the press.
-    state.model_mut().scan_source_drift();
+    state.model_mut().look_at_model_files();
     // Everything else the pass does is the worker's, over a copy of the
     // session's model taken here: on a design of tens of thousands of parts,
     // checking it and collecting what stops the run cost far more than a
@@ -833,7 +833,7 @@ pub fn collect_report(state: &(impl RunHost + Clone)) -> PreflightReport {
     let mut state = state.clone();
     let root = state.model().workspace.content.simulation_root_reference();
     let _ = state.ensure_design_check(root);
-    state.model_mut().scan_source_drift();
+    state.model_mut().look_at_model_files();
     collect(state.model(), state.slot_facts()).expect("only a run's worker is told to stop")
 }
 

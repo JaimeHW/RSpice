@@ -144,7 +144,7 @@ pub fn overview(ui: &mut Ui, cx: &mut Cx<'_, ProjectFeature>) {
     // The Dependencies fact says what the Dependencies page says, so it
     // reads the model files as they are on disk now, once per change, as
     // that page does.
-    crate::workbench::project::dependency_status::refresh_source_drift(ui.ctx(), cx.model);
+    crate::workbench::project::dependency_status::keep_model_files_looked_at(ui.ctx(), cx.model);
     let snapshot = OverviewSnapshot::capture(ui.ctx(), cx);
     // The table's memory is the feature's, lent to the page while the rest
     // of the context is read.

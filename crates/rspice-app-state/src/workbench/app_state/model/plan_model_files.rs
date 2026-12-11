@@ -1,44 +1,13 @@
 //! The project's model files as a test's Models page and its Check read
-//! them: the path each row names, the sections the file declares, and what
-//! is wrong with it, in the words both say.
-//!
-//! What is wrong is read from the source drift report, which is decided on
-//! events and never on a frame: the page asks for a scan when it opens and
-//! Check asks for one when it is pressed.
+//! them: the path each row names, the sections the file declares, and the
+//! section the test picks that the file does not declare. Where each file
+//! stands is the one status every place gives it.
 
 use std::path::Path;
 
 use crate::state::model_library::{ModelFileChoice, ModelSourceAuthority};
 
 use super::Model;
-
-/// What stops one listed model file from being read as it was added.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum PlanModelProblem {
-    /// The file the row names is not there, or the project no longer holds
-    /// the library it was read into.
-    FileNotFound,
-    /// A file the row's file includes is not there.
-    IncludeNotFound(String),
-    /// The file's bytes are not the ones read when it was added.
-    Changed,
-    /// The section the row picks is not one the file declares.
-    SectionMissing(String),
-}
-
-impl PlanModelProblem {
-    /// The words the row's Status and a Check finding say.
-    pub fn words(&self) -> String {
-        match self {
-            Self::FileNotFound => "File not found: check the path".to_owned(),
-            Self::IncludeNotFound(file) => {
-                format!("Included file {file} not found: check the path")
-            }
-            Self::Changed => "File changed since it was added".to_owned(),
-            Self::SectionMissing(section) => format!("Section {section} is not in this file"),
-        }
-    }
-}
 
 /// Where a library the project holds came from, when it is no file on disk:
 /// the project keeps its bytes, and the place it reads them from is the
@@ -139,39 +108,6 @@ impl Model {
                     .any(|corner| corner.name.eq_ignore_ascii_case(section))
             })
     }
-
-    /// What is wrong with the file `file` for a test making `choices`.
-    pub fn plan_model_problem(
-        &self,
-        file: &str,
-        choices: &[ModelFileChoice],
-    ) -> Option<PlanModelProblem> {
-        let Some(library) = self.model_library_manager.get_library(file) else {
-            return Some(PlanModelProblem::FileNotFound);
-        };
-        let findings = self.source_drift_findings(&library.name);
-        if let Some(gone) = findings.iter().find(|finding| finding.on_disk.is_none()) {
-            let root = library.root_path.as_deref() == Some(gone.path.as_path());
-            return Some(if root {
-                PlanModelProblem::FileNotFound
-            } else {
-                PlanModelProblem::IncludeNotFound(file_name(&gone.path))
-            });
-        }
-        if !findings.is_empty() {
-            return Some(PlanModelProblem::Changed);
-        }
-        rspice_model_library::corners_read(library, choices)
-            .into_iter()
-            .flatten()
-            .find(|section| {
-                !library
-                    .corners
-                    .values()
-                    .any(|corner| corner.name.eq_ignore_ascii_case(section))
-            })
-            .map(PlanModelProblem::SectionMissing)
-    }
 }
 
 fn written(path: &Path) -> String {
@@ -215,12 +151,4 @@ fn same_path_text(a: &str, b: &str) -> bool {
     } else {
         a == b
     }
-}
-
-/// The last part of `path`, or all of it when it has none.
-fn file_name(path: &Path) -> String {
-    path.file_name().map_or_else(
-        || path.display().to_string(),
-        |name| name.to_string_lossy().into_owned(),
-    )
 }

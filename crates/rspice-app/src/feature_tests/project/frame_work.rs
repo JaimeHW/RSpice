@@ -47,7 +47,7 @@ struct FrameWork {
     fingerprint_passes: usize,
     /// The working project copied out whole, to compare or to save.
     project_captures: usize,
-    /// Model-library content hashed: sources re-read for drift, libraries
+    /// Model-library content hashed: model files read again from disk, libraries
     /// serialized for a digest.
     model_library_hashes: usize,
     /// Saved projects and checkpoint snapshots read.
@@ -77,7 +77,7 @@ fn take_work() -> FrameWork {
         project_captures: rspice_project::registry::PROJECT_CAPTURES.with(|n| n.replace(0)),
         model_library_hashes: rspice_model_library::CATALOG_LIBRARY_SERIALIZATIONS
             .with(|n| n.replace(0))
-            + rspice_app_state::workbench::app_state::model::SOURCE_DRIFT_HASHES
+            + rspice_app_state::workbench::app_state::model::MODEL_FILE_HASHES
                 .with(|n| n.replace(0)),
         project_file_reads: disk.project_files,
         checkpoint_reads: disk.checkpoint_directories + disk.file_stats,

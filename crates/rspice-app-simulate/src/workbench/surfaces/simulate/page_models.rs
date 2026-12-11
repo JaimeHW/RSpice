@@ -271,10 +271,10 @@ fn columns(widths: &[f32; 4]) -> Vec<Column> {
 pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
     #[cfg(not(target_arch = "wasm32"))]
     model_file::finish_read(ui.ctx(), cx);
-    // Whether each file still reads as it was added is decided on events,
-    // never on a frame: opening the page is one, as is a change to the
-    // project or its catalogue. The frame the page last drew on, which tells
-    // the two apart, is kept in the context: it is nothing a reader sees.
+    // What each file holds on disk is looked at on events, never on a
+    // frame: opening the page is one, as is a change to the project or its
+    // catalogue. The frame the page last drew on, which tells the two apart,
+    // is kept in the context: it is nothing a reader sees.
     let frame = ui.ctx().cumulative_frame_nr();
     let drawn = egui::Id::new((TABLE_ID, "drawn on"));
     let opened = ui.ctx().data_mut(|data| {
@@ -282,8 +282,10 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
         data.insert_temp(drawn, frame);
         last.is_none_or(|last| last + 1 < frame)
     });
-    if opened || cx.model.source_drift_needs_scan() {
-        cx.model.scan_source_drift();
+    if opened {
+        cx.model.look_at_model_files();
+    } else {
+        cx.model.keep_model_files_looked_at();
     }
 
     let pressed = std::mem::take(&mut cx.state.models.pressed);

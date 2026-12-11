@@ -21,6 +21,7 @@ mod in_place_layout;
 mod library_catalog;
 mod library_files;
 mod model_file_status;
+mod model_files_on_disk;
 mod named_sources;
 mod plan_model_files;
 mod plan_outcome;
@@ -30,7 +31,6 @@ mod sections_in_effect;
 mod session_start;
 mod sheet_catalog;
 mod sheet_move;
-mod source_drift;
 mod symbol_context;
 mod veriloga_compile;
 mod veriloga_interface;
@@ -52,14 +52,14 @@ pub use library_files::{
     close_views_of_unread_libraries,
 };
 pub use model_file_status::{ModelFileMark, ModelFileState, ModelFileStatus, SharedName};
-pub use plan_model_files::{PlanModelOrigin, PlanModelProblem};
+#[cfg(any(test, feature = "test-support"))]
+pub use model_files_on_disk::MODEL_FILE_HASHES;
+pub use model_files_on_disk::ModelFilesOnDisk;
+pub use plan_model_files::PlanModelOrigin;
 pub use plan_outcome::AnalysisLifecycleOutcome;
 pub use rspice_project::UnsavedModelEdit;
 #[cfg(any(test, feature = "test-support"))]
 pub use schematic_sync::DRAWING_WRITES;
-#[cfg(any(test, feature = "test-support"))]
-pub use source_drift::SOURCE_DRIFT_HASHES;
-pub use source_drift::{ModelSourceDrift, ModelSourceDriftFinding, ModelSourceDriftScope};
 pub use veriloga_compile::{
     compile_project_bundle_receipt, diagnostic_capacity_failure, receipt_from_report,
 };
@@ -180,10 +180,10 @@ pub struct Model {
     /// last sync, by cellview key, so a port change is told from the first
     /// sight of the drawing. Runtime only.
     pub hand_drawn_symbol_ports: std::collections::BTreeMap<String, Vec<String>>,
-    /// Pinned-versus-present model source drift, as of the last event-driven
-    /// scan. Runtime only: a saved verdict about bytes is a verdict about a
-    /// moment that has passed.
-    pub source_drift: ModelSourceDrift,
+    /// What the project's linked model files held on disk at the last
+    /// look, which is taken on events. Runtime only: a saved verdict about
+    /// bytes is a verdict about a moment that has passed.
+    pub model_files_on_disk: ModelFilesOnDisk,
     /// What this session read from each library kept in a folder of its
     /// own, and the locks it holds there. Runtime only: opening a project
     /// reads the folders again.

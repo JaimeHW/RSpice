@@ -23,6 +23,7 @@ use rspice_model_library::lookup::{DefinitionKind, ModelSource};
 use crate::state::model_library::{ModelLibrary, ModelSourceAuthority};
 
 use super::Model;
+use super::model_files_on_disk::OnDisk;
 
 /// Where one model file stands.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -130,9 +131,14 @@ impl ModelFileStatus {
                 format!("{file} changed on disk since it was read{}", more(*others))
             }
             ModelFileState::Incomplete { missing, files } => {
-                format!("{missing} of {} not kept in the project", model_files(*files))
+                format!(
+                    "{missing} of {} not kept in the project",
+                    model_files(*files)
+                )
             }
-            ModelFileState::NoModelFiles => "No model file has been read for this library".to_owned(),
+            ModelFileState::NoModelFiles => {
+                "No model file has been read for this library".to_owned()
+            }
         }
     }
 
@@ -258,10 +264,10 @@ impl Model {
                 return ModelFileState::Incomplete { missing, files };
             }
         }
-        let findings = self.source_drift_findings(&library.name);
+        let findings = self.model_files_on_disk_findings(&library.name);
         let (unread, changed): (Vec<_>, Vec<_>) = findings
             .iter()
-            .partition(|finding| finding.on_disk.is_none());
+            .partition(|finding| finding.on_disk == OnDisk::Unreadable);
         if let Some(first) = unread.first() {
             return ModelFileState::NotFound {
                 file: file_name(&first.path),
@@ -323,7 +329,10 @@ impl Model {
                 let spelled = spelling(library, twice.kind, &twice.name);
                 // A family of size bins and one of its bins are one name to
                 // the reader.
-                if names.iter().any(|known| known.name.eq_ignore_ascii_case(&spelled)) {
+                if names
+                    .iter()
+                    .any(|known| known.name.eq_ignore_ascii_case(&spelled))
+                {
                     continue;
                 }
                 names.push(SharedName {
@@ -364,7 +373,12 @@ fn spelling(library: &ModelLibrary, kind: DefinitionKind, name: &str) -> String 
             .models
             .keys()
             .chain(library.top_level_models.keys())
-            .chain(library.section_models.values().flat_map(|models| models.keys()))
+            .chain(
+                library
+                    .section_models
+                    .values()
+                    .flat_map(|models| models.keys()),
+            )
             .find(|held| held.eq_ignore_ascii_case(name))
             .cloned(),
         DefinitionKind::Subcircuit => library

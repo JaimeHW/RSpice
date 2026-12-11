@@ -51,7 +51,7 @@ impl Model {
             symbol_in_place_layout: None,
             generated_symbol_ports: Default::default(),
             hand_drawn_symbol_ports: Default::default(),
-            source_drift: Default::default(),
+            model_files_on_disk: Default::default(),
             library_files: Default::default(),
             unsaved_model_edit: None,
             recovered_model_edit: None,

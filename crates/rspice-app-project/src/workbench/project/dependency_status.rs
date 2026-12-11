@@ -17,13 +17,12 @@
 
 mod files;
 
-use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::state::model_library::{ModelLibrary, ModelSourceAuthority};
 use crate::workbench::app_state::Model;
-use crate::workbench::app_state::model::{LibraryMode, ModelFileMark, ModelSourceDriftScope};
+use crate::workbench::app_state::model::{LibraryMode, ModelFileMark};
 use crate::workbench::surfaces::project::derived::derived;
 use crate::workbench::surfaces::project::overview::Tone;
 
@@ -528,8 +527,8 @@ fn design_contents(model: &Model, library: &rspice_design::library::Library) -> 
     }
 }
 
-/// What every status reads: the two catalogues, the drift report and the
-/// files the project reads. Each is read by its
+/// What every status reads: the two catalogues, what the model files held
+/// on disk at the last look and the files the project reads. Each is read by its
 /// stamp or by what it found, never by walking a catalogue or the disk, so
 /// asking for the key costs an idle frame nothing.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -541,23 +540,11 @@ pub struct DependencyStatusKey {
     /// The open test, whose ticks and sections say which names a model
     /// file shares with another.
     test: u64,
-    drift: (Option<ModelSourceDriftScope>, u64),
+    on_disk: u64,
     files: files::FilesKey,
 }
 
 pub fn dependency_status_key(ctx: &egui::Context, model: &Model) -> DependencyStatusKey {
-    // The report holds only the libraries that drifted, so hashing what it
-    // found is as cheap as the report is short, and catches a rescan that
-    // found something new under the same scope.
-    let mut findings = DefaultHasher::new();
-    for (library, found) in &model.source_drift.libraries {
-        library.hash(&mut findings);
-        for finding in found {
-            finding.path.hash(&mut findings);
-            finding.pinned.hash(&mut findings);
-            finding.on_disk.hash(&mut findings);
-        }
-    }
     DependencyStatusKey {
         design: [
             model.library_manager.content_stamp(),
@@ -566,7 +553,7 @@ pub fn dependency_status_key(ctx: &egui::Context, model: &Model) -> DependencySt
         ],
         models: model.model_library_manager.content_stamp(),
         test: model.sim_setup.setup.content_stamp(),
-        drift: (model.source_drift.scanned, findings.finish()),
+        on_disk: model.model_files_on_disk.key(),
         files: files::files_key(ctx, model),
     }
 }
@@ -770,19 +757,19 @@ fn nonempty_or_unset(value: &str) -> String {
     }
 }
 
-/// Bring the drift report up to what the model catalogue holds now, when
-/// either it or the project's revision has moved since it was last asked.
-/// Scanning rehashes every pinned source, which is why it is asked here, on
-/// a change, and never inside a status.
-pub fn refresh_source_drift(ctx: &egui::Context, model: &mut Model) {
+/// Look at the model files on disk again when the model catalogue or the
+/// project's revision has moved since they were last looked at. Looking
+/// rehashes every file a linked file reads, which is why it is asked here,
+/// on a change, and never inside a status.
+pub fn keep_model_files_looked_at(ctx: &egui::Context, model: &mut Model) {
     let key = (
         model.model_library_manager.content_stamp(),
         model.workspace.content.project.revision().get(),
     );
-    derived(ctx, "dependencies.drift", key, || {
-        if model.source_drift_needs_scan() {
-            model.scan_source_drift();
-            // Whatever drew a status before this frame's scan draws it again.
+    derived(ctx, "dependencies.on-disk", key, || {
+        if model.model_files_need_looking_at() {
+            model.look_at_model_files();
+            // Whatever drew a status before this frame's look draws it again.
             ctx.request_repaint();
         }
     });

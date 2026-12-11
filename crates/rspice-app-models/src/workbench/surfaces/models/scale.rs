@@ -215,7 +215,7 @@ fn revision(
     (definition, metadata)
 }
 
-/// Repin a library to source bytes assembled here rather than by the manager.
+/// Read a library from source bytes assembled here rather than by the manager.
 fn rebind_source(library: &mut ModelLibrary, root: PathBuf, source: Vec<u8>) {
     use sha2::{Digest as _, Sha256};
 
@@ -323,11 +323,11 @@ pub(super) fn render_page(
     let mut output = None;
     let mut symbol_parses = 0;
     let mut library_serializations = 0;
-    let mut drift_hashes = 0;
+    let mut file_hashes = 0;
     for _ in 0..3 {
         crate::state::SYMBOL_VIEW_PARSES.with(|count| count.set(0));
         crate::state::CATALOG_LIBRARY_SERIALIZATIONS.with(|count| count.set(0));
-        crate::workbench::app_state::model::SOURCE_DRIFT_HASHES.with(|count| count.set(0));
+        crate::workbench::app_state::model::MODEL_FILE_HASHES.with(|count| count.set(0));
         output = Some(ctx.run_ui(input(), |ctx| {
             egui::CentralPanel::default()
                 .frame(egui::Frame::NONE)
@@ -336,8 +336,8 @@ pub(super) fn render_page(
         symbol_parses = crate::state::SYMBOL_VIEW_PARSES.with(std::cell::Cell::get);
         library_serializations =
             crate::state::CATALOG_LIBRARY_SERIALIZATIONS.with(std::cell::Cell::get);
-        drift_hashes =
-            crate::workbench::app_state::model::SOURCE_DRIFT_HASHES.with(std::cell::Cell::get);
+        file_hashes =
+            crate::workbench::app_state::model::MODEL_FILE_HASHES.with(std::cell::Cell::get);
     }
     let output = output.expect("three passes");
     let nodes = output
@@ -349,7 +349,7 @@ pub(super) fn render_page(
         widgets: nodes.len(),
         symbol_parses,
         library_serializations,
-        drift_hashes,
+        file_hashes,
     }
 }
 
@@ -361,8 +361,8 @@ pub(super) struct FrameReport {
     pub(super) symbol_parses: usize,
     /// Model libraries serialized whole during the frame.
     pub(super) library_serializations: usize,
-    /// Source blobs hashed for drift during the frame.
-    pub(super) drift_hashes: usize,
+    /// Model file contents hashed during the frame.
+    pub(super) file_hashes: usize,
 }
 
 /// Widgets the workspace may build at this viewport, whatever the corpus
@@ -417,14 +417,14 @@ fn a_repainted_workspace_serializes_no_library_to_decide_a_cache_is_still_good()
 
 #[test]
 fn a_painted_frame_hashes_no_source_bytes_at_all() {
-    // Source drift is decided by rehashing every retained byte, which for this
-    // fixture is the whole corpus and for a real foundry import is megabytes.
-    // Drift is decided on events and never in the paint path.
+    // What a model file holds on disk is decided by rehashing every byte it
+    // reads, which for a real foundry kit is megabytes. It is decided on
+    // events and never in the paint path.
     let mut app = large_corpus_app();
     let report = render_page(&mut app, egui::vec2(1600.0, 1000.0));
     assert_eq!(
-        report.drift_hashes, 0,
-        "the workspace hashed {} source blobs on a frame that changed nothing",
-        report.drift_hashes
+        report.file_hashes, 0,
+        "the workspace hashed {} model files on a frame that changed nothing",
+        report.file_hashes
     );
 }

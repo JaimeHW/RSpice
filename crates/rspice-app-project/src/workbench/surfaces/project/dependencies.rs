@@ -30,7 +30,7 @@ use crate::ui::widgets::table::{Cell, Column, DataTable, RowKey, SortKey, fitted
 use crate::workbench::app_state::model::LibraryMode;
 use crate::workbench::project::dependency_status::{
     DependencyKind, DependencyLibrary, DependencyRow, DependencyStatusKey, UNSET, dependency_rows,
-    dependency_status_key, refresh_source_drift, reread_files, settle_selection,
+    dependency_status_key, keep_model_files_looked_at, reread_files, settle_selection,
     visible_dependency_rows,
 };
 use crate::workbench::project::library_dialogs::library_files::{
@@ -106,7 +106,7 @@ pub fn dependencies(ui: &mut Ui, cx: &mut Cx<'_, ProjectFeature>) {
     // Read from folder… is offered here too; what the browser read for it
     // goes in before the page draws.
     take_browser_folder(cx);
-    refresh_source_drift(ui.ctx(), cx.model);
+    keep_model_files_looked_at(ui.ctx(), cx.model);
     let filter = cx.state.dependencies.filter.trim().to_owned();
     // A kind the project no longer has a row of lists everything again,
     // as the kind select then says.
@@ -1118,7 +1118,7 @@ fn edit_include_path(cx: &mut Cx<'_, ProjectFeature>, edit: IncludePathEdit) -> 
 /// rows; the status line says where the project stands.
 fn refresh(ctx: &Context, cx: &mut Cx<'_, ProjectFeature>) {
     cx.model.check_library_files();
-    cx.model.scan_source_drift();
+    cx.model.look_at_model_files();
     reread_files(ctx);
     let rows = crate::workbench::project::dependency_status::dependency_rows(ctx, cx.model);
     let problems = rows
