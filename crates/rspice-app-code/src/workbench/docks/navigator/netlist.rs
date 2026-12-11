@@ -1947,10 +1947,17 @@ impl NetlistNavigatorProjection {
                         |state| messages.text(state),
                     ),
                 };
-                let mut tooltip = facts
-                    .state
-                    .map(|state| format!("{}\n", messages.text(state)))
-                    .unwrap_or_default();
+                // A file that was not found has nothing to open: the row is
+                // greyed, its hover saying so where the state word stood, above
+                // where the search went.
+                let refusal = unresolved.then(|| format!("Include '{label}' was not found."));
+                let mut tooltip = match &refusal {
+                    Some(refusal) => format!("{refusal}\n"),
+                    None => facts
+                        .state
+                        .map(|state| format!("{}\n", messages.text(state)))
+                        .unwrap_or_default(),
+                };
                 tooltip.push_str(&facts.chain.clone().unwrap_or_else(|| {
                     format!(
                         "{label}\n{}",
@@ -1965,16 +1972,10 @@ impl NetlistNavigatorProjection {
                     tooltip.push('\n');
                     tooltip.push_str(&section_catalog_text(&label, choice, messages));
                 }
-                // A file that was not found has nothing to open: the row is
-                // greyed, saying so above where the search went.
-                let refusal = unresolved.then(|| format!("Include '{label}' was not found."));
                 NetlistNavigatorRow {
                     kind: NetlistNavigatorRowKind::Include,
                     meta: Some(meta),
-                    tooltip: Some(match &refusal {
-                        Some(refusal) => format!("{refusal}\n{tooltip}"),
-                        None => tooltip,
-                    }),
+                    tooltip: Some(tooltip),
                     shadowed: facts.shadowed_by.is_some(),
                     sections,
                     label,
