@@ -681,7 +681,7 @@ fn ledger_menu(
         id,
         ui.ctx().clone(),
         egui::PopupAnchor::Position(position),
-        egui::LayerId::new(egui::Order::Foreground, id),
+        ui.layer_id(),
     )
     // A menu, not a stack of buttons: one column of full-width rows in the
     // menu style, as every desktop tool's context menu reads.

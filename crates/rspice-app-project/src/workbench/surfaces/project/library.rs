@@ -340,7 +340,7 @@ fn library_browser(ui: &mut Ui, cx: &mut Cx<'_, ProjectFeature>) -> (Option<Libr
     if holds_keyboard {
         hand_on_undo(ui.ctx(), cx);
     }
-    let menu = row_menu(ui.ctx(), cx, asked);
+    let menu = row_menu(ui, cx, asked);
     (intent.or(menu), (page_height - browser_height).max(0.0))
 }
 
@@ -453,10 +453,11 @@ fn consume_stroke(ctx: &Context, stroke: ShortcutStroke) -> bool {
 /// open: the band's own menu for what the row names, which the press
 /// selected. Kept open until an item is taken or the reader clicks elsewhere.
 fn row_menu(
-    ctx: &Context,
+    ui: &Ui,
     cx: &Cx<'_, ProjectFeature>,
     asked: Option<(BrowserColumn, egui::Pos2)>,
 ) -> Option<LibraryIntent> {
+    let ctx = ui.ctx();
     let id = egui::Id::new("workbench.project.library.row-menu");
     let at = id.with("at");
     if let Some(asked) = asked {
@@ -478,7 +479,7 @@ fn row_menu(
         id,
         ctx.clone(),
         egui::PopupAnchor::Position(position),
-        egui::LayerId::new(egui::Order::Foreground, id),
+        ui.layer_id(),
     )
     // A menu, not a stack of buttons: one column of full-width rows in the
     // menu style, as every desktop tool's context menu reads.

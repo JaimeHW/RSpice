@@ -80,7 +80,7 @@ pub(super) fn row_menu(
     let Some(menu) = ctx.data(|data| data.get_temp::<RowMenu>(menu_id)) else {
         return;
     };
-    let Some(pick) = show(ctx, menu_id, &menu, opened) else {
+    let Some(pick) = show(ui, menu_id, &menu, opened) else {
         return;
     };
     egui::Popup::close_id(ctx, menu_id);
@@ -246,14 +246,15 @@ fn facts(
     }
 }
 
-/// Draw the menu; the item taken, if one was.
-fn show(ctx: &egui::Context, menu_id: egui::Id, menu: &RowMenu, opened: bool) -> Option<Pick> {
+/// Draw the menu over the page it opens from, so a greyed row says why
+/// under the pointer; the item taken, if one was.
+fn show(ui: &Ui, menu_id: egui::Id, menu: &RowMenu, opened: bool) -> Option<Pick> {
     let mut pick = None;
     crate::ui::widgets::menu_popup_at(
         menu_id,
-        ctx.clone(),
+        ui.ctx().clone(),
         egui::PopupAnchor::Position(menu.at),
-        egui::LayerId::new(egui::Order::Foreground, menu_id),
+        ui.layer_id(),
     )
     // A menu, not a stack of buttons: one column of full-width rows in the
     // menu style, as every desktop tool's context menu reads.

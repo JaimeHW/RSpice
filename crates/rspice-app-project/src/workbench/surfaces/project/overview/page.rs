@@ -376,7 +376,7 @@ fn row_menu(ui: &Ui, request: Option<(Action, egui::Pos2)>) -> Option<OverviewIn
         id,
         ui.ctx().clone(),
         egui::PopupAnchor::Position(position),
-        egui::LayerId::new(egui::Order::Foreground, id),
+        ui.layer_id(),
     )
     .layout(Layout::top_down_justified(Align::Min))
     .open_memory(opened.then_some(egui::SetOpenCommand::Bool(true)))
