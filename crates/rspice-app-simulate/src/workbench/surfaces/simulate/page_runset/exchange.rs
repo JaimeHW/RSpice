@@ -274,8 +274,8 @@ pub(super) fn import_sheet(
 ) -> Result<(), String> {
     let sheet = match read_sheet(text) {
         Ok(sheet) => sheet,
+        // The notice's title says nothing was imported; its words say why.
         Err(reason) => {
-            let reason = format!("Nothing was imported. {reason}");
             cx.model.report_failure(NOT_IMPORTED, reason.clone());
             return Err(reason);
         }
@@ -286,25 +286,20 @@ pub(super) fn import_sheet(
     commit_edit_refused_by(
         cx,
         |edit| {
-            let refused = |line: u64| {
-                move |reason: String| format!("Nothing was imported. Line {line}: {reason}")
-            };
+            let refused = |line: u64| move |reason: String| format!("Line {line}: {reason}");
             let held = edit.state().clone();
             for key in &held.composition.excluded_points {
-                edit.apply(RunSetAction::IncludePoint { key: key.clone() })
-                    .map_err(|reason| format!("Nothing was imported. {reason}"))?;
+                edit.apply(RunSetAction::IncludePoint { key: key.clone() })?;
             }
             for corner in &held.corners {
                 edit.apply(RunSetAction::RemoveCorner {
                     id: corner.id.clone(),
-                })
-                .map_err(|reason| format!("Nothing was imported. {reason}"))?;
+                })?;
             }
             for dimension in &held.dimensions {
                 edit.apply(RunSetAction::RemoveDimension {
                     id: dimension.id.clone(),
-                })
-                .map_err(|reason| format!("Nothing was imported. {reason}"))?;
+                })?;
             }
             let mut ids = Vec::with_capacity(sheet.axes.len());
             for axis in &sheet.axes {

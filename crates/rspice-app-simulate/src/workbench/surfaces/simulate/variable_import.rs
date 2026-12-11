@@ -205,10 +205,8 @@ pub(super) fn poll_pending_import(
 /// Report a refused import in one notice: the file is read only after it
 /// is chosen.
 fn refuse(cx: &mut Cx<'_, SimulateFeature>, refusal: &VariableImportRefusal) {
-    cx.model.report_failure(
-        "Variables not imported",
-        format!("Nothing was imported. {}", refusal.message()),
-    );
+    cx.model
+        .report_failure("Variables not imported", refusal.message());
 }
 
 /// The title of the notice an export that writes nothing raises.

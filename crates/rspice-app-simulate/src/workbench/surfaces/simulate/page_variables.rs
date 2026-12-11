@@ -2517,7 +2517,7 @@ fn read_pasted(text: &str) -> Result<Vec<PastedRow>, String> {
     let at = |head: &str| heads.iter().position(|named| named == head);
     let (Some(name), Some(value)) = (at("name"), at("value")) else {
         return Err(
-            "Nothing was pasted: the text names no Name and Value columns. Copy rows from a \
+            "The text names no Name and Value columns. Copy rows from a \
              Variables table, or a sheet headed Name and Value."
                 .to_owned(),
         );
