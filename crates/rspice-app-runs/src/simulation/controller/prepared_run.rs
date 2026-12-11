@@ -470,6 +470,118 @@ struct DesignRunDeck {
     warnings: Vec<String>,
 }
 
+/// The design deck a run executes, netlisted from the drawings and not yet
+/// bound to the model files. Netlisting the configured hierarchy is cheap;
+/// sealing the model files, reading their cards and naming their Verilog-A
+/// is not, for a foundry library.
+struct DesignNetlist {
+    /// The configured hierarchy with its design variables, added lines and
+    /// provenance, and no model cards.
+    source: String,
+    /// The model sources the design's components name.
+    named_sources: rspice_model_library::NamedModelSources,
+    origin: Option<std::path::PathBuf>,
+    warnings: Vec<String>,
+    /// The simulation options the deck states.
+    options_block: String,
+}
+
+impl DesignNetlist {
+    /// The deck bound to the cards of the model files `model_libraries`
+    /// holds that a test making `choices`, with the run set `run_set`, reads,
+    /// at the sections its nominal point reads, with the Verilog-A they
+    /// install and the solver options.
+    fn bound(
+        self,
+        model_libraries: &crate::state::model_library::ModelLibraryManager,
+        choices: &[rspice_model_library::ModelFileChoice],
+        run_set: &rspice_simulation_contract::run_set::RunSetState,
+    ) -> Result<DesignRunDeck, PreparationError> {
+        let sealed_models = model_libraries
+            .seal_named_execution_sources_for_plan(choices, run_set, self.named_sources)
+            .map_err(|error| PreparationError::new(PreparationStage::ModelBindings, error))?;
+        // The cards of the model files the test reads, at the sections its
+        // nominal point reads, as the run's own deck carries them: a part
+        // that names no file finds its model, or its family's bins, here.
+        let model_cards = sealed_models
+            .reference_model_execution_plan()
+            .map_err(|error| PreparationError::new(PreparationStage::ModelBindings, error))?
+            .model_cards();
+        let mut source =
+            rspice_simulation::analysis_preparation::apply_reference_model_bindings_to_netlist(
+                &self.source,
+                &model_cards,
+            );
+        // The deck names the Verilog-A the run installs, as the run's own
+        // deck does, and compiles none of it: every caller builds it in the
+        // frame, and a PDK model's compile takes seconds. The compile starts
+        // here, off the frame, so the frame that validates a manual deck or
+        // queues a campaign reads the runtimes rather than compiling them.
+        rspice_simulation::project_veriloga::external_runtimes::warm(&sealed_models);
+        for name in external_veriloga_source_names(&sealed_models)? {
+            rspice_simulation::netlist_preparation::append_project_veriloga_directive(
+                &mut source,
+                &name.source_key,
+                &name.netlist_alias,
+            );
+        }
+        let source = rspice_simulation::analysis_preparation::apply_simulation_options_to_netlist(
+            &source,
+            &self.options_block,
+        );
+        Ok(DesignRunDeck {
+            source,
+            sealed_models,
+            origin: self.origin,
+            warnings: self.warnings,
+        })
+    }
+}
+
+/// The deck [`SimulationController::prepare_design_netlist_for_inspection`]
+/// builds, taken from the model with copies of what binding it reads, so it
+/// can be built on another thread: the model files, the test's choices of
+/// them and its run set, and the folders includes are searched in.
+pub struct InspectedDesignDeck {
+    netlist: DesignNetlist,
+    model_libraries: crate::state::model_library::ModelLibraryManager,
+    model_file_choices: Vec<rspice_model_library::ModelFileChoice>,
+    run_set: rspice_simulation_contract::run_set::RunSetState,
+    include_search_chain: rspice_simulation::netlist_preparation::IncludeSearchChain,
+}
+
+impl InspectedDesignDeck {
+    /// The design of `model`, netlisted, with what binding its deck reads.
+    /// The reason, when the design does not netlist.
+    pub fn of(model: &Model) -> Result<Self, PreparationError> {
+        Ok(Self {
+            netlist: SimulationController::design_netlist(model)?,
+            model_libraries: model.model_library_manager.clone(),
+            model_file_choices: model.sim_setup.model_file_choices.clone(),
+            run_set: model.sim_setup.run_set.clone(),
+            include_search_chain: model.include_search_chain(),
+        })
+    }
+
+    /// The deck the engine inspects, as
+    /// [`SimulationController::prepare_design_netlist_for_inspection`] builds
+    /// it from the model this was taken from.
+    pub fn build(self) -> Result<String, PreparationError> {
+        let deck = self.netlist.bound(
+            &self.model_libraries,
+            &self.model_file_choices,
+            &self.run_set,
+        )?;
+        let (source, _) = expand_generated_dependencies_with_sealed_sources(
+            &deck.source,
+            deck.origin.as_deref(),
+            &self.include_search_chain,
+            Some(&deck.sealed_models),
+        )?;
+        Ok(source)
+    }
+}
+
 /// What the shell has seen of runs and campaigns, so that each one's end is
 /// announced exactly once.
 ///
@@ -766,6 +878,16 @@ impl SimulationController {
     /// configured hierarchy, plan-owned design variables, reference-process
     /// model cards, the model libraries' Verilog-A, and the solver options.
     fn design_run_deck(model: &Model) -> Result<DesignRunDeck, PreparationError> {
+        Self::design_netlist(model)?.bound(
+            &model.model_library_manager,
+            &model.sim_setup.model_file_choices,
+            &model.sim_setup.run_set,
+        )
+    }
+
+    /// [`Self::design_run_deck`], netlisted and not yet bound to the model
+    /// files.
+    fn design_netlist(model: &Model) -> Result<DesignNetlist, PreparationError> {
         let projection = model.plan_execution_projection().map_err(|error| {
             PreparationError::new(PreparationStage::DesignChecks, error.to_string())
         })?;
@@ -849,55 +971,18 @@ impl SimulationController {
             &model.workspace.content.added_lines,
         )
         .map_err(|refused| PreparationError::new(PreparationStage::Netlist, refused.to_string()))?;
-
-        let sealed_models = model
-            .model_library_manager
-            .seal_named_execution_sources_for_plan(
-                &model.sim_setup.model_file_choices,
-                &model.sim_setup.run_set,
-                named_sources,
-            )
-            .map_err(|error| PreparationError::new(PreparationStage::ModelBindings, error))?;
-        // The cards of the model files the test reads, at the sections its
-        // nominal point reads, as the run's own deck carries them: a part
-        // that names no file finds its model, or its family's bins, here.
-        let model_cards = sealed_models
-            .reference_model_execution_plan()
-            .map_err(|error| PreparationError::new(PreparationStage::ModelBindings, error))?
-            .model_cards();
-        let mut source =
-            rspice_simulation::analysis_preparation::apply_reference_model_bindings_to_netlist(
-                &rspice_design::netlist_document::bind_generated_netlist_provenance(
-                    &model.workspace.content.design_management,
-                    &**plan_configuration_sets(model)?,
-                    generated_netlist,
-                ),
-                &model_cards,
-            );
-        // The deck names the Verilog-A the run installs, as the run's own
-        // deck does, and compiles none of it: every caller builds it in the
-        // frame, and a PDK model's compile takes seconds. The compile starts
-        // here, off the frame, so the frame that validates a manual deck or
-        // queues a campaign reads the runtimes rather than compiling them.
-        rspice_simulation::project_veriloga::external_runtimes::warm(&sealed_models);
-        for name in external_veriloga_source_names(&sealed_models)? {
-            rspice_simulation::netlist_preparation::append_project_veriloga_directive(
-                &mut source,
-                &name.source_key,
-                &name.netlist_alias,
-            );
-        }
-        let source = rspice_simulation::analysis_preparation::apply_simulation_options_to_netlist(
-            &source,
-            &model.sim_setup.options_block(),
-        );
-        Ok(DesignRunDeck {
-            source,
-            sealed_models,
+        Ok(DesignNetlist {
+            source: rspice_design::netlist_document::bind_generated_netlist_provenance(
+                &model.workspace.content.design_management,
+                &**plan_configuration_sets(model)?,
+                generated_netlist,
+            ),
+            named_sources,
             origin: root_schematic
                 .current_file()
                 .map(std::path::Path::to_path_buf),
             warnings: generated.warnings,
+            options_block: model.sim_setup.options_block(),
         })
     }
 
