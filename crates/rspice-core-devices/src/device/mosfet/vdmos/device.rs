@@ -683,7 +683,7 @@ impl Vdmos {
         self.physical_constants = if is_xyce_level18 {
             PhysicalConstants::XYCE_7_10
         } else {
-            PhysicalConstants::for_dialect(dialect)
+            dialect.physical_constants()
         };
         if is_xyce_level18 {
             self.xyce_level18 = true;

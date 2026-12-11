@@ -594,6 +594,18 @@ pub enum XyceTraInterpolation {
 }
 
 impl SpiceDialect {
+    /// The physical-constant pair a device reads under this dialect:
+    /// QSPICE's (CODATA 2018) for the best-available dialect, ngspice's and
+    /// Xyce's for theirs.
+    #[must_use]
+    pub const fn physical_constants(self) -> crate::constants::PhysicalConstants {
+        match self {
+            Self::BestAvailable => crate::constants::PhysicalConstants::CODATA_2018,
+            Self::Ngspice => crate::constants::PhysicalConstants::NGSPICE_46,
+            Self::Xyce => crate::constants::PhysicalConstants::XYCE_7_10,
+        }
+    }
+
     /// Default evaluator for `NJF`/`PJF LEVEL=2` under this dialect.
     pub fn default_jfet_level2_model(self) -> JfetLevel2Model {
         match self {
@@ -1465,6 +1477,29 @@ impl NonlinearContinuationMode {
             35 => Some(Self::SequentialSourceStep),
             _ => None,
         }
+    }
+}
+
+#[cfg(test)]
+mod dialect_constants_tests {
+    use super::SpiceDialect;
+    use crate::constants::PhysicalConstants;
+
+    /// Each dialect reads its oracle's pair.
+    #[test]
+    fn each_dialect_reads_its_oracles_pair() {
+        assert_eq!(
+            SpiceDialect::BestAvailable.physical_constants(),
+            PhysicalConstants::CODATA_2018
+        );
+        assert_eq!(
+            SpiceDialect::Ngspice.physical_constants(),
+            PhysicalConstants::NGSPICE_46
+        );
+        assert_eq!(
+            SpiceDialect::Xyce.physical_constants(),
+            PhysicalConstants::XYCE_7_10
+        );
     }
 }
 

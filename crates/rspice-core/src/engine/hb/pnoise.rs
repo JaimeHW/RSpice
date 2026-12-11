@@ -113,7 +113,7 @@ enum PnoiseOperatingPoint<'a> {
 pub(super) fn pnoise_physical_constants(
     dialect: crate::engine::SpiceDialect,
 ) -> crate::analysis::noise::PhysicalConstants {
-    crate::analysis::noise::PhysicalConstants::for_dialect(dialect)
+    dialect.physical_constants()
 }
 
 fn validate_resistor_noise_metadata(circuit: &CircuitData) -> Result<(), SimulationError> {

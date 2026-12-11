@@ -180,7 +180,7 @@ pub const VT_REFERENCE: Value = TEMP_REFERENCE * THERMAL_VOLTAGE_PER_K;
 /// exponentiates it: a diode's 0.655 V drop at 27 °C moves by 0.2 µV between
 /// QSPICE and ngspice and by 19 µV between QSPICE and Xyce. Which pair a
 /// device reads is therefore a dialect decision, made once by
-/// [`PhysicalConstants::for_dialect`]. A compact model that defines its own
+/// `SpiceDialect::physical_constants`. A compact model that defines its own
 /// constants (BSIM's `KboQ`, VBIC's pair, a Verilog-A `constants.vams`) keeps
 /// them in every dialect, as every simulator that runs it does.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -221,17 +221,6 @@ impl PhysicalConstants {
             boltzmann,
             electron_charge,
             thermal_voltage_per_kelvin: boltzmann / electron_charge,
-        }
-    }
-
-    /// The pair a device reads under `dialect`: QSPICE's for the
-    /// best-available dialect, ngspice's and Xyce's for theirs.
-    #[must_use]
-    pub const fn for_dialect(dialect: crate::config::SpiceDialect) -> Self {
-        match dialect {
-            crate::config::SpiceDialect::BestAvailable => Self::CODATA_2018,
-            crate::config::SpiceDialect::Ngspice => Self::NGSPICE_46,
-            crate::config::SpiceDialect::Xyce => Self::XYCE_7_10,
         }
     }
 
@@ -296,27 +285,13 @@ pub fn thermal_voltage(temp_kelvin: Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::SpiceDialect;
 
-    /// Each dialect reads its oracle's pair, and each pair's k/q is the one
-    /// that oracle's diode drop gives (IS=1e-14, N=1, 1 mA, TNOM=TEMP at
+    /// Each oracle's pair's k/q is the one that oracle's diode drop gives (IS=1e-14, N=1, 1 mA, TNOM=TEMP at
     /// -40, 27 and 127 C). The GMIN beside the junction moves the drop by
     /// about 3e-11 of k/q, so the pairs are told apart to 1e-10; the nearest
     /// two, CODATA 2018 and 2014, differ by 3.4e-7.
     #[test]
     fn each_dialect_reads_the_pair_its_oracle_measures() {
-        assert_eq!(
-            PhysicalConstants::for_dialect(SpiceDialect::BestAvailable),
-            PhysicalConstants::CODATA_2018
-        );
-        assert_eq!(
-            PhysicalConstants::for_dialect(SpiceDialect::Ngspice),
-            PhysicalConstants::NGSPICE_46
-        );
-        assert_eq!(
-            PhysicalConstants::for_dialect(SpiceDialect::Xyce),
-            PhysicalConstants::XYCE_7_10
-        );
         for (constants, measured) in [
             (PhysicalConstants::CODATA_2018, 8.6173332619e-5),
             (PhysicalConstants::NGSPICE_46, 8.6173303370e-5),

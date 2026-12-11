@@ -497,7 +497,7 @@ impl Engine {
         correlated_sources: &mut [CorrelatedNoisePair],
         dialect: crate::engine::SpiceDialect,
     ) {
-        let constants = crate::analysis::noise::PhysicalConstants::for_dialect(dialect);
+        let constants = dialect.physical_constants();
         for source in sources {
             // Compact models may embed their own constants. Apply the
             // dialect default only to sources that use the generic default.

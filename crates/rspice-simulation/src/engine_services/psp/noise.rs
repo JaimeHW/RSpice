@@ -57,7 +57,7 @@ pub(super) fn collect_noise(
             "periodic noise and scattering grids differ".into(),
         ));
     }
-    let boltzmann = rspice_core::analysis::noise::PhysicalConstants::for_dialect(dialect).boltzmann;
+    let boltzmann = dialect.physical_constants().boltzmann;
     let bands =
         usize::try_from(i64::from(result.sideband_max) - i64::from(result.sideband_min) + 1)
             .map_err(|_| {
