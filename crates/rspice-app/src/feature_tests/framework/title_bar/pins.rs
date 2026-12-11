@@ -302,7 +302,7 @@ const PINNED_MENUS: [(ApplicationMenu, &[&str]); 10] = [
             "  Schematic into new cell view… | open-schematic |  | on",
             "Export >",
             "  Image or PDF… | export-active-view | Ctrl+Alt+Shift+E | off: the view has nothing to export",
-            "  SPICE netlist… | export-netlist-spice |  | on",
+            "  SPICE netlist… | export-netlist-spice |  | off: No circuit to export. Add components first.",
             "  Result dataset… | export-results |  | off: no result dataset is available",
             "  Deck… | export-deck |  | off: no deck kept in the project is open",
             "  Deck and files (ZIP)… | export-deck-files |  | off: no deck kept in the project is open",

@@ -136,11 +136,13 @@ fn refused_source_write() {
     // The bundle refuses a pasted NUL.
     render_page(&ctx, &mut app, vec![egui::Event::Paste("\u{0}".to_owned())]);
     assert_eq!(stored(&app), typed, "Verilog-A: the paste is refused");
+    let notices = crate::feature_tests::code::notices_said(&mut app);
     assert!(
-        app.state
-            .prompt_text()
-            .is_some_and(|prompt| prompt.starts_with("Could not update")),
-        "Verilog-A: the frame of the refusal says so"
+        matches!(
+            notices.as_slice(),
+            [(title, body)] if title == "Edit not kept" && body.starts_with("Could not update")
+        ),
+        "Verilog-A: one notice says the edit was not kept: {notices:?}"
     );
 
     render_page(&ctx, &mut app, Vec::new());
