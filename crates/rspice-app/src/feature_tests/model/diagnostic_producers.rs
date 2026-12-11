@@ -24,8 +24,8 @@ fn a_code_is_one_word_per_label_word() {
         "MODEL-MODEL-BINDINGS"
     );
     assert_eq!(
-        screaming_code("RUN", "Corners & sections"),
-        "RUN-CORNERS-SECTIONS"
+        screaming_code("RUN", "Corners & sweeps"),
+        "RUN-CORNERS-SWEEPS"
     );
 }
 

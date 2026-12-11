@@ -7,12 +7,12 @@
 //! finding is allowed to ask for.
 //!
 //! A destination is as close to the object as the finding can name. A
-//! model-binding finding that names a library opens Corners & sections with
-//! that library selected and its corner inspected; a netlist finding opens the
-//! deck with the cursor on the line the parser named; a plan finding opens
-//! the Analyses page on the analysis it is about; a finding the design
-//! checks are answerable for opens the configured root with the worst of its
-//! findings current. A finding that names no object — a plan that will not
+//! model-binding finding that names a model file opens the test's Models
+//! page with that file in view; a netlist finding opens the deck with the
+//! cursor on the line the parser named; a plan finding opens the Analyses
+//! page on the analysis it is about; a finding the design checks are
+//! answerable for opens the configured root with the worst of its findings
+//! current. A finding that names no object — a plan that will not
 //! validate, a model page with no library — opens the page where that object
 //! is chosen, which is as far as its own words reach. Opening the workspace
 //! and leaving the reader to find the object again is what these used to do,

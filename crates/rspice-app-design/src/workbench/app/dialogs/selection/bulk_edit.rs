@@ -1187,9 +1187,8 @@ fn refresh_bound_sections(
 /// the library being edited. A part a section cannot reach (a block, a part
 /// with no model library) is skipped by the edit, so it narrows nothing.
 /// With nothing ticked, the listed parts stand in for the ticks. Read from
-/// the same library records Models ▸ Corners & sections lists: the sections
-/// each library's corners bind, and the sections its model metadata
-/// declares.
+/// the library records: the sections each library's corners bind, and the
+/// sections its model metadata declares.
 fn bound_library_sections(
     model: &Model,
     rows: &[SelectionBulkRow],
