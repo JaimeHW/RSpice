@@ -1590,9 +1590,10 @@ fn fitting_without_an_active_pane_releases_every_strip() {
     );
 }
 
-/// Magnifying needs the sheet's retained extents, which only the unit-pane
-/// stack exposes. Offering it elsewhere would be an enabled control that
-/// cannot act.
+/// Magnifying needs a window to scale: the unit-pane stack's retained
+/// extents, or the plot a single-canvas sheet drew last, which that sheet's
+/// bar zooms. Offering it elsewhere would be an enabled control that cannot
+/// act.
 #[test]
 fn zoom_is_offered_only_where_it_can_be_carried_out() {
     let mut state = transient_state();
@@ -1601,10 +1602,16 @@ fn zoom_is_offered_only_where_it_can_be_carried_out() {
     assert!(fit_gesture_available(state.results_reads()));
 
     state.results.results.session.viewer = ResultViewer::Fft;
-    assert!(!zoom_gesture_available(state.results_reads()));
     assert!(
-        fit_gesture_available(state.results_reads()),
-        "a single-canvas plot still has a viewport to release"
+        zoom_gesture_available(state.results_reads()),
+        "the spectrum's bar zooms its plot"
+    );
+    assert!(fit_gesture_available(state.results_reads()));
+
+    state.results.results.session.viewer = ResultViewer::Eye;
+    assert!(
+        !zoom_gesture_available(state.results_reads()),
+        "the eye's bar has no zoom"
     );
 
     state.results.results.session.viewer = ResultViewer::Table;
