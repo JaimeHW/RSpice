@@ -30,7 +30,11 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalo
         .and_then(|key| catalog.part(key))
         .cloned();
     if let Some(part) = selected {
-        part_detail(ui, cx, catalog, &part);
+        if part.is_undefined() {
+            undefined_detail(ui, cx, &part);
+        } else {
+            part_detail(ui, cx, catalog, &part);
+        }
         return;
     }
     match cx.state.workspace.scope.clone() {
@@ -40,6 +44,48 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalo
             }
         }
         _ => no_model_files(ui, cx, catalog),
+    }
+}
+
+/// A name the design's parts give that no model file defines: who gives
+/// it, and the way on, which is the model file that defines it.
+fn undefined_detail(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, part: &PartRow) {
+    let mut add = false;
+    head(ui, &part.name, true, "No model file defines it", |ui| {
+        add = Button::new("Add model file\u{2026}")
+            .accent()
+            .show(ui)
+            .clicked();
+    });
+    let users = part.used_by.join(", ");
+    let facts = [
+        Fact::new("Used by", &users),
+        Fact::new("Defined in", "No model file of the project"),
+    ];
+    let pad = inset(ui);
+    ui.add_space(pad);
+    ui.horizontal(|ui| {
+        ui.add_space(pad);
+        ui.vertical(|ui| {
+            ui.set_width((ui.available_width() - pad).max(0.0));
+            fact_rows(ui, &facts);
+            ui.add_space(pad);
+            let they = match part.used_by.len() {
+                1 => format!("{users} names {}", part.name),
+                _ => format!("{users} name {}", part.name),
+            };
+            ui.label(
+                egui::RichText::new(format!(
+                    "{they}, and no model file of the project defines it, so a run cannot \
+                     find it. Add the model file that defines it, or give the parts another \
+                     model from the Design workspace."
+                ))
+                .color(Tokens::get(ui.ctx()).color.text_dim),
+            );
+        });
+    });
+    if add {
+        crate::workbench::models::ModelsFeature::add_model_files(cx);
     }
 }
 

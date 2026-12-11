@@ -164,8 +164,10 @@ pub fn rating_heads(class: Option<DeviceClass>) -> &'static [&'static str] {
 pub struct Catalog {
     pub sources: Vec<SourceRow>,
     pub parts: Vec<PartRow>,
-    /// Names the design's components give that no source defines.
-    pub unresolved: Vec<(String, Vec<String>)>,
+    /// The names the design's components give that no source defines, one
+    /// row each, as the design spells them: listed first under Used in this
+    /// design.
+    pub undefined: Vec<PartRow>,
     /// The folder the project file is in, which a file inside it is named
     /// from.
     pub project_folder: Option<PathBuf>,
@@ -184,7 +186,10 @@ impl Catalog {
     }
 
     pub fn part(&self, key: &str) -> Option<&PartRow> {
-        self.parts.iter().find(|part| part.key == key)
+        self.parts
+            .iter()
+            .chain(&self.undefined)
+            .find(|part| part.key == key)
     }
 
     /// The part of the model file `library` that `model` names, in any
@@ -206,15 +211,53 @@ impl Catalog {
 
     /// The parts `scope` holds.
     pub fn in_scope(&self, scope: SourceKey) -> impl Iterator<Item = &PartRow> + '_ {
-        self.parts.iter().filter(move |part| match &scope {
-            SourceKey::All => true,
-            SourceKey::UsedInDesign => !part.used_by.is_empty(),
-            key => &part.source == key,
-        })
+        // The names nothing defines lead what the design uses.
+        let undefined = match scope {
+            SourceKey::UsedInDesign => &self.undefined[..],
+            _ => &[],
+        };
+        undefined
+            .iter()
+            .chain(self.parts.iter().filter(move |part| match &scope {
+                SourceKey::All => true,
+                SourceKey::UsedInDesign => !part.used_by.is_empty(),
+                key => &part.source == key,
+            }))
     }
 }
 
 impl PartRow {
+    /// A name the design's parts `used_by` give that no source defines.
+    fn undefined(name: String, used_by: Vec<String>) -> Self {
+        Self {
+            key: format!("\u{1f}undefined\u{1f}{}", name.to_ascii_uppercase()),
+            card: name.clone(),
+            name,
+            bins: 1,
+            library: None,
+            source: SourceKey::UsedInDesign,
+            source_name: "Not in any model file".to_owned(),
+            form: PartForm::Card,
+            class: DeviceClass::Other,
+            kind: "No model file defines it".to_owned(),
+            description: String::new(),
+            section: None,
+            path: None,
+            line: None,
+            text: None,
+            also_in: Vec::new(),
+            runs: true,
+            read: true,
+            used_by,
+            ratings: Vec::new(),
+        }
+    }
+
+    /// Whether the row is a name the design gives that no source defines.
+    pub fn is_undefined(&self) -> bool {
+        self.source == SourceKey::UsedInDesign
+    }
+
     /// Whether the part answers `filter`: every word typed is in its name,
     /// what it is, its description or the source it comes from, in any
     /// case. Nothing typed answers every part. The one search of every list
@@ -353,11 +396,16 @@ pub fn revision(model: &Model) -> u64 {
 /// Build the catalog from the project.
 pub fn build(model: &Model) -> Catalog {
     let mut used: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    // The first spelling the design gives each name.
+    let mut spelled: BTreeMap<String, String> = BTreeMap::new();
     for component in &model.schematic.document().components {
         if let Some(name) = crate::state::explicit_component_model(component) {
-            used.entry(name.trim().to_ascii_uppercase())
-                .or_default()
-                .push(component.name.clone());
+            let name = name.trim();
+            let upper = name.to_ascii_uppercase();
+            spelled
+                .entry(upper.clone())
+                .or_insert_with(|| name.to_owned());
+            used.entry(upper).or_default().push(component.name.clone());
         }
     }
     let mut catalog = Catalog {
@@ -488,9 +536,17 @@ pub fn build(model: &Model) -> Catalog {
             })
             .unwrap_or_default();
     }
-    catalog.unresolved = used
+    // A size bin of a family a source defines is defined with it.
+    catalog.undefined = used
         .into_iter()
-        .filter(|(name, _)| !definitions.contains_key(name))
+        .filter(|(name, _)| {
+            !definitions.contains_key(name)
+                && !bin_base(name).is_some_and(|family| definitions.contains_key(family))
+        })
+        .map(|(name, used_by)| {
+            let name = spelled.remove(&name).unwrap_or(name);
+            PartRow::undefined(name, used_by)
+        })
         .collect();
     catalog
 }

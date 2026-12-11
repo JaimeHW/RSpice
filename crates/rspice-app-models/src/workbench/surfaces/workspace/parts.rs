@@ -224,6 +224,7 @@ fn table(
     }
     if let Some(row) = response.activate
         && let Some(part) = shown.get(row)
+        && !part.is_undefined()
     {
         super::editor::open_part(workspace, catalog, part, false);
     }

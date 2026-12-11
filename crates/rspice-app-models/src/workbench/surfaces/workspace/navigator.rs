@@ -16,10 +16,10 @@ pub(super) fn show(ui: &mut Ui, workspace: &mut ModelsWorkspace, catalog: &Catal
     let mut asked = None;
     section_header(ui, "Parts", None);
     let every = catalog.parts.len().to_string();
+    // The parts the design uses, and the names it gives that nothing
+    // defines.
     let used = catalog
-        .parts
-        .iter()
-        .filter(|part| !part.used_by.is_empty())
+        .in_scope(SourceKey::UsedInDesign)
         .count()
         .to_string();
     for (key, label, count, glyph) in [

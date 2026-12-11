@@ -10,7 +10,7 @@ use rspice_app_state::workbench::app_state::parts_index::{
 };
 
 use crate::ui::widgets::table::{
-    Cell, Column, DataTable, Group, RowKey, TableResponse, TableState,
+    Cell, Column, DataTable, Group, RowKey, TableResponse, TableState, Tone,
 };
 
 /// Narrower than this, the table shows only each part's name and what it is.
@@ -108,7 +108,15 @@ impl PartsTable<'_> {
                 if unsaved == Some(part.key.as_str()) {
                     name = name.unsaved();
                 }
-                let mut cells = vec![name, Cell::text(&part.kind).secondary()];
+                // A name the design gives that no source defines reads in
+                // the error colour, as the run would fail on it.
+                let kind = if part.is_undefined() {
+                    name = name.toned(Tone::Error);
+                    Cell::text(&part.kind).toned(Tone::Error)
+                } else {
+                    Cell::text(&part.kind).secondary()
+                };
+                let mut cells = vec![name, kind];
                 if sections && !narrow {
                     cells.push(
                         part.section

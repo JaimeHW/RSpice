@@ -245,3 +245,52 @@ fn the_catalog_headings_stand_over_their_columns_while_the_rows_scroll() {
         row.right()
     );
 }
+
+/// A name the design gives that no model file defines leads Used in this
+/// design, in the error colour, and in hand it offers the model file that
+/// would define it.
+#[test]
+fn a_name_no_model_file_defines_leads_used_in_this_design() {
+    let folder =
+        std::env::temp_dir().join(format!("rspice-models-studio-{}", uuid::Uuid::new_v4()));
+    let mut app = one_model_project(&folder);
+    let mut ghost = Component::new(2, ComponentType::Nmos, Point::new(200, 0));
+    ghost.name = "M2".to_owned();
+    ghost.params = "model=Ghost_N".to_owned();
+    app.state
+        .model
+        .schematic
+        .document_mut_for_test()
+        .components
+        .push(ghost);
+    app.state.models.workspace.scope =
+        rspice_app_state::workbench::app_state::parts_index::SourceKey::UsedInDesign;
+    let studio = ModelsStudio::open(app);
+    let _ = std::fs::remove_dir_all(&folder);
+    let texts = studio
+        .painted
+        .iter()
+        .map(|(text, _)| text.as_str())
+        .collect::<Vec<_>>();
+    let ghost = texts.iter().position(|text| *text == "Ghost_N");
+    let nch = texts.iter().position(|text| *text == "nch");
+    assert!(
+        ghost.is_some() && nch.is_some() && ghost < nch,
+        "the name nothing defines leads the list, as the design spells it: {texts:#?}"
+    );
+    let error = rspice_app_workbench::ui::tokens::Tokens::get(&studio.ctx)
+        .color
+        .err;
+    assert!(
+        studio
+            .painted
+            .iter()
+            .any(|(text, colour)| text == "No model file defines it" && *colour == error),
+        "the row says so in the error colour: {texts:#?}"
+    );
+    assert!(
+        studio.announces(|label| label == "Add model file\u{2026}"),
+        "in hand, the name offers the model file that would define it: {:#?}",
+        studio.announcements()
+    );
+}
