@@ -140,7 +140,7 @@ blankport	vlg	passed	L1	pass	testbench gap: no root selection (-s main); PASSED
 block_only_with_var_def	vlg	passed	L4	pass	PASSED
 bnot	vlg	passed	L1	pass	PASSED
 br1000	vlg	passed	L1	pass	PASSED
-br1001	vlg	passed	L7	refused:feature	Semantic error: Unsupported feature: analog port 'a' of instance 'topmod.m1' connects discrete net 'x' without a connect module; this compiler inserts connect m...
+br1001	vlg	passed	L7	pass	PASSED
 br1006	vlg	passed	L6	pass	PASSED
 br1007	vlg	gold	-	excluded:flag-Wselect-range	
 br1008	vlg	gold	L1	pass	matches the gold file
@@ -288,7 +288,7 @@ br_gh8	vlg	passed	L1	pass	PASSED
 br_gh827	vlg	gold	L1	pass	matches the gold file
 br_gh889	vlg	gold	-	excluded:sdf-annotate	
 br_gh9	vlg	passed	L1	pass	PASSED
-br_gh956a	vlg	ce	L1	refused:feature	Semantic error: Unsupported feature: analog port 'o' of instance 'top.i1.i' connects discrete net 'x' without a connect module; this compiler inserts connect mo...
+br_gh956a	vlg	ce	L1	pass	language error: Semantic error: Invalid contribution: the output port `o` of instance `top.i1.i` is continuous and drives `x`, a variable; IEEE 1364-2005 section 12.3.9.2 conne...
 br_gh956b	vlg	ce	L7	pass	language error: Semantic error: Invalid contribution: cannot contribute to `y`, which is a `reg`; a continuous `assign` drives a net, so declare it `wire` or write it from an `...
 br_gh99a	vlg	passed	L1	pass	PASSED
 br_gh99b	vlg	passed	L1	pass	PASSED
