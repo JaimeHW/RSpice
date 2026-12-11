@@ -17,6 +17,7 @@ pub(super) fn canonical_model_preprocess(
     staged: &[f64],
     temperature: f64,
     thermal_voltage: f64,
+    thermal_voltage_per_kelvin: f64,
     ctx: &GeneratedEvalContext<'_>,
 ) -> [f64; 146] {
 	let B=parameters[39];
@@ -598,6 +599,7 @@ pub(super) fn canonical_instance_preprocess(
     staged: &[f64],
     temperature: f64,
     thermal_voltage: f64,
+    thermal_voltage_per_kelvin: f64,
     ctx: &GeneratedEvalContext<'_>,
 ) -> [f64; 482] {
 	let A=parameters[39];
@@ -2291,6 +2293,7 @@ pub(super) fn canonical_temperature_preprocess(
     staged: &[f64],
     temperature: f64,
     thermal_voltage: f64,
+    thermal_voltage_per_kelvin: f64,
 ) -> [f64; 132] {
 	let C=staged[439]!=0.0;
 	let D=8.617087e-5f64;
@@ -3537,6 +3540,7 @@ impl Instance {
             &self.canonical_staged[..],
             ctx.temperature(),
             ctx.thermal_voltage(),
+            ctx.thermal_voltage_per_kelvin(),
             ctx,
         );
         if ctx.evaluation_failed() { return; }
@@ -3556,6 +3560,7 @@ impl Instance {
             &self.canonical_staged[..],
             ctx.temperature(),
             ctx.thermal_voltage(),
+            ctx.thermal_voltage_per_kelvin(),
             ctx,
         );
         if ctx.evaluation_failed() { return; }
@@ -3580,6 +3585,7 @@ impl Instance {
             &self.canonical_staged[..],
             ctx.temperature(),
             ctx.thermal_voltage(),
+            ctx.thermal_voltage_per_kelvin(),
         );
         install_generated_stage_values(&mut self.canonical_staged[..], &produced, &CANONICAL_TEMPERATURE_STAGE_SLOTS);
         self.canonical_temperature = temperature;

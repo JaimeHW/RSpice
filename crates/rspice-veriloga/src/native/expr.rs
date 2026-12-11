@@ -180,6 +180,8 @@ pub(crate) enum NativeOp {
     LoadBranchUnknown(usize),
     LoadTemperature,
     LoadThermalVoltage,
+    /// k/q, the factor `$vt(T)` multiplies its temperature by.
+    LoadThermalVoltagePerKelvin,
     LoadTime,
     Analysis(u8),
     LoadMfactor,
@@ -1334,6 +1336,10 @@ impl NativeProgram {
                 }
                 Instruction::PushVt => {
                     ops.push(NativeOp::LoadThermalVoltage);
+                    push_stack(&mut depth, &mut max_stack_depth);
+                }
+                Instruction::PushVtPerKelvin => {
+                    ops.push(NativeOp::LoadThermalVoltagePerKelvin);
                     push_stack(&mut depth, &mut max_stack_depth);
                 }
                 Instruction::PushTime => {
@@ -6914,9 +6920,7 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
         }
 
         lower_temperature(self, args[0])?;
-        self.push(NativeOp::Const(
-            rspice_veriloga_runtime::THERMAL_VOLTAGE_PER_K,
-        ))?;
+        self.push(NativeOp::LoadThermalVoltagePerKelvin)?;
         self.append_arithmetic("Mul")
     }
 
@@ -8203,6 +8207,7 @@ fn is_static_condition_op(op: &NativeOp) -> bool {
                 | NativeOp::LoadVariableDyn { .. }
                 | NativeOp::LoadTemperature
                 | NativeOp::LoadThermalVoltage
+                | NativeOp::LoadThermalVoltagePerKelvin
                 | NativeOp::Analysis(_)
                 | NativeOp::LoadMfactor
         )
@@ -8232,6 +8237,7 @@ pub(crate) fn native_op_name(op: &NativeOp) -> &'static str {
         NativeOp::LoadBranchUnknown(_) => "LoadBranchUnknown",
         NativeOp::LoadTemperature => "LoadTemperature",
         NativeOp::LoadThermalVoltage => "LoadThermalVoltage",
+        NativeOp::LoadThermalVoltagePerKelvin => "LoadThermalVoltagePerKelvin",
         NativeOp::LoadTime => "LoadTime",
         NativeOp::Analysis(_) => "Analysis",
         NativeOp::LoadMfactor => "LoadMfactor",
@@ -8382,6 +8388,7 @@ fn is_static_condition_instruction(instruction: &Instruction) -> bool {
             | Instruction::PushVariableDyn { .. }
             | Instruction::PushTemperature
             | Instruction::PushVt
+            | Instruction::PushVtPerKelvin
             | Instruction::PushSimParamValue(_)
             | Instruction::PushSimParamPresent(_)
             | Instruction::PushMfactor
@@ -9177,6 +9184,7 @@ fn is_nonfaulting_context_value_push(op: &NativeOp) -> bool {
         op,
         NativeOp::LoadTemperature
             | NativeOp::LoadThermalVoltage
+            | NativeOp::LoadThermalVoltagePerKelvin
             | NativeOp::LoadTime
             | NativeOp::Analysis(_)
             | NativeOp::LoadMfactor
@@ -9235,6 +9243,7 @@ pub(crate) fn native_op_stack_effect(op: &NativeOp) -> (usize, usize) {
         | NativeOp::LoadBranchUnknown(_)
         | NativeOp::LoadTemperature
         | NativeOp::LoadThermalVoltage
+        | NativeOp::LoadThermalVoltagePerKelvin
         | NativeOp::LoadTime
         | NativeOp::Analysis(_)
         | NativeOp::LoadMfactor
@@ -9453,6 +9462,7 @@ fn instruction_name(instruction: &Instruction) -> &'static str {
         Instruction::PushPackedVariableDyn { .. } => "PushPackedVariableDyn",
         Instruction::PushTemperature => "PushTemperature",
         Instruction::PushVt => "PushVt",
+        Instruction::PushVtPerKelvin => "PushVtPerKelvin",
         Instruction::PushTime => "PushTime",
         Instruction::PushMfactor => "PushMfactor",
         Instruction::PushSimParamValue(_) => "PushSimParamValue",

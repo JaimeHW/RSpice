@@ -250,6 +250,7 @@ enum Key {
     PortConnected(u32),
     Temperature,
     ThermalVoltage,
+    ThermalVoltagePerKelvin,
     Multiplicity,
     SimParam(SimulationParameter),
     SimParamPresent(SimulationParameter),
@@ -1198,6 +1199,7 @@ impl<'a> HeldStateProof<'a> {
                     CfgValueKind::PortConnected(port) => Key::PortConnected(*port),
                     CfgValueKind::Temperature => Key::Temperature,
                     CfgValueKind::ThermalVoltage => Key::ThermalVoltage,
+                    CfgValueKind::ThermalVoltagePerKelvin => Key::ThermalVoltagePerKelvin,
                     CfgValueKind::Multiplicity => Key::Multiplicity,
                     CfgValueKind::SimParamValue(parameter) => Key::SimParam(*parameter),
                     CfgValueKind::SimParamPresent(parameter) => Key::SimParamPresent(*parameter),
@@ -1462,6 +1464,7 @@ fn static_kind(kind: &CfgValueKind) -> bool {
         | CfgValueKind::PortConnected(_)
         | CfgValueKind::Temperature
         | CfgValueKind::ThermalVoltage
+        | CfgValueKind::ThermalVoltagePerKelvin
         | CfgValueKind::Multiplicity
         | CfgValueKind::SimParamValue(_)
         | CfgValueKind::SimParamPresent(_)

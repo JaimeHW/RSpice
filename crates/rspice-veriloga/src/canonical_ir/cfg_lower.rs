@@ -489,6 +489,7 @@ enum LeafKey {
     EvaluationInput(u32),
     Temperature,
     ThermalVoltage,
+    ThermalVoltagePerKelvin,
     Multiplicity,
     Time,
     Analysis(SmolStr),
@@ -3707,8 +3708,14 @@ impl<'a> CfgLowerer<'a> {
                 CfgValueKind::ThermalVoltage,
             ),
             ("$vt" | "$thermal_vt", 1) => {
+                // The dialect's k/q, not a constant: the host gives each
+                // instance the pair its simulator compiles Verilog-A with.
                 let temperature = self.expr(args[0]);
-                let scale = self.real_constant(THERMAL_VOLTAGE_PER_KELVIN);
+                let scale = self.leaf(
+                    LeafKey::ThermalVoltagePerKelvin,
+                    CfgValueType::Real,
+                    CfgValueKind::ThermalVoltagePerKelvin,
+                );
                 self.binary(CfgBinaryOp::Mul, temperature, scale)
             }
             ("$simparam", 1 | 2) => self.simparam(args, span),
@@ -4395,8 +4402,6 @@ impl<'a> CfgLowerer<'a> {
         ));
     }
 }
-
-use rspice_veriloga_runtime::THERMAL_VOLTAGE_PER_K as THERMAL_VOLTAGE_PER_KELVIN;
 
 fn is_noise_name(name: &str) -> bool {
     matches!(

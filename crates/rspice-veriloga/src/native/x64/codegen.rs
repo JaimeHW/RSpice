@@ -73,6 +73,8 @@ const CURRENTS_LEN_OFFSET: i32 = std::mem::offset_of!(EvalContext, currents_len)
 const PORT_CONNECTED_OFFSET: i32 = std::mem::offset_of!(EvalContext, port_connected) as i32;
 const PORT_CONNECTED_LEN_OFFSET: i32 = std::mem::offset_of!(EvalContext, port_connected_len) as i32;
 const TEMPERATURE_OFFSET: i32 = std::mem::offset_of!(EvalContext, temperature) as i32;
+const THERMAL_VOLTAGE_PER_KELVIN_OFFSET: i32 =
+    std::mem::offset_of!(EvalContext, thermal_voltage_per_kelvin) as i32;
 const TIME_OFFSET: i32 = std::mem::offset_of!(EvalContext, time) as i32;
 const PARAM_GIVEN_OFFSET: i32 = std::mem::offset_of!(EvalContext, param_given) as i32;
 const PARAM_GIVEN_LEN_OFFSET: i32 = std::mem::offset_of!(EvalContext, param_given_len) as i32;
@@ -98,6 +100,7 @@ const NEG_VALUE_MASK_HIGH: u64 = 0;
 const K_BOLTZMANN: f64 = 1.380649e-23;
 #[cfg(test)]
 const Q_ELECTRON: f64 = 1.602176634e-19;
+#[cfg(test)]
 use rspice_veriloga_runtime::THERMAL_VOLTAGE_PER_K;
 const F64_EXACT_INTEGER_LIMIT_ABS_BITS: u64 = 0x4330_0000_0000_0000;
 #[cfg(all(test, target_arch = "x86_64"))]
@@ -1182,6 +1185,9 @@ impl FunctionCompiler {
                         }
                         NativeOp::LoadThermalVoltage => {
                             self.emit_thermal_voltage_load()?;
+                        }
+                        NativeOp::LoadThermalVoltagePerKelvin => {
+                            self.emit_context_f64_load(THERMAL_VOLTAGE_PER_KELVIN_OFFSET)?;
                         }
                         NativeOp::LoadTime => {
                             self.emit_context_f64_load(TIME_OFFSET)?;
@@ -4399,11 +4405,17 @@ impl FunctionCompiler {
         Ok(())
     }
 
+    /// `$vt`: the context's temperature times the k/q the run's dialect
+    /// gives Verilog-A, both read from the context.
     fn emit_thermal_voltage_load(&mut self) -> JitResult<()> {
         let dst = self.push_register()?;
         self.encoder
             .movsd_xmm_m64_base_disp32(dst, self.ctx_arg_reg(), TEMPERATURE_OFFSET);
-        self.emit_literal_binary_op(dst, THERMAL_VOLTAGE_PER_K, BinaryOp::Mul);
+        self.encoder.mulsd_xmm_m64_base_disp32(
+            dst,
+            self.ctx_arg_reg(),
+            THERMAL_VOLTAGE_PER_KELVIN_OFFSET,
+        );
         Ok(())
     }
 
@@ -9334,12 +9346,12 @@ mod tests {
     }
 
     #[test]
-    fn generated_value_leaf_computes_thermal_voltage_from_context_temperature() {
+    fn generated_value_leaf_computes_thermal_voltage_from_context_temperature_and_pair() {
         let program = native_program(EntryKind::StampValue, vec![Instruction::PushVt], 0);
         let bytes = compile_value_function(&program).expect("compile thermal voltage leaf");
         assert!(
-            contains_bytes(&bytes, &THERMAL_VOLTAGE_PER_K.to_le_bytes()),
-            "thermal voltage should use one precomputed k/q literal"
+            !contains_bytes(&bytes, &THERMAL_VOLTAGE_PER_K.to_le_bytes()),
+            "thermal voltage should read the run's k/q from the context, not a literal"
         );
         assert!(
             !contains_bytes(&bytes, &K_BOLTZMANN.to_le_bytes()),
@@ -9361,6 +9373,14 @@ mod tests {
         assert_eq!(
             f(&ctx, std::ptr::null()).to_bits(),
             thermal_voltage(315.0).to_bits()
+        );
+
+        // Xyce's pair, as its ADMS models read it.
+        let xyce = 1.3806226e-23 / 1.6021918e-19;
+        ctx.thermal_voltage_per_kelvin = xyce;
+        assert_eq!(
+            f(&ctx, std::ptr::null()).to_bits(),
+            (315.0 * xyce).to_bits()
         );
     }
 
@@ -13861,6 +13881,7 @@ mod tests {
             port_connected: std::ptr::null(),
             port_connected_len: 0,
             temperature: 0.0,
+            thermal_voltage_per_kelvin: rspice_veriloga_runtime::THERMAL_VOLTAGE_PER_K,
             time: 0.0,
             timestep: 0.0,
             state_prev: std::ptr::null(),

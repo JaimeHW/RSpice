@@ -34,6 +34,7 @@ impl Instance {
 			&prepared[..],
 			ctx.temperature(),
 			ctx.thermal_voltage(),
+			ctx.thermal_voltage_per_kelvin(),
 		);
 		install_generated_stage_values(&mut prepared[..], &produced, &CANONICAL_MODEL_STAGE_SLOTS);
 		let produced = canonical_instance_preprocess(
@@ -44,6 +45,7 @@ impl Instance {
 			&prepared[..],
 			ctx.temperature(),
 			ctx.thermal_voltage(),
+			ctx.thermal_voltage_per_kelvin(),
 			ctx,
 		);
 		install_generated_stage_values(&mut prepared[..], &produced, &CANONICAL_INSTANCE_STAGE_SLOTS);
@@ -55,6 +57,7 @@ impl Instance {
 			&prepared[..],
 			ctx.temperature(),
 			ctx.thermal_voltage(),
+			ctx.thermal_voltage_per_kelvin(),
 		);
 		install_generated_stage_values(&mut prepared[..], &produced, &CANONICAL_TEMPERATURE_STAGE_SLOTS);
 		let parameters = &self.params.values;

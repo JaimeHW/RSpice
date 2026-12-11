@@ -151,6 +151,8 @@ pub struct BuiltinVerilogAInstance {
     pub nodes: Vec<usize>,
     pub branches: Vec<usize>,
     temperature: Value,
+    /// k/q for `$vt`: the pair the run's dialect gives Verilog-A.
+    thermal_voltage_per_kelvin: Value,
     analysis_initial_step: bool,
     analysis_phase: rspice_veriloga_runtime::AnalogAnalysisPhase,
     analysis_final_step: bool,
@@ -1537,6 +1539,7 @@ impl BuiltinVerilogAInstance {
                 simparams,
                 GeneratedEvaluationMode::StaticProbe,
             )
+            .with_thermal_voltage_per_kelvin(self.thermal_voltage_per_kelvin)
             .with_analysis_phase(self.analysis_phase);
             self.kind
                 .restore_analysis_continuation_state(&checkpoint.state, &ctx)?;
@@ -1607,6 +1610,7 @@ impl BuiltinVerilogAInstance {
             nodes,
             branches,
             temperature,
+            thermal_voltage_per_kelvin: rspice_veriloga_runtime::THERMAL_VOLTAGE_PER_K,
             analysis_initial_step: false,
             analysis_phase: rspice_veriloga_runtime::AnalogAnalysisPhase::Point,
             analysis_final_step: false,
@@ -2140,6 +2144,7 @@ impl BuiltinVerilogAInstance {
             self.analysis_final_step,
             simparams,
         )
+        .with_thermal_voltage_per_kelvin(self.thermal_voltage_per_kelvin)
         .with_analysis_phase(self.analysis_phase);
         let descriptors = self.kind.noise_descriptors();
         let mut evaluated = Vec::with_capacity(descriptors.len());
@@ -2254,7 +2259,8 @@ impl BuiltinVerilogAInstance {
     pub fn operating_point_outputs(&self, solution: &[Value], num_nodes: usize) -> Vec<Value> {
         let mut outputs = vec![0.0; self.kind.output_descriptors().len()];
         if !outputs.is_empty() {
-            let ctx = GeneratedEvalContext::new(solution, self.temperature, num_nodes);
+            let ctx = GeneratedEvalContext::new(solution, self.temperature, num_nodes)
+                .with_thermal_voltage_per_kelvin(self.thermal_voltage_per_kelvin);
             self.kind.operating_point_outputs(&ctx, &mut outputs);
         }
         outputs
@@ -2299,6 +2305,7 @@ impl BuiltinVerilogAInstance {
             self.analysis_final_step,
             simparams,
         )
+        .with_thermal_voltage_per_kelvin(self.thermal_voltage_per_kelvin)
         .with_analysis_phase(self.analysis_phase)
         .with_periodic_frame(periodic);
         let processes = self.kind.grouped_noise_process_descriptors();
@@ -2583,6 +2590,7 @@ impl BuiltinVerilogAInstance {
             simparams,
             evaluation_mode,
         )
+        .with_thermal_voltage_per_kelvin(self.thermal_voltage_per_kelvin)
         .with_analysis_phase(self.analysis_phase)
         .with_analog_task_recording(record_tasks)
         .with_voltage_limiting(self.voltage_limiting)
@@ -2689,6 +2697,17 @@ impl BuiltinVerilogAInstance {
         }
     }
 
+    /// Give `$vt` the k/q the run's dialect gives Verilog-A (see
+    /// `SpiceDialect::verilog_a_physical_constants`). Set once, beside the
+    /// temperature, before the instance is first evaluated.
+    #[inline]
+    #[doc(hidden)]
+    pub fn set_thermal_voltage_per_kelvin(&mut self, thermal_voltage_per_kelvin: Value) {
+        if thermal_voltage_per_kelvin.is_finite() && thermal_voltage_per_kelvin > 0.0 {
+            self.thermal_voltage_per_kelvin = thermal_voltage_per_kelvin;
+        }
+    }
+
     /// Start a fresh analysis without changing the model's configuration.
     pub fn begin_analysis(
         &mut self,
@@ -2707,6 +2726,7 @@ impl BuiltinVerilogAInstance {
             false,
             simparams,
         )
+        .with_thermal_voltage_per_kelvin(self.thermal_voltage_per_kelvin)
         .with_analysis_phase(self.analysis_phase);
         self.kind.begin_analysis(&ctx);
         if let Some(error) = ctx.take_evaluation_error() {
@@ -2876,6 +2896,7 @@ impl BuiltinVerilogAInstance {
             self.analysis_final_step,
             simparams,
         )
+        .with_thermal_voltage_per_kelvin(self.thermal_voltage_per_kelvin)
         .with_analysis_phase(self.analysis_phase)
         // A shooting recurrence holds its carried integrals here.
         .with_periodic_frame(self.periodic_frame.as_deref());
@@ -2940,6 +2961,7 @@ impl BuiltinVerilogAInstance {
             self.analysis_final_step,
             simparams,
         )
+        .with_thermal_voltage_per_kelvin(self.thermal_voltage_per_kelvin)
         .with_analysis_phase(self.analysis_phase)
         // A shooting recurrence holds its carried integrals here.
         .with_periodic_frame(self.periodic_frame.as_deref());
@@ -3428,6 +3450,7 @@ pub fn instantiate_builtin_scoped(
         nodes,
         branches,
         temperature: crate::constants::TEMP_REFERENCE,
+        thermal_voltage_per_kelvin: rspice_veriloga_runtime::THERMAL_VOLTAGE_PER_K,
         analysis_initial_step: false,
         analysis_phase: rspice_veriloga_runtime::AnalogAnalysisPhase::Point,
         analysis_final_step: false,

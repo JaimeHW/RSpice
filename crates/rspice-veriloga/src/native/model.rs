@@ -2031,6 +2031,7 @@ mod tests {
             port_connected: std::ptr::null(),
             port_connected_len: 0,
             temperature: 0.0,
+            thermal_voltage_per_kelvin: rspice_veriloga_runtime::THERMAL_VOLTAGE_PER_K,
             time: 0.0,
             timestep: 0.0,
             state_prev: std::ptr::null(),

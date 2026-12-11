@@ -1361,6 +1361,9 @@ impl CodeGenerator {
                 Node::Vt => {
                     program.instructions.push(Instruction::PushVt);
                 }
+                Node::VtPerKelvin => {
+                    program.instructions.push(Instruction::PushVtPerKelvin);
+                }
                 Node::Time => {
                     program.instructions.push(Instruction::PushTime);
                 }

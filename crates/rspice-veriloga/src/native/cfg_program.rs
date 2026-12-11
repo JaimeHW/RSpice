@@ -1156,6 +1156,9 @@ impl Lowerer<'_> {
             }
             CfgValueKind::Temperature => push(NativeOp::LoadTemperature, &[]),
             CfgValueKind::ThermalVoltage => push(NativeOp::LoadThermalVoltage, &[]),
+            CfgValueKind::ThermalVoltagePerKelvin => {
+                push(NativeOp::LoadThermalVoltagePerKelvin, &[])
+            }
             CfgValueKind::Multiplicity => push(NativeOp::LoadMfactor, &[]),
             CfgValueKind::Time => push(NativeOp::LoadTime, &[]),
             CfgValueKind::Analysis(name) => match analysis_code(name) {
@@ -2001,6 +2004,7 @@ fn speculation_hazard(kind: &CfgValueKind) -> Option<&'static str> {
         | CfgValueKind::EvaluationInput(_)
         | CfgValueKind::Temperature
         | CfgValueKind::ThermalVoltage
+        | CfgValueKind::ThermalVoltagePerKelvin
         | CfgValueKind::Multiplicity
         | CfgValueKind::Time
         | CfgValueKind::Analysis(_)
@@ -2165,6 +2169,7 @@ mod tests {
             branch_unknown_flows: Vec::new(),
             temperature: 300.15,
             thermal_voltage: 0.025_852,
+            thermal_voltage_per_kelvin: rspice_veriloga_runtime::THERMAL_VOLTAGE_PER_K,
             multiplicity: 1.0,
             time: 0.0,
             analyses: std::collections::HashSet::new(),

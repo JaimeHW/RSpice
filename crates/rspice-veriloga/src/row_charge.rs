@@ -577,6 +577,7 @@ fn pure_leaf_or_operation(kind: &CfgValueKind) -> bool {
             | CfgValueKind::PortConnected(_)
             | CfgValueKind::Temperature
             | CfgValueKind::ThermalVoltage
+            | CfgValueKind::ThermalVoltagePerKelvin
             | CfgValueKind::Multiplicity
             | CfgValueKind::NodePotential(_)
             | CfgValueKind::Unary { .. }

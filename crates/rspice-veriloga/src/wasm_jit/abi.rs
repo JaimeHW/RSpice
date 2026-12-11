@@ -69,7 +69,9 @@ pub(crate) struct WasmJitEvalFrame {
     pub jacobians_ptr: u32,
     pub jacobians_len: u32,
     pub temperature: f64,
-    pub thermal_voltage: f64,
+    /// k/q, the pair the run's dialect gives Verilog-A: `$vt` is
+    /// `temperature` times it, and `$vt(T)` is `T` times it.
+    pub thermal_voltage_per_kelvin: f64,
     pub time: f64,
     pub m_factor: f64,
     /// Per-evaluation slot array a CFG prelude publishes its shared values
@@ -138,7 +140,7 @@ impl Default for WasmJitEvalFrame {
             jacobians_ptr: 0,
             jacobians_len: 0,
             temperature: 0.0,
-            thermal_voltage: 0.0,
+            thermal_voltage_per_kelvin: 0.0,
             time: 0.0,
             m_factor: 1.0,
             prelude_slots_ptr: 0,
@@ -197,7 +199,8 @@ pub const FRAME_PROGRAM_ACTIVE_LEN_OFFSET: u64 =
 pub const FRAME_JACOBIANS_PTR_OFFSET: u64 = offset_of!(WasmJitEvalFrame, jacobians_ptr) as u64;
 pub const FRAME_JACOBIANS_LEN_OFFSET: u64 = offset_of!(WasmJitEvalFrame, jacobians_len) as u64;
 pub const FRAME_TEMPERATURE_OFFSET: u64 = offset_of!(WasmJitEvalFrame, temperature) as u64;
-pub const FRAME_THERMAL_VOLTAGE_OFFSET: u64 = offset_of!(WasmJitEvalFrame, thermal_voltage) as u64;
+pub const FRAME_THERMAL_VOLTAGE_PER_KELVIN_OFFSET: u64 =
+    offset_of!(WasmJitEvalFrame, thermal_voltage_per_kelvin) as u64;
 pub const FRAME_TIME_OFFSET: u64 = offset_of!(WasmJitEvalFrame, time) as u64;
 pub const FRAME_M_FACTOR_OFFSET: u64 = offset_of!(WasmJitEvalFrame, m_factor) as u64;
 pub const FRAME_PRELUDE_SLOTS_PTR_OFFSET: u64 =

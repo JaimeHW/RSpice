@@ -1061,6 +1061,9 @@ impl GeneratedAnalysisKind {
 pub struct GeneratedEvalContext<'a> {
     voltages: &'a [Value],
     temperature: Value,
+    /// k/q for `$vt`: the pair the run's dialect gives Verilog-A, set once
+    /// per instance; [`THERMAL_VOLTAGE_PER_K`] unless the host says.
+    thermal_voltage_per_kelvin: Value,
     num_nodes: usize,
     analysis: GeneratedAnalysisKind,
     analysis_phase: AnalogAnalysisPhase,
@@ -1150,6 +1153,7 @@ impl<'a> GeneratedEvalContext<'a> {
         Self {
             voltages,
             temperature,
+            thermal_voltage_per_kelvin: THERMAL_VOLTAGE_PER_K,
             num_nodes,
             analysis,
             analysis_initial_step: initial,
@@ -1319,6 +1323,13 @@ impl<'a> GeneratedEvalContext<'a> {
     #[inline]
     pub fn with_voltage_limiting(mut self, enabled: bool) -> Self {
         self.voltage_limiting = enabled;
+        self
+    }
+
+    /// Read `$vt` with this k/q, the pair the run's dialect gives Verilog-A.
+    #[inline]
+    pub fn with_thermal_voltage_per_kelvin(mut self, thermal_voltage_per_kelvin: Value) -> Self {
+        self.thermal_voltage_per_kelvin = thermal_voltage_per_kelvin;
         self
     }
 
@@ -1521,7 +1532,13 @@ impl<'a> GeneratedEvalContext<'a> {
 
     #[inline]
     pub fn thermal_voltage(&self) -> Value {
-        self.temperature * THERMAL_VOLTAGE_PER_K
+        self.temperature * self.thermal_voltage_per_kelvin
+    }
+
+    /// k/q, the factor `$vt(T)` multiplies its temperature by.
+    #[inline]
+    pub fn thermal_voltage_per_kelvin(&self) -> Value {
+        self.thermal_voltage_per_kelvin
     }
 
     #[inline]
@@ -3180,6 +3197,19 @@ mod fixed_lane_tests {
                 matches!(ctx.take_evaluation_error(),Some(GeneratedEvaluationError::ArrayIndex{non_finite:actual,..}) if actual==non_finite)
             );
         }
+    }
+
+    /// `$vt` reads the k/q the host gives the context, the pair the run's
+    /// dialect gives Verilog-A, and CODATA 2018's when it gives none.
+    #[test]
+    fn thermal_voltage_reads_the_hosts_pair() {
+        let ctx = GeneratedEvalContext::new(&[0.0], 300.15, 1);
+        assert_eq!(ctx.thermal_voltage_per_kelvin(), THERMAL_VOLTAGE_PER_K);
+        assert_eq!(ctx.thermal_voltage(), 300.15 * THERMAL_VOLTAGE_PER_K);
+        let xyce = 1.3806226e-23 / 1.6021918e-19;
+        let ctx = ctx.with_thermal_voltage_per_kelvin(xyce);
+        assert_eq!(ctx.thermal_voltage_per_kelvin(), xyce);
+        assert_eq!(ctx.thermal_voltage(), 300.15 * xyce);
     }
 
     #[test]

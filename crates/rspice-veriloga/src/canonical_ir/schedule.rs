@@ -2016,7 +2016,9 @@ fn leaf_class(kind: &CfgValueKind, parameter_scopes: &[ParameterScope]) -> Inval
             InvalidationClass::Timestep
         }
 
-        CfgValueKind::Temperature | CfgValueKind::ThermalVoltage => InvalidationClass::Temperature,
+        CfgValueKind::Temperature
+        | CfgValueKind::ThermalVoltage
+        | CfgValueKind::ThermalVoltagePerKelvin => InvalidationClass::Temperature,
 
         CfgValueKind::Multiplicity | CfgValueKind::PortConnected(_) => {
             InvalidationClass::Instance

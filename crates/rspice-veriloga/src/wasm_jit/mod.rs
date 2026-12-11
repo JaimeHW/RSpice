@@ -172,7 +172,9 @@ pub const WASM_JIT_ABI_VERSION: u32 = 20;
 /// charges in its value and Jacobian entries.
 /// Version 65 emits one equation per branch: the current contributions to one
 /// branch under one activation sum into one.
-pub const WASM_JIT_EMITTER_VERSION: u32 = 65;
+/// Version 66 reads `$vt`'s k/q from the frame, which carries it in place of
+/// a precomputed thermal voltage.
+pub const WASM_JIT_EMITTER_VERSION: u32 = 66;
 
 /// The largest module the browsers compile: the WebAssembly JavaScript API's
 /// implementation limit (<https://webassembly.github.io/spec/js-api/#limits>),
@@ -2353,6 +2355,42 @@ endmodule
             );
             assert_eq!(harness.call(&jacobian), 0);
             assert!((harness.read_f64(FRAME_RESULT_OFFSET as usize) - 24.0).abs() < 1e-12);
+        }
+    }
+
+    /// `$vt` and `$vt(T)` read the frame's k/q, the pair the run's dialect
+    /// gives Verilog-A, on both plans: Xyce's here, where the module once
+    /// compiled CODATA 2018's in.
+    #[test]
+    fn wasm_vt_reads_the_frames_pair() {
+        use super::abi::{
+            FRAME_RESULT_OFFSET, FRAME_TEMPERATURE_OFFSET, FRAME_THERMAL_VOLTAGE_PER_KELVIN_OFFSET,
+        };
+        let source = "module vt_frame(p,n); inout p,n; electrical p,n;
+            analog I(p,n) <+ V(p,n) * $vt + $vt(400.0); endmodule";
+        let xyce = 1.3806226e-23 / 1.6021918e-19;
+        for postfix in [false, true] {
+            let mut harness = FusedKernelHarness::for_source_with_plan(source, "vt_frame", postfix);
+            harness.reset();
+            harness.write_f64(FRAME_TEMPERATURE_OFFSET as usize, 300.15);
+            harness.write_f64(FRAME_THERMAL_VOLTAGE_PER_KELVIN_OFFSET as usize, xyce);
+            harness
+                .store
+                .data_mut()
+                .context_mut()
+                .begin_stateful_evaluation();
+            harness.write_f64(FusedKernelHarness::VOLTAGES as usize, 2.0);
+            harness.write_f64(FusedKernelHarness::VOLTAGES as usize + 8, 0.0);
+            harness.call_assignments();
+            harness.call_prelude();
+            let value = harness.stamp_value_export(0);
+            assert_eq!(harness.call(&value), 0);
+            let expected = 2.0 * (300.15 * xyce) + 400.0 * xyce;
+            let got = harness.read_f64(FRAME_RESULT_OFFSET as usize);
+            assert!(
+                (got - expected).abs() <= 1e-15 * expected,
+                "postfix={postfix}: {got:e} against Xyce's {expected:e}"
+            );
         }
     }
 

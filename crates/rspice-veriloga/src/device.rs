@@ -2345,6 +2345,7 @@ impl CanonicalNoiseRuntimePlan {
             branch_unknown_flows: context.branch_current_values.clone(),
             temperature: context.temperature,
             thermal_voltage: context.vt(),
+            thermal_voltage_per_kelvin: context.thermal_voltage_per_kelvin,
             multiplicity: context.multiplicity,
             time: context.time,
             analyses,
@@ -4154,6 +4155,35 @@ impl VerilogADevice {
         self.context.analysis_initialized = false;
         self.context.numerical_evaluation_valid = false;
         // Static guards may reference $temperature
+        if let Err(error) = self.try_refresh_static_conditions() {
+            self.context = previous;
+            return Err(error);
+        }
+
+        Ok(())
+    }
+
+    /// Give `$vt` the k/q the run's dialect gives Verilog-A (see
+    /// `SpiceDialect::verilog_a_physical_constants`). Set once per instance,
+    /// beside its temperature; every route reads it from the context.
+    pub fn try_set_thermal_voltage_per_kelvin(
+        &mut self,
+        thermal_voltage_per_kelvin: f64,
+    ) -> Result<(), VmError> {
+        if !thermal_voltage_per_kelvin.is_finite() || thermal_voltage_per_kelvin <= 0.0 {
+            return Err(VmError::InvalidRuntimeConfiguration(format!(
+                "k/q must be finite and greater than zero, got {thermal_voltage_per_kelvin}"
+            )));
+        }
+        if self.context.thermal_voltage_per_kelvin == thermal_voltage_per_kelvin {
+            return Ok(());
+        }
+
+        let previous = self.context.clone();
+        self.context.thermal_voltage_per_kelvin = thermal_voltage_per_kelvin;
+        self.context.analysis_initialized = false;
+        self.context.numerical_evaluation_valid = false;
+        // Static guards may reference $vt
         if let Err(error) = self.try_refresh_static_conditions() {
             self.context = previous;
             return Err(error);

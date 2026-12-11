@@ -24,7 +24,9 @@ use std::sync::OnceLock;
 /// routed model's contributions integrate their own charges in its value and
 /// Jacobian entries, and a 3 would carry an entry nothing reads. 5 holds one
 /// equation per branch, where a 4 holds one per contribution statement.
-const STORED_IMAGE_FORMAT: u32 = 5;
+/// 6 reads `$vt`'s k/q from the evaluation context, where a 5 holds CODATA
+/// 2018's as a literal and a context without the field.
+const STORED_IMAGE_FORMAT: u32 = 6;
 
 /// A compiled native image another process can install.
 ///

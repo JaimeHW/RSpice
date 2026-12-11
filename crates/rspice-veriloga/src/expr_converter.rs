@@ -1018,11 +1018,10 @@ impl<'a> ExprConverter<'a> {
                     // $vt() = kT/q at nominal temperature
                     Ok(arena.push(Node::Vt))
                 } else {
-                    // $vt(temp) = k*temp/q
+                    // $vt(temp) = temp * k/q, with the k/q the run's dialect
+                    // gives Verilog-A.
                     let temp_expr = self.convert(arena, &func.args[0])?;
-                    // vt = temp * (k/q) where k/q ~ 8.617e-5
-                    let scale =
-                        arena.push(Node::Const(rspice_veriloga_runtime::THERMAL_VOLTAGE_PER_K));
+                    let scale = arena.push(Node::VtPerKelvin);
                     Ok(arena.push(Node::Binary(BinaryOp::Mul, temp_expr, scale)))
                 }
             }

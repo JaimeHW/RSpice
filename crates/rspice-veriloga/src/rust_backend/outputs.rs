@@ -463,6 +463,7 @@ fn runs_in_tail(kind: &CfgValueKind) -> bool {
             | CfgValueKind::EvaluationInputIndexed { .. }
             | CfgValueKind::Temperature
             | CfgValueKind::ThermalVoltage
+            | CfgValueKind::ThermalVoltagePerKelvin
             | CfgValueKind::Multiplicity
             | CfgValueKind::Time
             | CfgValueKind::Analysis(_)

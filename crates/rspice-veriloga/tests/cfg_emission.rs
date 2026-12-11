@@ -940,6 +940,7 @@ fn main() {{
     let branch_unknown_flows: [f64; {unknown_count}] = [{unknowns}];
     let temperature: f64 = {temperature:e}f64;
     let thermal_voltage: f64 = {thermal_voltage:e}f64;
+    let thermal_voltage_per_kelvin: f64 = {thermal_voltage_per_kelvin:e}f64;
     let multiplicity: f64 = 1.0f64;
     let time: f64 = 0.0f64;
 
@@ -981,6 +982,7 @@ fn main() {{
         },
         temperature = 300.15,
         thermal_voltage = 300.15 * 8.617_333_262e-5,
+        thermal_voltage_per_kelvin = rspice_veriloga_runtime::THERMAL_VOLTAGE_PER_K,
         output_count = names.len(),
         outputs = names.join(", "),
     )
@@ -1094,6 +1096,7 @@ fn inputs(bias: &Bias) -> CfgEvalInputs<f64> {
         branch_unknown_flows: bias.branch_unknown_flows.clone(),
         temperature: 300.15,
         thermal_voltage: 300.15 * 8.617_333_262e-5,
+        thermal_voltage_per_kelvin: rspice_veriloga_runtime::THERMAL_VOLTAGE_PER_K,
         multiplicity: 1.0,
         time: 0.0,
         analyses: HashSet::new(),

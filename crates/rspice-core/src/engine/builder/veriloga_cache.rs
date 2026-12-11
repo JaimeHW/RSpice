@@ -590,7 +590,11 @@ use super::*;
 // statements did apart, so the noise analysis adds them with compensation.
 // An earlier record holds one injection per equation, whose single gain
 // rounds away a small term between two large opposite ones.
-pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 189;
+//
+// Version 190 reads `$vt(T)`'s k/q from the instance, the pair the run's
+// dialect gives Verilog-A. An earlier record folds CODATA 2018's into its
+// programs as a constant.
+pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 190;
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
 pub(super) const VERILOGA_CACHE_RECORD_EXTENSION: &str = "record";
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]

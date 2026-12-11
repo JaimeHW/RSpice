@@ -215,6 +215,7 @@ fn inputs<S: CfgScalar>(bias: &Bias, promote: impl Fn(f64) -> S) -> CfgEvalInput
             .collect(),
         temperature: promote(300.15),
         thermal_voltage: promote(300.15 * 8.617_333_262e-5),
+        thermal_voltage_per_kelvin: promote(rspice_veriloga_runtime::THERMAL_VOLTAGE_PER_K),
         multiplicity: promote(1.0),
         time: promote(0.0),
         analyses: HashSet::new(),

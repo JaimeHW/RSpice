@@ -1674,7 +1674,14 @@ fn emit_instruction(body: &mut WasmBody, instruction: &Instruction) -> WasmJitRe
             index,
         )?,
         NativeOp::LoadTemperature => emit_frame_f64_load(body, FRAME_TEMPERATURE_OFFSET),
-        NativeOp::LoadThermalVoltage => emit_frame_f64_load(body, FRAME_THERMAL_VOLTAGE_OFFSET),
+        NativeOp::LoadThermalVoltage => {
+            emit_frame_f64_load(body, FRAME_TEMPERATURE_OFFSET);
+            emit_frame_f64_load(body, FRAME_THERMAL_VOLTAGE_PER_KELVIN_OFFSET);
+            body.instruction(&WasmInstruction::F64Mul);
+        }
+        NativeOp::LoadThermalVoltagePerKelvin => {
+            emit_frame_f64_load(body, FRAME_THERMAL_VOLTAGE_PER_KELVIN_OFFSET)
+        }
         NativeOp::LoadTime => emit_frame_f64_load(body, FRAME_TIME_OFFSET),
         NativeOp::LoadMfactor => emit_frame_f64_load(body, FRAME_M_FACTOR_OFFSET),
         NativeOp::LoadEvaluationState(index) => {
@@ -4064,6 +4071,7 @@ endmodule
             NativeOp::LoadBranchUnknown(0),
             NativeOp::LoadTemperature,
             NativeOp::LoadThermalVoltage,
+            NativeOp::LoadThermalVoltagePerKelvin,
             NativeOp::LoadTime,
             NativeOp::Analysis(1),
             NativeOp::LoadMfactor,

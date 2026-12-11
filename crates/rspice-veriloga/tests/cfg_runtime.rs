@@ -331,6 +331,7 @@ fn evaluate(
     branch_unknown_flows: &[f64; {unknown_count}],
     temperature: f64,
     thermal_voltage: f64,
+    thermal_voltage_per_kelvin: f64,
     multiplicity: f64,
     time: f64,
     staged: &[f64; {staged_count}],
@@ -351,6 +352,7 @@ fn main() {{
     let staged = std::hint::black_box([{staged}]);
     let temperature = std::hint::black_box({temperature:e}f64);
     let thermal_voltage = std::hint::black_box({thermal_voltage:e}f64);
+    let thermal_voltage_per_kelvin = std::hint::black_box({thermal_voltage_per_kelvin:e}f64);
     let multiplicity = std::hint::black_box(1.0f64);
     let time = std::hint::black_box(0.0f64);
 
@@ -364,7 +366,7 @@ fn main() {{
 {perturb}
             evaluate(
                 &parameters, &parameter_given, nodes, &branch_flows,
-                &branch_unknown_flows, temperature, thermal_voltage,
+                &branch_unknown_flows, temperature, thermal_voltage, thermal_voltage_per_kelvin,
                 multiplicity, time, &staged, &mut out,
             );
             *checksum += out[0];
@@ -395,7 +397,7 @@ fn main() {{
     nodes = base_nodes;
     evaluate(
         &parameters, &parameter_given, &nodes, &branch_flows,
-        &branch_unknown_flows, temperature, thermal_voltage,
+        &branch_unknown_flows, temperature, thermal_voltage, thermal_voltage_per_kelvin,
         multiplicity, time, &staged, &mut out,
     );
     for value in out.iter() {{
@@ -420,6 +422,7 @@ fn main() {{
         staged = literals(staged),
         temperature = 300.15,
         thermal_voltage = 300.15 * 8.617_333_262e-5,
+        thermal_voltage_per_kelvin = rspice_veriloga_runtime::THERMAL_VOLTAGE_PER_K,
         output_count = names.len().max(1),
     )
 }
@@ -580,6 +583,7 @@ impl Bias {
             branch_unknown_flows: self.branch_unknown_flows.clone(),
             temperature: 300.15,
             thermal_voltage: 300.15 * 8.617_333_262e-5,
+            thermal_voltage_per_kelvin: rspice_veriloga_runtime::THERMAL_VOLTAGE_PER_K,
             multiplicity: 1.0,
             time: 0.0,
             analyses: HashSet::new(),

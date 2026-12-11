@@ -4106,6 +4106,7 @@ fn op_preserves_context_pointer_cache(op: NativeOp) -> bool {
                 | NativeOp::LoadVoltage { .. }
                 | NativeOp::LoadTemperature
                 | NativeOp::LoadThermalVoltage
+                | NativeOp::LoadThermalVoltagePerKelvin
                 | NativeOp::LoadTime
                 | NativeOp::Analysis(_)
                 | NativeOp::LoadMfactor

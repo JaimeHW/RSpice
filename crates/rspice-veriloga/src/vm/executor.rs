@@ -585,6 +585,9 @@ impl<'a> Vm<'a> {
             Instruction::PushVt => {
                 self.stack.push(self.context.vt());
             }
+            Instruction::PushVtPerKelvin => {
+                self.stack.push(self.context.thermal_voltage_per_kelvin);
+            }
 
             // Binary operations
             Instruction::IntegerArithmetic(op) => {

@@ -1333,6 +1333,10 @@ impl<V: DynamicOperators> SmallSignalEngine<'_, V> {
             Instruction::PushVt => {
                 self.stack.push(V::constant(self.context.vt()));
             }
+            Instruction::PushVtPerKelvin => {
+                self.stack
+                    .push(V::constant(self.context.thermal_voltage_per_kelvin));
+            }
             Instruction::PushTime => {
                 self.stack.push(V::constant(self.context.time));
             }

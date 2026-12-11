@@ -528,7 +528,7 @@ fn evaluation_frame(context: &crate::vm::VmContext) -> Result<super::WasmJitEval
         evaluation_state_inputs_len,
         analysis_mask: context.analysis_query_mask(),
         temperature: context.temperature,
-        thermal_voltage: context.vt(),
+        thermal_voltage_per_kelvin: context.thermal_voltage_per_kelvin,
         time: context.time,
         m_factor: context.multiplicity,
         ..super::WasmJitEvalFrame::default()

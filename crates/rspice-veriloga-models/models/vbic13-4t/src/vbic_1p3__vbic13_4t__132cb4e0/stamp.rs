@@ -13,6 +13,7 @@ impl Instance {
         let event_state = if ctx.dynamic_operators_enabled() { &*self.event_state_accepted } else { &*self.event_state_candidate };
         let multiplicity = self.multiplicity;
         let temperature = ctx.temperature();
+        let thermal_voltage_per_kelvin = ctx.thermal_voltage_per_kelvin();
         let node_potentials = [ctx.node_voltage(self.nodes[0]), ctx.node_voltage(self.nodes[1]), ctx.node_voltage(self.nodes[2]), ctx.node_voltage(self.nodes[3]), ctx.node_voltage(self.nodes[4]), ctx.node_voltage(self.nodes[5]), ctx.node_voltage(self.nodes[6]), ctx.node_voltage(self.nodes[7]), ctx.node_voltage(self.nodes[8]), ctx.node_voltage(self.nodes[9]), ctx.node_voltage(self.nodes[10]), ctx.node_voltage(self.nodes[11]), ctx.node_voltage(self.nodes[12]), ctx.node_voltage(self.nodes[13])];
         let ddt_state = self.stamp_state.as_mut();
         let ddt_derivative_coefficients = self.ddt_coefficients;
@@ -477,7 +478,7 @@ impl Instance {
 		let CJ=CH+ BV;
 		let CM=(CK* CJ)/ CL;
 		let CO=CJ/ CN;
-		let CP=BX* 8.617333262145177e-5f64;
+		let CP=BX* thermal_voltage_per_kelvin;
 		let CR=CP* ((CP/ (1.4142135623730951f64* CQ)).ln());
 		let CT=CS> A;
 		let CIH=if CT{

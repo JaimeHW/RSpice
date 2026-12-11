@@ -369,6 +369,7 @@ fn kernel_region_metrics(
             }
             CfgValueKind::Temperature => write!(out, "temperature"),
             CfgValueKind::ThermalVoltage => write!(out, "thermal-voltage"),
+            CfgValueKind::ThermalVoltagePerKelvin => write!(out, "thermal-voltage-per-kelvin"),
             CfgValueKind::Multiplicity => write!(out, "multiplicity"),
             CfgValueKind::Time => write!(out, "time"),
             CfgValueKind::Analysis(name) => write!(out, "analysis:{name}"),
@@ -2044,7 +2045,9 @@ impl ModelPlan {
         for plan in &initialization {
             for value in &plan.function.values {
                 match &value.kind {
-                    CfgValueKind::Temperature | CfgValueKind::ThermalVoltage => {
+                    CfgValueKind::Temperature
+                    | CfgValueKind::ThermalVoltage
+                    | CfgValueKind::ThermalVoltagePerKelvin => {
                         initialization_inputs.insert(InitializationInput::Temperature);
                     }
                     CfgValueKind::Analysis(_) => {
@@ -3397,6 +3400,7 @@ impl ModelPlan {
              \x20   staged: &[f64],\n\
              \x20   temperature: f64,\n\
              \x20   thermal_voltage: f64,\n\
+             \x20   thermal_voltage_per_kelvin: f64,\n\
              {integer_context}\
              ) -> [f64; {}] {{",
             produced.len()
@@ -3477,6 +3481,7 @@ impl ModelPlan {
                  \x20           &self.canonical_staged[..],\n\
                  \x20           ctx.temperature(),\n\
                  \x20           ctx.thermal_voltage(),\n\
+                 \x20           ctx.thermal_voltage_per_kelvin(),\n\
                  {integer_context}\
                  \x20       );",
                 preprocess_fn_name(stage.class)
@@ -3602,7 +3607,8 @@ impl ModelPlan {
              \x20           self.multiplicity,\n\
              \x20           &self.canonical_staged[..],\n\
              \x20           ctx.temperature(),\n\
-             \x20           ctx.thermal_voltage(),\n",
+             \x20           ctx.thermal_voltage(),\n\
+             \x20           ctx.thermal_voltage_per_kelvin(),\n",
         );
         out.push_str(integer_context_argument(&stage.function));
         out.push_str("        );\n");
@@ -4072,6 +4078,7 @@ impl ModelPlan {
                      \x20           &prepared[..],\n\
                      \x20           ctx.temperature(),\n\
                      \x20           ctx.thermal_voltage(),\n\
+                     \x20           ctx.thermal_voltage_per_kelvin(),\n\
                      {integer_context}\
                      \x20       );\n\
                      \x20       install_generated_stage_values(&mut prepared[..], &produced, &{});",
@@ -4262,6 +4269,11 @@ impl ModelPlan {
         }
         if wants.thermal_voltage {
             out.push_str("        let thermal_voltage = ctx.thermal_voltage();\n");
+        }
+        if wants.thermal_voltage_per_kelvin {
+            out.push_str(
+                "        let thermal_voltage_per_kelvin = ctx.thermal_voltage_per_kelvin();\n",
+            );
         }
         if wants.staged {
             out.push_str("        let staged = &prepared[..];\n");
@@ -5064,6 +5076,12 @@ impl ModelPlan {
         }
         if wants.thermal_voltage {
             let _ = writeln!(out, "{pad}let thermal_voltage = ctx.thermal_voltage();");
+        }
+        if wants.thermal_voltage_per_kelvin {
+            let _ = writeln!(
+                out,
+                "{pad}let thermal_voltage_per_kelvin = ctx.thermal_voltage_per_kelvin();"
+            );
         }
         if wants.staged {
             let _ = writeln!(out, "{pad}let staged = &*self.canonical_staged;");
@@ -6385,6 +6403,7 @@ struct Wants {
     branch_unknown_flows: bool,
     temperature: bool,
     thermal_voltage: bool,
+    thermal_voltage_per_kelvin: bool,
     multiplicity: bool,
     time: bool,
     ddt: bool,
@@ -6422,6 +6441,7 @@ impl Wants {
             CfgValueKind::BranchUnknownFlow(_) => self.branch_unknown_flows = true,
             CfgValueKind::Temperature => self.temperature = true,
             CfgValueKind::ThermalVoltage => self.thermal_voltage = true,
+            CfgValueKind::ThermalVoltagePerKelvin => self.thermal_voltage_per_kelvin = true,
             CfgValueKind::Multiplicity => self.multiplicity = true,
             CfgValueKind::Time => self.time = true,
             CfgValueKind::Ddt { .. } => self.ddt = true,
@@ -6875,6 +6895,7 @@ endmodule
                 branch_unknown_flows: Vec::new(),
                 temperature: 300.15,
                 thermal_voltage: 300.15 * rspice_veriloga_runtime::THERMAL_VOLTAGE_PER_K,
+                thermal_voltage_per_kelvin: rspice_veriloga_runtime::THERMAL_VOLTAGE_PER_K,
                 multiplicity: 1.0,
                 time: 0.0,
                 analyses: HashSet::new(),

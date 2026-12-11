@@ -117,6 +117,7 @@ fn is_executable_here(program: &NativeProgram) -> bool {
                 | NativeOp::LoadBranchUnknown(_)
                 | NativeOp::LoadTemperature
                 | NativeOp::LoadThermalVoltage
+                | NativeOp::LoadThermalVoltagePerKelvin
                 | NativeOp::LoadTime
                 | NativeOp::LoadMfactor
                 | NativeOp::LoadSimParamValue(_)

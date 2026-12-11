@@ -16,6 +16,7 @@ pub(super) fn canonical_model_preprocess(
     staged: &[f64],
     temperature: f64,
     thermal_voltage: f64,
+    thermal_voltage_per_kelvin: f64,
 ) -> [f64; 1032] {
 	let A=parameters[236];
 	let B=1e-9f64;
@@ -5254,6 +5255,7 @@ pub(super) fn canonical_temperature_preprocess(
     staged: &[f64],
     temperature: f64,
     thermal_voltage: f64,
+    thermal_voltage_per_kelvin: f64,
 ) -> [f64; 406] {
 	let C=staged[0];
 	let H=1f64;
@@ -11978,6 +11980,7 @@ impl Instance {
             &self.canonical_staged[..],
             ctx.temperature(),
             ctx.thermal_voltage(),
+            ctx.thermal_voltage_per_kelvin(),
         );
         let values = canonical_model_cache_intern(key, Arc::new(produced));
         self.canonical_install_model_values(values);
@@ -12000,6 +12003,7 @@ impl Instance {
             &self.canonical_staged[..],
             ctx.temperature(),
             ctx.thermal_voltage(),
+            ctx.thermal_voltage_per_kelvin(),
         );
         install_generated_stage_values(&mut self.canonical_staged[..], &produced, &CANONICAL_TEMPERATURE_STAGE_SLOTS);
         self.canonical_temperature = temperature;

@@ -311,6 +311,8 @@ pub struct CfgEvalInputs<S> {
     pub branch_unknown_flows: Vec<S>,
     pub temperature: S,
     pub thermal_voltage: S,
+    /// k/q, which `$vt(T)` multiplies its temperature by.
+    pub thermal_voltage_per_kelvin: S,
     pub multiplicity: S,
     pub time: S,
     /// Analysis names that are active, lowercased.
@@ -968,6 +970,7 @@ impl<S: CfgScalar> Evaluator<'_, S> {
             }
             CfgValueKind::Temperature => self.inputs.temperature,
             CfgValueKind::ThermalVoltage => self.inputs.thermal_voltage,
+            CfgValueKind::ThermalVoltagePerKelvin => self.inputs.thermal_voltage_per_kelvin,
             CfgValueKind::Multiplicity => self.inputs.multiplicity,
             CfgValueKind::Time => self.inputs.time,
             CfgValueKind::AnalogTasksEnabled | CfgValueKind::AnalogTaskGuard(_) => {

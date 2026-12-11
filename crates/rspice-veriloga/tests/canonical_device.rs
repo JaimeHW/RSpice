@@ -8211,7 +8211,10 @@ pub mod runtime {
             self.temperature
         }
         pub fn thermal_voltage(&self) -> Value {
-            self.temperature * 8.617_333_262e-5
+            self.temperature * self.thermal_voltage_per_kelvin()
+        }
+        pub fn thermal_voltage_per_kelvin(&self) -> Value {
+            8.617_333_262e-5
         }
         pub fn analysis(&self, query: &str) -> bool {
             ((query.eq_ignore_ascii_case("ac") || query == "__rspice_scope_ac") && self.temperature == 123.0)

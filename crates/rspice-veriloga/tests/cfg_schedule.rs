@@ -577,6 +577,7 @@ fn inputs(staged: &[f64]) -> CfgEvalInputs<f64> {
         branch_unknown_flows: vec![1.0e-4; 4],
         temperature: 300.15,
         thermal_voltage: 300.15 * 8.617_333_262e-5,
+        thermal_voltage_per_kelvin: rspice_veriloga_runtime::THERMAL_VOLTAGE_PER_K,
         multiplicity: 1.0,
         time: 0.0,
         analyses: HashSet::new(),

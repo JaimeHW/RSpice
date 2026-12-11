@@ -1699,6 +1699,7 @@ impl DeviceIR {
                 | Node::Time
                 | Node::Temperature
                 | Node::Vt
+                | Node::VtPerKelvin
                 | Node::SimParamValue(_)
                 | Node::SimParamPresent(_)
                 | Node::Mfactor
@@ -2024,6 +2025,7 @@ impl DeviceIR {
             | Node::ParamGiven(_)
             | Node::Temperature
             | Node::Vt
+            | Node::VtPerKelvin
             | Node::SimParamValue(_)
             | Node::SimParamPresent(_)
             | Node::Mfactor
@@ -2097,6 +2099,7 @@ impl DeviceIR {
             | Node::ParamGiven(_)
             | Node::Temperature
             | Node::Vt
+            | Node::VtPerKelvin
             | Node::Mfactor
             | Node::PortConnected(_) => true,
             Node::Var(name) => static_vars.contains(arena.name(name).as_str()),
@@ -2563,6 +2566,7 @@ pub mod autodiff {
             | Node::Time
             | Node::Temperature
             | Node::Vt
+            | Node::VtPerKelvin
             | Node::SimParamValue(_)
             | Node::SimParamPresent(_)
             | Node::Mfactor
@@ -3943,6 +3947,7 @@ pub mod autodiff {
             | Node::Time
             | Node::Temperature
             | Node::Vt
+            | Node::VtPerKelvin
             | Node::SimParamValue(_)
             | Node::SimParamPresent(_)
             | Node::Mfactor
@@ -4801,6 +4806,7 @@ pub mod autodiff {
             | Node::ParamGiven(_)
             | Node::Temperature
             | Node::Vt
+            | Node::VtPerKelvin
             | Node::Time
             | Node::SimParamValue(_)
             | Node::SimParamPresent(_)

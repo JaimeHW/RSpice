@@ -897,6 +897,8 @@ pub enum Instruction {
     PushTemperature,
     /// Push thermal voltage
     PushVt,
+    /// Push k/q, the factor `$vt(T)` multiplies its temperature by
+    PushVtPerKelvin,
     /// Push time
     PushTime,
     /// Push the instance multiplicity ($mfactor)

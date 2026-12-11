@@ -558,6 +558,10 @@ impl X64Encoder {
         self.emit_sse_reg_rip_disp32(0xF2, 0x59, dst, disp)
     }
 
+    pub(crate) fn mulsd_xmm_m64_base_disp32(&mut self, dst: Xmm, base: Gpr, disp: i32) {
+        self.emit_sse_reg_base_disp32(0xF2, 0x59, dst, base, disp);
+    }
+
     pub(crate) fn divsd_xmm_xmm(&mut self, dst: Xmm, src: Xmm) {
         self.emit_sse_reg_reg(0xF2, 0x5E, dst, src);
     }
@@ -1206,6 +1210,7 @@ mod tests {
             port_connected: std::ptr::null(),
             port_connected_len: 0,
             temperature: 0.0,
+            thermal_voltage_per_kelvin: rspice_veriloga_runtime::THERMAL_VOLTAGE_PER_K,
             time: 0.0,
             timestep: 0.0,
             state_prev: std::ptr::null(),

@@ -189,6 +189,7 @@ impl Lowering<'_> {
             }
             CfgValueKind::Temperature => Instruction::PushTemperature,
             CfgValueKind::ThermalVoltage => Instruction::PushVt,
+            CfgValueKind::ThermalVoltagePerKelvin => Instruction::PushVtPerKelvin,
             CfgValueKind::Multiplicity => Instruction::PushMfactor,
             CfgValueKind::NodePotential(node) => {
                 Instruction::PushVoltage(usize::from(node), GROUND_NODE)

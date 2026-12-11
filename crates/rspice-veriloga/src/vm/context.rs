@@ -364,6 +364,9 @@ pub struct VmContext {
     pub time: f64,
     /// Temperature in Kelvin
     pub temperature: f64,
+    /// k/q for `$vt`: the pair the run's dialect gives Verilog-A, set once
+    /// per instance.
+    pub thermal_voltage_per_kelvin: f64,
     /// Simulator-owned values sampled by `$simparam` during evaluation.
     pub simulation_parameters: rspice_veriloga_runtime::GeneratedSimulationParameters,
     /// State variable values (current timestep) - for ddt/idt
@@ -559,6 +562,7 @@ impl Default for VmContext {
             time: 0.0,
             simulation_parameters: Default::default(),
             temperature: 300.15, // 27C default
+            thermal_voltage_per_kelvin: rspice_veriloga_runtime::THERMAL_VOLTAGE_PER_K,
             state_values: Vec::new(),
             state_values_prev: Vec::new(),
             state_values_older: Vec::new(),
@@ -865,6 +869,7 @@ impl VmContext {
             time: 0.0,
             simulation_parameters: Default::default(),
             temperature: 300.15,
+            thermal_voltage_per_kelvin: rspice_veriloga_runtime::THERMAL_VOLTAGE_PER_K,
             state_values: Vec::new(),
             state_values_prev: Vec::new(),
             state_values_older: Vec::new(),
@@ -2735,10 +2740,11 @@ impl VmContext {
             })
     }
 
-    /// Get thermal voltage kT/q.
+    /// Get thermal voltage kT/q, with the k/q the run's dialect gives
+    /// Verilog-A.
     #[inline]
     pub fn vt(&self) -> f64 {
-        self.temperature * rspice_veriloga_runtime::THERMAL_VOLTAGE_PER_K
+        self.temperature * self.thermal_voltage_per_kelvin
     }
 
     /// Set a parameter value.

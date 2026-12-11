@@ -368,6 +368,7 @@ fn inputs(bias: &BiasPoint) -> CfgEvalInputs<f64> {
         branch_unknown_flows: bias.branch_unknown_flows.clone(),
         temperature: 300.15,
         thermal_voltage: 300.15 * 8.617_333_262e-5,
+        thermal_voltage_per_kelvin: rspice_veriloga_runtime::THERMAL_VOLTAGE_PER_K,
         multiplicity: 1.0,
         time: 0.0,
         analyses: initial_dc_analyses(),
@@ -868,6 +869,9 @@ fn complex_inputs(bias: &BiasPoint) -> CfgEvalInputs<ComplexStep> {
         branch_unknown_flows: lift(&bias.branch_unknown_flows),
         temperature: ComplexStep::from_f64(300.15),
         thermal_voltage: ComplexStep::from_f64(300.15 * 8.617_333_262e-5),
+        thermal_voltage_per_kelvin: ComplexStep::from_f64(
+            rspice_veriloga_runtime::THERMAL_VOLTAGE_PER_K,
+        ),
         multiplicity: ComplexStep::from_f64(1.0),
         time: ComplexStep::from_f64(0.0),
         analyses: initial_dc_analyses(),

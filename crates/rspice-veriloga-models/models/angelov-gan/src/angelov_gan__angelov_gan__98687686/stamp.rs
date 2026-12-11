@@ -17,6 +17,7 @@ pub(super) fn canonical_model_preprocess(
     staged: &[f64],
     temperature: f64,
     thermal_voltage: f64,
+    thermal_voltage_per_kelvin: f64,
 ) -> [f64; 56] {
 	let A=parameter_given[100] as u8 as f64;
 	let C=300.15f64;
@@ -230,6 +231,7 @@ pub(super) fn canonical_instance_preprocess(
     staged: &[f64],
     temperature: f64,
     thermal_voltage: f64,
+    thermal_voltage_per_kelvin: f64,
 ) -> [f64; 26] {
 	let A=parameter_given[3] as u8 as f64;
 	let C=parameters[0];
@@ -465,6 +467,7 @@ pub(super) fn canonical_temperature_preprocess(
     staged: &[f64],
     temperature: f64,
     thermal_voltage: f64,
+    thermal_voltage_per_kelvin: f64,
 ) -> [f64; 1] {
 	let A=parameter_given[3] as u8 as f64;
 	let B=staged[20];
@@ -544,6 +547,7 @@ impl Instance {
             &self.canonical_staged[..],
             ctx.temperature(),
             ctx.thermal_voltage(),
+            ctx.thermal_voltage_per_kelvin(),
         );
         let values = canonical_model_cache_intern(key, Arc::new(produced));
         self.canonical_install_model_values(values);
@@ -561,6 +565,7 @@ impl Instance {
             &self.canonical_staged[..],
             ctx.temperature(),
             ctx.thermal_voltage(),
+            ctx.thermal_voltage_per_kelvin(),
         );
         install_generated_stage_values(&mut self.canonical_staged[..], &produced, &CANONICAL_INSTANCE_STAGE_SLOTS);
         self.canonical_instance_valid = true;
@@ -583,6 +588,7 @@ impl Instance {
             &self.canonical_staged[..],
             ctx.temperature(),
             ctx.thermal_voltage(),
+            ctx.thermal_voltage_per_kelvin(),
         );
         install_generated_stage_values(&mut self.canonical_staged[..], &produced, &CANONICAL_TEMPERATURE_STAGE_SLOTS);
         self.canonical_temperature = temperature;
@@ -596,6 +602,7 @@ impl Instance {
         self.canonical_temperature_stage(ctx);
         let parameters = &self.params.values;
         let multiplicity = self.multiplicity;
+        let thermal_voltage_per_kelvin = ctx.thermal_voltage_per_kelvin();
         let staged = &*self.canonical_staged;
         let node_potentials = [ctx.node_voltage(self.nodes[0]), ctx.node_voltage(self.nodes[1]), ctx.node_voltage(self.nodes[2]), ctx.node_voltage(self.nodes[3]), ctx.node_voltage(self.nodes[4]), ctx.node_voltage(self.nodes[5]), ctx.node_voltage(self.nodes[6]), ctx.node_voltage(self.nodes[7]), ctx.node_voltage(self.nodes[8]), ctx.node_voltage(self.nodes[9]), ctx.node_voltage(self.nodes[10]), ctx.node_voltage(self.nodes[11]), ctx.node_voltage(self.nodes[12]), ctx.node_voltage(self.nodes[13]), ctx.node_voltage(self.nodes[14]), ctx.node_voltage(self.nodes[15]), ctx.node_voltage(self.nodes[16]), ctx.node_voltage(self.nodes[17]), ctx.node_voltage(self.nodes[18]), ctx.node_voltage(self.nodes[19]), ctx.node_voltage(self.nodes[20]), ctx.node_voltage(self.nodes[21]), ctx.node_voltage(self.nodes[22])];
         let branch_unknown_flows = [ctx.branch_current(self.branches[0]), ctx.branch_current(self.branches[1]), ctx.branch_current(self.branches[2]), ctx.branch_current(self.branches[3]), ctx.branch_current(self.branches[4]), ctx.branch_current(self.branches[5]), ctx.branch_current(self.branches[6]), ctx.branch_current(self.branches[7])];
@@ -660,7 +667,7 @@ impl Instance {
 		let Z=1f64;
 		let AB=staged[0];
 		let AD=0f64;
-		let AG=8.617333262145177e-5f64;
+		let AG=thermal_voltage_per_kelvin;
 		let AM=0f64;
 		let AQ=parameters[68];
 		let AR=1f64;

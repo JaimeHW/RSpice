@@ -101,6 +101,7 @@ pub struct EmitBindings {
     pub branch_unknown_flows: String,
     pub temperature: String,
     pub thermal_voltage: String,
+    pub thermal_voltage_per_kelvin: String,
     pub multiplicity: String,
     pub time: String,
     pub ddt: String,
@@ -168,6 +169,7 @@ impl Default for EmitBindings {
             branch_unknown_flows: "branch_unknown_flows".into(),
             temperature: "temperature".into(),
             thermal_voltage: "thermal_voltage".into(),
+            thermal_voltage_per_kelvin: "thermal_voltage_per_kelvin".into(),
             multiplicity: "multiplicity".into(),
             time: "time".into(),
             analog_finish: "analog_finish".into(),
@@ -1918,6 +1920,7 @@ impl<'a> Emitter<'a> {
                 | CfgValueKind::EvaluationInput(_)
                 | CfgValueKind::Temperature
                 | CfgValueKind::ThermalVoltage
+                | CfgValueKind::ThermalVoltagePerKelvin
                 | CfgValueKind::Multiplicity
                 | CfgValueKind::Time
                 | CfgValueKind::NodePotential(_)
@@ -1949,6 +1952,7 @@ impl<'a> Emitter<'a> {
                 | CfgValueKind::EvaluationInput(_)
                 | CfgValueKind::Temperature
                 | CfgValueKind::ThermalVoltage
+                | CfgValueKind::ThermalVoltagePerKelvin
                 | CfgValueKind::Multiplicity
                 | CfgValueKind::Time
                 | CfgValueKind::NodePotential(_)
@@ -2094,6 +2098,7 @@ impl<'a> Emitter<'a> {
             }
             CfgValueKind::Temperature => bindings.temperature.clone(),
             CfgValueKind::ThermalVoltage => bindings.thermal_voltage.clone(),
+            CfgValueKind::ThermalVoltagePerKelvin => bindings.thermal_voltage_per_kelvin.clone(),
             CfgValueKind::Multiplicity => bindings.multiplicity.clone(),
             CfgValueKind::Time => bindings.time.clone(),
             CfgValueKind::Analysis(name) => analysis_expression(&bindings.analysis, name),

@@ -30,6 +30,7 @@ impl Instance {
 		let parameter_given = &*self.param_given;
 		let event_state = if ctx.dynamic_operators_enabled() { &*self.event_state_accepted } else { &*self.event_state_candidate };
 		let temperature = ctx.temperature();
+		let thermal_voltage_per_kelvin = ctx.thermal_voltage_per_kelvin();
 		let node_potentials = [ctx.node_voltage(self.nodes[0]), ctx.node_voltage(self.nodes[1]), ctx.node_voltage(self.nodes[2]), ctx.node_voltage(self.nodes[3]), ctx.node_voltage(self.nodes[4]), ctx.node_voltage(self.nodes[5]), ctx.node_voltage(self.nodes[6]), ctx.node_voltage(self.nodes[7]), ctx.node_voltage(self.nodes[8]), ctx.node_voltage(self.nodes[9]), ctx.node_voltage(self.nodes[10]), ctx.node_voltage(self.nodes[11])];
 		let limit = |_operator: usize, proposed: f64, _candidate: f64| proposed;
 		let limit_previous = |_operator: usize, proposed: f64| proposed;
@@ -245,7 +246,7 @@ impl Instance {
 		let BC=BA+ AO;
 		let BF=(BD* BC)/ BE;
 		let BH=BC/ BG;
-		let BI=AQ* 8.617333262145177e-5f64;
+		let BI=AQ* thermal_voltage_per_kelvin;
 		let BK=BI* ((BI/ (1.4142135623730951f64* BJ)).ln());
 		let BM=BL> A;
 		let BIK=if BM{
@@ -3644,6 +3645,7 @@ impl Instance {
 		let thermal_voltage = ctx.thermal_voltage();
 		let multiplicity = self.multiplicity;
 		let time = self.time;
+		let thermal_voltage_per_kelvin = ctx.thermal_voltage_per_kelvin();
 		let event_state = &*self.event_state_accepted;
 		let node_potentials: [f64; 12] = [ctx.node_voltage(self.nodes[0]), ctx.node_voltage(self.nodes[1]), ctx.node_voltage(self.nodes[2]), ctx.node_voltage(self.nodes[3]), ctx.node_voltage(self.nodes[4]), ctx.node_voltage(self.nodes[5]), ctx.node_voltage(self.nodes[6]), ctx.node_voltage(self.nodes[7]), ctx.node_voltage(self.nodes[8]), ctx.node_voltage(self.nodes[9]), ctx.node_voltage(self.nodes[10]), ctx.node_voltage(self.nodes[11])];
 		let branch_flows: [f64; 0] = [];
@@ -3888,7 +3890,7 @@ impl Instance {
 		let BC=BA+ AO;
 		let BF=(BD* BC)/ BE;
 		let BH=BC/ BG;
-		let BI=AQ* 8.617333262145177e-5f64;
+		let BI=AQ* thermal_voltage_per_kelvin;
 		let BK=BI* ((BI/ (1.4142135623730951f64* BJ)).ln());
 		let BM=BL> A;
 		let BIK=if BM{

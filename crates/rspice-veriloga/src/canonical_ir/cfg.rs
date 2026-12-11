@@ -336,6 +336,9 @@ pub enum CfgValueKind {
     },
     Temperature,
     ThermalVoltage,
+    /// k/q, the factor `$vt(T)` multiplies its temperature by: the pair the
+    /// run's dialect gives Verilog-A, which the host sets once per instance.
+    ThermalVoltagePerKelvin,
     Multiplicity,
     Time,
     Analysis(smol_str::SmolStr),
@@ -1463,6 +1466,7 @@ impl CfgValueKind {
             | Self::EvaluationInputIndexed { .. }
             | Self::Temperature
             | Self::ThermalVoltage
+            | Self::ThermalVoltagePerKelvin
             | Self::Multiplicity
             | Self::Time
             | Self::Analysis(_)
@@ -3086,6 +3090,7 @@ fn is_leaf(kind: &CfgValueKind) -> bool {
             | CfgValueKind::EvaluationInput(_)
             | CfgValueKind::Temperature
             | CfgValueKind::ThermalVoltage
+            | CfgValueKind::ThermalVoltagePerKelvin
             | CfgValueKind::Multiplicity
             | CfgValueKind::Time
             | CfgValueKind::Analysis(_)

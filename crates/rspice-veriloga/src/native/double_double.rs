@@ -1004,6 +1004,7 @@ pub(super) fn lift_inputs(real: &CfgEvalInputs<f64>) -> CfgEvalInputs<DoubleDoub
         branch_unknown_flows: lift(&real.branch_unknown_flows),
         temperature: DoubleDouble::from_f64(real.temperature),
         thermal_voltage: DoubleDouble::from_f64(real.thermal_voltage),
+        thermal_voltage_per_kelvin: DoubleDouble::from_f64(real.thermal_voltage_per_kelvin),
         multiplicity: DoubleDouble::from_f64(real.multiplicity),
         time: DoubleDouble::from_f64(real.time),
         analyses: real.analyses.clone(),

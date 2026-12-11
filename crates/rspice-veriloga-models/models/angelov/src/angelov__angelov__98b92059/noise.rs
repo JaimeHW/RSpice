@@ -39,6 +39,7 @@ impl Instance {
 			&prepared[..],
 			ctx.temperature(),
 			ctx.thermal_voltage(),
+			ctx.thermal_voltage_per_kelvin(),
 		);
 		install_generated_stage_values(&mut prepared[..], &produced, &CANONICAL_MODEL_STAGE_SLOTS);
 		let produced = canonical_instance_preprocess(
@@ -49,6 +50,7 @@ impl Instance {
 			&prepared[..],
 			ctx.temperature(),
 			ctx.thermal_voltage(),
+			ctx.thermal_voltage_per_kelvin(),
 		);
 		install_generated_stage_values(&mut prepared[..], &produced, &CANONICAL_INSTANCE_STAGE_SLOTS);
 		let produced = canonical_temperature_preprocess(
@@ -59,9 +61,11 @@ impl Instance {
 			&prepared[..],
 			ctx.temperature(),
 			ctx.thermal_voltage(),
+			ctx.thermal_voltage_per_kelvin(),
 		);
 		install_generated_stage_values(&mut prepared[..], &produced, &CANONICAL_TEMPERATURE_STAGE_SLOTS);
 		let parameters = &self.params.values;
+		let thermal_voltage_per_kelvin = ctx.thermal_voltage_per_kelvin();
 		let staged = &prepared[..];
 		let node_potentials = [ctx.node_voltage(self.nodes[0]), ctx.node_voltage(self.nodes[1]), ctx.node_voltage(self.nodes[2]), ctx.node_voltage(self.nodes[3]), ctx.node_voltage(self.nodes[4]), ctx.node_voltage(self.nodes[5]), ctx.node_voltage(self.nodes[6]), ctx.node_voltage(self.nodes[7]), ctx.node_voltage(self.nodes[8]), ctx.node_voltage(self.nodes[9]), ctx.node_voltage(self.nodes[10]), ctx.node_voltage(self.nodes[11]), ctx.node_voltage(self.nodes[12]), ctx.node_voltage(self.nodes[13]), ctx.node_voltage(self.nodes[14]), ctx.node_voltage(self.nodes[15]), ctx.node_voltage(self.nodes[16]), ctx.node_voltage(self.nodes[17]), ctx.node_voltage(self.nodes[18]), ctx.node_voltage(self.nodes[19])];
 		let A=0f64;
@@ -148,7 +152,7 @@ impl Instance {
 		N=K;
 		LE=LT;
 		}
-		let O=N* 8.617333262145177e-5f64;
+		let O=N* thermal_voltage_per_kelvin;
 		let P=N- staged[1];
 		let Q=P.abs();
 		let LV=LE* ((2f64* ((P>= 0f64) as u8 as f64))- LD);
@@ -1021,6 +1025,7 @@ impl Instance {
 		let thermal_voltage = ctx.thermal_voltage();
 		let multiplicity = self.multiplicity;
 		let time = self.time;
+		let thermal_voltage_per_kelvin = ctx.thermal_voltage_per_kelvin();
 		let node_potentials: [f64; 20] = [ctx.node_voltage(self.nodes[0]), ctx.node_voltage(self.nodes[1]), ctx.node_voltage(self.nodes[2]), ctx.node_voltage(self.nodes[3]), ctx.node_voltage(self.nodes[4]), ctx.node_voltage(self.nodes[5]), ctx.node_voltage(self.nodes[6]), ctx.node_voltage(self.nodes[7]), ctx.node_voltage(self.nodes[8]), ctx.node_voltage(self.nodes[9]), ctx.node_voltage(self.nodes[10]), ctx.node_voltage(self.nodes[11]), ctx.node_voltage(self.nodes[12]), ctx.node_voltage(self.nodes[13]), ctx.node_voltage(self.nodes[14]), ctx.node_voltage(self.nodes[15]), ctx.node_voltage(self.nodes[16]), ctx.node_voltage(self.nodes[17]), ctx.node_voltage(self.nodes[18]), ctx.node_voltage(self.nodes[19])];
 		let branch_flows: [f64; 0] = [];
 		let branch_unknown_flows: [f64; 5] = [ctx.branch_current(self.branches[0]), ctx.branch_current(self.branches[1]), ctx.branch_current(self.branches[2]), ctx.branch_current(self.branches[3]), ctx.branch_current(self.branches[4])];
@@ -1127,7 +1132,7 @@ impl Instance {
 		}else{
 		R
 		};
-		let U=T* 8.617333262145177e-5f64;
+		let U=T* thermal_voltage_per_kelvin;
 		let W=(T- V).abs();
 		let X=parameters[57]> A;
 		let Y=(W> A)|| X;

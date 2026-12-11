@@ -11,6 +11,7 @@ impl Instance {
         let parameters = &self.params.values;
         let multiplicity = self.multiplicity;
         let temperature = ctx.temperature();
+        let thermal_voltage_per_kelvin = ctx.thermal_voltage_per_kelvin();
         let node_potentials = [ctx.node_voltage(self.nodes[0]), ctx.node_voltage(self.nodes[1]), ctx.node_voltage(self.nodes[2]), ctx.node_voltage(self.nodes[3]), ctx.node_voltage(self.nodes[4]), ctx.node_voltage(self.nodes[5]), ctx.node_voltage(self.nodes[6]), ctx.node_voltage(self.nodes[7]), ctx.node_voltage(self.nodes[8]), ctx.node_voltage(self.nodes[9]), ctx.node_voltage(self.nodes[10]), ctx.node_voltage(self.nodes[11])];
         let ddt_state = self.stamp_state.as_mut();
         let ddt_derivative_coefficients = self.ddt_coefficients;
@@ -437,7 +438,7 @@ impl Instance {
 		let HO=HM/ HN;
 		let HP=HO.exp();
 		let BEU=(product_sum_div(BES,BAI,BET,(-HO),HN))* HP;
-		let HQ=C* 8.617333262145177e-5f64;
+		let HQ=C* thermal_voltage_per_kelvin;
 		let HR=HQ* ((HQ/ (1.4142135623730951f64* AI)).ln());
 		let HT=HS> A;
 		let HV=if HT{

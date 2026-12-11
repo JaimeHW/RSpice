@@ -274,6 +274,9 @@ pub enum Node {
     Temperature,
     /// Thermal voltage (`$vt`).
     Vt,
+    /// k/q, the factor `$vt(T)` multiplies its temperature by: the pair the
+    /// run's dialect gives Verilog-A.
+    VtPerKelvin,
     /// Instance multiplicity (`$mfactor`).
     Mfactor,
     /// Required simulator-owned value; unavailable values are errors.
@@ -1159,6 +1162,7 @@ pub fn for_each_child<F: FnMut(NodeId)>(arena: &ExprArena, node: &Node, f: &mut 
         | Node::Time
         | Node::Temperature
         | Node::Vt
+        | Node::VtPerKelvin
         | Node::SimParamValue(_)
         | Node::SimParamPresent(_)
         | Node::Mfactor
@@ -1697,6 +1701,7 @@ pub fn rebuild_children(
         | Node::Time
         | Node::Temperature
         | Node::Vt
+        | Node::VtPerKelvin
         | Node::SimParamValue(_)
         | Node::SimParamPresent(_)
         | Node::Mfactor
@@ -2034,6 +2039,7 @@ mod tests {
             Node::Time,
             Node::Temperature,
             Node::Vt,
+            Node::VtPerKelvin,
             Node::Mfactor,
             Node::Voltage(0, u32::MAX),
             Node::Current(u32::MAX, 1),

@@ -79,9 +79,6 @@ use crate::jit::expr::{
 use crate::jit::plan_program::PlanProgram;
 use crate::jit::ssa::{self, Terminator};
 
-/// The backend's own thermal-voltage coefficient, `k/q`.
-use rspice_veriloga_runtime::THERMAL_VOLTAGE_PER_K;
-
 /// Why a program produced no value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum PostfixRefusal {
@@ -128,6 +125,8 @@ pub(super) struct MirPoint<'a> {
     pub(super) branch_currents: &'a [f64],
     pub(super) evaluation_state_inputs: &'a [f64],
     pub(super) temperature: f64,
+    /// `EvalContext::thermal_voltage_per_kelvin`, the k/q `$vt` reads.
+    pub(super) thermal_voltage_per_kelvin: f64,
     pub(super) time: f64,
     pub(super) multiplicity: f64,
     pub(super) simparams: rspice_veriloga_runtime::GeneratedSimulationParameters,
@@ -515,8 +514,13 @@ impl<'a, S: CfgScalar> PlanWalk<'a, S> {
                 stack.push(S::from_f64(value));
             }
             NativeOp::LoadTemperature => stack.push(S::from_f64(self.point.temperature)),
-            NativeOp::LoadThermalVoltage => stack
-                .push(S::from_f64(self.point.temperature).mul(S::from_f64(THERMAL_VOLTAGE_PER_K))),
+            NativeOp::LoadThermalVoltage => stack.push(
+                S::from_f64(self.point.temperature)
+                    .mul(S::from_f64(self.point.thermal_voltage_per_kelvin)),
+            ),
+            NativeOp::LoadThermalVoltagePerKelvin => {
+                stack.push(S::from_f64(self.point.thermal_voltage_per_kelvin))
+            }
             NativeOp::LoadTime => stack.push(S::from_f64(self.point.time)),
             NativeOp::Analysis(id) => stack.push(S::from_f64(self.point.analysis_value(id))),
             NativeOp::LoadMfactor => stack.push(S::from_f64(self.point.multiplicity)),
@@ -898,6 +902,7 @@ mod tests {
             branch_currents: &[7.0e-6],
             evaluation_state_inputs: &[4.0, -0.0],
             temperature: 300.15,
+            thermal_voltage_per_kelvin: rspice_veriloga_runtime::THERMAL_VOLTAGE_PER_K,
             time: 1.0e-9,
             multiplicity: 1.0,
             simparams: Default::default(),

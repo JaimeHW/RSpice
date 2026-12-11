@@ -653,7 +653,7 @@ impl ExprEmitter<'_> {
                 [] => "ctx.thermal_voltage()".to_string(),
                 [temperature] => {
                     let temperature = self.lower(*temperature)?;
-                    format!("({} * THERMAL_VOLTAGE_PER_K)", temperature.value)
+                    format!("({} * ctx.thermal_voltage_per_kelvin())", temperature.value)
                 }
                 _ => {
                     return Err(self.unsupported(format!(

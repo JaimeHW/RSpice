@@ -5,9 +5,9 @@ use super::state::{CanonicalModelValues, Instance, PARAMETER_MODEL_FLAGS};
 use rspice_veriloga_runtime::{GeneratedEvalContext, GeneratedReactiveStamper, GeneratedStamper, install_generated_stage_values, L2, L3, L4, integer, arithmetic::product_div, arithmetic::product_sum_div, arithmetic::sum_products_div, arithmetic::sum_products_div_lanes, rspice_eval_ddt, rspice_eval_idt, rspice_limexp, rspice_limited_exp, rspice_limited_exp_derivative, GeneratedDdtCandidateError, evaluate_generated_ddt_derivative};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
-pub(super) const CANONICAL_MODEL_STAGE_SLOTS: [u32; 29] = [2, 32, 20, 21, 48, 40, 13, 80, 39, 81, 82, 83, 0, 1, 84, 4, 85, 6, 86, 8, 87, 11, 88, 89, 46, 53, 54, 94, 78];
-pub(super) const CANONICAL_INSTANCE_STAGE_SLOTS: [u32; 27] = [3, 10, 5, 7, 9, 12, 15, 26, 25, 22, 23, 34, 36, 43, 45, 47, 52, 90, 91, 92, 93, 55, 56, 59, 67, 68, 79];
-pub(super) const CANONICAL_TEMPERATURE_STAGE_SLOTS: [u32; 39] = [35, 24, 27, 42, 37, 19, 57, 16, 33, 31, 50, 51, 29, 30, 38, 17, 14, 18, 28, 41, 44, 49, 73, 75, 77, 72, 74, 76, 65, 63, 66, 58, 61, 60, 62, 64, 70, 69, 71];
+pub(super) const CANONICAL_MODEL_STAGE_SLOTS: [u32; 28] = [2, 32, 20, 21, 48, 40, 13, 79, 39, 80, 81, 82, 0, 1, 83, 4, 84, 6, 85, 8, 86, 11, 87, 88, 46, 53, 93, 77];
+pub(super) const CANONICAL_INSTANCE_STAGE_SLOTS: [u32; 27] = [3, 10, 5, 7, 9, 12, 15, 26, 25, 22, 23, 34, 36, 43, 45, 47, 52, 89, 90, 91, 92, 54, 55, 58, 66, 67, 78];
+pub(super) const CANONICAL_TEMPERATURE_STAGE_SLOTS: [u32; 39] = [35, 24, 27, 42, 37, 19, 56, 16, 33, 31, 50, 51, 29, 30, 38, 17, 14, 18, 28, 41, 44, 49, 72, 74, 76, 71, 73, 75, 64, 62, 65, 57, 60, 59, 61, 63, 69, 68, 70];
 
 pub(super) fn canonical_model_preprocess(
     parameters: &[f64],
@@ -17,7 +17,8 @@ pub(super) fn canonical_model_preprocess(
     staged: &[f64],
     temperature: f64,
     thermal_voltage: f64,
-) -> [f64; 29] {
+    thermal_voltage_per_kelvin: f64,
+) -> [f64; 28] {
 	let A=1.0359399871014713e-10f64;
 	let B=parameters[13];
 	let H=parameters[35];
@@ -108,8 +109,7 @@ pub(super) fn canonical_model_preprocess(
 	O
 	};
 	let AY=AQ> O;
-	let AZ=AB/ (AA* 8.617333262145177e-5f64);
-    [D, E, F, G, I, K, M, P as u8 as f64, S, U as u8 as f64, oV, X as u8 as f64, AA, AB, oAE as u8 as f64, oAI, oAF as u8 as f64, oAJ, AH as u8 as f64, oAK, AM as u8 as f64, oAN, AO as u8 as f64, AP as u8 as f64, AR, AY as u8 as f64, AZ, AX, AS]
+    [D, E, F, G, I, K, M, P as u8 as f64, S, U as u8 as f64, oV, X as u8 as f64, AA, AB, oAE as u8 as f64, oAI, oAF as u8 as f64, oAJ, AH as u8 as f64, oAK, AM as u8 as f64, oAN, AO as u8 as f64, AP as u8 as f64, AR, AY as u8 as f64, AX, AS]
 }
 
 pub(super) fn canonical_instance_preprocess(
@@ -120,15 +120,16 @@ pub(super) fn canonical_instance_preprocess(
     staged: &[f64],
     temperature: f64,
     thermal_voltage: f64,
+    thermal_voltage_per_kelvin: f64,
 ) -> [f64; 27] {
-	let A=staged[80]!=0.0;
+	let A=staged[79]!=0.0;
 	let C=parameters[27];
-	let G=staged[84]!=0.0;
-	let H=staged[85]!=0.0;
-	let I=staged[86]!=0.0;
-	let M=staged[87]!=0.0;
+	let G=staged[83]!=0.0;
+	let H=staged[84]!=0.0;
+	let I=staged[85]!=0.0;
+	let M=staged[86]!=0.0;
 	let N=parameters[17];
-	let Q=staged[88]!=0.0;
+	let Q=staged[87]!=0.0;
 	let R=0f64;
 	let S=parameters[8];
 	let X=parameters[7];
@@ -226,113 +227,116 @@ pub(super) fn canonical_temperature_preprocess(
     staged: &[f64],
     temperature: f64,
     thermal_voltage: f64,
+    thermal_voltage_per_kelvin: f64,
 ) -> [f64; 39] {
-	let A=staged[80]!=0.0;
-	let B=staged[81]!=0.0;
-	let D=staged[82];
-	let H=1f64;
-	let P=staged[0];
-	let AB=staged[2];
-	let AH=staged[84]!=0.0;
-	let AI=staged[85]!=0.0;
-	let AK=staged[86]!=0.0;
-	let AS=staged[10];
-	let AX=staged[89]!=0.0;
-	let BB=parameters[43];
-	let mut oAZ=0.0;
+	let A=staged[79]!=0.0;
+	let B=staged[80]!=0.0;
+	let D=staged[81];
+	let F=thermal_voltage_per_kelvin;
+	let I=1f64;
+	let Q=staged[0];
+	let Y=staged[1];
+	let AD=staged[2];
+	let AJ=staged[83]!=0.0;
+	let AK=staged[84]!=0.0;
+	let AM=staged[85]!=0.0;
+	let AU=staged[10];
+	let AZ=staged[88]!=0.0;
+	let BD=parameters[43];
+	let mut oBB=0.0;
 	let E=if B{
 	let C=temperature+ parameters[2];
 	C
 	}else{
 	D
 	};
-	let F=E* 8.617333262145177e-5f64;
-	let G=0.1f64* F;
-	let I=H/ F;
-	let J=F+ F;
-	let K=J+ J;
-	let L=F* F;
-	let M=L+ L;
-	let N=16f64* L;
-	let O=1.16f64- (((7.02e-4f64* E)* E)/ (E+ 1108f64));
-	let Q=E- P;
-	let R=E/ P;
-	let S=parameters[15]- (parameters[16]* Q);
-	let T=parameters[19]* (R.powf(parameters[20]));
-	let U=parameters[23]* (R.powf(parameters[24]));
-	let V=parameters[33]* (H+ (parameters[34]* Q));
-	let W=R.ln();
-	let X=((((parameters[18]* R)- ((3f64* F)* W))- (staged[1]* R))+ O)- 0.2f64;
-	let Y=(0.5f64* (X+ (((X* X)+ L).sqrt())))+ 0.2f64;
-	let Z=Y.sqrt();
-	let AA=H/ U;
-	let AC=AB* U;
-	let AD=AB* V;
-	let AE=parameters[32]/ V;
-	let AF=U* staged[3];
-	let AG=F* ((((0.5f64* AF)* I).ln())- 0.6f64);
-	let AJ;
+	let G=E* F;
+	let H=0.1f64* G;
+	let J=I/ G;
+	let K=G+ G;
+	let L=K+ K;
+	let M=G* G;
+	let N=M+ M;
+	let O=16f64* M;
+	let P=1.16f64- (((7.02e-4f64* E)* E)/ (E+ 1108f64));
+	let R=E- Q;
+	let S=E/ Q;
+	let T=parameters[15]- (parameters[16]* R);
+	let U=parameters[19]* (S.powf(parameters[20]));
+	let V=parameters[23]* (S.powf(parameters[24]));
+	let W=parameters[33]* (I+ (parameters[34]* R));
+	let X=S.ln();
+	let Z=((((parameters[18]* S)- ((3f64* G)* X))- (Y* S))+ P)- 0.2f64;
+	let AA=(0.5f64* (Z+ (((Z* Z)+ M).sqrt())))+ 0.2f64;
+	let AB=AA.sqrt();
+	let AC=I/ V;
+	let AE=AD* V;
+	let AF=AD* W;
+	let AG=parameters[32]/ W;
+	let AH=V* staged[3];
+	let AI=G* ((((0.5f64* AH)* J).ln())- 0.6f64);
+	let AL;
 	if A{
-	let AM=if AH{
-	let AL=staged[5]+ S;
-	AL
-	}else{
-	S
-	};
-	AJ=AM;
-	}else{
-	let AP=if AI{
-	let AN=staged[7]- S;
+	let AO=if AJ{
+	let AN=staged[5]+ T;
 	AN
-	}else{
-	let AO=-S;
-	AO
-	};
-	AJ=AP;
-	}
-	let AR=if AK{
-	let AQ=T* staged[9];
-	AQ
 	}else{
 	T
 	};
-	let AT=AS* AR;
-	let AU=staged[12]* Z;
-	let AV=2f64* N;
-	let AW=F/ AF;
-	if !AX{
-	let AZ=AT* (H+ (staged[40]* AU));
-	oAZ=AZ;
+	AL=AO;
+	}else{
+	let AR=if AK{
+	let AP=staged[7]- T;
+	AP
+	}else{
+	let AQ=-T;
+	AQ
+	};
+	AL=AR;
 	}
-	let AY=(K+ K)* parameters[25];
-	let BA=AE> 0f64;
-	let BC=(((staged[54]- (O/ F))+ (parameters[65]* W))/ BB).exp();
-	let BD=parameters[44]* BC;
-	let BE=parameters[45]* BC;
-	let BF=parameters[46]* BC;
-	let BG=parameters[50]- (parameters[69]* Q);
-	let BH=parameters[51]- (parameters[70]* Q);
-	let BI=parameters[52]- (parameters[71]* Q);
-	let BJ=parameters[53]* (H+ (parameters[66]* Q));
-	let BK=parameters[54]* (H+ (parameters[67]* Q));
-	let BL=parameters[55]* (H+ (parameters[68]* Q));
-	let BM=R- H;
-	let BN=parameters[59]* (H+ (BM* parameters[72]));
-	let BO=parameters[60]* (H+ (BM* parameters[73]));
-	let BP=parameters[61]* (H+ (BM* parameters[74]));
-	let BQ=BD* staged[55];
-	let BR=BE* staged[56];
-	let BS=BF* AS;
-	let BT=(BQ+ BR)+ BS;
-	let BU=F* BB;
-	let BV=staged[59]* BF;
-	let BW=F* BP;
-	let BX=F* BO;
-	let BY=F* BN;
-	let BZ=BD* staged[67];
-	let CA=BE* staged[68];
-	let CB=(BZ+ CA)+ BS;
-    [F, G, I, K, M, N, R, Y, AA, AC, AD, AE, AF, AG, AT, AU, AJ, AV, AW, oAZ, AY, BA as u8 as f64, BG, BH, BI, BJ, BK, BL, BQ, BR, BT, BU, BV, BW, BX, BY, BZ, CA, CB]
+	let AT=if AM{
+	let AS=U* staged[9];
+	AS
+	}else{
+	U
+	};
+	let AV=AU* AT;
+	let AW=staged[12]* AB;
+	let AX=2f64* O;
+	let AY=G/ AH;
+	if !AZ{
+	let BB=AV* (I+ (staged[40]* AW));
+	oBB=BB;
+	}
+	let BA=(L+ L)* parameters[25];
+	let BC=AG> 0f64;
+	let BE=((((Y/ (Q* F))- (P/ G))+ (parameters[65]* X))/ BD).exp();
+	let BF=parameters[44]* BE;
+	let BG=parameters[45]* BE;
+	let BH=parameters[46]* BE;
+	let BI=parameters[50]- (parameters[69]* R);
+	let BJ=parameters[51]- (parameters[70]* R);
+	let BK=parameters[52]- (parameters[71]* R);
+	let BL=parameters[53]* (I+ (parameters[66]* R));
+	let BM=parameters[54]* (I+ (parameters[67]* R));
+	let BN=parameters[55]* (I+ (parameters[68]* R));
+	let BO=S- I;
+	let BP=parameters[59]* (I+ (BO* parameters[72]));
+	let BQ=parameters[60]* (I+ (BO* parameters[73]));
+	let BR=parameters[61]* (I+ (BO* parameters[74]));
+	let BS=BF* staged[54];
+	let BT=BG* staged[55];
+	let BU=BH* AU;
+	let BV=(BS+ BT)+ BU;
+	let BW=G* BD;
+	let BX=staged[58]* BH;
+	let BY=G* BR;
+	let BZ=G* BQ;
+	let CA=G* BP;
+	let CB=BF* staged[66];
+	let CC=BG* staged[67];
+	let CD=(CB+ CC)+ BU;
+    [G, H, J, L, N, O, S, AA, AC, AE, AF, AG, AH, AI, AV, AW, AL, AX, AY, oBB, BA, BC as u8 as f64, BI, BJ, BK, BL, BM, BN, BS, BT, BV, BW, BX, BY, BZ, CA, CB, CC, CD]
 }
 
 
@@ -402,6 +406,7 @@ impl Instance {
             &self.canonical_staged[..],
             ctx.temperature(),
             ctx.thermal_voltage(),
+            ctx.thermal_voltage_per_kelvin(),
         );
         let values = canonical_model_cache_intern(key, Arc::new(produced));
         self.canonical_install_model_values(values);
@@ -419,6 +424,7 @@ impl Instance {
             &self.canonical_staged[..],
             ctx.temperature(),
             ctx.thermal_voltage(),
+            ctx.thermal_voltage_per_kelvin(),
         );
         install_generated_stage_values(&mut self.canonical_staged[..], &produced, &CANONICAL_INSTANCE_STAGE_SLOTS);
         self.canonical_instance_valid = true;
@@ -441,6 +447,7 @@ impl Instance {
             &self.canonical_staged[..],
             ctx.temperature(),
             ctx.thermal_voltage(),
+            ctx.thermal_voltage_per_kelvin(),
         );
         install_generated_stage_values(&mut self.canonical_staged[..], &produced, &CANONICAL_TEMPERATURE_STAGE_SLOTS);
         self.canonical_temperature = temperature;
@@ -533,7 +540,7 @@ impl Instance {
 		let IR=staged[35];
 		let IU=1.33333332f64;
 		let IZ=staged[36];
-		let JC=staged[89]!=0.0;
+		let JC=staged[88]!=0.0;
 		let KA=staged[37];
 		let KF=parameters[21];
 		let KL=event_state[0];
@@ -550,46 +557,46 @@ impl Instance {
 		let TF=0.266666666f64;
 		let UD=-35f64;
 		let UH=staged[51];
-		let VM=staged[78];
-		let VQ=staged[57];
-		let VR=staged[58];
+		let VM=staged[77];
+		let VQ=staged[56];
+		let VR=staged[57];
 		let VV=-40f64;
 		let VW=L2([0f64;2]);
 		let VZ=parameters[58];
 		let WD=parameters[57];
-		let WK=staged[60];
+		let WK=staged[59];
 		let WL=parameters[64];
 		let WN=1e-3f64;
-		let WR=staged[61];
-		let WS=staged[62];
+		let WR=staged[60];
+		let WS=staged[61];
 		let WT=parameters[63];
-		let WY=staged[63];
-		let XA=staged[64];
+		let WY=staged[62];
+		let XA=staged[63];
 		let XB=parameters[62];
-		let XG=staged[65];
-		let XI=staged[66];
+		let XG=staged[64];
+		let XI=staged[65];
 		let XK=parameters[56];
 		let XM=parameters[7];
 		let XT=-40f64;
 		let XU=L2([0f64;2]);
-		let YO=staged[69];
-		let YU=staged[70];
-		let YW=staged[71];
-		let ZC=staged[72];
-		let ZD=staged[55];
+		let YO=staged[68];
+		let YU=staged[69];
+		let YW=staged[70];
+		let ZC=staged[71];
+		let ZD=staged[54];
 		let ZF=parameters[47];
-		let ZH=staged[73];
-		let ZM=staged[74];
-		let ZN=staged[56];
+		let ZH=staged[72];
+		let ZM=staged[73];
+		let ZN=staged[55];
 		let ZP=parameters[48];
-		let ZR=staged[75];
-		let ZW=staged[76];
+		let ZR=staged[74];
+		let ZW=staged[75];
 		let ZX=staged[10];
 		let ZZ=parameters[49];
-		let AAB=staged[77];
-		let AAW=staged[79];
-		let ABA=staged[67];
-		let ABH=staged[68];
+		let AAB=staged[76];
+		let AAW=staged[78];
+		let ABA=staged[66];
+		let ABH=staged[67];
 		let AEA=0f64;
 		let C=B* (node_potentials[1]- A);
 		let D=(L2([1f64,0.0])- L2([0.0,1f64]))* B;
@@ -1559,7 +1566,7 @@ impl Instance {
         stamper.stamp_current_sparse_local::<0, 0>(
             Some(0),
             Some(2),
-            multiplicity * (staged[94]),
+            multiplicity * (staged[93]),
             [],
             [],
             [],
@@ -1666,7 +1673,7 @@ impl Instance {
         self.canonical_reactive[25] = ADT;
         self.canonical_reactive[26] = ADU;
         self.canonical_reactive[27] = ADV;
-        self.canonical_reactive[28] = staged[94];
+        self.canonical_reactive[28] = staged[93];
         self.canonical_reactive[29] = XO;
         self.canonical_reactive[30] = ZA;
         self.canonical_reactive[31] = AAX;

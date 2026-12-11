@@ -57,7 +57,6 @@ const STACK_ALIGNMENT: usize = 16;
 const STACK_PROBE_INTERVAL_BYTES: usize = 4080;
 const MAX_EXPRESSION_STACK_DEPTH: usize = 4096;
 const MAX_SEGMENT_INSTRUCTIONS: usize = 1024;
-use rspice_veriloga_runtime::THERMAL_VOLTAGE_PER_K;
 /// Trips of one loop between two polls of the run's abort hook.
 const LOOP_POLL_INTERVAL: u64 = rspice_veriloga_runtime::loop_abort::POLL_INTERVAL as u64;
 const A64_ALLOCATABLE_VALUE_REGISTERS: usize = 15;
@@ -92,6 +91,8 @@ const ANALYSIS_INITIAL_STEP_OFFSET: usize =
     std::mem::offset_of!(EvalContext, analysis_initial_step);
 const ANALYSIS_FINAL_STEP_OFFSET: usize = std::mem::offset_of!(EvalContext, analysis_final_step);
 const TEMPERATURE_OFFSET: usize = std::mem::offset_of!(EvalContext, temperature);
+const THERMAL_VOLTAGE_PER_KELVIN_OFFSET: usize =
+    std::mem::offset_of!(EvalContext, thermal_voltage_per_kelvin);
 const TIME_OFFSET: usize = std::mem::offset_of!(EvalContext, time);
 const MFACTOR_OFFSET: usize = std::mem::offset_of!(EvalContext, multiplicity);
 const KERNEL_ACTIVE_OFFSET: usize = std::mem::offset_of!(NativeStampKernelIo, program_active);
@@ -1673,9 +1674,12 @@ impl FunctionCompiler {
             NativeOp::LoadTemperature => self.emit_context_f64_load(result, TEMPERATURE_OFFSET)?,
             NativeOp::LoadThermalVoltage => {
                 self.emit_context_f64_load(result, TEMPERATURE_OFFSET)?;
-                let literal = prepared.temporary()?;
-                self.emit_literal(literal, THERMAL_VOLTAGE_PER_K)?;
-                self.encoder.fmul_d(result, result, literal);
+                let per_kelvin = prepared.temporary()?;
+                self.emit_context_f64_load(per_kelvin, THERMAL_VOLTAGE_PER_KELVIN_OFFSET)?;
+                self.encoder.fmul_d(result, result, per_kelvin);
+            }
+            NativeOp::LoadThermalVoltagePerKelvin => {
+                self.emit_context_f64_load(result, THERMAL_VOLTAGE_PER_KELVIN_OFFSET)?
             }
             NativeOp::LoadTime => self.emit_context_f64_load(result, TIME_OFFSET)?,
             NativeOp::Analysis(analysis_id) => self.emit_analysis(result, analysis_id)?,
