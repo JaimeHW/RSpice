@@ -1,7 +1,7 @@
 //! Opt-in audit for checked-in ngspice `.out` oracles against a live local build.
 //!
 //! This test is ignored by default and never participates in ordinary regression
-//! behavior. To run it, set `NGSPICE_SOURCE_ROOT` and `NGSPICE_EXE`, then invoke
+//! behavior. To run it, set `NGSPICE_SOURCE_ROOT` and `RSPICE_NGSPICE_EXE`, then invoke
 //! the ignored `audit_checked_out_against_live_ngspice` test with `--nocapture`.
 //! It defaults to `resistance/res_simple.cir`; use
 //! `NGSPICE_ORACLE_AUDIT_CASES`, `NGSPICE_ORACLE_AUDIT_SUITES`, or
@@ -101,11 +101,11 @@ struct DiffLine {
 }
 
 #[test]
-#[ignore = "requires NGSPICE_SOURCE_ROOT and NGSPICE_EXE; report-only unless NGSPICE_ORACLE_AUDIT_FAIL_ON_DRIFT=1"]
+#[ignore = "requires NGSPICE_SOURCE_ROOT and RSPICE_NGSPICE_EXE; report-only unless NGSPICE_ORACLE_AUDIT_FAIL_ON_DRIFT=1"]
 fn audit_checked_out_against_live_ngspice() {
     let Some(config) = audit_config_from_env() else {
         println!(
-            "Skipping ngspice oracle audit; set NGSPICE_SOURCE_ROOT and NGSPICE_EXE to opt in."
+            "Skipping ngspice oracle audit; set NGSPICE_SOURCE_ROOT and RSPICE_NGSPICE_EXE to opt in."
         );
         return;
     };
@@ -127,11 +127,11 @@ fn audit_checked_out_against_live_ngspice() {
 
 fn audit_config_from_env() -> Option<AuditConfig> {
     let source_root = path_env("NGSPICE_SOURCE_ROOT");
-    let ngspice_exe = path_env("NGSPICE_EXE");
+    let ngspice_exe = path_env("RSPICE_NGSPICE_EXE");
     let (source_root, ngspice_exe) = match (source_root, ngspice_exe) {
         (None, None) => return None,
-        (Some(_), None) => panic!("NGSPICE_SOURCE_ROOT is set but NGSPICE_EXE is missing"),
-        (None, Some(_)) => panic!("NGSPICE_EXE is set but NGSPICE_SOURCE_ROOT is missing"),
+        (Some(_), None) => panic!("NGSPICE_SOURCE_ROOT is set but RSPICE_NGSPICE_EXE is missing"),
+        (None, Some(_)) => panic!("RSPICE_NGSPICE_EXE is set but NGSPICE_SOURCE_ROOT is missing"),
         (Some(source_root), Some(ngspice_exe)) => {
             let ngspice_exe = prefer_windows_console_ngspice_exe(ngspice_exe)
                 .unwrap_or_else(|err| panic!("{err}"));
@@ -146,7 +146,7 @@ fn audit_config_from_env() -> Option<AuditConfig> {
     );
     assert!(
         ngspice_exe.is_file(),
-        "NGSPICE_EXE must point at a freshly built local ngspice executable: {}",
+        "RSPICE_NGSPICE_EXE must point at a freshly built local ngspice executable: {}",
         ngspice_exe.display()
     );
 
@@ -188,7 +188,7 @@ fn prefer_windows_console_ngspice_exe(ngspice_exe: PathBuf) -> Result<PathBuf, S
                 return Ok(console_exe);
             }
             return Err(format!(
-                "NGSPICE_EXE points to Windows GUI ngspice.exe '{}', but sibling console binary '{}' is missing; set NGSPICE_EXE to ngspice_con.exe to avoid GUI popup dialogs",
+                "RSPICE_NGSPICE_EXE points to Windows GUI ngspice.exe '{}', but sibling console binary '{}' is missing; set RSPICE_NGSPICE_EXE to ngspice_con.exe to avoid GUI popup dialogs",
                 ngspice_exe.display(),
                 console_exe.display()
             ));

@@ -67,11 +67,11 @@ fn paranoia_decks_named_by_env_meet_their_contracts() {
 /// Actual producer/consumer qualification is opt-in; ordinary tests only read
 /// checked-in references and never invoke an external simulator.
 #[test]
-#[ignore = "requires NGSPICE_EXE pointing to an explicitly selected console binary"]
+#[ignore = "requires RSPICE_NGSPICE_EXE pointing to an explicitly selected console binary"]
 fn analysis_oracle_capture_matches_independent_linear_circuits() {
     use rspice_conformance::suites::execution::capture_ngspice_oracles;
     let executable =
-        PathBuf::from(std::env::var_os("NGSPICE_EXE").expect("NGSPICE_EXE is required"));
+        PathBuf::from(std::env::var_os("RSPICE_NGSPICE_EXE").expect("RSPICE_NGSPICE_EXE is required"));
     let temporary = tempfile::tempdir().unwrap();
     let root = temporary.path().join("paranoia");
     std::fs::create_dir(&root).unwrap();

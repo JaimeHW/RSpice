@@ -5,7 +5,7 @@
 //!
 //! By default these tests compare against checked-in `.out` files. To compare
 //! against the current local ngspice source tree and executable instead, set
-//! `RSPICE_NGSPICE_LIVE_REFERENCES=1`, `NGSPICE_SOURCE_ROOT`, and `NGSPICE_EXE`.
+//! `RSPICE_NGSPICE_LIVE_REFERENCES=1`, `NGSPICE_SOURCE_ROOT`, and `RSPICE_NGSPICE_EXE`.
 
 use rspice_conformance::suites::ngspice::{
     TestResult, TestRunner as CoreTestRunner, TestRunnerConfig, TestStatistics, decode_test_result,
@@ -848,7 +848,7 @@ fn test_full_ngspice_suite_summary() {
 // ═══════════════════════════════════════════════════════════════════════════════
 
 fn assert_ngspice_exe_is_console_binary() {
-    let Some(exe) = std::env::var_os("NGSPICE_EXE").map(PathBuf::from) else {
+    let Some(exe) = std::env::var_os("RSPICE_NGSPICE_EXE").map(PathBuf::from) else {
         return;
     };
     if let Some(error) = ngspice_exe_console_binary_error(&exe) {
@@ -864,7 +864,7 @@ fn ngspice_exe_console_binary_error(exe: &Path) -> Option<String> {
 
     if cfg!(windows) && file_name.eq_ignore_ascii_case("ngspice.exe") {
         return Some(format!(
-            "Refusing ngspice regression run with Windows GUI binary '{}'; set NGSPICE_EXE to ngspice_con.exe.",
+            "Refusing ngspice regression run with Windows GUI binary '{}'; set RSPICE_NGSPICE_EXE to ngspice_con.exe.",
             exe.display()
         ));
     }

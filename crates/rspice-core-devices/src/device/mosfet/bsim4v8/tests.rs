@@ -7,7 +7,7 @@
 //!   no-NaN sweep grid;
 //! - ngspice-pinned tests: bias tables produced by a local ngspice-46 build
 //!   from the decks in `testdata/` (see the `#[ignore]`d live-oracle test
-//!   which regenerates them when `NGSPICE_EXE` is set).
+//!   which regenerates them when `RSPICE_NGSPICE_EXE` is set).
 
 use super::*;
 use crate::Value;
@@ -2286,7 +2286,7 @@ fn ngspice_pinned_pmos() {
 
 // ===================== live ngspice oracle =====================
 //
-// Set NGSPICE_EXE to a local ngspice-46 build and run
+// Set RSPICE_NGSPICE_EXE to a local ngspice-46 build and run
 // `cargo test -p rspice-core --lib bsim4v8 -- --ignored --nocapture`.
 // Each deck in testdata/ is executed with `ngspice -b`; every wrdata table is
 // then replayed through this port at the same bias and compared column by
@@ -2665,10 +2665,10 @@ mod oracle {
 
 /// Live oracle: requires a local ngspice-46 build.
 #[test]
-#[ignore = "requires NGSPICE_EXE pointing at a local ngspice-46 binary"]
+#[ignore = "requires RSPICE_NGSPICE_EXE pointing at a local ngspice-46 binary"]
 fn live_ngspice_oracle_dc_and_charge() {
-    let Some(exe) = std::env::var_os("NGSPICE_EXE").map(std::path::PathBuf::from) else {
-        eprintln!("Skipping: set NGSPICE_EXE to run the live BSIM4 oracle.");
+    let Some(exe) = std::env::var_os("RSPICE_NGSPICE_EXE").map(std::path::PathBuf::from) else {
+        eprintln!("Skipping: set RSPICE_NGSPICE_EXE to run the live BSIM4 oracle.");
         return;
     };
 
