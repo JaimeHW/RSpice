@@ -351,6 +351,27 @@ macro_rules! features {
             None
         }
 
+        /// Why the feature that takes the routed command `key` here cannot
+        /// carry it out, in its own sentence; `None` where no registered
+        /// feature takes it, where the one that takes it can, and where that
+        /// one gives no reason of its own.
+        pub(super) fn routed_refusal(app: &RSpiceApp, key: CommandKey) -> Option<String> {
+            $(
+                if let Some(routed) = <$feature as Registered>::registry().routed_command(key) {
+                    let reads = <$feature as Registered>::reads(app);
+                    if (routed.takes)(&reads) {
+                        if (routed.enabled)(&reads) {
+                            return None;
+                        }
+                        return <$feature as Registered>::registry()
+                            .routed_refusal(key)
+                            .and_then(|refusal| (refusal.refusal)(&reads));
+                    }
+                }
+            )+
+            None
+        }
+
         /// Carry out the routed command `key` in the feature that takes it
         /// here, and say whether one did. What the feature raises waits in
         /// the outbox as what the shell's own branch raises does.

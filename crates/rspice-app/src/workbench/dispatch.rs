@@ -208,9 +208,10 @@ impl RSpiceApp {
         let owner = features::availability(self, key).unwrap_or(CommandAvailability::Hidden);
         match features::routed_enabled(self, key) {
             Some(true) => CommandAvailability::Available,
-            Some(false) if owner.is_available() => {
-                CommandAvailability::Disabled("command is unavailable in this context")
-            }
+            Some(false) if owner.is_available() => features::routed_refusal(self, key).map_or(
+                CommandAvailability::Disabled("command is unavailable in this context"),
+                CommandAvailability::refused,
+            ),
             Some(false) | None => owner,
         }
     }
@@ -228,8 +229,11 @@ impl RSpiceApp {
     pub(crate) fn command_key_answers(&self, key: CommandKey) -> bool {
         match self.command_availability(key) {
             CommandAvailability::Available => true,
-            CommandAvailability::Disabled(_) => features::spec(key)
-                .is_some_and(|spec| spec.flags.contains(CommandFlags::STATES_ITS_REFUSAL)),
+            CommandAvailability::Disabled(_) => {
+                features::spec(key)
+                    .is_some_and(|spec| spec.flags.contains(CommandFlags::STATES_ITS_REFUSAL))
+                    || self.routed_command_refusal(key).is_some()
+            }
             CommandAvailability::Hidden => false,
         }
     }
@@ -289,6 +293,13 @@ impl RSpiceApp {
     /// where the reader is working; `None` when no feature takes it there.
     pub(crate) fn routed_command_key_enabled(&self, key: CommandKey) -> Option<bool> {
         features::routed_enabled(self, key)
+    }
+
+    /// Why the feature that takes the routed command `key` where the reader
+    /// is working refuses it, in its own sentence; `None` where none takes
+    /// it, where it would run, and where the feature gives no reason.
+    pub(crate) fn routed_command_refusal(&self, key: CommandKey) -> Option<String> {
+        features::routed_refusal(self, key)
     }
 
     /// Carry out the command `spec` declares behind the prologue, in its

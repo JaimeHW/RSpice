@@ -869,6 +869,17 @@ pub struct RoutedCommand<F: Feature> {
     pub execute: fn(&mut Cx<'_, F>),
 }
 
+/// Why a feature cannot carry out a routed command it takes, where its
+/// [`RoutedCommand::enabled`] says no: the sentence its refusal would say,
+/// which the Edit menu, the toolbar, the palette and a context menu show on
+/// the greyed row. `None`, and a command with no refusal registered, leave
+/// the shell's own sentence. A command refused with a reason of its own
+/// still answers its shortcut, so the key says the reason too.
+pub struct RoutedRefusal<F: Feature> {
+    pub key: CommandKey,
+    pub refusal: fn(&Reads<'_, F>) -> Option<String>,
+}
+
 /// A step of the frame's dialogs a feature draws in its context. The shell
 /// lists it by `key` in its dialog order, which says where it is drawn and
 /// how it holds the workbench.
@@ -1005,6 +1016,7 @@ pub struct ToolbarAction<F: Feature> {
 pub struct FeatureRegistry<F: Feature> {
     commands: Vec<FeatureCommand<F>>,
     routed: &'static [RoutedCommand<F>],
+    routed_refusals: &'static [RoutedRefusal<F>],
     dialogs: &'static [FeatureDialog<F>],
     inspector: Option<FeatureInspector<F>>,
     surface: Option<FeatureSurface<F>>,
@@ -1018,6 +1030,7 @@ impl<F: Feature> FeatureRegistry<F> {
         let mut registry = Self {
             commands: Vec::new(),
             routed: &[],
+            routed_refusals: &[],
             dialogs: &[],
             inspector: None,
             surface: None,
@@ -1145,6 +1158,18 @@ impl<F: Feature> FeatureRegistry<F> {
     /// The feature's part in the routed command `key`, if it has one.
     pub fn routed_command(&self, key: CommandKey) -> Option<&RoutedCommand<F>> {
         self.routed.iter().find(|routed| routed.key == key)
+    }
+
+    /// Register why the feature refuses routed commands it takes.
+    pub fn routed_refusals(&mut self, refusals: &'static [RoutedRefusal<F>]) {
+        self.routed_refusals = refusals;
+    }
+
+    /// Why the feature refuses the routed command `key`, if it says.
+    pub fn routed_refusal(&self, key: CommandKey) -> Option<&RoutedRefusal<F>> {
+        self.routed_refusals
+            .iter()
+            .find(|refusal| refusal.key == key)
     }
 
     /// Every routed command the feature takes a part in.
