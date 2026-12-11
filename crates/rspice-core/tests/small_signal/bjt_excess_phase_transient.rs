@@ -402,13 +402,14 @@ fn gp_phase_preserves_nominal_delay_at_temperature_with_area_and_multiplicity() 
                         // GP uses a cubic reverse-junction continuation.
                         // ngspice bjttemp.c:168-201 also applies the default
                         // AREAB=AREA factor a second time to common-IS BC
-                        // current; Xyce's common-IS law uses AREA*M once.
-                        let reverse = if dialect == SpiceDialect::Xyce {
-                            -saturation
-                        } else {
-                            -saturation
-                                * area
-                                * (1.0 + (3.0 * vt / ((base - 2.0) * std::f64::consts::E)).powi(3))
+                        // current. QSPICE and Xyce's common-IS law use AREA*M
+                        // once: QSPICE's BC transport at AREA=2 is twice its
+                        // AREA=1 value, 0.2587072874 A against 0.1293536437 A.
+                        let cubic = 1.0 + (3.0 * vt / ((base - 2.0) * std::f64::consts::E)).powi(3);
+                        let reverse = match dialect {
+                            SpiceDialect::Xyce => -saturation,
+                            SpiceDialect::Ngspice => -saturation * area * cubic,
+                            SpiceDialect::BestAvailable => -saturation * cubic,
                         };
                         let expected = -polarity * (delayed - 2.0 * reverse);
                         if index != 0 {
