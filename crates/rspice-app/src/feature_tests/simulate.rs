@@ -48,6 +48,7 @@ mod shared_variables;
 mod stage;
 mod statement;
 mod studio;
+mod tests_rail;
 mod transient_checkpoint_exchange;
 mod variable_import;
 mod variables_page;

@@ -57,27 +57,37 @@ fn simulate_app() -> RSpiceApp {
     app
 }
 
-/// The rail's lines, its header first, in the order they stand.
+/// The rail's lines, its header first, in the order they stand: top to
+/// bottom, and along a line left to right.
 fn rail(app: &mut RSpiceApp) -> Vec<String> {
     let mut painted = navigator_painted_lines(228.0, app);
-    painted.sort_by(|left, right| left.1.top().total_cmp(&right.1.top()));
+    let line = |rect: &egui::Rect| (rect.center().y / 4.0).round();
+    painted.sort_by(|left, right| {
+        line(&left.1)
+            .total_cmp(&line(&right.1))
+            .then(left.1.left().total_cmp(&right.1.left()))
+    });
     painted.into_iter().map(|(text, _)| text).collect()
 }
 
 /// The open test over the pages it is set up on, in the order a test is
-/// set up, under Tests as the rail's first header and with no title above
-/// it. Each run mode has its page, Monte Carlo and Optimization after
-/// Corners & sweeps. The pages carry no counts and the rail no filter,
-/// creating slab or run-set summary: what a page holds is the page's to say.
+/// set up, under Tests and their count as the rail's first header and with
+/// no title above it. The test says under its name what it runs and how.
+/// Each run mode has its page, Monte Carlo and Optimization after Corners &
+/// sweeps. The pages carry no counts and the rail no filter, creating slab
+/// or run-set summary: what a page holds is the page's to say.
 #[test]
 fn the_rail_lists_the_tests_over_the_pages_of_the_open_one() {
     let mut app = simulate_app();
     let test = app.state.model.sim_setup.active_plan_name().to_string();
-    let lines = rail(&mut app);
+    let mut lines = rail(&mut app);
+    let detail = lines.remove(3);
+    assert!(detail.ends_with(" \u{b7} Single run"), "{detail:?}");
     assert_eq!(
         lines,
         [
             "Tests",
+            "1",
             test.as_str(),
             "Setup",
             "Analyses",
