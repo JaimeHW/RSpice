@@ -509,7 +509,8 @@ fn notes_keep_a_note_of_several_lines_and_a_read_only_project_takes_none() {
 
 /// In a project opened read-only, Edit > Paste on the Stimulus Library is
 /// greyed with the reason the stimuli Copy took cannot come in, the reason
-/// the menu, the toolbar and the palette say.
+/// the menu, the toolbar and the palette say; Cut and Delete of the chosen
+/// stimulus are greyed with it too.
 #[test]
 fn paste_is_greyed_with_why_a_read_only_project_takes_no_stimuli() {
     use rspice_app_workbench::workbench::framework::command_registry::CommandAvailability;
@@ -521,10 +522,13 @@ fn paste_is_greyed_with_why_a_read_only_project_takes_no_stimuli() {
     app.state.model.safe_mode.active = true;
     app.state.model.safe_mode.applied.open_project_read_only = true;
 
-    assert_eq!(
-        app.command_availability(ids::PASTE),
-        CommandAvailability::Disabled(
-            "The project is open read-only, so its stimuli cannot be changed."
-        )
-    );
+    for key in [ids::PASTE, ids::CUT, ids::DELETE] {
+        assert_eq!(
+            app.command_availability(key),
+            CommandAvailability::Disabled(
+                "The project is open read-only, so its stimuli cannot be changed."
+            ),
+            "{key:?}"
+        );
+    }
 }

@@ -500,7 +500,9 @@ fn can_duplicate(reads: &Reads<'_, DesignFeature>) -> bool {
 
 fn can_delete(reads: &Reads<'_, DesignFeature>) -> bool {
     if in_stimulus_library(reads) {
-        has_chosen_stimulus(reads) && stimuli_delete_refusal(reads).is_none()
+        reads.model.stimuli_refusal().is_none()
+            && has_chosen_stimulus(reads)
+            && stimuli_delete_refusal(reads).is_none()
     } else if symbol_editor(reads.wb.workspace, reads.model) {
         symbol_selection_editable(reads) && symbol_vertex_delete_refusal(reads).is_none()
     } else {
@@ -521,15 +523,14 @@ fn delete_refusal(reads: &Reads<'_, DesignFeature>) -> Option<String> {
 }
 
 /// Why deleting the stimuli the library chooses is refused, where that is
-/// known before the press. The read-only project keeps the shell's
-/// sentence.
+/// known before the press: a read-only project first, as Paste says it.
 fn stimuli_delete_refusal(reads: &Reads<'_, DesignFeature>) -> Option<String> {
     let chosen = stimulus::chosen_stimuli(
         reads.state.selected_stimulus_definition.as_deref(),
         &reads.state.stimulus_browser,
         reads.model,
     );
-    if chosen.is_empty() || reads.model.stimuli_refusal().is_some() {
+    if chosen.is_empty() {
         return None;
     }
     reads.model.stimuli_delete_refusal(&chosen)
