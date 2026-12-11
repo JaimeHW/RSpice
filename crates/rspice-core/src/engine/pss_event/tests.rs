@@ -2519,9 +2519,11 @@ l1 x 0 10u
         };
         assert_eq!(refusal.capability, "analysis.pss.driven_source_waveform");
         assert!(
-            refusal
-                .detail
-                .contains("does not repeat every 1 us from 4 us on"),
+            refusal.detail.contains(
+                "last changes at 5 us, inside the last period before the \
+                     stabilization time (tstab) ends at 5 us. Raise tstab to at least 6 us, or \
+                     make the source repeat every 1 us."
+            ),
             "{}",
             refusal.detail
         );
@@ -2533,6 +2535,23 @@ l1 x 0 10u
             "{refusal:?}"
         );
     }
+
+    // At TSTAB = 3 µs the ramp ends after the stabilization does.
+    let short = PssConfig::new(1.0e6).with_tstab(3.0e-6);
+    let refusal = engine
+        .validate_pss_source_contract_with_abort(&netlist, &sources, &short, &NoAbort)
+        .expect_err("the preflight refuses a supply that ramps past tstab");
+    let crate::SimulationError::UnsupportedCapability(refusal) = refusal else {
+        panic!("a capability refusal: {refusal}");
+    };
+    assert!(
+        refusal.detail.contains(
+            "last changes at 5 us, after the stabilization time (tstab) ends at 3 us. Raise \
+             tstab to at least 6 us"
+        ),
+        "{}",
+        refusal.detail
+    );
 }
 
 /// The orbit's waveform is the engine's own: a deck that saves and prints
@@ -2570,7 +2589,7 @@ l1 x 0 10u
 /// A source whose delay is over before the orbit can start repeats on it: a
 /// supply whose 1 MHz ripple starts at 3 µs drives the switched RL's orbit
 /// at TSTAB = 20 µs. At TSTAB = 3 µs the orbit may start at 2 µs, before the
-/// ripple does, and the supply is refused by name.
+/// ripple does, and the supply is refused by name with the tstab to set.
 #[test]
 fn event_shooting_takes_a_source_whose_delay_ends_before_the_orbit_starts() {
     let deck = "delayed ripple on a switched rl
@@ -2607,6 +2626,34 @@ l1 x 0 10u
             .as_deref()
             .is_some_and(|name| name.eq_ignore_ascii_case("vdd")),
         "{refusal:?}"
+    );
+    assert!(
+        refusal.detail.contains(
+            "repeats every 1 us only from 3 us on, inside the last period before the \
+             stabilization time (tstab) ends at 3 us. Raise tstab to at least 4 us."
+        ),
+        "{}",
+        refusal.detail
+    );
+
+    // A 300 kHz ripple never repeats every 1 us: the refusal names the
+    // period it repeats with and the fundamental that takes it.
+    let foreign = Netlist::parse(&deck.replace("sin(1 0.2 1meg 3u)", "sin(1 0.2 300k)"))
+        .expect("the 300 kHz ripple parses");
+    let refusal = engine
+        .validate_pss_source_contract_with_abort(&foreign, &sources, &early, &NoAbort)
+        .expect_err("the preflight refuses a ripple of another period");
+    let crate::SimulationError::UnsupportedCapability(refusal) = refusal else {
+        panic!("a capability refusal: {refusal}");
+    };
+    assert!(
+        refusal.detail.contains(
+            "repeats every 3.333333 us, and the PSS period of 1 us is not a whole number of \
+             those. Set the fundamental frequency (fund) to 300k or to that divided by a whole \
+             number, or make the source repeat every 1 us."
+        ),
+        "{}",
+        refusal.detail
     );
 }
 

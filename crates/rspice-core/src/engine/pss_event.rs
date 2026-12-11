@@ -47,6 +47,7 @@ mod variational;
 use crate::abort_signal::AbortSignal;
 use crate::analysis::pss::{PeriodicWaveform, PssResult};
 use crate::analysis::{FloquetOrbitKind, FloquetSpectrumEvidence, PssConfig};
+use crate::circuit::SteadyDrive;
 use crate::engine::transient::state_capture::{
     AcceptedPointObserver, AcceptedStep, CapturedTransientState,
 };
@@ -499,24 +500,81 @@ pub(in crate::engine) fn unrepeated_source(
     config: &PssConfig,
 ) -> Option<SimulationError> {
     let period = config.period();
-    let start = config.effective_tstab().max(2.0 * period) - period;
-    if let Some((name, _)) = circuit
+    let end = config.effective_tstab().max(2.0 * period);
+    let start = end - period;
+    if let Some((name, drive)) = circuit
         .independent_sources_unrepeated_from(period, start)
         .next()
     {
         return Some(source_refusal(
             name,
-            format!(
-                "PSS cannot find a steady state: source '{name}' does not repeat every {} \
-                 from {} on, one period before the stabilization time (tstab) ends. Raise tstab \
-                 to at least one period past the source's last change, or make the source repeat \
-                 with the period.",
-                instant(period),
-                instant(start)
-            ),
+            unrepeated_drive_sentence(name, &drive, period, end),
         ));
     }
     unrepeated_behavioural_source(circuit, period)
+}
+
+/// Why the source `name`, whose drive is `drive`, drives no orbit of
+/// `period` that ends with the stabilization at `end`, and what to change:
+/// the instant it last changes or starts repeating and the tstab that
+/// clears it, or the period it repeats with instead.
+fn unrepeated_drive_sentence(name: &str, drive: &SteadyDrive, period: Value, end: Value) -> String {
+    let every = instant(period);
+    // Where `time` falls: in the orbit's last period, or past its end.
+    let relative = |time: Value| {
+        if time > end {
+            format!(
+                "after the stabilization time (tstab) ends at {}",
+                instant(end)
+            )
+        } else {
+            format!(
+                "inside the last period before the stabilization time (tstab) ends at {}",
+                instant(end)
+            )
+        }
+    };
+    let own = match drive {
+        SteadyDrive::Periodic { periods, .. } => periods
+            .iter()
+            .copied()
+            .find(|&own| !crate::numerics::is_integral_cycle_count(period / own)),
+        _ => None,
+    };
+    match (drive, own) {
+        (SteadyDrive::Periodic { .. }, Some(own)) => format!(
+            "PSS cannot find a steady state: source '{name}' repeats every {}, and the PSS \
+             period of {every} is not a whole number of those. Set the fundamental frequency \
+             (fund) to {} or to that divided by a whole number, or make the source repeat every \
+             {every}.",
+            instant(own),
+            spice_number(1.0 / own)
+        ),
+        (SteadyDrive::Periodic { from, .. }, None) => format!(
+            "PSS cannot find a steady state: source '{name}' repeats every {every} only from {} \
+             on, {}. Raise tstab to at least {}.",
+            instant(*from),
+            relative(*from),
+            instant(from + period)
+        ),
+        (SteadyDrive::Settles { at }, _) => format!(
+            "PSS cannot find a steady state: source '{name}' last changes at {}, {}. Raise tstab \
+             to at least {}, or make the source repeat every {every}.",
+            instant(*at),
+            relative(*at),
+            instant(at + period)
+        ),
+        (SteadyDrive::Decays { .. }, _) => format!(
+            "PSS cannot find a steady state: source '{name}' only approaches its final value, as \
+             an EXP or a damped SIN does, so it never repeats every {every}. Make it settle by \
+             {}, as a PWL does, or repeat every {every}.",
+            instant(end - period)
+        ),
+        (SteadyDrive::Aperiodic | SteadyDrive::Constant, _) => format!(
+            "PSS cannot find a steady state: source '{name}' never repeats, so nothing it drives \
+             settles into one. Make the source repeat every {every}."
+        ),
+    }
 }
 
 /// The first behavioural source whose expression reads the time and does
