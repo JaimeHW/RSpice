@@ -892,21 +892,11 @@ fn change_refusal(cx: &Cx<'_, ProjectFeature>, row: &DependencyRow) -> Option<St
                 )
             }
         }
-        DependencyKind::Model => {
-            if cfg!(target_arch = "wasm32") {
-                return Some("A browser cannot read a model file of this computer.".to_owned());
-            }
-            let found = cx.model.model_library_manager.get_library(name)?;
-            let relinkable = matches!(
-                found.source_authority,
-                ModelSourceAuthority::External | ModelSourceAuthority::RetainedImport { .. }
-            );
-            if relinkable {
-                reading_refusal(cx)
-            } else {
-                Some("Only a library read from a file can be relinked.".to_owned())
-            }
-        }
+        // Change… is the Models page's Locate…, refused in its words.
+        DependencyKind::Model => cx
+            .model
+            .model_file_locate_refusal(name)
+            .or_else(|| reading_refusal(cx)),
         DependencyKind::IncludePath => read_only_refusal(cx).or_else(|| {
             cfg!(target_arch = "wasm32")
                 .then(|| "A browser cannot pick a folder of this computer.".to_owned())
@@ -994,7 +984,7 @@ fn run(ctx: &Context, cx: &mut Cx<'_, ProjectFeature>, view: &LedgerView, asked:
                 cx.wb.prompt(refusal);
                 return;
             }
-            change(ctx, cx, &row);
+            change(cx, &row);
         }
         Asked::Remove(library) => {
             let Some(row) = view.row(&library).cloned() else {
@@ -1028,7 +1018,7 @@ fn run(ctx: &Context, cx: &mut Cx<'_, ProjectFeature>, view: &LedgerView, asked:
                 return;
             }
             #[cfg(not(target_arch = "wasm32"))]
-            start_model_library_read(ctx, cx, &name, None);
+            start_model_library_read(ctx, cx, &name);
             #[cfg(target_arch = "wasm32")]
             let _ = name;
         }
@@ -1042,20 +1032,17 @@ fn run(ctx: &Context, cx: &mut Cx<'_, ProjectFeature>, view: &LedgerView, asked:
     }
 }
 
-/// Change… on `row`: a library relinked, an include search path pointed at
-/// another folder.
-fn change(ctx: &Context, cx: &mut Cx<'_, ProjectFeature>, row: &DependencyRow) {
+/// Change… on `row`: a library relinked, a model file located where it now
+/// is by the Models page's Locate…, which every door to it calls, an include
+/// search path pointed at another folder.
+fn change(cx: &mut Cx<'_, ProjectFeature>, row: &DependencyRow) {
     let name = row.library.name.clone();
     match row.library.kind {
         DependencyKind::Design => run_library_file_intent(cx, relink_intent(&name)),
-        DependencyKind::Model => {
-            #[cfg(not(target_arch = "wasm32"))]
-            if let Some(file) = pick_model_file(&name) {
-                start_model_library_read(ctx, cx, &name, Some(file));
-            }
-            #[cfg(target_arch = "wasm32")]
-            let _ = ctx;
-        }
+        DependencyKind::Model => cx
+            .wb
+            .outbox
+            .push(crate::workbench::framework::requests::LocateModelFile { library: name }),
         DependencyKind::IncludePath => {
             if let Some(folder) = pick_folder("Change include search path") {
                 let stored = include_paths::stored_include_path(
@@ -1331,74 +1318,31 @@ fn show_folder(folder: &std::path::Path) -> Result<(), String> {
     Ok(())
 }
 
-/// The model file the reader chooses for library `name`.
-#[cfg(all(not(any(test, feature = "test-support")), not(target_arch = "wasm32")))]
-fn pick_model_file(name: &str) -> Option<std::path::PathBuf> {
-    crate::io::native_window::FileDialog::new()
-        .set_title(format!("Relink model library {name}"))
-        .add_filter(
-            "SPICE model source",
-            crate::state::model_library::MODEL_SOURCE_EXTENSIONS,
-        )
-        .add_filter("All files", &["*"])
-        .pick_file()
-}
-
-#[cfg(all(any(test, feature = "test-support"), not(target_arch = "wasm32")))]
-fn pick_model_file(_: &str) -> Option<std::path::PathBuf> {
-    crate::workbench::app::dialogs::project::RELINK_PICK.with(|pick| pick.borrow_mut().take())
-}
-
-/// Read model library `name` again, from `relink` when the reader chose a
-/// new file and else from where it was attached, on a background thread.
-/// The page states the one read in progress; the library changes as one
-/// step of Undo when it is in.
+/// Read model library `name` again from where it was read, on a
+/// background thread. The library keeps its name, whatever its file is
+/// called. The page states the one read in progress; the library changes as
+/// one step of Undo when it is in.
 #[cfg(not(target_arch = "wasm32"))]
-fn start_model_library_read(
-    ctx: &Context,
-    cx: &mut Cx<'_, ProjectFeature>,
-    name: &str,
-    relink: Option<std::path::PathBuf>,
-) {
+fn start_model_library_read(ctx: &Context, cx: &mut Cx<'_, ProjectFeature>, name: &str) {
     let Some(library) = cx.model.model_library_manager.get_library(name) else {
         return;
     };
-    let Some(root) = relink.clone().or_else(|| library.root_path.clone()) else {
+    let Some(root) = library.root_path.clone() else {
         return;
     };
-    // A library is named by its file: the file it is relinked to keeps the
-    // name, so every model bound to it still finds it, and each test still
-    // reads the sections it chose of it.
-    if relink.is_some() && root.file_stem().and_then(|stem| stem.to_str()) != Some(name) {
-        cx.model.report_failure(
-            "Library not relinked",
-            format!("Choose a file named '{name}': model library '{name}' is named by its file."),
-        );
-        return;
-    }
     let mut candidate = cx.model.model_library_manager.clone();
     let expected = name.to_owned();
     let file = root.file_name().map_or_else(
         || root.display().to_string(),
         |file| file.to_string_lossy().into_owned(),
     );
-    let relinked = relink.is_some();
     let reading = crate::workbench::app::dialogs::project::ModelLibraryRead::start(
         ctx,
         name.to_owned(),
         file,
-        relinked,
         cx.model.workspace.content.project.revision().get(),
         move || {
-            if relinked {
-                candidate.remove_library(&expected);
-            }
-            let loaded = candidate.load_library_file(&root, None)?;
-            if loaded != expected {
-                return Err(format!(
-                    "The file read as model library '{loaded}', not '{expected}'."
-                ));
-            }
+            candidate.read_library_file_as(&expected, &root, None)?;
             Ok(candidate)
         },
     );
@@ -1422,11 +1366,7 @@ pub(super) fn take_model_library_read(cx: &mut Cx<'_, ProjectFeature>) {
         return;
     };
     let name = read.library;
-    let failure = if read.relink {
-        "Model library not relinked"
-    } else {
-        "Model library not reloaded"
-    };
+    let failure = "Model library not reloaded";
     if cx.model.workspace.content.project.revision().get() != read.project_revision {
         cx.model.report_failure(
             failure,
@@ -1459,24 +1399,26 @@ pub(super) fn take_model_library_read(cx: &mut Cx<'_, ProjectFeature>) {
         );
         return;
     }
-    let verb = if read.relink { "Relinked" } else { "Reloaded" };
     let result = if cx.platform.project_lifecycle.is_open() {
         crate::workbench::app_state::design_history::publish_model_library_candidate(
             cx.model,
             candidate,
             &name,
-            format!("{} model library {name}", verb.to_lowercase()),
+            format!("reloaded model library {name}"),
         )
         .map(|revision| {
             format!(
-                "{verb} model library '{name}' from {} at project revision {}.",
+                "Reloaded model library '{name}' from {} at project revision {}.",
                 read.file,
                 revision.get()
             )
         })
     } else {
         cx.model.model_library_manager = candidate;
-        Ok(format!("{verb} model library '{name}' from {}.", read.file))
+        Ok(format!(
+            "Reloaded model library '{name}' from {}.",
+            read.file
+        ))
     };
     match result {
         Ok(message) => {

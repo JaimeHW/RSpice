@@ -125,8 +125,6 @@ pub(crate) struct ModelLibraryRead {
     pub(crate) library: String,
     /// The file it is read from, by name, as the page states it.
     pub(crate) file: String,
-    /// Read from a file the reader chose, rather than where it was attached.
-    pub(crate) relink: bool,
     /// The project revision the read started from: a change since leaves the
     /// read unused.
     pub(crate) project_revision: u64,
@@ -146,7 +144,6 @@ impl ModelLibraryRead {
         ctx: &egui::Context,
         library: String,
         file: String,
-        relink: bool,
         project_revision: u64,
         work: impl FnOnce() -> Result<crate::state::model_library::ModelLibraryManager, String>
         + Send
@@ -165,7 +162,6 @@ impl ModelLibraryRead {
         Self {
             library,
             file,
-            relink,
             project_revision,
             answer,
         }
@@ -185,8 +181,4 @@ thread_local! {
     /// in place of a file manager.
     pub static SHOWN_FOLDERS: std::cell::RefCell<Vec<std::path::PathBuf>> =
         const { std::cell::RefCell::new(Vec::new()) };
-    /// The file the Dependencies page's Relink picks, in a test build, in
-    /// place of a file dialog.
-    pub static RELINK_PICK: std::cell::RefCell<Option<std::path::PathBuf>> =
-        const { std::cell::RefCell::new(None) };
 }

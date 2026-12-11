@@ -10,7 +10,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::workbench::RSpiceApp;
-use rspice_app_project::workbench::app::dialogs::project::{RELINK_PICK, SHOWN_FOLDERS};
+use rspice_app_project::workbench::app::dialogs::project::SHOWN_FOLDERS;
 use rspice_app_project::workbench::project::DependencyLibrary;
 use rspice_app_project::workbench::project::library_dialogs::library_files::answer_next_folder_pick;
 use rspice_app_project::workbench::project::workspace_state::ProjectPage;
@@ -236,9 +236,8 @@ fn an_attached_model_file_that_is_present_is_found_in_every_place() {
     let _ = std::fs::remove_dir_all(libraries.folder);
 }
 
-/// A model file edited since it was attached reads as changed, from the
-/// drift report the Models workspace shows, not from the counts the library
-/// keeps.
+/// A model file edited since it was attached reads as changed, from what
+/// the file holds on disk, not from the counts the library keeps.
 #[test]
 fn a_model_file_edited_since_it_was_attached_is_changed_in_every_place() {
     let mut libraries = libraries();
@@ -781,42 +780,91 @@ fn a_changed_model_library_is_reloaded_from_its_row() {
     let _ = std::fs::remove_dir_all(libraries.folder);
 }
 
-/// A model library whose file is gone is pointed at the file where it now
-/// is: the library keeps its name and is found there.
+/// What Simulate's Models card and the Models page, showing the model file
+/// `name`, paint, the page left on Dependencies after.
+fn painted_elsewhere(app: &mut RSpiceApp, name: &str) -> (String, String) {
+    let ctx = offscreen();
+    app.state.simulate.simulation_page = rspice_app_state::state::SimulationPage::Models;
+    app.state.workbench.activate(Workspace::Simulate);
+    app_frame(&ctx, app, Vec::new());
+    let simulate = painted(&app_frame(&ctx, app, Vec::new()));
+    app.state.models.workspace.scope =
+        rspice_app_models::workbench::surfaces::workspace::SourceKey::File(name.to_owned());
+    app.state.workbench.activate(Workspace::Models);
+    app_frame(&ctx, app, Vec::new());
+    let models = painted(&app_frame(&ctx, app, Vec::new()));
+    app.state.workbench.activate(Workspace::Project);
+    (simulate, models)
+}
+
+/// A model file moved elsewhere is not found in every place that lists it,
+/// in the same words: Project > Dependencies, Simulate's Models card and the
+/// Models page. Change… on its row is the Models page's Locate…: the file
+/// chosen, whatever it is called, is read as the library, which keeps its
+/// name and its place in the project's order, and every place finds it.
 #[test]
-fn a_missing_model_library_is_relinked_from_its_row() {
+fn a_moved_model_file_is_not_found_in_every_place_until_change_locates_it() {
+    use rspice_app_services::io::file_exchange::{ScriptedChoice, script_next_choice};
+
     let mut libraries = libraries();
     let name = libraries.missing.clone();
+    let place = |app: &RSpiceApp| {
+        app.state
+            .model
+            .model_library_manager
+            .lookup_order()
+            .iter()
+            .position(|library| library.name == name)
+    };
+    let before = place(&libraries.app);
+    assert_said(
+        &mut libraries.app,
+        DependencyLibrary::model(name.clone()),
+        "Not found",
+        Some("Error"),
+    );
+    let (simulate, models) = painted_elsewhere(&mut libraries.app, &name);
+    assert!(simulate.contains("Not found"), "Simulate says: {simulate}");
+    assert!(
+        models.contains("Not found: missing.lib cannot be read"),
+        "the Models page says: {models}"
+    );
+
     let moved = libraries.folder.join("moved");
     std::fs::create_dir_all(&moved).expect("the new folder is made");
-    let file = moved.join(format!("{name}.lib"));
+    let file = moved.join("renamed.lib");
     std::fs::write(&file, ".model nmissing nmos level=1 vto=0.5\n").expect("the file writes");
-    RELINK_PICK.with(|pick| *pick.borrow_mut() = Some(file.clone()));
+    script_next_choice(ScriptedChoice::Chose(file.clone()));
     let ctx = offscreen();
     let menu = open_menu(&ctx, &mut libraries.app, &name, "Model library");
     app_frame(&ctx, &mut libraries.app, click_on(&menu, "Change\u{2026}"));
-    paint_until_recorded(
-        &ctx,
-        &mut libraries.app,
-        &format!("Relinked model library '{name}'"),
-    );
-    let root = libraries
-        .app
-        .state
-        .model
-        .model_library_manager
+    paint_until_recorded(&ctx, &mut libraries.app, &format!("Located {name} at "));
+
+    let manager = &libraries.app.state.model.model_library_manager;
+    let root = manager
         .get_library(&name)
         .and_then(|library| library.root_path.clone())
-        .expect("the library has a root");
+        .expect("the library keeps its name and has a root");
     assert_eq!(
         std::fs::canonicalize(root).ok(),
         std::fs::canonicalize(&file).ok()
     );
+    assert!(
+        manager.get_library("renamed").is_none(),
+        "no library is named after the file"
+    );
+    assert_eq!(place(&libraries.app), before, "the library keeps its place");
     assert_said(
         &mut libraries.app,
-        DependencyLibrary::model(name),
+        DependencyLibrary::model(name.clone()),
         "Found",
         None,
+    );
+    let (simulate, models) = painted_elsewhere(&mut libraries.app, &name);
+    assert!(!simulate.contains("Not found"), "Simulate says: {simulate}");
+    assert!(
+        !models.contains("Not found"),
+        "the Models page says: {models}"
     );
     let _ = std::fs::remove_dir_all(libraries.folder);
 }
