@@ -1,15 +1,22 @@
-//! Every part the project can use and where each comes from, in the order a
-//! run looks a name up: the project's own models, its model files in the
-//! order it lists them, then the RSpice library. Built when the sources
-//! change, never per frame.
+//! The parts index: every part the project can use and where each comes
+//! from, in the order a run looks a name up: the project's own models, its
+//! model files in the order it lists them, then the RSpice library. Built
+//! when the sources change, never per frame.
+//!
+//! The Models page, the Design shelf and Choose model… list their parts from
+//! it, and find them with the one search, [`PartRow::matches`].
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
+use crate::state::ComponentType;
 use crate::state::model_library::{
-    DeviceModel, ModelLevel, ModelLibrary, ModelSourceAuthority, ModelType,
+    DeviceModel, ModelLevel, ModelLibrary, ModelLibraryManager, ModelSourceAuthority, ModelType,
+    validate_component_model_compatibility,
 };
-use crate::workbench::app_state::Model;
+use crate::state::part_placement::{PartPlacement, plan_library_placement};
+
+use super::model::Model;
 
 /// Where parts come from, as the navigator lists it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
@@ -184,6 +191,119 @@ impl Catalog {
             SourceKey::UsedInDesign => !part.used_by.is_empty(),
             key => &part.source == key,
         })
+    }
+}
+
+impl PartRow {
+    /// Whether the part answers `filter`: every word typed is in its name,
+    /// what it is, its description or the source it comes from, in any
+    /// case. Nothing typed answers every part. The one search of every list
+    /// of parts.
+    pub fn matches(&self, filter: &str) -> bool {
+        let said = format!(
+            "{} {} {} {}",
+            self.name, self.kind, self.description, self.source_name
+        )
+        .to_lowercase();
+        filter
+            .split_whitespace()
+            .all(|word| said.contains(word.to_lowercase().as_str()))
+    }
+
+    /// Whether a component of `kind` can take the part as its model: a card,
+    /// or every bin of a family of size bins, of a device family `kind`
+    /// accepts. A subcircuit, and a bare device of the RSpice library, is
+    /// no model a component binds.
+    pub fn fits(&self, kind: ComponentType, manager: &ModelLibraryManager) -> bool {
+        let Some(library) = (self.form == PartForm::Card)
+            .then_some(self.library.as_deref())
+            .flatten()
+            .and_then(|name| manager.get_library(name))
+        else {
+            return false;
+        };
+        let accepts =
+            |card: &DeviceModel| validate_component_model_compatibility(kind, card).is_ok();
+        match library.get_model(&self.name) {
+            Some(card) => accepts(card),
+            None => library
+                .bin_family(&self.name)
+                .is_some_and(|family| family.bins.into_iter().all(accepts)),
+        }
+    }
+
+    /// What placing the part puts on the sheet, or why it cannot be
+    /// placed; `None` for a bare device of the RSpice library, which has no
+    /// file. A family of size bins is placed as its first bin's device
+    /// under the family's name, which a run reads as the bin the part's
+    /// size falls in.
+    pub fn placement(
+        &self,
+        manager: &ModelLibraryManager,
+    ) -> Option<Result<PartPlacement, String>> {
+        let library = manager.get_library(self.library.as_deref()?)?;
+        // A subcircuit written inside a `.lib` section is kept under its
+        // section, and placed by its own name, which the section read
+        // defines for a run.
+        if self.form == PartForm::Subcircuit
+            && !library.subcircuits.contains_key(&self.card)
+            && let Some(interface) = library.subcircuits.values().find(|interface| {
+                interface.name.eq_ignore_ascii_case(&self.card) && interface.section == self.section
+            })
+        {
+            return Some(
+                crate::state::part_placement::cell_instance_over(
+                    &interface.name,
+                    &interface.ports,
+                    interface.description.as_deref(),
+                    &library.name,
+                    library.root_path.as_deref(),
+                )
+                .map(|binding| PartPlacement::CellInstance(Box::new(binding))),
+            );
+        }
+        Some(
+            plan_library_placement(library, &self.card).map(|placement| match placement {
+                PartPlacement::NativeDevice {
+                    component_type,
+                    variant,
+                    ..
+                } => PartPlacement::NativeDevice {
+                    component_type,
+                    variant,
+                    model: self.name.clone(),
+                },
+                other => other,
+            }),
+        )
+    }
+}
+
+/// The parts index a model last built, kept beside it so that every list of
+/// parts drawn in a frame reads one build. A copy of the model starts with
+/// none and builds its own.
+#[derive(Default)]
+pub struct PartsIndexMemo(std::cell::RefCell<Option<(u64, std::sync::Arc<Catalog>)>>);
+
+impl Clone for PartsIndexMemo {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
+impl Model {
+    /// The parts index of the project as it stands, built again only when
+    /// something it reads has changed.
+    pub fn parts_index(&self) -> std::sync::Arc<Catalog> {
+        let made = revision(self);
+        if let Some((held, index)) = &*self.parts_index_memo.0.borrow()
+            && *held == made
+        {
+            return std::sync::Arc::clone(index);
+        }
+        let index = std::sync::Arc::new(build(self));
+        *self.parts_index_memo.0.borrow_mut() = Some((made, std::sync::Arc::clone(&index)));
+        index
     }
 }
 
@@ -411,7 +531,7 @@ fn library_parts(
         let path = path.or(library.root_path.as_ref());
         path.and_then(|path| texts.get(path))
             .or_else(|| texts.values().next())
-            .and_then(|source| super::card::part_text(source, name, subcircuit))
+            .and_then(|source| part_text(source, name, subcircuit))
     };
     let mut parts = Vec::new();
     let mut seen = std::collections::BTreeSet::new();
@@ -540,10 +660,7 @@ fn library_parts(
         if !seen.insert(interface.name.to_ascii_uppercase()) {
             continue;
         }
-        let op_amp = super::super::model_curves::is_op_amp(
-            &interface.ports,
-            interface.description.as_deref(),
-        );
+        let op_amp = is_op_amp(&interface.ports, interface.description.as_deref());
         let text = text_of(interface.file_path.as_ref(), &interface.name, true);
         parts.push(PartRow {
             key: format!("{}\u{1f}{}", library.name, interface.name),
@@ -684,9 +801,7 @@ fn ratings(card: &DeviceModel) -> Vec<(&'static str, String)> {
         if let Some(found) = value(names) {
             ratings.push((
                 head,
-                format!("{} {unit}", super::card::card_number(found))
-                    .trim()
-                    .to_owned(),
+                format!("{} {unit}", card_number(found)).trim().to_owned(),
             ));
         }
     };
@@ -792,7 +907,7 @@ fn reach(held: &[Held], section: Option<&str>) -> Vec<String> {
 /// The sections a run reads from `library` when it reads `read` of it: each
 /// of those and every section they read in turn, by name, from the file's
 /// own text.
-pub(crate) fn sections_run(library: &ModelLibrary, read: &[String]) -> Vec<String> {
+pub fn sections_run(library: &ModelLibrary, read: &[String]) -> Vec<String> {
     let held = library
         .source_contents
         .iter()
@@ -862,4 +977,111 @@ fn passive(kind: Option<&str>) -> bool {
         .is_some_and(|kind| {
             ["r", "c", "l", "res", "cap", "ind"].contains(&kind.to_ascii_lowercase().as_str())
         })
+}
+
+/// The text of one part in its file: its first line, counted from zero, and
+/// every line of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PartText {
+    pub first_line: usize,
+    pub text: String,
+}
+
+/// The `.model` card or `.subckt … .ends` block named `name` in `source`.
+pub fn part_text(source: &str, name: &str, subcircuit: bool) -> Option<PartText> {
+    let lines = source.lines().collect::<Vec<_>>();
+    let opener = if subcircuit { ".subckt" } else { ".model" };
+    let first = lines.iter().position(|line| {
+        let mut words = line.split_whitespace();
+        words
+            .next()
+            .is_some_and(|word| word.eq_ignore_ascii_case(opener))
+            && words
+                .next()
+                .is_some_and(|word| word.eq_ignore_ascii_case(name))
+    })?;
+    let mut last = first;
+    if subcircuit {
+        while last + 1 < lines.len() {
+            last += 1;
+            let word = lines[last].split_whitespace().next().unwrap_or_default();
+            if word.eq_ignore_ascii_case(".ends") {
+                break;
+            }
+        }
+    } else {
+        while last + 1 < lines.len() && lines[last + 1].trim_start().starts_with('+') {
+            last += 1;
+        }
+    }
+    Some(PartText {
+        first_line: first,
+        text: lines[first..=last].join("\n"),
+    })
+}
+
+/// A number written out as an engineer writes it on a card: plain figures
+/// from a tenth up to ten thousand, else the SPICE scale letter (`10f`,
+/// `2.2meg`), with up to six significant figures and no trailing zeros.
+pub fn card_number(value: f64) -> String {
+    if value == 0.0 || !value.is_finite() {
+        return if value.is_finite() {
+            "0".to_owned()
+        } else {
+            value.to_string()
+        };
+    }
+    let magnitude = value.abs();
+    if (0.1..10_000.0).contains(&magnitude) {
+        return figures(value);
+    }
+    const SCALES: [(i32, &str); 9] = [
+        (12, "t"),
+        (9, "g"),
+        (6, "meg"),
+        (3, "k"),
+        (-3, "m"),
+        (-6, "u"),
+        (-9, "n"),
+        (-12, "p"),
+        (-15, "f"),
+    ];
+    let mut exponent = (magnitude.log10().floor() as i32).div_euclid(3) * 3;
+    // A mantissa that rounds up to a thousand is the next scale's one.
+    if (magnitude / 10f64.powi(exponent) * 1e5).round() / 1e5 >= 1000.0 {
+        exponent += 3;
+    }
+    match SCALES.iter().find(|(scale, _)| *scale == exponent) {
+        Some((scale, letter)) => format!("{}{letter}", figures(value / 10f64.powi(*scale))),
+        None => format!("{value:e}"),
+    }
+}
+
+/// `value` to six significant figures, trailing zeros dropped.
+fn figures(value: f64) -> String {
+    let whole = value.abs().log10().floor() as i32;
+    let decimals = (5 - whole).clamp(0, 12) as usize;
+    let text = format!("{value:.decimals$}");
+    if text.contains('.') {
+        text.trim_end_matches('0').trim_end_matches('.').to_owned()
+    } else {
+        text
+    }
+}
+
+/// Whether a subcircuit's pins are an op-amp's: each of the two inputs,
+/// the two supplies and the output named once, by its pin name or the
+/// vendor's pin-order comment.
+pub fn is_op_amp(ports: &[String], description: Option<&str>) -> bool {
+    use rspice_design_model::port::PinRole;
+    let roles = rspice_design::pin_roles::infer_pin_roles(ports, description);
+    [
+        PinRole::NonInvertingInput,
+        PinRole::InvertingInput,
+        PinRole::PositiveSupply,
+        PinRole::NegativeSupply,
+        PinRole::Output,
+    ]
+    .into_iter()
+    .all(|wanted| roles.iter().filter(|role| **role == wanted).count() == 1)
 }

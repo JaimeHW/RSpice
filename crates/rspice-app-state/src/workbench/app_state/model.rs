@@ -147,6 +147,9 @@ pub struct Model {
     /// Who uses each stimulus, as last read, and what it was read from.
     /// Runtime only.
     pub stimulus_uses_memo: crate::workbench::app_state::design_history::StimulusUseMemo,
+    /// The parts index, as last built, and what it was built from. Runtime
+    /// only.
+    pub parts_index_memo: crate::workbench::app_state::parts_index::PartsIndexMemo,
     /// Which sources in the open test's design follow each stimulus, as
     /// last read, and what they were read from. Runtime only.
     pub test_followers_memo: crate::workbench::app_state::design_history::TestFollowersMemo,

@@ -174,23 +174,7 @@ fn part_detail(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog, p
         .is_some_and(|edit| edit.key == part.key && edit.unsaved());
     let mut place = false;
     let mut edit = false;
-    // A family of size bins is placed as its first bin's device under the
-    // family's name, which a run reads as the bin the part's size falls in.
-    let placement = library.as_ref().map(|library| {
-        use crate::state::part_placement::{PartPlacement, plan_library_placement};
-        plan_library_placement(library, &part.card).map(|placement| match placement {
-            PartPlacement::NativeDevice {
-                component_type,
-                variant,
-                ..
-            } => PartPlacement::NativeDevice {
-                component_type,
-                variant,
-                model: part.name.clone(),
-            },
-            other => other,
-        })
-    });
+    let placement = part.placement(&cx.model.model_library_manager);
     let runs_from = catalog
         .parts
         .iter()

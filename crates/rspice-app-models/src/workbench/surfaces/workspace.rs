@@ -12,7 +12,7 @@
 //! its row until they are saved or let go.
 
 pub(crate) mod card;
-pub(crate) mod catalog;
+pub(crate) use rspice_app_state::workbench::app_state::parts_index as catalog;
 mod detail;
 mod editor;
 mod files;
@@ -69,7 +69,8 @@ pub struct ModelsWorkspace {
     pub removing: Option<String>,
     /// The New model dialog, while it is up.
     pub creating: Option<files::NewModel>,
-    catalog: Option<(u64, Arc<Catalog>)>,
+    /// The parts index as the page last drew it.
+    catalog: Option<Arc<Catalog>>,
 }
 
 /// Where the page goes once the model being edited is saved or let go.
@@ -103,7 +104,7 @@ impl ModelsWorkspace {
     /// lists it; none before the workspace has been drawn or while nothing
     /// is chosen.
     pub(crate) fn part_in_hand_owned(&self) -> Option<bool> {
-        let (_, catalog) = self.catalog.as_ref()?;
+        let catalog = self.catalog.as_ref()?;
         let part = catalog.part(self.selected.as_deref()?)?;
         Some(
             catalog
@@ -115,7 +116,7 @@ impl ModelsWorkspace {
 
 /// Edit the part in hand: as a copy in this project when `copy`.
 pub(crate) fn edit_part_in_hand(workspace: &mut ModelsWorkspace, copy: bool) {
-    let Some((_, catalog)) = workspace.catalog.clone() else {
+    let Some(catalog) = workspace.catalog.clone() else {
         return;
     };
     let Some(part) = workspace
@@ -152,19 +153,12 @@ fn catalog_of(cx: &mut Cx<'_, ModelsFeature>) -> Arc<Catalog> {
     held_catalog(&mut cx.state.workspace, cx.model)
 }
 
-/// The catalog `workspace` holds of `model`, read again only when the
-/// project changed.
+/// The parts index of `model`, which `workspace` keeps as the page last
+/// drew it.
 fn held_catalog(workspace: &mut ModelsWorkspace, model: &Model) -> Arc<Catalog> {
-    let revision = catalog::revision(model);
-    let held = &mut workspace.catalog;
-    match held {
-        Some((made, catalog)) if *made == revision => Arc::clone(catalog),
-        _ => {
-            let catalog = Arc::new(catalog::build(model));
-            *held = Some((revision, Arc::clone(&catalog)));
-            catalog
-        }
-    }
+    let catalog = model.parts_index();
+    workspace.catalog = Some(Arc::clone(&catalog));
+    catalog
 }
 
 /// Look at what the project's model files hold on disk when the page

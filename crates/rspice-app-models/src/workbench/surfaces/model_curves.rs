@@ -281,11 +281,6 @@ fn text_subject(
     state.part.as_ref().map(|(_, subject)| subject.clone())
 }
 
-/// Whether a subcircuit's pins name an op-amp's inputs, supplies and output.
-pub(crate) fn is_op_amp(ports: &[String], description: Option<&str>) -> bool {
-    subject::op_amp_pins(ports, description).is_some()
-}
-
 /// Draw `subject`'s curves in all of `ui`'s room: the bench choice and the
 /// strip of its biases on top, the panes under them.
 pub fn show_model_curves(ui: &mut Ui, subject: &CurveSubject, state: &mut ModelCurvesState) {

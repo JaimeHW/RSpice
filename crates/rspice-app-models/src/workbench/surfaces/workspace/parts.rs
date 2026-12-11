@@ -5,7 +5,6 @@
 use egui::{Rect, Ui, UiBuilder, pos2, vec2};
 
 use crate::ui::tokens::Tokens;
-use crate::ui::widgets::table::{Cell, Column, DataTable, Group, RowKey};
 use crate::ui::widgets::{
     ActionPlace, PageBar, PageBarFilter, bar_actions, bar_button, page_bar_kind,
 };
@@ -13,7 +12,9 @@ use crate::workbench::design_system::{WorkbenchIcon, empty_state_with_actions};
 use crate::workbench::framework::feature::Cx;
 use crate::workbench::models::ModelsFeature;
 
-use super::catalog::{Catalog, DeviceClass, PartRow, SourceKey, rating_heads};
+use rspice_app_workbench::workbench::app::parts_table::PartsTable;
+
+use super::catalog::{Catalog, DeviceClass, PartRow, SourceKey};
 use super::{ModelsWorkspace, detail};
 
 const TABLE_ID: &str = "workbench.models.parts";
@@ -110,22 +111,10 @@ fn hold_first(workspace: &mut ModelsWorkspace, catalog: &Catalog, shown: &[&Part
 
 /// The parts the scope, the type and the filter leave, in lookup order.
 fn shown<'a>(workspace: &ModelsWorkspace, catalog: &'a Catalog) -> Vec<&'a PartRow> {
-    let words = workspace
-        .filter
-        .split_whitespace()
-        .map(str::to_lowercase)
-        .collect::<Vec<_>>();
     catalog
         .in_scope(workspace.scope.clone())
         .filter(|part| workspace.class.is_none_or(|class| part.class == class))
-        .filter(|part| {
-            let said = format!(
-                "{} {} {} {}",
-                part.name, part.kind, part.description, part.source_name
-            )
-            .to_lowercase();
-            words.iter().all(|word| said.contains(word.as_str()))
-        })
+        .filter(|part| part.matches(&workspace.filter))
         .collect()
 }
 
@@ -210,110 +199,21 @@ fn table(
         no_parts(ui, workspace);
         return;
     }
-    let several = shown.iter().any(|part| part.source != shown[0].source);
     // The part being edited marks its row while its changes are not saved.
     let held = workspace
         .editing
         .as_ref()
         .filter(|edit| edit.unsaved() && !edit.is_from_scratch())
         .map(|edit| edit.key.clone());
-    let sections = shown.iter().any(|part| part.section.is_some());
-    // A column with nothing in any row shown is not drawn: a foundry's
-    // MOSFETs state no power ratings, and parts no design uses no count.
-    let ratings = rating_heads(workspace.class)
-        .iter()
-        .copied()
-        .filter(|head| {
-            shown
-                .iter()
-                .any(|part| part.ratings.iter().any(|(rating, _)| rating == head))
-        })
-        .collect::<Vec<_>>();
-    let used = shown.iter().any(|part| !part.used_by.is_empty());
-    let narrow = width < 560.0;
-    let mut columns = vec![
-        Column::name("Name", 120.0),
-        Column::reading("What it is", 160.0),
-    ];
-    if sections && !narrow {
-        columns.push(Column::name("Section", 70.0));
+    let response = PartsTable {
+        id: TABLE_ID,
+        index: catalog,
+        shown,
+        class: workspace.class,
+        unsaved: held.as_deref(),
+        selected: workspace.selected.as_deref(),
     }
-    for head in ratings.iter().filter(|_| !narrow) {
-        columns.push(Column::number(*head, 64.0));
-    }
-    if used && !narrow {
-        columns.push(Column::number("Used", 48.0).tooltip("How many of the design's parts use it"));
-    }
-    let keys = shown
-        .iter()
-        .map(|part| RowKey::Text(part.key.clone()))
-        .collect::<Vec<_>>();
-    let mut groups = Vec::new();
-    if several {
-        let mut last = None;
-        for (index, part) in shown.iter().enumerate() {
-            if last != Some(&part.source) {
-                last = Some(&part.source);
-                let order = catalog
-                    .source(&part.source)
-                    .and_then(|source| source.order)
-                    .map_or_else(String::new, |order| format!("{order}. "));
-                groups.push(Group::new(format!("{order}{}", part.source_name), index));
-            }
-        }
-    }
-    if let Some(selected) = workspace.selected.as_deref()
-        && let Some(row) = shown.iter().position(|part| part.key == selected)
-        && workspace.table.selected_row() != Some(row)
-    {
-        workspace
-            .table
-            .select(row, Some(RowKey::Text(selected.to_owned())));
-    }
-    let response = DataTable::new(TABLE_ID, &columns, shown.len())
-        .state(&mut workspace.table)
-        .keys(&keys)
-        .groups(&groups)
-        .standard_rows()
-        .max_height(ui.available_height())
-        .show(ui, |index| {
-            let Some(part) = shown.get(index) else {
-                return Vec::new();
-            };
-            let mut name = Cell::code(&part.name);
-            if !part.runs {
-                name = name.suffix("not used").dimmed();
-            }
-            if held.as_deref() == Some(part.key.as_str()) {
-                name = name.unsaved();
-            }
-            let mut cells = vec![name, Cell::text(&part.kind).secondary()];
-            if sections && !narrow {
-                cells.push(
-                    part.section
-                        .as_deref()
-                        .map_or_else(Cell::absent, |section| Cell::code(section).secondary()),
-                );
-            }
-            for head in ratings.iter().filter(|_| !narrow) {
-                cells.push(
-                    part.ratings
-                        .iter()
-                        .find(|(rating, _)| rating == head)
-                        .map_or_else(Cell::absent, |(_, value)| Cell::quantity(value)),
-                );
-            }
-            if used && !narrow {
-                cells.push(match part.used_by.len() {
-                    0 => Cell::absent(),
-                    used => Cell::number(used.to_string()),
-                });
-            }
-            if !part.runs {
-                cells = cells.into_iter().map(Cell::dimmed).collect();
-            }
-            cells
-        });
+    .show(ui, &mut workspace.table, width);
     if response.selection_changed || response.clicked.is_some() {
         workspace.selected = workspace
             .table

@@ -53,6 +53,7 @@ pub mod workbench {
         pub mod import_report;
         mod lettering;
         pub mod model;
+        pub mod parts_index;
         pub mod rule_deck;
         pub mod run_identity;
         pub mod schematic_preferences;
