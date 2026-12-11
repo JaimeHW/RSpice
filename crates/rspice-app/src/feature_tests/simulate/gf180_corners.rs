@@ -8,7 +8,9 @@
 use std::path::{Path, PathBuf};
 
 use egui::accesskit::Role;
-use rspice_app_state::state::ComponentType;
+use rspice_app_design::workbench::app::dialogs::subcircuit_symbol::PLACE;
+use rspice_app_design::workbench::design::commands::DesignCommand;
+use rspice_app_state::state::{Component, ComponentType};
 use rspice_simulation_contract::run_set::RunMode;
 
 use crate::feature_tests::engineer::Engineer;
@@ -226,4 +228,119 @@ fn the_gf180_kit_runs_a_corner_for_each_section_added_and_draws_its_own_spreads(
         most - least > 1e-4,
         "the trials draw the kit's spreads: {drawn:?}"
     );
+}
+
+/// The kit's own transistors, made parts with Symbol for subcircuit from a
+/// drawing and placed where the inverter's built-in transistors stood: each
+/// is drawn as the four-terminal MOSFET, so its pins land on the same
+/// wires.
+fn kit_transistors_in_the_inverter(engineer: &mut Engineer) {
+    let mut bindings = Vec::new();
+    for subcircuit in ["nmos_3p3", "pmos_3p3"] {
+        engineer.replay.app.state.models.selected_model = Some(subcircuit.to_owned());
+        engineer
+            .replay
+            .app
+            .execute_command_key(DesignCommand::SymbolForSubcircuit.key());
+        engineer.step(Vec::new());
+        engineer.press(PLACE, Role::Button);
+        let state = &mut engineer.replay.app.state;
+        assert!(
+            !state.design.subcircuit_symbol.open,
+            "{subcircuit} is made a part: {:?}",
+            state.design.subcircuit_symbol.validation_error
+        );
+        let binding = state
+            .model
+            .schematic
+            .session
+            .editor
+            .pending_library_cell
+            .as_ref()
+            .unwrap_or_else(|| panic!("{subcircuit} is on the cursor"))
+            .binding
+            .clone();
+        state.model.schematic.cancel_tool();
+        bindings.push(binding);
+    }
+    let [n_binding, p_binding] = <[_; 2]>::try_from(bindings).expect("two parts");
+    let state = &mut engineer.replay.app.state;
+    for component in &mut state.model.schematic.document_mut_for_test().components {
+        let (binding, name, size) = match component.kind {
+            ComponentType::Nmos => (&n_binding, "XN", "w=1u l=0.28u"),
+            ComponentType::Pmos => (&p_binding, "XP", "w=2u l=0.28u"),
+            ComponentType::VoltageSourcePulse => {
+                component.value = "1.4".to_owned();
+                component.params = "v2=1.4 td=0 tr=1n tf=1n pw=5n per=10n".to_owned();
+                continue;
+            }
+            _ => continue,
+        };
+        let placed = Component::new(component.id, ComponentType::CellInstance, component.pos)
+            .with_mirror_v(component.mirror_v)
+            .with_library_cell(binding.clone())
+            .with_name_value(name, &binding.cell);
+        *component = placed;
+        component.params = size.to_owned();
+    }
+    state.sync_active_schematic_to_workspace();
+}
+
+/// GF180's transistors as the kit defines them, `.subckt nmos_3p3 d g s b`
+/// around its own binned cards, made parts with Symbol for subcircuit and
+/// run as an inverter over the kit's corners: each corner gives the output
+/// ngspice 46 gives on the same `X` lines, held at 1.4 V in, with the kit's
+/// statistical switches off.
+#[test]
+fn the_kits_own_transistors_made_parts_run_over_its_corners_as_ngspice_does() {
+    let folder = kit_folder();
+    let mut e = Engineer::new_project("gf180-kit-transistors");
+    e.add_model_files(&[folder.join("sm141064.ngspice")])
+        .expect("the kit is added");
+    for (name, value) in [
+        ("sw_stat_global", "0"),
+        ("sw_stat_mismatch", "0"),
+        ("mc_skew", "3"),
+        ("res_mc_skew", "3"),
+        ("cap_mc_skew", "3"),
+        ("fnoicor", "0"),
+    ] {
+        e.variable(name, value);
+    }
+    e.top_sheet();
+    {
+        let state = &mut e.replay.app.state;
+        rspice_app_state::workbench::examples::load_example(
+            "CMOS Inverter",
+            &mut state.model.schematic,
+        );
+    }
+    kit_transistors_in_the_inverter(&mut e);
+    e.transient("0.1n", "2n");
+    e.plan_measurement("vout", ".meas tran vout find v(out) at=2n");
+    e.setup_page("Corners & sweeps");
+    for section in ["ff", "ss"] {
+        e.press("Add corners from sections", Role::Button);
+        e.press("sm141064", Role::Button);
+        e.press(section, Role::Button);
+    }
+
+    e.run();
+    // ngspice 46 on the same lines, RELTOL 1e-6: typical 2.704524 V,
+    // ff 2.625765 V, ss 2.787386 V. The BSIM4 cards themselves differ by
+    // tens of microvolts here, M lines and X lines alike.
+    let points = vout_by_point(&e);
+    let expected = [("ff", 2.625765), ("ss", 2.787386)];
+    for (label, value) in &points {
+        let value = value.unwrap_or_else(|| panic!("{label} measured nothing"));
+        let reference = expected
+            .iter()
+            .find(|(corner, _)| label.contains(corner))
+            .map_or(2.704524, |(_, reference)| *reference);
+        assert!(
+            (value - reference).abs() < 2e-4,
+            "{label}: {value} V against ngspice's {reference} V; every point {points:?}"
+        );
+    }
+    assert_eq!(points.len(), 3, "a point for each corner and the nominal");
 }
