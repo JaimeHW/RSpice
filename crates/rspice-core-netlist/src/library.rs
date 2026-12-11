@@ -12,7 +12,7 @@ mod manager;
 mod model_defaults;
 mod parser;
 
-pub use crate::builtin_lib::GenericDeviceFamily;
+pub use crate::builtin_lib::{GenericDeviceFamily, LIBRARY_VERSION};
 pub use encrypted::{EncryptedDefinition, EncryptionScheme};
 pub use importable::importable_source_text;
 pub use lib_parser::{

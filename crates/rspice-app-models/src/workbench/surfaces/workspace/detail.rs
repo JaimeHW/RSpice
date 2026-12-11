@@ -220,6 +220,7 @@ fn part_detail(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog, p
         .is_some_and(|edit| edit.key == part.key && edit.unsaved());
     let mut place = false;
     let mut edit = false;
+    let mut update = false;
     let placement = part.placement(&cx.model.model_library_manager);
     let runs_from = catalog
         .parts
@@ -259,6 +260,12 @@ fn part_detail(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog, p
             button = button.accent();
         }
         place = button.unavailable(refusal).show(ui).clicked();
+        if !part.older.is_empty() {
+            update = Button::new("Update\u{2026}")
+                .show(ui)
+                .on_hover_text("See what the newer model changes before the design takes it.")
+                .clicked();
+        }
     });
     let mut facts = Vec::new();
     // A file copied into the project, or a model written in it, is kept in
@@ -287,6 +294,10 @@ fn part_detail(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog, p
         part.used_by.join(", ")
     };
     facts.push(Fact::new("Used by", &used));
+    let newer = newer_model_fact(part);
+    if let Some(newer) = newer.as_deref() {
+        facts.push(Fact::new("Newer model", newer));
+    }
     if waiting {
         facts.push(Fact::new("Changes", "Not saved yet"));
     }
@@ -414,6 +425,9 @@ fn part_detail(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog, p
     if edit {
         super::editor::open_part(&mut cx.state.workspace, catalog, part, !project_owned);
     }
+    if update {
+        cx.state.workspace.updating = Some(part.key.clone());
+    }
 }
 
 /// A functional part as a file of its own holding the text the library
@@ -442,6 +456,12 @@ fn functional_file(part: &PartRow) -> Option<rspice_model_library::ModelLibrary>
         bytes: found.text.as_bytes().to_vec(),
     }];
     Some(library)
+}
+
+/// What the part in hand says when the design keeps older text of it than
+/// the RSpice library now writes: which placements, and from which version.
+fn newer_model_fact(part: &PartRow) -> Option<String> {
+    (!part.older.is_empty()).then(|| format!("Available. {}.", super::update::keeping(part)))
 }
 
 /// A part's parameters, grouped by what they govern. A value the card sets

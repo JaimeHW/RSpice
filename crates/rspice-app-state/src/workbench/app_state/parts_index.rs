@@ -16,6 +16,7 @@ use crate::state::model_library::{
 use crate::state::part_placement::{PartPlacement, plan_library_placement};
 use crate::state::{ComponentType, FunctionalPartDescriptor};
 
+use super::cell_usage::OlderKeptPlacement;
 use super::model::Model;
 
 /// Where parts come from, as the navigator lists it.
@@ -150,6 +151,9 @@ pub struct PartRow {
     /// The functional part the row is, for a part of the RSpice library
     /// placed from the Component shelf.
     pub functional: Option<&'static FunctionalPartDescriptor>,
+    /// The project's placements of a functional part that keep older text
+    /// than this build's library writes: a newer model is available.
+    pub older: Vec<OlderKeptPlacement>,
 }
 
 impl PartRow {
@@ -266,6 +270,7 @@ impl PartRow {
             used_by,
             ratings: Vec::new(),
             functional: None,
+            older: Vec::new(),
         }
     }
 
@@ -374,7 +379,13 @@ impl PartRow {
 /// parts drawn in a frame reads one build. A copy of the model starts with
 /// none and builds its own.
 #[derive(Default)]
-pub struct PartsIndexMemo(std::cell::RefCell<Option<(u64, std::sync::Arc<Catalog>)>>);
+pub struct PartsIndexMemo {
+    /// The index, by the key of what it was built from.
+    index: std::cell::RefCell<Option<(u64, std::sync::Arc<Catalog>)>>,
+    /// The key of the functional text the placements keep, by the stamps of
+    /// the drawings it was read from.
+    kept: std::cell::Cell<Option<(u64, u64)>>,
+}
 
 impl Clone for PartsIndexMemo {
     fn clone(&self) -> Self {
@@ -387,13 +398,13 @@ impl Model {
     /// something it reads has changed.
     pub fn parts_index(&self) -> std::sync::Arc<Catalog> {
         let made = revision(self);
-        if let Some((held, index)) = &*self.parts_index_memo.0.borrow()
+        if let Some((held, index)) = &*self.parts_index_memo.index.borrow()
             && *held == made
         {
             return std::sync::Arc::clone(index);
         }
         let index = std::sync::Arc::new(build(self));
-        *self.parts_index_memo.0.borrow_mut() = Some((made, std::sync::Arc::clone(&index)));
+        *self.parts_index_memo.index.borrow_mut() = Some((made, std::sync::Arc::clone(&index)));
         index
     }
 }
@@ -411,14 +422,58 @@ pub fn revision(model: &Model) -> u64 {
         model.sections_read(library).hash(&mut hasher);
     }
     model.workspace.content.project.path.hash(&mut hasher);
+    older_text_key(model).hash(&mut hasher);
     let components = &model.schematic.document().components;
     components.len().hash(&mut hasher);
     for component in components {
         component.name.hash(&mut hasher);
         component.params.hash(&mut hasher);
         component.value.hash(&mut hasher);
+        component
+            .library_cell
+            .as_ref()
+            .and_then(|binding| binding.builtin_functional.as_ref())
+            .map(|contract| &contract.subcircuit)
+            .hash(&mut hasher);
     }
     hasher.finish()
+}
+
+/// A key that moves when the placements keeping older functional text do,
+/// in any drawing of the project. The drawings are read again only when one
+/// of them changes, and an edit that leaves the kept text alone gives the
+/// same key, so it builds no index again.
+fn older_text_key(model: &Model) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut drawings = std::collections::hash_map::DefaultHasher::new();
+    model
+        .schematic
+        .editor_ref()
+        .design
+        .content_stamp()
+        .hash(&mut drawings);
+    for (key, drawing) in &model.workspace.content.schematic_buffers {
+        key.hash(&mut drawings);
+        drawing.content_stamp().hash(&mut drawings);
+    }
+    let drawings = drawings.finish();
+    if let Some((read, key)) = model.parts_index_memo.kept.get()
+        && read == drawings
+    {
+        return key;
+    }
+    let mut kept = std::collections::hash_map::DefaultHasher::new();
+    for part in crate::state::functional_parts() {
+        for placement in model.placements_keeping_older_text(part.subcircuit) {
+            placement.schematic.key().hash(&mut kept);
+            placement.instance.hash(&mut kept);
+            placement.kept.version.hash(&mut kept);
+            placement.kept.text.hash(&mut kept);
+        }
+    }
+    let key = kept.finish();
+    model.parts_index_memo.kept.set(Some((drawings, key)));
+    key
 }
 
 /// Build the catalog from the project.
@@ -544,6 +599,7 @@ pub fn build(model: &Model) -> Catalog {
                 used_by: used.get(&upper).cloned().unwrap_or_default(),
                 ratings: Vec::new(),
                 functional: None,
+                older: Vec::new(),
             }
         })
         .collect::<Vec<_>>();
@@ -659,7 +715,8 @@ fn give_users(
 }
 
 /// The functional parts of the RSpice library, read from the one parse of
-/// it the engine runs them from, each with the design's placements of it.
+/// it the engine runs them from, each with the design's placements of it
+/// and those anywhere in the project that keep older text than it.
 fn functional_parts(
     model: &Model,
     first_source: &BTreeMap<String, String>,
@@ -719,6 +776,7 @@ fn functional_parts(
                 used_by,
                 ratings: Vec::new(),
                 functional: Some(descriptor),
+                older: model.placements_keeping_older_text(&part.name),
             })
         })
         .collect()
@@ -924,6 +982,7 @@ fn library_parts(
             used_by: Vec::new(),
             ratings: ratings(card),
             functional: None,
+            older: Vec::new(),
         });
     }
     let mut subcircuits = library.subcircuits.values().collect::<Vec<_>>();
@@ -981,6 +1040,7 @@ fn library_parts(
             used_by: Vec::new(),
             ratings: Vec::new(),
             functional: None,
+            older: Vec::new(),
         });
     }
     parts

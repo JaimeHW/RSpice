@@ -119,8 +119,14 @@ impl PartsTable<'_> {
                 let kind = if part.is_undefined() {
                     name = name.toned(Tone::Error);
                     Cell::text(&part.kind).toned(Tone::Error)
-                } else {
+                } else if part.older.is_empty() {
                     Cell::text(&part.kind).secondary()
+                } else {
+                    // A functional part the design keeps older text of says
+                    // so at the end of what it is.
+                    Cell::text(&part.kind)
+                        .secondary()
+                        .state("Newer model available", None)
                 };
                 let mut cells = vec![name, kind];
                 if sections && !narrow {

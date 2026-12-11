@@ -15,6 +15,7 @@ use rspice_app_state::state::{Component, ComponentType, Point};
 
 mod binned_family;
 mod new_model;
+mod newer_model;
 mod placing;
 mod saving;
 

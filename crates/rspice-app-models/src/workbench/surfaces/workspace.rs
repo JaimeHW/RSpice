@@ -19,6 +19,7 @@ mod files;
 mod navigator;
 mod parts;
 mod save;
+mod update;
 
 use std::sync::Arc;
 
@@ -72,6 +73,8 @@ pub struct ModelsWorkspace {
     pub removing: Option<String>,
     /// The New model dialog, while it is up.
     pub creating: Option<files::NewModel>,
+    /// The functional part the Update sheet shows, by its catalog key.
+    pub updating: Option<String>,
     /// The parts index as the page last drew it.
     catalog: Option<Arc<Catalog>>,
 }
@@ -238,6 +241,7 @@ pub(crate) fn show(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>) {
         parts::show(ui, cx, &catalog);
     }
     files::show_dialogs(ui.ctx(), cx, &catalog);
+    update::show(ui.ctx(), cx, &catalog);
 }
 
 /// The workspace's navigator: where parts come from.
