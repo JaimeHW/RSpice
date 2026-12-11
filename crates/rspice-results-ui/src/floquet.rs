@@ -85,12 +85,38 @@ pub fn exponent_of(multiplier: (f64, f64), period_s: f64) -> (f64, f64) {
     (re.hypot(im).ln() / period_s, im.atan2(re) / period_s)
 }
 
+/// The modes that outlast one period, and how many do not: a multiplier
+/// within rounding of zero, against the largest, is a mode the period
+/// wipes out, as a coordinate with no memory of its own. Its exponent has no
+/// finite value to read, so the sheet counts such modes rather than listing
+/// them.
+pub fn lasting_modes(modes: Vec<FloquetMode>) -> (Vec<FloquetMode>, usize) {
+    let largest = modes
+        .iter()
+        .map(FloquetMode::magnitude)
+        .filter(|magnitude| magnitude.is_finite())
+        .fold(1.0, f64::max);
+    // Eigenvalues of a computed matrix are resolved to about the size of
+    // its rounding, n·ε times its norm.
+    let floor = modes.len() as f64 * f64::EPSILON * largest;
+    let total = modes.len();
+    let lasting: Vec<FloquetMode> = modes
+        .into_iter()
+        .filter(|mode| mode.trivial || mode.magnitude() > floor)
+        .collect();
+    let vanished = total - lasting.len();
+    (lasting, vanished)
+}
+
 /// One orbit's Floquet spectrum and the run's verdict on it.
 pub struct FloquetData {
     pub label: String,
     /// The kind of run, as the sheet's header tags it.
     pub kind: &'static str,
+    /// The modes that outlast one period.
     pub modes: Vec<FloquetMode>,
+    /// How many modes vanish within one period.
+    pub vanished: usize,
     /// The half-width about the unit circle the run read as marginal; past
     /// 1 + `band` a mode is unstable.
     pub band: f64,
@@ -151,10 +177,7 @@ pub fn show(
     let t = Tokens::get(ui.ctx());
     let c = t.color;
     let Some(data) = data else {
-        well_hint(
-            ui,
-            "No Floquet multipliers — run PSTB, or PSS with its stability computed",
-        );
+        well_hint(ui, "No Floquet multipliers — run a PSS");
         return None;
     };
     let colour = |verdict: ModeVerdict| match verdict {
@@ -185,12 +208,7 @@ pub fn show(
     ];
     let drawing_view = *view;
     // The sheet bar already names the analysis.
-    strip::StripHeader::new(
-        "FLOQUET",
-        &format!("{} multipliers", data.modes.len()),
-        &legend,
-    )
-    .show(ui);
+    strip::StripHeader::new("FLOQUET", &count_text(data), &legend).show(ui);
 
     // The unit circle and every multiplier, on one scale.
     let boundary = 1.0 + data.band;
@@ -204,9 +222,9 @@ pub fn show(
     let (x0, x1) = drawing_view.x.unwrap_or((-extent, extent));
     let (y0, y1) = drawing_view.y.unwrap_or((-extent, extent));
     let detail = format!(
-        "{} · {} multipliers; {}",
+        "{} · {}; {}",
         data.kind,
-        data.modes.len(),
+        count_text(data),
         verdict_text(data)
     );
     let mut spec = PlotSpec::new(
@@ -385,9 +403,31 @@ fn hundredths(decibels: f64) -> String {
     crate::presentation::fixed_places(decibels, crate::presentation::DECIBEL_PLACES)
 }
 
-/// A cell holding a number whose column head carries its unit.
-fn figure(value: f64, unit: &str, digits: usize) -> Cell {
-    Cell::number(crate::phase_noise::plain(value, unit, digits)).sort_by(SortKey::Number(value))
+/// How many modes the sheet lists, and how many vanish within a period.
+fn count_text(data: &FloquetData) -> String {
+    match data.vanished {
+        0 => format!("{} multipliers", data.modes.len()),
+        vanished => format!(
+            "{} multipliers · {vanished} more vanish within one period",
+            data.modes.len()
+        ),
+    }
+}
+
+/// A cell holding a number whose column head carries its unit, read as
+/// every Results column is.
+fn figure(value: f64, digits: usize) -> Cell {
+    Cell::number(fmt_column_reading(value, "", digits)).sort_by(SortKey::Number(value))
+}
+
+/// A cell holding a rate whose column head carries its unit. A spectrum's
+/// rates span decades, so every row takes an SI suffix (`−230.9k`,
+/// `−4.409M`) and the column reads in one notation.
+fn rate(value: f64, digits: usize) -> Cell {
+    Cell::number(rspice_results::number_format::fmt_si_suffixed(
+        value, digits,
+    ))
+    .sort_by(SortKey::Number(value))
 }
 
 /// Every mode in a table, its selection the mode pinned on the plane.
@@ -399,9 +439,9 @@ fn mode_table(
     quantity_policy: &QuantityPresentationPolicy,
     digits: usize,
 ) -> bool {
-    let (angle_head, angle_unit) = match quantity_policy.angle_display {
-        AngleDisplay::Degrees => ("∠μ (°)", "°"),
-        AngleDisplay::Radians => ("∠μ (rad)", "rad"),
+    let angle_head = match quantity_policy.angle_display {
+        AngleDisplay::Degrees => "∠μ (°)",
+        AngleDisplay::Radians => "∠μ (rad)",
     };
     let rows: Vec<Vec<Cell>> = data
         .modes
@@ -427,10 +467,10 @@ fn mode_table(
             };
             vec![
                 Cell::number((index + 1).to_string()).sort_by(SortKey::Number((index + 1) as f64)),
-                figure(mode.magnitude(), "", digits),
-                figure(angle, angle_unit, digits),
-                figure(mode.exponent.0, "1/s", digits),
-                figure(mode.exponent.1, "rad/s", digits),
+                figure(mode.magnitude(), digits),
+                figure(angle, digits),
+                rate(mode.exponent.0, digits),
+                rate(mode.exponent.1, digits),
                 mode.margin_db().map_or_else(Cell::absent, |margin| {
                     Cell::number(hundredths(margin)).sort_by(SortKey::Number(margin))
                 }),
@@ -585,5 +625,28 @@ mod tests {
         };
         assert_eq!(phase.verdict(0.0), ModeVerdict::Phase);
         assert_eq!(phase.margin_db(), None);
+    }
+
+    #[test]
+    fn modes_within_rounding_of_zero_are_counted_not_listed() {
+        // The discontinuous boost's spectrum, in part: its slow mode, a
+        // ringing pair, and modes that one period wipes out.
+        let (lasting, vanished) = lasting_modes(vec![
+            mode(0.9915, 0.0),
+            mode(-0.09932, 0.0),
+            mode(0.0, 0.0),
+            mode(-7.095e-20, 0.0),
+            mode(8.789e-22, 0.0),
+        ]);
+        assert_eq!(vanished, 3);
+        let kept: Vec<f64> = lasting.iter().map(FloquetMode::magnitude).collect();
+        assert_eq!(kept, [0.9915, 0.09932]);
+        assert!(lasting.iter().all(|mode| mode.exponent.0.is_finite()));
+        // An oscillator's phase mode stays whatever its size.
+        let (lasting, vanished) = lasting_modes(vec![FloquetMode {
+            trivial: true,
+            ..mode(1.0, 0.0)
+        }]);
+        assert_eq!((lasting.len(), vanished), (1, 0));
     }
 }

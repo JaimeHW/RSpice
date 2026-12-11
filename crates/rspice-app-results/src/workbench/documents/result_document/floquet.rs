@@ -27,10 +27,8 @@ fn data_of(analysis: &AnalysisResult) -> Option<view::FloquetData> {
     if multipliers.is_empty() || payload.validate_for(analysis.analysis_type).is_err() {
         return None;
     }
-    Some(view::FloquetData {
-        label: analysis.label.clone(),
-        kind: "PSS",
-        modes: multipliers
+    let (modes, vanished) = view::lasting_modes(
+        multipliers
             .iter()
             .enumerate()
             .map(|(index, mode)| {
@@ -42,6 +40,12 @@ fn data_of(analysis: &AnalysisResult) -> Option<view::FloquetData> {
                 }
             })
             .collect(),
+    );
+    Some(view::FloquetData {
+        label: analysis.label.clone(),
+        kind: "PSS",
+        modes,
+        vanished,
         // A steady state is classified about the unit circle itself, within
         // the solver's numerical band.
         band: rspice_core::analysis::FLOQUET_UNIT_CIRCLE_BAND,
