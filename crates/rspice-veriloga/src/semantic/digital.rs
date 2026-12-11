@@ -3670,6 +3670,8 @@ impl SemanticAnalyzer {
                         },
                         identifier.span,
                     );
+                } else if let Some(refusal) = self.continuous_net_read(&identifier.name, index) {
+                    self.record_error_at(refusal, identifier.span);
                 } else {
                     self.check_declared_before(&identifier.name, identifier.span, signals, index);
                 }
@@ -3687,6 +3689,8 @@ impl SemanticAnalyzer {
                             SemanticErrorKind::UndeclaredSymbol { name: name.clone() },
                             digital.span(),
                         );
+                    } else if let Some(refusal) = self.continuous_net_read(name, index) {
+                        self.record_error_at(refusal, digital.span());
                     } else if let DigitalExpr::PartSelect(select) = digital {
                         let high = self.check_bit_index(
                             name,
@@ -4372,6 +4376,41 @@ impl SemanticAnalyzer {
                 span,
             );
         }
+    }
+
+    /// The refusal for a process that names a continuous net as a value.
+    ///
+    /// Verilog-AMS LRM 2.4 section 7.3.3 lets a discrete context read a
+    /// continuous net through an access function, `V(a)`, and gives the bare
+    /// name no value there. A port that declares nothing and that an analog
+    /// block uses as a node is one, so `always @(a)` beside `V(a)` meets this.
+    fn continuous_net_read(
+        &self,
+        name: &SmolStr,
+        index: &HashMap<SmolStr, usize>,
+    ) -> Option<SemanticErrorKind> {
+        if !matches!(
+            self.resolve_digital_name(name, index),
+            Resolution::Analog(SymbolKind::Port | SymbolKind::Node)
+        ) {
+            return None;
+        }
+        let discipline = self
+            .symbols
+            .lookup(name)
+            .and_then(|symbol| symbol.attrs.discipline.as_ref())
+            .and_then(|discipline| self.disciplines.get_discipline(discipline))
+            .filter(|discipline| discipline.domain == crate::disciplines::Domain::Continuous)?;
+        let access = [&discipline.potential, &discipline.flow]
+            .into_iter()
+            .flatten()
+            .find_map(|nature| self.disciplines.get_nature(nature))
+            .map_or("V", |nature| nature.access.as_str());
+        Some(SemanticErrorKind::InvalidExpression(format!(
+            "`{name}` is a continuous net, so a process reads it through an access function \
+             such as `{access}({name})` rather than by its name (Verilog-AMS LRM 2.4 section \
+             7.3.3)"
+        )))
     }
 
     /// Where a name written inside a process resolves.

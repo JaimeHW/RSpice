@@ -3668,3 +3668,26 @@ fn a_mixed_modules_undeclared_ports_take_the_domain_their_uses_give_them() {
         "{disciplines:?}"
     );
 }
+
+/// A port both blocks use by name is continuous, the analog block's use
+/// deciding it, so the process that names it is refused where it does, with
+/// the access function section 7.3.3 reads a continuous net through.
+#[test]
+fn a_process_naming_a_port_the_analog_block_probes_is_refused_at_the_name() {
+    let source = "module both(a, y);\n\
+                  input a; output y; electrical y;\n\
+                  reg r;\n\
+                  always @(posedge r) r = a;\n\
+                  analog V(y) <+ 2.0 * V(a);\n\
+                  endmodule";
+    let errors = semantic_errors(analyze(source).expect_err("a process cannot name a node"));
+    let [error] = errors.as_slice() else {
+        panic!("{errors:?}")
+    };
+    assert!(
+        matches!(&error.kind, SemanticErrorKind::InvalidExpression(message)
+            if message.contains("`a` is a continuous net") && message.contains("`V(a)`")),
+        "{error:?}"
+    );
+    assert_eq!(spanned(source, error.span), "a");
+}

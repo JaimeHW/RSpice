@@ -1521,10 +1521,10 @@ fn digital_modules_are_refused_at_the_executable_boundary() {
 #[test]
 fn the_backend_refusal_names_the_first_digital_construct() {
     for (section, keyword) in [
-        ("    reg q;\n     always @(p) q <= 1'b1;", "reg"),
+        ("    reg q;\n     always #1 q <= 1'b1;", "reg"),
         ("    wire y;\n     assign y = 1'b1;", "wire"),
         (
-            "    always @(p) begin : b reg r; r = 1'b1; end\n     reg q;",
+            "    always #1 begin : b reg r; r = 1'b1; end\n     reg q;",
             "always",
         ),
     ] {
@@ -1546,7 +1546,7 @@ fn digital_content_in_an_instantiated_child_is_refused() {
                   \x20   inout p, n;\n\
                   \x20   electrical p, n;\n\
                   \x20   reg q;\n\
-                  \x20   always @(p) q <= 1'b1;\n\
+                  \x20   always #1 q <= 1'b1;\n\
                   \x20   analog I(p, n) <+ V(p, n);\n\
                   endmodule\n\
                   module parent(p, n);\n\
