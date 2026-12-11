@@ -499,6 +499,9 @@ impl Orbit<'_> {
             let mut lambda: Value = 1.0;
             let mut accepted = None;
             let mut changed = None;
+            // Whether any trial kept the events: a search none did failed for
+            // the events, one some did for want of a shorter correction.
+            let mut kept = false;
             while lambda >= MIN_DAMPING {
                 let trial: Vec<Value> = z
                     .iter()
@@ -513,6 +516,7 @@ impl Orbit<'_> {
                     lambda *= 0.5;
                     continue;
                 }
+                kept = true;
                 let left: Vec<Value> = candidate
                     .z_end
                     .iter()
@@ -573,6 +577,19 @@ impl Orbit<'_> {
                         iterations,
                         residual: scaled,
                     });
+                }
+                None if kept => {
+                    let (at, _) = worst(&residual, &tolerances);
+                    return Err(SimulationError::Circuit(format!(
+                        "PSS cannot find the periodic steady state: no correction of the state \
+                         the period starts from brings its end nearer to its start, and {} still \
+                         ends the period {} times its tolerance away from where it started. \
+                         Raise the stabilization time (tstab) so that the search starts nearer \
+                         the steady state, or run a transient analysis long enough to settle \
+                         instead.",
+                        super::plain_name(self.basis.name(at)),
+                        super::three_figures(scaled)
+                    )));
                 }
                 None => {
                     return Err(
