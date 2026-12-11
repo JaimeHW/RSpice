@@ -9,7 +9,7 @@ use super::*;
 use crate::ui::widgets::table::{
     Cell, Column, DataTable, Group, LineHeights, RowKey, TABLE_EDGE_INSET, TableState,
 };
-use crate::ui::widgets::{DIALOG_SEARCH_WIDTH, dialog_band, search_field};
+use crate::ui::widgets::{DIALOG_SEARCH_WIDTH, DialogHintTone, dialog_band, search_field};
 
 /// The catalogue table's id, and the key its state is kept under while the
 /// catalogue is open.
@@ -29,9 +29,15 @@ pub(super) fn analysis_catalog(ctx: &egui::Context, cx: &mut Cx<'_, SimulateFeat
     let Some(kind) = analysis_catalog_window(ctx, &mut cx.model.sim_setup) else {
         return;
     };
-    let Some(id) = insert_analysis_instance(cx, kind) else {
-        return;
+    // Refused, the catalogue stays open and says why in its foot.
+    let id = match try_insert_analysis_instance(cx, kind) {
+        Ok(id) => id,
+        Err(reason) => {
+            ctx.data_mut(|data| data.insert_temp(refusal_slot(), (kind, reason)));
+            return;
+        }
     };
+    ctx.data_mut(|data| data.remove::<(AnalysisKind, String)>(refusal_slot()));
     // Whoever adds an analysis means to configure it, and the catalogue can be
     // opened from anywhere. Carrying the reader to the one route that edits the
     // new instance is the same move `page_excitations::reveal` makes towards
@@ -64,7 +70,18 @@ pub(super) fn analysis_catalog_window(
             .unwrap_or_default()
     };
     let mut chosen = None;
-    let choice = Dialog::new("Add analysis", "Add")
+    // Why the kind chosen last was refused, while it is still the one
+    // selected.
+    let refused = ctx
+        .data(|data| data.get_temp::<(AnalysisKind, String)>(refusal_slot()))
+        .filter(|(kind, _)| filtered_catalog_kinds(&query).get(active) == Some(kind))
+        .map(|(_, reason)| reason);
+    let dialog = Dialog::new("Add analysis", "Add");
+    let dialog = match refused {
+        Some(reason) => dialog.hint(reason).hint_tone(DialogHintTone::Error),
+        None => dialog,
+    };
+    let choice = dialog
         .description("Choose an analysis to add to the test.")
         .size(DialogSize::WideWorkflow)
         .initial_focus(DialogInitialFocus::BodyControl)
@@ -143,9 +160,11 @@ pub(super) fn analysis_catalog_window(
     if choice == DialogChoice::Primary && chosen.is_none() {
         chosen = filtered_catalog_kinds(&query).get(active).copied();
     }
-    if choice == DialogChoice::Cancelled || chosen.is_some() {
+    // A chosen kind closes the catalogue once it is added.
+    if choice == DialogChoice::Cancelled {
         setup.session.palette_open = false;
         ctx.data_mut(|data| data.remove::<TableState>(memory));
+        ctx.data_mut(|data| data.remove::<(AnalysisKind, String)>(refusal_slot()));
     } else {
         ctx.data_mut(|data| data.insert_temp(memory, state));
     }
@@ -153,6 +172,11 @@ pub(super) fn analysis_catalog_window(
     setup.session.palette_active = active;
     setup.session.palette_scroll_to_active = false;
     chosen
+}
+
+/// Where the catalogue keeps the kind last refused, and why.
+fn refusal_slot() -> egui::Id {
+    egui::Id::new(CATALOG_TABLE).with("refused")
 }
 
 /// One kind's row: its name, marked when its engine is a preview; its card;
@@ -405,8 +429,8 @@ mod tests {
         catalogue.press(egui::Key::Enter);
         assert_eq!(catalogue.chosen, Some(AnalysisKind::Transient));
         assert!(
-            !catalogue.setup.session.palette_open,
-            "adding closes the catalogue"
+            catalogue.setup.session.palette_open,
+            "the catalogue stays open until the kind it chose is added"
         );
     }
 

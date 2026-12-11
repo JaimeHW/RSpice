@@ -122,6 +122,18 @@ pub(super) fn paste_analyses(cx: &mut Cx<'_, SimulateFeature>) {
     }
 }
 
+/// Why pasting `copied` at the end of `plan` would be refused, tried on a
+/// copy of it.
+pub(super) fn paste_refusal(
+    plan: &crate::simulation::plan::SimulationPlan,
+    copied: &[CopiedAnalysis],
+) -> Option<String> {
+    let mut copy = plan.clone();
+    copied
+        .iter()
+        .find_map(|analysis| paste_one(&mut copy, analysis).err())
+}
+
 /// Add one copied analysis to the end of `plan`.
 fn paste_one(
     plan: &mut crate::simulation::plan::SimulationPlan,

@@ -17,10 +17,16 @@ pub fn insert_analysis_instance(
     cx: &mut Cx<'_, SimulateFeature>,
     kind: AnalysisKind,
 ) -> Option<AnalysisInstanceId> {
-    cx.model.sim_setup.session.palette_open = false;
-    cx.model.sim_setup.session.palette_query.clear();
-    cx.model.sim_setup.session.palette_active = 0;
-    cx.model.sim_setup.session.palette_scroll_to_active = false;
+    try_insert_analysis_instance(cx, kind).ok()
+}
+
+/// [`insert_analysis_instance`], returning why the plan refused the insert
+/// as a sentence. The catalogue closes once the insert holds; refused, it
+/// stays open to say why.
+pub(crate) fn try_insert_analysis_instance(
+    cx: &mut Cx<'_, SimulateFeature>,
+    kind: AnalysisKind,
+) -> Result<AnalysisInstanceId, String> {
     let repair_context = build_envelope_source_catalog(cx.model).dependency_repair_context();
     let step = cx.model.setup_snapshot(SetupParts::ANALYSES);
     let result = match cx.model.sim_setup.stable_analysis_plan_mut() {
@@ -39,6 +45,10 @@ pub fn insert_analysis_instance(
         .record_setup_change(SimulationPage::Analyses.label(), step);
     match result {
         Ok((id, unprepared)) => {
+            cx.model.sim_setup.session.palette_open = false;
+            cx.model.sim_setup.session.palette_query.clear();
+            cx.model.sim_setup.session.palette_active = 0;
+            cx.model.sim_setup.session.palette_scroll_to_active = false;
             invalidate_after_analysis_edit(cx);
             cx.state.active_analysis_instance = Some(id);
             let line = cx
@@ -55,11 +65,12 @@ pub fn insert_analysis_instance(
                     format!("{line} Choose what it uses on its form: {error}."),
                 ),
             }
-            Some(id)
+            Ok(id)
         }
         Err(error) => {
-            crate::workbench::simulate::record_plan_refusal(cx, failure_line(&error));
-            None
+            let line = failure_line(&error);
+            crate::workbench::simulate::record_plan_refusal(cx, line.clone());
+            Err(line)
         }
     }
 }

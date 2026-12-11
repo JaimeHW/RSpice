@@ -83,6 +83,9 @@ pub(crate) struct ListRow {
     pub(super) last_run: LastRun,
     /// Why it cannot run, in a few plain words.
     pub(crate) problem: Option<String>,
+    /// Why it cannot be disabled while it is enabled: analyses that are
+    /// enabled use it.
+    pub(super) disable_refusal: Option<String>,
 }
 
 /// How an analysis last ran: in the test's newest run.
@@ -569,9 +572,88 @@ fn plan_rows(
                 runs_at_refusal: None,
                 last_run: LastRun::NotRun,
                 problem: row_problem(plan, &own, id),
+                disable_refusal: disable_refusal(plan, id),
             }
         })
         .collect()
+}
+
+/// Why the analysis `id` cannot be disabled, as the plan refuses it: the
+/// enabled analyses that use it.
+fn disable_refusal(
+    plan: &crate::simulation::plan::SimulationPlan,
+    id: AnalysisInstanceId,
+) -> Option<String> {
+    use rspice_simulation_contract::plan_model::AnalysisPlanError;
+    let dependents = plan
+        .instances()
+        .iter()
+        .filter(|instance| {
+            instance.enabled()
+                && instance
+                    .dependencies()
+                    .iter()
+                    .any(|dependency| dependency.target() == id)
+        })
+        .map(|instance| instance.id())
+        .collect::<Vec<_>>();
+    if dependents.is_empty() {
+        return None;
+    }
+    let error = AnalysisPlanError::ReferencedBy {
+        target: id,
+        dependents,
+    };
+    Some(super::lifecycle::failure_line(&error_sentence(
+        plan, &error,
+    )))
+}
+
+/// Why the row menu's Duplicate, Enable or Disable, and Paste would be
+/// refused on the selected rows: each tried on a copy of the plan as the
+/// menu opens.
+#[derive(Clone, Debug, Default)]
+struct MenuRefusals {
+    duplicate: Option<String>,
+    toggle: Option<String>,
+    paste: Option<String>,
+}
+
+impl MenuRefusals {
+    /// Try each of the menu's refusable rows on a copy of `plan`, for the
+    /// selected `chosen`, enabling them unless `all_enabled`.
+    fn of(
+        plan: &crate::simulation::plan::SimulationPlan,
+        chosen: &[AnalysisInstanceId],
+        all_enabled: bool,
+        clipboard: &[CopiedAnalysis],
+    ) -> Self {
+        let sentence = |error: String| super::lifecycle::failure_line(&error);
+        let duplicate = {
+            let mut copy = plan.clone();
+            chosen.iter().find_map(|id| {
+                let refused = copy.clone_instance(*id).err()?;
+                Some(sentence(error_sentence(&copy, &refused)))
+            })
+        };
+        let toggle = {
+            let mut copy = plan.clone();
+            let mut ordered = chosen.to_vec();
+            if all_enabled {
+                ordered.reverse();
+            }
+            ordered.into_iter().find_map(|id| {
+                let refused = copy.set_enabled(id, !all_enabled).err()?;
+                Some(sentence(error_sentence(&copy, &refused)))
+            })
+        };
+        let paste = clipboard::paste_refusal(plan, clipboard).map(sentence);
+        Self {
+            duplicate,
+            toggle,
+            paste,
+        }
+    }
 }
 
 /// `rows` with where each analysis runs and how it last ran, which change
@@ -662,6 +744,7 @@ pub(crate) fn kept_plan_rows(
 fn row_cells(row: &ListRow, renaming: bool) -> Vec<Cell> {
     let mut name = Cell::text(&row.name)
         .check(row.enabled)
+        .check_refused(row.disable_refusal.clone().filter(|_| row.enabled))
         .glyph(family_glyph(row.kind))
         .hint(row.kind.label());
     if let Some((depth, more)) = row.hang {
@@ -914,6 +997,17 @@ pub(super) fn analysis_list(
     }
     let can_paste = !list.clipboard.is_empty();
     let asked = list.menu.take();
+    // What the menu would refuse is tried once, as it opens.
+    if asked.is_some()
+        && let Ok(plan) = cx.model.sim_setup.stable_analysis_plan()
+    {
+        let all_enabled = rows
+            .iter()
+            .filter(|row| chosen.contains(&row.id))
+            .all(|row| row.enabled);
+        let refusals = MenuRefusals::of(plan, &chosen, all_enabled, &list.clipboard);
+        ui.data_mut(|data| data.insert_temp(menu_refusals_slot(), refusals));
+    }
     cx.state.analysis_list = list;
     if let Some(action) = row_menu(ui.ctx(), &rows, &chosen, asked, can_paste) {
         actions.push(action);
@@ -947,16 +1041,40 @@ const MENU: &str = "workbench.simulate.analysis_list.menu";
 
 /// A command row of the menu, with its key beside it.
 fn menu_item(ui: &mut Ui, label: &str, key: &str, enabled: bool) -> bool {
-    let response = ui.add_enabled(enabled, egui::Button::new(label).shortcut_text(key));
+    refusable_item(ui, label, key, enabled, None)
+}
+
+/// [`menu_item`] greyed for `refusal`, when there is one, said beside it.
+fn refusable_item(
+    ui: &mut Ui,
+    label: &str,
+    key: &str,
+    enabled: bool,
+    refusal: Option<&str>,
+) -> bool {
+    use crate::ui::widgets::MenuRowReason;
+    let response = ui.add_enabled(
+        enabled && refusal.is_none(),
+        egui::Button::new(label).shortcut_text(key),
+    );
     ui.ctx().accesskit_node_builder(response.id, |node| {
         node.set_label(label);
         node.set_keyboard_shortcut(key);
     });
+    let response = match refusal {
+        Some(refusal) if enabled => response.menu_row_reason(refusal),
+        _ => response,
+    };
     let taken = response.clicked();
     if taken {
         ui.close();
     }
     taken
+}
+
+/// Where the row menu keeps what it would refuse, tried as it opened.
+fn menu_refusals_slot() -> egui::Id {
+    egui::Id::new(MENU).with("refusals")
 }
 
 /// The row menu: Rename, Duplicate, Enable or Disable, Copy, Paste, Delete,
@@ -981,6 +1099,9 @@ fn row_menu(
         .iter()
         .filter(|row| chosen.contains(&row.id))
         .all(|row| row.enabled);
+    let refusals = ctx
+        .data(|data| data.get_temp::<MenuRefusals>(menu_refusals_slot()))
+        .unwrap_or_default();
     let mut action = None;
     crate::ui::widgets::menu_popup_at(
         id,
@@ -996,18 +1117,24 @@ fn row_menu(
         if menu_item(ui, "Rename", "F2", chosen.len() == 1) {
             action = chosen.first().copied().map(ListAction::StartRename);
         }
-        if menu_item(ui, "Duplicate", "Ctrl+D", any) {
+        if refusable_item(
+            ui,
+            "Duplicate",
+            "Ctrl+D",
+            any,
+            refusals.duplicate.as_deref(),
+        ) {
             action = Some(ListAction::Duplicate(chosen.to_vec()));
         }
         let toggle = if all_enabled { "Disable" } else { "Enable" };
-        if menu_item(ui, toggle, "Space", any) {
+        if refusable_item(ui, toggle, "Space", any, refusals.toggle.as_deref()) {
             action = Some(ListAction::SetEnabled(chosen.to_vec(), !all_enabled));
         }
         ui.separator();
         if menu_item(ui, "Copy", "Ctrl+C", any) {
             action = Some(ListAction::Copy(chosen.to_vec()));
         }
-        if menu_item(ui, "Paste", "Ctrl+V", can_paste) {
+        if refusable_item(ui, "Paste", "Ctrl+V", can_paste, refusals.paste.as_deref()) {
             action = Some(ListAction::Paste);
         }
         ui.separator();
