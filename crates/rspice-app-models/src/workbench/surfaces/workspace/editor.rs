@@ -48,7 +48,8 @@ pub struct ModelEdit {
     pub card: String,
     /// The library the part was read from.
     pub library: Option<String>,
-    /// Where the model is written, as the Text band says it.
+    /// The file the model is written in, as the Text band names it; empty
+    /// for a model written here until it is given a file.
     pub source_name: String,
     pub path: Option<PathBuf>,
     pub subcircuit: bool,
@@ -83,6 +84,29 @@ impl ModelEdit {
         self.redo.clear();
         self.text = TextSnapshot::from(text);
     }
+
+    /// Make the model a copy in the project, not yet given a file.
+    fn copy_into_project(&mut self) {
+        self.read_only = false;
+        self.new = true;
+        self.source_name.clear();
+        self.path = None;
+    }
+
+    /// The file the Text band names: the one the model is written in; for
+    /// a model built into RSpice, that it is; nothing for a model written
+    /// here and not yet given a file.
+    fn file_shown(&self) -> Option<&str> {
+        if self.new {
+            None
+        } else if self.path.is_some() {
+            Some(&self.source_name)
+        } else if self.read_only {
+            Some("Built into RSpice")
+        } else {
+            None
+        }
+    }
 }
 
 /// `part` as it opens for editing: as a copy in this project when `copy`
@@ -99,11 +123,11 @@ fn edit_of(catalog: &Catalog, part: &PartRow, copy: bool) -> ModelEdit {
         card: part.card.clone(),
         library: part.library.clone(),
         source_name: if copied {
-            "this project".to_owned()
+            String::new()
         } else {
             part.source_name.clone()
         },
-        path: part.path.clone(),
+        path: if copied { None } else { part.path.clone() },
         subcircuit: part.form == PartForm::Subcircuit,
         read_only: !owned && !copied,
         new: copied,
@@ -124,7 +148,7 @@ fn new_card(name: &str, spice_type: &str) -> ModelEdit {
         name: name.to_owned(),
         card: name.to_owned(),
         library: None,
-        source_name: "this project".to_owned(),
+        source_name: String::new(),
         path: None,
         subcircuit: false,
         read_only: false,
@@ -146,9 +170,7 @@ pub fn open_part(workspace: &mut ModelsWorkspace, catalog: &Catalog, part: &Part
         && held.key == part.key
     {
         if copy && held.read_only {
-            held.read_only = false;
-            held.new = true;
-            held.source_name = "this project".to_owned();
+            held.copy_into_project();
         }
         workspace.editor_shown = true;
         return;
@@ -350,12 +372,8 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, _catalog: &Catal
     if subcircuit && lower == Lower::Nothing && !rows.is_empty() {
         parameter_line(&mut left_ui, &rows);
     }
-    let where_line = if edit.new || edit.path.is_some() {
-        edit.source_name.clone()
-    } else {
-        "Built into RSpice".to_owned()
-    };
-    section_header(&mut left_ui, "Text", Some(&where_line));
+    let file = edit.file_shown().map(str::to_owned);
+    section_header(&mut left_ui, "Text", file.as_deref());
     let text_size = editor_font::text_size(left_ui.ctx());
     let line_height = editor_font::line_height(text_size);
     let lines = text.lines().count().max(1) as f32;
@@ -578,11 +596,7 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, _catalog: &Catal
             edit.saved = edit.text.to_string();
             edit.new = false;
         }
-        Some(EditorAction::Copy) => {
-            edit.read_only = false;
-            edit.new = true;
-            edit.source_name = "this project".to_owned();
-        }
+        Some(EditorAction::Copy) => edit.copy_into_project(),
         None => {}
     }
 }
