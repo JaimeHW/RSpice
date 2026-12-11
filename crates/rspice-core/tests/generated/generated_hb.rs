@@ -916,25 +916,40 @@ const PNOISE_CHECK: PnoiseCheck = PnoiseCheck {
 };
 
 /// The shipped models whose periodic noise the walk reads other than by
-/// [`PNOISE_CHECK`], each with its check. MVSG's harmonic-balance carrier
-/// takes 16 harmonics: its noise sat 2.6e-3 from shooting's at 8, 1.4e-5 at
-/// 16 and 3.5e-7 at 24. ASM-HEMT's takes 16: its drain carries 2.9e-3 of the
-/// fundamental at harmonic 12 and 1.2e-3 at 16, which a carrier of 8 cannot
-/// hold (its eighth harmonic then sits 7.5e-3 of the fundamental from
-/// shooting's, oversampled two to sixteen times alike), so its noise sat
-/// 6.9e-3 from shooting's at 8 and 8.3e-5 at 16.
+/// [`PNOISE_CHECK`], each with its check.
+///
+/// Both carriers must solve the same sidebands. Periodic noise solves its
+/// folding window, -4 to 4, grown on each side by the steady state's
+/// conversion reach at RELTOL, within the harmonics the carrier holds. The
+/// 512-point shooting orbit holds all the reach asks for; a harmonic-balance
+/// carrier of H harmonics solves at most H + 1 sidebands, so it solves what
+/// shooting's does only from H = 2 * (4 + reach). Below that the two parted
+/// by more than this check allows, all of it the harmonic-balance carrier's
+/// narrower solve:
+///
+/// * MVSG converts across 10 harmonics, so shooting's carrier solves -14 to
+///   14 and the harmonic-balance carrier takes 28. Its noise sat 2.9e-3 from
+///   shooting's at 16 harmonics (sidebands -8 to 8), 2.0e-4 at 24 (-12 to 12),
+///   1.1e-7 at 28 and 1.6e-8 at 32.
+/// * ASM-HEMT converts across 14, so shooting's solves -18 to 18 and the
+///   harmonic-balance carrier takes 36: 8.1e-3 at 16, 1.2e-3 at 24, 2.0e-4 at
+///   32 and 1.4e-7 at 36. Its drain carries 2.9e-3 of the fundamental at
+///   harmonic 12 and 1.2e-3 at 16, which a carrier of 8 could not hold even
+///   when the solve spanned the folding window alone (its eighth harmonic
+///   then sat 7.5e-3 of the fundamental from shooting's, oversampled two to
+///   sixteen times alike).
 const PNOISE_CHECKS: &[(&str, PnoiseCheck)] = &[
     (
         "mvsg_cmc",
         PnoiseCheck {
-            harmonics: 16,
+            harmonics: 28,
             gentle: GENTLE_DRIVE,
         },
     ),
     (
         "asmhemt",
         PnoiseCheck {
-            harmonics: 16,
+            harmonics: 36,
             gentle: GENTLE_DRIVE,
         },
     ),
