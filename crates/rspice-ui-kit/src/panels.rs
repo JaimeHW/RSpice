@@ -1065,7 +1065,7 @@ pub fn labeled_icon_button_named(
 pub fn property_row(ui: &mut Ui, label: &str, value: &str) -> Response {
     let t = Tokens::get(ui.ctx());
     let face = value_face(value);
-    property_row_with_tone(ui, label, value, t.color.text, None, elide_text, face)
+    property_row_with_tone(ui, label, value, t.color.text, None, elide_text, face, None)
 }
 
 /// A read-only property row whose value is words, set in the interface face
@@ -1081,6 +1081,7 @@ pub fn property_row_words(ui: &mut Ui, label: &str, value: &str) -> Response {
         None,
         elide_text,
         theme::field_sans(),
+        None,
     )
 }
 
@@ -1090,7 +1091,7 @@ pub fn property_row_words(ui: &mut Ui, label: &str, value: &str) -> Response {
 pub fn property_row_path(ui: &mut Ui, label: &str, path: &str) -> Response {
     let t = Tokens::get(ui.ctx());
     let face = theme::field_mono();
-    property_row_with_tone(ui, label, path, t.color.text, None, elide_path, face)
+    property_row_with_tone(ui, label, path, t.color.text, None, elide_path, face, None)
 }
 
 /// A read-only property row whose value is a list of links, such as the
@@ -1436,7 +1437,7 @@ fn fact_font() -> egui::FontId {
 /// Property row whose value communicates an explicit semantic tone.
 pub fn property_row_toned(ui: &mut Ui, label: &str, value: &str, value_tone: Color32) -> Response {
     let face = value_face(value);
-    property_row_with_tone(ui, label, value, value_tone, None, elide_text, face)
+    property_row_with_tone(ui, label, value, value_tone, None, elide_text, face, None)
 }
 
 /// The face a read-only value is set in, from what it says, as a
@@ -1519,7 +1520,20 @@ pub fn property_row_problem(
     value: &str,
     problem: Option<Problem>,
 ) -> Response {
-    property_row_with_problem(ui, label, value, problem)
+    property_row_with_problem(ui, label, value, problem, None)
+}
+
+/// [`property_row_problem`] whose hover is `explanation` alone: the sentence
+/// that says what the value means and where to deal with it, in place of a
+/// tooltip that would repeat the row.
+pub fn property_row_problem_explained(
+    ui: &mut Ui,
+    label: &str,
+    value: &str,
+    problem: Option<Problem>,
+    explanation: &str,
+) -> Response {
+    property_row_with_problem(ui, label, value, problem, Some(explanation))
 }
 
 fn property_row_with_problem(
@@ -1527,6 +1541,7 @@ fn property_row_with_problem(
     label: &str,
     value: &str,
     problem: Option<Problem>,
+    hover: Option<&str>,
 ) -> Response {
     let palette = Tokens::get(ui.ctx()).color;
     let response = property_row_with_tone(
@@ -1538,6 +1553,7 @@ fn property_row_with_problem(
         // A status is words: cut after a whole one, never inside it.
         elide_at_words,
         value_face(value),
+        hover,
     );
     if let Some(problem) = problem {
         // The mark is the row's only statement of severity, and a screen
@@ -3206,6 +3222,8 @@ fn property_row_dropdown_in(
     slot.close(ui);
 }
 
+/// `hover` is the row's one tooltip; with none it says the row in full.
+#[allow(clippy::too_many_arguments)]
 fn property_row_with_tone(
     ui: &mut Ui,
     label: &str,
@@ -3214,6 +3232,7 @@ fn property_row_with_tone(
     mark: Option<(StatusMark, Color32)>,
     elide_value: fn(&Ui, &str, &egui::FontId, f32) -> String,
     value_font: egui::FontId,
+    hover: Option<&str>,
 ) -> Response {
     let full_label = label;
     let full_value = value;
@@ -3258,7 +3277,10 @@ fn property_row_with_tone(
         value_tone,
     );
     announce_row(ui, &response, full_label, full_value);
-    response.on_hover_text(format!("{full_label}: {full_value}"))
+    match hover {
+        Some(hover) => response.on_hover_text(hover),
+        None => response.on_hover_text(format!("{full_label}: {full_value}")),
+    }
 }
 
 /// One deck line in the inset well every surface shows a card in.
