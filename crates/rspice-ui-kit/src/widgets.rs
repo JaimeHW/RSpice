@@ -146,10 +146,11 @@ pub use select::{
     EditableSelectOutput, SelectSwitch, compact_select_mono_width,
     compact_select_mono_with_details, compact_select_mono_with_response,
     compact_select_mono_with_response_muted, compact_select_with_response, editable_select_mono,
-    editable_select_mono_width, select_mono_with_response, select_width, select_with_details,
-    select_with_disabled, select_with_response, select_with_response_muted, select_with_switch,
+    editable_select_mono_width, select_mono_with_response, select_value_width, select_width,
+    select_with_details, select_with_disabled, select_with_response, select_with_response_muted,
+    select_with_switch,
 };
-pub use select::{SelectOutput, select, select_panel};
+pub use select::{SelectOutput, select, select_panel, squeezing_row};
 pub use size_field::{SizeEdit, SizeField, SizeFieldOutput, SizeUnit, parse_size, size_number};
 pub use status_mark::{
     Outcome, PROBLEM_MARK_ADVANCE, PROBLEM_MARK_GAP, PROBLEM_MARK_SIDE, Problem, StatusMark,

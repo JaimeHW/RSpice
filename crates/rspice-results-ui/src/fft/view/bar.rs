@@ -1,7 +1,8 @@
 //! The spectrum sheet's bar: the signal, the window and its β and the
 //! amplitude, with the record, its samples and what the figures are measured
 //! over behind Display, as ViVA's spectrum assistant and Eldo's FFT set them.
-//! A bar too narrow for every control folds the amplitude, then the window,
+//! A bar short of room narrows its selects to their values first; one too
+//! narrow for every control even so folds the amplitude, then the window,
 //! into the Display menu, so nothing runs under the export button.
 
 use egui::Ui;
@@ -12,7 +13,7 @@ use rspice_results::fft::settings::{
 use rspice_results::fft::window::KaiserBeta;
 use rspice_ui_kit::theme::{self, FontWeight};
 use rspice_ui_kit::tokens;
-use rspice_ui_kit::widgets::{Button, select_with_response};
+use rspice_ui_kit::widgets::{Button, select_value_width, select_with_response};
 use rspice_vocabulary::quantity::engineering::{
     EngineeringPrecision, format_engineering_value_with, parse_engineering_value,
 };
@@ -21,8 +22,9 @@ use super::super::FftState;
 use super::super::pipeline::{MAX_REFERENCE_RESAMPLE_POINTS, MIN_FFT_SAMPLES};
 use crate::chrome::bars::bar_label;
 
-/// Width of the source, window and amplitude selects: the longest choice of
-/// the window's, so the three stand at one width.
+/// Width of the source, window and amplitude selects while the bar has
+/// room: the longest choice of the window's, so the three stand at one
+/// width.
 const SELECT_WIDTH: f32 = 140.0;
 /// Width of a number typed in the bar or the Display menu.
 const NUMBER_WIDTH: f32 = 72.0;
@@ -60,13 +62,13 @@ pub fn domain_bar(
 ) -> Option<SpectrumSettings> {
     let before = fft.settings();
     let mut settings = before.clone();
-    let fold = Fold::measure(ui, &settings);
+    let shown = fft.source().unwrap_or(FIRST_PLOTTED);
+    let fold = Fold::measure(ui, &settings, shown);
 
     bar_label(ui, "Source");
     let mut names = Vec::with_capacity(sources.len() + 1);
     names.push(FIRST_PLOTTED.to_owned());
     names.extend(sources.iter().cloned());
-    let shown = fft.source().unwrap_or(FIRST_PLOTTED);
     let source = select_with_response(
         ui,
         "rspice.fft.source",
@@ -109,10 +111,11 @@ struct Fold {
 }
 
 impl Fold {
-    /// What the bar's groups need against the width it has. Every control
-    /// stands at a fixed width, so the words beside them are all there is
-    /// to measure; the Display button is measured as it was last drawn.
-    fn measure(ui: &Ui, settings: &SpectrumSettings) -> Self {
+    /// What the bar's groups need against the width it has, with each
+    /// select as narrow as the bar narrows it before anything folds: the
+    /// width its value `source`, window or amplitude needs. The Display
+    /// button is measured as it was last drawn.
+    fn measure(ui: &Ui, settings: &SpectrumSettings, source: &str) -> Self {
         let gap = ui.spacing().item_spacing.x;
         let font = theme::sans(tokens::FS_0, FontWeight::Regular);
         let words = |text: &str| {
@@ -122,12 +125,14 @@ impl Fold {
                 .x
                 + gap
         };
-        let source = words("Source") + SELECT_WIDTH + gap;
-        let mut window = GROUP_GAP + words("Window") + SELECT_WIDTH + gap;
+        let select = |value: &str| select_value_width(ui, value).min(SELECT_WIDTH) + gap;
+        let source = words("Source") + select(source);
+        let mut window = GROUP_GAP + words("Window") + select(settings.window.label());
         if settings.window == SpectrumWindow::Kaiser {
             window += 4.0 + words("β") + NUMBER_WIDTH * 0.66 + gap;
         }
-        let amplitude = GROUP_GAP + words("Normalization") + SELECT_WIDTH + gap;
+        let amplitude =
+            GROUP_GAP + words("Normalization") + select(amplitude_label(settings.amplitude));
         let display = GROUP_GAP
             + ui.data(|data| data.get_temp::<f32>(display_width_id(ui)))
                 .unwrap_or(DISPLAY_WIDTH_GUESS);
@@ -192,15 +197,20 @@ fn amplitude_select(ui: &mut Ui, settings: &mut SpectrumSettings) {
         ui,
         "rspice.fft.normalization",
         "Normalization",
-        match settings.amplitude {
-            SpectrumAmplitude::Peak => amplitudes[0].display_name(),
-            SpectrumAmplitude::Rms => amplitudes[1].display_name(),
-        },
+        amplitude_label(settings.amplitude),
         &amplitude_names,
         SELECT_WIDTH,
     );
     if let Some(picked) = amplitude.picked {
         settings.amplitude = SpectrumAmplitude::ALL[picked];
+    }
+}
+
+/// What the amplitude select reads for `amplitude`.
+fn amplitude_label(amplitude: SpectrumAmplitude) -> &'static str {
+    match amplitude {
+        SpectrumAmplitude::Peak => crate::fft::data::SpectrumNormalization::Peak.display_name(),
+        SpectrumAmplitude::Rms => crate::fft::data::SpectrumNormalization::Rms.display_name(),
     }
 }
 

@@ -301,18 +301,139 @@ pub fn editable_select_mono_width(ui: &Ui, options: &[String]) -> f32 {
     widest_option(ui, options, &theme::field_mono()) + VALUE_INSET + CHEVRON_ROOM
 }
 
+/// The width a [`select`] needs to say `selected` whole: the value in the
+/// field face, with the room before it and the chevron's after. A
+/// [`squeezing_row`] that runs short of room shrinks its selects toward it.
+#[must_use]
+pub fn select_value_width(ui: &Ui, selected: &str) -> f32 {
+    value_width(ui, selected, &theme::field_sans())
+}
+
+/// The width a select printing `selected` in `font` needs to say it whole.
+fn value_width(ui: &Ui, selected: &str, font: &egui::FontId) -> f32 {
+    text_width(ui, selected, font) + VALUE_INSET + CHEVRON_ROOM
+}
+
 /// The widest of `options` in `font`, rounded up to a whole point.
 fn widest_option(ui: &Ui, options: &[String], font: &egui::FontId) -> f32 {
-    let widest = options
+    options
         .iter()
-        .map(|option| {
-            ui.painter()
-                .layout_no_wrap(option.clone(), font.clone(), egui::Color32::PLACEHOLDER)
-                .size()
-                .x
-        })
-        .fold(0.0, f32::max);
-    widest.ceil()
+        .map(|option| text_width(ui, option, font))
+        .fold(0.0, f32::max)
+}
+
+/// `text`'s width in `font`, rounded up to a whole point.
+fn text_width(ui: &Ui, text: &str, font: &egui::FontId) -> f32 {
+    ui.painter()
+        .layout_no_wrap(text.to_owned(), font.clone(), egui::Color32::PLACEHOLDER)
+        .size()
+        .x
+        .ceil()
+}
+
+/// What the selects of a [`squeezing_row`] took in it, summed.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct RowSelects {
+    /// The widths they stood at.
+    drawn: f32,
+    /// The widths their callers gave them.
+    full: f32,
+    /// The widths their values need.
+    natural: f32,
+}
+
+/// The squeeze a row being drawn puts on the selects in it: the share of
+/// what each could give up that it keeps, and what they took so far.
+#[derive(Clone, Copy, Debug, Default)]
+struct Squeeze {
+    keep: f32,
+    selects: RowSelects,
+}
+
+/// Where the squeeze of the row being drawn on `layer` is kept while it is
+/// drawn. Lists and menus opened from the row stand on layers of their own,
+/// so the selects in them keep their widths.
+fn squeeze_id(layer: egui::LayerId) -> Id {
+    Id::new("rspice.select.squeeze").with(layer)
+}
+
+/// A left-to-right row of controls, drawn by `add`, whose selects give up
+/// room when the row runs short of it. While the row has room, each select
+/// stands at the width its caller gives it. Once it runs short, every
+/// select shrinks toward the width its current value needs, by the same
+/// share of what it could give up, as far as the row needs; a row whose own
+/// controls fold some away for want of room measures its selects at their
+/// values' widths with [`select_value_width`], so they shrink before
+/// anything folds. The row is measured as it was last drawn.
+pub fn squeezing_row<R>(
+    ui: &mut Ui,
+    id_salt: impl std::hash::Hash + std::fmt::Debug,
+    add: impl FnOnce(&mut Ui) -> R,
+) -> R {
+    let id = ui.id().with(("rspice.select.squeezing-row", id_salt));
+    let room = ui.available_width();
+    let last = ui.data(|data| data.get_temp::<(f32, RowSelects)>(id));
+    let keep = last.map_or(1.0, |(width, selects)| kept_share(room, width, selects));
+    let active = squeeze_id(ui.layer_id());
+    let outer = ui.data_mut(|data| {
+        let outer = data.remove_temp::<Squeeze>(active);
+        data.insert_temp(
+            active,
+            Squeeze {
+                keep,
+                selects: RowSelects::default(),
+            },
+        );
+        outer
+    });
+    let start = ui.cursor().left();
+    let inner = add(ui);
+    let width = (ui.cursor().left() - start - ui.spacing().item_spacing.x).max(0.0);
+    let selects = ui.data_mut(|data| {
+        let squeeze = data.remove_temp::<Squeeze>(active).unwrap_or_default();
+        if let Some(outer) = outer {
+            data.insert_temp(active, outer);
+        }
+        squeeze.selects
+    });
+    let measured = (width, selects);
+    if last != Some(measured) {
+        ui.data_mut(|data| data.insert_temp(id, measured));
+        // The row stands where this measure puts it on the next frame.
+        ui.ctx().request_repaint();
+    }
+    inner
+}
+
+/// The share of what a row's selects could give up that they keep in
+/// `room`, where the row last stood `width` wide with `selects` in it: all
+/// of it while the row fits with them at their full widths, none once it
+/// no longer fits with them at their values' widths, and between those
+/// what fits.
+fn kept_share(room: f32, width: f32, selects: RowSelects) -> f32 {
+    let others = width - selects.drawn;
+    let spare = selects.full - selects.natural;
+    if others + selects.full <= room || spare <= 0.0 {
+        return 1.0;
+    }
+    ((room - others - selects.natural) / spare).clamp(0.0, 1.0)
+}
+
+/// The width a select given `full` stands at, saying `selected` in `font`:
+/// `full`, unless it stands in a [`squeezing_row`] that has run short of
+/// room, where it shrinks toward its value's width.
+fn squeezed(ui: &Ui, full: f32, selected: &str, font: &egui::FontId) -> f32 {
+    let active = squeeze_id(ui.layer_id());
+    let Some(mut squeeze) = ui.data(|data| data.get_temp::<Squeeze>(active)) else {
+        return full;
+    };
+    let natural = value_width(ui, selected, font).min(full);
+    let drawn = (natural + (full - natural) * squeeze.keep).round();
+    squeeze.selects.drawn += drawn;
+    squeeze.selects.full += full;
+    squeeze.selects.natural += natural;
+    ui.data_mut(|data| data.insert_temp(active, squeeze));
+    drawn
 }
 
 /// [`select_with_details`] at the height of a compact button, printing its
@@ -662,6 +783,10 @@ fn select_with_font(
     let c = t.color;
     let ink = if muted { c.text_faint } else { c.text };
 
+    // In a row that has run short of room the well gives up what its value
+    // does not need; its list keeps the width it was given.
+    let list_width = width;
+    let width = squeezed(ui, width, selected, &value_font);
     let width = width.max(if t.metrics.ctl_h >= 44.0 { 44.0 } else { 0.0 });
     let height = if compact {
         super::compact_height(&t.metrics)
@@ -774,7 +899,7 @@ fn select_with_font(
     popup
         .layout(egui::Layout::top_down_justified(egui::Align::LEFT))
         .align(egui::RectAlign::BOTTOM_START)
-        .width(response.rect.width())
+        .width(list_width.max(response.rect.width()))
         // A list with a switch stays open while the switch is flipped, so a
         // pick closes it by hand below.
         .close_behavior(if switch.is_some() {
@@ -785,7 +910,7 @@ fn select_with_font(
         .style(super::menu_style)
         .show(|ui| {
             ui.set_min_width(ui.available_width());
-            ui.set_min_width(width.max(rect.width()));
+            ui.set_min_width(list_width.max(rect.width()));
             ui.spacing_mut().item_spacing.y = 0.0;
             if let Some(index) = option_list(
                 ui,

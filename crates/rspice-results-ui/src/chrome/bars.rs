@@ -501,7 +501,14 @@ pub fn show(
                 remaining,
                 egui::Layout::left_to_right(egui::Align::Center),
                 |ui| {
-                    if host.domain_controls(ui) {
+                    // A bar short of room narrows its selects to their
+                    // values before the sheet folds anything away.
+                    let drew = rspice_ui_kit::widgets::squeezing_row(
+                        ui,
+                        "rspice.results.sheet-bar",
+                        |ui| host.domain_controls(ui),
+                    );
+                    if drew {
                         return;
                     }
                     ui.label(

@@ -7,7 +7,9 @@
 use egui::Ui;
 use rspice_ui_kit::theme::{self, FontWeight};
 use rspice_ui_kit::tokens;
-use rspice_ui_kit::widgets::{Button, SegmentedWidth, segmented, select_with_response};
+use rspice_ui_kit::widgets::{
+    Button, SegmentedWidth, segmented, select_value_width, select_with_response,
+};
 use rspice_vocabulary::quantity::engineering::{
     EngineeringPrecision, format_engineering_value_with, parse_engineering_value,
 };
@@ -19,9 +21,9 @@ use super::{
 };
 use crate::chrome::bars::bar_label;
 
-/// Width of the signal and clock selects.
+/// Width of the signal and clock selects while the bar has room.
 const SELECT_WIDTH: f32 = 140.0;
-/// Width of the clock kind and error-rate selects.
+/// Width of the clock kind and error-rate selects while the bar has room.
 const SHORT_SELECT_WIDTH: f32 = 96.0;
 /// Width of a number typed in the bar or the Display menu.
 const NUMBER_WIDTH: f32 = 72.0;
@@ -301,9 +303,10 @@ struct Fold {
 }
 
 impl Fold {
-    /// What the bar's groups need against the width it has. Every control
-    /// stands at a fixed width, so the words beside them are all there is
-    /// to measure; the Display button is measured as it was last drawn.
+    /// What the bar's groups need against the width it has, with each
+    /// select as narrow as the bar narrows it before anything folds: the
+    /// width its value needs. The Display button is measured as it was last
+    /// drawn.
     fn measure(ui: &Ui, settings: &EyeSettings) -> Self {
         let gap = ui.spacing().item_spacing.x;
         let font = theme::sans(tokens::FS_0, FontWeight::Regular);
@@ -314,15 +317,33 @@ impl Fold {
                 .x
                 + gap
         };
-        let source = words("Signal") + SELECT_WIDTH + gap;
-        let mut clock = GROUP_GAP + words("Clock") + SHORT_SELECT_WIDTH + gap;
-        if settings.fold.clock.is_some() {
-            clock += SELECT_WIDTH + gap + words("at") + NUMBER_WIDTH + gap + words("V");
+        let select = |value: &str, width: f32| select_value_width(ui, value).min(width) + gap;
+        let source = words("Signal")
+            + select(
+                settings.fold.source.as_deref().unwrap_or(AS_SPECTRUM),
+                SELECT_WIDTH,
+            );
+        let kind = if settings.fold.clock.is_some() {
+            CLOCKS[2]
+        } else if matches!(settings.fold.timebase, EyeTimebase::Explicit { .. }) {
+            CLOCKS[1]
+        } else {
+            CLOCKS[0]
+        };
+        let mut clock = GROUP_GAP + words("Clock") + select(kind, SHORT_SELECT_WIDTH);
+        if let Some(signal) = &settings.fold.clock {
+            clock += select(&signal.signal, SELECT_WIDTH)
+                + words("at")
+                + NUMBER_WIDTH
+                + gap
+                + words("V");
         } else if matches!(settings.fold.timebase, EyeTimebase::Explicit { .. }) {
             clock += NUMBER_WIDTH + gap + words("from") + NUMBER_WIDTH + gap + words("s");
         }
         let levels = GROUP_GAP + words("Levels") + 3.0 * 32.0 + gap;
-        let rate = GROUP_GAP + words("BER") + SHORT_SELECT_WIDTH + gap;
+        let rate = GROUP_GAP
+            + words("BER")
+            + select(&rate_label(settings.opening_ber), SHORT_SELECT_WIDTH);
         let display = GROUP_GAP
             + ui.data(|data| data.get_temp::<f32>(display_width_id(ui)))
                 .unwrap_or(DISPLAY_WIDTH_GUESS);
