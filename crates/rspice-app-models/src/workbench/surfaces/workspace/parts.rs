@@ -31,9 +31,7 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalo
     let t = Tokens::get(ui.ctx());
     ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
     let shown = shown(&cx.state.workspace, catalog);
-    bar(ui, cx, catalog, shown.len());
     hold_first(&mut cx.state.workspace, catalog, &shown);
-    let body = ui.available_rect_before_wrap();
     // The right of the page holds the part in hand, the file the navigator
     // chose, or, in a project with no model files, the way to add some.
     // With none of them, the list left nothing to hold, and says why across
@@ -49,6 +47,8 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalo
         )
         || !catalog.has_files();
     if !detail {
+        bar(ui, cx, catalog, shown.len());
+        let body = ui.available_rect_before_wrap();
         ui.painter().rect_filled(body, 0.0, t.color.bg_app);
         let mut table_ui = ui.new_child(UiBuilder::new().max_rect(body).id_salt("parts-table"));
         table_ui.set_clip_rect(body.intersect(ui.clip_rect()));
@@ -56,19 +56,29 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalo
         ui.allocate_rect(body, egui::Sense::hover());
         return;
     }
-    let detail_width = (body.width() * 0.46)
+    // The page splits from its top: the parts' bar stands over the parts
+    // alone, and the head of the part or file in hand beside it, one bar's
+    // height each, so the table's column heads face the first facts. The
+    // parts take enough of the page that their bar keeps its commands out of
+    // the More menu at a 1600-point window.
+    let page = ui.available_rect_before_wrap();
+    let detail_width = (page.width() * 0.43)
         .clamp(DETAIL_MIN, 820.0)
-        .min(body.width() * 0.6);
-    let split = (body.right() - detail_width).round();
-    let left = Rect::from_min_max(body.min, pos2(split, body.bottom()));
-    let right = Rect::from_min_max(pos2(split + 1.0, body.top()), body.max);
+        .min(page.width() * 0.6);
+    let split = (page.right() - detail_width).round();
+    let column = Rect::from_min_max(page.min, pos2(split, page.bottom()));
+    let right = Rect::from_min_max(pos2(split + 1.0, page.top()), page.max);
+    let mut bar_ui = ui.new_child(UiBuilder::new().max_rect(column).id_salt("parts-bar"));
+    bar_ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+    bar(&mut bar_ui, cx, catalog, shown.len());
+    let left = Rect::from_min_max(pos2(column.left(), bar_ui.min_rect().bottom()), column.max);
     // The parts stand on the body's ground, a step below the sources beside
     // them and the part in hand, which share the panel's.
     ui.painter().rect_filled(left, 0.0, t.color.bg_app);
     ui.painter().rect_filled(right, 0.0, t.color.bg_panel);
     ui.painter().vline(
         split + 0.5,
-        body.y_range(),
+        page.y_range(),
         egui::Stroke::new(1.0, t.color.border),
     );
     let mut table_ui = ui.new_child(UiBuilder::new().max_rect(left).id_salt("parts-table"));
@@ -77,7 +87,7 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalo
     let mut detail_ui = ui.new_child(UiBuilder::new().max_rect(right).id_salt("parts-detail"));
     detail_ui.set_clip_rect(right.intersect(ui.clip_rect()));
     detail::show(&mut detail_ui, cx, catalog);
-    ui.allocate_rect(body, egui::Sense::hover());
+    ui.allocate_rect(page, egui::Sense::hover());
 }
 
 /// With nothing in hand, hold the first part the list shows, so the right
