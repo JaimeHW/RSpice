@@ -68,6 +68,13 @@ const DIALOGS: &[FeatureDialog<ModelsFeature>] = &[
 ];
 
 impl ModelsFeature {
+    /// Keep the model being edited, while it has changes not saved, where
+    /// the project's autosave reads it, opening first a model edit a
+    /// recovered autosave brought back.
+    pub fn keep_unsaved_model_edit(cx: &mut Cx<'_, ModelsFeature>) {
+        workspace::keep_unsaved_model_edit(cx);
+    }
+
     /// Show the part `model` of `library` in the Models workspace, saying on
     /// the status bar when the project no longer holds the library.
     pub fn reveal_model(cx: &mut Cx<'_, ModelsFeature>, library: &str, model: String) {

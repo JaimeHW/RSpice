@@ -58,7 +58,7 @@ pub mod workbench {
         pub(crate) use rspice_app_state::workbench::app_state::design_history;
         #[cfg(test)]
         pub(crate) use rspice_app_state::workbench::app_state::model;
-        pub(crate) use rspice_app_state::workbench::app_state::model::Model;
+        pub(crate) use rspice_app_state::workbench::app_state::model::{Model, UnsavedModelEdit};
     }
     pub mod chrome {
         pub use rspice_app_workbench::workbench::chrome::*;

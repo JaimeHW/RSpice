@@ -387,6 +387,9 @@ pub(crate) fn restore_checkpoint_in_place(
         &mut library_files,
         unsaved_library_files,
     );
+    // The model being edited with changes not saved goes back to the
+    // editor, still not saved.
+    let unsaved_model_edit = checkpoint.file.unsaved_model_edit.take();
 
     let mut candidate = state.clone();
     candidate.cancel_schematic_drag();
@@ -420,6 +423,7 @@ pub(crate) fn restore_checkpoint_in_place(
     // What the features kept of the project before, and its edit history,
     // describe documents the restore replaced.
     candidate.models.on_project_changed();
+    candidate.model.recovered_model_edit = unsaved_model_edit;
     candidate.design.on_project_changed();
     candidate.code.on_project_changed();
     candidate.model.clear_project_design_history();

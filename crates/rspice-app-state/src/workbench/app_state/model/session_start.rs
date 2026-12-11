@@ -52,6 +52,8 @@ impl Model {
             hand_drawn_symbol_ports: Default::default(),
             source_drift: Default::default(),
             library_files: Default::default(),
+            unsaved_model_edit: None,
+            recovered_model_edit: None,
         }
     }
 }

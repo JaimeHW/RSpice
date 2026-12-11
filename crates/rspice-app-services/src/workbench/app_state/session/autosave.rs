@@ -181,6 +181,11 @@ pub struct ProjectAutosave {
     /// The working project the autosave being written holds, which becomes
     /// [`Self::written_stamp`] once it is on disk.
     writing_stamp: Option<project_lifecycle::WorkingStamp>,
+    /// The model edit not saved the newest autosave holds, by its stamp,
+    /// which the project's own stamps leave out.
+    written_model_edit: Option<u64>,
+    /// The model edit not saved the autosave being written holds.
+    writing_model_edit: Option<u64>,
     /// The last autosave could not be written: said when it starts, not at
     /// every interval it persists.
     failing: bool,
@@ -283,6 +288,7 @@ pub fn project_autosave_tick(state: &mut dyn LifecycleSourceMut, ctx: &Context) 
         autosave.written.clear();
         autosave.written_over = None;
         autosave.written_stamp = None;
+        autosave.written_model_edit = None;
     }
     let minutes = parts.platform.autosave_minutes;
     let unsaved = autosaved_work(parts);
@@ -321,7 +327,10 @@ pub fn project_autosave_tick(state: &mut dyn LifecycleSourceMut, ctx: &Context) 
 /// the project, so an idle interval costs no capture, encoding or write.
 fn write_if_changed(parts: &mut LifecycleParts<'_>, ctx: Option<&Context>) {
     let stamp = project_lifecycle::working_stamp(&*parts);
-    if parts.platform.project_autosave.written_stamp.as_ref() == Some(&stamp) {
+    let model_edit = model_edit_stamp(parts.model);
+    let autosave = &parts.platform.project_autosave;
+    if autosave.written_stamp.as_ref() == Some(&stamp) && autosave.written_model_edit == model_edit
+    {
         return;
     }
     match start_writing(parts, ctx) {
@@ -329,6 +338,7 @@ fn write_if_changed(parts: &mut LifecycleParts<'_>, ctx: Option<&Context>) {
             let autosave = &mut parts.platform.project_autosave;
             autosave.writing = Some(writing);
             autosave.writing_stamp = Some(stamp);
+            autosave.writing_model_edit = model_edit;
         }
         Err(error) => note_autosave_result(parts, Err(error)),
     }
@@ -389,9 +399,23 @@ fn saved_generation(platform: &PlatformState) -> Option<u64> {
         .map(|receipt| receipt.accepted_generation)
 }
 
-/// Whether the open project has unsaved work an autosave would keep.
+/// Whether the open project has unsaved work an autosave would keep: the
+/// project's own, or a model edit not saved.
 fn autosaved_work(parts: &mut LifecycleParts<'_>) -> bool {
-    autosave_home(parts.model, parts.platform) && project_lifecycle::has_unsaved_changes(parts)
+    autosave_home(parts.model, parts.platform)
+        && (parts.model.unsaved_model_edit.is_some()
+            || project_lifecycle::has_unsaved_changes(parts))
+}
+
+/// The model edit not saved, by a stamp of all it holds: an autosave of it
+/// is written again when it changes.
+fn model_edit_stamp(model: &Model) -> Option<u64> {
+    use std::hash::{Hash as _, Hasher as _};
+    model.unsaved_model_edit.as_ref().map(|edit| {
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        edit.hash(&mut hasher);
+        hasher.finish()
+    })
 }
 
 /// Whether an autosave keeps the open project's work: only a project with a
@@ -448,6 +472,7 @@ fn note_autosave_result(parts: &mut LifecycleParts<'_>, result: Result<AutosaveW
     let was_failing = autosave.failing;
     autosave.failing = result.is_err();
     let stamp = autosave.writing_stamp.take();
+    let model_edit = autosave.writing_model_edit.take();
     match result.map(|written| written.summary) {
         Ok(summary) => {
             // Retention keeps only the newest autosave.
@@ -455,6 +480,7 @@ fn note_autosave_result(parts: &mut LifecycleParts<'_>, result: Result<AutosaveW
             autosave.written.push(summary);
             autosave.written_over = Some(saved);
             autosave.written_stamp = stamp;
+            autosave.written_model_edit = model_edit;
             if was_failing {
                 parts.model.record(
                     LogSeverity::Info,
@@ -523,6 +549,7 @@ pub fn at_exit(state: &mut dyn LifecycleSourceMut) {
     let autosave = &parts.platform.project_autosave;
     if !autosave.written.is_empty()
         && autosave.written_stamp.as_ref() == Some(&project_lifecycle::working_stamp(&*parts))
+        && autosave.written_model_edit == model_edit_stamp(parts.model)
     {
         // The newest autosave already holds the work: it is kept for the
         // next start as it is.
@@ -878,7 +905,7 @@ pub fn recovered_work_dialog(
                     egui::RichText::new(format!(
                         "{}  {}",
                         as_the_autosave_has_it(difference.kind),
-                        difference.document.label()
+                        recovered_document(difference, &found.project.file)
                     ))
                     .font(theme::sans(tokens::FS_1, FontWeight::Regular))
                     .color(c.text_dim),
@@ -893,6 +920,21 @@ pub fn recovered_work_dialog(
         }
     };
     platform.project_autosave.offer.take().map(answer)
+}
+
+/// A document the autosave differs in, as the recovered-work dialog names
+/// it: the model catalog says which model's edit not saved it holds.
+fn recovered_document(
+    difference: &DocumentDifference,
+    autosave: &rspice_project::ProjectFile,
+) -> String {
+    let label = difference.document.label();
+    match (&difference.document, &autosave.unsaved_model_edit) {
+        (project_lifecycle::ProjectDocumentId::ModelCatalog, Some(edit)) => {
+            format!("{label}, with the unsaved edit to {}", edit.name)
+        }
+        _ => label,
+    }
 }
 
 /// How a document stands in the autosave against the saved project: the

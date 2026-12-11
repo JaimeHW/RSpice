@@ -52,6 +52,7 @@ pub use library_files::{
 };
 pub use plan_model_files::{PlanModelOrigin, PlanModelProblem};
 pub use plan_outcome::AnalysisLifecycleOutcome;
+pub use rspice_project::UnsavedModelEdit;
 #[cfg(any(test, feature = "test-support"))]
 pub use schematic_sync::DRAWING_WRITES;
 #[cfg(any(test, feature = "test-support"))]
@@ -182,6 +183,13 @@ pub struct Model {
     /// own, and the locks it holds there. Runtime only: opening a project
     /// reads the folders again.
     pub library_files: LibraryFileSession,
+    /// The model the Models workspace is editing, while it has changes not
+    /// saved, as the editor last left it: the project's autosave keeps it.
+    /// Runtime only: the editor keeps it up to date.
+    pub unsaved_model_edit: Option<UnsavedModelEdit>,
+    /// A model edit a recovered autosave brought back, for the editor to
+    /// open as it was left. Runtime only.
+    pub recovered_model_edit: Option<UnsavedModelEdit>,
 }
 
 impl Model {

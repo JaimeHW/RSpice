@@ -361,16 +361,18 @@ impl ProjectCheckpointSummary {
 
 /// The open project as a checkpoint holds it: each library kept in a folder
 /// of its own by its reference, with every edit to its files not yet saved
-/// there.
+/// there, and the model being edited with changes not saved.
 fn checkpoint_snapshot(
     state: &dyn LifecycleSource,
 ) -> Result<ProjectSnapshot, crate::workbench::lifecycle::project_lifecycle::ProjectLifecycleError>
 {
     let mut project = crate::workbench::lifecycle::project_lifecycle::snapshot(state)?;
-    state
-        .lifecycle_view()
-        .model
-        .hold_unsaved_library_files(&mut project.file);
+    let model = state.lifecycle_view().model;
+    model.hold_unsaved_library_files(&mut project.file);
+    project
+        .file
+        .unsaved_model_edit
+        .clone_from(&model.unsaved_model_edit);
     Ok(project)
 }
 
@@ -405,12 +407,17 @@ pub struct DocumentDifference {
 /// The documents in which `current` differs from `other`, by the
 /// fingerprints the unsaved-work answer is made of, in document order, then
 /// those whose unsaved edits to a library kept in a folder of its own
-/// differ.
+/// differ, then the model catalog where the model being edited with changes
+/// not saved differs.
 pub fn differences_between(
     current: &ProjectSnapshot,
     other: &ProjectSnapshot,
 ) -> Result<Vec<DocumentDifference>, String> {
-    let edited = library_edit_differences(&current.file, &other.file);
+    let mut edited = library_edit_differences(&current.file, &other.file);
+    if current.file.unsaved_model_edit != other.file.unsaved_model_edit {
+        edited
+            .push(crate::workbench::lifecycle::project_lifecycle::ProjectDocumentId::ModelCatalog);
+    }
     let current = rspice_project::registry::document_fingerprints(&current.file)
         .map_err(|error| format!("the open project could not be compared: {error}"))?;
     let other = rspice_project::registry::document_fingerprints(&other.file)

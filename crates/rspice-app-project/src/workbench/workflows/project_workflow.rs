@@ -1350,6 +1350,8 @@ pub struct LoadedProjectInstall {
     sim_setup: crate::workbench::app_state::SimSetupState,
     model_library_manager: crate::state::model_library::ModelLibraryManager,
     library_files: rspice_app_state::workbench::app_state::model::LibraryFileSession,
+    /// The model edit not saved a recovered copy holds, for the editor.
+    unsaved_model_edit: Option<rspice_app_state::workbench::app_state::model::UnsavedModelEdit>,
 }
 
 /// What a loaded project brings back once it is installed.
@@ -1459,6 +1461,7 @@ pub fn prepare_loaded_project(
     // installed, so the open project and its saved baseline both hold them.
     // Edits a recovered copy holds go over them afterwards, as unsaved work.
     let unsaved_library_files = std::mem::take(&mut project.file.unsaved_library_files);
+    let unsaved_model_edit = project.file.unsaved_model_edit.take();
     let mut library_files = model.read_referenced_libraries(&mut project.file);
     execution_warnings.extend(not_reopened_warning(
         &crate::workbench::app_state::model::close_views_of_unread_libraries(
@@ -1490,6 +1493,7 @@ pub fn prepare_loaded_project(
             sim_setup: simulation_plan,
             model_library_manager,
             library_files,
+            unsaved_model_edit,
         },
         restore: LoadedProjectRestore {
             simulation_results: project.file.simulation_results,
@@ -1537,6 +1541,7 @@ pub fn install_loaded_project(model: &mut Model, install: LoadedProjectInstall) 
     model.model_library_manager = install.model_library_manager;
     model.release_library_locks();
     model.library_files = install.library_files;
+    model.recovered_model_edit = install.unsaved_model_edit;
     // Who else holds each library file is read once the project is open.
     model.check_library_files();
 }

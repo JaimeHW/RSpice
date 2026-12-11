@@ -135,6 +135,20 @@ pub(crate) fn reveal(workspace: &mut ModelsWorkspace, library: &str, model: &str
     workspace.editor_shown = false;
 }
 
+/// Keep the model being edited, while it has changes not saved, where the
+/// project's autosave reads it: a crash loses none of it. A model edit a
+/// recovered autosave brought back is opened first, as it was left.
+pub(crate) fn keep_unsaved_model_edit(cx: &mut Cx<'_, ModelsFeature>) {
+    if let Some(recovered) = cx.model.recovered_model_edit.take() {
+        let catalog = catalog_of(cx);
+        editor::recover(&mut cx.state.workspace, &catalog, recovered);
+    }
+    editor::keep_unsaved(
+        cx.state.workspace.editing.as_ref(),
+        &mut cx.model.unsaved_model_edit,
+    );
+}
+
 /// The catalog as the project stands, read again only when it changed.
 fn catalog_of(cx: &mut Cx<'_, ModelsFeature>) -> Arc<Catalog> {
     let revision = catalog::revision(cx.model);

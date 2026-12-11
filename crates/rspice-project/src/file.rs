@@ -146,6 +146,11 @@ pub struct ProjectFile {
     /// and by a project saved while such a library could not be read.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unsaved_library_files: Vec<crate::UnsavedLibraryFile>,
+    /// The model being edited in the Models workspace with changes not
+    /// saved: held by a recovery checkpoint and a copy made of one, never by
+    /// a save.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unsaved_model_edit: Option<crate::UnsavedModelEdit>,
     /// The path variables Preferences defined when the project was taken
     /// to be saved: a linked model file under one is written as `$NAME/...`.
     /// They are this computer's, so they are never written.
@@ -165,6 +170,7 @@ impl ProjectFile {
             simulation_results_warning: None,
             load_repair_warning: None,
             unsaved_library_files: Vec::new(),
+            unsaved_model_edit: None,
             path_variables: std::collections::BTreeMap::new(),
         }
     }
@@ -185,6 +191,7 @@ impl ProjectFile {
             simulation_results_warning: None,
             load_repair_warning: None,
             unsaved_library_files: Vec::new(),
+            unsaved_model_edit: None,
             path_variables: std::collections::BTreeMap::new(),
         }
     }
@@ -206,6 +213,7 @@ impl ProjectFile {
             simulation_results_warning: None,
             load_repair_warning: None,
             unsaved_library_files: Vec::new(),
+            unsaved_model_edit: None,
             path_variables: std::collections::BTreeMap::new(),
         }
     }

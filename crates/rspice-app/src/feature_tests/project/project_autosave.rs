@@ -31,6 +31,11 @@ use rspice_app_state::workbench::workspace::Workspace;
 const CRASH_FOLDER: &str = "RSPICE_TEST_CRASHED_SESSION_FOLDER";
 /// Set when the crashed session's unsaved work is a new cell, not a part.
 const CRASH_NEW_CELL: &str = "RSPICE_TEST_CRASHED_SESSION_NEW_CELL";
+/// Set when the crashed session's unsaved work is a model written in the
+/// Models workspace's editor and never saved, not a part.
+const CRASH_MODEL_EDIT: &str = "RSPICE_TEST_CRASHED_SESSION_MODEL_EDIT";
+/// The text of the model the crashed session leaves unsaved in the editor.
+const CRASH_MODEL_TEXT: &str = ".model dcrash D(is=10f cjo=2e-14 n=1.05)";
 const PROJECT: &str = "amp.rspiceproj";
 
 fn edit(app: &mut RSpiceApp, index: i32) {
@@ -61,9 +66,9 @@ fn frames_until(ctx: &egui::Context, app: &mut RSpiceApp, done: impl Fn(&RSpiceA
 }
 
 /// The session the crash tests end: it saves a project, adds a part (or,
-/// asked to, creates a new cell), lets the autosave interval pass and, once
-/// the autosave is on disk, stops the process as a crash would, cleaning
-/// nothing up. Run only by [`crashed_session`] in a process of its own.
+/// asked to, creates a new cell, or writes a model in the editor and leaves
+/// it unsaved), lets the autosave interval pass and, once the autosave is on
+/// disk, stops the process as a crash would, cleaning nothing up. Run only by [`crashed_session`] in a process of its own.
 #[test]
 #[ignore = "played in a child process by the crash tests"]
 fn crashed_session_child() {
@@ -79,12 +84,20 @@ fn crashed_session_child() {
     let folder = PathBuf::from(folder);
     let mut app = RSpiceApp::test_instance();
     assert!(app.state.save_project_to_path(&folder.join(PROJECT)));
-    if std::env::var_os(CRASH_NEW_CELL).is_some() {
-        add_cell(&mut app, "crashcell");
+    if std::env::var_os(CRASH_MODEL_EDIT).is_some() {
+        let workspace = &mut app.state.models.workspace;
+        rspice_app_models::workbench::surfaces::workspace::open_new_card(workspace, "dcrash", "D");
+        let model = workspace.editing.as_mut().expect("the new model is open");
+        model.text = rspice_app_state::state::TextSnapshot::from(CRASH_MODEL_TEXT.to_owned());
+        assert!(model.unsaved());
     } else {
-        edit(&mut app, 7);
+        if std::env::var_os(CRASH_NEW_CELL).is_some() {
+            add_cell(&mut app, "crashcell");
+        } else {
+            edit(&mut app, 7);
+        }
+        assert!(has_unsaved_changes_fresh(&app.state));
     }
-    assert!(has_unsaved_changes_fresh(&app.state));
     app.state.platform.project_autosave.arm_due();
     let ctx = offscreen();
     frames_until(&ctx, &mut app, |app| {
@@ -186,6 +199,46 @@ fn after_a_crash_keep_puts_the_recovered_changes_back() {
         saved_bytes,
         "the file is untouched until the reader saves"
     );
+    assert!(
+        app.state.platform.project_autosave.offer.is_none(),
+        "asked once"
+    );
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+/// Kill the process while a model written in the Models workspace's editor
+/// is unsaved, and open the project again: the question names the model, and
+/// Keep opens the editor on its text as it was left, still unsaved.
+#[test]
+fn after_a_crash_keep_offers_the_unsaved_model_edit_back() {
+    let (folder, _) = crashed_session_making("autosave-crash-model-edit", &[CRASH_MODEL_EDIT]);
+    let (mut app, ctx, asked) = open_after_crash(&folder);
+    let text = painted(&asked);
+    assert!(
+        text.contains("differs from the saved project in 1 document")
+            && text.contains("Model catalog, with the unsaved edit to dcrash"),
+        "{text}"
+    );
+    assert!(
+        app.state.models.workspace.editing.is_none(),
+        "the saved project is what opened"
+    );
+
+    app_frame(
+        &ctx,
+        &mut app,
+        click_on(&asked, "Keep the recovered changes"),
+    );
+    app_frame(&ctx, &mut app, Vec::new());
+    let workspace = &app.state.models.workspace;
+    let model = workspace
+        .editing
+        .as_ref()
+        .expect("the editor is open on the recovered model");
+    assert_eq!(model.name, "dcrash");
+    assert_eq!(model.text.to_string(), CRASH_MODEL_TEXT, "as it was left");
+    assert!(model.unsaved(), "still unsaved");
+    assert!(workspace.editor_shown, "the editor is on show");
     assert!(
         app.state.platform.project_autosave.offer.is_none(),
         "asked once"

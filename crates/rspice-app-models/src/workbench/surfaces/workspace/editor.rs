@@ -18,6 +18,7 @@ use crate::ui::widgets::table::{CellEditor, EditOutcome, TableState};
 use crate::ui::widgets::{
     ActionPlace, Button, DockStrip, PageBar, Problem, StripTab, bar_actions, bar_button,
 };
+use crate::workbench::app_state::UnsavedModelEdit;
 use crate::workbench::design_system::section_header_words;
 use crate::workbench::framework::feature::Cx;
 use crate::workbench::models::ModelsFeature;
@@ -116,6 +117,77 @@ impl ModelEdit {
             None
         }
     }
+
+    /// The edit as the project's autosave keeps it.
+    fn unsaved_record(&self) -> UnsavedModelEdit {
+        UnsavedModelEdit {
+            key: self.key.clone(),
+            name: self.name.clone(),
+            card: self.card.clone(),
+            library: self.library.clone(),
+            subcircuit: self.subcircuit,
+            new: self.new,
+            text: self.text.to_string(),
+            saved: self.saved.clone(),
+        }
+    }
+
+    /// Whether `kept` holds the edit as it stands.
+    fn is_kept_in(&self, kept: &UnsavedModelEdit) -> bool {
+        kept.key == self.key
+            && kept.name == self.name
+            && kept.card == self.card
+            && kept.library == self.library
+            && kept.subcircuit == self.subcircuit
+            && kept.new == self.new
+            && kept.saved == self.saved
+            && self.text.equals_str(&kept.text)
+    }
+}
+
+/// Keep `editing` in `kept` while it has changes not saved, and nothing
+/// once it has none. Compared before it is copied: the text is copied only
+/// when it changed.
+pub(super) fn keep_unsaved(editing: Option<&ModelEdit>, kept: &mut Option<UnsavedModelEdit>) {
+    let unsaved = editing.filter(|edit| edit.unsaved());
+    match (unsaved, kept.as_ref()) {
+        (None, None) => {}
+        (Some(edit), Some(held)) if edit.is_kept_in(held) => {}
+        (unsaved, _) => *kept = unsaved.map(ModelEdit::unsaved_record),
+    }
+}
+
+/// Open `recovered`, a model edit a recovered autosave brought back, as it
+/// was left and still not saved: over the part it edits while the project
+/// has it, else as a model new to the project.
+pub(super) fn recover(
+    workspace: &mut ModelsWorkspace,
+    catalog: &Catalog,
+    recovered: UnsavedModelEdit,
+) {
+    let part = catalog.part(&recovered.key).filter(|_| !recovered.new);
+    workspace.editing = Some(ModelEdit {
+        key: recovered.key,
+        name: recovered.name,
+        card: recovered.card,
+        library: recovered.library,
+        source_name: part
+            .map(|part| part.source_name.clone())
+            .unwrap_or_default(),
+        path: part.and_then(|part| part.path.clone()),
+        subcircuit: recovered.subcircuit,
+        read_only: false,
+        new: recovered.new || part.is_none(),
+        saved: recovered.saved,
+        text: TextSnapshot::from(recovered.text),
+        undo: Vec::new(),
+        redo: Vec::new(),
+        editing: None,
+        table: TableState::default(),
+        tab: EditTab::Text,
+    });
+    workspace.switching = None;
+    workspace.editor_shown = true;
 }
 
 /// `part` as it opens for editing: as a copy in this project when `copy`
