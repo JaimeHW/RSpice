@@ -599,8 +599,8 @@ fn a_bare_terminal_current_spelling_alone_is_metered() {
 fn a_verilog_a_diode_reports_the_native_diodes_current() {
     let model = ModelFile::new("va_diode", DIODE);
     // The thermal voltage the native diode uses at the default 27 C, from the
-    // constants its junction equations read.
-    let constants = rspice_core::constants::PhysicalConstants::NGSPICE_46;
+    // constants its junction equations read in the default dialect.
+    let constants = rspice_core::config::SpiceDialect::default().physical_constants();
     let vt =
         constants.boltzmann * rspice_core::constants::TEMP_REFERENCE / constants.electron_charge;
     // AC reports no diode current, so the native diode returns to ground
