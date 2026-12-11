@@ -322,7 +322,10 @@ pub fn show_run(state: &mut ResultsParts<'_>, dataset: DatasetId) -> Result<(), 
     if let Some(view) = working_view::view_of(state.results_reads(), source)
         && let Err(error) = working_view::choose_run(state, view, (!newest).then_some(dataset))
     {
-        state.prompt(format!("The view could not keep to the run: {error}"));
+        state.report_failure(
+            "Run not shown",
+            format!("The view could not keep to the run: {error}"),
+        );
     }
     Ok(())
 }

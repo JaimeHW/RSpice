@@ -53,7 +53,10 @@ fn keep_settings(state: &mut ResultsParts<'_>, settings: CoefficientSettings) {
         settings: (settings != CoefficientSettings::default()).then_some(settings),
     };
     if let Err(error) = view_edits::apply(state, pane.document_id, revision, vec![edit]) {
-        state.prompt(format!("Could not keep this change to the view: {error}"));
+        state.report_failure(
+            "Change not kept",
+            format!("The view did not keep it: {error}"),
+        );
     }
 }
 

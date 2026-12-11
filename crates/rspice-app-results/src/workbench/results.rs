@@ -1054,7 +1054,8 @@ impl CommandSet for ResultsCommand {
                             current,
                             table,
                         }),
-                        Err(refusal) => cx.wb.prompt(refusal),
+                        // Known only once the samples are read.
+                        Err(refusal) => cx.model.report_failure("Stimulus not made", refusal),
                     }
                 }
             }

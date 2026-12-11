@@ -117,7 +117,7 @@ fn ask_for_mask_file(ctx: &egui::Context, state: &mut ResultsParts<'_>, asked: M
 fn take_mask_files(ctx: &egui::Context, state: &mut ResultsParts<'_>) {
     match file_exchange::take_saved(ctx, mask_save_id()) {
         Some(Ok(Some(saved))) => state.prompt(format!("Saved the mask to {}", saved.name)),
-        Some(Err(error)) => state.prompt(error),
+        Some(Err(error)) => state.report_failure("Mask not saved", error),
         Some(Ok(None)) | None => {}
     }
     match file_exchange::take_opened(ctx, mask_open_id()) {
@@ -130,9 +130,12 @@ fn take_mask_files(ctx: &egui::Context, state: &mut ResultsParts<'_>) {
                 keep_settings(state, settings);
                 state.prompt(format!("Opened the mask in {}", opened.name));
             }
-            Err(error) => state.prompt(format!("{} is not a mask: {error}", opened.name)),
+            Err(error) => state.report_failure(
+                "Mask not opened",
+                format!("{} is not a mask: {error}", opened.name),
+            ),
         },
-        Some(Err(error)) => state.prompt(error),
+        Some(Err(error)) => state.report_failure("Mask not opened", error),
         Some(Ok(None)) | None => {}
     }
 }

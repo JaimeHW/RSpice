@@ -323,9 +323,7 @@ fn commit_best(
             Ok(line)
         }
         Err(error) => {
-            if let Some(prompt) = state.model.record_plan_refusal(error.clone()) {
-                state.workbench.prompt(prompt);
-            }
+            state.report_failure("Best candidate not applied", error.clone());
             Err(error)
         }
     }

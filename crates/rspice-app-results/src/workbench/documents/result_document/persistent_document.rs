@@ -1418,16 +1418,23 @@ pub fn capture_pane_presentation(
     edits.extend(x_scale_edit(state, document, pane));
     edits.extend(xy_plot_edit(state, document, pane));
     if edits.is_empty() {
+        state.end_failure(PANE_VIEW_NOT_KEPT);
         return;
     }
-    if let Err(error) = super::view_edits::apply(state, pane.document_id, revision, edits) {
-        // A prompt, not a record: this runs every frame, and a refused write
-        // is refused again until the reader's change is undone.
-        state.prompt(format!(
-            "Could not keep this pane's view and cursors: {error}"
-        ));
+    match super::view_edits::apply(state, pane.document_id, revision, edits) {
+        Ok(_) => state.end_failure(PANE_VIEW_NOT_KEPT),
+        // This runs every frame, and a refused write is refused again until
+        // the reader's change is undone: it is said once while it lasts.
+        Err(error) => state.report_lasting_failure(
+            PANE_VIEW_NOT_KEPT,
+            format!("The document did not keep this pane's view and cursors: {error}"),
+        ),
     }
 }
+
+/// The title a pane's view and cursors that the document did not keep are
+/// said under.
+const PANE_VIEW_NOT_KEPT: &str = "Pane view not kept";
 
 /// The edit that makes the pane keep the X scale the reader chose for its
 /// strip, when it differs from the one it keeps.

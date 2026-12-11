@@ -965,9 +965,10 @@ pub(crate) fn toggle_source_visibility(
                 *revision,
                 vec![edit],
             ) {
-                state
-                    .workbench
-                    .prompt(format!("Could not plot {name} in the active pane: {error}"));
+                state.report_failure(
+                    format!("{name} not plotted"),
+                    format!("The active pane did not keep it: {error}"),
+                );
                 return;
             }
             state.results.session.note_recent_signal(key);
@@ -996,9 +997,10 @@ pub(crate) fn toggle_source_visibility(
                     edits,
                 )
             {
-                state
-                    .workbench
-                    .prompt(format!("Could not change trace visibility: {error}"));
+                state.report_failure(
+                    "Trace not shown or hidden",
+                    format!("The view did not keep the change: {error}"),
+                );
                 return;
             }
             if now_visible {

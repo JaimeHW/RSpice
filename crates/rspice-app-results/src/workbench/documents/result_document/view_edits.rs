@@ -368,7 +368,13 @@ pub(crate) fn step_shown_view(state: &mut ResultsParts<'_>, direction: Step) {
         None => return,
     };
     if let Err(reason) = outcome {
-        state.prompt(reason);
+        state.report_failure(
+            match direction {
+                Step::Undo => "Nothing undone",
+                Step::Redo => "Nothing redone",
+            },
+            reason,
+        );
     }
 }
 

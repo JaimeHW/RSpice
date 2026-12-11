@@ -106,6 +106,11 @@ impl QuickViewBinding {
     }
 }
 
+/// The title a change the run's working view did not keep is said under:
+/// most are met again on each frame until their cause is undone, and are
+/// said once while they last.
+const VIEW_NOT_KEPT: &str = "View change not kept";
+
 /// Whose working view draws `run`.
 pub(crate) fn source_of(run: &SimulationRun) -> WorkingViewSource {
     run.prepared_receipt()
@@ -189,9 +194,10 @@ pub(crate) fn keep_analysis(
         revision,
         vec![DocumentEdit::ShowPaneAnalysis { pane_id }],
     ) {
-        state.prompt(format!(
-            "Could not keep the analysis shown in the view: {error}"
-        ));
+        state.report_lasting_failure(
+            VIEW_NOT_KEPT,
+            format!("The view could not keep the analysis shown: {error}"),
+        );
     }
 }
 
@@ -902,6 +908,7 @@ fn keep(
             if let Some((revision, generation)) = stands(state) {
                 match view_edits::apply(state, view, revision, edits) {
                     Ok(receipt) => {
+                        state.end_failure(VIEW_NOT_KEPT);
                         drawn = drew == Some((view, generation))
                             && receipt
                                 .created
@@ -909,12 +916,18 @@ fn keep(
                                 .all(|entity| matches!(entity, EntityRef::Trace(_)));
                     }
                     Err(error) => {
-                        state.prompt(format!("Could not keep this change to the view: {error}"));
+                        state.report_lasting_failure(
+                            VIEW_NOT_KEPT,
+                            format!("The view did not keep this change: {error}"),
+                        );
                     }
                 }
             }
         }
-        Err(error) => state.prompt(format!("Could not keep this change to the view: {error}")),
+        Err(error) => state.report_lasting_failure(
+            VIEW_NOT_KEPT,
+            format!("The view did not keep this change: {error}"),
+        ),
     }
     let normalize = normalize.filter(|_| drawn);
     if let Some(normalize) = normalize {
@@ -1035,18 +1048,20 @@ fn ensure(state: &mut ResultsParts<'_>, shown: DatasetId) -> Option<ResultDocume
     let document = match VisualizationDocument::new_working_view(source, dataset, tracking, panes) {
         Ok(document) => document,
         Err(error) => {
-            state.prompt(format!(
-                "Results could not make a view of this run: {error}"
-            ));
+            state.report_lasting_failure(
+                VIEW_NOT_KEPT,
+                format!("Results could not make a view of this run: {error}"),
+            );
             return None;
         }
     };
     match view_edits::create(state, document) {
         Ok(view) => Some(view),
         Err(error) => {
-            state.prompt(format!(
-                "Results could not keep a view of this run: {error}"
-            ));
+            state.report_lasting_failure(
+                VIEW_NOT_KEPT,
+                format!("Results could not keep a view of this run: {error}"),
+            );
             None
         }
     }
@@ -1100,9 +1115,10 @@ fn plot_marked_outputs(state: &mut ResultsParts<'_>, view: ResultDocumentId, sho
     let revision = document.revision();
     let label = run.label.clone();
     if let Err(error) = view_edits::apply_following(state, view, revision, edits) {
-        state.prompt(format!(
-            "The view could not plot what {label} plots: {error}"
-        ));
+        state.report_lasting_failure(
+            VIEW_NOT_KEPT,
+            format!("The view could not plot what {label} plots: {error}"),
+        );
     }
 }
 
@@ -1170,9 +1186,10 @@ fn take_in_next_run_expressions(
     }
     let revision = document.revision();
     if let Err(error) = view_edits::apply_following(state, view, revision, edits) {
-        state.prompt(format!(
-            "The view could not plot the probed difference: {error}"
-        ));
+        state.report_lasting_failure(
+            VIEW_NOT_KEPT,
+            format!("The view could not plot the probed difference: {error}"),
+        );
     }
 }
 
@@ -1330,7 +1347,10 @@ fn follow_a_new_run(state: &mut ResultsParts<'_>, view: ResultDocumentId, shown:
     ) {
         let label =
             retained_run(state.model, shown).map_or_else(String::new, |run| run.label.clone());
-        state.prompt(format!("The view could not follow {label}: {error}"));
+        state.report_lasting_failure(
+            VIEW_NOT_KEPT,
+            format!("The view could not follow {label}: {error}"),
+        );
     }
 }
 
@@ -1500,7 +1520,10 @@ fn show_run(state: &mut ResultsParts<'_>, view: ResultDocumentId, dataset: Datas
     }
     let label = run.label.clone();
     if let Err(error) = view_edits::apply(state, view, revision, edits) {
-        state.prompt(format!("The view could not move onto {label}: {error}"));
+        state.report_lasting_failure(
+            VIEW_NOT_KEPT,
+            format!("The view could not move onto {label}: {error}"),
+        );
     }
 }
 

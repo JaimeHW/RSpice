@@ -995,6 +995,22 @@ impl ResultsParts<'_> {
         self.model.report_failure(title, detail);
     }
 
+    /// Report a failure met again on every frame until its cause is undone
+    /// once while it lasts: a notice when it is first met, or when what it
+    /// says changes, and none on the frames after. [`Self::end_failure`]
+    /// after the next success lets it be said again.
+    pub(crate) fn report_lasting_failure(&mut self, title: &'static str, detail: String) {
+        if self.results.lasting_failures.get(title) != Some(&detail) {
+            self.results.lasting_failures.insert(title, detail.clone());
+            self.report_failure(title, detail);
+        }
+    }
+
+    /// The failure said under `title` is over.
+    pub(crate) fn end_failure(&mut self, title: &'static str) {
+        self.results.lasting_failures.remove(title);
+    }
+
     /// Show a part of the open drawing in Design, selected and centred on the
     /// sheet that draws it, by the route every "show me this" takes.
     pub(crate) fn show_component_on_schematic(
@@ -2073,6 +2089,10 @@ pub struct ResultsState {
     /// Why a key, a click or a cursor step on the plot did nothing, until the
     /// stack next draws and says it beside its place. Transient.
     pub(crate) pointer_refusal: Option<waves::pointer::RaisedRefusal>,
+    /// The failures said while they last, by title, each with what it said:
+    /// a write refused again on every frame raises one notice, not one a
+    /// frame. Transient.
+    pub(crate) lasting_failures: std::collections::BTreeMap<&'static str, String>,
     /// The run whose attributed failure sites are currently marked on the
     /// drawing, if any.
     ///
@@ -3183,7 +3203,14 @@ fn switch_tracking(state: &mut ResultsParts<'_>, document: crate::product::Resul
         } else {
             "Result document is pinned to its current dataset."
         }),
-        Err(error) => state.workbench.prompt(error.to_string()),
+        Err(error) => state.report_failure(
+            if pinned {
+                "Latest run not followed"
+            } else {
+                "Document not pinned"
+            },
+            error.to_string(),
+        ),
     }
 }
 

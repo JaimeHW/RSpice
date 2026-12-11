@@ -498,6 +498,11 @@ pub(super) fn show_banner(
 ) {
     restore_archived_runs(state, document_id);
     let sources = unavailable_sources(state.results_reads(), document_id);
+    // The runs come back only while no run is going: Restore greys, and
+    // says why, while one is.
+    let restore_refusal =
+        crate::workbench::docks::navigator::results_runs::restore_refusal(&state.model.simulation)
+            .map(rspice_app_workbench::workbench::chrome::title_bar::menu_entries::reason_sentence);
     let mut chosen = None;
     let mut restore = false;
     for source in &sources {
@@ -509,6 +514,7 @@ pub(super) fn show_banner(
                 |failure| format!("{} {failure}", source.reason()),
             );
         let restorable = source.problem == SourceProblem::Deleted;
+        let restorable = restorable.then_some(restore_refusal.as_deref());
         match banner_row(ui, &reason, restorable, &source.candidates) {
             Some(BannerChoice::Read(dataset_id)) => chosen = Some((source.binding, dataset_id)),
             Some(BannerChoice::Restore) => restore = true,
@@ -516,14 +522,15 @@ pub(super) fn show_banner(
         }
     }
     if restore {
-        let said = crate::workbench::docks::navigator::results_runs::restore_deleted_runs(state)
-            .unwrap_or_else(|error| error);
-        state.workbench.prompt(said);
+        match crate::workbench::docks::navigator::results_runs::restore_deleted_runs(state) {
+            Ok(said) => state.workbench.prompt(said),
+            Err(error) => state.report_failure("Deleted runs not restored", error),
+        }
     }
     if let Some((previous, dataset_id)) = chosen
         && let Err(error) = repoint(state, document_id, previous, dataset_id)
     {
-        state.workbench.prompt(error);
+        state.report_failure("Run not read", error);
     }
 }
 
@@ -537,10 +544,12 @@ enum BannerChoice {
 
 /// One line of the banner: the reason, then a choice of run to read instead,
 /// and Restore for a run deleted since the project opened.
+/// `restorable` holds, when the source's runs were deleted, why they cannot
+/// be restored now, if they cannot.
 fn banner_row(
     ui: &mut Ui,
     reason: &str,
-    restorable: bool,
+    restorable: Option<Option<&str>>,
     candidates: &[(DatasetId, String)],
 ) -> Option<BannerChoice> {
     let t = Tokens::get(ui.ctx());
@@ -564,8 +573,16 @@ fn banner_row(
                     .color(t.color.text_dim),
             )
             .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, reason));
-            if restorable && ui.button("Restore deleted runs").clicked() {
-                chosen = Some(BannerChoice::Restore);
+            if let Some(refusal) = restorable {
+                let restore =
+                    ui.add_enabled(refusal.is_none(), egui::Button::new("Restore deleted runs"));
+                match refusal {
+                    Some(refusal) => {
+                        let _ = restore.on_disabled_hover_text(refusal);
+                    }
+                    None if restore.clicked() => chosen = Some(BannerChoice::Restore),
+                    None => {}
+                }
             }
             match candidates {
                 [] => {}

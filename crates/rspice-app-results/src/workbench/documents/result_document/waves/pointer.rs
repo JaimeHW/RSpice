@@ -83,7 +83,10 @@ fn stepping_cursor_point(
 ) -> Option<egui::Pos2> {
     let session = &state.results.session;
     let id = session.stepping_cursor;
-    let x = session.cursors.get(id).or(session.cursors.get(id.other()))?;
+    let x = session
+        .cursors
+        .get(id)
+        .or(session.cursors.get(id.other()))?;
     let model = models
         .iter()
         .find(|model| Some(model.analysis_index) == session.cursor_strip)?;
@@ -202,7 +205,10 @@ pub(crate) fn act(state: &mut ResultsParts<'_>, action: AtPointer) {
                 return;
             };
             if state.results.session.pane_for(draft.analysis).is_none() {
-                refuse_at_pointer(state, "No view keeps this strip, so the note was not added.");
+                refuse_at_pointer(
+                    state,
+                    "No view keeps this strip, so the note was not added.",
+                );
                 return;
             }
             state.results.session.note_draft = Some(draft);

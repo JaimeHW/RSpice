@@ -151,6 +151,6 @@ pub fn edit_note(state: &mut ResultsParts<'_>, edit: NoteEdit) {
             .map_err(|error| error.to_string())
     });
     if let Err(error) = result {
-        state.prompt(format!("Could not keep the note: {error}"));
+        state.report_failure("Note not kept", error);
     }
 }
