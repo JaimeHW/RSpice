@@ -49,6 +49,10 @@ pub struct VdmosNoiseOperatingPoint {
     pub drain_current: Value,
 }
 
+/// A Xyce LEVEL=18 bulk junction as a branch: the bulk, the internal node
+/// it meets, its current, its conductance and its voltage.
+type XyceBulkBranch = (NodeId, NodeId, Value, Value, Value);
+
 /// The GMIN conductances a `.model VDMOS` card loads beside its own law, by
 /// the simulator its dialect follows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1553,7 +1557,7 @@ impl Vdmos {
         &self,
         eval_vbs: Value,
         eval_vds: Value,
-    ) -> [Option<(NodeId, NodeId, Value, Value, Value)>; 2] {
+    ) -> [Option<XyceBulkBranch>; 2] {
         if !self.xyce_level18 {
             return [None, None];
         }

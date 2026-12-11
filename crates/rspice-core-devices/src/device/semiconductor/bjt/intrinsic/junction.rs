@@ -271,7 +271,8 @@ impl Bjt {
                 }
                 let step = (peak + sum.ln() - log_limit) / (weighted / sum);
                 knee -= step;
-                if !(step.abs() > 4.0 * Value::EPSILON * knee.abs()) {
+                let tolerance = 4.0 * Value::EPSILON * knee.abs();
+                if step.abs().partial_cmp(&tolerance) != Some(std::cmp::Ordering::Greater) {
                     break;
                 }
             }
