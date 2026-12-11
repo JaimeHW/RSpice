@@ -690,7 +690,9 @@ fn pss_small_control_voltage_precision_in_wasm() {
 fn pss_nonlinear_descriptor_in_wasm() {
     use rspice_core::abort_signal::NoAbort;
     use rspice_core::analysis::PssConfig;
-    let nvt = 300.15 * 1.38064852e-23 / 1.6021766208e-19;
+    // B1 cancels R1 and D1 exactly only with the thermal voltage the diode
+    // reads: the default dialect's, QSPICE's CODATA 2018 pair.
+    let nvt = 300.15 * 1.380649e-23 / 1.602176634e-19;
     let voltage = "(0.4+0.05*sin(2*pi*time))";
     let deck=rspice_core::Netlist::parse(&format!("Implicit diode in WASM\nB1 0 in I={voltage}/100+1e-12*(exp({voltage}/{nvt:.17e})-1)\nR1 in 0 100\nD1 in 0 DM\n.model DM D(IS=1e-12)\nE1 out 0 in 0 2\nCout out 0 1u\n.end\n")).unwrap();
     let mut config = rspice_core::engine::SimulationConfig::default();
@@ -2032,7 +2034,9 @@ fn legacy_bsim_body_laws_in_wasm() {
         ..Default::default()
     });
     let abort = rspice_core::abort_signal::NoAbort;
-    let vt = 300.15 * 1.380649e-23 / 1.602176634e-19;
+    // ngspice-46's CONSTvt0, from its CODATA 2014 pair: L4 NMOS, AD=2e-12,
+    // JS=1e4, VBS=-0.2 draws I(VD) = -1.546496359873531e-7 A there.
+    let vt = 300.15 * 1.38064852e-23 / 1.6021766208e-19;
     for level in [4, 5] {
         for temperature in [27, 85] {
             for (kind, p) in [("NMOS", 1.0), ("PMOS", -1.0)] {
@@ -2079,7 +2083,9 @@ fn one_sided_mos_area_uses_is_for_both_junctions_in_wasm() {
         ..Default::default()
     });
     let abort = rspice_core::abort_signal::NoAbort;
-    let vt = 300.15 * 1.380649e-23 / 1.602176634e-19;
+    // ngspice-46's CODATA 2014 pair: L1 NMOS, M=2.5, IS=1n, VBS=0.2 draws
+    // I(VD) = 5.7006420069542887e-6 A there.
+    let vt = 300.15 * 1.38064852e-23 / 1.6021766208e-19;
     for level in [1, 2, 3, 6, 9] {
         for (kind, p) in [("NMOS", 1.0), ("PMOS", -1.0)] {
             for area in ["AD=2p", "AS=3p"] {
