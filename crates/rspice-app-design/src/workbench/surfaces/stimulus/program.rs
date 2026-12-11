@@ -748,21 +748,27 @@ fn bias_column(
     }
     // One column whatever the width: fields side by side would be read as one
     // pair, and they are separate layers of a source.
+    let distortion = fields_of(sheet, &DISTORTION_FIELDS);
+    let open = !distortion.is_empty() && more_is_open(ui, stage);
+    let [dc_layout, ac_layout, tones_layout] = bias_layouts(
+        ui,
+        stage,
+        [&dc, &ac, shown_tones(&distortion, open)],
+        ui.available_width(),
+    );
     if !dc.is_empty() {
         section_header(ui, &messages.text(MessageId::StimulusDcColumn), None);
         ui.add_space(HEAD_GAP);
-        field_grid_of(ui, cx, stage, &dc, 1, actions);
+        lay_grid(ui, cx, stage, &dc, &dc_layout, actions);
     }
     if !ac.is_empty() {
         section_header(ui, &messages.text(MessageId::StimulusAcColumn), None);
         ui.add_space(HEAD_GAP);
-        field_grid_of(ui, cx, stage, &ac, 1, actions);
+        lay_grid(ui, cx, stage, &ac, &ac_layout, actions);
     }
-    let distortion = fields_of(sheet, &DISTORTION_FIELDS);
     if distortion.is_empty() {
         return;
     }
-    let open = more_is_open(ui, stage);
     let response = more_fold(
         ui,
         &messages.text(MessageId::StimulusMore),
@@ -774,8 +780,39 @@ fn bias_column(
     }
     if open {
         ui.add_space(HEAD_GAP);
-        field_grid_of(ui, cx, stage, &distortion, 1, actions);
+        lay_grid(ui, cx, stage, &distortion, &tones_layout, actions);
     }
+}
+
+/// The distortion tones while "More" shows them, and nothing while it is
+/// folded.
+fn shown_tones<'a, 'b>(
+    distortion: &'a [&'b PropertyDefinition],
+    open: bool,
+) -> &'a [&'b PropertyDefinition] {
+    if open { distortion } else { &[] }
+}
+
+/// The bias column's grids, laid out as one column cut at its heads: the same
+/// label column, trail and spelling, so the operating point's value stands
+/// over the small-signal values, and the distortion tones under both while
+/// "More" shows them. Folded, the tones lend their names to nothing: names
+/// that long would strand the values above them half a column from their
+/// labels.
+fn bias_layouts(
+    ui: &Ui,
+    stage: &Stage,
+    shown: [&[&PropertyDefinition]; 3],
+    width: f32,
+) -> [GridLayout; 3] {
+    let all: Vec<&PropertyDefinition> = shown
+        .iter()
+        .flat_map(|fields| fields.iter().copied())
+        .collect();
+    let width = (width - END_INSET).max(0.0);
+    let trail = trail_width(ui, stage, &all);
+    let shape = grid_shape(ui, &all, width, 1, trail);
+    shown.map(|fields| GridLayout::shaped(ui, stage, fields, width, (shape, trail)))
 }
 
 /// A "More" fold: its band across the whole column, its words clear of the
@@ -832,27 +869,25 @@ fn bias_height(
                 width,
             );
     }
-    let grid = |fields: &[&PropertyDefinition]| {
+    let distortion = fields_of(sheet, &DISTORTION_FIELDS);
+    let open = !distortion.is_empty() && more_is_open(ui, stage);
+    let [dc_layout, ac_layout, tones_layout] =
+        bias_layouts(ui, stage, [&dc, &ac, shown_tones(&distortion, open)], width);
+    let grid = |fields: &[&PropertyDefinition], layout: &GridLayout| {
         if fields.is_empty() {
             0.0
         } else {
-            PANEL_SECTION_H + HEAD_GAP + single_column_height(ui, stage, fields, width)
+            PANEL_SECTION_H + HEAD_GAP + layout.height()
         }
     };
-    let distortion = fields_of(sheet, &DISTORTION_FIELDS);
     let more = if distortion.is_empty() {
         0.0
-    } else if more_is_open(ui, stage) {
-        PANEL_SECTION_H + HEAD_GAP + single_column_height(ui, stage, &distortion, width)
+    } else if open {
+        PANEL_SECTION_H + HEAD_GAP + tones_layout.height()
     } else {
         PANEL_SECTION_H
     };
-    grid(&dc) + grid(&ac) + more
-}
-
-/// How tall a one-column grid of `fields` is in `width`.
-fn single_column_height(ui: &Ui, stage: &Stage, fields: &[&PropertyDefinition], width: f32) -> f32 {
-    GridLayout::of(ui, stage, fields, width, 1).height()
+    grid(&dc, &dc_layout) + grid(&ac, &ac_layout) + more
 }
 
 /// What [`shape_column`] will take.
