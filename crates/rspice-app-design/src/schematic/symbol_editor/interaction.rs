@@ -342,8 +342,10 @@ pub fn apply_canvas_request(
     if outcome.edit_denied {
         state.deny_read_only_edit();
     }
+    // A tool's refusal depends on where it was used: it is said beside the
+    // pointer as well as on the status line.
     if let Some(refusal) = outcome.refusal {
-        state.prompt(refusal);
+        state.refuse_at_pointer(refusal);
     }
     if let Some(before) = outcome.undo_before {
         // A new gesture: whatever an earlier one held open is over.

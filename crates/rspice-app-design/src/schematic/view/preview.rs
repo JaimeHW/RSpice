@@ -91,9 +91,10 @@ pub(super) fn draw_interaction_previews(
     );
     preview::draw_selection_rect(painter, &view, viewport);
     super::zoom_box::paint_zoom_box(painter, state.model, viewport);
-    super::difference_probe::paint(painter, viewport);
+    super::difference_probe::paint(painter, response, state, viewport, symbol_context);
     super::interaction::paint_probe_tag(painter, response, state, viewport, symbol_context);
     draw_placement_badge(painter, response, &state.facts());
+    super::say_pointer_refusal(painter, &mut state.design.pointer_refusal);
 }
 
 /// Show the next sequenced placement and the model's current refusal, if any.

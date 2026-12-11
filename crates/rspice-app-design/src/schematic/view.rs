@@ -62,6 +62,24 @@ use rspice_schematic_editor::view::{
     drawing, navigation, viewport,
 };
 
+/// The id the schematic and symbol canvases keep a refusal at the pointer
+/// under: one canvas is in front at a time.
+fn pointer_refusal_id() -> egui::Id {
+    egui::Id::new("rspice.design.pointer-refusal")
+}
+
+/// Say the refusal a click or a key raised since the canvas last drew,
+/// `pending`, beside the pointer, and keep saying it inside `painter`'s clip
+/// until the reader moves on. A refusal raised with the pointer elsewhere,
+/// over the inspector say, is not painted on the canvas.
+pub(crate) fn say_pointer_refusal(painter: &egui::Painter, pending: &mut Option<String>) {
+    let ctx = painter.ctx();
+    if let Some(reason) = pending.take() {
+        rspice_ui_kit::widgets::PointerRefusal::raise_at_pointer(ctx, pointer_refusal_id(), reason);
+    }
+    rspice_ui_kit::widgets::PointerRefusal::show(painter, pointer_refusal_id());
+}
+
 use self::coordinates::viewport_from_camera;
 use self::interaction::handle_tool_interactions;
 pub use self::interaction::{highlight_selected_net, selected_net};

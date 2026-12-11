@@ -178,6 +178,10 @@ pub fn show(
                 ),
             }
             paint_zoom_box(ui, &canvas.design.symbol.editor, viewport);
+            crate::schematic::view::say_pointer_refusal(
+                &ui.painter_at(rect),
+                &mut canvas.design.pointer_refusal,
+            );
             // The canvas takes keyboard focus on every press for its shortcuts, so
             // only focus that Tab moved here shows the ring: a press never frames
             // the drawing. Painted after the artwork so the ring is not drawn over.

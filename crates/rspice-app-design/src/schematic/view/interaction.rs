@@ -587,7 +587,9 @@ fn report_bus_candidate_error(state: &mut CanvasParts<'_>, error: BusTapCandidat
 }
 
 fn report_unrepresentable_conductor_attachment(state: &mut CanvasParts<'_>) {
-    state.prompt("No schematic point can be attached to that conductor; the wire was not started.");
+    state.refuse_at_pointer(
+        "No schematic point can be attached to that conductor; the wire was not started.",
+    );
 }
 
 /// A Label or Off-sheet connector click at `anchor`. A label is always on a
@@ -1284,12 +1286,18 @@ fn on_one_net(state: &CanvasParts<'_>, point: Point) -> String {
 }
 
 pub(super) fn handle_junction_click(state: &mut CanvasParts<'_>, requested: Point) {
-    let message = match commit_explicit_junction(state, requested) {
+    // What a click did goes to the status line; why it did nothing is said
+    // beside the pointer as well, where the red ring stands.
+    let refusal = match commit_explicit_junction(state, requested) {
         JunctionPlacementOutcome::Placed(point) => {
-            format!("Added a junction{}.", on_one_net(state, point))
+            let done = format!("Added a junction{}.", on_one_net(state, point));
+            state.prompt(done);
+            return;
         }
         JunctionPlacementOutcome::Removed(point) => {
-            format!("Removed the junction{}.", on_one_net(state, point))
+            let done = format!("Removed the junction{}.", on_one_net(state, point));
+            state.prompt(done);
+            return;
         }
         JunctionPlacementOutcome::Required(point) => format!(
             "The junction{} stays: three or more conductors meet there.",
@@ -1302,7 +1310,7 @@ pub(super) fn handle_junction_click(state: &mut CanvasParts<'_>, requested: Poin
             "No junction: a wire joins a bus through a bus tap.".to_owned()
         }
     };
-    state.prompt(message);
+    state.refuse_at_pointer(refusal);
 }
 
 fn handle_select_click(
@@ -2185,7 +2193,15 @@ pub(crate) fn ensure_retained_probe_visible_with_feedback(
 
 fn report_probe_outcome(state: &mut CanvasParts<'_>, display: &str, outcome: ProbeSignalOutcome) {
     let stale = shown_run_is_stale(state.model);
-    state.prompt(match outcome {
+    // What plots nothing is said beside the pointer as well: a probe click
+    // depends on where it lands, so no control greys for it.
+    let refused = matches!(
+        outcome,
+        ProbeSignalOutcome::GroundReference
+            | ProbeSignalOutcome::NotInLastRun
+            | ProbeSignalOutcome::Rejected { .. }
+    );
+    let said = match outcome {
         // The results workspace says what it did when it plots.
         ProbeSignalOutcome::PlotRequested => return,
         ProbeSignalOutcome::GroundReference => "Node 0 is the 0 V reference.".to_owned(),
@@ -2211,7 +2227,12 @@ fn report_probe_outcome(state: &mut CanvasParts<'_>, display: &str, outcome: Pro
             "{display} is not in the last run, and a read-only view cannot add it to the test."
         ),
         ProbeSignalOutcome::Rejected { reason } => format!("{display} not saved: {reason}."),
-    });
+    };
+    if refused {
+        state.refuse_at_pointer(said);
+    } else {
+        state.prompt(said);
+    }
 }
 
 fn probe_edit_identity_is_current(state: &CanvasParts<'_>) -> Result<(), String> {
@@ -2969,19 +2990,66 @@ fn power_probe_at(
 /// voltage between two nets. It reads what the run holds and writes nothing.
 fn probe_power(state: &mut CanvasParts<'_>, place: Point, symbol_context: &SchematicSymbolContext) {
     match power_probe_at(state, place, symbol_context) {
-        None => state.prompt(
+        None => state.refuse_at_pointer(
             "No power there: Alt-click the body of a part with two terminals, such as a resistor or a source.",
         ),
-        Some(Err(reason)) => state.prompt(reason),
+        Some(Err(reason)) => state.refuse_at_pointer(reason),
         Some(Ok((_, expression))) => match shown_analysis(state.model) {
             Some(analysis) => state.workbench.outbox.push(PlotProbedDifference {
                 on: DifferencePlot::Analysis(analysis),
                 expression,
                 saved: Vec::new(),
             }),
-            None => state.prompt("Nothing plotted: run the test first, then Alt-click a part for its power."),
+            None => state.refuse_at_pointer(
+                "Nothing plotted: run the test first, then Alt-click a part for its power.",
+            ),
         },
     }
+}
+
+/// The two ends of a two-net probe from `plus_at` to `minus_at`, each net
+/// spelled as the run names it, or why letting go there probes nothing.
+fn difference_ends(
+    state: &CanvasParts<'_>,
+    plus_at: Point,
+    minus_at: Point,
+    symbol_context: &SchematicSymbolContext,
+) -> Result<(OccurrenceProbeSpelling, OccurrenceProbeSpelling), String> {
+    let net_at = |at: Point| probe_voltage_at(state, at, symbol_context);
+    let (Some(plus_net), Some(minus_net)) = (net_at(plus_at), net_at(minus_at)) else {
+        return Err("Nothing probed: a two-net probe goes from one wire to another.".to_owned());
+    };
+    if plus_net.eq_ignore_ascii_case(&minus_net) {
+        return Err(format!(
+            "Both ends are on {plus_net}: end the drag on another net to probe the voltage between them."
+        ));
+    }
+    let spelled = |net: &str| probe_spelling_for(state.model, net, &format!("V({net})"));
+    match (spelled(&plus_net), spelled(&minus_net)) {
+        (Ok(plus), Ok(minus)) => Ok((plus, minus)),
+        (Err(reason), _) | (_, Err(reason)) => Err(format!("Nothing probed: {reason}.")),
+    }
+}
+
+/// What a two-net probe dragged from `plus_at` to `minus_at` reads, as the
+/// drag says it before the release: the voltage between the two nets, or
+/// why letting go there probes nothing.
+pub(super) fn difference_probe_readout(
+    state: &CanvasParts<'_>,
+    plus_at: Point,
+    minus_at: Point,
+    symbol_context: &SchematicSymbolContext,
+) -> Result<String, String> {
+    let (plus, minus) = difference_ends(state, plus_at, minus_at, symbol_context)?;
+    let ground =
+        |spelling: &OccurrenceProbeSpelling| is_ground_voltage_expression(spelling.engine());
+    Ok(if ground(&minus) {
+        plus.display().to_owned()
+    } else if ground(&plus) {
+        format!("\u{2212}{}", minus.display())
+    } else {
+        format!("{} \u{2212} {}", plus.display(), minus.display())
+    })
 }
 
 /// A two-net probe from `plus` to `minus`: the voltage between the nets
@@ -3012,25 +3080,10 @@ fn probe_difference_steps(
 ) -> Option<Vec<u64>> {
     use crate::state::DifferenceEnd;
 
-    let net_at = |state: &CanvasParts<'_>, at: Point| probe_voltage_at(state, at, symbol_context);
-    let (Some(plus_net), Some(minus_net)) = (net_at(state, plus_at), net_at(state, minus_at))
-    else {
-        state.prompt("Nothing probed: a two-net probe goes from one wire to another.");
-        return None;
-    };
-    if plus_net.eq_ignore_ascii_case(&minus_net) {
-        state.prompt(format!(
-            "Both ends are on {plus_net}: end the drag on another net to probe the voltage between them."
-        ));
-        return None;
-    }
-    let spelled = |state: &CanvasParts<'_>, net: &str| {
-        probe_spelling_for(state.model, net, &format!("V({net})"))
-    };
-    let (plus, minus) = match (spelled(state, &plus_net), spelled(state, &minus_net)) {
-        (Ok(plus), Ok(minus)) => (plus, minus),
-        (Err(reason), _) | (_, Err(reason)) => {
-            state.prompt(format!("Nothing probed: {reason}."));
+    let (plus, minus) = match difference_ends(state, plus_at, minus_at, symbol_context) {
+        Ok(ends) => ends,
+        Err(refusal) => {
+            state.refuse_at_pointer(refusal);
             return None;
         }
     };
@@ -3082,7 +3135,7 @@ fn probe_difference_steps(
         .map(|trace| trace.as_ref().map(|trace| trace.analysis_key()));
     let held = match held {
         [Some(plus_on), Some(minus_on)] if plus_on != minus_on => {
-            state.prompt(format!(
+            state.refuse_at_pointer(format!(
                 "{expression} is not plotted: {} and {} are in different analyses of the run.",
                 plus.display(),
                 minus.display()
@@ -3107,11 +3160,11 @@ fn probe_difference_steps(
                 saved: Vec::new(),
             }),
             None if stale => {
-                state.prompt(format!("{expression} is not plotted: {STALE_RUN}."));
+                state.refuse_at_pointer(format!("{expression} is not plotted: {STALE_RUN}."));
                 return None;
             }
             None => {
-                state.prompt(format!(
+                state.refuse_at_pointer(format!(
                     "{expression} is not plotted: the last run does not hold {}.",
                     missing
                         .iter()
@@ -3129,7 +3182,7 @@ fn probe_difference_steps(
         None => match state.model.sim_setup.stable_analysis_plan() {
             Ok(plan) => DifferencePlot::NextRunOf(plan.id()),
             Err(reason) => {
-                state.prompt(format!("{expression} is not plotted: {reason}"));
+                state.refuse_at_pointer(format!("{expression} is not plotted: {reason}"));
                 return None;
             }
         },
@@ -3156,7 +3209,7 @@ fn probe_difference_steps(
         match ensure_plan_probe_output(state, spelling, SavedOutputOrigin::SchematicProbe) {
             Ok(_) => saved.push(spelling.display().to_owned()),
             Err(reason) => {
-                state.prompt(format!("{expression} is not plotted: {reason}"));
+                state.refuse_at_pointer(format!("{expression} is not plotted: {reason}"));
                 return None;
             }
         }
@@ -3332,14 +3385,14 @@ fn probe_subject_steps(
     plot: ProbePlot,
 ) {
     if let Some(reason) = outside_the_simulated_design(state.model) {
-        state.prompt(format!("Nothing probed: {reason}."));
+        state.refuse_at_pointer(format!("Nothing probed: {reason}."));
         return;
     }
     // A read-only view writes neither its drawing nor the plan: a probe there
     // plots what the last run holds and keeps no marker.
     let read_only = state.schematic_edit_read_only();
     if !read_only && let Err(reason) = probe_edit_identity_is_current(state) {
-        state.prompt(format!("Probe not placed: {reason}"));
+        state.refuse_at_pointer(format!("Probe not placed: {reason}"));
         return;
     }
     let request = probe_request(read_only);
@@ -3370,7 +3423,7 @@ fn probe_subject_steps(
                 "Probe: {what} at {:?} has no unambiguous live or retained net identity",
                 grid_pos
             );
-            state.prompt(format!(
+            state.refuse_at_pointer(format!(
                 "Nothing probed: this {what} does not resolve to one net."
             ));
         }
@@ -3378,7 +3431,7 @@ fn probe_subject_steps(
         // A probe is always on a signal: a click on the bare sheet places
         // nothing, and the status line says what to click.
         let Some(ProbeSubject::Part(comp_id)) = subject else {
-            state.prompt("Nothing probed: click a wire, a pin or a part to probe it.");
+            state.refuse_at_pointer("Nothing probed: click a wire, a pin or a part to probe it.");
             return;
         };
         handle_component_probe(state, comp_id, grid_pos, symbol_context, read_only, plot);
@@ -3660,7 +3713,7 @@ fn handle_component_probe(
         let on_pin = exact_pin(component, grid_pos, symbol_context).is_some();
         let Some(probe) = component_probe_expression(state, comp_id, grid_pos, symbol_context)
         else {
-            state.prompt(if on_pin {
+            state.refuse_at_pointer(if on_pin {
                 format!(
                     "{comp_name} reports no current at this pin: probe its wire, or right-click the pin and choose Probe voltage."
                 )

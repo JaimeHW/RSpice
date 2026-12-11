@@ -1198,12 +1198,13 @@ impl CommandSet for DesignCommand {
                 );
             }
             // The handle under the pointer follows it until a click.
+            // Said beside the pointer too: the handle is the one under it.
             Self::StretchSelection if routed::symbol_editor(cx.wb.workspace, cx.model) => {
                 if !arm_stretch(&mut cx.state.symbol.editor) {
-                    cx.wb.prompt(
-                        "Stretch takes hold of the handle under the pointer: point at a handle \
-                         of a selected shape first.",
-                    );
+                    let refusal = "Stretch takes hold of the handle under the pointer: point at a \
+                                   handle of a selected shape first.";
+                    cx.wb.prompt(refusal);
+                    cx.state.pointer_refusal = Some(refusal.to_owned());
                 }
             }
             Self::StretchSelection => {

@@ -156,6 +156,9 @@ pub struct DesignState {
     /// Select tool, reported each frame the canvas renders. With nothing
     /// selected, Move, Stretch, Rotate, Mirror and Delete act on it.
     pub canvas_hover_target: Option<rspice_schematic_editor::view::pointer_target::PointerTarget>,
+    /// Why a click or a key on the schematic or symbol canvas did nothing,
+    /// waiting to be said beside the pointer the next time the canvas draws.
+    pub pointer_refusal: Option<String>,
     /// The height the armed tool's options strip takes from the top of the
     /// canvas this frame, none without one. The canvas counts the band as its
     /// own, since the strip holds the drawing still for it.

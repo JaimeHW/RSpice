@@ -457,6 +457,15 @@ impl CanvasParts<'_> {
         self.workbench.prompt(text);
     }
 
+    /// Why a click or a key at the pointer did nothing: said on the status
+    /// bar, and beside the pointer the next time the canvas draws, while the
+    /// pointer is still over it.
+    pub(crate) fn refuse_at_pointer(&mut self, reason: impl Into<String>) {
+        let reason = reason.into();
+        self.workbench.prompt(reason.clone());
+        self.design.pointer_refusal = Some(reason);
+    }
+
     pub(crate) fn schematic_edit_read_only(&self) -> bool {
         self.model.schematic_edit_read_only()
     }
