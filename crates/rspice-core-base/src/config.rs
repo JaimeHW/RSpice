@@ -606,6 +606,21 @@ impl SpiceDialect {
         }
     }
 
+    /// The pair a Verilog-A model's `$vt` reads under this dialect, which is
+    /// the pair the dialect's simulator compiles Verilog-A with: CODATA 2018
+    /// for the best-available dialect, as its native devices read; Xyce's
+    /// own pair for Xyce, whose ADMS models read `CONSTKoverQ`; and for
+    /// ngspice, which runs Verilog-A as OSDI models OpenVAF compiled,
+    /// OpenVAF's CODATA 2010 pair rather than ngspice's native one.
+    #[must_use]
+    pub const fn verilog_a_physical_constants(self) -> crate::constants::PhysicalConstants {
+        match self {
+            Self::BestAvailable => crate::constants::PhysicalConstants::CODATA_2018,
+            Self::Ngspice => crate::constants::PhysicalConstants::OPENVAF,
+            Self::Xyce => crate::constants::PhysicalConstants::XYCE_7_10,
+        }
+    }
+
     /// Default evaluator for `NJF`/`PJF LEVEL=2` under this dialect.
     pub fn default_jfet_level2_model(self) -> JfetLevel2Model {
         match self {
@@ -1498,6 +1513,26 @@ mod dialect_constants_tests {
         );
         assert_eq!(
             SpiceDialect::Xyce.physical_constants(),
+            PhysicalConstants::XYCE_7_10
+        );
+    }
+
+    /// A Verilog-A `$vt` reads the pair its dialect's simulator compiles
+    /// Verilog-A with: OpenVAF's for ngspice, not ngspice's native pair.
+    #[test]
+    fn each_dialect_gives_verilog_a_its_simulators_pair() {
+        assert_eq!(
+            SpiceDialect::BestAvailable.verilog_a_physical_constants(),
+            PhysicalConstants::CODATA_2018
+        );
+        let openvaf = SpiceDialect::Ngspice.verilog_a_physical_constants();
+        assert_eq!(openvaf, PhysicalConstants::OPENVAF);
+        assert_eq!(
+            (openvaf.boltzmann, openvaf.electron_charge),
+            (1.3806488e-23, 1.602176565e-19)
+        );
+        assert_eq!(
+            SpiceDialect::Xyce.verilog_a_physical_constants(),
             PhysicalConstants::XYCE_7_10
         );
     }

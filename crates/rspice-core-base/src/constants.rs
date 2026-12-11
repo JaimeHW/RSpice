@@ -211,6 +211,11 @@ impl PhysicalConstants {
     /// `CONSTQ`).
     pub const XYCE_7_10: Self = Self::pair(1.3806226e-23, 1.6021918e-19);
 
+    /// The CODATA 2010 pair OpenVAF compiles `$vt` with (`KB` and `Q` in
+    /// `hir_lower/src/expr.rs`, OpenVAF and OpenVAF-Reloaded alike), so the
+    /// pair an ngspice OSDI model's `$vt` reads.
+    pub const OPENVAF: Self = Self::pair(1.3806488e-23, 1.602176565e-19);
+
     /// The pair `vbic_1p3.va` defines for itself, which ngspice's
     /// `vbictemp.c` and Xyce's generated VBIC 1.3 read alike.
     #[doc(hidden)]
