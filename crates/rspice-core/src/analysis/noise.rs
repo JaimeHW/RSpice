@@ -21,7 +21,6 @@
 
 pub use crate::constants::PhysicalConstants;
 pub(crate) mod correlated;
-use crate::constants::{K_BOLTZMANN, Q_ELECTRON};
 use crate::{Complex64, Value};
 pub use correlated::{Bsim4CorrelatedNoiseSample, Bsim4CorrelatedNoiseWaveform};
 
@@ -81,8 +80,19 @@ pub struct Bsim4FlickerNoise {
 }
 
 impl Bsim4FlickerNoise {
-    /// Evaluate b4noi.c's physical BSIM4 1/f channel-current PSD.
-    pub fn spectral_density(&self, frequency: Value, temperature: Value) -> Value {
+    /// Evaluate b4noi.c's physical BSIM4 1/f channel-current PSD with the
+    /// dialect's Boltzmann constant and electron charge.
+    pub fn spectral_density(
+        &self,
+        frequency: Value,
+        temperature: Value,
+        constants: PhysicalConstants,
+    ) -> Value {
+        let PhysicalConstants {
+            boltzmann,
+            electron_charge,
+            ..
+        } = constants;
         if frequency <= 0.0
             || self.cd == 0.0
             || self.leff <= 0.0
@@ -112,8 +122,9 @@ impl Bsim4FlickerNoise {
             return 0.0;
         }
 
-        let n0 = self.coxe * self.vgsteff / Q_ELECTRON;
-        let nl = self.coxe * self.vgsteff * (1.0 - self.ab_ov_vgst2vtm * self.vdseff) / Q_ELECTRON;
+        let n0 = self.coxe * self.vgsteff / electron_charge;
+        let nl =
+            self.coxe * self.vgsteff * (1.0 - self.ab_ov_vgst2vtm * self.vdseff) / electron_charge;
         let n0_star = (n0 + self.nstar).max(BSIM4_MIN_LOG_ARG);
         let nl_star = (nl + self.nstar).max(BSIM4_MIN_LOG_ARG);
         let t3 = self.oxide_trap_density_a * (n0_star / nl_star).max(BSIM4_MIN_LOG_ARG).ln();
@@ -122,7 +133,7 @@ impl Bsim4FlickerNoise {
 
         let denom_ssi = 1.0e10 * eff_freq * self.abulk * self.coxe * leff_sq;
         let term_ssi = if denom_ssi > 0.0 {
-            Q_ELECTRON * Q_ELECTRON * K_BOLTZMANN * cd * temperature * self.ueff / denom_ssi
+            electron_charge * electron_charge * boltzmann * cd * temperature * self.ueff / denom_ssi
                 * (t3 + t4 + t5)
         } else {
             0.0
@@ -134,7 +145,7 @@ impl Bsim4FlickerNoise {
         let t9 = nl_star * nl_star;
         let denom_clm = 1.0e10 * eff_freq * leff_sq * self.weff * self.nf;
         let clm = if denom_clm > 0.0 && t9 > 0.0 {
-            K_BOLTZMANN * temperature * cd * cd / denom_clm * del_clm * t8 / t9
+            boltzmann * temperature * cd * cd / denom_clm * del_clm * t8 / t9
         } else {
             0.0
         };
@@ -143,7 +154,7 @@ impl Bsim4FlickerNoise {
         let denom_swi =
             self.weff * self.nf * self.leff * eff_freq * 1.0e10 * self.nstar * self.nstar;
         let swi = if denom_swi > 0.0 {
-            self.oxide_trap_density_a * K_BOLTZMANN * temperature / denom_swi * cd * cd
+            self.oxide_trap_density_a * boltzmann * temperature / denom_swi * cd * cd
         } else {
             0.0
         };
@@ -182,8 +193,15 @@ pub struct Bsim3FlickerNoise {
 }
 
 impl Bsim3FlickerNoise {
-    /// Evaluate b3noi.c's strong-inversion BSIM3 1/f channel-current PSD.
-    pub fn spectral_density(&self, frequency: Value, temperature: Value) -> Value {
+    /// Evaluate b3noi.c's strong-inversion BSIM3 1/f channel-current PSD with
+    /// the dialect's electron charge. Its k/q of 8.62e-5 belongs to the model.
+    pub fn spectral_density(
+        &self,
+        frequency: Value,
+        temperature: Value,
+        constants: PhysicalConstants,
+    ) -> Value {
+        let electron_charge = constants.electron_charge;
         if frequency <= 0.0
             || self.cd == 0.0
             || self.leff <= 0.0
@@ -211,8 +229,9 @@ impl Bsim3FlickerNoise {
             return 0.0;
         }
 
-        let n0 = self.cox * self.vgsteff / Q_ELECTRON;
-        let nl = self.cox * self.vgsteff * (1.0 - self.ab_ov_vgst2vtm * self.vdseff) / Q_ELECTRON;
+        let n0 = self.cox * self.vgsteff / electron_charge;
+        let nl =
+            self.cox * self.vgsteff * (1.0 - self.ab_ov_vgst2vtm * self.vdseff) / electron_charge;
         let n0_star = n0 + 2.0e14;
         let nl_star = nl + 2.0e14;
         let ratio = if nl_star != 0.0 {
@@ -226,7 +245,8 @@ impl Bsim3FlickerNoise {
 
         let denom_ssi = 1.0e8 * eff_freq * self.abulk * self.cox * leff_sq;
         let term_ssi = if denom_ssi > 0.0 {
-            Q_ELECTRON * Q_ELECTRON * BSIM3_K_OVER_Q * cd * temperature * self.ueff / denom_ssi
+            electron_charge * electron_charge * BSIM3_K_OVER_Q * cd * temperature * self.ueff
+                / denom_ssi
                 * (t3 + t4 + t5)
         } else {
             0.0
@@ -1045,12 +1065,16 @@ impl NoiseSource {
             NoiseSourceType::Bsim4Flicker => self
                 .bsim4_flicker
                 .as_ref()
-                .map(|model| model.spectral_density(frequency, temperature))
+                .map(|model| {
+                    model.spectral_density(frequency, temperature, self.physical_constants)
+                })
                 .unwrap_or(Value::NAN),
             NoiseSourceType::Bsim3Flicker => self
                 .bsim3_flicker
                 .as_ref()
-                .map(|model| model.spectral_density(frequency, temperature))
+                .map(|model| {
+                    model.spectral_density(frequency, temperature, self.physical_constants)
+                })
                 .unwrap_or(Value::NAN),
             NoiseSourceType::Bsim4CorrelatedThermal => 0.0,
             NoiseSourceType::Spectral => self
