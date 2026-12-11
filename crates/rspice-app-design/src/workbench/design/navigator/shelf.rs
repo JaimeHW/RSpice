@@ -1417,20 +1417,39 @@ pub fn arm_supply(
     finish_shelf_placement(wb, ctx);
 }
 
+/// Why the rail `entry` cannot be placed on this drawing: its name breaks
+/// the drawing's naming rule, as a typed one would.
+fn supply_refusal(model: &Model, entry: &SupplyPaletteEntry) -> Option<String> {
+    let policy = model.schematic.document().document_policy.net_naming;
+    crate::state::NetLabel::validate_name(entry.name, policy)
+        .err()
+        .map(|reason| format!("{}: net name: {reason}.", entry.name))
+}
+
 fn supply_row(
     ui: &mut Ui,
     model: &mut Model,
     entry: &'static SupplyPaletteEntry,
     level: usize,
 ) -> Option<ShelfArm> {
-    let response = shelf_part_row(
-        ui,
-        supply_shelf_glyph(entry),
-        entry.name,
-        armed_supply(model) == Some(entry),
-        None,
-        level,
-    );
+    let refusal = supply_refusal(model, entry);
+    let response = ui
+        .add_enabled_ui(refusal.is_none(), |ui| {
+            shelf_part_row(
+                ui,
+                supply_shelf_glyph(entry),
+                entry.name,
+                armed_supply(model) == Some(entry),
+                None,
+                level,
+            )
+        })
+        .inner;
+    // A rail the drawing's naming rule refuses is greyed, saying why.
+    if let Some(reason) = refusal {
+        response.on_disabled_hover_text(reason);
+        return None;
+    }
     let arm = ShelfArm::Supply(entry);
     if let Some(payload) = shelf_drag_payload(&arm) {
         carry_to_canvas(&response, payload);
@@ -1505,22 +1524,32 @@ fn stimulus_library_section(ui: &mut Ui, model: &mut Model) -> Option<String> {
     }
 
     let mut armed = None;
+    let refusal = crate::workbench::app::actions::stimulus_placement::placement_refusal(model);
     for row in &rows {
-        let response = shelf_part_row(
-            ui,
-            ShelfGlyph::Source,
-            &row.name,
-            model
-                .schematic
-                .session
-                .editor
-                .pending_stimulus
-                .as_ref()
-                .is_some_and(|held| held.definition().eq_ignore_ascii_case(&row.name)),
-            Some(&row.meta),
-            2,
-        )
-        .on_hover_text(&row.hover);
+        let response = ui
+            .add_enabled_ui(refusal.is_none(), |ui| {
+                shelf_part_row(
+                    ui,
+                    ShelfGlyph::Source,
+                    &row.name,
+                    model
+                        .schematic
+                        .session
+                        .editor
+                        .pending_stimulus
+                        .as_ref()
+                        .is_some_and(|held| held.definition().eq_ignore_ascii_case(&row.name)),
+                    Some(&row.meta),
+                    2,
+                )
+            })
+            .inner;
+        // Greyed, saying why, where no source can be placed.
+        if let Some(refusal) = refusal {
+            response.on_disabled_hover_text(stimulus_placement_refusal(&row.name, refusal));
+            continue;
+        }
+        let response = response.on_hover_text(&row.hover);
         carry_to_canvas(
             &response,
             SchematicShelfDragPayload::stimulus(row.placement.clone()),
@@ -1575,6 +1604,12 @@ fn stimulus_library_rows(model: &Model) -> Vec<StimulusShelfRow> {
             }
         })
         .collect()
+}
+
+/// Why the stimulus `name` cannot be placed, in the sentence its click
+/// would answer with.
+fn stimulus_placement_refusal(name: &str, refusal: &str) -> String {
+    format!("'{name}' cannot be placed: {refusal}.")
 }
 
 /// Arm one definition from the shelf; a refusal answers on the status bar.
@@ -2122,7 +2157,14 @@ pub fn shelf_hits(
         if let Some(rank) = rank
             && let Some(row) = resolve_shelf_entry(model, library_parts, cells, &entry)
         {
-            hits.push(ShelfHit::of(rank, row));
+            let refusal = match row.arm {
+                ShelfArm::Supply(supply) => supply_refusal(model, supply),
+                _ => None,
+            };
+            hits.push(ShelfHit {
+                refusal,
+                ..ShelfHit::of(rank, row)
+            });
         }
     };
     for row in ComponentCategory::ALL.into_iter().flat_map(palette_rows) {
@@ -2200,6 +2242,8 @@ pub fn shelf_hits(
         .pending_stimulus
         .as_ref()
         .map(|held| held.definition().to_owned());
+    let placement_refusal =
+        crate::workbench::app::actions::stimulus_placement::placement_refusal(model);
     for row in stimulus_library_rows(model) {
         let keywords = row.keywords.iter().map(String::as_str).collect::<Vec<_>>();
         let Some(rank) = query.rank(&ShelfTerms {
@@ -2209,6 +2253,8 @@ pub fn shelf_hits(
         }) else {
             continue;
         };
+        let refusal =
+            placement_refusal.map(|refusal| stimulus_placement_refusal(&row.name, refusal));
         hits.push(ShelfHit {
             rank,
             glyph: ShelfGlyph::Source,
@@ -2220,7 +2266,7 @@ pub fn shelf_hits(
             label: row.name,
             meta: Some(row.meta),
             pin: None,
-            refusal: None,
+            refusal,
         });
     }
     for row in library_parts {

@@ -22,6 +22,11 @@ use rspice_design::hierarchy::HierarchySource;
 use rspice_design::schematic::owned::Schematic;
 use rspice_simulation::netlist_gen::{NetlistResult, generate_netlist_hierarchical};
 
+/// Why a selection of more than whole instances does not move to another
+/// sheet.
+const SHEET_MOVE_REFUSAL: &str =
+    "Only whole instances can move to another sheet; take everything else out of the selection.";
+
 impl Model {
     /// Whether Create hierarchy can take the selection: one or more
     /// complete instances on a writable schematic. The whole wires,
@@ -48,6 +53,15 @@ impl Model {
     pub fn sheet_move_available(&self) -> bool {
         let selection = &self.schematic.session.editor.selection;
         self.selected_instances_extractable() && selection.count() == selection.components.len()
+    }
+
+    /// Why the selection cannot move to another sheet, or `None` while it
+    /// can: what the Sheets rail greys Move selection here with.
+    pub fn sheet_move_refusal(&self) -> Option<&'static str> {
+        if self.schematic.session.editor.selection.is_empty() {
+            return Some("Select the instances to move first.");
+        }
+        (!self.sheet_move_available()).then_some(SHEET_MOVE_REFUSAL)
     }
 
     /// Whether the selection holds at least one instance, every one of
@@ -123,10 +137,7 @@ impl Model {
     /// source/destination boundary terminal.
     pub fn selected_component_sheet_move_plan(&self) -> Result<SheetMoveConnectivityPlan, String> {
         if !self.sheet_move_available() {
-            return Err(
-                "A governed sheet move requires one or more complete, writable schematic instances and no partial or non-instance selections."
-                    .to_owned(),
-            );
+            return Err(SHEET_MOVE_REFUSAL.to_owned());
         }
         self.hierarchy_source_plan()?
             .sheet_move_connectivity(self.schematic.document(), self.schematic.topology_version())

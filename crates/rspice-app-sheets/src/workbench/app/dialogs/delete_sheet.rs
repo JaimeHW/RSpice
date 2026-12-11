@@ -138,10 +138,13 @@ pub fn confirm_sheet_delete(
             pending.destination,
         );
     } else {
-        workbench.prompt(format!(
-            "Sheet \u{201c}{}\u{201d} changed while the delete waited for confirmation, so \
-             nothing was deleted.",
-            pending.name
-        ));
+        model.report_failure(
+            "Sheet not deleted",
+            format!(
+                "Sheet \u{201c}{}\u{201d} changed while the delete waited for confirmation, so \
+                 nothing was deleted.",
+                pending.name
+            ),
+        );
     }
 }

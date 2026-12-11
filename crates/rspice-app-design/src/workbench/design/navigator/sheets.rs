@@ -20,6 +20,7 @@ use super::{DesignNavigatorSection, matches_query, navigator_section_header, nor
 use crate::state::{SheetId, ViewType};
 use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::Tokens;
+use crate::ui::widgets::MenuRowReason as _;
 use crate::workbench::app_state::Model;
 use crate::workbench::design::DesignFeature;
 use crate::workbench::docks::navigator::rail;
@@ -35,6 +36,8 @@ const NUMBER_CENTRE_X: f32 = 33.5;
 const NAME_LEFT: f32 = 47.0;
 /// The drop caret's thickness.
 const CARET_HEIGHT: f32 = 2.0;
+/// Why a read-only drawing's sheets take no change, as Design > Sheet says.
+const READ_ONLY: &str = "The active schematic is read-only.";
 
 /// One sheet as a row shows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -82,6 +85,41 @@ pub fn sheet_rows(model: &Model) -> Vec<SheetRow> {
 struct RenameGesture {
     sheet: Option<SheetId>,
     draft: String,
+    /// The name last refused, and why: said under the field while it still
+    /// holds that name.
+    refused: Option<(String, String)>,
+}
+
+impl RenameGesture {
+    /// Start renaming `row`, from its name.
+    fn of(row: &SheetRow) -> Self {
+        Self {
+            sheet: Some(row.id),
+            draft: row.name.clone(),
+            refused: None,
+        }
+    }
+
+    /// Why the name in the field was refused, while it still holds it.
+    fn refusal(&self) -> Option<&str> {
+        self.refused
+            .as_ref()
+            .filter(|(name, _)| *name == self.draft)
+            .map(|(_, reason)| reason.as_str())
+    }
+}
+
+/// Why the drawing's sheet catalog would refuse `name` for `sheet`: a name
+/// another sheet has, or one a sheet cannot be called. Tried on a copy, so
+/// the field can keep the name and say why before anything is asked of the
+/// sheets feature.
+fn rename_refusal(model: &Model, sheet: SheetId, name: &str) -> Option<String> {
+    let mut catalog = model.active_sheet_catalog()?.clone();
+    let revision = catalog.find(sheet)?.revision();
+    catalog
+        .rename_sheet(sheet, revision, name.to_owned())
+        .err()
+        .map(|error| error.to_string())
 }
 
 /// The sheet being dragged, the sheet on the canvas when the drag began,
@@ -137,7 +175,9 @@ pub fn sheets_section(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) -> bool {
 
     let active = cx.model.active_sheet_id();
     let editable = !cx.model.schematic_edit_read_only();
-    let has_selection = !cx.model.schematic.session.editor.selection.is_empty();
+    // What a greyed row of a sheet's menu says on hover.
+    let read_only = (!editable).then_some(READ_ONLY);
+    let move_refusal = read_only.or_else(|| cx.model.sheet_move_refusal());
     // A filtered rail shows some of the pages, and a drop between two of
     // them says nothing about where the others go.
     let draggable = editable && query.is_empty();
@@ -164,17 +204,26 @@ pub fn sheets_section(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) -> bool {
     for (index, row) in shown {
         let current = active == Some(row.id);
         if rename.sheet == Some(row.id) {
-            match rename_row(ui, row, &mut rename.draft) {
+            let refusal = rename.refusal().map(str::to_owned);
+            match rename_row(ui, row, &mut rename.draft, refusal.as_deref()) {
                 RenameOutcome::Pending => {}
                 RenameOutcome::Commit => {
                     let name = rename.draft.trim().to_owned();
-                    if !name.is_empty() && name != row.name {
-                        request = Some(SheetRequest::Rename {
-                            sheet: row.id,
-                            name,
-                        });
+                    // A refused name stays in the field, with why under it.
+                    let refused = (!name.is_empty() && name != row.name)
+                        .then(|| rename_refusal(cx.model, row.id, &name))
+                        .flatten();
+                    if let Some(reason) = refused {
+                        rename.refused = Some((rename.draft.clone(), reason));
+                    } else {
+                        if !name.is_empty() && name != row.name {
+                            request = Some(SheetRequest::Rename {
+                                sheet: row.id,
+                                name,
+                            });
+                        }
+                        rename = RenameGesture::default();
                     }
-                    rename = RenameGesture::default();
                 }
                 RenameOutcome::Cancel => rename = RenameGesture::default(),
             }
@@ -207,10 +256,7 @@ pub fn sheets_section(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) -> bool {
             }
             drag = DragGesture::default();
         } else if response.double_clicked() && editable {
-            rename = RenameGesture {
-                sheet: Some(row.id),
-                draft: row.name.clone(),
-            };
+            rename = RenameGesture::of(row);
         } else if response.clicked() && !current {
             request = Some(SheetRequest::Open(row.id));
         }
@@ -218,24 +264,16 @@ pub fn sheets_section(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) -> bool {
             && response.has_focus()
             && ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::F2))
         {
-            rename = RenameGesture {
-                sheet: Some(row.id),
-                draft: row.name.clone(),
-            };
+            rename = RenameGesture::of(row);
         }
 
         let objects = cx
             .model
             .active_sheet_catalog()
             .map_or(0, |catalog| catalog.objects_on_sheet(row.id).count());
-        match row_menu(&response, current, editable, has_selection, objects) {
+        match row_menu(&response, current, read_only, move_refusal, objects) {
             Some(RowMenu::New) => request = Some(SheetRequest::NewAfter(row.id)),
-            Some(RowMenu::Rename) => {
-                rename = RenameGesture {
-                    sheet: Some(row.id),
-                    draft: row.name.clone(),
-                };
-            }
+            Some(RowMenu::Rename) => rename = RenameGesture::of(row),
             Some(RowMenu::MoveSelection) => request = Some(SheetRequest::MoveSelectionTo(row.id)),
             Some(RowMenu::Delete) => request = Some(SheetRequest::Delete(row.id)),
             None => {}
@@ -363,8 +401,14 @@ enum RenameOutcome {
 }
 
 /// The row of the sheet being renamed: its page number, and the name in a
-/// field where the name stood.
-fn rename_row(ui: &mut Ui, row: &SheetRow, draft: &mut String) -> RenameOutcome {
+/// field where the name stood. A name refused for `refusal` rings the field
+/// and stands the reason under the row, from the name's left.
+fn rename_row(
+    ui: &mut Ui,
+    row: &SheetRow,
+    draft: &mut String,
+    refusal: Option<&str>,
+) -> RenameOutcome {
     let t = Tokens::get(ui.ctx());
     let (rect, response) = ui.allocate_exact_size(
         egui::vec2(ui.available_width(), SCHEMATIC_NAV_ROW_HEIGHT),
@@ -396,6 +440,15 @@ fn rename_row(ui: &mut Ui, row: &SheetRow, draft: &mut String) -> RenameOutcome 
     if !response.has_focus() && !response.lost_focus() {
         response.request_focus();
     }
+    if let Some(reason) = refusal {
+        ui.painter().rect_stroke(
+            field,
+            t.radius,
+            egui::Stroke::new(1.0, t.color.err),
+            egui::StrokeKind::Inside,
+        );
+        crate::ui::widgets::compact_field_refusal(ui, rect.left() + NAME_LEFT, 6.0, reason);
+    }
     if ui.input(|input| input.key_pressed(Key::Escape)) {
         RenameOutcome::Cancel
     } else if response.lost_focus() || ui.input(|input| input.key_pressed(Key::Enter)) {
@@ -407,40 +460,38 @@ fn rename_row(ui: &mut Ui, row: &SheetRow, draft: &mut String) -> RenameOutcome 
 
 /// The row's menu: a sheet after it, its name, the selection moved onto
 /// it, and its deletion, which says when it asks first.
+///
+/// A greyed row says why on hover: `read_only` while the drawing takes no
+/// change, and `move_refusal` on Move selection here while the selection
+/// cannot move.
 fn row_menu(
     response: &Response,
     current: bool,
-    editable: bool,
-    has_selection: bool,
+    read_only: Option<&str>,
+    move_refusal: Option<&str>,
     objects: usize,
 ) -> Option<RowMenu> {
     let (popup, _) = row_context_menu(response);
     let mut chosen = None;
+    let row = |ui: &mut Ui, label: &str, refusal: Option<&str>| {
+        let response = ui.add_enabled(refusal.is_none(), egui::Button::new(label));
+        match refusal {
+            Some(reason) => response.menu_row_reason(reason).clicked(),
+            None => response.clicked(),
+        }
+    };
     popup.show(|ui| {
-        if ui
-            .add_enabled(editable, egui::Button::new("New sheet"))
-            .clicked()
-        {
+        if row(ui, "New sheet", read_only) {
             chosen = Some(RowMenu::New);
             ui.close();
         }
-        if ui
-            .add_enabled(editable, egui::Button::new("Rename\u{2026}"))
-            .clicked()
-        {
+        if row(ui, "Rename\u{2026}", read_only) {
             chosen = Some(RowMenu::Rename);
             ui.close();
         }
         // The selection is on the sheet on the canvas, so only another
         // sheet's row can take it.
-        if !current
-            && ui
-                .add_enabled(
-                    editable && has_selection,
-                    egui::Button::new("Move selection here"),
-                )
-                .clicked()
-        {
+        if !current && row(ui, "Move selection here", move_refusal) {
             chosen = Some(RowMenu::MoveSelection);
             ui.close();
         }
@@ -451,10 +502,7 @@ fn row_menu(
         } else {
             "Delete"
         };
-        if ui
-            .add_enabled(editable, egui::Button::new(delete))
-            .clicked()
-        {
+        if row(ui, delete, read_only) {
             chosen = Some(RowMenu::Delete);
             ui.close();
         }

@@ -114,11 +114,29 @@ pub fn sheet_panel(ui: &mut Ui, mut panel: SheetInspector<'_>) {
     // A field asked for and not drawn, locked or left off the form, takes
     // nothing later.
     ui.data_mut(|data| data.remove::<SheetText>(focus_request_id()));
-    if let Some(edit) = edit
-        && let Err(error) =
-            edit.and_then(|edit| apply_drawing_sheet_edit_on(panel.model, panel.workbench, edit))
-    {
-        panel.workbench.prompt(error);
+    let committed = ui.data_mut(|data| {
+        let committed = data.get_temp::<CommittedText>(committed_id());
+        data.remove::<CommittedText>(committed_id());
+        committed
+    });
+    if let Some(edit) = edit {
+        let committed = committed.filter(|committed| committed.asked(&edit));
+        // The only refusal no typed value asks for is the picked logo's.
+        let logo = matches!(edit, Ok(DrawingSheetEdit::OwnerLogo(_)) | Err(_));
+        match edit.and_then(|edit| apply_drawing_sheet_edit_on(panel.model, panel.workbench, edit))
+        {
+            Ok(_) => {
+                if let Some(committed) = committed {
+                    ui.data_mut(|data| data.remove::<RefusedText>(committed.text.refusal_id()));
+                }
+            }
+            // A refused value stays in its field, with why under it.
+            Err(reason) => match committed {
+                Some(committed) => committed.refused(ui, reason),
+                None if logo => panel.model.report_failure("Logo not used", reason),
+                None => panel.workbench.prompt(reason),
+            },
+        }
     }
     if let Some(edit) = schematic_edit {
         apply_schematic_edit(panel.model, panel.workbench, edit);
@@ -757,6 +775,11 @@ impl SheetText {
         egui::Id::new(("design-inspector-sheet-text", self.label()))
     }
 
+    /// Where the value last refused for this field is held.
+    fn refusal_id(self) -> egui::Id {
+        self.draft_id().with("refused")
+    }
+
     /// What the value holds now, as the panel shows it for editing.
     fn stored(self, model: &Model, format: &SchematicSheetFormat) -> String {
         let (width_um, height_um) = format.oriented_dimensions_um();
@@ -795,6 +818,64 @@ struct TextDraft {
 
 /// The cell view and governed sheet the inspector is editing.
 type SheetIdentity = (String, Option<SheetId>);
+
+/// A value typed and refused, kept in its field with the reason under it
+/// until it is changed or Escape drops it.
+#[derive(Clone)]
+struct RefusedText {
+    sheet: SheetIdentity,
+    text: String,
+    reason: String,
+}
+
+/// The value a field committed this frame, as it was typed, so a refusal of
+/// it keeps it there.
+#[derive(Clone)]
+struct CommittedText {
+    sheet: SheetIdentity,
+    text: SheetText,
+    typed: String,
+}
+
+impl CommittedText {
+    /// Whether `edit` is the one this value asked for.
+    fn asked(&self, edit: &PanelEdit) -> bool {
+        match (self.text, edit) {
+            (SheetText::Field(field), Ok(DrawingSheetEdit::TitleField(asked, _))) => {
+                field == *asked
+            }
+            (SheetText::Width | SheetText::Height, Ok(DrawingSheetEdit::CustomSize { .. }))
+            | (SheetText::Width | SheetText::Height, Err(_)) => true,
+            _ => false,
+        }
+    }
+
+    /// Keep the value in its field, refused for `reason`.
+    fn refused(self, ui: &Ui, reason: String) {
+        ui.data_mut(|data| {
+            data.insert_temp(
+                self.text.draft_id(),
+                TextDraft {
+                    sheet: self.sheet.clone(),
+                    text: self.typed.clone(),
+                },
+            );
+            data.insert_temp(
+                self.text.refusal_id(),
+                RefusedText {
+                    sheet: self.sheet,
+                    text: self.typed,
+                    reason,
+                },
+            );
+        });
+    }
+}
+
+/// Where the value a field committed this frame is held.
+fn committed_id() -> egui::Id {
+    egui::Id::new("sheet-inspector-committed-text")
+}
 
 /// Where the panel holds the value a reveal asks to put the cursor in, until
 /// that value's field draws.
@@ -901,6 +982,12 @@ fn text_row_showing(
         .as_ref()
         .map_or_else(|| stored.to_owned(), |draft| draft.text.clone());
     let response = ui.push_id(text.label(), |ui| field(ui, &mut typed)).inner;
+    let refused = ui
+        .data(|data| data.get_temp::<RefusedText>(text.refusal_id()))
+        .filter(|refused| refused.sheet == *sheet && refused.text == typed);
+    if let Some(refused) = &refused {
+        rspice_ui_kit::panels::field_refusal(ui, Some(&refused.reason));
+    }
     if ui.data(|data| data.get_temp::<SheetText>(focus_request_id())) == Some(text) {
         ui.data_mut(|data| data.remove::<SheetText>(focus_request_id()));
         response.request_focus();
@@ -914,8 +1001,28 @@ fn text_row_showing(
         return None;
     }
     let abandoned = ui.input(|input| input.key_pressed(egui::Key::Escape));
+    if abandoned {
+        ui.data_mut(|data| data.remove::<RefusedText>(text.refusal_id()));
+    } else if refused.is_some() {
+        // A refused value waits in its field for a change; it is not asked
+        // again as it stands.
+        let sheet = sheet.clone();
+        ui.data_mut(|data| {
+            data.insert_temp(text.draft_id(), TextDraft { sheet, text: typed });
+        });
+        return None;
+    }
     let entered = entered_text(&typed);
-    (draft.is_some() && !abandoned && entered != stored).then_some(entered)
+    let commits = draft.is_some() && !abandoned && entered != stored;
+    if commits {
+        let committed = CommittedText {
+            sheet: sheet.clone(),
+            text,
+            typed,
+        };
+        ui.data_mut(|data| data.insert_temp(committed_id(), committed));
+    }
+    commits.then_some(entered)
 }
 
 /// Commit a value still being typed when the panel stops showing the sheet.
@@ -941,12 +1048,14 @@ pub fn commit_pending_sheet_text(
         if entered == text.stored(model, &format) {
             continue;
         }
+        // The field is no longer drawn to say why, so a notice does.
         if let Err(error) = text
             .edit(&format, entered)
             .and_then(|edit| apply_drawing_sheet_edit_on(model, workbench, edit))
         {
-            workbench.prompt(error);
+            model.report_failure("Sheet value not applied", error);
         }
+        ctx.data_mut(|data| data.remove::<RefusedText>(text.refusal_id()));
     }
 }
 

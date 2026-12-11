@@ -55,6 +55,12 @@ pub struct SymbolInPlace {
 }
 
 /// Where leaving an in-place symbol edit lands.
+/// Why the in-place edit holds while `activity` is still under way: the
+/// parent's crumbs say it on hover, and a way out says it when taken.
+pub(crate) fn still_editing(activity: &str) -> String {
+    format!("Still editing the symbol: {activity}. Finish it, or press Esc to cancel it.")
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SymbolInPlaceExit {
     /// The parent schematic, as the session found it.
@@ -383,9 +389,7 @@ impl NavigationParts<'_> {
             return;
         }
         if let Some(activity) = self.restore.symbol.editor.draft_activity() {
-            self.wb.prompt(format!(
-                "Still editing the symbol: {activity}. Finish it, or press Esc to cancel it."
-            ));
+            self.wb.prompt(still_editing(activity));
             return;
         }
         if !commit_pending_inspector_edit(self.model, self.wb) {

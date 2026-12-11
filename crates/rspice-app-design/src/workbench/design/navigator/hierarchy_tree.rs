@@ -852,24 +852,39 @@ fn cell_context_menu(
     else {
         return;
     };
-    let writable = !held.read_only;
+    use crate::ui::widgets::MenuRowReason as _;
+    // A read-only library's cell keeps its name and its place, saying why
+    // in the sentence each dialog would refuse with.
+    let read_only = |verb: &str| {
+        held.read_only
+            .then(|| format!("Library '{library}' is read-only; its cells cannot be {verb}."))
+    };
     let (popup, _) = crate::workbench::docks::navigator::row_context_menu(row);
     popup.show(|ui| {
-        for (label, action, enabled) in [
+        for (label, action, refusal) in [
             (
                 "Rename cell\u{2026}",
                 CellHousekeepingAction::Rename,
-                writable,
+                read_only("renamed"),
             ),
-            ("Copy cell\u{2026}", CellHousekeepingAction::Copy, true),
-            ("Move cell\u{2026}", CellHousekeepingAction::Move, writable),
+            ("Copy cell\u{2026}", CellHousekeepingAction::Copy, None),
+            (
+                "Move cell\u{2026}",
+                CellHousekeepingAction::Move,
+                read_only("moved"),
+            ),
             (
                 "Delete cell\u{2026}",
                 CellHousekeepingAction::Delete,
-                writable,
+                read_only("deleted"),
             ),
         ] {
-            if ui.add_enabled(enabled, egui::Button::new(label)).clicked() {
+            let response = ui.add_enabled(refusal.is_none(), egui::Button::new(label));
+            let response = match refusal {
+                Some(reason) => response.menu_row_reason(reason),
+                None => response,
+            };
+            if response.clicked() {
                 wb.outbox.push(CellHousekeeping {
                     library: library.to_owned(),
                     cell: cell.to_owned(),

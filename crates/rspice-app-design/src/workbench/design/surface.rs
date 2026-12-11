@@ -223,6 +223,12 @@ pub fn breadcrumb(ctx: &Context, canvas: &mut CanvasFrame<'_>, content_rect: Rec
         .active_sheet_id()
         .and_then(|id| sheets.iter().find(|row| row.id == id));
     let editable = !canvas.model.schematic_edit_read_only();
+    // A level of the parent is a way out of the in-place edit, which holds
+    // while something is still being drawn: its crumbs say so.
+    let held = leaves_in_place
+        .then(|| canvas.design.symbol.editor.draft_activity())
+        .flatten()
+        .map(crate::workbench::app::actions::workspace::symbol_in_place::still_editing);
     let maximum_frame_width = (content_rect.width() * 0.5 - 16.0).max(80.0);
     let mut focused_level = None;
     let mut sheet_request = None;
@@ -253,7 +259,8 @@ pub fn breadcrumb(ctx: &Context, canvas: &mut CanvasFrame<'_>, content_rect: Rec
                             if index > 0 {
                                 breadcrumb_separator(ui, &t);
                             }
-                            if breadcrumb_crumb(ui, &t, crumb, index == last)
+                            let held = held.as_deref().filter(|_| index != last);
+                            if breadcrumb_crumb(ui, &t, crumb, index == last, held)
                                 && let Some(level) = crumb.level
                             {
                                 focused_level = Some(level);
@@ -439,8 +446,23 @@ fn breadcrumb_separator(ui: &mut Ui, t: &Tokens) {
 ///
 /// A crumb that opens a level is a control: it takes focus, answers the pointer
 /// and the keyboard alike, and underlines itself so the affordance is visible
-/// before the click rather than only after it.
-fn breadcrumb_crumb(ui: &mut Ui, t: &Tokens, crumb: &BreadcrumbCrumb, is_view: bool) -> bool {
+/// before the click rather than only after it. One `held` for a reason is
+/// greyed and says it on hover.
+fn breadcrumb_crumb(
+    ui: &mut Ui,
+    t: &Tokens,
+    crumb: &BreadcrumbCrumb,
+    is_view: bool,
+    held: Option<&str>,
+) -> bool {
+    if let (Some(reason), Some(_)) = (held, crumb.level) {
+        let text = egui::RichText::new(crumb.label.as_str())
+            .font(theme::sans(CANVAS_BREADCRUMB_FONT_SIZE, FontWeight::Medium))
+            .color(t.color.text_faint);
+        ui.add(egui::Label::new(text).selectable(false))
+            .on_hover_text(reason);
+        return false;
+    }
     let navigable = crumb.level.is_some();
     let text = egui::RichText::new(crumb.label.as_str())
         .font(theme::sans(
@@ -679,10 +701,17 @@ fn read_only_banner(
         ),
     };
     let action = match cause {
-        ReadOnlyCause::HierarchyReference => Some("Make editable"),
-        ReadOnlyCause::ReadOnlyLibrary if symbol_editor_copy_available(model) => {
-            Some("Copy to project library\u{2026}")
-        }
+        ReadOnlyCause::HierarchyReference => Some(("Make editable", None)),
+        // With no library to copy it into, the button is greyed with why.
+        ReadOnlyCause::ReadOnlyLibrary if symbol_editor_copy_available(model) => Some((
+            "Copy to project library\u{2026}",
+            (!model
+                .library_manager
+                .libraries_sorted()
+                .iter()
+                .any(|library| !library.read_only))
+            .then_some("No writable destination library is available."),
+        )),
         _ => None,
     };
     let (_, clicked) =
@@ -737,7 +766,8 @@ fn pick_banner(ui: &mut Ui, wb: &mut crate::workbench::state::WorkbenchSession) 
             "Cancel",
         )
     };
-    let (_, pressed) = canvas_banner_with_action(ui, BannerMark::Pick, &message, Some(action));
+    let (_, pressed) =
+        canvas_banner_with_action(ui, BannerMark::Pick, &message, Some((action, None)));
     if pressed && let Some(pick) = wb.schematic_pick.cancel() {
         wb.activate(pick.return_to);
     }
@@ -760,12 +790,13 @@ fn canvas_banner(ui: &mut Ui, problem: Problem, message: &str) -> egui::Response
 }
 
 /// [`canvas_banner`] with a button after the words that lifts what it
-/// reports, and whether that button was pressed.
+/// reports, and whether that button was pressed. A button with a reason
+/// beside its label is greyed, saying it on hover.
 fn canvas_banner_with_action(
     ui: &mut Ui,
     lead: BannerMark,
     message: &str,
-    action: Option<&str>,
+    action: Option<(&str, Option<&str>)>,
 ) -> (egui::Response, bool) {
     let t = Tokens::get(ui.ctx());
     egui::Frame::new()
@@ -788,7 +819,13 @@ fn canvas_banner_with_action(
                     }
                 }
                 let words = ui.label(message);
-                let pressed = action.is_some_and(|action| ui.button(action).clicked());
+                let pressed = action.is_some_and(|(action, refusal)| {
+                    let button = ui.add_enabled(refusal.is_none(), egui::Button::new(action));
+                    match refusal {
+                        Some(reason) => button.on_disabled_hover_text(reason).clicked(),
+                        None => button.clicked(),
+                    }
+                });
                 (words, pressed)
             })
             .inner
