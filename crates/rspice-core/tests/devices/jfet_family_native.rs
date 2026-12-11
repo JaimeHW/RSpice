@@ -633,15 +633,8 @@ fn jfet_gate_shot_noise_is_the_junction_leakage_in_every_dialect() {
     }
 }
 
-/// ngspice 46 (`set numdgt=12`, `op`) on the decks below. Level 1 is always
-/// the Sydney University channel: B is the doping-tail parameter (default 1,
-/// which is plain Shichman-Hodges), never BETA (jfetload.c:238-312).
-/// jfettemp.c maps IS through EG, N and an authored XTI, VTO through
-/// VTOTC or TCV, and BETA through BETATCE or BEX.
-#[test]
-fn level1_jfet_follows_ngspice_sydney_channel_and_temperature_laws() {
-    use rspice_core::engine::SpiceDialect;
-    let at_100 = "* JFET level-1 ngspice temperature and Sydney parameters\n\
+/// Level-1 decks at 100 C and 90 C, which ngspice-46 and QSPICE read below.
+const LEVEL1_AT_100: &str = "* JFET level-1 ngspice temperature and Sydney parameters\n\
                   .temp 100\n\
                   vg g 0 dc -1\n\
                   vd1 d1 0 dc 5\n\
@@ -670,7 +663,7 @@ fn level1_jfet_follows_ngspice_sydney_channel_and_temperature_laws() {
                   .model je njf(vto=-2 beta=1m is=1e-14 eg=1.2 xti=2 n=1.2)\n\
                   .op\n\
                   .end\n";
-    let at_90 = "* JFET gate current temperature\n\
+const LEVEL1_AT_90: &str = "* JFET gate current temperature\n\
                  .temp 90\n\
                  vd1 d1 0 dc 0\n\
                  vg1 g1 0 dc -1\n\
@@ -690,9 +683,18 @@ fn level1_jfet_follows_ngspice_sydney_channel_and_temperature_laws() {
                  .model jb njf(vto=-2 b=0.9)\n\
                  .op\n\
                  .end\n";
+
+/// ngspice 46 (`set numdgt=12`, `op`) on the decks above. Level 1 is always
+/// the Sydney University channel: B is the doping-tail parameter (default 1,
+/// which is plain Shichman-Hodges), never BETA (jfetload.c:238-312).
+/// jfettemp.c maps IS through EG, N and an authored XTI, VTO through
+/// VTOTC or TCV, and BETA through BETATCE or BEX.
+#[test]
+fn level1_jfet_follows_ngspice_sydney_channel_and_temperature_laws() {
+    use rspice_core::engine::SpiceDialect;
     let cases: [(&str, &[(&str, f64)]); 2] = [
         (
-            at_100,
+            LEVEL1_AT_100,
             &[
                 ("vd1", -6.666_667_169_42e-4),
                 ("vd2", -9.474_397_701_50e-4),
@@ -705,7 +707,7 @@ fn level1_jfet_follows_ngspice_sydney_channel_and_temperature_laws() {
             ],
         ),
         (
-            at_90,
+            LEVEL1_AT_90,
             &[
                 ("vg1", 3.622_528_649_066e-11),
                 ("vg2", 6.261_640_760_604e-11),
@@ -714,30 +716,120 @@ fn level1_jfet_follows_ngspice_sydney_channel_and_temperature_laws() {
             ],
         ),
     ];
-    for dialect in [SpiceDialect::Ngspice, SpiceDialect::BestAvailable] {
-        let mut config = SimulationConfig {
-            spice_dialect: dialect,
-            ..Default::default()
-        };
-        // Keep RSpice's 1e-15 S nodal conditioning floor off the picoamp
-        // gate currents.
-        config.convergence_config.gmin_target = 0.0;
-        for (deck, expected) in cases {
-            let netlist = Netlist::parse(deck).expect("JFET deck parses");
-            let result = Engine::new(config.clone())
-                .run_dc_op(&netlist)
-                .expect("JFET deck converges");
-            for &(branch, expected) in expected {
-                let actual = result
-                    .branch_current_named(branch)
-                    .unwrap_or_else(|| panic!("missing {branch} in {:?}", result.branch_names));
-                let relative = (actual - expected).abs() / expected.abs();
-                assert!(
-                    relative <= 1.0e-6,
-                    "{dialect:?} i({branch}): {actual:.12e} against ngspice {expected:.12e} \
-                     (rel {relative:.3e})"
-                );
-            }
+    let mut config = SimulationConfig {
+        spice_dialect: SpiceDialect::Ngspice,
+        ..Default::default()
+    };
+    // Keep RSpice's 1e-15 S nodal conditioning floor off the picoamp
+    // gate currents.
+    config.convergence_config.gmin_target = 0.0;
+    for (deck, expected) in cases {
+        let netlist = Netlist::parse(deck).expect("JFET deck parses");
+        let result = Engine::new(config.clone())
+            .run_dc_op(&netlist)
+            .expect("JFET deck converges");
+        for &(branch, expected) in expected {
+            let actual = result
+                .branch_current_named(branch)
+                .unwrap_or_else(|| panic!("missing {branch} in {:?}", result.branch_names));
+            let relative = (actual - expected).abs() / expected.abs();
+            assert!(
+                relative <= 1.0e-6,
+                "i({branch}): {actual:.12e} against ngspice {expected:.12e} \
+                 (rel {relative:.3e})"
+            );
+        }
+    }
+}
+
+/// The default dialect scales a level-1 JFET by QSPICE's temperature law: the
+/// gate IS by `exp((T/TNOM - 1)*1.11/(N*Vt))*(T/TNOM)^(XTI/N)` with XTI 3
+/// unless the card names one, VTO by VTOTC and BETA by BETATCE; QSPICE reads
+/// no EG, TCV or BEX on a JFET. QSPICE batch on the decks above: the drain
+/// currents, which RSpice holds to 1e-7 (RSpice loads GMIN across both gate
+/// junctions where QSPICE loads GMIN/10 from gate to source, 6e-12 A at the
+/// 90 C channel); and the gate drop at 1 mA into the gate, drain and source
+/// grounded (TNOM 27), which reads the gate IS. ngspice-46 reads 0.479665 V
+/// for the N=1 card at 127 C, where QSPICE reads 0.449919 V.
+#[test]
+fn level1_jfet_follows_qspice_temperature_law_in_the_default_dialect() {
+    let config = SimulationConfig {
+        spice_dialect: SpiceDialect::BestAvailable,
+        ..Default::default()
+    };
+    for (deck, branch, qspice) in [
+        (LEVEL1_AT_100, "vd1", -6.666_667_517_399e-4),
+        (LEVEL1_AT_100, "vd2", -1.000_000_085_073e-3),
+        (LEVEL1_AT_100, "vd3", -9.133_539_948_626e-4),
+        (LEVEL1_AT_100, "vd6", -5.208_334_184_066e-4),
+        (LEVEL1_AT_100, "vd7", 1.020_833_248_210e-3),
+        (LEVEL1_AT_100, "vd8", 1.458_332_481_101e-4),
+        (LEVEL1_AT_90, "vd4", -9.333_336_364_271e-5),
+    ] {
+        let actual = Engine::new(config.clone())
+            .run_dc_op(&Netlist::parse(deck).expect("JFET deck parses"))
+            .expect("JFET deck converges")
+            .branch_current_named(branch)
+            .expect("drain source");
+        let relative = (actual - qspice).abs() / qspice.abs();
+        assert!(
+            relative <= 1.0e-7,
+            "i({branch}): {actual:.12e} against QSPICE {qspice:.12e} (rel {relative:.3e})"
+        );
+    }
+    let cards = [
+        ("a", "N=1"),
+        ("b", "N=2"),
+        ("c", "N=1 XTI=0"),
+        ("d", "N=2 XTI=5"),
+        ("e", "N=1.5 XTI=2"),
+        ("f", "N=1 EG=0.8"),
+        ("g", "N=2 EG=0.8 XTI=1"),
+    ];
+    let mut deck = String::from("* JFET gate drop over temperature\n");
+    for (node, card) in cards {
+        deck.push_str(&format!(
+            ".model j{node} njf(is=1e-14 {card} vto=-2 beta=1e-4)\n\
+             i{node} 0 {node} dc 1m\nj{node} 0 {node} 0 j{node}\n"
+        ));
+    }
+    for (temperature, qspice) in [
+        (
+            127,
+            [
+                0.449_918_535_435_32,
+                1.299_398_873_138_212,
+                0.479_665_350_536_747,
+                1.279_567_634_592_341,
+                0.884_574_288_173_556,
+                0.449_918_535_435_32,
+                1.319_230_111_721_777,
+            ],
+        ),
+        (
+            -40,
+            [
+                0.757_956_614_909_111,
+                1.252_911_901_581_946,
+                0.742_731_398_620_081,
+                1.263_062_045_774_612,
+                1.000_359_186_149_139,
+                0.757_956_614_909_111,
+                1.242_761_757_389_28,
+            ],
+        ),
+    ] {
+        let netlist = Netlist::parse(&format!("{deck}.temp {temperature}\n.op\n.end\n"))
+            .expect("JFET gate deck parses");
+        let result = Engine::new(config.clone())
+            .run_dc_op(&netlist)
+            .expect("JFET gate deck converges");
+        for ((node, card), qspice) in cards.into_iter().zip(qspice) {
+            let actual = result.try_voltage_named(node).expect("gate node");
+            assert!(
+                (actual - qspice).abs() <= 3.0e-10,
+                "{card} at {temperature} C: {actual:.15} V against QSPICE {qspice:.15} V"
+            );
         }
     }
 }

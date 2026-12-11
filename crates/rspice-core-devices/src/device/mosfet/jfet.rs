@@ -754,6 +754,9 @@ pub struct Jfet {
     /// Boltzmann's constant and the electron charge of the simulator the
     /// dialect follows, which the junction and channel temperature laws read.
     physical_constants: crate::constants::PhysicalConstants,
+    /// Scale a level-1 gate's IS, VTO and BETA by QSPICE's temperature law
+    /// (the default dialect), not ngspice's.
+    qspice_temperature_law: bool,
     /// Optional instance DTEMP offset added when TEMP is not given.
     instance_dtemp: Value,
     /// Circuit analysis temperature in Kelvin, before instance TEMP/DTEMP.

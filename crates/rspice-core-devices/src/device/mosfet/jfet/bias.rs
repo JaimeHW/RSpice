@@ -4,6 +4,14 @@ use super::*;
 
 const NG_REFTEMP: Value = 300.15;
 
+/// The gate saturation-current temperature exponent QSPICE gives a level-1
+/// JFET that names no `XTI`.
+const QSPICE_GATE_XTI: Value = 3.0;
+
+/// The activation energy QSPICE scales a level-1 JFET gate's IS with (eV);
+/// it reads no `EG`.
+const QSPICE_GATE_EG: Value = 1.11;
+
 /// The two parallel gate-leakage diodes of an HFET: their saturation currents
 /// and the matching ideality factors. A saturation current paired with the
 /// wrong ideality factor is a different diode, so the four terms travel as one
@@ -56,11 +64,13 @@ impl Jfet {
         (t_gate_pot, t_cgs, t_cgd)
     }
 
-    /// ngspice level-1 operating `(threshold, beta, gate saturation current)`
-    /// at a resolved temperature, before area and multiplicity (jfettemp.c:
-    /// IS through EG, N and an authored XTI; VTO through VTOTC else TCV; BETA
+    /// Level-1 operating `(threshold, beta, gate saturation current)` at a
+    /// resolved temperature, before area and multiplicity, by the law of the
+    /// simulator the dialect follows: QSPICE's (see
+    /// [`Self::set_qspice_temperature_law`]) or ngspice's jfettemp.c (IS
+    /// through EG, N and an authored XTI; VTO through VTOTC else TCV; BETA
     /// through BETATCE else BEX).
-    pub(super) fn ngspice_level1_temperature_terms(&self, temp: Value) -> (Value, Value, Value) {
+    pub(super) fn level1_temperature_terms(&self, temp: Value) -> (Value, Value, Value) {
         let p = &self.params;
         let tnom = if p.tnom.is_finite() && p.tnom > 0.0 {
             p.tnom
@@ -73,6 +83,16 @@ impl Jfet {
             tnom
         };
         let delta = temp - tnom;
+        if self.qspice_temperature_law {
+            let ratio = temp / tnom;
+            let threshold = p.vto + p.vtotc.unwrap_or(0.0) * delta;
+            let beta = p.beta * 1.01_f64.powf(p.betatce.unwrap_or(0.0) * delta);
+            let vtn = temp * self.physical_constants.thermal_voltage_per_kelvin * p.n;
+            let xti = p.xti.unwrap_or(QSPICE_GATE_XTI);
+            let saturation =
+                p.is * ((ratio - 1.0) * QSPICE_GATE_EG / vtn).exp() * ratio.powf(xti / p.n);
+            return (threshold, beta, saturation);
+        }
         let threshold = match p.vtotc {
             Some(vtotc) => p.vto + vtotc * delta,
             None => p.vto - p.tcv * delta,
@@ -108,13 +128,35 @@ impl Jfet {
         self.physical_constants
     }
 
-    /// The pair ngspice's own JFET laws read: the level-1 temperature law and
-    /// JFET2. QSPICE and LTspice scale the gate IS with XTI=3 where ngspice
-    /// applies only an authored XTI: with IS=1e-14, the gate at -1 V and
-    /// 100 C, QSPICE reads 1.702465516849121e-10 A, LTspice
-    /// 1.721450533024377e-10 A and ngspice-46 9.054615021747e-11 A. The
-    /// default dialect runs ngspice's law there, so it reads ngspice's pair
-    /// with it; the Xyce dialect reads Xyce's.
+    /// Scale a level-1 gate's IS, VTO and BETA with temperature by QSPICE's
+    /// law instead of ngspice's: IS by `exp((T/TNOM - 1)·1.11/(N·Vt))` and
+    /// `(T/TNOM)^(XTI/N)` with XTI 3 unless the card names one, VTO by VTOTC
+    /// and BETA by BETATCE. QSPICE reads no `EG`, `TCV` or `BEX` on a JFET
+    /// (it warns that it ignores them), and LTspice 26.1.1 runs the same
+    /// law. ngspice-46 scales IS by `exp((T/TNOM - 1)·EG/(N·Vt))` and an
+    /// authored XTI alone, `(T/TNOM)^XTI`. The gate IS that a forward drop
+    /// of 0.5 mA per junction gives at 127 C (TNOM 27, IS=1e-14) is:
+    ///
+    /// | card             | QSPICE            | ngspice-46        |
+    /// |------------------|-------------------|-------------------|
+    /// | N=1              | 1.0773873317e-9   | 4.5469484009e-10  |
+    /// | N=2              | 3.2823578919e-12  | 2.1323574796e-12  |
+    /// | N=2 XTI=5        | 4.3759304030e-12  | 8.9801249905e-12  |
+    /// | N=1 XTI=0        | 4.5469318398e-10  | 4.5469484009e-10  |
+    /// | N=1 EG=0.8       | 1.0773873317e-9   | 2.2746537086e-11  |
+    ///
+    /// each within 1.1e-9 of its own law. The engine sets it in the default
+    /// dialect.
+    #[doc(hidden)]
+    pub fn set_qspice_temperature_law(&mut self, enabled: bool) {
+        self.qspice_temperature_law = enabled;
+        self.eval_valid = false;
+    }
+
+    /// The pair ngspice's own JFET laws read: its level-1 temperature law,
+    /// the level-1 junction capacitance law and JFET2. The default dialect
+    /// runs ngspice's law for the last two, so it reads ngspice's pair with
+    /// them; the Xyce dialect reads Xyce's.
     pub(super) fn ngspice_law_constants(&self) -> crate::constants::PhysicalConstants {
         use crate::constants::PhysicalConstants;
         if self.physical_constants == PhysicalConstants::XYCE_7_10 {
@@ -375,7 +417,7 @@ impl Jfet {
         };
         let nvt = (self.params.n.max(1e-12) * self.thermal_voltage(temp_k)).max(1e-12);
         let model_isat = if matches!(self.params.channel_model, JfetChannelModel::ShichmanHodges) {
-            self.ngspice_level1_temperature_terms(temp_k).2
+            self.level1_temperature_terms(temp_k).2
         } else {
             self.params.is
         };
@@ -926,7 +968,7 @@ impl Jfet {
 
         // jfetload.c limits against the temperature-mapped threshold.
         let threshold = self
-            .ngspice_level1_temperature_terms(self.resolved_instance_temperature())
+            .level1_temperature_terms(self.resolved_instance_temperature())
             .0;
         vgs_int = Self::pnjlim(vgs_int, vgs_old_int, nvt, vcrit);
         vgd_int = Self::pnjlim(vgd_int, vgd_old_int, nvt, vcrit);
@@ -1245,7 +1287,7 @@ impl Jfet {
         temperature: Value,
     ) -> (Value, Value, Value) {
         let pol = self.jfet_type.polarity();
-        let (vto, beta, _) = self.ngspice_level1_temperature_terms(temperature);
+        let (vto, beta, _) = self.level1_temperature_terms(temperature);
         let b = self.params.doping_tail;
         let bfac_numerator = 1.0 - b;
         let bfac_base = if bfac_numerator == 0.0 {

@@ -9845,6 +9845,23 @@ impl Engine {
                         }
                         jfet.params.tnom = netlist.options.tnom.unwrap_or(27.0) + 273.15;
                         jfet = jfet.with_model_params(&params_map);
+                        // The default dialect scales a level-1 gate by
+                        // QSPICE's temperature law, which reads none of
+                        // ngspice's EG, TCV and BEX.
+                        if self.config.spice_dialect == SpiceDialect::BestAvailable
+                            && jfet.params.channel_model == JfetChannelModel::ShichmanHodges
+                        {
+                            for name in ["EG", "TCV", "BEX"] {
+                                if params_map.contains_key(name) {
+                                    let line = format!(
+                                        "Ignoring model parameter \"{name}\" of JFET model {model}, which QSPICE does not read."
+                                    );
+                                    if crate::log_scope::first_saying(&line) {
+                                        log::warn!("{line}");
+                                    }
+                                }
+                            }
+                        }
                     } else if let Some(card) = generic_model {
                         jfet.params.tnom = netlist.options.tnom.unwrap_or(27.0) + 273.15;
                         jfet = jfet.with_model_params(&card.params);
@@ -12193,6 +12210,9 @@ impl Engine {
         for jfet in &mut circuit.jfets {
             jfet.set_voltage_limiting_enabled(self.config.device_voltage_limiting);
             jfet.set_physical_constants(self.config.spice_dialect.physical_constants());
+            jfet.set_qspice_temperature_law(
+                self.config.spice_dialect == SpiceDialect::BestAvailable,
+            );
         }
 
         // `.OPTIONS BYPASS`. The bypass predicate wants ngspice's
