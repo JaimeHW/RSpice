@@ -932,11 +932,14 @@ mod tests {
             },
         );
         let table = PointTable::of(&state);
-        let nominal = table.rows[1].key.clone();
+        let swept: Vec<usize> = (0..table.rows.len())
+            .filter(|&row| table.rows[row].corner.is_none())
+            .collect();
+        let nominal = table.rows[swept[0]].key.clone();
         let table = table.with_nominal(Some(&nominal));
-        assert_eq!(table.rows[1].corner_words(), Some("Nominal"));
-        assert_eq!(table.rows[2].corner_words(), None);
-        assert_eq!(table.matching("nominal"), [1]);
+        assert_eq!(table.rows[swept[0]].corner_words(), Some("Nominal"));
+        assert_eq!(table.rows[swept[1]].corner_words(), None);
+        assert_eq!(table.matching("nominal"), [swept[0]]);
     }
 
     /// A named corner's points show its name, the swept points show none,
