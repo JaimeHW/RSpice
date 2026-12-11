@@ -1232,7 +1232,110 @@ fn model_file_findings(
             remediation,
         });
     }
-    stops
+    redefined_cards(model, blockers) || stops
+}
+
+/// One blocker for each two sections of a model file read together that
+/// define one card, each with its own text: two chosen on the Models card,
+/// or two one point of the run set reads. A run would hold two definitions
+/// of the card's name, which Spectre refuses as a redefined model. Two
+/// sections that give a card the same text, as a file both include does,
+/// define it once. Each pair is said once, by its first card and how many
+/// more there are, never once a card.
+fn redefined_cards(model: &Model, blockers: &mut Vec<PreflightIssue>) -> bool {
+    use rspice_simulation_contract::run_set::{RunMode, resolve_space};
+
+    let choices = &model.sim_setup.model_file_choices;
+    let run_set = &model.sim_setup.run_set;
+    // An optimization runs each candidate at the nominal point alone.
+    let points = if run_set.mode == RunMode::Optimization {
+        Vec::new()
+    } else {
+        resolve_space(run_set).unwrap_or_default()
+    };
+    // Every pair is judged once, however many points read it.
+    let mut judged: Vec<(String, String, String)> = Vec::new();
+    let before = blockers.len();
+    for library in model.model_library_manager.lookup_order() {
+        if !rspice_app_state::state::model_library::reads_model_file(choices, &library.name) {
+            continue;
+        }
+        // What each point that names the file reads of it, then what the
+        // Models card chooses of it, which every other point reads.
+        let mut reads = Vec::new();
+        let mut every_point_names_it = !points.is_empty();
+        for point in &points {
+            let mut named = false;
+            for (dimension, value) in &point.coordinates {
+                if dimension
+                    .target
+                    .model_file()
+                    .is_some_and(|file| file.eq_ignore_ascii_case(&library.name))
+                {
+                    named = true;
+                    reads.push((
+                        value.sections.clone(),
+                        PreflightRemediation::RunSet {
+                            dimension: Some(dimension.id.clone()),
+                            mode: run_set.mode,
+                        },
+                    ));
+                }
+            }
+            every_point_names_it &= named;
+        }
+        if !every_point_names_it {
+            reads.insert(
+                0,
+                (
+                    rspice_model_library::corners_read(library, choices)
+                        .into_iter()
+                        .flatten()
+                        .collect::<Vec<_>>(),
+                    PreflightRemediation::PlanModels {
+                        library: Some(library.name.clone()),
+                    },
+                ),
+            );
+        }
+        for (sections, remediation) in reads {
+            for (index, first) in sections.iter().enumerate() {
+                for second in &sections[index + 1..] {
+                    let pair = (
+                        library.name.to_ascii_lowercase(),
+                        first.to_ascii_lowercase(),
+                        second.to_ascii_lowercase(),
+                    );
+                    if judged.contains(&pair) {
+                        continue;
+                    }
+                    judged.push(pair);
+                    let cards = library.defined_differently(first, second);
+                    let Some(card) = cards.first() else {
+                        continue;
+                    };
+                    let more = match cards.len() - 1 {
+                        0 => String::new(),
+                        1 => " and 1 more card".to_owned(),
+                        more => format!(" and {more} more cards"),
+                    };
+                    blockers.push(PreflightIssue {
+                        check: "Models".to_owned(),
+                        headline: None,
+                        observed: format!(
+                            "{first} and {second} in {} both define {card}{more}. \
+                             Choose one of them.",
+                            model.plan_model_file(&library.name)
+                        ),
+                        required: "Read sections of a model file that define each card once"
+                            .to_owned(),
+                        remediation: remediation.clone(),
+                    });
+                }
+            }
+        }
+    }
+    blockers.len() > before
 }
 
 /// Each saved output that names a node or part the design does not hold,

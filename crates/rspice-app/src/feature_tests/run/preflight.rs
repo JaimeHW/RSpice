@@ -41,6 +41,7 @@ mod steady_state;
 mod stimulus_deck;
 mod test_choices_kept;
 mod test_stimuli;
+mod two_sections;
 mod waivers;
 
 impl RSpiceApp {
