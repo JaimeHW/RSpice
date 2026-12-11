@@ -28,7 +28,7 @@ use super::pac::{
     Reading, SMALL_SIGNAL_MESH_UNCERTIFIED, probe_frequencies, reproduce_boundary,
     small_signal_refusal,
 };
-use super::{EVENT_CARRIER, MeshFailure, boundary};
+use super::{EVENT_CARRIER, MeshFailure, boundary, hertz};
 use crate::abort_signal::AbortSignal;
 use crate::analysis::stb::StbConfig;
 use crate::engine::progress::StudyProgress;
@@ -333,15 +333,4 @@ impl EventLoop {
             })
             .collect()
     }
-}
-
-/// `value` hertz with an SI prefix: `981 Hz`, `40.5 kHz`.
-fn hertz(value: Value) -> String {
-    let (scaled, unit) = match value.abs() {
-        v if v >= 1.0e9 => (value / 1.0e9, "GHz"),
-        v if v >= 1.0e6 => (value / 1.0e6, "MHz"),
-        v if v >= 1.0e3 => (value / 1.0e3, "kHz"),
-        _ => (value, "Hz"),
-    };
-    format!("{} {unit}", (scaled * 1.0e4).round() / 1.0e4)
 }

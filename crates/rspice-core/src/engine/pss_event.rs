@@ -351,6 +351,20 @@ fn instant(value: Value) -> String {
     format!("{} {unit}", significant(value / scale, 7))
 }
 
+/// `value` hertz with an SI prefix, as every PSS-family sentence gives a
+/// frequency: `1 MHz`, `40.5 kHz`.
+fn hertz(value: Value) -> String {
+    const PREFIXES: [(Value, &str); 5] =
+        [(1e12, "T"), (1e9, "G"), (1e6, "M"), (1e3, "k"), (1.0, "")];
+    let (scale, prefix) = PREFIXES
+        .into_iter()
+        .find(|(scale, _)| value.abs() >= *scale * (1.0 - 1e-12))
+        .unwrap_or((1.0, ""));
+    let digits = format!("{:.6}", value / scale);
+    let digits = digits.trim_end_matches('0').trim_end_matches('.');
+    format!("{digits} {prefix}Hz")
+}
+
 /// A frequency as a SPICE card writes it: `50k`, `1.5meg`.
 fn spice_number(value: Value) -> String {
     const SUFFIXES: [(Value, &str); 4] = [(1e9, "g"), (1e6, "meg"), (1e3, "k"), (1.0, "")];

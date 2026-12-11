@@ -48,7 +48,7 @@ use super::forced::ForcedPeriod;
 use super::monodromy::Monodromy;
 use super::newton::Orbit;
 use super::pnoise::{NoiseCatalog, PointNoise};
-use super::{DISCRETE_ITERATIONS, EVENT_CARRIER, MeshFailure, boundary};
+use super::{DISCRETE_ITERATIONS, EVENT_CARRIER, MeshFailure, boundary, hertz};
 use crate::abort_signal::AbortSignal;
 use crate::analysis::pac::{PacConfig, PacResult};
 use crate::engine::ac::SmallSignalAnalysisKind;
@@ -201,19 +201,6 @@ pub(super) fn singular_refusal(omega: Value) -> SimulationError {
          unbounded. Sweep frequencies that avoid {frequency}, or add the loss the real circuit \
          has."
     ))
-}
-
-/// `value` hertz with an SI prefix: `1 MHz`, `40.5 kHz`.
-pub(super) fn hertz(value: Value) -> String {
-    const PREFIXES: [(Value, &str); 5] =
-        [(1e12, "T"), (1e9, "G"), (1e6, "M"), (1e3, "k"), (1.0, "")];
-    let (scale, prefix) = PREFIXES
-        .into_iter()
-        .find(|(scale, _)| value.abs() >= *scale * (1.0 - 1e-12))
-        .unwrap_or((1.0, ""));
-    let digits = format!("{:.6}", value / scale);
-    let digits = digits.trim_end_matches('0').trim_end_matches('.');
-    format!("{digits} {prefix}Hz")
 }
 
 /// A time in seconds to four significant digits: `5.505 us`.

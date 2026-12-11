@@ -66,10 +66,10 @@
 use super::certify::{MeshConvergence, MeshVerdict};
 use super::forced::{ForcedPeriod, Functional};
 use super::pac::{
-    LinearPeriod, RESPONSES_PER_BLOCK, SMALL_SIGNAL_MESH_UNCERTIFIED, hertz, input_excitation,
+    LinearPeriod, RESPONSES_PER_BLOCK, SMALL_SIGNAL_MESH_UNCERTIFIED, input_excitation,
     output_selection, probe_frequencies, reproduce_boundary, seconds, small_signal_refusal,
 };
-use super::{EVENT_CARRIER, MeshFailure, boundary, halvings, significant, three_figures};
+use super::{EVENT_CARRIER, MeshFailure, boundary, halvings, hertz, significant, three_figures};
 use crate::abort_signal::AbortSignal;
 use crate::analysis::noise::{NoiseInputQuantity, NoiseSourceType};
 use crate::analysis::pnoise::{PeriodicNoiseEdge, PeriodicNoiseEdgeDirection};
