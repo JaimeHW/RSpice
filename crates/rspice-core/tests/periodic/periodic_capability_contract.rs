@@ -114,6 +114,18 @@ r1 mid 0 1k
 .end
 ",
         ),
+        (
+            "hysteretic voltage switch that holds one state through the period",
+            "\
+* a hysteretic switch whose control stays inside its band holds its state
+v1 out 0 sin(0 1 1meg)
+vc ctrl 0 dc 0
+s1 out mid ctrl 0 smod
+r1 mid 0 1k
+.model smod sw (vt=0 vh=0.1 ron=1 roff=1meg)
+.end
+",
+        ),
     ];
 
     for (what, deck) in cases {
@@ -127,9 +139,9 @@ fn harmonic_balance_names_the_missing_residual_capability() {
     let cases = [
         (
             "\
-* a hysteretic switch has no exact periodic state evolution
+* a hysteretic switch that changes state has no exact periodic state evolution
 v1 out 0 sin(0 1 1meg)
-vc ctrl 0 dc 0
+vc ctrl 0 sin(0 1 1meg)
 s1 out 0 ctrl 0 smod
 .model smod sw (vt=0 vh=0.1 ron=1 roff=1meg)
 .end

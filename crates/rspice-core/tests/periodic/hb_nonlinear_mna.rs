@@ -311,9 +311,9 @@ j1 d g 0 jmod
         ),
         (
             "\
-* stateful switch hysteresis has no exact HB state evolution
+* a hysteretic switch that changes state has no exact HB state evolution
 v1 out 0 dc 1
-vc ctrl 0 dc 0
+vc ctrl 0 sin(0 1 1meg)
 s1 out 0 ctrl 0 smod
 .model smod sw (vt=0 vh=0.1 ron=1 roff=1meg)
 .end

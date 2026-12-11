@@ -982,17 +982,53 @@ pub(in crate::engine) fn has_exact_periodic_nonlinear_devices(circuit: &CircuitD
 ///
 /// This is the nonlinear-device half of the HB/PAC/PNoise admission gate.
 pub(in crate::engine) fn periodic_residual_gaps(circuit: &CircuitData) -> Vec<CapabilityGap> {
-    periodic_residual_gaps_in_context(circuit, false)
+    periodic_residual_gaps_in_context(circuit, false, SwitchStates::Memoryless)
 }
 
 /// Carrier expressions follow their large-signal dialect frequency context.
 pub(in crate::engine) fn periodic_carrier_residual_gaps(
     circuit: &CircuitData,
 ) -> Vec<CapabilityGap> {
-    periodic_residual_gaps_in_context(circuit, true)
+    periodic_residual_gaps_in_context(circuit, true, SwitchStates::Memoryless)
 }
 
-fn periodic_residual_gaps_in_context(circuit: &CircuitData, carrier: bool) -> Vec<CapabilityGap> {
+/// The carrier contract of a harmonic balance run, which gives each switch
+/// with hysteresis or an Xyce ON/OFF curve the state its one-period
+/// transient held and refuses one that changes state
+/// (`engine/hb/switching.rs`), so such a switch is not a gap here.
+pub(in crate::engine) fn hb_residual_gaps(circuit: &CircuitData) -> Vec<CapabilityGap> {
+    periodic_residual_gaps_in_context(circuit, true, SwitchStates::Held)
+}
+
+/// Who gives a voltage switch whose law carries a state (hysteresis, an
+/// Xyce ON/OFF curve) that state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SwitchStates {
+    /// Nobody: the contract evaluates each switch's law at each sample
+    /// alone, so a law that carries a state is a gap.
+    Memoryless,
+    /// The analysis holds each such switch in the state it found.
+    Held,
+}
+
+/// What a voltage switch whose law carries a state is missing where nothing
+/// holds that state, for `count` switches.
+pub(in crate::engine) fn stateful_switch_gap(count: usize) -> CapabilityGap {
+    CapabilityGap::new(
+        PeriodicDeviceFamily::VoltageSwitch,
+        format!(
+            "voltage-controlled switches requiring hysteresis or Xyce ON/OFF curve semantics \
+             not represented by exact HB ({count} {})",
+            count_noun(count)
+        ),
+    )
+}
+
+fn periodic_residual_gaps_in_context(
+    circuit: &CircuitData,
+    carrier: bool,
+    switch_states: SwitchStates,
+) -> Vec<CapabilityGap> {
     use PeriodicCapability::PeriodicResidualJacobian as Cap;
     use PeriodicDeviceFamily as F;
     let mut gaps = Vec::new();
@@ -1133,17 +1169,13 @@ fn periodic_residual_gaps_in_context(circuit: &CircuitData, carrier: bool) -> Ve
                 "voltage-controlled switches with invalid or nonrepresentable physical parameters",
             ));
         }
-        let unsupported = circuit
+        let stateful = circuit
             .vswitches
             .iter()
             .filter(|switch| switch.vh != 0.0 || switch.uses_xyce_curve_semantics())
             .count();
-        if unsupported > 0 {
-            gaps.push(describe(
-                F::VoltageSwitch,
-                unsupported,
-                "voltage-controlled switches requiring hysteresis or Xyce ON/OFF curve semantics not represented by exact HB",
-            ));
+        if stateful > 0 && switch_states == SwitchStates::Memoryless {
+            gaps.push(stateful_switch_gap(stateful));
         }
     }
 

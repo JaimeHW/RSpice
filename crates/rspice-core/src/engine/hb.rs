@@ -50,6 +50,7 @@ mod stamping;
 use stamping::BehavioralBasis;
 mod state;
 mod stb;
+mod switching;
 
 pub use envelope_result::EnvelopeResult;
 pub use multi_tone::MultiToneSources;
@@ -1983,6 +1984,7 @@ impl Engine {
             node_names,
             branch_names,
             None,
+            None,
             abort,
         )
     }
@@ -1999,57 +2001,30 @@ impl Engine {
         node_names: &[String],
         branch_names: &[String],
         dc_seed: Option<&super::PeriodicDcOperatingPointSeed>,
+        transient: Option<switching::FirstToneTransient>,
         abort: &dyn AbortSignal,
     ) -> Result<TransientAssistedSeed, SimulationError> {
-        let first_tone_frequency = config
-            .tones
-            .first()
-            .map(|tone| tone.frequency)
-            .unwrap_or(config.fundamental_freq);
-        if !first_tone_frequency.is_finite() || first_tone_frequency <= 0.0 {
-            return Err(HbError::InvalidConfig(
-                "TAHB=1 first authored tone must be finite and positive".to_string(),
-            )
-            .into());
-        }
-        let transient_period = first_tone_frequency.recip();
         let collocation_points = config
             .checked_fft_size()
             .map_err(|error| HbError::InvalidConfig(error.to_string()))?;
-        // Xyce's HB::runTol (N_ANP_HB.C:2221-2361) integrates one first-tone
-        // period under the transient's own step control: no .TRAN maximum
-        // step, so a tenth of the window (N_TIA_StepErrorControl.C:899-906),
-        // and backward Euler (maxOrder = 1). It reruns at a tenth of the
-        // TIMEINT RELTOL until the run accepts at least 1.2 steps per HB
-        // sample or the tolerance has fallen below 1e-6 (acceptICTranRun,
-        // :2374-2377).
-        let max_step = 0.1 * transient_period;
-        if !transient_period.is_finite() || !max_step.is_finite() || max_step <= 0.0 {
-            return Err(HbError::InvalidConfig(
-                "TAHB=1 first-tone transient period or timestep is not representable".to_string(),
-            )
-            .into());
-        }
-        let wanted_steps = 1.2 * collocation_points as Value;
-        let mut seed_engine = self.resolved_for_netlist(netlist);
-        seed_engine.config.transient_timeint_max_order = 1;
-        let mut relative_tolerance = seed_engine.transient_lte_reltol();
-        let (transient, integrals) = loop {
-            seed_engine.config.transient_lte_reltol = Some(relative_tolerance);
-            let run = seed_engine
-                .run_tran_for_periodic_seed(netlist, transient_period, max_step, dc_seed, abort)
-                .map_err(|error| match error {
-                    SimulationError::Aborted => SimulationError::Aborted,
-                    other => SimulationError::Circuit(format!(
-                        "TAHB=1 first-tone transient initial-state construction failed: {other}"
-                    )),
-                })?;
-            let accepted_steps = run.0.time.len().saturating_sub(1) as Value;
-            if accepted_steps >= wanted_steps || relative_tolerance < 1.0e-6 {
-                break run;
-            }
-            relative_tolerance /= 10.0;
+        // The switch check before the solve runs this same transient and
+        // hands it over, so a run with a switch pays for it once.
+        let (transient, integrals) = match transient {
+            Some(run) => run,
+            None => self.hb_first_tone_transient(
+                netlist,
+                config,
+                dc_seed,
+                Some(collocation_points),
+                abort,
+            )?,
         };
+        let transient_period = config
+            .tones
+            .first()
+            .map(|tone| tone.frequency)
+            .unwrap_or(config.fundamental_freq)
+            .recip();
         let physical_count = branch_names
             .len()
             .checked_sub(integrals.names.len())
@@ -2195,9 +2170,9 @@ impl Engine {
         // No reactive-element gate: junction devices carry their own charge
         // storage, and HB on a resistive nonlinear circuit is legitimate
         // distortion analysis (every harmonic system is solvable regardless).
-        if let Some(summary) = periodic_capability::summarize(
-            &periodic_capability::periodic_carrier_residual_gaps(&circuit),
-        ) {
+        if let Some(summary) =
+            periodic_capability::summarize(&periodic_capability::hb_residual_gaps(&circuit))
+        {
             return Err(HbError::UnsupportedNonlinearDevices(summary).into());
         }
         let has_supported_nonlinear =
@@ -2284,6 +2259,19 @@ impl Engine {
             self.config.spice_dialect,
         )?;
 
+        // Each switch whose law changes state is followed through one period
+        // of transient from the operating point; one whose law carries a
+        // state runs in the state it holds. A transient-assisted start
+        // transforms the same transient.
+        let tahb_points = (initial_state_strategy == HbInitialStateStrategy::TransientAssisted)
+            .then(|| config.checked_fft_size())
+            .transpose()
+            .map_err(|error| HbError::InvalidConfig(error.to_string()))?;
+        let switch_period =
+            self.hb_switch_period(netlist, &circuit, &config, dc_seed, tahb_points, abort)?;
+        let held_switches = Self::hb_held_switches(&circuit, switch_period.as_ref())?;
+        let mut tahb_transient = switch_period.and_then(|period| period.transient);
+
         // Create solver
         let mut solver = self.new_hb_solver(config.clone(), num_nodes)?;
 
@@ -2308,6 +2296,13 @@ impl Engine {
                     abort,
                 },
             )?;
+        }
+        for &(index, held) in &held_switches {
+            let switch = &circuit.vswitches[index];
+            let (threshold, smooth) = switching::held_law(switch, held);
+            solver
+                .hold_voltage_switch(&switch.name, threshold, smooth)
+                .map_err(hb_kernel_error)?;
         }
         let periodic_branch_names = solver.try_periodic_mna_branch_names().map_err(|error| {
             SimulationError::Circuit(format!(
@@ -2357,6 +2352,7 @@ impl Engine {
                     &node_names,
                     &periodic_branch_names[..solver.capacitor_rate_start()],
                     dc_seed,
+                    tahb_transient.take(),
                     abort,
                 )?
         {
@@ -2424,19 +2420,27 @@ impl Engine {
         }
 
         if has_supported_nonlinear {
-            solver
-                .solve_newton_with_abort_seed_policy(&mut state, abort, dc_seed_policy)
-                .map_err(|e| match e {
-                    crate::analysis::HbError::ConvergenceFailed {
-                        iterations,
-                        residual,
-                    } => HbError::ConvergenceFailed {
-                        iterations,
-                        residual,
-                    }
-                    .into(),
-                    other => hb_kernel_failure("HB nonlinear solve failed", other),
-                })?;
+            let solved =
+                solver.solve_newton_with_abort_seed_policy(&mut state, abort, dc_seed_policy);
+            // A held switch the solution (or the last iterate of a failed
+            // solve) would move out of its state was never in that state.
+            if matches!(
+                solved,
+                Ok(()) | Err(crate::analysis::HbError::ConvergenceFailed { .. })
+            ) {
+                Self::hb_refuse_unheld_switches(&circuit, &state, &config, &held_switches)?;
+            }
+            solved.map_err(|e| match e {
+                crate::analysis::HbError::ConvergenceFailed {
+                    iterations,
+                    residual,
+                } => HbError::ConvergenceFailed {
+                    iterations,
+                    residual,
+                }
+                .into(),
+                other => hb_kernel_failure("HB nonlinear solve failed", other),
+            })?;
         } else {
             if abort.is_aborted() {
                 return Err(SimulationError::Aborted);

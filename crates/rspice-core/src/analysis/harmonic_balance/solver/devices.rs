@@ -1233,6 +1233,15 @@ impl NonlinearDeviceInstance {
         (g, dg_dvctrl)
     }
 
+    /// Replace a voltage switch's hysteresis with the memoryless law of one
+    /// held state: `threshold` is where that state would change, and
+    /// `smooth` the transition the state keeps.
+    fn hold_voltage_switch(&mut self, threshold: Value, smooth: Value) {
+        self.params.vth = threshold;
+        self.params.vh = 0.0;
+        self.params.smooth = smooth;
+    }
+
     fn eval_voltage_switch(&self, node_voltages: &[Value]) -> Vec<(usize, Value)> {
         let vp = self.get_terminal_voltage(node_voltages, 0);
         let vn = self.get_terminal_voltage(node_voltages, 1);
@@ -1658,6 +1667,30 @@ impl HbSolver {
                 )));
             }
         }
+        Ok(())
+    }
+
+    /// Hold the voltage switch registered as `name` in one state: its
+    /// hysteresis or curve becomes the memoryless law of that state, the
+    /// control `threshold` where the state would change and the `smooth`
+    /// transition it keeps. The engine holds a switch only in the state it
+    /// found the switch keeps through the period.
+    pub(crate) fn hold_voltage_switch(
+        &mut self,
+        name: &str,
+        threshold: Value,
+        smooth: Value,
+    ) -> Result<(), HbError> {
+        let device = self
+            .nonlinear_device_names
+            .iter()
+            .position(|candidate| candidate == name)
+            .and_then(|index| self.nonlinear_devices.get_mut(index))
+            .filter(|device| device.device_type == NonlinearDeviceType::VoltageSwitch)
+            .ok_or_else(|| {
+                HbError::InvalidCircuit(format!("no voltage switch '{name}' is registered to hold"))
+            })?;
+        device.device.hold_voltage_switch(threshold, smooth);
         Ok(())
     }
 }

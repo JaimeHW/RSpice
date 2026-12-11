@@ -27,7 +27,7 @@ use compress::{
     TransientCompressionOutputSchedule, accepted_transient_channels, compress_transient_result,
     verify_compressed_transient_error,
 };
-use integral_trace::TransientIntegralTrace;
+pub(in crate::engine) use integral_trace::TransientIntegralTrace;
 pub use shell_codec::{TRANSIENT_SHELL_ANNOTATION, decode_transient_shell, encode_transient_shell};
 pub use sink_route::{SinkTransient, TransientLeadPower};
 // Only the unit tests below construct these records directly; the
