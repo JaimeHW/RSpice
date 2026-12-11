@@ -2272,3 +2272,74 @@ fn a_bucks_output_noise_is_its_resistors_thermal_noise_through_the_averaged_circ
         );
     }
 }
+
+/// Noise at a comparator's control moves the switch's instant. The buck's
+/// comparator sees Vc through 10 kΩ and 100 pF, so its control carries an
+/// Ornstein-Uhlenbeck noise of variance kT/C and time constant 1 µs, and the
+/// turn-off moves by `δτ = −δv/s`, `s` the slope of the control less the
+/// ramp, −1 V per 9.99 µs. Edge-sampled at the switch node's fall, PNOISE's
+/// timing noise is the control's noise sampled there over `s²`, and the
+/// control's samples, once a period, are AR(1) with pole `e^{−T/τ}`: one-sided
+/// `2T·(kT/C)·(1 − a²)/|1 − a·e^{−jωT}|²` on `[0, f₀/2]`.
+#[test]
+fn a_comparators_control_noise_is_the_switchs_timing_jitter() {
+    use crate::analysis::pnoise::{PeriodicNoiseEdge, PeriodicNoiseEdgeDirection};
+    use crate::engine::PeriodicNoiseSampling;
+    let netlist = Netlist::parse(&noisy_control_buck()).expect("the buck parses");
+    let engine = Engine::new(SimulationConfig::default());
+    let point = converter_orbit(&engine, &netlist, 100.0e-6);
+    let offsets = [1.0e3, 1.0e4, 4.0e4];
+    let run = |output: &str, sampling: PeriodicNoiseSampling| {
+        let request = crate::engine::PeriodicNoiseRequest {
+            sampling: Some(&sampling),
+            offsets: &offsets,
+            output_node: output,
+            output_ref: None,
+            input_source: None,
+            max_sideband: 7,
+            sidebands: crate::engine::PeriodicNoiseSidebands::default(),
+        };
+        engine
+            .run_pnoise_from_pss_request_with_abort(&netlist, &request, &point, &NoAbort)
+            .expect("PNOISE runs on the converter's orbit")
+    };
+    let edge = PeriodicNoiseEdge {
+        threshold_volts: 6.0,
+        direction: PeriodicNoiseEdgeDirection::Falling,
+        ..PeriodicNoiseEdge::default()
+    };
+    let timing = run("sw", PeriodicNoiseSampling::Edge { edge });
+    let crossing = &timing.sampling.as_ref().expect("the crossing").output;
+    eprintln!("the switch node falls through 6 V at {crossing:?}");
+    let control = run(
+        "vn",
+        PeriodicNoiseSampling::Phase {
+            phase_degrees: crossing.phase_degrees,
+        },
+    );
+    let (period, tau, capacitance): (Value, Value, Value) = (10.0e-6, 1.0e-6, 100.0e-12);
+    let slope = 1.0 / 9.99e-6;
+    let pole = (-period / tau).exp();
+    for (index, &frequency) in offsets.iter().enumerate() {
+        let omega = std::f64::consts::TAU * frequency;
+        let expected = 2.0 * period * BOLTZMANN_KELVIN / capacitance * (1.0 - pole * pole)
+            / (Complex64::new(1.0, 0.0) - Complex64::from_polar(pole, -omega * period)).norm_sqr();
+        let (jitter, voltage) = (timing.output_noise[index], control.output_noise[index]);
+        let sigma_t = jitter.sqrt();
+        let sigma_v = voltage.sqrt();
+        eprintln!(
+            "{frequency:e} Hz: control {voltage:.6e} V²/Hz against {expected:.6e}; σ_t \
+             {sigma_t:.6e} s/√Hz against σ_v/|s| {:.6e}",
+            sigma_v / slope
+        );
+        assert!(
+            (voltage / expected - 1.0).abs() <= 1.0e-2,
+            "control {voltage:e}"
+        );
+        assert!(
+            (sigma_t * slope / sigma_v - 1.0).abs() <= 1.0e-2,
+            "σ_t {sigma_t:e} against {:e}",
+            sigma_v / slope
+        );
+    }
+}

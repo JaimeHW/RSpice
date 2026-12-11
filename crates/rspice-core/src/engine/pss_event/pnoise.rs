@@ -42,14 +42,21 @@
 //!   window of them.
 //! - **The output.** Sampled at a phase, `y` reads the output at the sample
 //!   (interpolated between the points around it), and the result is the
-//!   one-sided spectrum of the sample sequence on `[0, f₀/2]`. Otherwise `y`
-//!   is PAC's read of `(1/T)∫x(t)·e^{−j(ω+kω₀)t}dt` for the output sideband
-//!   `k`, its edge term included, and the result is the time-averaged
-//!   spectrum at `ω + kω₀`.
+//!   one-sided spectrum of the sample sequence on `[0, f₀/2]`. Sampled at a
+//!   crossing (edge sampling), `y` is the crossing's time: `−δv/slew` where
+//!   the output crosses the threshold between two points, and the switch
+//!   change's own `δτ` where the output jumps across it at a change (a
+//!   switch node, a branch current); a delay is the output crossing's time
+//!   less the reference crossing's, `periods` periods earlier, so its
+//!   timing reads `e^{jωT}` per period between them. The result is the
+//!   one-sided spectrum of the crossing times on `[0, f₀/2]`, in s²/Hz.
+//!   Otherwise `y` is PAC's read of `(1/T)∫x(t)·e^{−j(ω+kω₀)t}dt` for the
+//!   output sideband `k`, its edge term included, and the result is the
+//!   time-averaged spectrum at `ω + kω₀`.
 //! - **Scope.** Thermal, shot and white sources, whose density does not
-//!   depend on frequency. A source whose density does, a correlated pair, a
-//!   source on a device's private noise nodes, and edge or delay sampling
-//!   are refused by name.
+//!   depend on frequency. A source whose density does, a correlated pair,
+//!   and a source on a device's private noise nodes are refused by name, and
+//!   so is edge or delay sampling on the theta steps.
 //! - **Certification.** The sweep's endpoints and middle are recomputed on
 //!   the bisected mesh and must agree within the run's relative voltage
 //!   tolerance, applied to the noise amplitude.
@@ -62,6 +69,7 @@ use super::pac::{
 use super::{EVENT_CARRIER, MESH_REFINEMENTS, boundary};
 use crate::abort_signal::AbortSignal;
 use crate::analysis::noise::{NoiseInputQuantity, NoiseSourceType};
+use crate::analysis::pnoise::{PeriodicNoiseEdge, PeriodicNoiseEdgeDirection};
 use crate::config::SpiceDialect;
 use crate::engine::{
     Engine, PeriodicNoiseRequest, PeriodicNoiseSamplePoint, PeriodicNoiseSampling,
@@ -204,12 +212,49 @@ impl NoiseCatalog {
 }
 
 /// The analysis's output.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub(super) enum Observation {
     /// The output at this absolute time, seconds into the period.
     Sample(Value),
     /// The output's sideband `k` of the time-averaged spectrum.
     Sideband(i32),
+    /// The time of the output's crossing.
+    Timing(Timing),
+}
+
+/// A crossing's time: the output's, less a reference crossing's for a delay.
+#[derive(Clone, Debug)]
+pub(super) struct Timing {
+    pub(super) edge: PeriodicNoiseEdge,
+    pub(super) reference: Option<TimingReference>,
+}
+
+/// The reference crossing of a delay: its unknowns, its edge, and how many
+/// periods before the output crossing it is taken.
+#[derive(Clone, Debug)]
+pub(super) struct TimingReference {
+    pub(super) nodes: Probe,
+    pub(super) edge: PeriodicNoiseEdge,
+    pub(super) periods: u32,
+}
+
+/// A voltage probe: a node over a reference, either of which may be ground.
+pub(super) type Probe = (Option<usize>, Option<usize>);
+
+/// A crossing resolved on a linearized period.
+#[derive(Clone, Copy, Debug)]
+struct Crossing {
+    /// The step it is in.
+    step: usize,
+    /// How far into the step, `0..=1`.
+    share: Value,
+    /// Its absolute time from the start of the period that holds the
+    /// boundary.
+    time: Value,
+    /// The waveform's slope through it.
+    slew: Value,
+    /// The output jumps across the threshold at the step's switch change.
+    jump: bool,
 }
 
 /// One backward sweep's forcing at every accepted point, and the output and
@@ -218,7 +263,7 @@ type BackwardSweep<'a> = (&'a [Complex64], (usize, Option<usize>));
 
 /// One noise reading: the offset, what is observed, and the output it is
 /// observed at with its reference.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(super) struct NoiseProbe {
     pub(super) omega: Value,
     pub(super) observation: Observation,
@@ -260,6 +305,19 @@ impl NoisePeriod {
     ) -> Result<Vec<OffsetNoise>, SimulationError> {
         match self {
             Self::Timed(period) => period.noise(probes, fundamental, input, abort),
+            Self::Held(_)
+                if probes
+                    .iter()
+                    .any(|probe| matches!(probe.observation, Observation::Timing(_))) =>
+            {
+                Err(refusal(
+                    EVENT_CARRIER,
+                    "PNOISE on an event orbit samples its output at a phase; a crossing's timing \
+                     (edge or delay sampling) is not formed there"
+                        .to_string(),
+                    None,
+                ))
+            }
             Self::Held(period) => period.noise(probes, fundamental, input.map(|(m, _)| m), abort),
         }
     }
@@ -272,11 +330,37 @@ impl ForcedPeriod {
         &self,
         omega: Value,
         fundamental: Value,
-        observation: Observation,
+        observation: &Observation,
         output: (usize, Option<usize>),
-    ) -> Functional {
-        match observation {
-            Observation::Sideband(k) => self.sideband(omega + Value::from(k) * fundamental, output),
+    ) -> Result<Functional, SimulationError> {
+        Ok(match observation {
+            Observation::Sideband(k) => {
+                self.sideband(omega + Value::from(*k) * fundamental, output)
+            }
+            Observation::Timing(timing) => {
+                let mut functional = Functional::empty(self);
+                let output = (Some(output.0), output.1);
+                let crossing = self.crossing(output, &timing.edge)?;
+                // The period that holds the boundary may hold the crossing
+                // in its next period, one rotation on.
+                let rotation = Complex64::from_polar(1.0, omega * self.period());
+                let lap = |crossing: &Crossing| {
+                    if crossing.time >= self.period() {
+                        rotation.inv()
+                    } else {
+                        Complex64::new(1.0, 0.0)
+                    }
+                };
+                let mut scale = lap(&crossing);
+                if let Some(reference) = &timing.reference {
+                    let earlier = self.crossing(reference.nodes, &reference.edge)?;
+                    let laps = rotation.powu(reference.periods);
+                    scale *= laps;
+                    self.time_crossing(&earlier, reference.nodes, -lap(&earlier), &mut functional);
+                }
+                self.time_crossing(&crossing, output, scale, &mut functional);
+                functional
+            }
             Observation::Sample(time) => {
                 let phases = self.phases();
                 let points = phases.len();
@@ -298,7 +382,160 @@ impl ForcedPeriod {
                 functional.add_point(index, output, Complex64::new(share, 0.0));
                 functional
             }
+        })
+    }
+
+    /// `probe`'s voltage at every accepted point.
+    fn waveform(&self, (positive, negative): Probe) -> Vec<Value> {
+        let at = |x: &[Value], node: Option<usize>| node.map_or(0.0, |node| x[node]);
+        self.solutions()
+            .iter()
+            .map(|x| at(x, positive) - at(x, negative))
+            .collect()
+    }
+
+    /// The `edge`'s crossing of `nodes`' waveform: in the edge's direction,
+    /// its occurrence counted from phase zero.
+    fn crossing(
+        &self,
+        nodes: Probe,
+        edge: &PeriodicNoiseEdge,
+    ) -> Result<Crossing, SimulationError> {
+        let waveform = self.waveform(nodes);
+        let phases = self.phases();
+        let period = self.period();
+        let threshold = edge.threshold_volts;
+        let mut found = Vec::new();
+        for (step, pair) in waveform.windows(2).enumerate() {
+            let (before, after) = (pair[0] - threshold, pair[1] - threshold);
+            let rising = before < 0.0 && after >= 0.0;
+            let falling = before > 0.0 && after <= 0.0;
+            let wanted = match edge.direction {
+                PeriodicNoiseEdgeDirection::Rising => rising,
+                PeriodicNoiseEdgeDirection::Falling => falling,
+                PeriodicNoiseEdgeDirection::Either => rising || falling,
+            };
+            if !wanted {
+                continue;
+            }
+            let (t0, t1) = (phases[step], phases[step + 1]);
+            let jump = self.leaves_landing(step);
+            // At a switch change the waveform jumps at the instant, which
+            // the step's start holds.
+            let share = if jump { 0.0 } else { before / (before - after) };
+            found.push(Crossing {
+                step,
+                share,
+                time: t0 + share * (t1 - t0),
+                slew: (pair[1] - pair[0]) / (t1 - t0),
+                jump,
+            });
         }
+        found.sort_by(|a, b| {
+            a.time
+                .rem_euclid(period)
+                .total_cmp(&b.time.rem_euclid(period))
+        });
+        let crossing = found.get(edge.occurrence - 1).copied().ok_or_else(|| {
+            SimulationError::Circuit(format!(
+                "sampled PNOISE found {} matching crossings, requested occurrence {}",
+                found.len(),
+                edge.occurrence
+            ))
+        })?;
+        if !crossing.slew.is_finite()
+            || crossing.slew == 0.0
+            || crossing.slew.abs() < edge.minimum_slew_volts_per_second
+        {
+            return Err(SimulationError::Circuit(
+                "sampled PNOISE crossing slew is zero or below the configured minimum".to_string(),
+            ));
+        }
+        Ok(crossing)
+    }
+
+    /// Add `scale` times the crossing's time to `functional`: the switch
+    /// change's `δτ` where the waveform jumps across the threshold (the mean
+    /// of the step's changes, which share the instant), else `−δv/slew` at
+    /// the crossing.
+    fn time_crossing(
+        &self,
+        crossing: &Crossing,
+        (positive, negative): Probe,
+        scale: Complex64,
+        functional: &mut Functional,
+    ) {
+        if crossing.jump {
+            let changes = functional.delays[crossing.step].len();
+            for delay in &mut functional.delays[crossing.step] {
+                *delay += scale / changes as Value;
+            }
+        } else {
+            let weight = -scale / crossing.slew;
+            for (point, share) in [
+                (crossing.step, 1.0 - crossing.share),
+                (crossing.step + 1, crossing.share),
+            ] {
+                let entries = &mut functional.points[point];
+                entries.extend(positive.map(|node| (node, weight * share)));
+                entries.extend(negative.map(|node| (node, -weight * share)));
+            }
+        }
+    }
+
+    /// The crossing a timing observation reads on this period, as the
+    /// result reports it.
+    fn timing_evidence(
+        &self,
+        request: &PeriodicNoiseSampling,
+        timing: &Timing,
+        output: (usize, Option<usize>),
+        node_names: &[String],
+        carrier_frequency_hz: Value,
+    ) -> Result<PeriodicNoiseSamplingEvidence, SimulationError> {
+        let name = |node: Option<usize>| {
+            node.map_or_else(|| "0".to_string(), |node| node_names[node].clone())
+        };
+        let point = |nodes: Probe,
+                     edge: &PeriodicNoiseEdge|
+         -> Result<PeriodicNoiseSamplePoint, SimulationError> {
+            let crossing = self.crossing(nodes, edge)?;
+            let phase = (crossing.time / self.period() * 360.0).rem_euclid(360.0);
+            Ok(PeriodicNoiseSamplePoint {
+                node: name(nodes.0),
+                reference: nodes.1.map(|reference| node_names[reference].clone()),
+                phase_degrees: if phase >= 360.0 { 0.0 } else { phase },
+                voltage: edge.threshold_volts,
+                slew_volts_per_second: crossing.slew,
+            })
+        };
+        let output_point = point((Some(output.0), output.1), &timing.edge)?;
+        let (reference, nominal_delay_seconds) = match &timing.reference {
+            Some(reference) => {
+                let earlier = point(reference.nodes, &reference.edge)?;
+                let delay = (Value::from(reference.periods)
+                    + (output_point.phase_degrees - earlier.phase_degrees) / 360.0)
+                    / carrier_frequency_hz;
+                if delay < 0.0 || !delay.is_finite() {
+                    return Err(SimulationError::Circuit(
+                        "sampled PNOISE output crossing precedes its reference; increase the \
+                         delay period count"
+                            .to_string(),
+                    ));
+                }
+                (Some(earlier), Some(delay))
+            }
+            None => (None, None),
+        };
+        let evidence = PeriodicNoiseSamplingEvidence {
+            carrier_frequency_hz,
+            request: request.clone(),
+            output: output_point,
+            reference,
+            nominal_delay_seconds,
+        };
+        evidence.validate().map_err(SimulationError::Circuit)?;
+        Ok(evidence)
     }
 
     /// The noise each probe sees, a block of probes at a time, and the input's
@@ -320,12 +557,12 @@ impl ForcedPeriod {
             if abort.is_aborted() {
                 return Err(SimulationError::Aborted);
             }
-            let functionals: Vec<Functional> = block
+            let functionals = block
                 .iter()
                 .map(|probe| {
-                    self.observed(probe.omega, fundamental, probe.observation, probe.output)
+                    self.observed(probe.omega, fundamental, &probe.observation, probe.output)
                 })
-                .collect();
+                .collect::<Result<Vec<Functional>, SimulationError>>()?;
             let mut shares = vec![vec![0.0; sources]; block.len()];
             let mut gains = vec![Complex64::new(0.0, 0.0); block.len()];
             self.fold(
@@ -479,7 +716,7 @@ impl LinearPeriod {
         &self,
         omega: Value,
         fundamental: Value,
-        observation: Observation,
+        observation: &Observation,
     ) -> Vec<Complex64> {
         let points = self.phases.len();
         let rotation = Complex64::from_polar(1.0, omega * self.period);
@@ -501,8 +738,10 @@ impl LinearPeriod {
                 weights[index - 1] += Complex64::new(1.0 - share, 0.0);
                 weights[index] += Complex64::new(share, 0.0);
             }
+            // Refused before the theta steps are read.
+            Observation::Timing(_) => {}
             Observation::Sideband(k) => {
-                let frequency = omega + Value::from(k) * fundamental;
+                let frequency = omega + Value::from(*k) * fundamental;
                 for index in 1..points {
                     let (t0, t1) = (self.phases[index - 1], self.phases[index]);
                     let half = 0.5 * (t1 - t0) / self.period;
@@ -582,7 +821,7 @@ impl LinearPeriod {
             }
             let forcings: Vec<Vec<Complex64>> = block
                 .iter()
-                .map(|probe| self.forcing(probe.omega, fundamental, probe.observation))
+                .map(|probe| self.forcing(probe.omega, fundamental, &probe.observation))
                 .collect();
             let requests: Vec<BackwardSweep<'_>> = forcings
                 .iter()
@@ -767,37 +1006,21 @@ impl Engine {
                 "pnoise offset frequencies must be finite and non-negative, got offsets[{index}]={offset}"
             )));
         }
-        let observation = match sampling {
-            None => Observation::Sideband(sidebands.output),
-            Some(request @ PeriodicNoiseSampling::Phase { phase_degrees }) => {
-                request.validate().map_err(SimulationError::Circuit)?;
-                let highest = offsets.iter().copied().fold(0.0, Value::max);
-                if sidebands.output != 0
-                    || crate::analysis::pnoise::offset_exceeds_sampled_band(
-                        highest,
-                        fundamental_freq,
-                    )
-                {
-                    return Err(SimulationError::Circuit(format!(
-                        "sampled PNOISE requires output sideband zero and offsets no higher than \
-                         half the carrier frequency (output sideband {}, highest offset \
-                         {highest:.15e} Hz, half the carrier {:.15e} Hz)",
-                        sidebands.output,
-                        fundamental_freq * 0.5
-                    )));
-                }
-                Observation::Sample(phase_degrees.rem_euclid(360.0) / 360.0 * pss_config.period())
+        if let Some(request) = sampling {
+            request.validate().map_err(SimulationError::Circuit)?;
+            let highest = offsets.iter().copied().fold(0.0, Value::max);
+            if sidebands.output != 0
+                || crate::analysis::pnoise::offset_exceeds_sampled_band(highest, fundamental_freq)
+            {
+                return Err(SimulationError::Circuit(format!(
+                    "sampled PNOISE requires output sideband zero and offsets no higher than \
+                     half the carrier frequency (output sideband {}, highest offset \
+                     {highest:.15e} Hz, half the carrier {:.15e} Hz)",
+                    sidebands.output,
+                    fundamental_freq * 0.5
+                )));
             }
-            Some(_) => {
-                return Err(refusal(
-                    EVENT_CARRIER,
-                    "PNOISE on an event orbit samples its output at a phase; a crossing's timing \
-                     (edge or delay sampling) is not formed there"
-                        .to_string(),
-                    None,
-                ));
-            }
-        };
+        }
         let prepared = self.prepare_event_orbit(netlist, None, pss_config, None, abort)?;
         if prepared.basis.names() != operating_point.shooting_state_basis() {
             return Err(refusal(
@@ -834,6 +1057,50 @@ impl Engine {
             "PNOISE",
         )?
         .ok_or_else(|| SimulationError::Circuit("PNOISE requires an output node".into()))?;
+        let observation = match sampling {
+            None => Observation::Sideband(sidebands.output),
+            Some(PeriodicNoiseSampling::Phase { phase_degrees }) => {
+                Observation::Sample(phase_degrees.rem_euclid(360.0) / 360.0 * pss_config.period())
+            }
+            Some(PeriodicNoiseSampling::Edge { edge }) => Observation::Timing(Timing {
+                edge: edge.clone(),
+                reference: None,
+            }),
+            Some(PeriodicNoiseSampling::Delay {
+                edge,
+                reference_node,
+                reference_ref,
+                reference_edge,
+                periods,
+            }) => {
+                let resolve = |name: &str| -> Result<Option<usize>, SimulationError> {
+                    if name == "0" || name.eq_ignore_ascii_case("gnd") {
+                        return Ok(None);
+                    }
+                    node_names
+                        .iter()
+                        .position(|node| node.eq_ignore_ascii_case(name.trim()))
+                        .map(Some)
+                        .ok_or_else(|| {
+                            SimulationError::Circuit(format!(
+                                "sampled PNOISE reference node {name:?} was not found"
+                            ))
+                        })
+                };
+                let nodes = (
+                    resolve(reference_node)?,
+                    reference_ref.as_deref().map(resolve).transpose()?.flatten(),
+                );
+                Observation::Timing(Timing {
+                    edge: edge.clone(),
+                    reference: Some(TimingReference {
+                        nodes,
+                        edge: reference_edge.clone(),
+                        periods: *periods,
+                    }),
+                })
+            }
+        };
         let excitation = match input_source {
             Some(name) => input_excitation(circuit, name, "PNOISE")?,
             None => vec![0.0; circuit.matrix_size()],
@@ -870,7 +1137,7 @@ impl Engine {
                     .iter()
                     .map(|&offset| NoiseProbe {
                         omega: TAU * offset,
-                        observation,
+                        observation: observation.clone(),
                         output,
                     })
                     .collect();
@@ -972,7 +1239,7 @@ impl Engine {
             .iter()
             .map(|&offset| NoiseProbe {
                 omega: TAU * offset,
-                observation,
+                observation: observation.clone(),
                 output,
             })
             .collect();
@@ -1008,14 +1275,17 @@ impl Engine {
                 values.push(referred);
             }
         }
-        let sampling = match (sampling, observation) {
-            (Some(request), Observation::Sample(time)) => Some(sample_evidence(
+        let sampling = match (sampling, &observation, &fine) {
+            (Some(request), Observation::Sample(time), _) => Some(sample_evidence(
                 request,
                 operating_point,
                 &node_names,
                 output,
-                time,
+                *time,
             )?),
+            (Some(request), Observation::Timing(timing), NoisePeriod::Timed(period)) => Some(
+                period.timing_evidence(request, timing, output, &node_names, fundamental_freq)?,
+            ),
             _ => None,
         };
         Ok(PnoiseAnalysisResult {

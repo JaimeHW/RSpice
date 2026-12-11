@@ -384,6 +384,11 @@ impl ForcedPeriod {
         &self.phases
     }
 
+    /// Every accepted point's solution.
+    pub(super) fn solutions(&self) -> &[Vec<Value>] {
+        &self.solutions
+    }
+
     /// The device noise sources at accepted point `point`.
     pub(super) fn point_noise(&self, point: usize) -> &[PointNoise] {
         &self.noise[point]
