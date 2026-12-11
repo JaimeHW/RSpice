@@ -230,12 +230,12 @@ fn part_detail(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog, p
         place = button.unavailable(refusal).show(ui).clicked();
     });
     let mut facts = Vec::new();
-    // A file copied into the project is kept in it under no path a reader
-    // knows: it is named by its file's name.
-    let copied = catalog
+    // A file copied into the project, or a model written in it, is kept in
+    // it under no path a reader knows: it is named by its source's name.
+    let kept_in_project = catalog
         .source(&part.source)
-        .is_some_and(|source| source.kept == Kept::Copied);
-    let path = if copied {
+        .is_some_and(|source| matches!(source.kept, Kept::Copied | Kept::Project));
+    let path = if kept_in_project {
         Some(part.source_name.clone())
     } else {
         part.path
@@ -535,12 +535,12 @@ fn file_detail(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog, s
             }
         }
     });
-    // A file copied into the project has no path a reader knows: its bytes
-    // are kept in the project, and its head says so.
+    // A file copied into the project, or the models written in it, have no
+    // path a reader knows: they are kept in the project, and the head says so.
     let path = source
         .path
         .as_deref()
-        .filter(|_| source.kept != Kept::Copied)
+        .filter(|_| !matches!(source.kept, Kept::Copied | Kept::Project))
         .map(|path| shown_path(path, catalog.project_folder.as_deref()));
     let mut facts = Vec::new();
     let status = match source.status {
