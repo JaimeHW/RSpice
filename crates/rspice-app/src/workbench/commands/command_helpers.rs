@@ -416,7 +416,13 @@ pub(in crate::workbench) fn carry_out_code_hand_off(app: &mut RSpiceApp, hand_of
             // A closed picker says nothing.
             Ok(said) if said.is_empty() => {}
             Ok(said) => app.state.prompt(said),
-            Err(refused) => app.state.report_failure("File not added", refused),
+            Err(refused) => app.state.report_failure(
+                app.state
+                    .workbench
+                    .messages()
+                    .text(rspice_app_workbench::workbench::localization::MessageId::NetlistFileNotAddedTitle),
+                refused,
+            ),
         },
         // A run that needs more memory than is free may take the machine
         // down with it: the work it could lose is kept before it starts.
