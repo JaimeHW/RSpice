@@ -11,7 +11,9 @@ use rspice_simulation_contract::run_set::{
     self, PRINCIPAL_VALUE, RangeSpacing, RunSetDimensionKind, RunSetState, RunSetTargets,
     RunSetValue, RunSetValueType, WrittenValues,
 };
-use rspice_ui_kit::widgets::{CanvasEntryRows, MenuRowReason, ValueList, menu_button, value_rows};
+use rspice_ui_kit::widgets::{
+    CanvasEntryRows, MenuRowReason, ValueList, menu_button, menu_scroll_area, value_rows,
+};
 
 use crate::workbench::app_state::session::shortcuts::report_escape_owner;
 
@@ -346,20 +348,29 @@ fn shown_value(value: &RunSetValue) -> String {
 /// as a value of its own; one the list already holds is greyed.
 fn offer_sections(ui: &mut egui::Ui, draft: &mut ValuesDraft, sections: &[String]) {
     menu_button(ui, "Add a section\u{2026}", |ui| {
-        for section in sections {
-            let listed = draft
-                .values
-                .iter()
-                .any(|value| value.trim().eq_ignore_ascii_case(section));
-            let row = ui
-                .add_enabled(!listed, egui::Button::new(section.as_str()))
-                .menu_row_reason(format!("{section} is in the list."));
-            if row.clicked() {
-                draft.values.retain(|value| !value.trim().is_empty());
-                draft.values.push(section.clone());
-                ui.close();
-            }
-        }
+        // As tall as the room under its top, scrolling when the file
+        // has more sections than that.
+        let room = ui.ctx().content_rect().bottom()
+            - ui.next_widget_position().y
+            - 2.0 * ui.spacing().interact_size.y;
+        menu_scroll_area(room, room)
+            .id_salt("axis-values-sections")
+            .show(ui, |ui| {
+                for section in sections {
+                    let listed = draft
+                        .values
+                        .iter()
+                        .any(|value| value.trim().eq_ignore_ascii_case(section));
+                    let row = ui
+                        .add_enabled(!listed, egui::Button::new(section.as_str()))
+                        .menu_row_reason(format!("{section} is in the list."));
+                    if row.clicked() {
+                        draft.values.retain(|value| !value.trim().is_empty());
+                        draft.values.push(section.clone());
+                        ui.close();
+                    }
+                }
+            });
     });
 }
 

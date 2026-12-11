@@ -516,12 +516,21 @@ fn from_sections_menu(
                         presses.from_sections = Some((file.name.clone(), file.sections.clone()));
                     }
                     ui.separator();
-                    for section in &file.sections {
-                        if menu_command(ui, section, None) {
-                            presses.from_sections =
-                                Some((file.name.clone(), vec![section.clone()]));
-                        }
-                    }
+                    // As tall as the room under its top, scrolling when the file
+                    // has more sections than that.
+                    let room = ui.ctx().content_rect().bottom()
+                        - ui.next_widget_position().y
+                        - 2.0 * ui.spacing().interact_size.y;
+                    crate::ui::widgets::menu_scroll_area(room, room)
+                        .id_salt(("run-set-from-sections", &file.name))
+                        .show(ui, |ui| {
+                            for section in &file.sections {
+                                if menu_command(ui, section, None) {
+                                    presses.from_sections =
+                                        Some((file.name.clone(), vec![section.clone()]));
+                                }
+                            }
+                        });
                 })
                 .response;
                 if let Some(reason) = &refusal {

@@ -770,19 +770,28 @@ fn section_menu(ui: &Ui, cx: &mut Cx<'_, SimulateFeature>, rows: &[Row]) {
     .open_bool(&mut open)
     .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
     .show(|ui| {
-        for section in &shown.sections {
-            let held = |picked: &String| picked.eq_ignore_ascii_case(section);
-            let mut on = shown.chosen.iter().any(held);
-            if ui.checkbox(&mut on, section).changed() {
-                let mut next = shown.chosen.clone();
-                if on {
-                    next.push(section.clone());
-                } else {
-                    next.retain(|picked| !held(picked));
+        // As tall as the room under its top, scrolling when the file
+        // has more sections than that.
+        let room = ui.ctx().content_rect().bottom()
+            - ui.next_widget_position().y
+            - 2.0 * ui.spacing().interact_size.y;
+        crate::ui::widgets::menu_scroll_area(room, room)
+            .id_salt((TABLE_ID, "sections", row))
+            .show(ui, |ui| {
+                for section in &shown.sections {
+                    let held = |picked: &String| picked.eq_ignore_ascii_case(section);
+                    let mut on = shown.chosen.iter().any(held);
+                    if ui.checkbox(&mut on, section).changed() {
+                        let mut next = shown.chosen.clone();
+                        if on {
+                            next.push(section.clone());
+                        } else {
+                            next.retain(|picked| !held(picked));
+                        }
+                        chosen = Some(next);
+                    }
                 }
-                chosen = Some(next);
-            }
-        }
+            });
     });
     if !open {
         cx.state.models.sections = None;
