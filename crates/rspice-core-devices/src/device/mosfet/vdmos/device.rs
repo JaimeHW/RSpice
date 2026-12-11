@@ -2219,7 +2219,7 @@ impl Vdmos {
         if vds_eff < -0.3 && !self.d1_current_enabled {
             // Body diode conducting
             let vd = -vds_eff; // Forward diode voltage
-            let vt = 0.0259; // Thermal voltage at 300K
+            let vt = self.body_junction_thermal_voltage();
             let id_diode = self.is * ((vd / (self.n * vt)).exp() - 1.0);
             return (p * (-id_diode), VdmosRegion::BodyDiode);
         }
@@ -3486,7 +3486,7 @@ impl NonlinearDevice for Vdmos {
             let normalized_external_vds = self.polarity() * (vd - vs);
             self.power += -normalized_external_vds * self.id_diode;
         } else if eval_vds < 0.0 {
-            let vt = 0.0259;
+            let vt = self.body_junction_thermal_voltage();
             let vd = -eval_vds;
             self.id_diode = self.is * ((vd / (self.n * vt)).exp() - 1.0);
         } else {
