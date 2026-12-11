@@ -3332,11 +3332,9 @@ fn vdmos_noise_at(
 /// (RSpice read 4.102895e-10 without it). An off device with 1 mA pulled out of its drain
 /// through the body diode, 1 kHz: QSPICE 4.638946e-10, shot 4.630005e-10,
 /// RB 2.878895e-11; P-channel 4.640732e-10 (RB = 60 mΩ: 3.153671e-11);
-/// at M=2 4.634477e-10 with RB/2 giving 2.035686e-11. RSpice's shot noise
-/// there reads 2.9e-5 low: its body diode takes kT/q from the SPICE3
-/// constants where QSPICE's takes CODATA 2018's (forward drop at 1 mA
-/// 0.476485920 V against QSPICE's 0.476499540 V), and the junction's
-/// resistance carries the difference.
+/// at M=2 4.634477e-10 with RB/2 giving 2.035686e-11. The body diode takes
+/// QSPICE's CODATA 2018 kT/q; with the SPICE3 constants it read 2.9e-5 low
+/// (forward drop at 1 mA 0.476485920 V against QSPICE's 0.476499540 V).
 #[test]
 fn a_vdmos_body_diode_adds_its_rb_and_shot_noise_as_qspice_does() {
     let stage = format!(
@@ -3388,7 +3386,7 @@ fn a_vdmos_body_diode_adds_its_rb_and_shot_noise_as_qspice_does() {
         ),
     ] {
         let (got, parts) = vdmos_noise_at(&deck, SpiceDialect::BestAvailable, frequency);
-        let tolerance = if shot.is_some() { 4e-5 } else { 2e-6 };
+        let tolerance = 2e-6;
         assert!(
             (got / total - 1.0).abs() <= tolerance,
             "{label}: output noise {got:e} V/rtHz against QSPICE's {total:e}"
@@ -3401,7 +3399,7 @@ fn a_vdmos_body_diode_adds_its_rb_and_shot_noise_as_qspice_does() {
         if let Some(shot) = shot {
             let got_shot = parts.get("D1").copied().unwrap_or(0.0);
             assert!(
-                (got_shot / shot - 1.0).abs() <= 4e-5,
+                (got_shot / shot - 1.0).abs() <= 2e-6,
                 "{label}: body diode shot noise {got_shot:e} V/rtHz against QSPICE's {shot:e}"
             );
         }
