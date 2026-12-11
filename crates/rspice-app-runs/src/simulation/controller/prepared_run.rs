@@ -1531,6 +1531,11 @@ fn deck_source_inputs(
 /// corpus and this key is asked for on every frame the Bins & geometry page or
 /// the analysis editor paints. See that method for what the key covers and why
 /// the coverage is complete.
+///
+/// The open drawing, the cell libraries and the test's setup contribute
+/// their content stamps: equal stamps, equal documents. An edit of the open
+/// drawing need not move the revisions above, and the deck reads the
+/// drawing as it stands.
 pub fn design_inspection_input_digest(model: &Model) -> crate::product::ContentDigest {
     let plan_identity = model.sim_setup.analysis_plan.as_ref().map_or_else(
         || "none".to_owned(),
@@ -1538,7 +1543,7 @@ pub fn design_inspection_input_digest(model: &Model) -> crate::product::ContentD
     );
     let model_library_identity = model.model_library_manager.design_inspection_catalog_key();
     let material = format!(
-        "{}\0{}\0{}\0{}\0{}\0{}\0{}\0{}",
+        "{}\0{}\0{}\0{}\0{}\0{}\0{}\0{}\0{:?}\0{:?}\0{:?}",
         model.design_execution_epoch,
         model.workspace.content.project.revision().get(),
         model.plan_root_reference().key(),
@@ -1547,9 +1552,12 @@ pub fn design_inspection_input_digest(model: &Model) -> crate::product::ContentD
         model.sim_setup.reference_pvt.temperature_celsius,
         model.sim_setup.options_block(),
         model_library_identity,
+        model.schematic.editor_ref().design.content_stamp(),
+        model.library_manager.content_stamp(),
+        model.sim_setup.setup.content_stamp(),
     );
     content_digest(
-        "rspice.analysis-independent-design-inspection/v3",
+        "rspice.analysis-independent-design-inspection/v4",
         material.as_bytes(),
     )
 }
