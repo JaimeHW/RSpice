@@ -645,6 +645,9 @@ pub struct Cell {
     twist: Twist,
     /// A check box before the words, after any twist, ticked while true.
     check: Option<bool>,
+    /// Why flipping the check box is refused: it is greyed, saying why on
+    /// hover.
+    check_refusal: Option<String>,
     /// What the row names has unsaved changes: the document tab's neutral
     /// dot follows the words.
     unsaved: bool,
@@ -738,6 +741,7 @@ impl Cell {
             hang: None,
             twist: Twist::None,
             check: None,
+            check_refusal: None,
             unsaved: false,
             wash: None,
             prefix_slot: false,
@@ -957,6 +961,14 @@ impl Cell {
     /// on the box, and Space on the selected row, ask to flip it.
     pub fn check(mut self, on: bool) -> Self {
         self.check = Some(on);
+        self
+    }
+
+    /// The same check box greyed for `reason`, when there is one, which is
+    /// its hover. A click on it, and Space on the row, still ask to flip it,
+    /// so the refusal also answers where the press is answered.
+    pub fn check_refused(mut self, reason: Option<String>) -> Self {
+        self.check_refusal = reason;
         self
     }
 

@@ -126,6 +126,8 @@ pub struct ListRow<'a> {
     open: bool,
     selected: bool,
     rename: Option<ListRename<'a>>,
+    /// Why the name in the rename field was refused, while it holds it.
+    rename_refusal: Option<&'a str>,
 }
 
 impl<'a> ListRow<'a> {
@@ -143,6 +145,7 @@ impl<'a> ListRow<'a> {
             open: false,
             selected: false,
             rename: None,
+            rename_refusal: None,
         }
     }
 
@@ -228,6 +231,15 @@ impl<'a> ListRow<'a> {
         self
     }
 
+    /// While the row is being renamed, why the name its field holds was
+    /// refused, when it was: the field is ringed in the problem's colour,
+    /// and the reason stands on a line under the row, from the name's left.
+    #[must_use]
+    pub const fn rename_refusal(mut self, refusal: Option<&'a str>) -> Self {
+        self.rename_refusal = refusal;
+        self
+    }
+
     /// Lay the row across the available width.
     pub fn show(self, ui: &mut Ui) -> ListRowResponse {
         let t = Tokens::get(ui.ctx());
@@ -262,6 +274,7 @@ impl<'a> ListRow<'a> {
         let mut checked = None;
         let mut renamed = None;
         let mut rename_response = None;
+        let mut name_left = rect.left() + inset;
         if ui.is_rect_visible(rect) || self.rename.is_some() {
             if self.open || self.selected {
                 ui.painter()
@@ -376,6 +389,7 @@ impl<'a> ListRow<'a> {
             if meta.is_some() || marked {
                 right -= LEAD_GAP;
             }
+            name_left = left;
             if let Some(rename) = self.rename {
                 let field = Rect::from_x_y_ranges(
                     (left - f32::from(RENAME_MARGIN))..=right.max(left),
@@ -418,6 +432,9 @@ impl<'a> ListRow<'a> {
         if theme::focus_is_visible(ui.ctx(), &response) {
             theme::paint_focus_ring(ui, &response, rect);
         }
+        if let (Some(field), Some(reason)) = (&rename_response, self.rename_refusal) {
+            refused_name(ui, field.rect, name_left, inset, reason);
+        }
         ListRowResponse {
             response,
             checked,
@@ -425,6 +442,52 @@ impl<'a> ListRow<'a> {
             rename_field: rename_response,
         }
     }
+}
+
+/// The rename field `field` ringed for a refused name, and under the row
+/// the problem's mark and `reason`, from `left`, the name's left, wrapping
+/// to the row's right `inset`.
+fn refused_name(ui: &mut Ui, field: Rect, left: f32, inset: f32, reason: &str) {
+    let t = Tokens::get(ui.ctx());
+    ui.painter().rect_stroke(
+        field,
+        t.radius,
+        egui::Stroke::new(1.0, t.color.err),
+        egui::StrokeKind::Inside,
+    );
+    let font = theme::sans(tokens::FS_0, FontWeight::Regular);
+    let room = ui.available_rect_before_wrap();
+    let wrap = (room.right() - inset - left - PROBLEM_MARK_ADVANCE).max(1.0);
+    let galley = ui
+        .painter()
+        .layout(reason.to_owned(), font.clone(), t.color.err, wrap);
+    let one_line = ui
+        .painter()
+        .layout_no_wrap("Ag".to_owned(), font, t.color.err)
+        .size()
+        .y;
+    let lead = tokens::SP_2;
+    let (line, response) = ui.allocate_exact_size(
+        vec2(room.width().max(1.0), galley.size().y + 2.0 * lead),
+        Sense::hover(),
+    );
+    let top = line.top() + lead;
+    paint_problem_mark(
+        ui.painter(),
+        Rect::from_center_size(
+            pos2(left + PROBLEM_MARK_SIDE * 0.5, top + one_line * 0.5),
+            Vec2::splat(PROBLEM_MARK_SIDE),
+        ),
+        Problem::Failure,
+    );
+    ui.painter()
+        .galley(pos2(left + PROBLEM_MARK_ADVANCE, top), galley, t.color.err);
+    response.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, reason));
+    ui.ctx().accesskit_node_builder(response.id, |node| {
+        node.set_role(egui::accesskit::Role::Status);
+        node.set_label(reason);
+        node.set_live(egui::accesskit::Live::Polite);
+    });
 }
 
 /// How far the rename field's words stand in from its edge: the field

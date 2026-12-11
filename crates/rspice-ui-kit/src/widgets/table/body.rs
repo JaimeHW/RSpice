@@ -1221,9 +1221,13 @@ impl DataTable<'_> {
                     egui::Vec2::splat(LEAD_ICON_SIDE),
                 ),
                 crate::widgets::CheckState::from(on),
-                true,
-                check.hovered(),
+                cell.check_refusal.is_none(),
+                check.hovered() && cell.check_refusal.is_none(),
             );
+            let check = match &cell.check_refusal {
+                Some(reason) => check.on_hover_text(reason),
+                None => check,
+            };
             if theme::focus_is_visible(ui.ctx(), &check) {
                 theme::paint_focus_ring(ui, &check, target);
             }
