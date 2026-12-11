@@ -2802,21 +2802,51 @@ fn a_drain_source_shunt_conducts_with_the_device_off() {
 
 /// QSPICE batch, channel off, source lifted to 5 V and the gate tied to it:
 /// the drain current is 2.02 GMIN plus 1e-12 times the larger of 1/RD and
-/// 1/RS, times the 5 V across drain and source. LTspice 26.1.1 and ngspice-46
-/// load no such leak, and the other dialects keep their own GMIN.
+/// 1/RS, times the 5 V across drain and source. Its AC analysis (1 V on the
+/// drain at 1 kHz) carries the leak alone, GMIN being large-signal only;
+/// RSpice's AC reads 1e-12 S more at the drain with or without the leak.
+/// LTspice 26.1.1 and ngspice-46 load no such leak, and the other dialects
+/// keep their own GMIN.
 #[test]
 fn a_qspice_dialect_vdmos_leaks_beside_its_series_resistances() {
-    let drain_current = |dialect: SpiceDialect, resistances: &str| {
+    let leak_deck = |resistances: &str| {
         let deck = format!(
-            "leak\nVS s 0 5\nVG g s 0\nVD d 0 10\nM1 d g s XF\n\
+            "leak\nVS s 0 5\nVG g s 0\nVD d 0 DC 10 AC 1\nM1 d g s XF\n\
              .model XF VDMOS(Vto=3.2 Kp=8 Is=0 Cjo=0 {resistances})\n.op\n.end\n"
         );
+        Netlist::parse(&deck).expect("leak deck parses")
+    };
+    let drain_current = |dialect: SpiceDialect, resistances: &str| {
         Engine::new(SimulationConfig::default().with_spice_dialect(dialect))
-            .run_dc_op(&Netlist::parse(&deck).expect("leak deck parses"))
+            .run_dc_op(&leak_deck(resistances))
             .expect("leak deck runs")
             .branch_current_named("VD")
             .expect("drain source")
     };
+    let ac_drain_current = |resistances: &str| {
+        let point = Engine::new(SimulationConfig::default())
+            .run_ac(&leak_deck(resistances), &[1.0e3])
+            .expect("leak deck AC runs")
+            .pop()
+            .expect("one AC point");
+        ac_branch_current_named(&point, "VD")
+    };
+    let unleaked = ac_drain_current("Rd=0 Rs=0");
+    assert!(
+        unleaked.re.abs() <= 2.0e-12 && unleaked.im.abs() < 1e-15,
+        "no-resistance AC drain current {unleaked}"
+    );
+    for (resistances, qspice) in [
+        ("Rd=0 Rs=25m", -3.999999999996e-11),
+        ("Rd=10m Rs=25m", -1.000159954855917e-10),
+    ] {
+        let current = ac_drain_current(resistances);
+        let leak = current.re - unleaked.re;
+        assert!(
+            (leak - qspice).abs() < 1e-13 && current.im.abs() < 1e-15,
+            "{resistances} AC: {current}, of which {leak:e} A leak, against QSPICE {qspice}"
+        );
+    }
     for (resistances, qspice) in [
         ("Rd=0 Rs=0", -1.0100000000005e-11),
         ("Rd=0 Rs=25m", -2.100999999997899e-10),
@@ -3215,9 +3245,11 @@ fn ac_keeps_the_vdmos_gmin_only_where_its_dialects_simulator_does() {
             (gate / 2.343_664e-18 - 1.0).abs() <= 1e-3,
             "{dialect:?}: real gate admittance {gate:e} S against 2.343664e-18 S"
         );
+        // QSPICE's 4.0e-11 S is the leak a QSPICE-dialect VDMOS loads beside
+        // RS; RSpice's AC adds 1e-12 S of its own at the drain.
         let drain_matches = match dialect {
             SpiceDialect::Ngspice => (drain / 1.000_007e-9 - 1.0).abs() <= 2e-3,
-            _ => drain <= 4.0e-11,
+            _ => (drain - 4.0e-11).abs() <= 2.0e-12,
         };
         assert!(
             drain_matches,
