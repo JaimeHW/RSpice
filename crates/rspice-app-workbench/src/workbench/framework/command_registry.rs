@@ -51,6 +51,36 @@ impl CommandAvailability {
     pub const fn is_available(self) -> bool {
         matches!(self, Self::Available)
     }
+
+    /// Refused for a sentence built at run time, such as one that names a
+    /// variable or a test: the menu, the toolbar and the palette show it as
+    /// they show a fixed reason.
+    ///
+    /// Each distinct sentence is kept once for the life of the process, so
+    /// the availability stays `Copy` and every reader keeps its
+    /// `&'static str`. Only sentences drawn from a small set (one per name
+    /// the user gives) belong here, never one carrying a value that changes
+    /// from frame to frame, such as a count or a time.
+    pub fn refused(reason: impl AsRef<str>) -> Self {
+        Self::Disabled(kept_sentence(reason.as_ref()))
+    }
+}
+
+/// `sentence` as a `&'static str`: the copy kept the first time it was asked
+/// for, and that same copy every time after.
+fn kept_sentence(sentence: &str) -> &'static str {
+    static KEPT: std::sync::OnceLock<std::sync::Mutex<HashSet<&'static str>>> =
+        std::sync::OnceLock::new();
+    let mut kept = KEPT
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(&sentence) = kept.get(sentence) {
+        return sentence;
+    }
+    let sentence: &'static str = Box::leak(sentence.to_owned().into_boxed_str());
+    kept.insert(sentence);
+    sentence
 }
 
 /// The yes-or-no facts a command declares about itself.
@@ -670,6 +700,22 @@ mod tests {
     use super::*;
 
     const NO_BINDINGS: &[ShortcutBinding] = &[];
+
+    #[test]
+    fn a_sentence_built_at_run_time_is_a_reason_kept_once() {
+        let first = CommandAvailability::refused(format!("{} will not run: no goals.", "Run"));
+        let again = CommandAvailability::refused("Run will not run: no goals.");
+        assert_eq!(
+            first,
+            CommandAvailability::Disabled("Run will not run: no goals.")
+        );
+        let (CommandAvailability::Disabled(first), CommandAvailability::Disabled(again)) =
+            (first, again)
+        else {
+            panic!("a refused command is disabled");
+        };
+        assert!(std::ptr::eq(first, again), "one copy serves every frame");
+    }
 
     fn spec(key: &'static str, owner: CommandOwner) -> CommandSpec {
         CommandSpec {
