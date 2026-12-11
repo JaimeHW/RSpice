@@ -73,21 +73,29 @@ impl Model {
             .and_then(|library| PlanModelOrigin::of(library.source_authority))
     }
 
-    /// The sections the file `file` declares, by name.
+    /// The sections the file `file` declares, in the file's order, so its
+    /// process corners lead where the file puts them first.
     pub fn plan_model_sections(&self, file: &str) -> Vec<String> {
-        let mut sections = self
-            .model_library_manager
-            .get_library(file)
-            .map(|library| {
-                library
-                    .corners
-                    .values()
-                    .map(|corner| corner.name.clone())
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
-        sections.sort();
-        sections.dedup();
+        let Some(library) = self.model_library_manager.get_library(file) else {
+            return Vec::new();
+        };
+        let mut corners = library
+            .corners
+            .values()
+            .map(|corner| corner.name.clone())
+            .collect::<Vec<_>>();
+        corners.sort();
+        corners.dedup();
+        let mut sections = Vec::with_capacity(corners.len());
+        for declared in library.sections_in_order() {
+            if let Some(at) = corners
+                .iter()
+                .position(|corner| corner.eq_ignore_ascii_case(&declared))
+            {
+                sections.push(corners.remove(at));
+            }
+        }
+        sections.extend(corners);
         sections
     }
 
