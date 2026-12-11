@@ -640,6 +640,10 @@ pub struct Cell {
     /// The row reads the hint out after the words: the words are a problem
     /// and the hint says what it is.
     says_hint: bool,
+    /// The problem's mark stands at the cell's right end, not before the
+    /// words: the words are a name, which keeps its place among the names
+    /// in the rows above and below it.
+    mark_at_end: bool,
     /// How many levels of a tree the words step in.
     indent: u8,
     /// The row hangs from the row above, joined to it by a line; true while
@@ -747,6 +751,7 @@ impl Cell {
             suffix: None,
             state: None,
             says_hint: false,
+            mark_at_end: false,
             indent: 0,
             hang: None,
             twist: Twist::None,
@@ -880,13 +885,16 @@ impl Cell {
         Self::with(text, false, Ink::Problem(problem))
     }
 
-    /// The same words behind a problem's mark, in the face they were set in:
+    /// The same words with a problem's mark, in the face they were set in:
     /// a name that is itself the problem, such as an instance that is not
-    /// bound. The cell's hint says what the problem is, under the pointer
-    /// and read out with the row.
+    /// bound. The mark stands at the cell's right end, so the name keeps its
+    /// place among the names above and below it; right-set words keep it
+    /// before them, where it moves nothing. The cell's hint says what the
+    /// problem is, under the pointer and read out with the row.
     pub fn marked(mut self, problem: Problem) -> Self {
         self.ink = Ink::Problem(problem);
         self.says_hint = true;
+        self.mark_at_end = true;
         self
     }
 

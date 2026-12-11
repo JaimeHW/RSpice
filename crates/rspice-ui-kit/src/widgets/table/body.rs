@@ -929,6 +929,30 @@ impl DataTable<'_> {
                 ),
                 Ink::Busy => (t.color.text_dim, Some(super::Mark::Busy)),
             };
+            // A name that is itself the problem keeps its place among the
+            // names above and below it: its mark stands at the cell's right
+            // end, and the words give way to it there. Right-set words keep
+            // the mark before them, where it moves nothing.
+            let problem = match problem {
+                Some(super::Mark::Problem(mark))
+                    if cell.mark_at_end && !matches!(column.align, Align::Right) =>
+                {
+                    let side = crate::widgets::PROBLEM_MARK_SIDE;
+                    if span.span() >= side {
+                        crate::widgets::paint_problem_mark(
+                            &ui.painter().with_clip_rect(clip),
+                            Rect::from_center_size(
+                                pos2(span.max - side * 0.5, cell_rect.center().y),
+                                vec2(side, side),
+                            ),
+                            mark,
+                        );
+                    }
+                    span.max = (span.max - crate::widgets::PROBLEM_MARK_ADVANCE).max(span.min);
+                    None
+                }
+                problem => problem,
+            };
             // A dimmed row's words are faint throughout: what it names is
             // switched off.
             let (color, muted) = if cell.dimmed {
