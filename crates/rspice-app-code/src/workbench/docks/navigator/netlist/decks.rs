@@ -40,6 +40,14 @@ pub(super) fn list(
     // The deck being read is on disk, since its read is reading it: a look
     // at its file on the frame would wait as long as that read holds it.
     let reading = parts.netlist.reading_deck.as_ref().map(|read| read.id);
+    // Another deck waits while the open one holds edits: its row is greyed,
+    // naming the file to save first, as its press would.
+    let save_first = parts
+        .netlist
+        .open_deck
+        .as_ref()
+        .and_then(deck_files::OpenDeck::unsaved)
+        .map(|unsaved| deck_files::save_first(messages, unsaved));
     let rows = decks
         .iter()
         .map(|deck| {
@@ -66,6 +74,9 @@ pub(super) fn list(
     section_header(ui, &messages.text(MessageId::NetlistNavigatorDecks), None);
     let mut pressed = None;
     for (id, name, meta, missing, tooltip) in &rows {
+        let refusal = save_first
+            .as_deref()
+            .filter(|_| open != Some(*id) && reading != Some(*id));
         let response = netlist_outline_row(
             ui,
             OutlineRowVisual {
@@ -75,13 +86,16 @@ pub(super) fn list(
                 icon: Some(WorkbenchIcon::File),
                 shape: NetlistOutlineRowShape::Leaf,
                 selected: open == Some(*id),
-                enabled: true,
+                enabled: refusal.is_none(),
                 height,
                 hover: None,
                 path: false,
             },
-        )
-        .on_hover_text(tooltip);
+        );
+        let response = match refusal {
+            Some(refusal) => response.on_hover_text(format!("{refusal}\n{tooltip}")),
+            None => response.on_hover_text(tooltip),
+        };
         if response.clicked() {
             pressed = Some(*id);
         }
@@ -96,6 +110,6 @@ pub(super) fn list(
             messages,
         )
     {
-        asked.prompt = Some(error);
+        asked.failure = Some((messages.text(MessageId::NetlistDeckNotOpenedTitle), error));
     }
 }

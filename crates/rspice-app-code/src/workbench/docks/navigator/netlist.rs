@@ -74,6 +74,8 @@ pub(crate) struct LibSectionRewrite {
 pub(crate) struct NetlistNavigatorAsked {
     /// The last line the outline has to say.
     pub(crate) prompt: Option<String>,
+    /// What a row's press failed at: the notice's title, and why.
+    pub(crate) failure: Option<(String, String)>,
     /// The cell view an include row opens in Design.
     pub(crate) open_in_design: Option<crate::state::CellViewRef>,
     /// The library section a card was rewritten to.
@@ -354,7 +356,7 @@ pub(in crate::workbench) fn netlist(
                             icon: Some(netlist_outline_icon(row.kind)),
                             shape: NetlistOutlineRowShape::Leaf,
                             selected: row.contains_line(active_line),
-                            enabled: row.target_line.is_some(),
+                            enabled: row.target_line.is_some() && row.refusal.is_none(),
                             height,
                             hover: row.tooltip.as_deref(),
                             path: true,
@@ -608,11 +610,18 @@ pub(in crate::workbench) fn netlist(
         }
     }
     asked.open_in_design = open_in_design;
+    let messages = parts.messages;
+    let include_failed = |error| {
+        Some((
+            messages.text(MessageId::NetlistIncludeNotOpenedTitle),
+            error,
+        ))
+    };
     if let Some(requested) = open_include.as_deref()
         && parts.netlist.front.shows_deck()
     {
         if let Err(error) = open_deck_include(parts, requested) {
-            asked.prompt = Some(error);
+            asked.failure = include_failed(error);
         }
     } else if let Some(requested) = open_include {
         let dependency = active_canonical_netlist_document(parts.model, parts.netlist)
@@ -640,7 +649,7 @@ pub(in crate::workbench) fn netlist(
                         parts.messages,
                     )
                 {
-                    asked.prompt = Some(error);
+                    asked.failure = include_failed(error);
                 }
             }
             Some((_, false)) => {
@@ -664,7 +673,10 @@ pub(in crate::workbench) fn netlist(
                 parts.messages,
             )
     {
-        asked.prompt = Some(error);
+        asked.failure = Some((
+            parts.messages.text(MessageId::NetlistSourceNotOpenedTitle),
+            error,
+        ));
     }
     asked
 }
@@ -1588,6 +1600,9 @@ pub(super) struct NetlistNavigatorRow {
     pub(super) sections: Option<IncludeSectionChoice>,
     pub(super) target_line: Option<usize>,
     pub(super) source_ranges: Vec<(usize, usize)>,
+    /// Why the row opens nothing, though it names a line: an include whose
+    /// file was not found, said as its press said it.
+    pub(super) refusal: Option<String>,
 }
 
 /// The section an include card selects, against the sections its library
@@ -1886,6 +1901,7 @@ impl NetlistNavigatorProjection {
                         label,
                         target_line: Some(entry.line()),
                         source_ranges: vec![(entry.line(), entry.end_line())],
+                        refusal: None,
                     };
                 };
                 // Which section the card binds comes from the card, not from
@@ -1949,15 +1965,22 @@ impl NetlistNavigatorProjection {
                     tooltip.push('\n');
                     tooltip.push_str(&section_catalog_text(&label, choice, messages));
                 }
+                // A file that was not found has nothing to open: the row is
+                // greyed, saying so above where the search went.
+                let refusal = unresolved.then(|| format!("Include '{label}' was not found."));
                 NetlistNavigatorRow {
                     kind: NetlistNavigatorRowKind::Include,
                     meta: Some(meta),
-                    tooltip: Some(tooltip),
+                    tooltip: Some(match &refusal {
+                        Some(refusal) => format!("{refusal}\n{tooltip}"),
+                        None => tooltip,
+                    }),
                     shadowed: facts.shadowed_by.is_some(),
                     sections,
                     label,
                     target_line: Some(entry.line()),
                     source_ranges: vec![(entry.line(), entry.end_line())],
+                    refusal,
                 }
             })
             .collect();
@@ -2041,6 +2064,7 @@ fn outline_group(
             // span per declaration here would allocate the whole deck once a
             // frame to settle one question about one line.
             source_ranges: Vec::new(),
+            refusal: None,
         },
         section: spec.section,
         scoped,
@@ -2164,6 +2188,7 @@ pub(super) fn navigator_group_row(
         tooltip: None,
         shadowed: false,
         sections: None,
+        refusal: None,
         target_line: target.map(|entry| entry.line()),
         source_ranges: if entries.is_empty() {
             target

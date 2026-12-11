@@ -64,6 +64,9 @@ pub(super) fn show_navigator(cx: &mut Cx<'_, SourceFeature>, ui: &mut egui::Ui) 
     if let Some(text) = asked.prompt {
         cx.wb.prompt(text);
     }
+    if let Some((title, why)) = asked.failure {
+        cx.model.report_failure(title, why);
+    }
     if let Some(rewrite) = asked.use_section {
         cx.wb.outbox.push(SourceRequest::UseLibSection {
             dependency: rewrite.dependency,
