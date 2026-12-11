@@ -66,8 +66,8 @@
 use super::certify::{MeshConvergence, MeshVerdict};
 use super::forced::{ForcedPeriod, Functional};
 use super::pac::{
-    LinearPeriod, RESPONSES_PER_BLOCK, SMALL_SIGNAL_MESH_UNCERTIFIED, input_excitation,
-    output_selection, probe_frequencies, reproduce_boundary, small_signal_refusal,
+    LinearPeriod, RESPONSES_PER_BLOCK, SMALL_SIGNAL_MESH_UNCERTIFIED, hertz, input_excitation,
+    output_selection, probe_frequencies, reproduce_boundary, seconds, small_signal_refusal,
 };
 use super::{EVENT_CARRIER, boundary};
 use crate::abort_signal::AbortSignal;
@@ -91,15 +91,31 @@ fn refusal(token: &'static str, detail: String, instance: Option<&str>) -> Simul
     small_signal_refusal(AnalysisKind::PNoise, token, detail, instance)
 }
 
+/// What a noise kind is called in a sentence.
+fn noise_kind(kind: NoiseSourceType) -> &'static str {
+    match kind {
+        NoiseSourceType::Thermal | NoiseSourceType::Bsim4CorrelatedThermal => "thermal",
+        NoiseSourceType::Shot => "shot",
+        NoiseSourceType::Flicker
+        | NoiseSourceType::Bsim4Flicker
+        | NoiseSourceType::Bsim3Flicker => "flicker",
+        NoiseSourceType::Burst => "burst",
+        NoiseSourceType::White => "white",
+        NoiseSourceType::Table => "tabulated",
+        NoiseSourceType::Spectral => "frequency-dependent",
+    }
+}
+
 /// The refusal of an offset whose rotation over the period is a multiplier
-/// of the orbit.
+/// of the orbit: an undamped natural response at that offset.
 fn singular_refusal(omega: Value) -> SimulationError {
+    let offset = hertz(omega / TAU);
     refusal(
         EVENT_CARRIER,
         format!(
-            "PNOISE on the event orbit is singular at {:.6e} Hz: e^(jωT) is a Floquet \
-             multiplier of the orbit",
-            omega / TAU
+            "PNOISE cannot solve at an offset of {offset}: in its periodic steady state the \
+             circuit has an undamped natural response at this offset, so the noise there is \
+             unbounded. Sweep offsets that avoid {offset}, or add the loss the real circuit has."
         ),
         None,
     )
@@ -143,14 +159,16 @@ impl NoiseCatalog {
     ) -> Result<Vec<PointNoise>, SimulationError> {
         let collected = Engine::try_collect_noise_sources(circuit, solution, self.dialect)?;
         if let Some(pair) = collected.correlated.first() {
+            let device = &pair.identity.device;
             return Err(refusal(
                 EVENT_CARRIER,
                 format!(
-                    "PNOISE on an event orbit folds independent white sources, and '{}' has a \
-                     correlated noise pair",
-                    pair.identity.device
+                    "PNOISE cannot include the noise of '{device}' in a steady state in which \
+                     switches change: two of its noise sources are correlated, and PNOISE adds \
+                     only independent noise sources there. Use a model of '{device}' without \
+                     correlated noise to run this PNOISE."
                 ),
-                Some(&pair.identity.device),
+                Some(device),
             ));
         }
         let unknowns = circuit.matrix_size();
@@ -166,8 +184,10 @@ impl NoiseCatalog {
                 return Err(refusal(
                     EVENT_CARRIER,
                     format!(
-                        "PNOISE on an event orbit reads noise on the circuit's own unknowns, and \
-                         '{device}' injects it on private noise nodes"
+                        "PNOISE cannot include the noise of '{device}' in a steady state in which \
+                         switches change: the device adds its noise at internal nodes of its \
+                         own, which PNOISE does not reach there. Use a model of '{device}' \
+                         without internal noise nodes to run this PNOISE."
                     ),
                     Some(device),
                 ));
@@ -182,12 +202,14 @@ impl NoiseCatalog {
                 && (density != 0.0
                     || Engine::evaluated_noise_density(source, 1.0e6, temperature)? != 0.0)
             {
+                let kind = noise_kind(source.noise_type);
                 return Err(refusal(
                     EVENT_CARRIER,
                     format!(
-                        "PNOISE on an event orbit folds white sources, and the {:?} noise of \
-                         '{device}' depends on frequency",
-                        source.noise_type
+                        "PNOISE cannot include the {kind} noise of '{device}' in a steady state in \
+                         which switches change: PNOISE adds only white noise there, whose density \
+                         is the same at every frequency, and this noise changes with frequency. \
+                         Set this noise to zero in the model of '{device}' to run this PNOISE."
                     ),
                     Some(device),
                 ));
@@ -205,8 +227,11 @@ impl NoiseCatalog {
             Some(first) if *first == labels => {}
             Some(first) => {
                 return Err(SimulationError::Circuit(format!(
-                    "PNOISE on the event orbit found its noise sources change along the period: \
-                     {first:?} became {labels:?}"
+                    "PNOISE stopped because the circuit's noise sources changed during the \
+                     period, from {} to {}, so it cannot follow each source through the \
+                     period. This is a fault in RSpice: please report it with the netlist.",
+                    first.join(", "),
+                    labels.join(", ")
                 )));
             }
         }
@@ -315,8 +340,11 @@ impl NoisePeriod {
             {
                 Err(refusal(
                     EVENT_CARRIER,
-                    "PNOISE on an event orbit samples its output at a phase; a crossing's timing \
-                     (edge or delay sampling) is not formed there"
+                    "PNOISE cannot time a crossing (edge or delay sampling) in this circuit: in a \
+                     steady state in which switches change, PNOISE times crossings only in the \
+                     native SPICE dialect, with devices that keep all their state in node \
+                     voltages and branch currents. Run this circuit in the native dialect, or \
+                     sample the output at a phase."
                         .to_string(),
                     None,
                 ))
@@ -439,19 +467,50 @@ impl ForcedPeriod {
                 .rem_euclid(period)
                 .total_cmp(&b.time.rem_euclid(period))
         });
+        let way = match edge.direction {
+            PeriodicNoiseEdgeDirection::Rising => "rising",
+            PeriodicNoiseEdgeDirection::Falling => "falling",
+            PeriodicNoiseEdgeDirection::Either => "in either direction",
+        };
         let crossing = found.get(edge.occurrence - 1).copied().ok_or_else(|| {
-            SimulationError::Circuit(format!(
-                "sampled PNOISE found {} matching crossings, requested occurrence {}",
-                found.len(),
-                edge.occurrence
-            ))
+            SimulationError::Circuit(match found.len() {
+                0 => format!(
+                    "PNOISE cannot time a crossing of {threshold} V {way}: in the PSS result the \
+                     waveform does not cross that level {way}. Choose a threshold the waveform \
+                     crosses."
+                ),
+                1 => format!(
+                    "PNOISE cannot time crossing {} of {threshold} V {way}: in the PSS result the \
+                     waveform crosses that level {way} once a period. Choose occurrence 1.",
+                    edge.occurrence
+                ),
+                count => format!(
+                    "PNOISE cannot time crossing {} of {threshold} V {way}: in the PSS result the \
+                     waveform crosses that level {way} {count} times a period. Choose an \
+                     occurrence from 1 to {count}.",
+                    edge.occurrence
+                ),
+            })
         })?;
-        if !crossing.slew.is_finite()
-            || crossing.slew == 0.0
-            || crossing.slew.abs() < edge.minimum_slew_volts_per_second
-        {
+        let slew = crossing.slew.abs();
+        if !slew.is_finite() || slew == 0.0 || slew < edge.minimum_slew_volts_per_second {
+            let at = seconds(crossing.time.rem_euclid(period));
             return Err(SimulationError::Circuit(
-                "sampled PNOISE crossing slew is zero or below the configured minimum".to_string(),
+                if slew.is_finite() && slew > 0.0 {
+                    format!(
+                        "PNOISE cannot time the crossing of {threshold} V at {at} into the \
+                         period: the waveform crosses it at {slew:.3e} V/s, slower than the \
+                         minimum slew of {:.3e} V/s. Choose a threshold the waveform crosses \
+                         faster, or lower the minimum slew.",
+                        edge.minimum_slew_volts_per_second
+                    )
+                } else {
+                    format!(
+                        "PNOISE cannot time the crossing of {threshold} V at {at} into the \
+                         period: the waveform is flat there, so the crossing has no definite \
+                         time. Choose a threshold the waveform crosses with a slope."
+                    )
+                },
             ));
         }
         Ok(crossing)
@@ -521,8 +580,8 @@ impl ForcedPeriod {
                     / carrier_frequency_hz;
                 if delay < 0.0 || !delay.is_finite() {
                     return Err(SimulationError::Circuit(
-                        "sampled PNOISE output crossing precedes its reference; increase the \
-                         delay period count"
+                        "PNOISE cannot measure the delay: the output's crossing comes before the \
+                         reference's crossing. Increase the number of periods the delay spans."
                             .to_string(),
                     ));
                 }
@@ -953,16 +1012,17 @@ impl LinearPeriod {
             .collect();
         let noises = self.noise(&probes, fundamental, None, abort)?;
         for (&(name, time, _), noise) in crossings.iter().zip(&noises) {
-            let noise = noise.total();
-            if noise > HELD_CONTROL * output_noise {
+            if noise.total() > HELD_CONTROL * output_noise {
                 return Err(refusal(
                     EVENT_CARRIER,
                     format!(
-                        "PNOISE on the event orbit refuses switch '{name}': its control \
-                         carries {noise:.3e} of noise power per hertz where it changes at \
-                         {:.6e} s, so its crossing moves with the noise and the impulse \
-                         that adds is not formed",
-                        time.rem_euclid(self.period)
+                        "PNOISE cannot follow switch '{name}': noise reaches its control, so the \
+                         noise moves the instant the switch changes state ({} into the period). \
+                         PNOISE moves a switch's instants only in the native SPICE dialect, with \
+                         devices that keep all their state in node voltages and branch currents. \
+                         Run this circuit in the native dialect, or keep noise away from the \
+                         switch's control.",
+                        seconds(time.rem_euclid(self.period))
                     ),
                     Some(name),
                 ));
@@ -1011,16 +1071,22 @@ impl Engine {
         }
         if let Some(request) = sampling {
             request.validate().map_err(SimulationError::Circuit)?;
-            let highest = offsets.iter().copied().fold(0.0, Value::max);
-            if sidebands.output != 0
-                || crate::analysis::pnoise::offset_exceeds_sampled_band(highest, fundamental_freq)
-            {
+            if sidebands.output != 0 {
                 return Err(SimulationError::Circuit(format!(
-                    "sampled PNOISE requires output sideband zero and offsets no higher than \
-                     half the carrier frequency (output sideband {}, highest offset \
-                     {highest:.15e} Hz, half the carrier {:.15e} Hz)",
-                    sidebands.output,
-                    fundamental_freq * 0.5
+                    "PNOISE cannot sample its output at output sideband {}: a sampled output is \
+                     read once a period, which has sideband 0 only. Set the output sideband to \
+                     0, or read the output's noise without sampling.",
+                    sidebands.output
+                )));
+            }
+            let highest = offsets.iter().copied().fold(0.0, Value::max);
+            if crate::analysis::pnoise::offset_exceeds_sampled_band(highest, fundamental_freq) {
+                let half = hertz(fundamental_freq * 0.5);
+                return Err(SimulationError::Circuit(format!(
+                    "PNOISE cannot sample its output at an offset of {}: samples taken once a \
+                     period carry offsets up to half the PSS fundamental, {half}. Keep the \
+                     offsets at or below {half}.",
+                    hertz(highest)
                 )));
             }
         }
@@ -1028,12 +1094,10 @@ impl Engine {
         if prepared.basis.names() != operating_point.shooting_state_basis() {
             return Err(refusal(
                 EVENT_CARRIER,
-                format!(
-                    "PNOISE cannot reproduce the event orbit: its coordinates at the reproduced \
-                     boundary are {:?}, the retained orbit's {:?}",
-                    prepared.basis.names(),
-                    operating_point.shooting_state_basis()
-                ),
+                "PNOISE cannot use the PSS result: the circuit rebuilt for this PNOISE has \
+                 different state variables from the circuit the PSS solved. Run the PSS again, \
+                 then this PNOISE."
+                    .to_string(),
                 None,
             ));
         }
@@ -1044,9 +1108,9 @@ impl Engine {
             return Err(refusal(
                 EVENT_CARRIER,
                 format!(
-                    "PNOISE on an event orbit linearizes switches and the native devices between \
-                     their changes; the operator of Verilog-A instance '{instance}' around its \
-                     events is not formed"
+                    "PNOISE cannot yet linearize Verilog-A instance '{instance}' around a steady \
+                     state in which switches change. Put a built-in device model in its place \
+                     to run this PNOISE."
                 ),
                 Some(&instance),
             ));
@@ -1086,7 +1150,10 @@ impl Engine {
                         .map(Some)
                         .ok_or_else(|| {
                             SimulationError::Circuit(format!(
-                                "sampled PNOISE reference node {name:?} was not found"
+                                "PNOISE cannot find the delay's reference node {}: the circuit \
+                                 has no node of that name. Name a node of the circuit as the \
+                                 reference.",
+                                name.trim()
                             ))
                         })
                 };
@@ -1201,10 +1268,12 @@ impl Engine {
                     return Err(refusal(
                         SMALL_SIGNAL_MESH_UNCERTIFIED,
                         format!(
-                            "PNOISE on the event orbit cannot certify its mesh: after \
-                             {refinements} bisections its noise at {:.6e} Hz still moves by \
-                             {:.3e} times its tolerance",
-                            worst.1, worst.0
+                            "PNOISE's answer did not settle: with every time step halved \
+                             {refinements} times, the noise at an offset of {} still changed by \
+                             {:.1} times its tolerance. Tighten the relative tolerance (reltol), \
+                             then run the PSS and this PNOISE again.",
+                            hertz(worst.1),
+                            worst.0
                         ),
                         None,
                     ));
@@ -1261,7 +1330,10 @@ impl Engine {
             let total = noise.total();
             if !total.is_finite() {
                 return Err(SimulationError::Circuit(format!(
-                    "PNOISE on the event orbit has a non-finite output noise at {offset:.6e} Hz"
+                    "PNOISE cannot report the noise at an offset of {}: it came out infinite or \
+                     undefined. Check the circuit for a node with no DC path to ground, or a gain \
+                     with no bound at that offset.",
+                    hertz(offset)
                 )));
             }
             let mut merged = vec![0.0; contributors.len()];
@@ -1276,8 +1348,10 @@ impl Engine {
                 let referred = total / gain.norm_sqr();
                 if !referred.is_finite() {
                     return Err(SimulationError::Circuit(format!(
-                        "PNOISE on the event orbit cannot refer its noise to the input at \
-                         {offset:.6e} Hz: the input's gain into the output is {gain}"
+                        "PNOISE cannot refer the noise to the input at an offset of {}: the \
+                         input source does not reach the output there. Choose an input source \
+                         that drives the output, or leave the input out.",
+                        hertz(offset)
                     )));
                 }
                 values.push(referred);
@@ -1330,7 +1404,8 @@ fn sample_evidence(
             .map(|index| result.waveforms[index].values.as_slice())
             .ok_or_else(|| {
                 SimulationError::Circuit(format!(
-                    "sampled PNOISE cannot read node {name} on the event orbit"
+                    "PNOISE cannot sample node {name}: the PSS result does not hold its \
+                     waveform. Run the PSS again, then this PNOISE."
                 ))
             })
     };

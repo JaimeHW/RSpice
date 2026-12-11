@@ -204,7 +204,7 @@ pub(super) fn singular_refusal(omega: Value) -> SimulationError {
 }
 
 /// `value` hertz with an SI prefix: `1 MHz`, `40.5 kHz`.
-fn hertz(value: Value) -> String {
+pub(super) fn hertz(value: Value) -> String {
     const PREFIXES: [(Value, &str); 5] =
         [(1e12, "T"), (1e9, "G"), (1e6, "M"), (1e3, "k"), (1.0, "")];
     let (scale, prefix) = PREFIXES
@@ -217,7 +217,7 @@ fn hertz(value: Value) -> String {
 }
 
 /// A time in seconds to four significant digits: `5.505 us`.
-fn seconds(value: Value) -> String {
+pub(super) fn seconds(value: Value) -> String {
     const PREFIXES: [(Value, &str); 5] = [
         (1.0, "s"),
         (1e-3, "ms"),
