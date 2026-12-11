@@ -258,7 +258,7 @@ pub fn build(model: &Model) -> Catalog {
             part.runs = !first_source.contains_key(&upper);
             // A design's part uses the copy a run reads, never one shadowed.
             if part.runs {
-                part.used_by = used.get(&upper).cloned().unwrap_or_default();
+                part.used_by = users(&used, part);
             }
             first_source
                 .entry(upper)
@@ -363,6 +363,19 @@ pub fn build(model: &Model) -> Catalog {
         .filter(|(name, _)| !definitions.contains_key(name))
         .collect();
     catalog
+}
+
+/// The design's parts that use `part`: by its name, or, for a family of
+/// size bins, by the name of one of its bins.
+fn users(used: &BTreeMap<String, Vec<String>>, part: &PartRow) -> Vec<String> {
+    let upper = part.name.to_ascii_uppercase();
+    let family = part.card != part.name;
+    used.iter()
+        .filter(|(model, _)| {
+            **model == upper || (family && bin_base(model) == Some(upper.as_str()))
+        })
+        .flat_map(|(_, parts)| parts.iter().cloned())
+        .collect()
 }
 
 /// The name a file goes by: its file name, or the library's for one with

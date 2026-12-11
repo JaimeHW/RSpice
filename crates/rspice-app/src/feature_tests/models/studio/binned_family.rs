@@ -1,75 +1,68 @@
-//! A binned family is one catalog row, named as an instance binds it.
+//! A binned family is one row of the parts table, named as a design places
+//! it.
 //!
-//! A foundry kit's `nch.1` … `nch.48` were 48 rows, and binding from one
-//! pinned the instance to that bin, which then ran at every size. The row is
-//! the family now: its bins are its detail, the instances its bins run for are
-//! counted against it, and Bind gives an instance `nch` with its library.
+//! A foundry kit's `nch.1` … `nch.48` were 48 rows, and taking one pinned
+//! the instance to that bin, which then ran at every size. The row is the
+//! family now: its head counts its bins, the instances its bins run for are
+//! counted against it, and Place puts down a part naming `nch`, whose size
+//! chooses the bin a run reads.
 
 use super::*;
 use rspice_app_models::workbench::models::tests::kit_project;
 
-/// The catalog opens a family on its first bin, shows another bin from the
-/// family's own detail, and in either case binds the selected instance to
-/// `nch` with its library, unpinning the bin it named.
+/// The parts table lists the family once, counts the instance pinned to one
+/// of its bins against it, and Place arms the family, not the bin on show.
 #[test]
-fn binding_from_the_catalog_binds_the_family_with_its_library() {
+fn placing_from_the_catalog_places_the_family() {
     let mut app = RSpiceApp::test_instance();
     kit_project(&mut app.state.model, &mut app.state.models, &["nch.1"]);
-    app.state
-        .model
-        .schematic
-        .session
-        .editor
-        .selection
-        .select_only_component(1);
     let mut studio = ModelsStudio::open(app);
+    let family = |label: &str| label.starts_with("Name: nch,");
     assert!(
-        studio.announces(|label| label == "nch · 2 bins in kit"),
+        studio.announces(family),
         "the family is one row; the page announces {:#?}",
         studio.announcements()
     );
     assert!(
-        !studio.announces(|label| label.starts_with("nch.1 in") || label.starts_with("nch.2 in")),
+        !studio.announces(
+            |label| label.starts_with("Name: nch.1,") || label.starts_with("Name: nch.2,")
+        ),
         "no bin is a row of its own; the page announces {:#?}",
         studio.announcements()
     );
-    assert_eq!(
-        studio.app.state.models.selected_model.as_deref(),
-        Some("nch.1"),
-        "a family's selection is a card, so every reader of it still reads one"
+    assert!(
+        studio.announces(|label| family(label) && label.contains("Used: 1")),
+        "M1, pinned to nch.1, is counted against the family; the page announces {:#?}",
+        studio.announcements()
     );
+
+    studio.click(family);
     assert!(
         studio
             .painted
             .iter()
-            .any(|(text, _)| text.ends_with("names bin nch.1")),
-        "where-used names the bin M1 is pinned to"
-    );
-
-    studio.click(|label| label.starts_with("nch.2 · L "));
-    assert_eq!(
-        studio.app.state.models.selected_model.as_deref(),
-        Some("nch.2")
+            .any(|(text, _)| text.contains("2 size bins")),
+        "the family's head counts its bins"
     );
     assert!(
-        studio.announces(|label| label == "nch · 2 bins in kit"),
-        "showing another bin keeps the family's row selected"
+        studio.painted.iter().any(|(text, _)| text == "M1"),
+        "the family says M1 uses it"
     );
 
-    studio.click(|label| label == "Bind to M1…");
-    let m1 = studio
+    studio.click(|label| label == "Place");
+    let armed = studio
         .app
         .state
         .model
         .schematic
-        .document()
-        .components
-        .iter()
-        .find(|component| component.id == 1)
-        .expect("M1");
+        .session
+        .editor
+        .pending_part_model
+        .as_ref()
+        .map(|pending| pending.model.as_str());
     assert_eq!(
-        m1.value, "nch",
-        "Bind gives the instance the family, not the bin on show"
+        armed,
+        Some("nch"),
+        "Place puts down the family, not the bin its row reads"
     );
-    assert_eq!(m1.params, "model_library=kit");
 }
