@@ -71,6 +71,13 @@ pub(super) fn show(
         Pos2::new(band.right(), band.top() + strip_height.min(band.height())),
     );
     let plot = Rect::from_min_max(Pos2::new(band.left(), strip.bottom()), band.max);
+    // The curve stands on the document well every Results pane fills, its
+    // figures on the well's first row as a pane's legend is. The window row
+    // stays on the page, as the toolbar band over a pane does.
+    let figures_top = (strip.bottom() - STRIP_ROW).max(band.top());
+    let well = Rect::from_min_max(Pos2::new(band.left(), figures_top), band.max);
+    ui.painter()
+        .rect_filled(well, 0.0, Tokens::get(ui.ctx()).color.canvas_bg);
     let digits = significant_digits(cx);
     plot_body(ui, cx, stage, plot, digits, actions);
     if has_strip {
@@ -1027,7 +1034,6 @@ fn statement(
         ui.id().with("workbench.stimulus.proof"),
         Sense::hover(),
     );
-    ui.painter().rect_filled(rect, 0.0, tokens.color.canvas_bg);
     let lines: Vec<(String, egui::FontId, Color32)> = match shown_defect(stage) {
         Some(defect) => vec![(
             defect.to_owned(),
