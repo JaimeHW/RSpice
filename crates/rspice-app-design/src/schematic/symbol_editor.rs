@@ -236,7 +236,15 @@ pub fn show(
             viewport.rect,
             &source,
             &ports,
-            !canvas.model.active_view_read_only(),
+            canvas
+                .model
+                .active_view_read_only()
+                .then(|| {
+                    crate::workbench::app::actions::workspace::read_only_master_message(
+                        canvas.model,
+                    )
+                })
+                .as_deref(),
             canvas.model.symbol_contract_source(reference),
             undrawn,
         )
@@ -260,10 +268,12 @@ pub fn apply_surface_request(canvas: &mut CanvasFrame<'_>, request: SymbolSurfac
             if deny_read_only_edit(canvas.model, canvas.workbench) {
                 return false;
             }
+            // Read-only greys the button; what is left is a failure to read
+            // or keep the symbol, which a notice says.
             if let Err(error) =
                 generate_active_symbol_document(&mut canvas.design.symbol, canvas.model)
             {
-                canvas.prompt(error);
+                canvas.model.report_failure("Symbol not generated", error);
             }
         }
     }

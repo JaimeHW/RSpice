@@ -74,7 +74,7 @@ fn generation_button_returns_its_source_only_when_enabled() {
                 canvas,
                 &source,
                 &ports,
-                enabled,
+                (!enabled).then_some("The symbol is read-only."),
                 "schematic",
                 true,
             ) {
@@ -126,7 +126,7 @@ fn the_generate_overlay_takes_no_room_and_fades_without_input() {
                 let (rect, _) = ui.allocate_exact_size(ui.available_size(), egui::Sense::click());
                 canvas = rect;
                 request =
-                    generate_overlay(ui.ctx(), rect, &source, &ports, true, "schematic", shown);
+                    generate_overlay(ui.ctx(), rect, &source, &ports, None, "schematic", shown);
             },
         );
         let button = output

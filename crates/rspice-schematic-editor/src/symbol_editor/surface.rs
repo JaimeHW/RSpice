@@ -208,7 +208,7 @@ pub fn generate_overlay(
     canvas: Rect,
     source: &SymbolRequestSource,
     ports: &[PortSpec],
-    can_generate: bool,
+    generate_refusal: Option<&str>,
     contract_source: &str,
     shown: bool,
 ) -> Option<SymbolSurfaceRequest> {
@@ -250,8 +250,10 @@ pub fn generate_overlay(
                             .color(c.text_faint),
                         );
                         ui.add_space(8.0);
+                        // Greyed, saying why, on a symbol that cannot change.
                         if Button::new(&format!("Generate from {contract_source}"))
-                            .enabled(can_generate && shown)
+                            .enabled(shown)
+                            .unavailable(generate_refusal)
                             .show(ui)
                             .clicked()
                         {

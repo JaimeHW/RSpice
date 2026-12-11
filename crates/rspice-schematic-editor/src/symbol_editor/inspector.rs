@@ -723,6 +723,11 @@ fn pin_identity_rows(
         // A name the row refuses says why on the status line as it is typed.
         edit.refusal = pin_name_problem(&before, order, typed.trim()).map(str::to_owned);
     }
+    // And under the row, for as long as the field holds it.
+    let refused = ui
+        .data(|data| data.get_temp::<String>(id))
+        .and_then(|now| pin_name_problem(&before, order, now.trim()));
+    rspice_ui_kit::panels::field_refusal(ui, refused);
 
     if let Some(width) = pin_width_row(&document.pins[order]) {
         property_row(ui, "Width", &width).on_hover_text(PIN_WIDTH_HINT);
@@ -817,7 +822,7 @@ fn pin_problem_rows(
 /// selected pin holds, or an empty field reading "Mixed" while they differ.
 /// Typed text the pins can take is answered as the value to set; text they
 /// cannot take is marked, and the reason `refusal` gives is put on the
-/// status line.
+/// status line and under the row while the field holds it.
 fn pin_number_row(
     ui: &mut Ui,
     edit: &mut InspectorEdit,
@@ -838,6 +843,10 @@ fn pin_number_row(
     } else {
         property_row_input(ui, label, &mut buffer, invalid)
     };
+    let refused = units_from_mm(&buffer)
+        .filter(|_| !buffer.trim().is_empty())
+        .and_then(&refusal);
+    rspice_ui_kit::panels::field_refusal(ui, refused.as_deref());
     let mut accepted = None;
     if response.changed() {
         ui.data_mut(|data| data.insert_temp(id, buffer.clone()));
@@ -1460,6 +1469,7 @@ fn symbol_section(
         .unwrap_or_else(|| metadata.reference_prefix.clone());
     let refusal = reference_prefix_refusal(buffer.trim());
     let response = property_row_input(ui, "Reference prefix", &mut buffer, refusal.is_some());
+    rspice_ui_kit::panels::field_refusal(ui, refusal);
     if response.changed() {
         ui.data_mut(|data| data.insert_temp(id, buffer.clone()));
         let typed = buffer.trim().to_ascii_uppercase();
