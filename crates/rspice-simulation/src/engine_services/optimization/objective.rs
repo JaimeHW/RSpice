@@ -168,7 +168,11 @@ mod tests {
     fn invalid_initial_objectives_and_overflowing_target_costs_are_errors() {
         let deck = "Objective failure\n.param RLOAD=1k\nV1 out 0 1\nR1 out 0 {RLOAD}\n.end\n";
         for (expression, target, expected) in [
-            ("V(out)/0", 0.0, "Optimization expression"),
+            (
+                "V(out)/0",
+                0.0,
+                "it could not evaluate its objective expression",
+            ),
             ("1e200*V(out)", -1e200, "cost is not finite"),
         ] {
             let config = OptimizationRunConfig {
