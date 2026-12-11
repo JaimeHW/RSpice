@@ -771,11 +771,15 @@ impl Orbit<'_> {
         let mut mesh = mesh;
         let mut reuse = None;
         let mut seen = Vec::new();
+        // The published count is the whole search's, each pass's included.
+        let mut iterations = 0;
         for pass in 0..=DISCRETE_ITERATIONS {
-            let solved = self.solve(&image, &mesh, reuse.take())?;
+            let mut solved = self.solve(&image, &mesh, reuse.take())?;
+            iterations += solved.iterations;
             let start = self.discrete_state(&image)?;
             let end = self.discrete_state(&solved.traversal.end)?;
             if start == end {
+                solved.iterations = iterations;
                 return Ok((image, solved, mesh, pass));
             }
             if seen.is_empty() {
