@@ -211,3 +211,29 @@ fn a_reverse_mos_bulk_junction_runs_its_exponential_on_as_qspice_does() {
         }
     }
 }
+
+/// ngspice's MOS3 and MOS9 leave a reverse bulk junction's exponential at
+/// -3 Vt on a cubic tail that meets it there, where MOS1 and MOS2 hold it at
+/// -IS. The values are ngspice-46's for two junctions with IS=1e-9.
+#[test]
+fn a_reverse_level_3_or_9_bulk_junction_runs_on_ngspice_s_cubic_tail() {
+    // (bias, ngspice-46's level-3 and level-9 bulk current)
+    let cases = [
+        (-0.08, -1.909_139_974_149e-9),
+        (-0.1, -1.953_479_784_844e-9),
+        (-0.15, -1.986_216_473_287e-9),
+        (-1.0, -1.999_955_479_585e-9),
+    ];
+    for level in [3, 9] {
+        let model = format!("level={level} vto=5 kp=1e-4 is=1e-9");
+        for (bias, ngspice) in cases {
+            let current = bulk_current(SpiceDialect::Ngspice, bias, "", &model, 1e-15);
+            assert_rel_close(
+                &format!("level {level} at {bias} V"),
+                current,
+                ngspice,
+                1e-9,
+            );
+        }
+    }
+}

@@ -4,6 +4,26 @@ use super::*;
 /// onto its tangent, per device (S).
 const QSPICE_BULK_JUNCTION_CONDUCTANCE_LIMIT: Value = 1000.0;
 
+/// A reverse bulk junction's current and conductance past -3 Vt where the
+/// exponential is left: `GMIN*v - IS`, or with `cubic` the tail
+/// `-IS*(1 + a) + GMIN*v`, `a = (3 Vt/(e*v))^3`, whose current and slope
+/// both meet the exponential's at -3 Vt.
+#[inline]
+fn reverse_body_junction_tail(
+    isat: Value,
+    v: Value,
+    nvt: Value,
+    gmin: Value,
+    cubic: bool,
+) -> (Value, Value) {
+    if cubic {
+        let arg = (3.0 * nvt / (v * std::f64::consts::E)).powi(3);
+        (-isat * (1.0 + arg) + gmin * v, isat * 3.0 * arg / v + gmin)
+    } else {
+        (gmin * v - isat, gmin)
+    }
+}
+
 impl Mosfet {
     /// Evaluate the bulk-junction current and its small-signal conductance
     /// together.  Both quantities use the same normalized voltage and
@@ -55,7 +75,13 @@ impl Mosfet {
             return (0.0, isat / nvt + gmin);
         }
         if v <= -3.0 * nvt && self.clamps_reverse_body_junction() {
-            return (gmin * v - isat, gmin);
+            return reverse_body_junction_tail(
+                isat,
+                v,
+                nvt,
+                gmin,
+                self.cubic_reverse_body_junction(),
+            );
         }
 
         self.forward_junction_law(isat, v, nvt, gmin)
@@ -138,7 +164,13 @@ impl Mosfet {
             return (0.0, isat / nvt + gmin);
         }
         if v <= -3.0 * nvt && constants.clamps_reverse_body_junction {
-            return (gmin * v - isat, gmin);
+            return reverse_body_junction_tail(
+                isat,
+                v,
+                nvt,
+                gmin,
+                constants.cubic_reverse_body_junction,
+            );
         }
 
         self.forward_junction_law(isat, v, nvt, gmin)
@@ -163,14 +195,24 @@ impl Mosfet {
                 && matches!(self.level, 1 | 2 | 3 | 6))
     }
 
-    /// Hold a reverse-biased bulk junction at `GMIN*v - IS` past -3 Vt, as
-    /// ngspice's MOS1/2/6 do (mos1load.c:431-433). The default dialect runs a
-    /// level 1-3 junction's exponential on instead, as QSPICE and LTspice do.
+    /// Leave the exponential past -3 Vt on a reverse-biased bulk junction,
+    /// as ngspice does at every level (mos1load.c:431-433). The default
+    /// dialect runs a level 1-3 junction's exponential on instead, as QSPICE
+    /// and LTspice do.
     #[inline]
     pub(in crate::device::mosfet::classic) fn clamps_reverse_body_junction(&self) -> bool {
         !(self.body_junction_model == MosBodyJunctionModel::Qspice
             && self.legacy_bsim_model.is_none()
             && matches!(self.level, 1..=3))
+    }
+
+    /// ngspice's MOS3 and MOS9 leave the exponential on a cubic tail
+    /// (mos3load.c:414-418, mos9load.c:416-420) where MOS1, MOS2 and MOS6
+    /// hold the junction at `GMIN*v - IS`.
+    #[inline]
+    pub(in crate::device::mosfet::classic) fn cubic_reverse_body_junction(&self) -> bool {
+        self.body_junction_model == MosBodyJunctionModel::NgspiceReverseClamp
+            && matches!(self.level, 3 | 9)
     }
 
     #[inline]
@@ -192,7 +234,7 @@ impl Mosfet {
             return (isat / nvt + gmin) * v;
         }
         if v <= -3.0 * nvt && self.clamps_reverse_body_junction() {
-            gmin * v - isat
+            reverse_body_junction_tail(isat, v, nvt, gmin, self.cubic_reverse_body_junction()).0
         } else {
             let expv = (v / nvt).clamp(-80.0, 80.0).exp();
             isat * (expv - 1.0) + gmin * v
@@ -218,7 +260,7 @@ impl Mosfet {
             return isat / nvt + gmin;
         }
         if v <= -3.0 * nvt && self.clamps_reverse_body_junction() {
-            gmin
+            reverse_body_junction_tail(isat, v, nvt, gmin, self.cubic_reverse_body_junction()).1
         } else {
             let expv = (v / nvt).clamp(-80.0, 80.0).exp();
             (isat / nvt) * expv + gmin

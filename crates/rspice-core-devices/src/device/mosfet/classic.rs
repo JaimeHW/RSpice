@@ -53,8 +53,9 @@ pub(crate) enum MosRegion {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[doc(hidden)]
 pub enum MosBodyJunctionModel {
-    /// ngspice MOS1/2/3/6 reverse-bias clamp: deep reverse bias stamps only
-    /// GMIN plus the saturation-current offset.
+    /// ngspice's reverse-bias tails past -3 Vt: MOS1, MOS2 and MOS6 stamp
+    /// only GMIN plus the saturation-current offset, and MOS3 and MOS9 run a
+    /// cubic tail that meets the exponential at -3 Vt.
     NgspiceReverseClamp,
     /// Xyce classic MOS reverse-bias rule: for Vj <= 0 the junction is
     /// linearized from zero bias with slope IS / Vt + GMIN.
@@ -103,6 +104,7 @@ pub struct ClassicMosTransientConstants {
     body_junction_nvt: Value,
     uses_linearized_reverse_body_junction: bool,
     clamps_reverse_body_junction: bool,
+    cubic_reverse_body_junction: bool,
     body_junction_charge_mask: u8,
     source_body_vcrit: Value,
     drain_body_vcrit: Value,
