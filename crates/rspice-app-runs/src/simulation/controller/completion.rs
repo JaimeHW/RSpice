@@ -783,8 +783,10 @@ impl SimulationController {
 
     /// The console line for a deliberate refusal: the analysis the author
     /// ran, the instance it declined for, the reason, and the token —
-    /// `Not supported in <label>: '<instance>' — <reason> [token]`. `None`
-    /// for every failure that is not a refusal.
+    /// `Not supported in <label>: '<instance>' — <reason> [token]`. A reason
+    /// written as whole sentences names what it declined and says what to do,
+    /// so it is the line itself, after the analysis's name where it does not
+    /// begin with it. `None` for every failure that is not a refusal.
     pub(super) fn refusal_console_line(label: &str, error: &SimulationError) -> Option<String> {
         let SimulationError::UnsupportedCapability {
             capability,
@@ -800,6 +802,18 @@ impl SimulationController {
             .split_once(&format!("[{capability}]"))
             .and_then(|(_, rest)| rest.split_once(": "))
             .map_or(message.as_str(), |(_, reason)| reason);
+        let sentences = reason.starts_with(|c: char| c.is_uppercase()) && reason.ends_with('.');
+        if sentences {
+            let named = reason
+                .get(..label.len())
+                .is_some_and(|start| start.eq_ignore_ascii_case(label))
+                && !reason[label.len()..].starts_with(|c: char| c.is_alphanumeric());
+            return Some(if named {
+                reason.to_owned()
+            } else {
+                format!("{label}: {reason}")
+            });
+        }
         Some(match instance {
             Some(instance) => {
                 format!("Not supported in {label}: '{instance}' \u{2014} {reason} [{capability}]")
