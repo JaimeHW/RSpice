@@ -91,9 +91,10 @@ impl AppState {
                 Ok(None) => Ok(String::new()),
                 Err(error) => Err(error),
             };
-            let (Ok(said) | Err(said)) = said;
-            if !said.is_empty() {
-                self.prompt(said);
+            match said {
+                Ok(said) if said.is_empty() => {}
+                Ok(said) => self.prompt(said),
+                Err(refusal) => self.report_failure("File not added", refusal),
             }
         }
         let Some((token, result)) = DECK_IMPORT.with(|slot| slot.borrow_mut().take()) else {
@@ -107,7 +108,7 @@ impl AppState {
                 self.import_deck_files(files);
             }
             Ok(None) => {}
-            Err(error) => self.prompt(error),
+            Err(error) => self.report_failure("Decks not imported", error),
         }
     }
 
@@ -122,7 +123,7 @@ impl AppState {
         ) {
             Ok(decks) => decks,
             Err(error) => {
-                self.prompt(error);
+                self.report_failure("Decks not imported", error);
                 return false;
             }
         };
@@ -172,6 +173,15 @@ impl AppState {
         request: rspice_app_state::state::netlist_diagnostics::DeckFileRequest,
     ) -> Result<String, String> {
         let messages = self.workbench.messages();
+        // Refused before the picker opens: a file picked for a deck that
+        // cannot keep it would be asked for only to be turned away.
+        if let Some(refusal) = rspice_app_code::workbench::documents::deck_files::add_file_refusal(
+            &self.code.netlist,
+            &request,
+            messages,
+        ) {
+            return Err(refusal);
+        }
         let Some(path) =
             rspice_app_code::workbench::workflows::netlist_workflow::show_add_deck_file_dialog(
                 &request.requested,
@@ -204,6 +214,13 @@ impl AppState {
         request: rspice_app_state::state::netlist_diagnostics::DeckFileRequest,
     ) -> Result<String, String> {
         use rspice_app_services::workbench::browser::file_import;
+        if let Some(refusal) = rspice_app_code::workbench::documents::deck_files::add_file_refusal(
+            &self.code.netlist,
+            &request,
+            self.workbench.messages(),
+        ) {
+            return Err(refusal);
+        }
         let token =
             file_import::try_begin_text_import(file_import::BrowserTextImportKind::Netlist)?;
         let keep_as = request.keep_as.clone();
@@ -417,7 +434,7 @@ impl AppState {
                 true
             }
             Err(error) => {
-                self.prompt(error);
+                self.report_failure("Deck not exported", error);
                 false
             }
         }
@@ -443,7 +460,7 @@ impl AppState {
                 true
             }
             Err(error) => {
-                self.prompt(error);
+                self.report_failure("Deck not saved", error);
                 false
             }
         }
@@ -513,7 +530,8 @@ impl AppState {
             return false;
         }
         if let Err(error) = std::fs::write(path, self.generated_deck_text()) {
-            self.prompt(not_written(self.workbench.messages(), path, &error));
+            let refusal = not_written(self.workbench.messages(), path, &error);
+            self.report_failure("Deck not saved", refusal);
             return false;
         }
         let new_project = !self.platform.project_lifecycle.is_open();
@@ -564,7 +582,8 @@ impl AppState {
                 .map_or_else(String::new, |name| name.to_string_lossy().into_owned()),
         );
         if let Err(error) = std::fs::write(path, deck.text.as_str()) {
-            self.prompt(not_written(self.workbench.messages(), path, &error));
+            let refusal = not_written(self.workbench.messages(), path, &error);
+            self.report_failure("Deck not created", refusal);
             return false;
         }
         self.open_deck_at(path, new_project)
@@ -677,7 +696,7 @@ impl AppState {
         use rspice_app_code::workbench::documents::deck_files;
         let messages = self.workbench.messages();
         if let Some(refusal) = deck_files::deck_file_refusal(path, messages) {
-            self.prompt(refusal);
+            self.report_failure("Deck not opened", refusal);
             return false;
         }
         let name = path.file_name().map_or_else(
@@ -717,7 +736,7 @@ impl AppState {
                 if let Some(before) = before {
                     self.commit_candidate(*before);
                 }
-                self.prompt(refusal);
+                self.report_failure("Deck not opened", refusal);
                 false
             }
         }
@@ -899,7 +918,7 @@ impl AppState {
                 self.commit_candidate(*before);
                 self.shell.opening_deck = None;
             }
-            self.prompt(refusal);
+            self.report_failure("Deck not opened", refusal);
             return;
         }
         if self
@@ -964,7 +983,7 @@ impl AppState {
         }
         let messages = self.workbench.messages();
         if let Err(error) = open(&mut candidate, messages) {
-            self.prompt(error);
+            self.report_failure("Deck not opened", error);
             return false;
         }
         candidate
@@ -990,21 +1009,21 @@ impl AppState {
             return false;
         }
         let [file] = dropped else {
-            self.prompt(
-                self.workbench
-                    .messages()
-                    .text(MessageId::NetlistDropOneDeck),
-            );
+            let refusal = self
+                .workbench
+                .messages()
+                .text(MessageId::NetlistDropOneDeck);
+            self.report_failure("Nothing opened", refusal);
             return false;
         };
         #[cfg(not(target_arch = "wasm32"))]
         {
             let Some(path) = file.path.clone() else {
-                self.prompt(
-                    self.workbench
-                        .messages()
-                        .text(MessageId::NetlistDropNotAFile),
-                );
+                let refusal = self
+                    .workbench
+                    .messages()
+                    .text(MessageId::NetlistDropNotAFile);
+                self.report_failure("Deck not opened", refusal);
                 return false;
             };
             self.open_deck_at(&path, new_project)

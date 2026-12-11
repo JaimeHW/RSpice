@@ -1358,6 +1358,29 @@ pub fn kept_path(owner: &str, requested: &str, outside: bool) -> String {
     parts.join("/")
 }
 
+/// Why Add file… cannot keep a file for `request` with the open deck, known
+/// before any file is asked for, or `None` when it can: the deck must be
+/// one the project keeps as text, and the file must have a name of its own
+/// to be kept under.
+#[must_use]
+pub fn add_file_refusal(
+    netlist: &NetlistDocumentState,
+    request: &crate::state::netlist_diagnostics::DeckFileRequest,
+    messages: crate::workbench::MessageCatalog,
+) -> Option<String> {
+    let Some(deck) = netlist.open_deck.as_ref().filter(|deck| deck.is_stored()) else {
+        return Some(messages.text(MessageId::NetlistAddFileNeedsStoredDeck));
+    };
+    let name = deck.root.name();
+    let keep_as = request.keep_as.as_str();
+    (keep_as.is_empty() || keep_as == name).then(|| {
+        messages.format(
+            MessageId::NetlistAddFileBadName,
+            &[("name", &name), ("path", keep_as)],
+        )
+    })
+}
+
 /// Add file…: keep `text`, the file the reader picked, in `encoding`, with
 /// the open deck the project keeps as text, under the path `request` asks
 /// for, so the line that names it reads it; a line naming an absolute path
@@ -1371,17 +1394,15 @@ pub fn add_file_to_deck(
     encoding: TextEncoding,
     messages: crate::workbench::MessageCatalog,
 ) -> Result<String, String> {
-    let deck = netlist
-        .open_deck
-        .as_ref()
-        .filter(|deck| deck.is_stored())
-        .ok_or_else(|| messages.text(MessageId::NetlistAddFileNeedsStoredDeck))?;
+    if let Some(refusal) = add_file_refusal(netlist, request, messages) {
+        return Err(refusal);
+    }
+    let Some(deck) = netlist.open_deck.as_ref() else {
+        return Err(messages.text(MessageId::NetlistAddFileNeedsStoredDeck));
+    };
     let name = deck.root.name();
     let keep_as = request.keep_as.as_str();
     let said = |id| messages.format(id, &[("name", &name), ("path", keep_as)]);
-    if keep_as.is_empty() || keep_as == name {
-        return Err(said(MessageId::NetlistAddFileBadName));
-    }
     let kept = deck
         .stored_files
         .iter()

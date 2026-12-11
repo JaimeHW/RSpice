@@ -403,24 +403,37 @@ pub fn show_prepared(ui: &mut Ui, cx: &mut Cx<'_, SourceFeature>) {
             if cx.state.netlist.open_deck.is_none()
                 && cx.model.netlist_artifacts.generated_document.is_none()
             {
+                use crate::ui::widgets::Button;
                 use crate::workbench::code::commands::SourceCommand;
                 let mut pressed = None;
+                // Greyed with the reason the deck would be refused for, so
+                // no file is asked for that could not be opened.
+                let refusal = crate::workbench::code::deck_open_refusal(
+                    cx.model,
+                    &cx.state.netlist,
+                    !cx.platform.project_lifecycle.is_open(),
+                )
+                .map(crate::workbench::chrome::title_bar::menu_entries::reason_sentence);
+                let refusal = refusal.as_deref();
+                let open_deck = messages.text(MessageId::NetlistOpenDeck);
                 empty_state_with_actions(
                     ui,
                     WorkbenchIcon::Netlist,
                     &messages.text(MessageId::NetlistEmptyWorkspaceTitle),
                     &messages.text(MessageId::NetlistEmptyWorkspaceDescription),
                     |ui| {
-                        if ui
-                            .button(SourceCommand::NewDeck.declared_spec().label)
+                        if Button::new(SourceCommand::NewDeck.declared_spec().label)
+                            .unavailable(refusal)
+                            .show(ui)
                             .clicked()
                         {
                             pressed = Some(SourceCommand::NewDeck);
                         }
                         // A deck file opens only where there are files.
                         if cfg!(not(target_arch = "wasm32"))
-                            && ui
-                                .button(messages.text(MessageId::NetlistOpenDeck))
+                            && Button::new(&open_deck)
+                                .unavailable(refusal)
+                                .show(ui)
                                 .clicked()
                         {
                             pressed = Some(SourceCommand::OpenNetlist);

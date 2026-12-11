@@ -711,7 +711,7 @@ fn command_row(ui: &mut Ui, row: &CommandRow) -> Option<MenuChoice> {
     // The reason a greyed row gives shows for the keyboard's focus and a
     // tap as well as for a resting pointer.
     if let CommandAvailability::Disabled(reason) = availability {
-        crate::ui::widgets::say_menu_row_reason(&response, sentence(reason));
+        crate::ui::widgets::say_menu_row_reason(&response, reason_sentence(reason));
     }
     if enabled && response.clicked() {
         ui.close();
@@ -720,8 +720,9 @@ fn command_row(ui: &mut Ui, row: &CommandRow) -> Option<MenuChoice> {
     None
 }
 
-/// A greyed row's reason as its tooltip reads it: a sentence.
-fn sentence(reason: &str) -> String {
+/// A greyed row's reason as its tooltip reads it: a sentence. A greyed
+/// button that gives a command's reason says it the same way.
+pub fn reason_sentence(reason: &str) -> String {
     let mut characters = reason.chars();
     characters.next().map_or_else(String::new, |first| {
         first.to_uppercase().chain(characters).collect()
@@ -842,7 +843,7 @@ fn submenu_row(
                 node.set_access_key(access_key);
             }
         });
-        crate::ui::widgets::say_menu_row_reason(&response, sentence(reason));
+        crate::ui::widgets::say_menu_row_reason(&response, reason_sentence(reason));
         return None;
     }
     let shown = SubMenu::new().show(ui, &response, |ui| {

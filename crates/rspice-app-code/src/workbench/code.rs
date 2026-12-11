@@ -194,6 +194,28 @@ fn run_deck_readable(reads: &Reads<'_, SourceFeature>) -> bool {
     }
 }
 
+/// Why no deck can be opened or added now, as the shell's deck transactions
+/// refuse one: a run in progress, a project open read-only that the deck
+/// would be added to (none when `new_project` makes one for it), or a deck
+/// open with edits it would put away. `None` when one can.
+pub(crate) fn deck_open_refusal(
+    model: &crate::workbench::app_state::Model,
+    netlist: &crate::workbench::documents::netlist_document::NetlistDocumentState,
+    new_project: bool,
+) -> Option<&'static str> {
+    if model.simulation.execution.has_active_execution() {
+        return Some("a run is in progress");
+    }
+    if !new_project && let Some(reason) = model.safe_mode.read_only_summary() {
+        return Some(reason);
+    }
+    netlist
+        .open_deck
+        .as_ref()
+        .and_then(crate::workbench::documents::deck_files::OpenDeck::unsaved)
+        .map(|_| "the open deck has unsaved changes; save it before opening another")
+}
+
 /// The dialog steps the feature draws, under the keys the shell's dialog
 /// order lists them by: the source document dialogs, Rename symbol, New Verilog-A device, Import Verilog/Verilog-A/AMS, Replace
 /// source from file and Build settings. Each is open while its form is.
@@ -299,14 +321,20 @@ impl CommandSet for SourceCommand {
     fn availability(self, reads: &Reads<'_, SourceFeature>) -> CommandAvailability {
         let model = reads.model;
         let code = &reads.state.source_editing;
-        let execution_active = model.simulation.execution.has_active_execution();
         let (enabled, reason) = match self {
             Self::NewVerilogADevice => (
                 new_veriloga_device_available_in(model),
                 "no library can be written",
             ),
-            Self::OpenNetlist => (!execution_active, "a run is in progress"),
-            Self::NewDeck => (!execution_active, "a run is in progress"),
+            // Refused before the picker opens, so no file is asked for that
+            // could not be opened.
+            Self::OpenNetlist | Self::NewDeck => {
+                let new_project = !reads.platform.project_lifecycle.is_open();
+                match deck_open_refusal(model, &reads.state.netlist, new_project) {
+                    Some(reason) => (false, reason),
+                    None => (true, UNAVAILABLE),
+                }
+            }
             Self::SaveDeckAs => (
                 cfg!(not(target_arch = "wasm32")) && reads.state.netlist.open_deck.is_some(),
                 if cfg!(target_arch = "wasm32") {
@@ -315,14 +343,15 @@ impl CommandSet for SourceCommand {
                     "no deck is open"
                 },
             ),
-            Self::SaveNetlistAsDeck => (
-                !execution_active && !model.netlist_artifacts.generated_source.trim().is_empty(),
-                if execution_active {
-                    "a run is in progress"
-                } else {
-                    "the netlist has not been generated"
-                },
-            ),
+            Self::SaveNetlistAsDeck => {
+                match deck_open_refusal(model, &reads.state.netlist, false) {
+                    Some(reason) => (false, reason),
+                    None => (
+                        !model.netlist_artifacts.generated_source.trim().is_empty(),
+                        "the netlist has not been generated",
+                    ),
+                }
+            }
             Self::ExportDeck | Self::ExportDeckFiles => (
                 reads
                     .state
