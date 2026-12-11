@@ -14,7 +14,6 @@ use rspice_app_state::workbench::workspace::Workspace;
 #[serde(rename_all = "kebab-case")]
 pub enum SurfaceArchetype {
     PrimaryWorkspace,
-    SpecialistWorkspace,
     Manager,
     Overlay,
 }
@@ -24,7 +23,6 @@ impl SurfaceArchetype {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::PrimaryWorkspace => "primary-workspace",
-            Self::SpecialistWorkspace => "specialist-workspace",
             Self::Manager => "manager",
             Self::Overlay => "overlay",
         }
@@ -67,7 +65,7 @@ macro_rules! define_surface_catalog {
         impl SurfaceId {
             /// Every canonical surface in exact registry order.
             #[cfg(any(test, feature = "test-support"))]
-            pub const ALL: [Self; 14] = [$(Self::$variant),+];
+            pub const ALL: [Self; 13] = [$(Self::$variant),+];
 
             #[must_use]
             pub const fn metadata(self) -> SurfaceMetadata {
@@ -107,9 +105,7 @@ macro_rules! define_surface_catalog {
             }
 
             /// Map a canonical primary surface to its workbench selector.
-            /// Specialist and supporting surfaces return `None`; use
-            /// [`Self::owner_workspace`] for the render-owner projection of a
-            /// persistent non-primary document.
+            /// Supporting surfaces return `None`.
             #[must_use]
             pub const fn workspace(self) -> Option<Workspace> {
                 match self {
@@ -122,19 +118,6 @@ macro_rules! define_surface_catalog {
                     Self::Models => Some(Workspace::Models),
                     Self::Netlist => Some(Workspace::Netlist),
                     _ => None,
-                }
-            }
-
-            /// Workspace that owns the persistent document rendered for this
-            /// route. This is deliberately separate from [`Self::workspace`]:
-            /// a specialist route keeps its canonical `?surface=` identity
-            /// while borrowing the owning workspace's chrome, dock snapshot,
-            /// shortcuts, and document context.
-            #[must_use]
-            pub const fn owner_workspace(self) -> Option<Workspace> {
-                match self {
-                    Self::ModelEditor => Some(Workspace::Models),
-                    _ => self.workspace(),
                 }
             }
 
@@ -175,7 +158,6 @@ define_surface_catalog! {
     Verify => { id: "verify", label: "Verify", archetype: PrimaryWorkspace, deep_link: "?view=verify" },
     Models => { id: "models", label: "Models and libraries", archetype: PrimaryWorkspace, deep_link: "?view=models" },
     Netlist => { id: "netlist", label: "Netlist", archetype: PrimaryWorkspace, deep_link: "?view=netlist" },
-    ModelEditor => { id: "model-editor", label: "Device model editor", archetype: SpecialistWorkspace, deep_link: "?surface=model-editor" },
     ProjectLauncher => { id: "project-launcher", label: "Project launcher", archetype: Manager, deep_link: "?surface=project-launcher" },
     Preferences => { id: "preferences", label: "Preferences", archetype: Manager, deep_link: "?surface=preferences" },
     AccountOrganization => { id: "account-organization", label: "Account and administration", archetype: Manager, deep_link: "?surface=account-organization" },

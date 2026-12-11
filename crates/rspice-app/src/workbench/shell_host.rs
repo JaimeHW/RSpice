@@ -68,11 +68,9 @@ use rspice_app_workbench::workbench::state::workbench_session::{
 use rspice_ui_kit::panels::WorkbenchIcon;
 
 /// A route whose surface brings its own toolbar, in place of its
-/// workspace's.
+/// workspace's. No route does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SurfaceOwner {
-    ModelEditor,
-}
+pub enum SurfaceOwner {}
 
 impl Host for RSpiceApp {
     type WorkspaceKey = Workspace;
@@ -97,11 +95,6 @@ impl Host for RSpiceApp {
                 use rspice_app_project::workbench::surfaces::project;
                 use rspice_app_simulate::workbench::surfaces::{simulate, verify};
 
-                if app.state.workbench.current_route().surface_id() == rspice_app_workbench::workbench::routing::surface_catalog::SurfaceId::ModelEditor
-                {
-                    ModelsFeature::show_model_editor(&mut features::cx(app), ui);
-                    return;
-                }
                 match workspace {
                     // The shell calls the project feature's surface by name
                     // until the feature registers it: the chrome, then the
@@ -402,9 +395,7 @@ impl Host for RSpiceApp {
                 use rspice_app_design::workbench::design::toolbar::{
                     SCHEMATIC_TOOLBAR, STIMULUS_TOOLBAR, SYMBOL_TOOLBAR,
                 };
-                use rspice_app_models::workbench::chrome::toolbar::models::{
-                    model_editor_tools, models_tools,
-                };
+                use rspice_app_models::workbench::chrome::toolbar::models::models_tools;
                 use rspice_app_project::workbench::chrome::toolbar::project::{
                     no_project_tools, project_tools,
                 };
@@ -417,9 +408,7 @@ impl Host for RSpiceApp {
 
                 match scope {
                     ToolbarScope::NoProject => no_project_tools(ui, app, layout),
-                    ToolbarScope::Surface(SurfaceOwner::ModelEditor) => {
-                        model_editor_tools(ui, app, layout);
-                    }
+                    ToolbarScope::Surface(owner) => match owner {},
                     ToolbarScope::Workspace(workspace) => match workspace {
                         Workspace::Project => project_tools(ui, app, layout),
                         // No schematic to draw on, edit, zoom, check or view:
@@ -706,11 +695,6 @@ impl Host for RSpiceApp {
         let app = self;
         if !app.state.platform.project_lifecycle.is_open() {
             return ToolbarScope::NoProject;
-        }
-        if app.state.workbench.current_route().surface_id()
-            == rspice_app_workbench::workbench::routing::surface_catalog::SurfaceId::ModelEditor
-        {
-            return ToolbarScope::Surface(SurfaceOwner::ModelEditor);
         }
         ToolbarScope::Workspace(workspace)
     }
@@ -1202,15 +1186,7 @@ impl WorkbenchHost for RSpiceApp {
     }
 
     fn show_catalog_model(&mut self, library: &str, model: String) {
-        let state = &mut self.state;
-        state.select_model_library(library);
-        state.model.model_library_manager.filter_text = model.clone();
-        state.model.model_library_manager.filter_type = None;
-        state.models.selected_model = Some(model);
-        state.models.models_page = rspice_app_state::state::ModelsPage::Models;
-        state
-            .workbench
-            .activate(rspice_app_state::workbench::workspace::Workspace::Models);
+        ModelsFeature::reveal_model(&mut features::cx(self), library, model);
     }
 
     fn show_signal(&mut self, run_index: usize, analysis_index: usize, waveform_index: usize) {

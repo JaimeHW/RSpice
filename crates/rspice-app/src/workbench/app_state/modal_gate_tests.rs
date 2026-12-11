@@ -4,8 +4,9 @@
 //! shell lists is: what the dialog gate counts, and the terms below. Every
 //! row below sets one term on a default session and nothing else. The dialog
 //! gate's terms each have their row beside `AppState::dialog_modal_open`;
-//! here it is one term. The browser's file-operation term is set only by an
-//! operation a browser is running, so no native test can open it.
+//! here it is one term. The browser's file-operation term, and the question
+//! a browser's model-file read asks, are set only by an operation a browser
+//! is running, so no native test can open them.
 
 use crate::workbench::app_state::AppState;
 use rspice_app_state::workbench::workspace::Workspace;
@@ -43,16 +44,6 @@ const APPLICATION_GATE: &[GateRow] = &[
     }),
     ("workbench.result_import", |state| {
         state.results.result_import.open = true;
-    }),
-    ("workbench.models_view.dialog", |state| {
-        state.models.models_view.dialog = Some(
-            rspice_app_models::workbench::models::workspace_state::ModelsWorkbenchDialog::SourcePreview {
-                title: "nch".to_owned(),
-                subtitle: "discretes.lib".to_owned(),
-                source: ".model nch nmos".to_owned(),
-                editable: false,
-            },
-        );
     }),
     ("workbench.simulation_workflow", |state| {
         let plan = state

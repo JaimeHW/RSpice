@@ -80,20 +80,6 @@ enum NativeModelCatalogOperation {
 
 #[cfg(not(target_arch = "wasm32"))]
 impl NativeModelCatalogOperation {
-    fn progress_label(&self) -> String {
-        match self {
-            Self::ImportFile { path } => format!(
-                "Reading and parsing '{}' in the background…",
-                path.file_name()
-                    .and_then(|name| name.to_str())
-                    .unwrap_or("model source")
-            ),
-            Self::RefreshLibrary { library, .. } => {
-                format!("Refreshing model library '{library}'…")
-            }
-        }
-    }
-
     fn description(&self) -> String {
         match self {
             Self::ImportFile { path } => format!("model import from '{}'", path.display()),
@@ -183,11 +169,8 @@ impl ModelsFeature {
         #[cfg(target_arch = "wasm32")]
         {
             cx.state.models_view.model_import_in_progress = true;
-            cx.state.models_view.model_import_label =
-                Some("Selecting and reading browser model sources…".to_owned());
             if let Err(error) = start_browser_model_import(_ctx, cx.model, cx.platform, None) {
                 cx.state.models_view.model_import_in_progress = false;
-                cx.state.models_view.model_import_label = None;
                 cx.model.record(
                     LogSeverity::Error,
                     LogSource::Studio,
@@ -259,8 +242,74 @@ impl ModelsFeature {
         }
         cx.state.models_view.dialog = None;
         cx.state.models_view.model_import_in_progress = true;
-        cx.state.models_view.model_import_label =
-            Some(format!("Reading model source tree from '{root_name}'..."));
+    }
+
+    /// The question a model-file read is waiting on, wherever the engineer
+    /// is: in a browser, which of the files handed over is the entry file.
+    pub(in crate::workbench) fn show_model_read_question(
+        cx: &mut Cx<'_, ModelsFeature>,
+        ctx: &Context,
+    ) {
+        #[cfg(target_arch = "wasm32")]
+        {
+            use super::workspace_state::ModelsWorkbenchDialog;
+            use crate::ui::widgets::{Dialog, DialogChoice, DialogSize, select};
+            let Some(ModelsWorkbenchDialog::SelectBrowserImportRoot {
+                candidates,
+                selected,
+            }) = cx.state.models_view.dialog.clone()
+            else {
+                return;
+            };
+            let mut selection = selected.min(candidates.len().saturating_sub(1));
+            const NOTICE: &str = "Choose the one SPICE or Spectre file the others are read \
+                                  through. Only that file and the files it includes are read \
+                                  and saved.";
+            let choice = Dialog::new("Choose the entry file", "Add")
+                .description(NOTICE)
+                .size(DialogSize::Transaction)
+                .primary_enabled(!candidates.is_empty())
+                .ghost("Cancel")
+                .show(ctx, |ui| {
+                    ui.label(NOTICE);
+                    ui.add_space(8.0);
+                    let picked = candidates
+                        .get(selection)
+                        .map(String::as_str)
+                        .unwrap_or("No file can be read");
+                    if let Some(index) = select(
+                        ui,
+                        "browser-model-import-root",
+                        "Entry file",
+                        picked,
+                        &candidates,
+                        ui.available_width().max(1.0),
+                    ) {
+                        selection = index;
+                    }
+                });
+            match choice {
+                DialogChoice::Primary => {
+                    if let Some(root) = candidates.get(selection).cloned() {
+                        Self::select_browser_model_import_root(cx, ctx, root);
+                    }
+                }
+                DialogChoice::Ghost | DialogChoice::Secondary | DialogChoice::Cancelled => {
+                    Self::cancel_browser_model_import_root(cx);
+                }
+                DialogChoice::None => {
+                    if selection != selected {
+                        cx.state.models_view.dialog =
+                            Some(ModelsWorkbenchDialog::SelectBrowserImportRoot {
+                                candidates,
+                                selected: selection,
+                            });
+                    }
+                }
+            }
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = (cx, ctx);
     }
 
     #[cfg(target_arch = "wasm32")]
@@ -269,9 +318,6 @@ impl ModelsFeature {
             pending.borrow_mut().take();
         });
         cx.state.models_view.dialog = None;
-        cx.state.models_view.action_receipt = Some(Ok(
-            "Browser model-source selection was cancelled.".to_owned(),
-        ));
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -325,14 +371,10 @@ impl ModelsFeature {
                 return;
             }
             cx.state.models_view.model_import_in_progress = true;
-            cx.state.models_view.model_import_label = Some(format!(
-                "Selecting replacement sources for '{library_name}'…"
-            ));
             if let Err(error) =
                 start_browser_model_import(ctx, cx.model, cx.platform, Some(library_name))
             {
                 cx.state.models_view.model_import_in_progress = false;
-                cx.state.models_view.model_import_label = None;
                 cx.model.record(
                     LogSeverity::Error,
                     LogSource::Studio,
@@ -371,7 +413,6 @@ impl ModelsFeature {
         let authority = capture_native_model_import_authority(cx.model, cx.platform);
         let candidate = cx.model.model_library_manager.clone();
         cx.state.models_view.model_import_in_progress = true;
-        cx.state.models_view.model_import_label = Some(operation.progress_label());
         let repaint = ctx.clone();
         let worker_operation = operation.clone();
         let spawn = std::thread::Builder::new()
@@ -399,9 +440,7 @@ impl ModelsFeature {
             });
         if let Err(error) = spawn {
             cx.state.models_view.model_import_in_progress = false;
-            cx.state.models_view.model_import_label = None;
             let message = format!("Could not start the background model-source operation: {error}");
-            cx.state.models_view.action_receipt = Some(Err(message.clone()));
             cx.model
                 .record(LogSeverity::Error, LogSource::Studio, message);
         }
@@ -527,7 +566,6 @@ fn poll_native_model_imports(ctx: &Context, cx: &mut Cx<'_, ModelsFeature>) {
     };
     for completion in completions {
         cx.state.models_view.model_import_in_progress = false;
-        cx.state.models_view.model_import_label = None;
         // The authority recheck stops a candidate parsed against an older
         // project from being published over a newer one.
         if !native_model_import_authority_is_current(&completion.authority, cx.model, cx.platform) {
@@ -535,7 +573,6 @@ fn poll_native_model_imports(ctx: &Context, cx: &mut Cx<'_, ModelsFeature>) {
                 "The {} finished after the project or model catalog changed, so its result was discarded and nothing changed. Run it again against the current project.",
                 completion.operation.description()
             );
-            cx.state.models_view.action_receipt = Some(Err(error.clone()));
             cx.model
                 .record(LogSeverity::Warning, LogSource::Studio, error.clone());
             cx.wb
@@ -556,7 +593,6 @@ fn poll_native_model_imports(ctx: &Context, cx: &mut Cx<'_, ModelsFeature>) {
                 library_stats,
             ) {
                 Ok(receipt) => {
-                    cx.state.models_view.action_receipt = Some(Ok(receipt.clone()));
                     cx.model
                         .record(LogSeverity::Info, LogSource::Studio, receipt);
                 }
@@ -577,13 +613,6 @@ fn emit_native_model_catalog_errors(cx: &mut Cx<'_, ModelsFeature>, errors: Vec<
         cx.model
             .record(LogSeverity::Error, LogSource::Studio, error.clone());
     }
-    note_native_model_catalog_failure(cx, &errors);
-}
-
-/// Puts a failed model-source operation on the Models workspace's banner.
-#[cfg(not(target_arch = "wasm32"))]
-fn note_native_model_catalog_failure(cx: &mut Cx<'_, ModelsFeature>, errors: &[String]) {
-    cx.state.models_view.action_receipt = Some(Err(errors.join("; ")));
 }
 
 #[cfg(any(test, target_arch = "wasm32"))]
@@ -928,7 +957,6 @@ fn poll_browser_model_imports(cx: &mut Cx<'_, ModelsFeature>) {
         BROWSER_MODEL_IMPORTS.with(|queue| queue.borrow_mut().drain(..).collect::<Vec<_>>());
     for completion in completions {
         cx.state.models_view.model_import_in_progress = false;
-        cx.state.models_view.model_import_label = None;
         browser_model_import_worker::finish();
         let current_project_id = cx
             .platform
@@ -949,24 +977,12 @@ fn poll_browser_model_imports(cx: &mut Cx<'_, ModelsFeature>) {
                         selected: 0,
                     },
                 );
-                // This dialog renders only inside the Models surface while it
-                // counts as application-modal everywhere, so opening it for a
-                // user who has navigated away leaves an invisible modal with
-                // no way to answer it. Every other producer of this dialog
-                // either lives in the Models surface or navigates there first.
-                cx.wb.activate(crate::workbench::state::Workspace::Models);
-                cx.state.models_page = crate::state::ModelsPage::Models;
-                cx.state.models_view.action_receipt = Some(Ok(
-                    "Select the executable entry file for the browser model source tree."
-                        .to_owned(),
-                ));
             } else {
                 BROWSER_PENDING_MODEL_ROOT.with(|pending| {
                     pending.borrow_mut().take();
                 });
                 let error = "The project or model catalog changed while browser model sources were being selected; the pending selection was discarded."
                     .to_owned();
-                cx.state.models_view.action_receipt = Some(Err(error.clone()));
                 cx.model
                     .record(LogSeverity::Error, LogSource::Studio, error);
             }
@@ -1031,17 +1047,12 @@ fn poll_browser_model_imports(cx: &mut Cx<'_, ModelsFeature>) {
                     if replaced { "Refreshed" } else { "Imported" },
                     if file_count == 1 { "" } else { "s" }
                 );
-                cx.state.models_view.action_receipt = Some(Ok(message.clone()));
                 cx.model
                     .record(LogSeverity::Info, LogSource::Studio, message);
             }
-            Ok(None) => {
-                cx.state.models_view.action_receipt = Some(Ok(
-                    "Browser model-source selection was cancelled.".to_owned(),
-                ));
-            }
+            // The engineer closed the browser's file chooser.
+            Ok(None) => {}
             Err(error) => {
-                cx.state.models_view.action_receipt = Some(Err(error.clone()));
                 cx.model
                     .record(LogSeverity::Error, LogSource::Studio, error);
             }

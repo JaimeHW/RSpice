@@ -90,23 +90,31 @@ fn save_first(ctx: &Context, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog) 
         .secondary_leading()
         .ghost("Cancel")
         .show(ctx, |ui| words(ui, &consequence));
-    let workspace = &mut cx.state.workspace;
     match choice {
         DialogChoice::Primary => {
-            if let Some(edit) = workspace.editing.as_mut() {
-                edit.saved = edit.text.to_string();
-                edit.new = false;
+            match super::save::save_edit(&mut cx.state.workspace, cx.model, cx.platform) {
+                Ok(said) => {
+                    cx.wb.prompt(said);
+                    let workspace = &mut cx.state.workspace;
+                    workspace.switching = None;
+                    super::editor::go_on(workspace, catalog, switch);
+                }
+                // The changes stay, and so does the model, until it can be
+                // saved or its changes are let go.
+                Err(refusal) => {
+                    cx.wb.prompt(format!("The model was not saved. {refusal}"));
+                    cx.state.workspace.switching = None;
+                }
             }
-            workspace.switching = None;
-            super::editor::go_on(workspace, catalog, switch);
         }
         DialogChoice::Secondary => {
+            let workspace = &mut cx.state.workspace;
             workspace.editing = None;
             workspace.switching = None;
             super::editor::go_on(workspace, catalog, switch);
         }
         DialogChoice::None => {}
-        DialogChoice::Ghost | DialogChoice::Cancelled => workspace.switching = None,
+        DialogChoice::Ghost | DialogChoice::Cancelled => cx.state.workspace.switching = None,
     }
 }
 
@@ -224,8 +232,8 @@ fn new_model(ctx: &Context, cx: &mut Cx<'_, ModelsFeature>) {
             .all(|c| c.is_ascii_alphanumeric() || "_-.".contains(c));
     let choice = Dialog::new("New model", "Create")
         .description(
-            "It starts with every parameter at the engine's default, and is written into the \
-             project's own models, which a run reads first.",
+            "It opens in the editor with every parameter at the engine's default. When you save \
+             it, it goes into the project's own models, which a run reads first.",
         )
         .size(DialogSize::Confirmation)
         .primary_enabled(valid)

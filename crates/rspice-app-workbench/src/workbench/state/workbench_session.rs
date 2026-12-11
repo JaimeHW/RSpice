@@ -960,7 +960,7 @@ impl WorkbenchSession {
         let previous = self.navigation.current();
         self.reconcile_workspace_layout(previous, route);
         let transition = self.navigation.navigate(route, source);
-        if let Some(workspace) = route.surface_id().owner_workspace() {
+        if let Some(workspace) = route.surface_id().workspace() {
             self.workspace = workspace;
         }
         self.close_drawer();
@@ -973,7 +973,7 @@ impl WorkbenchSession {
         let previous = self.navigation.current();
         self.reconcile_workspace_layout(previous, route);
         self.navigation.replace(route, source);
-        if let Some(workspace) = route.surface_id().owner_workspace() {
+        if let Some(workspace) = route.surface_id().workspace() {
             self.workspace = workspace;
         }
         self.close_drawer();
@@ -982,7 +982,7 @@ impl WorkbenchSession {
     /// Reconcile a restored session. The canonical route is the source of
     /// truth; the workspace is kept only as a render projection.
     pub fn reconcile_restored_navigation(&mut self) {
-        if let Some(workspace) = self.navigation.current().surface_id().owner_workspace() {
+        if let Some(workspace) = self.navigation.current().surface_id().workspace() {
             self.workspace = workspace;
         }
     }
@@ -1326,7 +1326,7 @@ impl WorkbenchSession {
         let destination = self.navigation.back_entries().last().copied()?;
         self.reconcile_workspace_layout(self.navigation.current(), destination);
         let transition = self.navigation.go_back(source)?;
-        if let Some(workspace) = transition.current.surface_id().owner_workspace() {
+        if let Some(workspace) = transition.current.surface_id().workspace() {
             self.workspace = workspace;
         }
         self.close_drawer();
@@ -1352,7 +1352,7 @@ impl WorkbenchSession {
         )?;
         self.reconcile_workspace_layout(self.navigation.current(), destination);
         let transition = self.navigation.go_back_steps(count, source)?;
-        if let Some(workspace) = transition.current.surface_id().owner_workspace() {
+        if let Some(workspace) = transition.current.surface_id().workspace() {
             self.workspace = workspace;
         }
         self.close_drawer();
@@ -1377,7 +1377,7 @@ impl WorkbenchSession {
         )?;
         self.reconcile_workspace_layout(self.navigation.current(), destination);
         let transition = self.navigation.go_forward_steps(count, source)?;
-        if let Some(workspace) = transition.current.surface_id().owner_workspace() {
+        if let Some(workspace) = transition.current.surface_id().workspace() {
             self.workspace = workspace;
         }
         self.close_drawer();
@@ -1528,8 +1528,8 @@ impl WorkbenchSession {
     }
 
     fn reconcile_workspace_layout(&mut self, previous: SurfaceRoute, current: SurfaceRoute) {
-        let previous_workspace = previous.surface_id().owner_workspace();
-        let current_workspace = current.surface_id().owner_workspace();
+        let previous_workspace = previous.surface_id().workspace();
+        let current_workspace = current.surface_id().workspace();
         if previous_workspace == current_workspace {
             return;
         }

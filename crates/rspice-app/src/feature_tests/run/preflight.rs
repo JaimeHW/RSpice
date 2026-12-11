@@ -14,7 +14,7 @@ use rspice_app_runs::workbench::preflight::{
 };
 use rspice_app_simulate::workbench::simulate::commands::SimulateCommand;
 use rspice_app_state::state::{
-    ModelsPage, PreflightIssue, PreflightRemediation, PreflightReport, PreparedPreflightContract,
+    PreflightIssue, PreflightRemediation, PreflightReport, PreparedPreflightContract,
     SimulationPage,
 };
 use rspice_app_state::workbench::workspace::Workspace;
@@ -630,11 +630,10 @@ fn a_run_outside_a_corner_s_qualified_range_advises_rather_than_blocks() {
     );
     assert_eq!(
         advisories[0].remediation,
-        Some(PreflightRemediation::model_corner(
-            "pdk",
-            Some("hot".to_owned())
-        )),
-        "and routes to the exact corner it named, in the library that holds it"
+        Some(PreflightRemediation::PlanModels {
+            library: Some("pdk".to_owned())
+        }),
+        "and routes to the test's Models page, on the file that holds the corner"
     );
 
     // The endpoint itself is qualified, which is the rule the corner owns.
@@ -1653,56 +1652,10 @@ fn each_file_lacking_its_section_is_its_own_blocker() {
     assert_eq!(opened, expected, "{report:?}");
 }
 
-/// A route to a library that has since gone says so rather than landing on
-/// whatever was already selected.
+/// A corner's temperature finding opens the test's Models page, where the
+/// test chooses what it reads of the file that holds the corner.
 #[test]
-fn a_models_route_to_a_departed_library_states_its_refusal() {
-    let mut app = RSpiceApp::test_instance();
-    app.state.open_project_session();
-    app.state.model.model_library_manager.clear();
-    app.state.model.model_library_manager.add_library(
-        rspice_app_state::state::model_library::ModelLibrary::new("still here"),
-    );
-    app.state
-        .select_model_library("still here")
-        .then_some(())
-        .expect("the loaded library selects");
-
-    apply_remediation(
-        &mut app,
-        PreflightRemediation::model_corner("removed since the report", Some("tt".to_owned())),
-    );
-
-    assert_eq!(
-        app.state
-            .model
-            .model_library_manager
-            .selected_library
-            .as_deref(),
-        Some("still here"),
-        "a refused selection leaves the previous one alone"
-    );
-    assert!(
-        app.state.models.models_view.selected_corner.is_none(),
-        "and never pins a corner against a library the selection did not move to"
-    );
-    assert!(
-        app.state.workbench.prompt.as_ref().is_some_and(|prompt| {
-            prompt
-                .text
-                .contains("'removed since the report' is not loaded in this project")
-        }),
-        "the refusal has to be stated, on the bar, as the answer to the gesture"
-    );
-}
-
-/// A finding that names a library and a corner has to land on them.
-///
-/// Opening Corners & sections without adopting the selection left the
-/// reader to find, in a page that shows one library's matrix at a time,
-/// the exact object the sentence they had just read named.
-#[test]
-fn a_corner_finding_opens_corners_and_sections_on_the_object_it_named() {
+fn a_corner_finding_opens_the_tests_models_page() {
     let mut app = RSpiceApp::test_instance();
     app.state.open_project_session();
     app.state.model.model_library_manager.clear();
@@ -1713,40 +1666,18 @@ fn a_corner_finding_opens_corners_and_sections_on_the_object_it_named() {
     library.corners.clear();
     library.corners.insert("hot".to_owned(), corner);
     app.state.model.model_library_manager.add_library(library);
-    app.state.model.model_library_manager.add_library(
-        rspice_app_state::state::model_library::ModelLibrary::new("other"),
-    );
-    app.state
-        .model
-        .model_library_manager
-        .select_library("other")
-        .expect("the fixture library is loaded");
     app.state.model.sim_setup.reference_pvt.temperature_celsius = 150.0;
 
     let advisories = temperature_validity_advisories(&app.state.model);
     let remediation = advisories[0]
         .remediation
         .clone()
-        .expect("a corner advisory names where its range is authored");
+        .expect("a corner advisory names where it is put right");
     app.state.workbench.activate(Workspace::Verify);
     apply_remediation(&mut app, remediation);
 
-    assert_eq!(app.state.workbench.workspace, Workspace::Models);
-    assert_eq!(app.state.models.models_page, ModelsPage::Corners);
-    assert_eq!(
-        app.state
-            .model
-            .model_library_manager
-            .selected_library
-            .as_deref(),
-        Some("pdk"),
-        "the page must arrive on the library the advisory named"
-    );
-    assert_eq!(
-        app.state.models.models_view.selected_corner.as_deref(),
-        Some("pdk\u{1f}hot"),
-        "and with the corner it named inspected"
-    );
+    assert_eq!(app.state.workbench.workspace, Workspace::Simulate);
+    assert_eq!(app.state.simulate.simulation_page, SimulationPage::Models);
 }
 
 /// A sweep of a variable the test does not have is refused as the run is

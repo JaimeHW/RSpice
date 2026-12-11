@@ -870,14 +870,17 @@ fn loaded_model_records_are_searchable_and_select_the_catalog_record() {
         app.state.models.selected_model.as_deref(),
         Some("nmos_ulvt_precision")
     );
+    // The workspace shows the part in hand among its file's parts.
+    let workspace = &app.state.models.workspace;
     assert_eq!(
-        app.state.model.model_library_manager.filter_text,
-        "nmos_ulvt_precision"
+        workspace.scope,
+        rspice_app_models::workbench::surfaces::workspace::SourceKey::File(
+            "foundry_65lp".to_owned()
+        )
     );
-    assert_eq!(app.state.model.model_library_manager.filter_type, None);
     assert_eq!(
-        app.state.models.models_page,
-        rspice_app_state::state::ModelsPage::Models
+        workspace.selected.as_deref(),
+        Some("foundry_65lp\u{1f}nmos_ulvt_precision")
     );
     assert_eq!(
         app.state.workbench.workspace,

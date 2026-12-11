@@ -25,7 +25,6 @@ use crate::workbench::RSpiceApp;
 use crate::workbench::app_state::AppState;
 use crate::workbench::commands::vocabulary::ShellCommand;
 use rspice_app_design::workbench::design::commands::DesignCommand;
-use rspice_app_models::workbench::models::commands::ModelsCommand;
 use rspice_app_simulate::workbench::simulate::commands::SimulateCommand;
 use rspice_app_state::state::{CellViewRef, DrawnObject, PreflightRemediation};
 use rspice_app_state::state::{SimulationPage, VerificationPage};
@@ -413,27 +412,6 @@ pub(crate) fn apply_remediation(app: &mut RSpiceApp, remediation: PreflightRemed
             app.state.prompt(said);
             app.execute_command_key(SimulateCommand::Page(SimulationPage::Excitations).key());
         }
-        PreflightRemediation::Models {
-            page,
-            library,
-            corner,
-        } => {
-            // Selection first: the page reads the selected library on the
-            // frame it renders, so adopting it after the route would show one
-            // frame of the wrong library. A library that has since gone is
-            // refused rather than silently skipped, and the corner is not
-            // written either — a corner name is only unique inside its
-            // library, so pinning one against a selection that did not move
-            // would inspect a row of whatever was already showing.
-            if let Some(library) = library.as_deref()
-                && app.state.select_model_library(library)
-            {
-                app.state.models.models_view.selected_corner = corner
-                    .as_deref()
-                    .map(|corner| format!("{library}\u{1f}{corner}"));
-            }
-            app.execute_command_key(ModelsCommand::Page(page).key());
-        }
         PreflightRemediation::NetlistSource { line } => {
             use rspice_app_code::workbench::documents::netlist_document;
 
@@ -816,9 +794,8 @@ fn remediation_refusal(state: &AppState, remediation: &PreflightRemediation) -> 
         PreflightRemediation::DropTestStimulus { source } => {
             model.clear_test_choice_refusal(source)
         }
-        PreflightRemediation::Models {
+        PreflightRemediation::PlanModels {
             library: Some(library),
-            ..
         } => (!model
             .model_library_manager
             .catalog()

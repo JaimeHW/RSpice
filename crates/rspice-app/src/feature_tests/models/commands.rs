@@ -1,142 +1,98 @@
 //! Commands over device models where the shell decides the outcome: its
 //! prologue holding a command back while no project is open, the command
-//! registry a command is reachable through, the project history that undoes
-//! what one published, and the notices the frame drains into the activity
-//! feed. The models feature's own answers are its own tests'.
+//! registry a command is reachable through, and the project history that
+//! undoes what one saved. The models feature's own answers are its own
+//! tests'.
 
 use crate::workbench::RSpiceApp;
 use crate::workbench::commands::vocabulary::command_registry;
 use rspice_app_models::workbench::models::commands::ModelsCommand;
-use rspice_app_models::workbench::models::model_editor_workflow::selected_project_model_for_editor;
-use rspice_app_state::state::ModelsPage;
+use rspice_app_models::workbench::surfaces::workspace::open_new_card;
 use rspice_app_state::workbench::workspace::Workspace;
 use rspice_app_workbench::workbench::framework::command_registry::{
     CommandAvailability, CommandFlags, ids,
 };
 
+/// Every model command is reachable through the registry under its key,
+/// and those that write the project or its model files wait for a project
+/// operation in flight.
 #[test]
-fn editable_project_copy_command_publishes_opens_and_records_undo_history() {
-    use rspice_app_state::state::model_library::{
-        DeviceModel, ModelLibrary, ModelSourceAuthority, ModelType,
-    };
+fn every_model_command_is_reachable_through_the_registry() {
+    for command in ModelsCommand::ALL {
+        let key = command.key();
+        assert_eq!(command_registry().resolve(key.as_str()), Some(key));
+        assert!(
+            command_registry().order().contains(&key),
+            "{key:?} must be reachable through the command registry"
+        );
+        assert_eq!(command.declared_spec().group, "Models");
+    }
+    for command in [
+        ModelsCommand::AddModelFile,
+        ModelsCommand::ModelNew,
+        ModelsCommand::ModelCreateProjectCopy,
+        ModelsCommand::ModelSaveRevision,
+    ] {
+        assert!(
+            command
+                .declared_spec()
+                .flags
+                .contains(CommandFlags::BLOCKED_BY_PROJECT_OPERATION),
+            "{command:?} writes the project"
+        );
+    }
+}
 
-    let copy = ModelsCommand::ModelCreateProjectCopy;
-    assert_eq!(copy.key().as_str(), "model-create-project-copy");
-    assert_eq!(copy.declared_spec().label, "Create editable project copy");
-    assert_eq!(copy.declared_spec().group, "Models");
-    assert_eq!(
-        command_registry().resolve("model-create-project-copy"),
-        Some(copy.key())
-    );
-    assert!(
-        command_registry().order().contains(&copy.key()),
-        "project-copy action must be reachable through the command registry"
-    );
-    assert!(
-        copy.declared_spec()
-            .flags
-            .contains(CommandFlags::BLOCKED_BY_PROJECT_OPERATION)
-    );
-
+/// Save model writes the model being edited into the project's own models
+/// as one step of the project's history: Undo takes it back, and the model
+/// stays open with its changes to save again.
+#[test]
+fn save_model_saves_into_the_project_and_undo_takes_it_back() {
     let mut app = RSpiceApp::test_instance();
     app.state.open_project_session();
-    let initial_project_revision = app.state.model.workspace.content.project.revision();
-    let mut built_in = ModelLibrary::new("command copy built-in");
-    built_in.pdk_name = "Example PDK".to_owned();
-    built_in.technology_node = "45nm".to_owned();
-    let mut model = DeviceModel::new("copy_nch", ModelType::Nmos);
-    model.spice_type = Some("NMOS".to_owned());
-    model.spice_level = Some(1);
-    model.description = "Built-in command copy".to_owned();
-    model.parameters.insert("vth0".to_owned(), 0.46);
-    built_in.add_model(model);
-    app.state.model.model_library_manager.add_library(built_in);
-    app.state
-        .model
-        .model_library_manager
-        .select_library("command copy built-in")
-        .expect("the fixture library is loaded");
-    app.state.models.selected_model = Some("copy_nch".to_owned());
-
+    app.state.model.model_library_manager.clear();
+    let save = ModelsCommand::ModelSaveRevision.key();
     assert_eq!(
-        app.command_availability(ModelsCommand::ModelCreateProjectCopy.key()),
+        app.command_availability(save),
+        CommandAvailability::Disabled("no model is being edited")
+    );
+
+    open_new_card(&mut app.state.models.workspace, "dcmd", "D");
+    let before = app.state.model.workspace.content.project.revision();
+    assert_eq!(
+        app.command_availability(save),
         CommandAvailability::Available
     );
-    assert!(!app.command_key_enabled(ModelsCommand::ModelEditor.key()));
-    app.execute_command_key(ModelsCommand::ModelCreateProjectCopy.key());
+    app.execute_command_key(save);
 
     assert!(
-        app.state.model.workspace.content.project.revision() > initial_project_revision,
-        "copy publication advances the guarded project revision"
+        app.state.model.workspace.content.project.revision() > before,
+        "the save advances the project's revision"
     );
-    assert!(app.state.model.workspace.content.project_metadata_dirty);
-    assert_eq!(
-        app.state
-            .model
-            .model_library_manager
-            .selected_library
-            .as_deref(),
-        Some("copy_nch project")
-    );
-    assert_eq!(app.state.models.selected_model.as_deref(), Some("copy_nch"));
-    let project_copy = app
-        .state
-        .model
-        .model_library_manager
-        .get_library("copy_nch project")
-        .expect("command publishes the copy");
-    assert!(matches!(
-        project_copy.source_authority,
-        ModelSourceAuthority::ProjectOwned { .. }
-    ));
-    assert_eq!(project_copy.pdk_name, "Example PDK");
-    assert_eq!(project_copy.technology_node, "45nm");
-    assert_eq!(
-        app.state.workbench.current_route().surface_id(),
-        rspice_app_workbench::workbench::routing::surface_catalog::SurfaceId::ModelEditor
-    );
-    let draft = app
-        .state
-        .models
-        .model_editor
-        .draft
-        .as_ref()
-        .expect("the exact committed copy opens in the editor");
-    assert_eq!(draft.library_name, "copy_nch project");
-    assert_eq!(draft.model_name, "copy_nch");
-    assert_eq!(
-        draft.base_project_revision,
-        app.state.model.workspace.content.project.revision()
-    );
-    assert!(app.command_key_enabled(ModelsCommand::ModelEditor.key()));
-
-    assert!(app.state.model.can_undo_project_design());
-    let undo_description = app
-        .state
-        .undo_project_design()
-        .expect("copy undo succeeds")
-        .expect("copy records one history item");
-    assert!(undo_description.starts_with("create editable project model "));
     assert!(
         app.state
             .model
             .model_library_manager
-            .get_library("copy_nch project")
-            .is_none(),
-        "undo removes the newly created project library"
-    );
-    assert!(app.state.model.can_redo_project_design());
-    app.state
-        .redo_project_design()
-        .expect("copy redo succeeds")
-        .expect("copy redo has one history item");
-    assert!(
-        app.state
-            .model
-            .model_library_manager
-            .get_library("copy_nch project")
+            .get_library("dcmd project")
             .is_some(),
-        "redo restores the authenticated project copy"
+        "the model is one of the project's own"
+    );
+    assert_eq!(
+        app.command_availability(save),
+        CommandAvailability::Disabled("the model being edited has no changes to save")
+    );
+
+    app.state
+        .undo_project_design()
+        .expect("Undo succeeds")
+        .expect("the save is one step of the project's history");
+    assert!(
+        app.state
+            .model
+            .model_library_manager
+            .get_library("dcmd project")
+            .is_none(),
+        "Undo took the save back"
     );
 }
 
@@ -144,37 +100,20 @@ fn editable_project_copy_command_publishes_opens_and_records_undo_history() {
 /// model selected by the end of the frame the key arrived in: the step
 /// raises the request, and the models feature answers it as Undo returns.
 #[test]
-fn undoing_the_selected_models_project_copy_clears_the_selection_in_its_frame() {
+fn undoing_the_selected_models_save_clears_the_selection_in_its_frame() {
     use crate::feature_tests::replay::{PRIMARY, Replay};
-    use rspice_app_state::state::model_library::{DeviceModel, ModelLibrary, ModelType};
 
     let mut replay = Replay::new();
     let app = &mut replay.app;
-    let mut built_in = ModelLibrary::new("command copy built-in");
-    built_in.pdk_name = "Example PDK".to_owned();
-    built_in.technology_node = "45nm".to_owned();
-    let mut model = DeviceModel::new("copy_nch", ModelType::Nmos);
-    model.spice_type = Some("NMOS".to_owned());
-    model.spice_level = Some(1);
-    model.parameters.insert("vth0".to_owned(), 0.46);
-    built_in.add_model(model);
-    app.state.model.model_library_manager.add_library(built_in);
+    app.state.model.model_library_manager.clear();
+    open_new_card(&mut app.state.models.workspace, "dsel", "D");
+    app.execute_command_key(ModelsCommand::ModelSaveRevision.key());
     app.state
         .model
         .model_library_manager
-        .select_library("command copy built-in")
-        .expect("the fixture library is loaded");
-    app.state.models.selected_model = Some("copy_nch".to_owned());
-    app.execute_command_key(ModelsCommand::ModelCreateProjectCopy.key());
-    assert_eq!(
-        app.state
-            .model
-            .model_library_manager
-            .selected_library
-            .as_deref(),
-        Some("copy_nch project")
-    );
-    assert_eq!(app.state.models.selected_model.as_deref(), Some("copy_nch"));
+        .select_library("dsel project")
+        .expect("the saved model's library is loaded");
+    app.state.models.selected_model = Some("dsel".to_owned());
     app.state.workbench.activate(Workspace::Design);
 
     let z = |pressed| egui::Event::Key {
@@ -192,9 +131,9 @@ fn undoing_the_selected_models_project_copy_clears_the_selection_in_its_frame() 
             .state
             .model
             .model_library_manager
-            .get_library("copy_nch project")
+            .get_library("dsel project")
             .is_none(),
-        "Ctrl+Z took the copy back"
+        "Ctrl+Z took the save back"
     );
     assert_eq!(
         replay.app.state.models.selected_model, None,
@@ -202,55 +141,32 @@ fn undoing_the_selected_models_project_copy_clears_the_selection_in_its_frame() 
     );
 }
 
+/// Editing waits for a part in hand, and Save for an open project, even
+/// with a model left open.
 #[test]
-fn model_editor_command_requires_an_open_project_even_with_a_retained_selection() {
-    use std::collections::BTreeMap;
-
-    use rspice_app_state::state::model_library::ProjectModelDefinition;
-
+fn model_commands_wait_for_a_part_in_hand_and_an_open_project() {
     let mut app = RSpiceApp::test_instance();
-    let commit = app
-        .state
-        .model
-        .model_library_manager
-        .create_project_model(
-            "command-editor-closed-project",
-            &ProjectModelDefinition {
-                name: "retained_nch".to_owned(),
-                spice_type: "NMOS".to_owned(),
-                description: "Retained selection without an open project".to_owned(),
-                numeric_parameters: BTreeMap::from([("level".to_owned(), 1.0)]),
-                string_parameters: BTreeMap::new(),
-            },
-        )
-        .expect("create retained project-owned model");
-    app.state
-        .model
-        .model_library_manager
-        .select_library(&commit.library_name)
-        .expect("the fixture library is loaded");
-    app.state.models.selected_model = Some(commit.model_name);
-    app.state.close_project_session();
-
+    app.state.open_project_session();
     assert_eq!(
         app.command_availability(ModelsCommand::ModelEditor.key()),
-        CommandAvailability::Disabled("no project is open")
+        CommandAvailability::Disabled("no part is chosen in the Models workspace")
     );
-    assert!(!app.command_key_enabled(ModelsCommand::ModelEditor.key()));
     assert_eq!(
-        selected_project_model_for_editor(
-            app.state
-                .models
-                .model_editor_reads(&app.state.model, &app.state.platform)
-        ),
-        Err("open a project before editing a device model")
+        app.command_availability(ModelsCommand::ModelCreateProjectCopy.key()),
+        CommandAvailability::Disabled("no part is chosen in the Models workspace")
+    );
+
+    open_new_card(&mut app.state.models.workspace, "dclosed", "D");
+    app.state.close_project_session();
+    assert_eq!(
+        app.command_availability(ModelsCommand::ModelSaveRevision.key()),
+        CommandAvailability::Disabled("no project is open")
     );
 }
 
-/// The model catalog is raised by the key other features name it by, behind
-/// the prologue every command shares: with no project open it is refused and
-/// the workspace stays where it was; with one, it opens the Models workspace
-/// on its catalog page.
+/// The Models workspace is opened by the key other features name it by,
+/// behind the prologue every command shares: with no project open it is
+/// refused and the workspace stays where it was; with one, it opens.
 #[test]
 fn model_commands_raised_by_key_run_behind_the_shared_prologue() {
     let mut app = RSpiceApp::test_instance();
@@ -265,8 +181,6 @@ fn model_commands_raised_by_key_run_behind_the_shared_prologue() {
     assert_eq!(app.state.workbench.workspace, workspace);
 
     app.state.open_project_session();
-    app.state.models.models_page = ModelsPage::Bins;
     app.execute_command_key(ids::MODELS_CATALOG);
     assert_eq!(app.state.workbench.workspace, Workspace::Models);
-    assert_eq!(app.state.models.models_page, ModelsPage::Models);
 }

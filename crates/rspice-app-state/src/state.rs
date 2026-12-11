@@ -82,8 +82,8 @@ pub use netlist_document::{
 };
 pub use params_string::{format_params_string, parse_params_string};
 pub use preflight_report::{
-    DrawnObject, ModelsPage, PreflightAdvisory, PreflightIssue, PreflightRemediation,
-    PreflightReport, PreparedPreflightContract,
+    DrawnObject, PreflightAdvisory, PreflightIssue, PreflightRemediation, PreflightReport,
+    PreparedPreflightContract,
 };
 pub use project_open::ProjectOpenFact;
 pub(crate) use project_sources::CanonicalCellViewOwnerKey;

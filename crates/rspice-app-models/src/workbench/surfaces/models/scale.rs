@@ -1,10 +1,9 @@
 //! What this workspace costs on a corpus the size of a real PDK.
 //!
-//! Every page here derives what it shows from the whole model corpus on every
-//! frame. That is correct — nothing is cached behind a stale key — but it means
-//! the cost of a frame is set by the corpus, not by what fits on screen. This
-//! module builds a corpus at production scale and pins the per-frame work to
-//! the visible rows rather than the corpus size.
+//! The workspace reads its catalog from the whole model corpus, so the cost
+//! of a frame could be set by the corpus rather than by what fits on screen.
+//! This module builds a corpus at production scale and pins the per-frame
+//! work to the visible rows rather than the corpus size.
 //!
 //! The assertions are counters and widget counts, not wall-clock. A timing
 //! assertion in CI is a coin flip on a loaded machine, and the thing that
@@ -14,7 +13,6 @@
 use std::path::PathBuf;
 
 use crate::product::{ContentDigest, ModelSourceId};
-use crate::state::ModelsPage;
 use crate::state::model_library::{
     DeviceModel, ModelDefinitionMetadata, ModelLibrary, ModelSourceAuthority, ModelSourceContent,
     ModelSourcePin, ModelType, ProcessCorner, ProjectModelDefinition,
@@ -310,13 +308,11 @@ fn bound_pdk_library(index: usize) -> ModelLibrary {
 /// Render one page of the workspace and report what the frame produced.
 pub(super) fn render_page(
     app: &mut FeatureHarness<ModelsFeature>,
-    page: ModelsPage,
     size: egui::Vec2,
 ) -> FrameReport {
     let ctx = egui::Context::default();
     crate::ui::Theme::default().apply(&ctx);
     ctx.enable_accesskit();
-    app.state.models_page = page;
     let input = || egui::RawInput {
         screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
         ..Default::default()
@@ -324,28 +320,19 @@ pub(super) fn render_page(
     // Fonts build on the first pass and sizing settles on the second; the
     // third is the steady-state frame this measures.
     let mut output = None;
-    let mut authentications = 0;
     let mut symbol_parses = 0;
-    let mut consumer_index_builds = 0;
     let mut library_serializations = 0;
     let mut drift_hashes = 0;
     for _ in 0..3 {
-        crate::workbench::documents::model_editor::CLOSURE_AUTHENTICATIONS.with(|count| {
-            count.set(0);
-        });
         crate::state::SYMBOL_VIEW_PARSES.with(|count| count.set(0));
-        super::manager::CONSUMER_INDEX_BUILDS.with(|count| count.set(0));
         crate::state::CATALOG_LIBRARY_SERIALIZATIONS.with(|count| count.set(0));
         crate::workbench::app_state::model::SOURCE_DRIFT_HASHES.with(|count| count.set(0));
         output = Some(ctx.run_ui(input(), |ctx| {
             egui::CentralPanel::default()
                 .frame(egui::Frame::NONE)
-                .show(ctx, |ui| super::manager::show(ui, &mut app.cx()));
+                .show(ctx, |ui| super::super::workspace::show(ui, &mut app.cx()));
         }));
-        authentications =
-            crate::workbench::documents::model_editor::CLOSURE_AUTHENTICATIONS.with(|c| c.get());
         symbol_parses = crate::state::SYMBOL_VIEW_PARSES.with(std::cell::Cell::get);
-        consumer_index_builds = super::manager::CONSUMER_INDEX_BUILDS.with(std::cell::Cell::get);
         library_serializations =
             crate::state::CATALOG_LIBRARY_SERIALIZATIONS.with(std::cell::Cell::get);
         drift_hashes =
@@ -359,9 +346,7 @@ pub(super) fn render_page(
         .nodes;
     FrameReport {
         widgets: nodes.len(),
-        authentications,
         symbol_parses,
-        consumer_index_builds,
         library_serializations,
         drift_hashes,
     }
@@ -371,19 +356,16 @@ pub(super) struct FrameReport {
     /// Widgets the frame built. A virtualized table builds the rows on screen;
     /// one that is not builds a widget per row in the corpus.
     pub(super) widgets: usize,
-    /// Retained closures authenticated during the frame.
-    pub(super) authentications: usize,
     /// Symbol cellviews deserialized during the frame.
     pub(super) symbol_parses: usize,
-    /// Consumer indexes built during the frame.
-    pub(super) consumer_index_builds: usize,
     /// Model libraries serialized whole during the frame.
     pub(super) library_serializations: usize,
     /// Source blobs hashed for drift during the frame.
     pub(super) drift_hashes: usize,
 }
 
-/// Widgets a page may build at this viewport, whatever the corpus holds.
+/// Widgets the workspace may build at this viewport, whatever the corpus
+/// holds.
 ///
 /// Generous — this is not a layout assertion, it is the difference between "a
 /// screenful" and "the corpus". The fixture holds 5,000 models, so a page that
@@ -391,123 +373,57 @@ pub(super) struct FrameReport {
 const WIDGET_CEILING: usize = 500;
 
 #[test]
-fn every_page_builds_a_screenful_not_a_corpus() {
+fn the_workspace_builds_a_screenful_not_a_corpus() {
     let mut app = large_corpus_app();
     assert_eq!(app.model.model_library_manager.total_model_count(), MODELS);
-    for page in ModelsPage::ALL {
-        let report = render_page(&mut app, page, egui::vec2(1600.0, 1000.0));
-        assert!(
-            report.widgets <= WIDGET_CEILING,
-            "{} built {} widgets for a {MODELS}-model corpus; its tables are \
-             enumerating the corpus rather than the rows on screen",
-            page.label(),
-            report.widgets
-        );
-    }
+    let report = render_page(&mut app, egui::vec2(1600.0, 1000.0));
+    assert!(
+        report.widgets <= WIDGET_CEILING,
+        "the workspace built {} widgets for a {MODELS}-model corpus; its table is \
+         enumerating the corpus rather than the rows on screen",
+        report.widgets
+    );
 }
 
 #[test]
-fn a_frame_authenticates_each_retained_closure_at_most_once() {
-    // Authenticating digests every retained byte. Resolving models one at a
-    // time re-authenticates per model, which made a page cost one hash of the
-    // library per model in it.
-    let mut app = large_corpus_app();
-    for page in ModelsPage::ALL {
-        let report = render_page(&mut app, page, egui::vec2(1600.0, 1000.0));
-        assert!(
-            report.authentications <= PROJECT_LIBRARIES,
-            "{} authenticated {} closures in one frame; there are only \
-             {PROJECT_LIBRARIES} project-owned libraries to authenticate",
-            page.label(),
-            report.authentications
-        );
-    }
-}
-
-#[test]
-fn a_repainted_page_deserializes_no_symbol_it_already_read() {
+fn a_repainted_workspace_deserializes_no_symbol_it_already_read() {
     // Reading a symbol cellview deserializes its typed contract and its
-    // artwork. Nothing on screen changes
-    // between two frames over an untouched corpus, so the second frame must not
-    // repeat the work — and the fixture ships a symbol per device the way a
-    // technology library does, which is where the cost is.
+    // artwork. Nothing on screen changes between two frames over an untouched
+    // corpus, so the third frame must not repeat the work, and the fixture
+    // ships a symbol per device the way a technology library does.
     let mut app = large_corpus_app();
-    for page in ModelsPage::ALL {
-        // The first frame on a page is the one allowed to read the corpus; the
-        // report describes the third.
-        let report = render_page(&mut app, page, egui::vec2(1600.0, 1000.0));
-        assert_eq!(
-            report.symbol_parses,
-            0,
-            "{} deserialized {} symbol cellviews on a frame that changed nothing; \
-             the registry is being rebuilt from the corpus rather than read back",
-            page.label(),
-            report.symbol_parses
-        );
-    }
+    let report = render_page(&mut app, egui::vec2(1600.0, 1000.0));
+    assert_eq!(
+        report.symbol_parses, 0,
+        "the workspace deserialized {} symbol cellviews on a frame that changed nothing",
+        report.symbol_parses
+    );
 }
 
 #[test]
-fn a_repainted_page_serializes_no_library_to_decide_a_cache_is_still_good() {
-    // The Bins & geometry page presents an engine model-bin inspection of the
-    // exact prepared deck, which is far too expensive to redo per frame and is
-    // therefore cached behind an input digest. That digest used to include the
-    // execution catalogue digest, which serializes every library in the corpus
-    // through `serde_json::Value` — one node per model, per parameter, and per
-    // byte of every retained source file. Computing the key cost more than the
-    // work it was guarding, so the frame paid the corpus anyway and the cache
-    // bought nothing. A cache key has to be cheaper than its miss.
+fn a_repainted_workspace_serializes_no_library_to_decide_a_cache_is_still_good() {
+    // Serializing a library walks every model, parameter and retained byte. A
+    // key that decides whether the catalog is still good has to be cheaper
+    // than building the catalog again.
     let mut app = large_corpus_app();
-    for page in ModelsPage::ALL {
-        let report = render_page(&mut app, page, egui::vec2(1600.0, 1000.0));
-        assert_eq!(
-            report.library_serializations,
-            0,
-            "{} serialized {} model libraries whole on a frame that changed nothing; \
-             deciding whether a cached answer is still good is walking the corpus",
-            page.label(),
-            report.library_serializations
-        );
-    }
-}
-
-#[test]
-fn a_frame_builds_at_most_one_consumer_index() {
-    // The index is one pass over every placed instance in the design. Which
-    // model an instance names does not depend on who is asking, so a frame that
-    // builds it twice has walked the schematic twice for one answer.
-    let mut app = large_corpus_app();
-    for page in ModelsPage::ALL {
-        let report = render_page(&mut app, page, egui::vec2(1600.0, 1000.0));
-        assert!(
-            report.consumer_index_builds <= 1,
-            "{} built {} consumer indexes in one frame; every build walks all \
-             {COMPONENTS} placed instances",
-            page.label(),
-            report.consumer_index_builds
-        );
-    }
+    let report = render_page(&mut app, egui::vec2(1600.0, 1000.0));
+    assert_eq!(
+        report.library_serializations, 0,
+        "the workspace serialized {} model libraries whole on a frame that changed nothing",
+        report.library_serializations
+    );
 }
 
 #[test]
 fn a_painted_frame_hashes_no_source_bytes_at_all() {
     // Source drift is decided by rehashing every retained byte, which for this
     // fixture is the whole corpus and for a real foundry import is megabytes.
-    // The result is identical whether it is decided once per import or sixty
-    // times a second, so nothing about the painted frame can reveal the
-    // difference — the counter is the only witness. The first frame on a page
-    // is allowed to arm the scan; the report describes the third.
+    // Drift is decided on events and never in the paint path.
     let mut app = large_corpus_app();
-    for page in ModelsPage::ALL {
-        let report = render_page(&mut app, page, egui::vec2(1600.0, 1000.0));
-        assert_eq!(
-            report.drift_hashes,
-            0,
-            "{} hashed {} source blobs on a frame that changed nothing; drift is \
-             decided on events — a workspace opening, an import completing, a \
-             reader asking — and never in the paint path",
-            page.label(),
-            report.drift_hashes
-        );
-    }
+    let report = render_page(&mut app, egui::vec2(1600.0, 1000.0));
+    assert_eq!(
+        report.drift_hashes, 0,
+        "the workspace hashed {} source blobs on a frame that changed nothing",
+        report.drift_hashes
+    );
 }

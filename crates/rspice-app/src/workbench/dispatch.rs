@@ -70,13 +70,13 @@ use rspice_app_workbench::workbench::framework::feature::{Execute, held_back};
 use rspice_app_workbench::workbench::framework::host::{Host, InspectorScope};
 use rspice_app_workbench::workbench::framework::requests::{
     self, AddMeasurementToTest, AddToOutputs, ApplyPathVariables, ApplyWaveformDefaults,
-    ArmPartPlacement, BindComponentModel, CellHousekeeping, ClearSelectedModel, CloseForLiveMirror,
-    ExportDataset, FollowSchematicGrid, ImportVerilogAFiles, MarkFailureSites, OpenInDesign,
-    OpenInVerify, OpenPropertyEditor, OpenRunSetup, OpenStimulusDefinition, OpenSymbolAuthoring,
-    OpenTestAt, PrintActiveView, ProjectFileAction, PromptAfterCommands, RevealExecutedDeck,
-    RevealModel, RunPlanAnyway, SaveTraceAsStimulus, SetFamilyFilter, SheetRequest,
-    ShowOnSchematic, ShowPlacedInstance, ShowProjectDeck, ShowSchematicAnnotations,
-    ShowSweepOutput, ShowWaveforms, StateFile, VoidVerilogAEvidence,
+    ArmPartPlacement, CellHousekeeping, ClearSelectedModel, CloseForLiveMirror, ExportDataset,
+    FollowSchematicGrid, ImportVerilogAFiles, MarkFailureSites, OpenInDesign, OpenInVerify,
+    OpenPropertyEditor, OpenRunSetup, OpenStimulusDefinition, OpenTestAt, PrintActiveView,
+    ProjectFileAction, PromptAfterCommands, RevealExecutedDeck, RevealModel, RunPlanAnyway,
+    SaveTraceAsStimulus, SetFamilyFilter, SheetRequest, ShowOnSchematic, ShowPlacedInstance,
+    ShowProjectDeck, ShowSchematicAnnotations, ShowSweepOutput, ShowWaveforms, StateFile,
+    VoidVerilogAEvidence,
 };
 
 /// The run Sweep value asked for, started in the next frame's preparation:
@@ -702,34 +702,6 @@ impl RSpiceApp {
                     &mut app.state.model,
                     placement,
                 );
-            },
-        );
-        requests::drain(
-            self,
-            |app| &mut app.state.workbench.outbox,
-            |app,
-             BindComponentModel {
-                 component_id,
-                 library,
-                 model,
-             }| {
-                let result =
-                    rspice_app_design::workbench::design::inspector::bind_component_model_from_catalog(
-                        &mut features::cx(app),
-                        component_id,
-                        &library,
-                        &model,
-                    )
-                    .map(|()| format!("Bound selected instance to model '{library} / {model}'."));
-                ModelsFeature::note_receipt(&mut features::cx(app), result);
-            },
-        );
-        requests::drain(
-            self,
-            |app| &mut app.state.workbench.outbox,
-            |app, request: OpenSymbolAuthoring| {
-                let result = DesignFeature::open_symbol_authoring(&mut features::cx(app), request);
-                ModelsFeature::note_receipt(&mut features::cx(app), result);
             },
         );
         requests::drain(

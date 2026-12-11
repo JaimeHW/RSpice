@@ -1,56 +1,51 @@
 //! The commands the models feature declares, as the registry lists them: the
-//! Models & PDKs workspace's pages, and the device-model editor and its
-//! workflows.
+//! Models workspace, adding model files, and starting, editing and saving a
+//! model in the workspace's editor.
 //!
 //! What each command does is the feature's own; what it declares here is all
 //! the shell's order, menus, palette and shortcut profile read of it.
 
-use crate::state::ModelsPage;
 use crate::state::command_catalog::{CommandKey, ShortcutContext};
 use crate::workbench::framework::command_registry::{CommandFlags, CommandOwner, CommandSpec, ids};
 
 /// One command of the models feature.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ModelsCommand {
-    /// Open the Models workspace on one of its pages.
-    Page(ModelsPage),
+    /// Open the Models workspace.
+    Workspace,
     /// Read model files the engineer picks and add them to the project.
     AddModelFile,
-    /// Create a project model: the device type first, then its card with the
-    /// type's parameters at their defaults.
+    /// Start a new model: its name and device type first, then its card in
+    /// the workspace's editor.
     ModelNew,
+    /// Edit a copy, in this project, of the part in hand.
     ModelCreateProjectCopy,
+    /// Edit the part in hand in the workspace's editor.
     ModelEditor,
+    /// Save the model being edited into the project's own models.
     ModelSaveRevision,
-    ModelValidate,
 }
 
 impl ModelsCommand {
     /// Every command of the feature.
-    pub const ALL: [Self; 9] = [
-        Self::Page(ModelsPage::Models),
-        Self::Page(ModelsPage::Corners),
-        Self::Page(ModelsPage::Bins),
+    pub const ALL: [Self; 6] = [
+        Self::Workspace,
         Self::AddModelFile,
         Self::ModelNew,
         Self::ModelCreateProjectCopy,
         Self::ModelEditor,
         Self::ModelSaveRevision,
-        Self::ModelValidate,
     ];
 
     /// The key a shortcut profile names this command by.
     pub const fn key(self) -> CommandKey {
         match self {
-            Self::Page(ModelsPage::Models) => ids::MODELS_CATALOG,
-            Self::Page(ModelsPage::Corners) => CommandKey::new("corner-sections"),
-            Self::Page(ModelsPage::Bins) => CommandKey::new("model-bins"),
+            Self::Workspace => ids::MODELS_CATALOG,
             Self::AddModelFile => CommandKey::new("add-model-file"),
             Self::ModelNew => CommandKey::new("model-new"),
             Self::ModelCreateProjectCopy => CommandKey::new("model-create-project-copy"),
             Self::ModelEditor => CommandKey::new("model-editor"),
             Self::ModelSaveRevision => CommandKey::new("model-save-revision"),
-            Self::ModelValidate => CommandKey::new("model-validate"),
         }
     }
 
@@ -61,10 +56,10 @@ impl ModelsCommand {
     }
 
     /// What the command declares about itself. Every one is in the palette,
-    /// has no binding of its own and needs an open project. The pages commit
-    /// a pending inspector edit before they navigate, and the commands that
-    /// write the project or its model libraries wait for a project operation
-    /// in flight.
+    /// has no binding of its own and needs an open project. Opening the
+    /// workspace commits a pending inspector edit before it navigates, and
+    /// the commands that write the project or its model libraries wait for a
+    /// project operation in flight.
     pub const fn declared_spec(self) -> CommandSpec {
         let page = CommandFlags::PALETTE_VISIBLE
             .with(CommandFlags::REQUIRES_OPEN_PROJECT, true)
@@ -72,17 +67,12 @@ impl ModelsCommand {
         let open = CommandFlags::PALETTE_VISIBLE.with(CommandFlags::REQUIRES_OPEN_PROJECT, true);
         let writes = open.with(CommandFlags::BLOCKED_BY_PROJECT_OPERATION, true);
         let (label, flags) = match self {
-            // A page goes by the name its tab shows. "Library Manager" is the
-            // Project workspace's Library page, as Virtuoso names it.
-            Self::Page(ModelsPage::Models) => ("Models", page),
-            Self::Page(ModelsPage::Corners) => ("Corners & sections", page),
-            Self::Page(ModelsPage::Bins) => ("Bins & geometry", page),
+            Self::Workspace => ("Models", page),
             Self::AddModelFile => ("Add model file…", writes),
             Self::ModelNew => ("New model…", writes),
-            Self::ModelCreateProjectCopy => ("Create editable project copy", writes),
-            Self::ModelEditor => ("Edit model…", writes),
-            Self::ModelSaveRevision => ("Save model revision", writes),
-            Self::ModelValidate => ("Validate model", open),
+            Self::ModelCreateProjectCopy => ("Edit a copy in this project", writes),
+            Self::ModelEditor => ("Edit model", open),
+            Self::ModelSaveRevision => ("Save model", writes),
         };
         CommandSpec {
             key: self.key(),

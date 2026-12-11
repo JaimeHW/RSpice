@@ -382,11 +382,12 @@ fn users(used: &BTreeMap<String, Vec<String>>, part: &PartRow) -> Vec<String> {
 }
 
 /// The name a file goes by: its file name, or the library's for one with
-/// no file.
+/// no file, as the project's own models are kept.
 fn file_name(library: &ModelLibrary) -> String {
     library
         .root_path
         .as_ref()
+        .filter(|_| !library.source_authority.is_project_owned())
         .and_then(|path| path.file_name())
         .map_or_else(
             || library.name.clone(),

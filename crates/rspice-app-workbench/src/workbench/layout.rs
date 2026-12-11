@@ -1,6 +1,6 @@
 //! Responsive workbench composition policy.
 
-use super::routing::surface_catalog::{SurfaceArchetype, SurfaceId};
+use super::routing::surface_catalog::SurfaceId;
 use super::state::{WidthClass, WorkbenchSession};
 
 /// Widest the toolbar's plan chip may grow before its copy is clipped.
@@ -40,14 +40,10 @@ impl SurfaceDocks {
         inspector: false,
     };
 
-    /// The docks `surface` keeps: none beside a specialist workspace, which
-    /// takes the whole width; otherwise the inspector, and the navigator
-    /// unless the surface declares it has none.
+    /// The docks `surface` keeps: the inspector, and the navigator unless
+    /// the surface declares it has none.
     #[must_use]
     pub const fn of(surface: SurfaceId) -> Self {
-        if matches!(surface.archetype(), SurfaceArchetype::SpecialistWorkspace) {
-            return Self::NONE;
-        }
         Self {
             navigator: surface.has_navigator(),
             inspector: surface.has_inspector(),

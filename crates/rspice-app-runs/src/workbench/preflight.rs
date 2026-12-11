@@ -1276,8 +1276,7 @@ fn unknown_output_signals(model: &Model) -> Vec<PreflightAdvisory> {
 /// sentence, once, before the run rather than after it.
 ///
 /// Only the sections the test reads of each file it reads are checked here:
-/// those a run reads. Every corner the project is authoring is checked on the
-/// Corners page, where authoring one is what a reader is doing.
+/// those a run reads.
 pub fn temperature_validity_advisories(model: &Model) -> Vec<PreflightAdvisory> {
     let requested = model.sim_setup.requested_temperatures_celsius();
     let choices = &model.sim_setup.model_file_choices;
@@ -1306,13 +1305,11 @@ pub fn temperature_validity_advisories(model: &Model) -> Vec<PreflightAdvisory> 
                     corner.qualified_range_label(),
                     crate::state::model_library::stated_temperatures(&outside)
                 ),
-                // The two identities the sentence above is built from travel
-                // with the destination, so Corners & sections opens on this
-                // library's matrix with this corner inspected.
-                remediation: Some(PreflightRemediation::model_corner(
-                    library.name.clone(),
-                    Some(corner.name.clone()),
-                )),
+                // The test chooses the section it reads of the file on its
+                // Models page, which opens on this file.
+                remediation: Some(PreflightRemediation::PlanModels {
+                    library: Some(library.name.clone()),
+                }),
                 about: (
                     "corner-qualification",
                     format!("{}:{}", library.name, corner.name),

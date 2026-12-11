@@ -19,8 +19,6 @@ use rspice_app_code::workbench::documents::netlist_document::NetlistSession;
 use rspice_app_code::workbench::slots::code::SourceState;
 use rspice_app_design::workbench::app::dialogs::selection::bulk_filter::SelectionBulkFilterSession;
 use rspice_app_design::workbench::slots::design::{DesignPanel, DesignState};
-use rspice_app_models::workbench::documents::model_editor::ModelEditorRecoveryDraft;
-use rspice_app_models::workbench::models::workspace_state::ModelsWorkbenchViewState;
 use rspice_app_models::workbench::slots::models::ModelsState;
 use rspice_app_project::workbench::project::workspace_state::ProjectPage;
 use rspice_app_project::workbench::slots::project::ProjectState;
@@ -290,10 +288,6 @@ pub(crate) struct WorkbenchWire {
     #[serde(default)]
     verification: VerificationSessionState,
     #[serde(default)]
-    models_page: rspice_app_state::state::ModelsPage,
-    #[serde(default)]
-    models_view: ModelsWorkbenchViewState,
-    #[serde(default)]
     active_analysis_instance: Option<rspice_app_state::product::AnalysisInstanceId>,
     #[serde(default)]
     selected_specification: Option<String>,
@@ -309,16 +303,12 @@ pub(crate) struct WorkbenchWire {
     netlist_outline_collapsed: BTreeSet<rspice_app_state::state::OutlineSectionKind>,
     #[serde(default)]
     command_query: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    model_editor_recovery: Option<ModelEditorRecoveryDraft>,
 }
 
 /// What a session keeps of [`WorkbenchSession`], as it is written: borrowed, so
 /// saving the session copies nothing.
 ///
-/// Declared exactly as [`WorkbenchWire`] is. The one difference is the
-/// model-editor recovery, held as `Option<&_>` rather than `&Option<_>` so
-/// that `Option::is_none` takes it as it is.
+/// Declared exactly as [`WorkbenchWire`] is.
 #[derive(Serialize)]
 pub(crate) struct WorkbenchWireRef<'a> {
     #[serde(default)]
@@ -376,10 +366,6 @@ pub(crate) struct WorkbenchWireRef<'a> {
     #[serde(default)]
     verification: &'a VerificationSessionState,
     #[serde(default)]
-    models_page: &'a rspice_app_state::state::ModelsPage,
-    #[serde(default)]
-    models_view: &'a ModelsWorkbenchViewState,
-    #[serde(default)]
     active_analysis_instance: &'a Option<rspice_app_state::product::AnalysisInstanceId>,
     #[serde(default)]
     selected_specification: &'a Option<String>,
@@ -395,8 +381,6 @@ pub(crate) struct WorkbenchWireRef<'a> {
     netlist_outline_collapsed: &'a BTreeSet<rspice_app_state::state::OutlineSectionKind>,
     #[serde(default)]
     command_query: &'a String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    model_editor_recovery: Option<&'a ModelEditorRecoveryDraft>,
 }
 
 impl<'a> WorkbenchWireRef<'a> {
@@ -533,8 +517,6 @@ impl<'a> WorkbenchWireRef<'a> {
             verification_page: &simulate.verification_page,
             simulation_page: &simulate.simulation_page,
             verification: &simulate.verification,
-            models_page: &models.models_page,
-            models_view: &models.models_view,
             active_analysis_instance: &simulate.active_analysis_instance,
             selected_specification: &simulate.selected_specification,
             selected_design_variable: &simulate.selected_design_variable,
@@ -543,7 +525,6 @@ impl<'a> WorkbenchWireRef<'a> {
             selected_model: &models.selected_model,
             netlist_outline_collapsed: &code.netlist_outline_collapsed,
             command_query,
-            model_editor_recovery: models.model_editor_recovery.as_ref(),
         }
     }
 
@@ -577,8 +558,6 @@ impl<'a> WorkbenchWireRef<'a> {
             verification_page: *self.verification_page,
             simulation_page: *self.simulation_page,
             verification: self.verification.clone(),
-            models_page: *self.models_page,
-            models_view: self.models_view.clone(),
             active_analysis_instance: *self.active_analysis_instance,
             selected_specification: self.selected_specification.clone(),
             selected_design_variable: self.selected_design_variable.clone(),
@@ -587,7 +566,6 @@ impl<'a> WorkbenchWireRef<'a> {
             selected_model: self.selected_model.clone(),
             netlist_outline_collapsed: self.netlist_outline_collapsed.clone(),
             command_query: self.command_query.clone(),
-            model_editor_recovery: self.model_editor_recovery.cloned(),
         }
     }
 }
@@ -622,8 +600,6 @@ impl<'a> From<&'a WorkbenchWire> for WorkbenchWireRef<'a> {
             verification_page: &wire.verification_page,
             simulation_page: &wire.simulation_page,
             verification: &wire.verification,
-            models_page: &wire.models_page,
-            models_view: &wire.models_view,
             active_analysis_instance: &wire.active_analysis_instance,
             selected_specification: &wire.selected_specification,
             selected_design_variable: &wire.selected_design_variable,
@@ -632,7 +608,6 @@ impl<'a> From<&'a WorkbenchWire> for WorkbenchWireRef<'a> {
             selected_model: &wire.selected_model,
             netlist_outline_collapsed: &wire.netlist_outline_collapsed,
             command_query: &wire.command_query,
-            model_editor_recovery: wire.model_editor_recovery.as_ref(),
         }
     }
 }
@@ -750,8 +725,6 @@ impl WorkbenchWire {
         state.simulate.verification_page = self.verification_page;
         state.simulate.simulation_page = self.simulation_page;
         *state.simulate.verification = self.verification;
-        state.models.models_page = self.models_page;
-        state.models.models_view = self.models_view;
         state.simulate.active_analysis_instance = self.active_analysis_instance;
         state.simulate.selected_specification = self.selected_specification;
         state.simulate.selected_design_variable = self.selected_design_variable;
@@ -760,7 +733,6 @@ impl WorkbenchWire {
         state.models.selected_model = self.selected_model;
         state.code.netlist_outline_collapsed = self.netlist_outline_collapsed;
         *command_query = self.command_query;
-        state.models.model_editor_recovery = self.model_editor_recovery;
     }
 }
 

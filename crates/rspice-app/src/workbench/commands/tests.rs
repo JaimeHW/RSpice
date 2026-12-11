@@ -31,7 +31,7 @@ use rspice_app_state::state::{
     AnalysisResult, AnalysisResultProvenance, AnalysisResultSourceDomain, AnalysisType,
     PreparedRunReceipt, PreparedRunTaskReceipt, PreparedSourceCheckReceipt,
 };
-use rspice_app_state::state::{ComponentType, ModelsPage, Tool};
+use rspice_app_state::state::{ComponentType, Tool};
 use rspice_app_state::state::{SimulationPage, VerificationPage};
 use rspice_app_workbench::workbench::framework::command_registry::CommandAvailability;
 

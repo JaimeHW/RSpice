@@ -1,0 +1,254 @@
+//! Save in the model editor writes the model into the project's own models
+//! through the project's history: Undo takes the save back, a run reads the
+//! model saved, and it is there when the project is opened again. Discard
+//! puts the text back as it was saved.
+
+#![cfg(not(target_arch = "wasm32"))]
+
+use super::*;
+use crate::workbench::app_state::AppState;
+use rspice_app_models::workbench::surfaces::workspace::open_new_card;
+use rspice_app_state::state::TextSnapshot;
+
+/// A folder of its own under the temporary folder, gone when dropped.
+struct Folder(PathBuf);
+
+impl Folder {
+    fn new() -> Self {
+        let folder =
+            std::env::temp_dir().join(format!("rspice-models-saving-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&folder).expect("the folder is made");
+        Self(folder)
+    }
+}
+
+impl Drop for Folder {
+    fn drop(&mut self) {
+        std::fs::remove_dir_all(&self.0).ok();
+    }
+}
+
+/// The card the run reads for `model`, in lower case; none when it reads no
+/// card of that name.
+fn card_run(state: &AppState, model: &str) -> Option<String> {
+    state
+        .model
+        .run_reference_model_cards()
+        .expect("the project runs")
+        .join("\n")
+        .to_ascii_lowercase()
+        .lines()
+        .find(|line| line.starts_with(&format!(".model {model} ")))
+        .map(str::to_owned)
+}
+
+/// The saturation current a card the run reads sets.
+fn saturation_current(card: &str) -> Option<f64> {
+    card.split([' ', '(', ')'])
+        .find_map(|word| word.strip_prefix("is="))
+        .and_then(|value| value.parse().ok())
+}
+
+/// Put a diode `D1` reading the model `model` on the sheet.
+fn bind_diode(state: &mut AppState, model: &str) {
+    let id = state
+        .model
+        .schematic
+        .add_component(ComponentType::Diode, Point::new(0, 80));
+    let component = state
+        .model
+        .schematic
+        .document_mut_for_test()
+        .components
+        .iter_mut()
+        .find(|component| component.id == id)
+        .expect("the diode is placed");
+    component.name = "D1".to_owned();
+    component.value = model.to_owned();
+}
+
+/// A new model's first Save creates it in the project's own models; Undo
+/// takes the save back and Redo puts it back; a diode reading it runs on it;
+/// and it is there, as saved, when the project is opened again.
+#[test]
+fn a_new_model_saved_in_the_editor_is_in_the_project_when_it_is_opened_again() {
+    let folder = Folder::new();
+    let mut app = RSpiceApp::test_instance();
+    app.state.open_project_session();
+    app.state.model.model_library_manager.clear();
+    open_new_card(&mut app.state.models.workspace, "dsaved", "D");
+    app.state
+        .models
+        .workspace
+        .editing
+        .as_mut()
+        .expect("the new card is open")
+        .text = TextSnapshot::from(".model dsaved D(IS=2e-14)".to_owned());
+    let mut studio = ModelsStudio::open(app);
+
+    studio.click(|label| label == "Save");
+    let state = &studio.app.state;
+    let library = state
+        .model
+        .model_library_manager
+        .get_library("dsaved project")
+        .expect("Save made the model one of the project's own");
+    assert!(library.source_authority.is_project_owned());
+    assert!(library.models.contains_key("dsaved"));
+    let edit = state
+        .models
+        .workspace
+        .editing
+        .as_ref()
+        .expect("the model stays open");
+    assert!(
+        !edit.new && !edit.unsaved(),
+        "the model is saved, with no changes left"
+    );
+    assert_eq!(edit.library.as_deref(), Some("dsaved project"));
+
+    let undone = studio
+        .app
+        .state
+        .undo_project_design()
+        .expect("Undo succeeds")
+        .expect("the save is one step of the project's history");
+    assert!(
+        studio
+            .app
+            .state
+            .model
+            .model_library_manager
+            .get_library("dsaved project")
+            .is_none(),
+        "Undo took the save back ({undone})"
+    );
+    studio
+        .app
+        .state
+        .redo_project_design()
+        .expect("Redo succeeds")
+        .expect("Redo has the save to put back");
+
+    bind_diode(&mut studio.app.state, "dsaved");
+    let card = card_run(&studio.app.state, "dsaved").expect("the run reads the saved model");
+    assert!(
+        saturation_current(&card).is_some_and(|is| (is - 2e-14).abs() < 1e-20),
+        "the run reads the card as saved: {card}"
+    );
+
+    let path = folder.0.join("saved.rspiceproj");
+    assert!(studio.app.state.save_project_to_path(&path));
+    let mut opened = AppState::default();
+    assert!(opened.load_project_from_path(&path));
+    let library = opened
+        .model
+        .model_library_manager
+        .get_library("dsaved project")
+        .expect("the saved model is in the project opened again");
+    assert!(library.source_authority.is_project_owned());
+    let card = card_run(&opened, "dsaved").expect("the project opened again runs on it");
+    assert!(
+        saturation_current(&card).is_some_and(|is| (is - 2e-14).abs() < 1e-20),
+        "and reads it as saved: {card}"
+    );
+}
+
+/// Edit a copy in this project, then Save, puts the copy in the project's
+/// own models and leaves the file it was copied from as it was; the copy
+/// edited and saved again is one revision of the same model; Discard puts
+/// its text back as it was saved.
+#[test]
+fn a_copy_edited_in_this_project_is_saved_there_and_discard_reverts_it() {
+    let folder = Folder::new();
+    let mut app = one_model_project(&folder.0);
+    app.state.open_project_session();
+    let mut studio = ModelsStudio::open(app);
+    studio.click(|label| label.starts_with("Name: nch,"));
+    studio.click(|label| label == "Edit a copy in this project");
+    assert!(
+        studio
+            .app
+            .state
+            .models
+            .workspace
+            .editing
+            .as_ref()
+            .is_some_and(|edit| edit.new),
+        "the copy opens, new to the project"
+    );
+
+    studio.click(|label| label == "Save");
+    let manager = &studio.app.state.model.model_library_manager;
+    let copy = manager
+        .get_library("nch project")
+        .expect("the copy is one of the project's own models");
+    assert!(copy.source_authority.is_project_owned());
+    assert!(copy.models.contains_key("nch"));
+    assert_eq!(
+        std::fs::read_to_string(folder.0.join("alpha.lib")).expect("the file copied from"),
+        "* alpha process\n* typical corner\n.model nch NMOS (LEVEL=1 VTO=0.7)\n",
+        "the file copied from is as it was"
+    );
+
+    let edited = ".model nch NMOS (LEVEL=1 VTO=0.55)";
+    studio
+        .app
+        .state
+        .models
+        .workspace
+        .editing
+        .as_mut()
+        .expect("the copy stays open")
+        .text = TextSnapshot::from(edited.to_owned());
+    studio.pass(Vec::new());
+    studio.click(|label| label == "Save");
+    let state = &studio.app.state;
+    let copy = state
+        .model
+        .model_library_manager
+        .get_library("nch project")
+        .expect("the copy is still the project's");
+    let vto = copy
+        .models
+        .get("nch")
+        .and_then(|card| card.parameters.get("vto"));
+    assert_eq!(vto, Some(&0.55), "the second Save revised the copy");
+    assert_eq!(
+        state
+            .model
+            .model_library_manager
+            .libraries_sorted()
+            .into_iter()
+            .filter(|library| library.source_authority.is_project_owned())
+            .count(),
+        1,
+        "and made no second copy"
+    );
+
+    studio
+        .app
+        .state
+        .models
+        .workspace
+        .editing
+        .as_mut()
+        .expect("the copy stays open")
+        .text = TextSnapshot::from(".model nch NMOS (LEVEL=1 VTO=0.4)".to_owned());
+    studio.pass(Vec::new());
+    studio.click(|label| label == "Discard");
+    let edit = studio
+        .app
+        .state
+        .models
+        .workspace
+        .editing
+        .as_ref()
+        .expect("Discard keeps a saved model open");
+    assert!(!edit.unsaved(), "Discard let the changes go");
+    assert!(
+        edit.text.to_string().contains("0.55"),
+        "and put back the text as saved: {}",
+        edit.text
+    );
+}

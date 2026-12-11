@@ -27,7 +27,6 @@ use rspice_app_results::workbench::results::commands::{AtPointer, OneAxisZoom, R
 use rspice_app_settings::workbench::settings::commands::SettingsCommand;
 use rspice_app_sheets::workbench::sheets::commands::SheetsCommand;
 use rspice_app_simulate::workbench::simulate::commands::SimulateCommand;
-use rspice_app_state::state::ModelsPage;
 use rspice_app_state::state::command_catalog::{
     CommandCatalog, CommandKey, CommandPlatform, ShortcutBinding, ShortcutContext,
 };
@@ -439,13 +438,12 @@ static COMMAND_ORDER: &[CommandKey] = &[
     .key(),
     SimulateCommand::Verify(VerificationPage::Specifications).key(),
     SimulateCommand::Verify(VerificationPage::Corners).key(),
-    ModelsCommand::Page(ModelsPage::Models).key(),
+    ModelsCommand::Workspace.key(),
     ModelsCommand::AddModelFile.key(),
     ModelsCommand::ModelNew.key(),
     ModelsCommand::ModelCreateProjectCopy.key(),
     ModelsCommand::ModelEditor.key(),
     ModelsCommand::ModelSaveRevision.key(),
-    ModelsCommand::ModelValidate.key(),
     WorkbenchCommand::ZoomIn.key(),
     WorkbenchCommand::ZoomOut.key(),
     WorkbenchCommand::ZoomFit.key(),
@@ -777,8 +775,6 @@ static COMMAND_ORDER: &[CommandKey] = &[
     SimulateCommand::Verify(VerificationPage::MonteCarlo).key(),
     SimulateCommand::Verify(VerificationPage::Checks).key(),
     SimulateCommand::Verify(VerificationPage::Reference).key(),
-    ModelsCommand::Page(ModelsPage::Corners).key(),
-    ModelsCommand::Page(ModelsPage::Bins).key(),
     DesignCommand::NewStimulusDefinition.key(),
     DesignCommand::DuplicateStimulusDefinition.key(),
     DesignCommand::DeleteStimulusDefinition.key(),

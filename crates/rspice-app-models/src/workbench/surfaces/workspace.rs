@@ -18,6 +18,7 @@ mod editor;
 mod files;
 mod navigator;
 mod parts;
+mod save;
 
 use std::sync::Arc;
 
@@ -28,8 +29,9 @@ use crate::workbench::framework::feature::Cx;
 use crate::workbench::models::ModelsFeature;
 
 pub use catalog::{Catalog, DeviceClass, SourceKey};
-pub use editor::ModelEdit;
 pub(crate) use editor::ask_new;
+pub use editor::{ModelEdit, open_new_card};
+pub use save::save_edit;
 
 /// The page the part in hand shows under its facts.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -93,6 +95,44 @@ impl ModelsWorkspace {
             _ => self.editor_shown = false,
         }
     }
+}
+
+impl ModelsWorkspace {
+    /// Whether the project owns the part in hand, as the catalog last drawn
+    /// lists it; none before the workspace has been drawn or while nothing
+    /// is chosen.
+    pub(crate) fn part_in_hand_owned(&self) -> Option<bool> {
+        let (_, catalog) = self.catalog.as_ref()?;
+        let part = catalog.part(self.selected.as_deref()?)?;
+        Some(
+            catalog
+                .source(&part.source)
+                .is_some_and(|source| source.kept == catalog::Kept::Project),
+        )
+    }
+}
+
+/// Edit the part in hand: as a copy in this project when `copy`.
+pub(crate) fn edit_part_in_hand(workspace: &mut ModelsWorkspace, copy: bool) {
+    let Some((_, catalog)) = workspace.catalog.clone() else {
+        return;
+    };
+    let Some(part) = workspace
+        .selected
+        .as_deref()
+        .and_then(|key| catalog.part(key))
+    else {
+        return;
+    };
+    editor::open_part(workspace, &catalog, part, copy);
+}
+
+/// Show the part `model` of the model file `library` in hand, among the
+/// file's parts.
+pub(crate) fn reveal(workspace: &mut ModelsWorkspace, library: &str, model: &str) {
+    workspace.scope = SourceKey::File(library.to_owned());
+    workspace.selected = Some(format!("{library}\u{1f}{model}"));
+    workspace.editor_shown = false;
 }
 
 /// The catalog as the project stands, read again only when it changed.

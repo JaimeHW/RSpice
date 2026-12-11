@@ -6,46 +6,20 @@ use std::path::PathBuf;
 
 use egui::Color32;
 
-use crate::product::ObjectRevision;
 use crate::state::model_library::{DeviceModel, ModelLibrary, ModelType};
-use crate::state::{Component, ComponentType, ModelsPage, Point};
+use crate::state::{Component, ComponentType, Point};
 use crate::workbench::app_state::Model;
-use crate::workbench::documents::model_editor::{ModelEditorParts, save_open_candidate};
 use crate::workbench::framework::feature::harness::FeatureHarness;
 use crate::workbench::slots::ModelsState;
 use crate::workbench::state::WorkbenchSession;
 
 use super::ModelsFeature;
 
-/// The cases of the models feature's commands that the feature answers.
-#[cfg(test)]
-mod commands;
-
 /// The models feature on its own, over what a new session starts with:
 /// the model over the empty PDK configuration a test session reads, and a
 /// new session's workbench.
 pub fn harness() -> FeatureHarness<ModelsFeature> {
     FeatureHarness::with_model(Model::session_start(), WorkbenchSession::default())
-}
-
-/// The parts opening a model in the editor writes, over the harness.
-pub fn model_editor_parts(harness: &mut FeatureHarness<ModelsFeature>) -> ModelEditorParts<'_> {
-    harness
-        .state
-        .model_editor_parts(&mut harness.model, &mut harness.wb, &harness.platform)
-}
-
-/// Save the model editor's open candidate as one guarded project revision,
-/// in the feature's context, as the Model Editor's own save does.
-pub fn save_open_model_candidate(
-    harness: &mut FeatureHarness<ModelsFeature>,
-) -> Result<ObjectRevision, String> {
-    let cx = &mut harness.cx();
-    save_open_candidate(
-        &mut cx.state.model_editor_parts(cx.model, cx.wb, cx.platform),
-        &mut cx.runs.preflight,
-        cx.handles.run_controller,
-    )
 }
 
 /// A kit holding two bins of `nch` and the card `nch_25`, and one NMOS
@@ -67,7 +41,7 @@ pub fn kit_project(project: &mut Model, state: &mut ModelsState, models: &[&str]
         kit.add_model(card);
     }
     project.model_library_manager.add_library(kit);
-    state.models_page = ModelsPage::Models;
+    state.workspace.editor_shown = false;
 
     project.workspace.ensure_active_buffer();
     let mut schematic = project

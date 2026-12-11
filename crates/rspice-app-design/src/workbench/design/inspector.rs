@@ -17,8 +17,6 @@ mod selection;
 pub mod stimulus;
 pub mod symbol;
 
-pub use component::bind_component_model_from_catalog;
-
 use component::*;
 use model_evidence::{ComponentModelEvidence, component_model_evidence};
 

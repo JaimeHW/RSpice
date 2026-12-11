@@ -446,7 +446,6 @@ impl<'de> serde::Deserialize<'de> for AppState {
         {
             state.record(LogSeverity::Warning, LogSource::Studio, warning);
         }
-        state.models.reopen_authoring_recovery(&mut state.model);
         state
             .model
             .workspace

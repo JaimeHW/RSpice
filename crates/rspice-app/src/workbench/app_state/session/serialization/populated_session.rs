@@ -13,7 +13,6 @@ use super::tests::{MemoryStorage, relaunch};
 use super::*;
 
 use rspice_app_project::workbench::project::workspace_state::ProjectPage;
-use rspice_app_state::state::ModelsPage;
 use rspice_app_state::state::{SimulationPage, VerificationPage};
 use rspice_app_state::workbench::workspace::Workspace;
 use rspice_app_workbench::workbench::lifecycle::window_session::ApplicationWindowBounds;
@@ -84,26 +83,6 @@ pub(super) fn populated_session() -> AppState {
             },
         )
         .expect("a project model is created");
-
-    // An unsaved edit of that model, kept for recovery.
-    state
-        .models
-        .model_editor
-        .open(
-            &state.model.model_library_manager,
-            "owned-models",
-            "nch_owned",
-            state.model.workspace.content.project.revision(),
-        )
-        .expect("the model editor opens on the project model");
-    state
-        .models
-        .model_editor
-        .draft
-        .as_mut()
-        .expect("an open draft")
-        .description = "Unsaved description".to_owned();
-    state.models.capture_authoring_recovery();
 
     // One retained run, finished: a run still in flight when the session is
     // saved restores as interrupted.
@@ -275,8 +254,7 @@ fn customized_shortcuts() -> rspice_app_state::state::shortcuts::ShortcutPrefere
 }
 
 /// Every field the workbench wire persists, on the workbench and on the slots
-/// that own the rest. The model-editor recovery is set by
-/// [`populated_session`], which owns the model it recovers.
+/// that own the rest.
 fn populate_workbench(
     state: &mut AppState,
     operating_point: rspice_app_state::product::AnalysisInstanceId,
@@ -327,8 +305,6 @@ fn populate_workbench(
     state.simulate.verification.corners_failing_only = true;
     state.simulate.verification.regression_baseline_run =
         Some(rspice_app_state::product::RunId::new());
-    state.models.models_page = ModelsPage::Bins;
-    state.models.models_view.catalog_query = "nch".to_owned();
     state.simulate.active_analysis_instance = Some(operating_point);
     state.simulate.selected_specification = Some("gain".to_owned());
     state.simulate.selected_design_variable = Some("rload".to_owned());
@@ -442,10 +418,6 @@ fn a_populated_session_restores_and_saves_again_unchanged() {
     );
     assert!(!restored.platform.project_lifecycle.is_open());
     assert_eq!(restored.model.simulation.retained.run_count(), 1);
-    assert!(
-        restored.models.model_editor.draft.is_some(),
-        "the unsaved model edit reopens"
-    );
     let shortcuts = restored.model.preferences.shortcuts();
     assert!(
         shortcuts

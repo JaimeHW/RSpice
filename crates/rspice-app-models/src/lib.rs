@@ -37,21 +37,12 @@
 // The model's, the services', the run tier's and the framework's modules, at
 // the paths the models feature has always named them by.
 use rspice_app_services::io;
-#[cfg(test)]
-use rspice_app_state::time_compat;
 use rspice_app_state::{diagnostics, product, quantity, state};
 use rspice_app_workbench::ui;
-
-mod simulation {
-    pub(crate) use rspice_app_runs::simulation::controller;
-}
 
 pub mod workbench {
     //! The models feature's modules, at their application paths.
 
-    pub(crate) use rspice_app_workbench::workbench::routing::navigation::RouteTransitionSource;
-    pub(crate) use rspice_app_workbench::workbench::routing::surface_catalog::SurfaceId;
-    pub(crate) use rspice_app_workbench::workbench::routing::surface_route::SurfaceRoute;
     pub(crate) use rspice_app_workbench::workbench::{framework, layout};
     pub(crate) use rspice_ui_kit::panels as design_system;
 
@@ -90,16 +81,6 @@ pub mod workbench {
 
             pub mod models;
         }
-        pub mod navigator {
-            pub use rspice_app_workbench::workbench::docks::navigator::*;
-
-            pub mod models;
-        }
-    }
-    pub mod documents {
-        pub use rspice_app_workbench::workbench::documents::*;
-
-        pub mod model_editor;
     }
     pub mod models;
     pub mod slots {
@@ -117,8 +98,7 @@ pub mod workbench {
         pub use rspice_app_workbench::workbench::surfaces::*;
 
         pub(crate) mod model_curves;
-        pub mod model_editor;
         pub mod models;
-        pub(crate) mod workspace;
+        pub mod workspace;
     }
 }

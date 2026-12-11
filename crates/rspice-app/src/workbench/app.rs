@@ -149,22 +149,14 @@ fn configure_platform_input_contract(ctx: &Context) {
 }
 
 impl RSpiceApp {
-    /// Save the model editor's open candidate as one guarded project
-    /// revision, as the file actions do before they go on: a revision that
-    /// changes the model's definition drops the run's preflight and the run
-    /// it prepared.
-    pub(crate) fn save_open_model_candidate(
-        &mut self,
-    ) -> Result<rspice_app_state::product::ObjectRevision, String> {
+    /// Save the model being edited in the Models workspace into the
+    /// project's own models, as the file actions do before they go on.
+    pub(crate) fn save_open_model_candidate(&mut self) -> Result<String, String> {
         let state = &mut self.state;
-        rspice_app_models::workbench::documents::model_editor::save_open_candidate(
-            &mut state.models.model_editor_parts(
-                &mut state.model,
-                &mut state.workbench,
-                &state.platform,
-            ),
-            &mut state.runs.preflight,
-            &mut self.simulation_controller,
+        rspice_app_models::workbench::surfaces::workspace::save_edit(
+            &mut state.models.workspace,
+            &mut state.model,
+            &state.platform,
         )
     }
 
@@ -226,7 +218,6 @@ impl RSpiceApp {
                 .netlist
                 .project_cross_probe_line(projection.released_line, projection.line);
         }
-        self.state.models.capture_authoring_recovery();
         // A project replacement can commit from a dialog after prepare_frame.
         // Reset at the same frame boundary so the old project's state cannot
         // survive.
@@ -1105,7 +1096,6 @@ impl eframe::App for RSpiceApp {
         }
         log::debug!("save: sync schematic");
         self.state.sync_active_schematic_to_workspace();
-        self.state.models.capture_authoring_recovery();
         log::debug!("save: veriloga library");
         if let Err(error) = save_global_veriloga_library(
             &self.state.model.library_manager,

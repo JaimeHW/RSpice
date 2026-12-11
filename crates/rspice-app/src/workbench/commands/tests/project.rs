@@ -106,7 +106,7 @@ fn project_operation_gate_covers_every_mutating_project_command() {
     assert!(blocked(ResultsCommand::ImportResultDataset));
     assert!(!blocked(ResultsCommand::ExportWaveformsCsv));
     assert!(
-        ModelsCommand::ModelEditor
+        ModelsCommand::ModelSaveRevision
             .declared_spec()
             .flags
             .contains(CommandFlags::BLOCKED_BY_PROJECT_OPERATION)
@@ -187,10 +187,7 @@ fn project_owned_subcommands_cannot_bypass_the_closed_project_boundary() {
             "missing closed-project boundary: {command:?}"
         );
     }
-    for command in [
-        ModelsCommand::Page(ModelsPage::Models),
-        ModelsCommand::ModelEditor,
-    ] {
+    for command in [ModelsCommand::Workspace, ModelsCommand::ModelEditor] {
         assert!(
             command
                 .declared_spec()

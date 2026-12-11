@@ -12,8 +12,8 @@ use rspice_vocabulary::diagnostics::CanonicalDiagnosticMetadata;
 use crate::diagnostics::LogAnchor;
 use crate::state::ConvergenceAttribution;
 use crate::state::{
-    CampaignMemberRefusal, DrawnObject, ModelsPage, PreflightAdvisory, PreflightIssue,
-    PreflightRemediation, PreflightReport,
+    CampaignMemberRefusal, DrawnObject, PreflightAdvisory, PreflightIssue, PreflightRemediation,
+    PreflightReport,
 };
 
 use super::super::model::{Model, SlotFacts};
@@ -358,15 +358,6 @@ fn remediation_key(remediation: &PreflightRemediation) -> String {
             source.cell_view.key().to_ascii_lowercase(),
             source.component
         ),
-        PreflightRemediation::Models {
-            page,
-            library,
-            corner,
-        } => format!(
-            "models:{page:?}:{}:{}",
-            library.as_deref().unwrap_or_default(),
-            corner.as_deref().unwrap_or_default()
-        ),
         PreflightRemediation::NetlistSource { .. } => "netlist-source".to_owned(),
         PreflightRemediation::RuleSetup => "rule-setup".to_owned(),
         PreflightRemediation::Specification { measurement: None } => {
@@ -458,9 +449,7 @@ fn advisory_record(
 /// the grid group by it and the rule deck address it.
 const fn remediation_producer(remediation: &PreflightRemediation) -> (&'static str, &'static str) {
     match remediation {
-        PreflightRemediation::Models { .. } | PreflightRemediation::PlanModels { .. } => {
-            (MODEL_BINDING_PRODUCER, "MODEL")
-        }
+        PreflightRemediation::PlanModels { .. } => (MODEL_BINDING_PRODUCER, "MODEL"),
         PreflightRemediation::NetlistSource { .. }
         | PreflightRemediation::Drawing {
             object: DrawnObject::Note { .. },
@@ -493,20 +482,6 @@ fn remediation_subject(remediation: &PreflightRemediation) -> String {
         PreflightRemediation::TestStimuli | PreflightRemediation::DropTestStimulus { .. } => {
             "Stimuli".to_owned()
         }
-        PreflightRemediation::Models {
-            library: Some(library),
-            corner: Some(corner),
-            ..
-        } => format!("{library} · {corner}"),
-        PreflightRemediation::Models {
-            library: Some(library),
-            ..
-        } => library.clone(),
-        PreflightRemediation::Models {
-            page: ModelsPage::Corners,
-            ..
-        } => "Corners & sections".to_owned(),
-        PreflightRemediation::Models { .. } => "Model libraries".to_owned(),
         PreflightRemediation::NetlistSource { line: Some(line) } => {
             format!("Generated netlist · line {line}")
         }

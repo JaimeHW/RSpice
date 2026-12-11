@@ -377,21 +377,6 @@ impl AppState {
         }
     }
 
-    /// Select a model library, reporting a name the project no longer holds.
-    ///
-    /// One reporter for a refusal every caller would otherwise have to spell
-    /// itself. Returns whether the selection took, so a caller that was about
-    /// to write a selection *inside* that library can decline to.
-    pub(crate) fn select_model_library(&mut self, name: &str) -> bool {
-        match self.model.model_library_manager.select_library(name) {
-            Ok(()) => true,
-            Err(refusal) => {
-                self.prompt(refusal);
-                false
-            }
-        }
-    }
-
     pub fn clear_primary_log(&mut self) {
         self.model.log_buffer.clear();
     }

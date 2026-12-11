@@ -20,7 +20,6 @@ use rspice_app_results::workbench::results::commands::{AtPointer, OneAxisZoom, R
 use rspice_app_settings::workbench::settings::commands::SettingsCommand;
 use rspice_app_sheets::workbench::sheets::commands::SheetsCommand;
 use rspice_app_simulate::workbench::simulate::commands::SimulateCommand;
-use rspice_app_state::state::ModelsPage;
 use rspice_app_state::state::SimulationPage;
 use rspice_app_state::state::VerificationPage;
 use rspice_app_state::state::command_catalog::CommandKey;
@@ -961,7 +960,7 @@ const VERIFY_MENU: &[MenuEntry] = &[
 
 /// Tools: the libraries and models a design draws on, then the netlist.
 const TOOLS_MENU: &[MenuEntry] = &[
-    models(ModelsCommand::Page(ModelsPage::Models)).access('O'),
+    models(ModelsCommand::Workspace).access('O'),
     models(ModelsCommand::ModelNew).access('W'),
     models(ModelsCommand::ModelEditor).access('E'),
     models(ModelsCommand::ModelCreateProjectCopy).access('C'),

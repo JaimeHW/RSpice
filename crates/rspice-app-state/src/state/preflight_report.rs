@@ -4,28 +4,6 @@
 //! framework and session code read. It names no presentation type, so it
 //! sits in the shared model rather than in any one reader.
 
-use serde::{Deserialize, Serialize};
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub enum ModelsPage {
-    #[default]
-    Models,
-    Corners,
-    Bins,
-}
-
-impl ModelsPage {
-    pub const ALL: [Self; 3] = [Self::Models, Self::Corners, Self::Bins];
-
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::Models => "Models",
-            Self::Corners => "Corners & sections",
-            Self::Bins => "Bins & geometry",
-        }
-    }
-}
-
 /// Destination that can resolve a blocking simulation-preflight finding.
 /// The dialog stores semantic destinations instead of callbacks so a report
 /// remains deterministic for the exact project revision that produced it.
@@ -58,22 +36,6 @@ pub enum PreflightRemediation {
     /// that selection and that no drawn object owns, such as a design that
     /// declares several blocks and names none.
     ConnectRules,
-    /// One page of the Models workspace, and the object it opens on. A
-    /// model-binding finding is repaired where the bindings live — Corners &
-    /// sections — and not by re-running the source checks that reported it.
-    ///
-    /// `library` is `None` for a finding that names no single library; the
-    /// page then opens on whatever it already had selected, which is the
-    /// honest answer when the finding is about the closure rather than about
-    /// one of its members.
-    Models {
-        page: ModelsPage,
-        library: Option<String>,
-        /// The corner inside `library` the finding is about, when it is about
-        /// one. Never `Some` without a `library` — a corner name is only
-        /// unique within its library.
-        corner: Option<String>,
-    },
     /// The netlist source the run's executable deck is generated from.
     ///
     /// A netlist-stage preparation failure is a defect in the deck, so it is
@@ -192,25 +154,6 @@ impl PreflightRemediation {
             Self::ConnectRules => Some(SimulationPage::ConnectRules),
             Self::TestStimuli | Self::DropTestStimulus { .. } => Some(SimulationPage::Excitations),
             _ => None,
-        }
-    }
-
-    /// The Models destination for a finding that names no single library.
-    pub const fn models_page(page: ModelsPage) -> Self {
-        Self::Models {
-            page,
-            library: None,
-            corner: None,
-        }
-    }
-
-    /// The Corners & sections destination for a finding about one library,
-    /// and optionally one corner inside it.
-    pub fn model_corner(library: impl Into<String>, corner: Option<String>) -> Self {
-        Self::Models {
-            page: ModelsPage::Corners,
-            library: Some(library.into()),
-            corner,
         }
     }
 }

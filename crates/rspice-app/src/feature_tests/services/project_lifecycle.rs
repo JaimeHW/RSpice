@@ -637,66 +637,24 @@ fn the_model_reads_the_open_project_every_transition_leaves() {
     state.assert_project_open_fact();
 }
 
+/// The model being edited belongs to the project it was opened in: a new
+/// project, or closing this one, lets it go.
 #[test]
 fn project_replacement_clears_open_model_editor_state() {
-    use rspice_app_state::state::model_library::ProjectModelDefinition;
-    use std::collections::BTreeMap;
+    use rspice_app_models::workbench::surfaces::workspace::open_new_card;
 
     let mut state = AppState::default();
-    state
-        .model
-        .model_library_manager
-        .create_project_model(
-            "owned-models",
-            &ProjectModelDefinition {
-                name: "nch_owned".to_owned(),
-                spice_type: "NMOS".to_owned(),
-                description: "Project model".to_owned(),
-                numeric_parameters: BTreeMap::new(),
-                string_parameters: BTreeMap::new(),
-            },
-        )
-        .expect("create project model");
-    state
-        .models
-        .model_editor
-        .open(
-            &state.model.model_library_manager,
-            "owned-models",
-            "nch_owned",
-            state.model.workspace.content.project.revision(),
-        )
-        .expect("open editor");
-    state
-        .models
-        .model_editor
-        .draft
-        .as_mut()
-        .expect("draft")
-        .description = "Unsaved".to_owned();
-    state.models.capture_authoring_recovery();
-    assert!(state.models.model_editor.draft.is_some());
-    assert!(state.models.model_editor_recovery.is_some());
+    open_new_card(&mut state.models.workspace, "nch_new", "NMOS");
+    assert!(state.models.workspace.editing.is_some());
 
     reset_for_new_project(&mut state);
     state.assert_project_open_fact();
-    assert!(state.models.model_editor.draft.is_none());
-    assert!(state.models.model_editor_recovery.is_none());
+    assert!(state.models.workspace.editing.is_none());
 
-    state
-        .models
-        .model_editor
-        .open(
-            &state.model.model_library_manager,
-            "owned-models",
-            "nch_owned",
-            state.model.workspace.content.project.revision(),
-        )
-        .expect("reopen editor");
+    open_new_card(&mut state.models.workspace, "nch_new", "NMOS");
     mark_project_closed(&mut state);
     state.assert_project_open_fact();
-    assert!(state.models.model_editor.draft.is_none());
-    assert!(state.models.model_editor_recovery.is_none());
+    assert!(state.models.workspace.editing.is_none());
 }
 
 #[cfg(not(target_arch = "wasm32"))]

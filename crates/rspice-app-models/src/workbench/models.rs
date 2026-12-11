@@ -6,17 +6,11 @@
 //! it, so both name it without reaching up into the surfaces.
 
 pub mod commands;
-pub mod model_editor_workflow;
 pub mod model_files;
 pub mod pdk_workflow;
 pub mod workspace_state;
 
-use crate::diagnostics::{LogSeverity, LogSource};
-use crate::state::ModelsPage;
 use crate::workbench::app_state::{Model, PlatformState};
-use crate::workbench::documents::model_editor::{
-    ModelEditorParts, ModelEditorReads, create_editable_project_copy_and_open, open_project_model,
-};
 use crate::workbench::framework::command_registry::{CommandAvailability, CommandSpec};
 use crate::workbench::framework::dialogs::DialogKey;
 use crate::workbench::framework::feature::{
@@ -25,11 +19,8 @@ use crate::workbench::framework::feature::{
 };
 use crate::workbench::slots::ModelsState;
 use crate::workbench::state::{WorkbenchSession, Workspace};
+use crate::workbench::surfaces::workspace;
 use commands::ModelsCommand;
-use model_editor_workflow::{
-    ModelEditorWorkflow, request_model_editor_workflow, selected_model_for_project_copy,
-    selected_project_model_for_editor,
-};
 
 /// The models feature.
 pub struct ModelsFeature;
@@ -58,9 +49,8 @@ impl Feature for ModelsFeature {
 
 /// The dialogs the feature draws, each under the key the shell lists it by.
 /// The dialog order takes the model operations that finished since the last
-/// frame at the model files' step, whatever workspace is in front. The Models
-/// workspace's own dialogs hold a modal gate the shell asks of them, and that
-/// workspace draws them, since it carries out what they ask.
+/// frame at the model files' step, whatever workspace is in front, and asks
+/// the question a model-file read waits on there too.
 const DIALOGS: &[FeatureDialog<ModelsFeature>] = &[
     FeatureDialog {
         key: DialogKey("models.model_files"),
@@ -73,27 +63,25 @@ const DIALOGS: &[FeatureDialog<ModelsFeature>] = &[
     FeatureDialog {
         key: DialogKey("models.models_view"),
         is_open: |models| models.models_view.dialog.is_some(),
-        // The Models workspace draws them inside its stage, where it
-        // carries out what they ask.
-        render: |_, _| {},
+        render: ModelsFeature::show_model_read_question,
     },
 ];
 
 impl ModelsFeature {
-    /// Show the catalog model `model` of `library` on the Models workspace's
-    /// catalog, saying on the status bar when the project no longer holds
-    /// the library.
+    /// Show the part `model` of `library` in the Models workspace, saying on
+    /// the status bar when the project no longer holds the library.
     pub fn reveal_model(cx: &mut Cx<'_, ModelsFeature>, library: &str, model: String) {
         workspace_state::select_library_or_prompt(cx.model, cx.wb, library);
+        if cx
+            .model
+            .model_library_manager
+            .get_library(library)
+            .is_some()
+        {
+            workspace::reveal(&mut cx.state.workspace, library, &model);
+        }
         cx.state.selected_model = Some(model);
-        cx.state.models_page = ModelsPage::Models;
         cx.wb.activate(Workspace::Models);
-    }
-
-    /// Put an action's outcome on the Models workspace's banner, as a
-    /// binding or a symbol another feature made from the catalog reports it.
-    pub fn note_receipt(cx: &mut Cx<'_, ModelsFeature>, result: Result<String, String>) {
-        cx.state.models_view.note_receipt(result);
     }
 
     /// Leave no model selected, as a history step that took away the
@@ -119,82 +107,45 @@ fn show_inspector(cx: &mut Cx<'_, ModelsFeature>, ui: &mut egui::Ui) {
 }
 
 /// What the model commands' rules read: the feature's state, the model and
-/// the platform state, whether the shell asks or the editor does as it draws.
+/// the platform state.
 struct CommandReads<'a> {
     state: &'a ModelsState,
     model: &'a Model,
     platform: &'a PlatformState,
 }
 
-/// What the model commands' selection rules read.
-fn model_editor_reads<'a>(reads: &CommandReads<'a>) -> ModelEditorReads<'a> {
-    reads.state.model_editor_reads(reads.model, reads.platform)
-}
-
-/// Whether `command` can run, and why not, once the shell's guards have
-/// passed.
+/// Whether `command` can run, and why not, once the shell's guards (a
+/// project operation in flight, no project open) have passed.
 fn rule_availability(command: ModelsCommand, reads: &CommandReads<'_>) -> CommandAvailability {
-    if command_enabled(command, reads) {
-        CommandAvailability::Available
-    } else {
-        CommandAvailability::Disabled(disabled_reason(command, reads))
-    }
-}
-
-/// What opening a model in the editor writes, from the feature's context.
-fn model_editor_parts<'a>(cx: &'a mut Cx<'_, ModelsFeature>) -> ModelEditorParts<'a> {
-    cx.state.model_editor_parts(cx.model, cx.wb, cx.platform)
-}
-
-/// Whether `command` can run, once the shell's guards (a project operation
-/// in flight, no project open) have passed.
-fn command_enabled(command: ModelsCommand, reads: &CommandReads<'_>) -> bool {
-    let state = reads.state;
-    match command {
+    let read_only = reads.model.safe_mode.project_read_only();
+    let workspace = &reads.state.workspace;
+    let refusal = match command {
+        ModelsCommand::Workspace => None,
         ModelsCommand::ModelNew | ModelsCommand::AddModelFile => {
-            !reads.model.safe_mode.project_read_only()
+            read_only.then_some("the project is open read-only")
         }
-        ModelsCommand::ModelCreateProjectCopy => {
-            selected_model_for_project_copy(model_editor_reads(reads)).is_ok()
-        }
-        ModelsCommand::ModelEditor => {
-            selected_project_model_for_editor(model_editor_reads(reads)).is_ok()
-        }
-        ModelsCommand::ModelSaveRevision => {
-            state.model_editor.draft.as_ref().is_some_and(|draft| {
-                draft.is_dirty()
-                    && !reads.model.safe_mode.project_read_only()
-                    && reads.platform.project_lifecycle.is_open()
-            })
-        }
-        ModelsCommand::ModelValidate => state.model_editor.draft.is_some(),
-        ModelsCommand::Page(_) => true,
-    }
-}
-
-/// Why `command` cannot run while [`command_enabled`] says it cannot.
-fn disabled_reason(command: ModelsCommand, reads: &CommandReads<'_>) -> &'static str {
-    let state = reads.state;
-    match command {
-        ModelsCommand::ModelNew | ModelsCommand::AddModelFile => "the project is open read-only",
-        ModelsCommand::ModelCreateProjectCopy => {
-            selected_model_for_project_copy(model_editor_reads(reads))
-                .err()
-                .unwrap_or("the selected model cannot be copied into the project")
-        }
-        ModelsCommand::ModelEditor => selected_project_model_for_editor(model_editor_reads(reads))
-            .err()
-            .unwrap_or("the selected model cannot be opened for inspection"),
-        ModelsCommand::ModelSaveRevision if reads.model.safe_mode.project_read_only() => {
-            "the project is open read-only"
-        }
-        ModelsCommand::ModelSaveRevision if state.model_editor.draft.is_none() => {
-            "no project-owned model candidate is open"
-        }
-        ModelsCommand::ModelSaveRevision => "the open model candidate has no changes to save",
-        ModelsCommand::ModelValidate => "no project-owned model candidate is open",
-        ModelsCommand::Page(_) => "command is unavailable in this context",
-    }
+        ModelsCommand::ModelCreateProjectCopy => match workspace.part_in_hand_owned() {
+            _ if read_only => Some("the project is open read-only"),
+            None => Some("no part is chosen in the Models workspace"),
+            Some(true) => Some("the project already owns the chosen part"),
+            Some(false) => None,
+        },
+        ModelsCommand::ModelEditor => workspace
+            .part_in_hand_owned()
+            .is_none()
+            .then_some("no part is chosen in the Models workspace"),
+        ModelsCommand::ModelSaveRevision => match workspace.editing.as_ref() {
+            _ if read_only => Some("the project is open read-only"),
+            _ if !reads.platform.project_lifecycle.is_open() => Some("no project is open"),
+            None => Some("no model is being edited"),
+            Some(edit) if !edit.unsaved() => Some("the model being edited has no changes to save"),
+            Some(_) => None,
+        },
+    };
+    refusal.map_or(
+        CommandAvailability::Available,
+        CommandAvailability::Disabled,
+    )
 }
 
 impl CommandSet for ModelsCommand {
@@ -205,10 +156,10 @@ impl CommandSet for ModelsCommand {
         self.declared_spec()
     }
 
-    /// The pages run whenever the shell lets them through, and Add model
-    /// file… whenever the project can change. The editor and the project copy need one coherent
-    /// selected model, and the editor's workflows need the candidate it has
-    /// open in the state each one acts on.
+    /// Opening the workspace runs whenever the shell lets it through, and
+    /// adding or starting a model whenever the project can change. Editing
+    /// needs a part in hand, a copy one the project does not own, and Save
+    /// a model being edited with changes.
     fn availability(self, reads: &Reads<'_, ModelsFeature>) -> CommandAvailability {
         rule_availability(
             self,
@@ -222,71 +173,26 @@ impl CommandSet for ModelsCommand {
 
     fn execute(self, cx: &mut Cx<'_, ModelsFeature>) {
         match self {
-            Self::Page(page) => {
-                cx.wb.activate(Workspace::Models);
-                cx.state.models_page = page;
-            }
+            Self::Workspace => cx.wb.activate(Workspace::Models),
             Self::AddModelFile => ModelsFeature::add_model_files(cx),
             // The Models workspace draws its own dialogs.
             Self::ModelNew => {
                 cx.wb.activate(Workspace::Models);
-                cx.state.models_page = ModelsPage::Models;
-                crate::workbench::surfaces::workspace::ask_new(&mut cx.state.workspace);
+                workspace::ask_new(&mut cx.state.workspace);
             }
-            // Disabled, with the reason, while nothing can be copied.
+            // Disabled, with the reason, while there is nothing to open.
             Self::ModelCreateProjectCopy => {
-                if let Ok((library_name, model_name)) = selected_model_for_project_copy(
-                    cx.state.model_editor_reads(cx.model, cx.platform),
-                ) {
-                    let library_name = library_name.to_owned();
-                    let model_name = model_name.to_owned();
-                    match create_editable_project_copy_and_open(
-                        &mut model_editor_parts(cx),
-                        &library_name,
-                        &model_name,
-                    ) {
-                        Ok((project_library, project_model)) => {
-                            cx.model.record(
-                                LogSeverity::Info,
-                                LogSource::Studio,
-                                format!(
-                                    "Created editable project model '{project_library}/{project_model}'."
-                                ),
-                            );
-                        }
-                        Err(error) => cx
-                            .wb
-                            .prompt(format!("Cannot create editable project model: {error}")),
-                    }
-                }
+                cx.wb.activate(Workspace::Models);
+                workspace::edit_part_in_hand(&mut cx.state.workspace, true);
             }
-            // Disabled, with the reason, while no project model is selected.
             Self::ModelEditor => {
-                if let Ok((library_name, model_name)) = selected_project_model_for_editor(
-                    cx.state.model_editor_reads(cx.model, cx.platform),
-                ) {
-                    let library_name = library_name.to_owned();
-                    let model_name = model_name.to_owned();
-                    if let Err(error) =
-                        open_project_model(&mut model_editor_parts(cx), &library_name, &model_name)
-                    {
-                        cx.wb
-                            .prompt(format!("Cannot open device model editor: {error}"));
-                    }
-                }
+                cx.wb.activate(Workspace::Models);
+                workspace::edit_part_in_hand(&mut cx.state.workspace, false);
             }
-            // The two model workflows are disabled while no candidate is open.
             Self::ModelSaveRevision => {
-                request_model_editor_workflow(
-                    cx.state.model_editor_reads(cx.model, cx.platform),
-                    ModelEditorWorkflow::SaveRevision,
-                );
-            }
-            Self::ModelValidate => {
-                request_model_editor_workflow(
-                    cx.state.model_editor_reads(cx.model, cx.platform),
-                    ModelEditorWorkflow::ValidateCandidate,
-                );
+                let said = workspace::save_edit(&mut cx.state.workspace, cx.model, cx.platform)
+                    .unwrap_or_else(|refusal| format!("The model was not saved. {refusal}"));
+                cx.wb.prompt(said);
             }
         }
     }

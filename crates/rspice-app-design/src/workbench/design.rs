@@ -94,8 +94,7 @@ use crate::workbench::framework::feature::{
     FeatureSurface, NoHandles, Reads, held_back,
 };
 use crate::workbench::framework::requests::{
-    FocusNavigatorSearch, FocusPlacementSearch, OpenSymbolAuthoring, SaveTraceAsStimulus,
-    SubcircuitSymbolSource,
+    FocusNavigatorSearch, FocusPlacementSearch, SaveTraceAsStimulus,
 };
 use crate::workbench::slots::DesignState;
 use crate::workbench::state::{Drawer, WorkbenchSession, Workspace};
@@ -1789,55 +1788,6 @@ impl DesignFeature {
         annotations: SchematicAnnotationVisibility,
     ) {
         cx.state.schematic_visibility.annotations = annotations;
-    }
-
-    /// Open Symbol for subcircuit on the subcircuit `request` names, and
-    /// answer with its receipt, which the Models workspace's banner shows,
-    /// or why it did not open.
-    pub fn open_symbol_authoring(
-        cx: &mut Cx<'_, Self>,
-        request: OpenSymbolAuthoring,
-    ) -> Result<String, String> {
-        let design = &mut *cx.state;
-        let OpenSymbolAuthoring::SubcircuitBound(source) = request;
-        let SubcircuitSymbolSource {
-            library,
-            subcircuit,
-            source_path,
-            ordered_ports,
-            description,
-            section,
-            parameter_defaults,
-            opened_receipt,
-        } = *source;
-        let extra = subcircuit_symbol::SubcircuitChoice {
-            library: library.clone(),
-            name: subcircuit.clone(),
-            source_path,
-            section,
-            ports: ordered_ports,
-            description,
-            parameters: parameter_defaults,
-        };
-        subcircuit_symbol::open_subcircuit_symbol_dialog(
-            &mut design.subcircuit_symbol,
-            cx.model,
-            cx.wb,
-            (Some(&library), Some(&subcircuit)),
-            (!extra.ports.is_empty()).then_some(extra),
-            None,
-        );
-        let opened = design.subcircuit_symbol.open
-            && design
-                .subcircuit_symbol
-                .choice()
-                .is_some_and(|choice| choice.name == subcircuit);
-        if opened {
-            Ok(opened_receipt)
-        } else {
-            design.subcircuit_symbol = Default::default();
-            Err(format!("{subcircuit} has no ports to make a symbol for."))
-        }
     }
 }
 

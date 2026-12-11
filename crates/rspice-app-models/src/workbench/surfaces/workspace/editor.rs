@@ -454,8 +454,9 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, _catalog: &Catal
             edit.replace(saved);
         }
         Some(EditorAction::Save) => {
-            edit.saved = edit.text.to_string();
-            edit.new = false;
+            let said = super::save::save_edit(&mut cx.state.workspace, cx.model, cx.platform)
+                .unwrap_or_else(|refusal| format!("The model was not saved. {refusal}"));
+            cx.wb.prompt(said);
         }
         Some(EditorAction::Copy) => edit.copy_into_project(),
         None => {}

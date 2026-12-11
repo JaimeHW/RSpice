@@ -1,9 +1,4 @@
-//! Model catalog, PDK sections and authenticated includes.
-
-// The page the workspace drew before its redesign; unrouted while the new
-// design is reviewed, and removed with it once the design is approved.
-#[allow(dead_code)]
-mod manager;
+//! The Models workspace on the stage.
 
 use egui::Ui;
 
