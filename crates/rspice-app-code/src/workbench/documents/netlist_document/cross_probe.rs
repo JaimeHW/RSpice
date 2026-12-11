@@ -200,6 +200,10 @@ pub enum SchematicTarget {
 /// Why a line of the generated netlist has nowhere on the schematic to show.
 pub const NO_SCHEMATIC_SOURCE: &str = "this line has no schematic source";
 
+/// Why a line generated from an instance since deleted cannot be shown.
+pub const INSTANCE_NOT_DRAWN: &str =
+    "the instance this line was generated from is no longer on its schematic";
+
 /// Whether the editor shows the generated netlist itself, rather than an
 /// include it reads, a comparison or a deck.
 pub(crate) fn generated_netlist_in_front(netlist: &NetlistDocumentState) -> bool {
@@ -232,6 +236,26 @@ pub(crate) fn schematic_target(
         });
     }
     let component_id = entry.component_id().ok_or(NO_SCHEMATIC_SOURCE)?;
+    // A line generated before its instance was deleted still names it. A
+    // schematic that cannot be found is left for the open to say why.
+    let drawn = model
+        .workspace
+        .schematic_of_root(
+            &schematic,
+            &model.workspace.content.active_view,
+            &model.schematic,
+        )
+        .is_none_or(|drawing| {
+            drawing
+                .design
+                .document()
+                .components
+                .iter()
+                .any(|component| component.id == component_id)
+        });
+    if !drawn {
+        return Err(INSTANCE_NOT_DRAWN);
+    }
     Ok(SchematicTarget::Instance(CellInstanceUse {
         schematic,
         instance: entry.instance_identity().unwrap_or_default().to_owned(),
