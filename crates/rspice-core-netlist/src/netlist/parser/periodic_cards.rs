@@ -1507,136 +1507,76 @@ pub(super) fn parse_pnoise_command(
 // .PSTB
 //=============================================================================
 
-/// Parse `.PSTB PROBE=<instance> KEY=VALUE ...`.
+/// Parse `.PSTB DEC|LIN|OCT np fstart fstop PROBE=<v> [PROBE2=<v> LOOP=DM|CM]
+/// [NYQUIST=yes|no] [LOOPGAIN=RATIO|TRANSMISSION]`.
 ///
-/// There is no sweep and no `FROM=`. The study is the Floquet spectrum of one
-/// monodromy matrix, and only a shooting `.PSS` produces one, so the carrier is
-/// not a choice the card gets to make; a deck whose only carrier is `.HB` is
-/// refused when it is planned.
+/// Spectre's pstb: the loop gain at a 0 V source around the nearest
+/// preceding `.PSS`, with its crossover and margins, which is what
+/// `.STB FROM=PSS` measures. The sweep and the keywords are read as `.STB`
+/// reads them; there is no `FROM=`, since the carrier is always the `.PSS`.
 ///
-/// The key set and every default is what the Studio's `.PSTB` dialog writes
-/// and its manual-deck reader already applies, so a line authored in the GUI
-/// parses here unchanged.
+/// The card once read the orbit's Floquet spectrum through `PROBE=` alone,
+/// with `MAXHARM=`, `STABILITYTHRESHOLD=`, `NMULTS=`, `EIGENTOL=` and
+/// `DETECTSUBHARMONICS=`. A line written that way is refused with a sentence
+/// saying what the card measures now; every `.PSS` reports its own stability.
 pub(super) fn parse_pstb_command(
     stream: &mut TokenStream,
     line_num: usize,
     params: &ParamContext,
 ) -> Result<AnalysisCommand, ParseError> {
-    const CARD: AnalysisCard = AnalysisCard::Pstb;
-
-    let mut probe_instance = None;
-    let mut max_harmonics = None;
-    let mut retired_multiplier_count = None;
-    let mut stability_threshold = None;
-    let mut detect_subharmonics = None;
-    let mut retired_eigenvalue_tolerance = None;
-
-    loop {
-        skip_commas(stream);
-        if at_card_end(stream) {
-            break;
-        }
-        let Some(keyword) = take_keyword(stream) else {
-            return Err(card_error(
-                CARD,
-                line_num,
-                AnalysisCardIssue::TrailingToken {
-                    token: stream.peek().lexeme.clone(),
-                },
-            ));
-        };
-        match keyword.as_str() {
-            "PROBE" => bind_once(
-                &mut probe_instance,
-                card_name(stream, line_num, CARD, "PROBE")?,
-                CARD,
-                line_num,
-                "PROBE",
-            )?,
-            "MAXHARM" => bind_once(
-                &mut max_harmonics,
-                card_count(stream, line_num, params, CARD, "MAXHARM", 1)?,
-                CARD,
-                line_num,
-                "MAXHARM",
-            )?,
-            // Retired. The spectrum is always published whole, and a count
-            // only ever trimmed the Studio's plots. Every line the Studio
-            // wrote states it, so it is still read and checked, then dropped.
-            "NMULTS" => bind_once(
-                &mut retired_multiplier_count,
-                card_count(stream, line_num, params, CARD, "NMULTS", 1)?,
-                CARD,
-                line_num,
-                "NMULTS",
-            )?,
-            // At least one. The physical boundary is `|lambda| = 1`, and a
-            // threshold below it would call a mode that sits exactly on the
-            // unit circle unstable while the analyzer refuses the run outright.
-            "STABILITYTHRESHOLD" => bind_once(
-                &mut stability_threshold,
-                card_number(
-                    stream,
-                    line_num,
-                    params,
-                    CARD,
-                    "STABILITYTHRESHOLD",
-                    "a magnitude of at least one",
-                    |value| value >= 1.0,
-                )?,
-                CARD,
-                line_num,
-                "STABILITYTHRESHOLD",
-            )?,
-            "DETECTSUBHARMONICS" => bind_once(
-                &mut detect_subharmonics,
-                card_bool(stream, line_num, CARD, "DETECTSUBHARMONICS")?,
-                CARD,
-                line_num,
-                "DETECTSUBHARMONICS",
-            )?,
-            // Retired. The Floquet spectrum comes from a direct Schur solve
-            // whose residual bound is derived from the matrix order, so a
-            // tolerance has nothing to set. Every line the Studio wrote
-            // states it, so it is still read and checked, then dropped.
-            "EIGENTOL" => bind_once(
-                &mut retired_eigenvalue_tolerance,
-                card_number(
-                    stream,
-                    line_num,
-                    params,
-                    CARD,
-                    "EIGENTOL",
-                    "a positive tolerance",
-                    |value| value > 0.0,
-                )?,
-                CARD,
-                line_num,
-                "EIGENTOL",
-            )?,
-            _ => {
-                return Err(card_error(
-                    CARD,
-                    line_num,
-                    AnalysisCardIssue::UnknownKeyword { keyword },
-                ));
+    const RETIRED: [&str; 5] = [
+        "MAXHARM",
+        "STABILITYTHRESHOLD",
+        "NMULTS",
+        "EIGENTOL",
+        "DETECTSUBHARMONICS",
+    ];
+    let mut offset = 0;
+    let retired = loop {
+        let token = stream.peek_n(offset);
+        match &token.kind {
+            TokenKind::Newline | TokenKind::Eof => break offset == 0,
+            TokenKind::Ident(name)
+                if RETIRED.contains(&name.to_ascii_uppercase().as_str())
+                    && matches!(stream.peek_n(offset + 1).kind, TokenKind::Equals) =>
+            {
+                break true;
             }
+            // A card that opens on a keyword has no sweep: the old form.
+            TokenKind::Ident(_)
+                if offset == 0 && matches!(stream.peek_n(1).kind, TokenKind::Equals) =>
+            {
+                break true;
+            }
+            _ => offset += 1,
         }
+    };
+    if retired {
+        return Err(ParseError::Syntax {
+            line: line_num,
+            message: ".PSTB now measures the loop gain at a probe, as .STB FROM=PSS does, so it \
+                      takes a sweep and a 0 V source, for example .PSTB DEC 20 10 1meg \
+                      PROBE=Vprobe. MAXHARM, STABILITYTHRESHOLD, NMULTS, EIGENTOL and \
+                      DETECTSUBHARMONICS no longer exist; every .PSS now reports whether its \
+                      steady state is stable."
+                .to_owned(),
+        });
     }
 
-    let Some(probe_instance) = probe_instance else {
-        return Err(card_error(
-            CARD,
-            line_num,
-            AnalysisCardIssue::MissingField { field: "PROBE" },
-        ));
-    };
-
+    let (variation, points, start_freq, stop_freq) =
+        super::commands::parse_stb_sweep(stream, line_num, params)?;
+    let fields = super::commands::parse_loop_fields(stream, line_num, AnalysisCard::Pstb)?;
     Ok(AnalysisCommand::Pstb(Box::new(PstbCard {
-        probe_instance: probe_instance.to_ascii_uppercase(),
-        max_harmonics: max_harmonics.unwrap_or(PstbCard::DEFAULT_MAX_HARMONICS),
-        stability_threshold: stability_threshold.unwrap_or(PstbCard::DEFAULT_STABILITY_THRESHOLD),
-        detect_subharmonics: detect_subharmonics.unwrap_or(PstbCard::DEFAULT_DETECT_SUBHARMONICS),
+        sweep: PeriodicSweep {
+            variation,
+            points,
+            start_freq,
+            stop_freq,
+        },
+        probe: fields.probe,
+        pair: fields.pair,
+        compute_nyquist: fields.compute_nyquist,
+        loop_gain: fields.loop_gain,
     })))
 }
 
@@ -2941,117 +2881,77 @@ mod tests {
     //-------------------------------------------------------------------------
 
     #[test]
-    fn pstb_defaults_every_optional_field() {
-        let card = pstb(".PSS FUND=1G\n.PSTB PROBE=lprobe");
-        assert_eq!(card.probe_instance, "LPROBE");
-        assert_eq!(card.max_harmonics, 10);
-        assert_eq!(card.stability_threshold, 1.0 + 1e-6);
-        assert!(card.detect_subharmonics);
-    }
-
-    #[test]
-    fn pstb_accepts_the_line_the_studios_dialog_writes_today() {
-        let card = pstb(
-            ".PSS FUND=1G\n.pstb probe=LPROBE maxharm=12 stabilitythreshold=1.000001 \
-             detectsubharmonics=yes",
+    fn pstb_reads_its_sweep_and_loop_as_stb_does() {
+        let card = pstb(".PSS FUND=1G\n.PSTB DEC 20 10 1meg PROBE=vprobe");
+        assert_eq!(
+            card.sweep,
+            PeriodicSweep {
+                variation: FreqVariation::Dec,
+                points: 20,
+                start_freq: 10.0,
+                stop_freq: 1.0e6,
+            }
         );
-        assert_eq!(card.probe_instance, "LPROBE");
-        assert_eq!(card.max_harmonics, 12);
-        assert_eq!(card.stability_threshold, 1.000001);
-        assert!(card.detect_subharmonics);
-    }
+        assert_eq!(card.probe, "VPROBE");
+        assert_eq!(card.pair, None);
+        assert!(card.compute_nyquist);
+        assert_eq!(card.loop_gain, crate::netlist::StbLoopGain::ReturnRatio);
+        let AnalysisCommand::Stb { carrier, probe, .. } = card.as_stb() else {
+            panic!("a .PSTB measures as a .STB");
+        };
+        assert_eq!(carrier, crate::netlist::StbCarrier::Shooting);
+        assert_eq!(probe, "VPROBE");
 
-    #[test]
-    fn pstb_binds_every_authored_field() {
         let card = pstb(
-            ".PSS FUND=1G\n.PSTB PROBE=l1 MAXHARM=6 STABILITYTHRESHOLD=1.5 \
-             DETECTSUBHARMONICS=no",
+            ".PSS FUND=1G\n.pstb oct 3 1k 64k probe=v1 probe2=v2 loop=cm nyquist=no \
+             loopgain=transmission",
         );
-        assert_eq!(card.probe_instance, "L1");
-        assert_eq!(card.max_harmonics, 6);
-        assert_eq!(card.stability_threshold, 1.5);
-        assert!(!card.detect_subharmonics);
+        assert_eq!(card.sweep.variation, FreqVariation::Oct);
+        assert_eq!(
+            card.pair,
+            Some(crate::netlist::StbProbePair {
+                second: "V2".to_owned(),
+                mode: crate::netlist::StbLoopMode::CommonMode,
+            })
+        );
+        assert!(!card.compute_nyquist);
+        assert_eq!(card.loop_gain, crate::netlist::StbLoopGain::Transmission);
     }
 
-    /// Every line the Studio wrote states `EIGENTOL=` and `NMULTS=`. Each still
-    /// parses, and parses to the card the line would be without it.
+    /// The Floquet form the card once had is refused with what it measures
+    /// now, whichever of its keys the line carries.
     #[test]
-    fn pstb_retired_keywords_read_as_absent() {
-        for retired in ["EIGENTOL=1e-12", "NMULTS=3"] {
-            assert_eq!(
-                pstb(&format!(".PSS FUND=1G\n.PSTB PROBE=l1 {retired}")),
-                pstb(".PSS FUND=1G\n.PSTB PROBE=l1"),
-                "{retired}"
+    fn pstb_refuses_the_floquet_form_it_once_had() {
+        for line in [
+            ".PSTB PROBE=l1",
+            ".pstb probe=L1 maxharm=4 stabilitythreshold=1.000001",
+            ".PSTB DEC 10 1k 1meg PROBE=v1 DETECTSUBHARMONICS=yes",
+            ".PSTB DEC 10 1k 1meg PROBE=v1 NMULTS=3",
+            ".PSTB",
+        ] {
+            let error = Netlist::parse(&deck(&format!(".PSS FUND=1G\n{line}")))
+                .expect_err("the old form is refused");
+            let message = error.to_string();
+            assert!(
+                message.contains(".PSTB now measures the loop gain at a probe"),
+                "{line}: {message}"
             );
         }
     }
 
     #[test]
-    fn pstb_requires_the_probe_it_reads_the_loop_at() {
+    fn pstb_refuses_a_carrier_or_a_transient_state() {
         assert!(matches!(
-            card_failure(".PSS FUND=1G\n.PSTB MAXHARM=6").2,
-            AnalysisCardIssue::MissingField { field: "PROBE" }
-        ));
-    }
-
-    #[test]
-    fn pstb_refuses_a_boundary_inside_the_unit_circle() {
-        // The physical boundary is |lambda| = 1. A threshold below it would
-        // call a mode sitting exactly on the unit circle unstable, and the
-        // analyzer refuses such a configuration outright -- so the card that
-        // states it is refused where it is written.
-        assert!(matches!(
-            card_failure(".PSS FUND=1G\n.PSTB PROBE=l1 STABILITYTHRESHOLD=0.5").2,
-            AnalysisCardIssue::InvalidNumber {
-                field: "STABILITYTHRESHOLD",
-                ..
-            }
-        ));
-    }
-
-    #[test]
-    fn pstb_refuses_unknown_duplicate_and_malformed_fields() {
-        assert!(matches!(
-            card_failure(".PSS FUND=1G\n.PSTB PROBE=l1 SWEEPTYPE=dec").2,
-            AnalysisCardIssue::UnknownKeyword { ref keyword } if keyword == "SWEEPTYPE"
-        ));
-        assert!(matches!(
-            card_failure(".PSS FUND=1G\n.PSTB PROBE=l1 PROBE=l2").2,
-            AnalysisCardIssue::DuplicateKeyword { keyword: "PROBE" }
-        ));
-        for card in [
-            ".PSS FUND=1G\n.PSTB PROBE=l1 MAXHARM=0",
-            ".PSS FUND=1G\n.PSTB PROBE=l1 NMULTS=0",
-        ] {
-            assert!(matches!(
-                card_failure(card).2,
-                AnalysisCardIssue::InvalidNumber { .. }
-            ));
-        }
-        assert!(matches!(
-            card_failure(".PSS FUND=1G\n.PSTB PROBE=l1 EIGENTOL=0").2,
-            AnalysisCardIssue::InvalidNumber {
-                field: "EIGENTOL",
-                ..
-            }
-        ));
-        assert!(matches!(
-            card_failure(".PSS FUND=1G\n.PSTB PROBE=l1 DETECTSUBHARMONICS=sometimes").2,
-            AnalysisCardIssue::InvalidChoice {
-                field: "DETECTSUBHARMONICS",
-                ..
-            }
-        ));
-        // There is no carrier selector: only a shooting PSS produces the
-        // monodromy this card reads, so `FROM=` names a choice that does not
-        // exist rather than one the parser silently ignores.
-        assert!(matches!(
-            card_failure(".PSS FUND=1G\n.PSTB PROBE=l1 FROM=HB").2,
+            card_failure(".PSS FUND=1G\n.PSTB DEC 10 1k 1meg PROBE=v1 FROM=HB").2,
             AnalysisCardIssue::UnknownKeyword { ref keyword } if keyword == "FROM"
         ));
         assert!(matches!(
-            card_failure(".PSS FUND=1G\n.PSTB l1").2,
-            AnalysisCardIssue::TrailingToken { .. }
+            card_failure(".PSS FUND=1G\n.PSTB DEC 10 1k 1meg PROBE=v1 ACTIMES=1u").2,
+            AnalysisCardIssue::UnknownKeyword { ref keyword } if keyword == "ACTIMES"
+        ));
+        assert!(matches!(
+            card_failure(".PSS FUND=1G\n.PSTB DEC 10 1k 1meg").2,
+            AnalysisCardIssue::MissingField { field: "PROBE" }
         ));
     }
 

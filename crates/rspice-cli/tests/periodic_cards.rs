@@ -696,95 +696,90 @@ fn the_pss_flag_and_an_authored_pss_card_are_an_explicit_conflict() {
     assert!(!requested.exists(), "a refused deck publishes no artifact");
 }
 
-/// A driven series-RLC. `.PSTB` reads the loop at an inductor current, and the
-/// network is strictly dissipative, so every Floquet multiplier of its
-/// monodromy is inside the unit circle and the orbit is stable — an answer the
-/// circuit's own physics fixes, not a fitted number.
-const RLC_CARRIER: &str = "* series RLC under a periodic carrier\n\
-                           VIN in 0 SIN(0 1 1meg)\n\
-                           R1 in a 50\n\
-                           L1 a out 10u\n\
-                           C1 out 0 1n\n";
+/// A driven loop: a gain of -2 around R1 and C1 (1 us), broken at the 0 V
+/// source VPROBE and driven at 1 MHz through R9.
+const LOOP_CARRIER: &str = "* driven loop under a periodic carrier\n\
+                            VIN drv 0 SIN(0 0.1 1meg)\n\
+                            R9 drv ctrl 10k\n\
+                            E1 eo 0 ctrl 0 -2\n\
+                            VPROBE eo x 0\n\
+                            R1 x ctrl 1k\n\
+                            C1 ctrl 0 1n\n";
 
-/// The `.PSTB` line the Studio's own dialog writes today parses, runs on the
-/// command line, and publishes the complete Floquet spectrum on a mode axis.
+const LOOP_PSS: &str = ".PSS FUND=1meg HARMS=8 POINTS=64 TSTABPERIODS=2\n";
+
+/// `.PSTB` publishes the loop gain `.STB FROM=PSS` measures, under its own
+/// name and with the orbit as its parent.
 #[test]
-fn the_pstb_line_the_studio_writes_runs_and_judges_the_orbit_stable() {
-    let dir = test_dir("pstb_studio_line");
+fn a_pstb_card_publishes_the_loop_gain_stb_from_pss_measures() {
+    let dir = test_dir("pstb_loop_gain");
     let (output, requested) = run_deck(
         &dir,
-        RLC_CARRIER,
-        // Byte-for-byte the shape of `PstbConfig::to_spice`, which states
-        // every one of its controls on every line it emits. It used to write
-        // only `probe=`, `maxharm=` and a non-default `nmults=`, and the rest
-        // were dropped: a Studio session that moved the stability threshold
-        // exported a deck the engine judged at the default. The keys here
-        // carry the form's own defaults, so this run is the same run it was;
-        // what changed is that the line now says so.
-        ".PSS FUND=1meg HARMS=8 POINTS=64 TSTABPERIODS=2\n\
-         .pstb probe=L1 maxharm=4 stabilitythreshold=1.000001 \
-         detectsubharmonics=yes\n",
+        LOOP_CARRIER,
+        &format!("{LOOP_PSS}.pstb dec 5 10k 10meg probe=VPROBE\n"),
         &[],
     );
     assert_ran(&output);
-
     let document = read_json(&artifact(&requested, "pstb-001"));
     assert_eq!(document["resultKind"], "pstb");
     assert_eq!(document["analysis"]["tag"], "pstb-001");
     assert_eq!(
         document["parentAnalysis"]["tag"], "pss-001",
-        "a stability spectrum names the orbit it judged"
+        "a periodic loop gain names the orbit it was measured around"
     );
-    assert_eq!(document["payload"]["probeInstance"], "L1");
-    assert_eq!(document["payload"]["stabilityClassification"], "stable");
-    assert_eq!(document["payload"]["numUnstable"], 0);
-    // The network has two reactive states, and the document publishes the
-    // whole spectrum with no display limit beside it.
-    assert!(document["payload"].get("numMultipliers").is_none());
-    let modes = document["payload"]["modes"]
-        .as_array()
-        .expect("the payload carries every retained mode");
-    assert_eq!(modes.len(), 2, "one capacitor and one inductor");
-    assert_eq!(document["pointCount"], 2);
+    let gain = real_series(&document, "loop_gain_db");
 
-    let axis = &document["axes"][0];
-    assert_eq!(axis["name"], "mode");
-    assert_eq!(axis["kind"], "index");
-    assert_eq!(
-        axis["values"]["values"].as_array().expect("mode indices"),
-        &vec![serde_json::json!(1.0), serde_json::json!(2.0)]
+    let other = test_dir("pstb_as_stb");
+    let (output, requested) = run_deck(
+        &other,
+        LOOP_CARRIER,
+        &format!("{LOOP_PSS}.stb dec 5 10k 10meg probe=VPROBE from=pss\n"),
+        &[],
     );
+    assert_ran(&output);
+    let stb = read_json(&artifact(&requested, "stb-001"));
+    assert_eq!(gain, real_series(&stb, "loop_gain_db"));
+    // R9 divides the loop at ctrl, so its low-frequency gain is 2 * 10/11.
+    assert!(
+        (gain[0] - 20.0 * (20.0_f64 / 11.0).log10()).abs() < 0.05,
+        "{gain:?}"
+    );
+}
 
-    // A dissipative network contracts every perturbation over a period, so
-    // every multiplier is inside the unit circle and every margin is positive.
-    let magnitudes = real_series(&document, "multiplier_magnitude");
-    let margins = real_series(&document, "stability_margin_db");
-    assert_eq!(magnitudes.len(), 2);
-    for (magnitude, margin) in magnitudes.iter().zip(&margins) {
-        assert!(
-            *magnitude < 1.0 && *margin > 0.0,
-            "a lossy orbit has |lambda| < 1 and a positive margin, got {magnitude} / {margin} dB"
-        );
-    }
-    // And the probe's participation is a share of a mode shape.
-    for participation in real_series(&document, "probe_mode_participation") {
-        assert!(
-            (0.0..=1.0).contains(&participation),
-            "participation {participation} is not a normalized share"
-        );
-    }
+/// The Floquet form `.PSTB` once had is refused with what it measures now.
+#[test]
+fn the_old_pstb_line_is_refused_with_what_the_card_measures_now() {
+    let dir = test_dir("pstb_old_line");
+    let (output, requested) = run_deck(
+        &dir,
+        LOOP_CARRIER,
+        &format!("{LOOP_PSS}.pstb probe=L1 maxharm=4 stabilitythreshold=1.000001\n"),
+        &[],
+    );
+    assert!(!output.status.success(), "the old line must not run");
+    let message = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        message.contains(".PSTB now measures the loop gain at a probe"),
+        "{message}"
+    );
+    assert!(!artifact(&requested, "pstb-001").exists());
 }
 
 /// A `.PSTB` whose only carrier is a harmonic balance is refused when the deck
-/// is planned, before any solver work: `.HB` retains no monodromy matrix.
+/// is planned, before any solver work.
 #[test]
 fn a_pstb_card_without_a_shooting_carrier_is_refused_at_plan_time() {
     let dir = test_dir("pstb_from_hb");
-    let (output, requested) = run_deck(&dir, RLC_CARRIER, ".HB 1meg\n.pstb probe=L1\n", &[]);
+    let (output, requested) = run_deck(
+        &dir,
+        LOOP_CARRIER,
+        ".HB 1meg\n.pstb dec 5 10k 10meg probe=VPROBE\n",
+        &[],
+    );
 
     assert!(
         !output.status.success(),
-        "a stability card with no shooting carrier must not run"
+        "a loop-gain card with no shooting carrier must not run"
     );
     let message = String::from_utf8_lossy(&output.stderr);
     assert!(
@@ -797,23 +792,22 @@ fn a_pstb_card_without_a_shooting_carrier_is_refused_at_plan_time() {
     );
 }
 
-/// A probe the deck does not carry is refused by name, with the branches the
-/// deck does offer.
+/// A probe the deck does not carry is refused by name.
 #[test]
 fn a_pstb_probe_the_deck_does_not_author_is_refused_by_name() {
     let dir = test_dir("pstb_missing_probe");
     let (output, _requested) = run_deck(
         &dir,
-        RLC_CARRIER,
-        ".PSS FUND=1meg HARMS=8 POINTS=64 TSTABPERIODS=2\n.pstb probe=LNOPE\n",
+        LOOP_CARRIER,
+        &format!("{LOOP_PSS}.pstb dec 5 10k 10meg probe=VNOPE\n"),
         &[],
     );
 
-    assert!(!output.status.success(), "an absent probe must fail closed");
+    assert!(!output.status.success(), "an absent probe must not run");
     let message = String::from_utf8_lossy(&output.stderr);
     assert!(
-        message.contains("LNOPE") && message.contains("L1"),
-        "the refusal must name the probe and what the deck does offer: {message}"
+        message.contains("VNOPE"),
+        "the refusal must name the probe: {message}"
     );
 }
 

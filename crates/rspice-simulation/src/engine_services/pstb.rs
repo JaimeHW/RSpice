@@ -5,7 +5,7 @@
 //! switched-mode regulators and sampled loops.
 //!
 //! The run itself belongs to the engine:
-//! [`rspice_core::Engine::run_pstb_card_from_pss_with_abort`] resolves the
+//! [`rspice_core::Engine::run_floquet_stability_from_pss_with_abort`] resolves the
 //! probe against the carrier's own shooting-state basis, judges the spectrum
 //! under the card's boundary, and establishes every invariant the result
 //! publishes before returning it. What is left here is the Studio's own share
@@ -210,7 +210,8 @@ pub(crate) fn run_pstb_analysis_on_materialized_with_context(
         }
     };
 
-    let stability = engine.run_pstb_card_from_pss_with_abort(netlist, &card, carrier, abort)?;
+    let stability =
+        engine.run_floquet_stability_from_pss_with_abort(netlist, &card, carrier, abort)?;
     // The retained frontend result carries the complete modes, six plotted
     // curves with their axes, a shared mode axis, and scalar evidence.
     let order = stability.result.multipliers.len();

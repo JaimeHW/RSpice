@@ -1,5 +1,5 @@
 //! Spectre's `port` and `iprobe` components, and the analyses that read
-//! them: `sp` onto `.SP`, `stb`, `hbstb` and `pstb` onto `.STB`, and the port list
+//! them: `sp` onto `.SP`, `stb` and `hbstb` onto `.STB`, `pstb` onto `.PSTB`, and the port list
 //! of a `qpsp`.
 //!
 //! A Spectre `port` is a source behind its reference resistance, which is
@@ -1102,8 +1102,8 @@ pub(super) enum LoopCarrier {
     Shooting,
 }
 
-/// Lower `stb` to `.STB`, `hbstb` to `.STB FROM=HB`, or `pstb` to
-/// `.STB FROM=PSS`.
+/// Lower `stb` to `.STB`, `hbstb` to `.STB FROM=HB`, or `pstb` to `.PSTB`,
+/// which measures what `.STB FROM=PSS` does under its own name.
 ///
 /// The loop is broken at the 0 V source `probe=` names: an `iprobe`, or a
 /// voltage source in the loop.
@@ -1173,20 +1173,19 @@ pub(super) fn lower_spectre_stb(
             ),
         ));
     }
-    let mut card = format!(".STB {sweep} PROBE={source}");
-    match carrier {
-        LoopCarrier::OperatingPoint => {}
+    let mut card = match carrier {
+        LoopCarrier::OperatingPoint => format!(".STB {sweep} PROBE={source}"),
         LoopCarrier::HarmonicBalance => {
             symbols
                 .periodic
                 .require_one_tone_harmonic_balance(instance, line)?;
-            card.push_str(" FROM=HB");
+            format!(".STB {sweep} PROBE={source} FROM=HB")
         }
         LoopCarrier::Shooting => {
             symbols.periodic.require_driven_shooting(instance, line)?;
-            card.push_str(" FROM=PSS");
+            format!(".PSTB {sweep} PROBE={source}")
         }
-    }
+    };
     // Spectre reports the loop transmission, the return ratio's negative,
     // whose phase at unity gain reads as the phase margin.
     card.push_str(" LOOPGAIN=TRANSMISSION");

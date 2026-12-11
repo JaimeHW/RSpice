@@ -3564,48 +3564,42 @@ impl PnoiseCard {
     pub(crate) const DEFAULT_INTEGRATED_NOISE: bool = false;
 }
 
-/// Authored `.PSTB` card: the Floquet stability of a periodic orbit, read at
-/// one loop probe.
+/// Authored `.PSTB` card: Spectre's pstb, the loop gain at a probe around
+/// the shooting `.PSS` before it, with its crossover and margins.
 ///
-/// Like [`PacCard`], the large-signal carrier is deliberately absent: the
-/// period and the monodromy matrix come from the upstream `.PSS` instance when
-/// the analysis runs. There is deliberately no `FROM=` key either, and no
-/// harmonic-balance spelling of this card: `PssAnalysisResult`
-/// is the only thing in the engine that carries a monodromy matrix, so a
-/// harmonic-balance carrier cannot answer what this card asks.
+/// It measures what `.STB FROM=PSS` measures, and [`PstbCard::as_stb`]
+/// states it as that card, which is how every surface runs it. Like
+/// [`PacCard`], the carrier is absent: the orbit comes from the upstream
+/// `.PSS` instance when the analysis runs.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PstbCard {
-    /// Instance name of the inductor whose branch current breaks the loop.
-    ///
-    /// Resolved against the carrier's own shooting-state basis, so the probe
-    /// names a coordinate of the retained monodromy rather than of a circuit
-    /// rebuilt beside it.
-    pub probe_instance: String,
-    /// Harmonics of the carrier orbit this study is stated over.
-    ///
-    /// The card does not solve its own carrier, so this is a precondition on
-    /// the one it is bound to: a retained orbit whose spectral capacity is
-    /// below this cannot represent the motion the card asks about, and the run
-    /// refuses rather than reporting a spectrum from an aliased orbit.
-    pub max_harmonics: usize,
-    /// Outer magnitude boundary above which a multiplier is called unstable.
-    /// At least one, so the physical `|lambda| = 1` boundary is never inside it.
-    pub stability_threshold: Value,
-    /// Report modes sitting near a root of unity as subharmonic orders.
-    pub detect_subharmonics: bool,
+    /// `DEC|LIN|OCT np fstart fstop`.
+    pub sweep: PeriodicSweep,
+    /// The 0 V source standing in the loop.
+    pub probe: String,
+    /// The second probe of a differential or common-mode pair.
+    pub pair: Option<StbProbePair>,
+    /// `NYQUIST=`: whether the Nyquist contour is sampled.
+    pub compute_nyquist: bool,
+    /// `LOOPGAIN=`: the return ratio or the loop transmission.
+    pub loop_gain: StbLoopGain,
 }
 
 impl PstbCard {
-    /// Carrier harmonics the study is stated over when the card does not say.
-    /// The Studio's `.PSTB` dialog writes this key on every line it emits and
-    /// its manual-deck reader defaults it to the same 10.
-    pub(crate) const DEFAULT_MAX_HARMONICS: usize = 10;
-    /// Outer classification boundary when the card does not say. Slightly
-    /// above unity so a marginally stable mode is not called a failure on
-    /// rounding alone; the Studio's reader and dialog use the same number.
-    pub(crate) const DEFAULT_STABILITY_THRESHOLD: Value = 1.0 + 1e-6;
-    /// Whether a card that does not say reports subharmonic orders.
-    pub(crate) const DEFAULT_DETECT_SUBHARMONICS: bool = true;
+    /// The `.STB FROM=PSS` card this one measures as.
+    pub fn as_stb(&self) -> AnalysisCommand {
+        AnalysisCommand::Stb {
+            variation: self.sweep.variation,
+            points: self.sweep.points,
+            start_freq: self.sweep.start_freq,
+            stop_freq: self.sweep.stop_freq,
+            probe: self.probe.clone(),
+            compute_nyquist: self.compute_nyquist,
+            pair: self.pair.clone(),
+            carrier: StbCarrier::Shooting,
+            loop_gain: self.loop_gain,
+        }
+    }
 }
 
 /// Authored `.ENVELOPE` card: harmonic-balance envelope continuation.
@@ -3621,7 +3615,7 @@ pub struct EnvelopeCard {
     pub frozen_sources: Vec<String>,
 }
 
-/// `DEC|LIN|OCT np fstart fstop` sweep shared by `.PAC` and `.PNOISE`.
+/// `DEC|LIN|OCT np fstart fstop` sweep shared by `.PAC`, `.PNOISE` and `.PSTB`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PeriodicSweep {
     pub variation: FreqVariation,

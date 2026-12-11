@@ -78,7 +78,7 @@ fn family(kind: AnalysisResultKind) -> Rule {
             0,
             &[("products", Array(&Object(0, &[("frequencies", Items(1))])))],
         ),
-        AnalysisResultKind::Stability => Object(
+        AnalysisResultKind::Stability | AnalysisResultKind::Pstb => Object(
             4,
             &[
                 ("nyquist", Items(3)),
@@ -156,14 +156,6 @@ fn family(kind: AnalysisResultKind) -> Rule {
                 "contributors",
                 Array(&Object(0, &[("contributions", Items(2))])),
             )],
-        ),
-        AnalysisResultKind::Pstb => Object(
-            0,
-            &[
-                ("modes", Items(5)),
-                ("subharmonics", Items(1)),
-                ("probeStateProjection", Items(2)),
-            ],
         ),
         AnalysisResultKind::HarmonicBalance => Object(
             0,

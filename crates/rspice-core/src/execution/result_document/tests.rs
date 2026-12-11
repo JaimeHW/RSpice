@@ -875,10 +875,10 @@ fn document_for(kind: AnalysisResultKind) -> AnalysisResultDocument {
             instance(AnalysisKind::PNoise),
             &PeriodicNoiseResult::Spectral(pnoise_result()),
         ),
-        AnalysisResultKind::Pstb => {
-            let (card, stability) = pstb_measurement();
-            AnalysisResultDocument::from_pstb(instance(AnalysisKind::Pstb), &card, &stability)
-        }
+        AnalysisResultKind::Pstb => AnalysisResultDocument::from_periodic_stability(
+            instance(AnalysisKind::Pstb),
+            &stability_result(),
+        ),
         AnalysisResultKind::HarmonicBalance => AnalysisResultDocument::from_harmonic_balance(
             instance(AnalysisKind::HarmonicBalance),
             &harmonic_balance_result(),
@@ -1284,46 +1284,6 @@ fn psp_result() -> crate::engine::PspAnalysisResult {
             points,
         }),
     }
-}
-
-/// One authored `.PSTB` measurement and the spectrum it produced.
-///
-/// A diagonal monodromy with two contracting modes, so the spectrum is stable,
-/// the mode order is unambiguous and both mode shapes are unit vectors — which
-/// makes the probe's participation exactly one on its own coordinate and zero
-/// on the other.
-fn pstb_measurement() -> (
-    crate::netlist::PstbCard,
-    crate::engine::PeriodicStabilityResult,
-) {
-    use crate::analysis::pstb::{PstbAnalyzer, PstbConfig};
-
-    let card = crate::netlist::PstbCard {
-        probe_instance: "L1".to_owned(),
-        max_harmonics: 4,
-        stability_threshold: 1.0 + 1e-6,
-        detect_subharmonics: true,
-    };
-    let result = PstbAnalyzer::new(
-        PstbConfig::new()
-            .with_eigenvectors(true)
-            .with_stability_threshold(card.stability_threshold)
-            .with_subharmonic_detection(card.detect_subharmonics),
-    )
-    .analyze_monodromy_with_abort(&[vec![0.5, 0.0], vec![0.0, 0.25]], 1.0e-6, &NoAbort)
-    .expect("a contracting diagonal map has a qualified spectrum");
-    // The mode shapes are the coordinate axes, so the probe on coordinate 1
-    // participates entirely in the second mode and not at all in the first.
-    (
-        card,
-        crate::engine::PeriodicStabilityResult {
-            probe_instance: "L1".to_owned(),
-            probe_state_index: Some(1),
-            probe_state_projection: vec![(1, 1.0)],
-            probe_participation: vec![0.0, 1.0],
-            result,
-        },
-    )
 }
 
 /// A two-contributor mismatch result whose shares sum to one, so the
@@ -2421,43 +2381,16 @@ fn monte_carlo_pss_pac_and_pnoise_documents_keep_their_typed_payloads() {
         );
     }
 
+    // A `.PSTB` publishes the payload a `.STB` sweep does.
     let pstb = document_for(AnalysisResultKind::Pstb);
-    let ResultPayload::Pstb(payload) = pstb.payload() else {
-        panic!("PSTB payload");
+    let stb = document_for(AnalysisResultKind::Stability);
+    let (ResultPayload::Pstb(payload), ResultPayload::Stb(expected)) =
+        (pstb.payload(), stb.payload())
+    else {
+        panic!("PSTB and STB payloads");
     };
-    assert_eq!(payload.probe_instance, "L1");
-    assert_eq!(payload.probe_state_index, Some(1));
-    assert_eq!(payload.stability_classification, PstbStabilityTag::Stable);
-    assert_eq!(payload.num_unstable, 0);
-    assert_eq!(payload.modes.len(), 2);
-    assert_eq!(pstb.point_count(), payload.modes.len());
-    assert_eq!(pstb.axes()[0].unit(), &SignalUnit::Dimensionless);
-    assert_eq!(
-        pstb.axes()[0].values(),
-        &AxisValues::Real {
-            values: vec![1.0, 2.0]
-        }
-    );
-    assert_eq!(
-        samples_of(&pstb, "multiplier_magnitude"),
-        SeriesValues::Real {
-            samples: vec![Some(0.5), Some(0.25)]
-        }
-    );
-    assert_eq!(
-        samples_of(&pstb, "probe_mode_participation"),
-        SeriesValues::Real {
-            samples: vec![Some(0.0), Some(1.0)]
-        }
-    );
-    assert_eq!(
-        scalar_of(&pstb, "converged").value(),
-        &ScalarValue::Boolean { value: true }
-    );
-    assert_eq!(
-        scalar_of(&pstb, "num_unstable").value(),
-        &ScalarValue::Count { value: 0 }
-    );
+    assert_eq!(payload, expected);
+    assert_eq!(pstb.point_count(), stb.point_count());
 
     let pnoise = document_for(AnalysisResultKind::PNoise);
     let ResultPayload::PNoise(payload) = pnoise.payload() else {
@@ -2628,91 +2561,6 @@ fn any_other_version_is_rejected_before_any_field_is_decoded() {
         AnalysisResultDocument::from_json(&wrong_schema),
         Err(ResultDocumentError::WrongSchema { .. })
     ));
-}
-
-#[test]
-fn a_combined_pstb_current_projection_survives_persistence() {
-    let (mut card, mut stability) = pstb_measurement();
-    stability.probe_instance = "L3".to_owned();
-    stability.probe_state_index = None;
-    stability.probe_state_projection = vec![(0, 1.0), (1, -1.0)];
-    stability
-        .probe_participation
-        .fill(std::f64::consts::FRAC_1_SQRT_2);
-    let mismatched =
-        AnalysisResultDocument::from_pstb(instance(AnalysisKind::Pstb), &card, &stability);
-    assert!(
-        mismatched
-            .unwrap_err()
-            .to_string()
-            .contains("spectrum was measured at")
-    );
-    // Probe spelling is case-insensitive, while the result retains its canonical name.
-    card.probe_instance = "l3".to_owned();
-    let document =
-        AnalysisResultDocument::from_pstb(instance(AnalysisKind::Pstb), &card, &stability)
-            .unwrap()
-            .build()
-            .unwrap();
-    let json = document.to_json().unwrap();
-    let restored = AnalysisResultDocument::from_json(&json).unwrap();
-    assert_eq!(restored, document);
-    let ResultPayload::Pstb(payload) = restored.payload() else {
-        panic!("the PSTB fixture must retain a PSTB payload")
-    };
-    assert_eq!(payload.probe_state_index, None);
-    assert_eq!(payload.probe_state_projection, [(0, 1.0), (1, -1.0)]);
-    assert_eq!(
-        samples_of(&restored, "probe_mode_participation"),
-        SeriesValues::Real {
-            samples: vec![Some(std::f64::consts::FRAC_1_SQRT_2); 2]
-        }
-    );
-}
-
-#[test]
-fn malformed_pstb_projections_are_refused_at_validation_and_decode() {
-    for (index, projection) in [
-        (None, vec![]),
-        (Some(1), vec![(0, 1.0)]),
-        (Some(0), vec![(0, 0.0)]),
-        (Some(2), vec![(2, 1.0)]),
-        (Some(2), vec![]),
-        (None, vec![(0, 1.0), (0, -1.0)]),
-        (None, vec![(1, 1.0), (0, -1.0)]),
-        (None, vec![(0, 1.0), (2, -1.0)]),
-        (Some(0), vec![(0, 1.0), (1, -1.0)]),
-    ] {
-        let mut document = document_for(AnalysisResultKind::Pstb);
-        let ResultPayload::Pstb(payload) = &mut document.payload else {
-            panic!("the PSTB fixture must retain a PSTB payload")
-        };
-        payload.probe_state_index = index;
-        payload.probe_state_projection = projection;
-        assert!(matches!(
-            document.validate(),
-            Err(ResultDocumentError::Malformed {
-                location: "PSTB probe projection",
-                ..
-            })
-        ));
-        let wire = serde_json::to_string(&document).unwrap();
-        assert!(matches!(
-            AnalysisResultDocument::from_json(&wire),
-            Err(ResultDocumentError::Malformed {
-                location: "PSTB probe projection",
-                ..
-            })
-        ));
-    }
-    for weight in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
-        let mut document = document_for(AnalysisResultKind::Pstb);
-        let ResultPayload::Pstb(payload) = &mut document.payload else {
-            panic!("the PSTB fixture must retain a PSTB payload")
-        };
-        payload.probe_state_projection = vec![(1, weight)];
-        assert!(document.validate().is_err());
-    }
 }
 
 #[test]
@@ -3331,53 +3179,6 @@ fn a_loop_with_no_crossover_records_the_absence_rather_than_zero_hertz() {
     }
 }
 
-/// The smallest stability margin is a minimum over the modes that are not the
-/// autonomous phase mode. An orbit whose spectrum holds only that phase mode
-/// leaves that set empty, and an empty set is not a crossing the orbit failed
-/// to make — nothing in a Floquet spectrum crosses anything.
-#[test]
-fn a_spectrum_with_no_applicable_mode_reports_an_empty_domain_not_a_missing_crossover() {
-    use crate::analysis::FloquetOrbitKind;
-    use crate::analysis::pstb::{PstbAnalyzer, PstbConfig};
-
-    let (card, _) = pstb_measurement();
-    let result = PstbAnalyzer::new(
-        PstbConfig::new()
-            .with_orbit_kind(FloquetOrbitKind::Autonomous)
-            .with_eigenvectors(true)
-            .with_stability_threshold(1.0 + 1e-6),
-    )
-    .analyze_monodromy_with_abort(&[vec![1.0]], 1.0e-6, &NoAbort)
-    .expect("a one-mode autonomous map has a qualified spectrum");
-    assert_eq!(
-        result.min_stability_margin_db, None,
-        "the phase mode is the only mode, so no applicable margin exists"
-    );
-
-    let document = AnalysisResultDocument::from_pstb(
-        instance(AnalysisKind::Pstb),
-        &card,
-        &crate::engine::PeriodicStabilityResult {
-            probe_instance: "L1".to_owned(),
-            probe_state_index: Some(0),
-            probe_state_projection: vec![(0, 1.0)],
-            probe_participation: vec![1.0],
-            result,
-        },
-    )
-    .expect("a phase-only spectrum is a determination, not a projection failure")
-    .build()
-    .expect("document builds");
-
-    assert_eq!(
-        scalar_value_of(&document, "min_stability_margin_db"),
-        ScalarValue::Unavailable {
-            reason: ScalarUnavailability::EmptyDomain
-        },
-        "an empty set of applicable modes must not be reported as a missing crossover"
-    );
-}
-
 /// A `.PXF` curve can lack a metric two different ways, and the document says
 /// which. A response that was measured but never reached the level asked
 /// about is a missing crossover; a response with no finite magnitude anywhere
@@ -3504,30 +3305,31 @@ fn a_pac_result_accepts_either_periodic_large_signal_parent() {
     }
 }
 
-/// A loop gain measured around a harmonic-balance steady state names that
-/// steady state and reads back as it was written; shooting is no parent of
-/// a loop gain, since no card measures one around it.
+/// A loop gain measured around a periodic steady state names that steady
+/// state, `FROM=HB`'s or `FROM=PSS`'s, and reads back as it was written; a
+/// periodic AC result is no loop gain's parent.
 #[test]
-fn a_loop_gain_names_its_harmonic_balance_steady_state_and_no_shooting_one() {
-    let document =
-        AnalysisResultDocument::from_stability(instance(AnalysisKind::Stb), &stability_result())
-            .expect("projection succeeds")
-            .parent_analysis(instance(AnalysisKind::HarmonicBalance))
-            .build()
-            .expect("a harmonic-balance steady state is a loop gain's parent");
-    assert_eq!(
-        document.parent_analysis(),
-        Some(instance(AnalysisKind::HarmonicBalance))
-    );
-    let json = document.to_json().expect("the document encodes");
-    assert_eq!(AnalysisResultDocument::from_json(&json).unwrap(), document);
+fn a_loop_gain_names_the_periodic_steady_state_it_was_measured_around() {
+    for parent in [AnalysisKind::HarmonicBalance, AnalysisKind::Pss] {
+        let document = AnalysisResultDocument::from_stability(
+            instance(AnalysisKind::Stb),
+            &stability_result(),
+        )
+        .expect("projection succeeds")
+        .parent_analysis(instance(parent))
+        .build()
+        .expect("a periodic steady state is a loop gain's parent");
+        assert_eq!(document.parent_analysis(), Some(instance(parent)));
+        let json = document.to_json().expect("the document encodes");
+        assert_eq!(AnalysisResultDocument::from_json(&json).unwrap(), document);
+    }
 
     let error =
         AnalysisResultDocument::from_stability(instance(AnalysisKind::Stb), &stability_result())
             .expect("projection succeeds")
-            .parent_analysis(instance(AnalysisKind::Pss))
+            .parent_analysis(instance(AnalysisKind::Pac))
             .build()
-            .expect_err("no card measures a loop gain around shooting");
+            .expect_err("no loop gain is measured around a periodic AC result");
     assert!(
         matches!(error, ResultDocumentError::WrongParentAnalysis { .. }),
         "{error}"

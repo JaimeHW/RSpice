@@ -2676,21 +2676,21 @@ fn series_inductors_share_one_current_state_and_preserve_the_voltage_division() 
                 "the initial sample must retain inductive voltage division too"
             );
         }
-        let card = rspice_core::netlist::PstbCard {
+        let card = rspice_core::engine::FloquetStabilityRequest {
             probe_instance: "L2".to_owned(),
             max_harmonics: 4,
             stability_threshold: 1.0 + 1e-6,
             detect_subharmonics: true,
         };
         let stability = Engine::default()
-            .run_pstb_card_from_pss_with_abort(&netlist, &card, &point, &NoAbort)
+            .run_floquet_stability_from_pss_with_abort(&netlist, &card, &point, &NoAbort)
             .expect("a dependent series winding still names a physical current probe");
         assert_eq!(stability.probe_state_index, Some(0));
         assert_eq!(stability.probe_instance, "L2");
         assert_eq!(stability.probe_participation, [1.0]);
         let changed = Netlist::parse(&format!("different carrier\nV1 in 0 SIN(0 1 1meg)\nR1 in out 2k\nL1 {first} 40u\nL2 {second} 60u\n.end\n")).unwrap();
         let error = Engine::default()
-            .run_pstb_card_from_pss_with_abort(&changed, &card, &point, &NoAbort)
+            .run_floquet_stability_from_pss_with_abort(&changed, &card, &point, &NoAbort)
             .unwrap_err();
         assert!(error.to_string().contains("semantic circuit identity"));
         let (_, state) = Engine::default()
@@ -2883,14 +2883,14 @@ fn prescribed_diode_voltage_is_a_constraint_not_a_spurious_shooting_state() {
         )
         .expect("a prescribed reactive voltage needs no free shooting coordinate");
     assert!(point.shooting_state().is_empty());
-    let card = rspice_core::netlist::PstbCard {
+    let card = rspice_core::engine::FloquetStabilityRequest {
         probe_instance: "Lmissing".to_owned(),
         max_harmonics: 4,
         stability_threshold: 1.0 + 1e-6,
         detect_subharmonics: true,
     };
     let error = Engine::default()
-        .run_pstb_card_from_pss_with_abort(&netlist, &card, &point, &NoAbort)
+        .run_floquet_stability_from_pss_with_abort(&netlist, &card, &point, &NoAbort)
         .unwrap_err()
         .to_string();
     assert!(error.contains("no independent dynamic coordinate"));
@@ -3587,14 +3587,14 @@ fn three_way_inductor_junction_uses_two_independent_currents() {
                 );
             }
         }
-        let card = rspice_core::netlist::PstbCard {
+        let card = rspice_core::engine::FloquetStabilityRequest {
             probe_instance: "L3".to_owned(),
             max_harmonics: 4,
             stability_threshold: 1.0 + 1e-6,
             detect_subharmonics: true,
         };
         let stability = engine
-            .run_pstb_card_from_pss_with_abort(&netlist, &card, &point, &NoAbort)
+            .run_floquet_stability_from_pss_with_abort(&netlist, &card, &point, &NoAbort)
             .unwrap();
         assert_eq!(stability.probe_state_index, None);
         assert_eq!(stability.probe_state_projection, [(0, 1.0), (1, -1.0)]);
@@ -3796,14 +3796,14 @@ l1 x 0 10u
             .first()
             .is_some_and(|name| name.starts_with("event:"))
     );
-    let card = rspice_core::netlist::PstbCard {
+    let card = rspice_core::engine::FloquetStabilityRequest {
         probe_instance: "l1".to_owned(),
         max_harmonics: 4,
         stability_threshold: 1.0 + 1e-6,
         detect_subharmonics: true,
     };
     let stability = engine
-        .run_pstb_card_from_pss_with_abort(&netlist, &card, &point, &NoAbort)
+        .run_floquet_stability_from_pss_with_abort(&netlist, &card, &point, &NoAbort)
         .expect("PSTB reads the event orbit's monodromy");
     let expected = (-0.75_f64).exp();
     let multipliers: Vec<_> = stability
@@ -3822,12 +3822,12 @@ l1 x 0 10u
     assert_eq!(stability.probe_participation, [1.0]);
     // The netlist settles the inductor probe; any other branch still gets
     // the circuit's own diagnostic.
-    let card = rspice_core::netlist::PstbCard {
+    let card = rspice_core::engine::FloquetStabilityRequest {
         probe_instance: "vdd".to_owned(),
         ..card
     };
     let error = engine
-        .run_pstb_card_from_pss_with_abort(&netlist, &card, &point, &NoAbort)
+        .run_floquet_stability_from_pss_with_abort(&netlist, &card, &point, &NoAbort)
         .expect_err("a source is not a loop probe");
     let message = error.to_string();
     assert!(
@@ -3897,14 +3897,14 @@ l1 x 0 10u
             .first()
             .is_some_and(|name| name.starts_with("event:"))
     );
-    let card = rspice_core::netlist::PstbCard {
+    let card = rspice_core::engine::FloquetStabilityRequest {
         probe_instance: "l1".to_owned(),
         max_harmonics: 4,
         stability_threshold: 1.0 + 1e-6,
         detect_subharmonics: true,
     };
     let stability = engine
-        .run_pstb_card_from_pss_with_abort(&netlist, &card, &point, &NoAbort)
+        .run_floquet_stability_from_pss_with_abort(&netlist, &card, &point, &NoAbort)
         .expect("PSTB reads the event orbit's monodromy");
 
     let (period, tau, edge, width) = (1.0e-6, 100.0e-9, 1.0e-9, 499.0e-9);

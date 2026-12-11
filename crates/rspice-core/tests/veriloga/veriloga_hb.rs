@@ -1881,14 +1881,14 @@ fn pstb_spectrum(
     let point = engine
         .run_pss_operating_point_with_abort(&netlist, config, &rspice_core::NoAbort)
         .unwrap_or_else(|error| panic!("PSS must solve: {error}\n{deck}"));
-    let card = rspice_core::netlist::PstbCard {
+    let card = rspice_core::engine::FloquetStabilityRequest {
         probe_instance: probe.to_owned(),
         max_harmonics: 4,
         stability_threshold: 1.0 + 1e-6,
         detect_subharmonics: true,
     };
     let stability = engine
-        .run_pstb_card_from_pss_with_abort(&netlist, &card, &point, &rspice_core::NoAbort)
+        .run_floquet_stability_from_pss_with_abort(&netlist, &card, &point, &rspice_core::NoAbort)
         .unwrap_or_else(|error| panic!("PSTB must run: {error}\n{deck}"));
     let mut multipliers: Vec<Complex64> = stability
         .result

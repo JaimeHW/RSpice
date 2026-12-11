@@ -1664,6 +1664,29 @@ fn event_stb_meets_qspice_on_a_closed_loop_bucks_loop_gain() {
         "crossover {crossover} Hz"
     );
     assert!((margin - 85.82).abs() <= 0.6, "phase margin {margin}°");
+
+    // `.PSTB` is the same measurement under Spectre's name.
+    let card = crate::netlist::PstbCard {
+        sweep: crate::netlist::PeriodicSweep {
+            variation: crate::netlist::FreqVariation::Oct,
+            points: 2,
+            start_freq: 625.0,
+            stop_freq: 40.0e3,
+        },
+        probe: "VPROBE".to_owned(),
+        pair: None,
+        compute_nyquist: true,
+        loop_gain: crate::netlist::StbLoopGain::ReturnRatio,
+    };
+    let pstb = engine
+        .run_pstb_card_from_pss_with_abort(&netlist, &card, &point, &NoAbort)
+        .expect(".PSTB runs on the converter's orbit");
+    assert_eq!(pstb.frequencies, stb.frequencies);
+    assert_eq!(pstb.loop_gains, stb.loop_gains);
+    assert_eq!(
+        pstb.result.margins.phase_margin,
+        stb.result.margins.phase_margin
+    );
 }
 
 /// PXF reads its transfer from the PAC solve, so it inherits the moving edge:

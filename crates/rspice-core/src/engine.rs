@@ -100,7 +100,7 @@ mod pss_event;
 mod pss_noise;
 mod pstb;
 use crate::analysis::transient as result;
-pub use pstb::PeriodicStabilityResult;
+pub use pstb::{FloquetStabilityRequest, PeriodicStabilityResult};
 mod progress;
 mod sensitivity;
 pub use sensitivity::{

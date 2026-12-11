@@ -231,11 +231,11 @@ pub use payload::{
     OscillatorPhaseNoiseDocument, PNoiseBandwidth, PNoiseContribution, PNoiseContributor,
     PNoisePayload, PacConversionEntry, PacConversionMatrixDocument, PacPayload,
     PacRelativeSweepDocument, PacSidebandDescriptor, PoleZeroPayload, PortDocument,
-    PortNoiseCovarianceNormalization, PortNoisePayload, PssPayload, PstbModeDocument, PstbPayload,
-    PstbStabilityTag, PxfGroupDelaySample, PxfPayload, RealEventPoint, RealEventTrace,
-    ResultPayload, RootSetEvidenceDocument, SParameterPayload, SensitivityElementTag,
-    SensitivityEntry, SensitivityPayload, SpectrumCertificateDocument, StabilityPayload,
-    TransferFunctionPayload, TransientPayload, TwoPortNoiseEntry,
+    PortNoiseCovarianceNormalization, PortNoisePayload, PssPayload, PxfGroupDelaySample,
+    PxfPayload, RealEventPoint, RealEventTrace, ResultPayload, RootSetEvidenceDocument,
+    SParameterPayload, SensitivityElementTag, SensitivityEntry, SensitivityPayload,
+    SpectrumCertificateDocument, StabilityPayload, TransferFunctionPayload, TransientPayload,
+    TwoPortNoiseEntry,
 };
 
 use crate::abort_signal::{AbortSignal, NoAbort};
@@ -700,13 +700,18 @@ impl AnalysisResultDocument {
                 Some((false, &[AnalysisKind::Pss, AnalysisKind::HarmonicBalance]))
             }
             // A loop gain is measured at the operating point, around a
-            // transient state (`ACTIMES=`), or around the harmonic-balance
-            // steady state `FROM=HB` names, which is then its parent.
-            AnalysisResultKind::Stability => {
-                Some((false, &[AnalysisKind::Tran, AnalysisKind::HarmonicBalance]))
-            }
-            // Only a shooting `.PSS` retains a monodromy matrix, so a stability
-            // spectrum can name no other parent.
+            // transient state (`ACTIMES=`), or around the harmonic-balance or
+            // shooting steady state `FROM=HB` or `FROM=PSS` names, which is
+            // then its parent.
+            AnalysisResultKind::Stability => Some((
+                false,
+                &[
+                    AnalysisKind::Tran,
+                    AnalysisKind::HarmonicBalance,
+                    AnalysisKind::Pss,
+                ],
+            )),
+            // A `.PSTB` measures around the shooting `.PSS` before it.
             AnalysisResultKind::Pstb => Some((false, &[AnalysisKind::Pss])),
             AnalysisResultKind::Envelope => Some((false, &[AnalysisKind::HarmonicBalance])),
             // The every-source `.PXF` reads only a harmonic-balance steady

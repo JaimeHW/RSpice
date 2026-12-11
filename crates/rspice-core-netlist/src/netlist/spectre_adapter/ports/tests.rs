@@ -297,7 +297,7 @@ fn an_iprobe_is_a_zero_volt_source_a_loop_gain_breaks_at() {
         ("pss1 pss fund=1M", ".PSS FUND=1e6"),
         (
             "ps1 pstb start=1 stop=1e5 dec=5 probe=IPRB0",
-            ".STB DEC 5 1 1e5 PROBE=VIPRB0 FROM=PSS LOOPGAIN=TRANSMISSION",
+            ".PSTB DEC 5 1 1e5 PROBE=VIPRB0 LOOPGAIN=TRANSMISSION",
         ),
     ]);
 }

@@ -95,11 +95,11 @@ analysis runs a DC operating point.
 | `.DISTO` | Harmonic or two-tone distortion |
 | `.TF`, `.PZ`, `.SENS` | Transfer function, pole-zero, and DC or AC sensitivity |
 | `.SP` | S-parameters over ports declared by `portnum=` source annotations or named on the card; `DONOISE` adds port noise |
-| `.STB` | Loop stability |
+| `.STB` | Loop stability; `FROM=PSS` or `FROM=HB` measures it around a periodic steady state, switching converters included |
 | `.DCMATCH` | DC mismatch |
 | `.PSS`, `.HB` | Periodic carriers: shooting steady state and harmonic balance |
 | `.PAC`, `.PXF`, `.PNOISE` | Periodic AC, transfer function and noise around the nearest preceding `.PSS` or `.HB`; `FROM=` pins the family |
-| `.PSTB` | Periodic stability around the nearest preceding `.PSS` |
+| `.PSTB` | Loop gain, crossover and margins at a probe around the nearest preceding `.PSS`, as `.STB FROM=PSS` measures them |
 | `.PSP`, `.HBSP` | Periodic S-parameters between every port at every sideband, around the nearest preceding `.PSS` for `.PSP` and `.HB` for `.HBSP`; `DONOISE=YES` adds the noise waves, and `NOISEIN=` with `NOISEOUT=` the noise parameters |
 | `.ENVELOPE` | Envelope following from the nearest preceding `.HB` |
 | `.QPSS` | Quasi-periodic steady state |
@@ -413,10 +413,9 @@ coordinate-set manifest below carries missingness for them.
 | `.PAC` | Complex node and branch columns per retained sideband (`V(out):sb0`), scaled by `PACMAG`, over the offset frequency, then the fundamental and each sideband's frequency in Hz; `INCLUDEDC=NO` omits sideband zero |
 | `.PXF` | Complex transfer columns `<signal>:sb<in>->sb<out>` over the offset frequency |
 | `.PNOISE` | Real densities over the offset frequency: `output_noise` (V²/Hz) and each source's `contribution:<label>` around a driven carrier; `phase_noise` (dBc/Hz) and the `output_noise` (V²/Hz) it puts on the probe around an autonomous one |
-| `.PSTB` | One row per Floquet mode: multiplier magnitude and phase, stability margin, damping, frequency and probe participation |
 | `.ENVELOPE` | The continued slow-time trajectory, shaped like a transient table |
 | `.PSP`, `.HBSP`, `.QPSS`, `.QPAC`, `.QPXF`, `.QPNOISE` | The primary result series; selecting an unavailable sample fails, and JSON keeps the full evidence |
-| `.STB` | Complex `loopgain`, `loopgain_mag_db`, `loopgain_phase_deg` and the `stb:` evidence columns |
+| `.STB`, `.PSTB` | Complex `loopgain`, `loopgain_mag_db`, `loopgain_phase_deg` and the `stb:` evidence columns |
 | `.TF` | Gain, input impedance, output impedance |
 | `.PZ`, `--pz-input` | `pole(i)`/`zero(i)` complex columns, `dc_gain`, `high_frequency_gain` and the `pz:` evidence columns |
 | `.SENS`, `--sens-output` | `dV/d(param)` columns: one point for DC, a series over frequency for AC |

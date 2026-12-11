@@ -812,12 +812,12 @@ pub(crate) fn run_directive(
         }
         AnalysisCommand::Pstb(card) => {
             let (upstream_id, upstream) = upstream_card(analysis, peers)?;
-            // Only a shooting `.PSS` retains a monodromy matrix, and the plan
-            // refuses a `.PSTB` bound to anything else, so there is one arm
-            // here rather than the two `.PAC` and `.PXF` carry.
+            // The plan binds a `.PSTB` to the shooting `.PSS` before it
+            // alone, so there is one arm here rather than the two `.PAC` and
+            // `.PXF` carry.
             let AnalysisCommand::Pss(pss) = upstream else {
                 return Err(DirectiveFailure::ResultDocument(format!(
-                    "the canonical plan bound {id} to {upstream_id}, which retains no monodromy matrix"
+                    "the canonical plan bound {id} to {upstream_id}, which is not a shooting .PSS"
                 )));
             };
             let operating_point = engine.run_pss_operating_point_with_abort(
@@ -827,7 +827,7 @@ pub(crate) fn run_directive(
             )?;
             let result =
                 engine.run_pstb_card_from_pss_with_abort(netlist, card, &operating_point, abort)?;
-            AnalysisResultDocument::from_pstb(id, card, &result)
+            AnalysisResultDocument::from_periodic_stability(id, &result.result)
                 .map(|builder| builder.parent_analysis(upstream_id))
                 .map_err(map_result_document_error)
         }

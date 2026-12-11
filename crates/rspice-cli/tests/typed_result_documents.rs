@@ -396,26 +396,26 @@ fn coverage(kind: AnalysisResultKind) -> FamilyCoverage {
             series: Some(("V(OUT)/V1[sb=+0]", "dimensionless")),
             scalar: None,
         }),
-        // Floquet stability needs a loop probe to read the orbit at, and a
-        // probe is an inductor current: the shared divider has no inductor, so
-        // this family is driven against a series-RLC. The carrier is a
-        // shooting `.PSS` because a monodromy matrix exists nowhere else.
+        // A periodic loop gain needs a loop broken at a 0 V source around a
+        // driven orbit: a gain of -2 around R1 and C1, driven at 1 MHz.
         AnalysisResultKind::Pstb => FamilyCoverage::Document(FamilyRun {
             circuit: Some(
-                "* periodic stability coverage\n\
-                 VIN in 0 SIN(0 1 1meg)\n\
-                 R1 in a 50\n\
-                 L1 a out 10u\n\
-                 C1 out 0 1n\n",
+                "* periodic loop gain coverage\n\
+                 VIN drv 0 SIN(0 0.1 1meg)\n\
+                 R9 drv ctrl 10k\n\
+                 E1 eo 0 ctrl 0 -2\n\
+                 VPROBE eo x 0\n\
+                 R1 x ctrl 1k\n\
+                 C1 ctrl 0 1n\n",
             ),
             library: None,
             cards: ".PSS FUND=1meg HARMS=8 POINTS=64 TSTABPERIODS=2\n\
-                    .PSTB PROBE=L1 MAXHARM=4\n",
+                    .PSTB DEC 5 10k 10meg PROBE=VPROBE\n",
             flags: &[],
             artifact: "pstb-001",
             analysis_tag: "pstb-001",
-            series: Some(("multiplier_magnitude", "dimensionless")),
-            scalar: Some("max_multiplier_magnitude"),
+            series: Some(("loop_gain", "dimensionless")),
+            scalar: Some("phase_margin_degrees"),
         }),
         AnalysisResultKind::PNoise => FamilyCoverage::Document(FamilyRun {
             circuit: None,
@@ -805,7 +805,6 @@ fn report_families_publish_hdf5_tables_with_identity_and_match_csv() {
         AnalysisResultKind::PoleZero,
         AnalysisResultKind::Sensitivity,
         AnalysisResultKind::DcMatch,
-        AnalysisResultKind::Pstb,
     ] {
         let FamilyCoverage::Document(family) = coverage(kind) else {
             panic!("expected a document family");

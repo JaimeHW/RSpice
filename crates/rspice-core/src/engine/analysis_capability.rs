@@ -517,50 +517,11 @@ const fn pss_admissible_veriloga() -> CellSupport {
     }
 }
 
-const PSTB_VERILOGA_EVIDENCE: &[&str] = &[
-    "tests/veriloga/veriloga_hb.rs::pstb_reads_a_veriloga_capacitors_charge_from_its_period_map",
-    "tests/veriloga/veriloga_hb.rs::pstb_reads_a_veriloga_inductors_flux_from_its_period_map",
-    "tests/veriloga/veriloga_hb.rs::pstb_reads_an_idt_integrators_state_on_an_event_orbit",
-    "tests/veriloga/veriloga_hb.rs::pstb_reads_a_veriloga_oscillators_orbit_with_its_phase_multiplier",
-];
-
-/// PSTB reads the monodromy of the orbit PSS solves, so it takes the runtime
-/// modules PSS takes: on native shooting the charges the period map
-/// integrates, and on a driven orbit event shooting's coordinates, which
-/// carry each module's integrator states and retained variables. Where PSS
-/// refuses (an operator whose history no coordinate carries, a discrete
-/// state) there is no monodromy to read.
-const fn pstb_admissible_veriloga() -> CellSupport {
-    CellSupport::Restricted {
-        gate: InstanceGate::PssAdmissibleVerilogA,
-        token: PSS_VERILOGA_OPERATOR,
-        condition: "every Verilog-A module PSS admits, read through the monodromy of the orbit it solves: by native shooting, a module whose state is the charges it contributes, autonomous orbits included; on a driven orbit, by event shooting, every other module without laplace_*, absdelay, idtmod or zi_* whose events and the values they write come back every period, its ddt and idt states and real retained variables coordinates of the period map",
-        evidence: PSTB_VERILOGA_EVIDENCE,
-    }
-}
-
-const PSTB_GENERATED_EVIDENCE: &[&str] = &[
-    "tests/generated/generated_hb.rs::pstb_reads_a_generated_resistors_rl_as_its_native_twins",
-    "tests/generated/generated_hb.rs::pstb_reads_a_generated_diodes_junction_as_its_native_twins",
-];
-
-/// PSTB takes the generated compact models PSS takes, through the monodromy
-/// of the orbit shooting solves.
-const fn pstb_admissible_generated() -> CellSupport {
-    CellSupport::Restricted {
-        gate: InstanceGate::HbAdmissibleVerilogA,
-        token: PSS_VERILOGA_OPERATOR,
-        condition: "every generated compact model PSS admits, read through the monodromy of the orbit shooting solves: its charges are coordinates of the period map from the state the period starts at",
-        evidence: PSTB_GENERATED_EVIDENCE,
-    }
-}
-
 /// The native and XSPICE analog devices PSS and the analyses on its orbit
 /// take: what their declared periodic contracts admit, and on a driven orbit
 /// the voltage- and current-controlled switches native shooting does not
-/// carry, which event shooting solves, PAC, PXF and PNOISE linearize in the
-/// time domain, and PSTB reads through event shooting's monodromy, whose
-/// saltations move each change a circuit state dates with that state.
+/// carry, which event shooting solves and PAC, PXF, PNOISE and PSTB linearize
+/// in the time domain, PSTB with each switch edge moving with the loop.
 const fn event_carrier_contracts(analysis: CapabilityAnalysis) -> CellSupport {
     periodic_contracts(
         "analysis.periodic.device",
@@ -572,7 +533,7 @@ const fn event_carrier_contracts(analysis: CapabilityAnalysis) -> CellSupport {
                 "every instance whose declared periodic contracts admit it, and on an event shooting orbit voltage- and current-controlled switches whose controls carry no noise where they change, for driven noise from white sources, output-referred or sampled at a phase"
             }
             CapabilityAnalysis::Pstb => {
-                "every instance whose declared periodic contracts admit it, and on a driven orbit voltage- and current-controlled switches, read through the monodromy event shooting certifies over the coordinates the period remembers, switches whose controls a circuit state drives included"
+                "every instance whose declared periodic contracts admit it, and on a driven orbit voltage- and current-controlled switches, by event shooting, each switch edge moving with the loop the probe breaks"
             }
             _ => {
                 "every instance whose declared periodic contracts admit it, and on an event shooting orbit voltage- and current-controlled switches whose controls carry no small signal where they change"
@@ -765,26 +726,24 @@ pub const fn capability_cell(
             },
             F::VerilogARuntime if matches!(analysis, A::Hb) => hb_admissible_veriloga(),
             F::VerilogARuntime if matches!(analysis, A::Pss) => pss_admissible_veriloga(),
-            F::VerilogARuntime if matches!(analysis, A::Pac | A::Pxf) => {
+            F::VerilogARuntime if matches!(analysis, A::Pac | A::Pxf | A::Pstb) => {
                 carrier_admits_veriloga(false)
             }
             F::VerilogARuntime if matches!(analysis, A::Pnoise) => {
                 carrier_admits_veriloga_noise(false)
             }
-            F::VerilogARuntime if matches!(analysis, A::Pstb) => pstb_admissible_veriloga(),
             F::VerilogARuntime => CellSupport::Refused {
                 token: PERIODIC_VERILOGA,
                 reason: periodic_veriloga_reason(analysis, false),
             },
             F::VerilogAGenerated if matches!(analysis, A::Hb) => hb_admissible_generated(),
             F::VerilogAGenerated if matches!(analysis, A::Pss) => pss_admissible_generated(),
-            F::VerilogAGenerated if matches!(analysis, A::Pac | A::Pxf) => {
+            F::VerilogAGenerated if matches!(analysis, A::Pac | A::Pxf | A::Pstb) => {
                 carrier_admits_veriloga(true)
             }
             F::VerilogAGenerated if matches!(analysis, A::Pnoise) => {
                 carrier_admits_veriloga_noise(true)
             }
-            F::VerilogAGenerated if matches!(analysis, A::Pstb) => pstb_admissible_generated(),
             F::VerilogAGenerated => CellSupport::Refused {
                 token: PERIODIC_VERILOGA,
                 reason: periodic_veriloga_reason(analysis, true),

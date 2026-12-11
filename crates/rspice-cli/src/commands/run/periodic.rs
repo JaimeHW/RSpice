@@ -285,18 +285,17 @@ pub(super) fn run_psp_card(ctx: &RunContext<'_>, card: &PspCard) -> Result<(), C
 }
 
 /// Run one authored `.PSTB` card against the shooting carrier the plan bound
-/// it to.
-///
-/// There is no harmonic-balance branch here, and none is missing: a `.PSTB`
-/// reads a monodromy matrix, only a shooting `.PSS` retains one, and the plan
-/// refuses the card outright when no `.PSS` precedes it.
+/// it to: the loop gain at its probe, with its margins, published as a
+/// `.STB` sweep is.
 pub(super) fn run_pstb_card(ctx: &RunContext<'_>, card: &PstbCard) -> Result<(), CliError> {
     let artifact = ctx.resolve_periodic_analysis("pstb")?;
+    preflight_periodic_sweep(ctx, &card.sweep, "PSTB")?;
     let upstream = ctx.planned_upstream(artifact.analysis, "PSTB")?;
     if !ctx.quiet {
         crate::console::line(format_args!(
-            "Running PSTB analysis around {upstream}: loop probe {}",
-            card.probe_instance
+            "Running PSTB (periodic loop stability) analysis around {upstream}: {} to {} Hz, \
+             probe {}...",
+            card.sweep.start_freq, card.sweep.stop_freq, card.probe
         ))?;
     }
 
@@ -315,19 +314,7 @@ pub(super) fn run_pstb_card(ctx: &RunContext<'_>, card: &PstbCard) -> Result<(),
     }
     .map_err(|error| map_advanced_simulation_error(ctx, "PSTB", error))?;
     ensure_not_cancelled(ctx)?;
-
-    if !ctx.quiet {
-        crate::console::line(format_args!(
-            "✓ PSTB complete: {} Floquet modes at {}, {} unstable",
-            result.result.multipliers.len(),
-            result.probe_instance,
-            result.result.num_unstable
-        ))?;
-    }
-    let Some(path) = &artifact.path else {
-        return Ok(());
-    };
-    export_pstb(ctx, &artifact, path, upstream, card, &result)
+    super::frequency::publish_periodic_stb_result(ctx, &result, artifact, upstream)
 }
 
 /// Run one authored `.PNOISE` card against the carrier the plan bound it to.
@@ -800,90 +787,6 @@ fn export_pxf(
     if !ctx.quiet {
         crate::console::line(format_args!(
             "  PXF transfer exported to: {}",
-            path.display()
-        ))?;
-    }
-    Ok(())
-}
-
-/// Publish one Floquet spectrum over its mode-index axis.
-///
-/// Six real columns, one per curve the spectrum has: the multiplier's
-/// magnitude and phase, the margin it implies, the damping and natural
-/// frequency of the exponent behind it, and the loop probe's share of its mode
-/// shape. The complete spectrum is published.
-///
-/// RAW and HDF5 keep the independent coordinate as a mode index.
-fn export_pstb(
-    ctx: &RunContext<'_>,
-    artifact: &PeriodicArtifact,
-    path: &std::path::Path,
-    upstream: AnalysisInstanceId,
-    card: &PstbCard,
-    stability: &rspice_core::engine::PeriodicStabilityResult,
-) -> Result<(), CliError> {
-    let analysis_id = artifact.analysis;
-    let modes = &stability.result.multipliers;
-    let column = |name: &str, values: Vec<f64>| ExportColumn {
-        unit: None,
-        name: name.to_string(),
-        var_type: "stability".to_string(),
-        data: ColumnData::Real(values),
-    };
-    let table = ExportTable {
-        scale_unit: None,
-        analysis: "pstb".to_string(),
-        plot_name: "Floquet Stability".to_string(),
-        scale_name: "mode".to_string(),
-        scale_type: "index".to_string(),
-        logarithmic: false,
-        scale: (1..=modes.len()).map(|index| index as f64).collect(),
-        columns: vec![
-            column(
-                "multiplier_magnitude",
-                modes.iter().map(|mode| mode.magnitude()).collect(),
-            ),
-            column(
-                "multiplier_phase_deg",
-                modes.iter().map(|mode| mode.phase_degrees()).collect(),
-            ),
-            column(
-                "stability_margin_db",
-                modes
-                    .iter()
-                    .map(|mode| mode.stability_margin_db())
-                    .collect(),
-            ),
-            column(
-                "mode_damping",
-                modes.iter().map(|mode| mode.damping()).collect(),
-            ),
-            column(
-                "mode_frequency_hz",
-                modes.iter().map(|mode| mode.natural_frequency()).collect(),
-            ),
-            column(
-                "probe_mode_participation",
-                stability.probe_participation.clone(),
-            ),
-        ],
-    };
-    let schema = super::document::distinct_schema(table.columns.iter().map(|column| {
-        rspice_core::execution::signal_descriptor(
-            &column.name,
-            &column.name,
-            rspice_core::execution::SignalKind::Scalar,
-            rspice_core::execution::SignalValueType::Real,
-        )
-    }))?;
-
-    super::document::publish_table_result(ctx, path, analysis_id, schema, &table, || {
-        AnalysisResultDocument::from_pstb(analysis_id, card, stability)
-            .map(|builder| builder.parent_analysis(upstream))
-    })?;
-    if !ctx.quiet {
-        crate::console::line(format_args!(
-            "  PSTB spectrum exported to: {}",
             path.display()
         ))?;
     }

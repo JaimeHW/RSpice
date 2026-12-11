@@ -1003,8 +1003,8 @@ const PSTB_RESONATOR: &str = "PSTB card runner\n\
      c1 out 0 1n\n\
      .end\n";
 
-fn pstb_card(probe: &str) -> rspice_core::netlist::PstbCard {
-    rspice_core::netlist::PstbCard {
+fn pstb_card(probe: &str) -> rspice_core::engine::FloquetStabilityRequest {
+    rspice_core::engine::FloquetStabilityRequest {
         probe_instance: probe.to_owned(),
         max_harmonics: 4,
         stability_threshold: 1.0 + 1.0e-6,
@@ -1038,7 +1038,7 @@ fn an_authored_pstb_card_reproduces_the_spectrum_its_configuration_asks_for() {
     let card = pstb_card("L1");
 
     let stability = engine
-        .run_pstb_card_from_pss_with_abort(&netlist, &card, &carrier, &NoAbort)
+        .run_floquet_stability_from_pss_with_abort(&netlist, &card, &carrier, &NoAbort)
         .expect("the authored .PSTB card runs against its carrier");
 
     let oracle = rspice_core::analysis::pstb::PstbAnalyzer::new(
@@ -1107,7 +1107,7 @@ fn a_direct_pstb_probe_authenticates_its_retained_circuit_and_configuration() {
     // Keep the probe name and state shape while changing its actual circuit.
     let changed = Netlist::parse(&PSTB_RESONATOR.replace("r1 in a 50", "r1 in a 51")).unwrap();
     let error = engine
-        .run_pstb_card_from_pss_with_abort(&changed, &pstb_card("L1"), &carrier, &NoAbort)
+        .run_floquet_stability_from_pss_with_abort(&changed, &pstb_card("L1"), &carrier, &NoAbort)
         .unwrap_err();
     assert!(
         error.to_string().contains("semantic circuit identity"),
@@ -1118,7 +1118,7 @@ fn a_direct_pstb_probe_authenticates_its_retained_circuit_and_configuration() {
         ..Default::default()
     });
     let error = altered
-        .run_pstb_card_from_pss_with_abort(&netlist, &pstb_card("L1"), &carrier, &NoAbort)
+        .run_floquet_stability_from_pss_with_abort(&netlist, &pstb_card("L1"), &carrier, &NoAbort)
         .unwrap_err();
     assert!(error.to_string().contains("resolved simulation"), "{error}");
 }
@@ -1147,7 +1147,7 @@ fn the_basis_derived_probe_index_is_the_circuits_own_inductor_state_index() {
         .expect("the probe is an inductor");
 
     let stability = engine
-        .run_pstb_card_from_pss_with_abort(&netlist, &pstb_card("l1"), &carrier, &NoAbort)
+        .run_floquet_stability_from_pss_with_abort(&netlist, &pstb_card("l1"), &carrier, &NoAbort)
         .expect(".PSTB runs");
 
     assert_eq!(stability.probe_state_index, Some(from_circuit.state_index));
@@ -1178,7 +1178,7 @@ fn a_carrier_with_no_shooting_state_basis_refuses_the_probe() {
     assert!(legacy.shooting_state_basis().is_empty());
 
     let message = engine
-        .run_pstb_card_from_pss_with_abort(&netlist, &pstb_card("L1"), &legacy, &NoAbort)
+        .run_floquet_stability_from_pss_with_abort(&netlist, &pstb_card("L1"), &legacy, &NoAbort)
         .expect_err("an identityless carrier cannot name its own coordinates")
         .to_string();
     assert!(
@@ -1194,7 +1194,12 @@ fn a_pstb_probe_that_is_not_an_inductor_current_is_refused_by_name() {
     let carrier = pstb_carrier(&engine, &netlist);
 
     let missing = engine
-        .run_pstb_card_from_pss_with_abort(&netlist, &pstb_card("LNOPE"), &carrier, &NoAbort)
+        .run_floquet_stability_from_pss_with_abort(
+            &netlist,
+            &pstb_card("LNOPE"),
+            &carrier,
+            &NoAbort,
+        )
         .expect_err("a probe the deck does not author must be refused")
         .to_string();
     assert!(
@@ -1203,7 +1208,7 @@ fn a_pstb_probe_that_is_not_an_inductor_current_is_refused_by_name() {
     );
 
     let not_inductive = engine
-        .run_pstb_card_from_pss_with_abort(&netlist, &pstb_card("VIN"), &carrier, &NoAbort)
+        .run_floquet_stability_from_pss_with_abort(&netlist, &pstb_card("VIN"), &carrier, &NoAbort)
         .expect_err("a voltage source is branch-capable but carries no reactive state")
         .to_string();
     assert!(
@@ -1221,7 +1226,7 @@ fn an_authored_pstb_card_refuses_a_carrier_it_cannot_be_read_from() {
     let mut coarse = pstb_card("L1");
     coarse.max_harmonics = 1_000;
     let error = engine
-        .run_pstb_card_from_pss_with_abort(&netlist, &coarse, &carrier, &NoAbort)
+        .run_floquet_stability_from_pss_with_abort(&netlist, &coarse, &carrier, &NoAbort)
         .expect_err("a carrier that cannot represent the requested harmonics is refused")
         .to_string();
     assert!(
@@ -1233,7 +1238,7 @@ fn an_authored_pstb_card_refuses_a_carrier_it_cannot_be_read_from() {
     impossible.stability_threshold = 0.5;
     assert!(
         engine
-            .run_pstb_card_from_pss_with_abort(&netlist, &impossible, &carrier, &NoAbort)
+            .run_floquet_stability_from_pss_with_abort(&netlist, &impossible, &carrier, &NoAbort)
             .is_err(),
         "a boundary inside the unit circle would call a stable mode unstable"
     );
@@ -1245,7 +1250,7 @@ fn an_authored_pstb_card_honours_cancellation() {
     let engine = Engine::new(SimulationConfig::default());
     let carrier = pstb_carrier(&engine, &netlist);
     let error = engine
-        .run_pstb_card_from_pss_with_abort(
+        .run_floquet_stability_from_pss_with_abort(
             &netlist,
             &pstb_card("L1"),
             &carrier,
@@ -1288,7 +1293,12 @@ fn a_periodic_map_with_no_dynamic_state_cannot_reach_a_pstb_card() {
     assert!(driven.analysis().monodromy.is_empty());
     assert!(
         engine
-            .run_pstb_card_from_pss_with_abort(&stateless, &pstb_card("VIN"), &driven, &NoAbort)
+            .run_floquet_stability_from_pss_with_abort(
+                &stateless,
+                &pstb_card("VIN"),
+                &driven,
+                &NoAbort
+            )
             .is_err()
     );
     // A driven waveform fails the autonomous-source gate before the dynamic
@@ -1337,7 +1347,7 @@ fn a_periodic_map_with_no_dynamic_state_cannot_reach_a_pstb_card() {
     assert!(retained.shooting_state_basis().is_empty());
 
     let message = engine
-        .run_pstb_card_from_pss_with_abort(&netlist, &pstb_card("L1"), &retained, &NoAbort)
+        .run_floquet_stability_from_pss_with_abort(&netlist, &pstb_card("L1"), &retained, &NoAbort)
         .expect_err("a carrier with no coordinates cannot answer a probe")
         .to_string();
     assert!(

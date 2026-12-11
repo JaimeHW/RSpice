@@ -86,9 +86,9 @@ impl PstbRunConfig {
         Ok(())
     }
 
-    /// The authored `.PSTB` card this configuration states.
-    pub fn to_card(&self) -> rspice_core::netlist::PstbCard {
-        rspice_core::netlist::PstbCard {
+    /// The Floquet stability study this configuration states.
+    pub fn to_card(&self) -> rspice_core::engine::FloquetStabilityRequest {
+        rspice_core::engine::FloquetStabilityRequest {
             probe_instance: self.probe_instance.trim().to_owned(),
             max_harmonics: self.max_harmonics,
             stability_threshold: self.stability_threshold,

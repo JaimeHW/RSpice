@@ -528,8 +528,27 @@ fn parse_stb_command(
     line_num: usize,
     params: &ParamContext,
 ) -> Result<AnalysisCommand, ParseError> {
-    const CARD: AnalysisCard = AnalysisCard::Stb;
+    let (variation, points, start_freq, stop_freq) = parse_stb_sweep(stream, line_num, params)?;
+    let fields = parse_loop_fields(stream, line_num, AnalysisCard::Stb)?;
+    Ok(AnalysisCommand::Stb {
+        variation,
+        points,
+        start_freq,
+        stop_freq,
+        probe: fields.probe,
+        compute_nyquist: fields.compute_nyquist,
+        pair: fields.pair,
+        carrier: fields.carrier.unwrap_or_default(),
+        loop_gain: fields.loop_gain,
+    })
+}
 
+/// The `DEC|LIN|OCT np fstart fstop` sweep `.STB` and `.PSTB` open with.
+pub(super) fn parse_stb_sweep(
+    stream: &mut TokenStream,
+    line_num: usize,
+    params: &ParamContext,
+) -> Result<(FreqVariation, usize, Value, Value), ParseError> {
     let var_str = expect_ident(stream, line_num)?;
     let variation = match var_str.as_str() {
         "LIN" => FreqVariation::Lin,
@@ -545,7 +564,34 @@ fn parse_stb_command(
     let points = expect_value(stream, line_num, params)? as usize;
     let start_freq = expect_value(stream, line_num, params)?;
     let stop_freq = expect_value(stream, line_num, params)?;
+    Ok((variation, points, start_freq, stop_freq))
+}
 
+/// The loop a `.STB` or a `.PSTB` measures, as its keywords state it.
+pub(super) struct LoopFields {
+    /// The 0 V source standing in the loop.
+    pub(super) probe: String,
+    /// The second probe of a differential or common-mode pair.
+    pub(super) pair: Option<crate::netlist::StbProbePair>,
+    /// `NYQUIST=`, yes when absent.
+    pub(super) compute_nyquist: bool,
+    /// `FROM=`, which only `.STB` defines: a `.PSTB` always measures around
+    /// the `.PSS` before it.
+    pub(super) carrier: Option<crate::netlist::StbCarrier>,
+    /// `LOOPGAIN=`.
+    pub(super) loop_gain: crate::netlist::StbLoopGain,
+}
+
+/// Read the keywords after a `.STB` or `.PSTB` sweep: `PROBE=<v>|<v>
+/// [PROBE2=<v> LOOP=DM|CM] [NYQUIST=yes|no] [LOOPGAIN=RATIO|TRANSMISSION]`,
+/// and on `.STB` alone `FROM=HB|PSS` and the transient-state keywords the
+/// caller reads after it.
+pub(super) fn parse_loop_fields(
+    stream: &mut TokenStream,
+    line_num: usize,
+    card: AnalysisCard,
+) -> Result<LoopFields, ParseError> {
+    let stb = card == AnalysisCard::Stb;
     let mut probe: Option<String> = None;
     let mut second: Option<String> = None;
     let mut mode: Option<crate::netlist::StbLoopMode> = None;
@@ -554,27 +600,27 @@ fn parse_stb_command(
     let mut loop_gain: Option<crate::netlist::StbLoopGain> = None;
     loop {
         skip_commas(stream);
-        if at_card_end(stream) || at_small_signal_state_keyword(stream) {
+        if at_card_end(stream) || (stb && at_small_signal_state_keyword(stream)) {
             break;
         }
         if let Some(keyword) = take_keyword(stream) {
             match keyword.as_str() {
                 "PROBE" => bind_once(
                     &mut probe,
-                    card_name(stream, line_num, CARD, "PROBE")?.to_ascii_uppercase(),
-                    CARD,
+                    card_name(stream, line_num, card, "PROBE")?.to_ascii_uppercase(),
+                    card,
                     line_num,
                     "PROBE",
                 )?,
                 "PROBE2" => bind_once(
                     &mut second,
-                    card_name(stream, line_num, CARD, "PROBE2")?.to_ascii_uppercase(),
-                    CARD,
+                    card_name(stream, line_num, card, "PROBE2")?.to_ascii_uppercase(),
+                    card,
                     line_num,
                     "PROBE2",
                 )?,
                 "LOOP" => {
-                    let value = card_name(stream, line_num, CARD, "LOOP")?;
+                    let value = card_name(stream, line_num, card, "LOOP")?;
                     let loop_mode = match value.to_ascii_uppercase().as_str() {
                         "DM" => crate::netlist::StbLoopMode::Differential,
                         "CM" => crate::netlist::StbLoopMode::CommonMode,
@@ -582,29 +628,29 @@ fn parse_stb_command(
                             return Err(ParseError::Syntax {
                                 line: line_num,
                                 message: format!(
-                                    ".STB LOOP is DM or CM (the differential or the \
+                                    "{card} LOOP is DM or CM (the differential or the \
                                      common-mode loop), not {value}"
                                 ),
                             });
                         }
                     };
-                    bind_once(&mut mode, loop_mode, CARD, line_num, "LOOP")?;
+                    bind_once(&mut mode, loop_mode, card, line_num, "LOOP")?;
                 }
                 "NYQUIST" => bind_once(
                     &mut compute_nyquist,
-                    card_bool(stream, line_num, CARD, "NYQUIST")?,
-                    CARD,
+                    card_bool(stream, line_num, card, "NYQUIST")?,
+                    card,
                     line_num,
                     "NYQUIST",
                 )?,
-                "FROM" => {
-                    let value = card_name(stream, line_num, CARD, "FROM")?;
+                "FROM" if stb => {
+                    let value = card_name(stream, line_num, card, "FROM")?;
                     let source = match value.to_ascii_uppercase().as_str() {
                         "HB" => crate::netlist::StbCarrier::HarmonicBalance,
                         "PSS" => crate::netlist::StbCarrier::Shooting,
                         _ => {
                             return Err(card_error(
-                                CARD,
+                                card,
                                 line_num,
                                 AnalysisCardIssue::InvalidChoice {
                                     field: "FROM",
@@ -614,16 +660,16 @@ fn parse_stb_command(
                             ));
                         }
                     };
-                    bind_once(&mut carrier, source, CARD, line_num, "FROM")?;
+                    bind_once(&mut carrier, source, card, line_num, "FROM")?;
                 }
                 "LOOPGAIN" => {
-                    let value = card_name(stream, line_num, CARD, "LOOPGAIN")?;
+                    let value = card_name(stream, line_num, card, "LOOPGAIN")?;
                     let form = match value.to_ascii_uppercase().as_str() {
                         "RATIO" => crate::netlist::StbLoopGain::ReturnRatio,
                         "TRANSMISSION" => crate::netlist::StbLoopGain::Transmission,
                         _ => {
                             return Err(card_error(
-                                CARD,
+                                card,
                                 line_num,
                                 AnalysisCardIssue::InvalidChoice {
                                     field: "LOOPGAIN",
@@ -633,11 +679,11 @@ fn parse_stb_command(
                             ));
                         }
                     };
-                    bind_once(&mut loop_gain, form, CARD, line_num, "LOOPGAIN")?;
+                    bind_once(&mut loop_gain, form, card, line_num, "LOOPGAIN")?;
                 }
                 _ => {
                     return Err(card_error(
-                        CARD,
+                        card,
                         line_num,
                         AnalysisCardIssue::UnknownKeyword { keyword },
                     ));
@@ -647,13 +693,13 @@ fn parse_stb_command(
         }
         // The legacy positional form. It names the probe and nothing else, so
         // a second bare token is the same field authored twice.
-        let name = card_name(stream, line_num, CARD, "PROBE")?.to_ascii_uppercase();
-        bind_once(&mut probe, name, CARD, line_num, "PROBE")?;
+        let name = card_name(stream, line_num, card, "PROBE")?.to_ascii_uppercase();
+        bind_once(&mut probe, name, card, line_num, "PROBE")?;
     }
 
     let Some(probe) = probe else {
         return Err(card_error(
-            CARD,
+            card,
             line_num,
             AnalysisCardIssue::MissingField { field: "PROBE" },
         ));
@@ -667,22 +713,19 @@ fn parse_stb_command(
         (None, Some(_)) => {
             return Err(ParseError::Syntax {
                 line: line_num,
-                message: ".STB LOOP= measures a pair of probes; name the second with PROBE2="
-                    .to_owned(),
+                message: format!(
+                    "{card} LOOP= measures a pair of probes; name the second with PROBE2="
+                ),
             });
         }
         (None, None) => None,
     };
 
-    Ok(AnalysisCommand::Stb {
-        variation,
-        points,
-        start_freq,
-        stop_freq,
+    Ok(LoopFields {
         probe,
-        compute_nyquist: compute_nyquist.unwrap_or(true),
         pair,
-        carrier: carrier.unwrap_or_default(),
+        compute_nyquist: compute_nyquist.unwrap_or(true),
+        carrier,
         loop_gain: loop_gain.unwrap_or_default(),
     })
 }

@@ -790,16 +790,15 @@ impl DeckPlan {
                                 last_periodic,
                             )?)
                         }
-                        // `.PSTB` reads a monodromy matrix, and only a
-                        // shooting `.PSS` produces one. A deck whose nearest
-                        // carrier is `.HB` is refused here rather than bound
-                        // to a carrier that cannot answer the card -- the
-                        // mirror of `.ENVELOPE` below, which needs the `.HB`.
+                        // `.PSTB` is Spectre's pstb, the loop gain around
+                        // the shooting `.PSS` before it; `.STB FROM=HB`
+                        // measures it around an `.HB`. A deck with no `.PSS`
+                        // before the card is refused here -- the mirror of
+                        // `.ENVELOPE` below, which needs the `.HB`.
                         AnalysisCommand::Pstb(_) => AnalysisRequest::new(kind).with_upstream(
                             last_pss.ok_or(DeckPlanError::MissingUpstreamAnalysis {
                                 card: ".PSTB",
-                                required: "a preceding .PSS; a harmonic-balance carrier has no \
-                                           monodromy matrix",
+                                required: "a preceding .PSS",
                             })?,
                         ),
                         // A loop gain around a periodic steady state names the
@@ -2775,19 +2774,18 @@ mod tests {
                 ".PAC",
                 "a preceding .PSS or .HB",
             ),
-            // A harmonic-balance carrier retains no monodromy matrix, so a
-            // `.PSTB` cannot be bound to one. The card has no `FROM=` key to
-            // ask for it either, which makes this the only way to reach the
-            // refusal: author a deck whose only carrier is `.HB`.
+            // A `.PSTB` measures around a shooting `.PSS` alone, and the card
+            // has no `FROM=` key to ask for an `.HB`, so a deck whose only
+            // carrier is `.HB` is refused.
             (
-                ".hb 1g\n.pstb probe=l1\n",
+                ".hb 1g\n.pstb dec 10 1k 1meg probe=vprobe\n",
                 ".PSTB",
-                "a preceding .PSS; a harmonic-balance carrier has no monodromy matrix",
+                "a preceding .PSS",
             ),
             (
-                ".pstb probe=l1\n",
+                ".pstb dec 10 1k 1meg probe=vprobe\n",
                 ".PSTB",
-                "a preceding .PSS; a harmonic-balance carrier has no monodromy matrix",
+                "a preceding .PSS",
             ),
         ] {
             let netlist = crate::Netlist::parse(&format!("{PERIODIC_CIRCUIT}{cards}.end\n"))

@@ -34,12 +34,11 @@ use rspice_core::execution::result_document::{
     NoiseMechanismTag, NoisePayload, NoiseSourceIdentityDocument, NyquistSample,
     OperatingPointPayload, PNoiseBandwidth, PNoiseContribution, PNoiseContributor, PNoisePayload,
     PacPayload, PacSidebandDescriptor, PoleZeroPayload, PortDocument,
-    PortNoiseCovarianceNormalization, PortNoisePayload, PssPayload, PstbModeDocument, PstbPayload,
-    PstbStabilityTag, PxfGroupDelaySample, PxfPayload, ResultAxis, ResultAxisKind,
-    ResultDocumentError, ResultNamespaces, ResultPayload, ResultScalar, ResultSignal,
-    RootSetEvidenceDocument, SParameterPayload, ScalarValue, SensitivityElementTag,
-    SensitivityEntry, SensitivityPayload, SeriesAvailability, SeriesValues, StabilityPayload,
-    TransferFunctionPayload, TransientPayload,
+    PortNoiseCovarianceNormalization, PortNoisePayload, PssPayload, PxfGroupDelaySample,
+    PxfPayload, ResultAxis, ResultAxisKind, ResultDocumentError, ResultNamespaces, ResultPayload,
+    ResultScalar, ResultSignal, RootSetEvidenceDocument, SParameterPayload, ScalarValue,
+    SensitivityElementTag, SensitivityEntry, SensitivityPayload, SeriesAvailability, SeriesValues,
+    StabilityPayload, TransferFunctionPayload, TransientPayload,
 };
 use rspice_core::execution::{
     AnalysisInstanceId, AnalysisKind, AnalysisRequest, DeckPlan, SignalDescriptor, SignalKind,
@@ -702,35 +701,22 @@ fn document(family: usize, shape: &Shape) -> AnalysisResultDocument {
         19 => (
             AnalysisKind::Pstb,
             Some(analysis_id(AnalysisKind::Pss)),
-            ResultAxisKind::Index,
+            ResultAxisKind::Frequency,
             axis_values.clone(),
-            ResultPayload::Pstb(PstbPayload {
-                period: 1e-9,
-                fundamental_frequency: 1e9,
-                probe_instance: "l1".to_owned(),
-                probe_state_index: Some(0),
-                probe_state_projection: vec![(0, 1.0)],
-                stability_threshold: 1.0 + 1e-6,
-                detect_subharmonics: true,
-                floquet_evidence: FloquetEvidenceDocument::NotComputed,
-                floquet_orbit_kind: FloquetOrbitTag::Driven,
-                trivial_multiplier_index: None,
-                stability_classification: PstbStabilityTag::Stable,
-                modes: shape
-                    .complex_vector()
-                    .into_iter()
-                    .map(|multiplier| PstbModeDocument {
-                        multiplier,
-                        exponent: ComplexSample::new(-1.0, 0.5),
-                        probe_participation: 0.25,
-                        is_unstable: false,
-                        is_trivial: false,
-                        subharmonic_order: Some(2),
+            ResultPayload::Pstb(StabilityPayload {
+                circuit_poles: Default::default(),
+                success: true,
+                warnings: Vec::new(),
+                nyquist: shape
+                    .magnitudes
+                    .iter()
+                    .enumerate()
+                    .map(|(index, value)| NyquistSample {
+                        frequency: index as f64 + 1.0,
+                        real: *value,
+                        imaginary: -*value,
                     })
                     .collect(),
-                num_unstable: 0,
-                subharmonics: vec![2],
-                iterations: 3,
             }),
         ),
         20 => (

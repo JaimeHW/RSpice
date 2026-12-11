@@ -1,21 +1,20 @@
-//! Authored `.PSTB` runs: Floquet stability of a retained periodic orbit,
-//! read at one loop probe.
+//! Authored `.PSTB` runs, and the Floquet stability study the Studio still
+//! reads at one loop probe.
 //!
-//! An orbit event shooting solved carries the whole solution as its
-//! coordinates, and a generated model's coordinates on native shooting may
-//! include a node its own branches tie to another; the spectrum is read
-//! over the coordinates the period remembers, the probe's first.
+//! A `.PSTB` is Spectre's pstb: the loop gain at a 0 V source around a
+//! retained shooting `.PSS`, with its crossover and margins. It measures what
+//! `.STB FROM=PSS` measures, so
+//! [`run_pstb_card_from_pss_with_abort`](Engine::run_pstb_card_from_pss_with_abort)
+//! runs it as that card.
 //!
-//! There is no harmonic-balance sibling to the entry below.
-//! [`PssAnalysisResult::monodromy`](super::PssAnalysisResult) is the only
-//! monodromy matrix the engine produces; [`HbOperatingPoint`](super::
-//! HbOperatingPoint) carries a converged spectrum and no state-transition map
-//! at all, so a `.PSTB` bound to a harmonic-balance carrier is refused where
-//! the deck is planned rather than given a second entry point that cannot
-//! answer it.
-//!
-//! The retained circuit and configuration are authenticated before resolving
-//! a probe against the carrier's own
+//! [`run_floquet_stability_from_pss_with_abort`](Engine::run_floquet_stability_from_pss_with_abort)
+//! is the Studio's Floquet study: the spectrum of the retained monodromy,
+//! read at an inductor. An orbit event shooting solved carries the whole
+//! solution as its coordinates, and a generated model's coordinates on native
+//! shooting may include a node its own branches tie to another; the spectrum
+//! is read over the coordinates the period remembers, the probe's first. The
+//! retained circuit and configuration are authenticated before resolving a
+//! probe against the carrier's own
 //! [`shooting_state_basis`](super::PssOperatingPoint::shooting_state_basis).
 //! A dependent winding current is projected through the same graph reduction
 //! that defined that basis, so its participation uses the physical current.
@@ -23,11 +22,28 @@
 use crate::abort_signal::AbortSignal;
 use crate::analysis::FloquetOrbitKind;
 use crate::analysis::pstb::{PstbAnalyzer, PstbConfig, PstbResult};
+use crate::analysis::stb::StbConfig;
 use crate::circuit::CircuitData;
 use crate::netlist::{ElementKind, Netlist, PstbCard};
 use crate::{SimulationError, Value};
 
-use super::{Engine, PssOperatingPoint};
+use super::{Engine, PssOperatingPoint, StbAnalysisResult};
+
+/// The Studio's Floquet stability study at one loop probe: what to read the
+/// retained monodromy's spectrum at, and the boundary it is judged under.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FloquetStabilityRequest {
+    /// Instance name of the inductor whose branch current breaks the loop.
+    pub probe_instance: String,
+    /// Harmonics of the carrier orbit the study is stated over; a retained
+    /// orbit below this capacity is refused rather than read aliased.
+    pub max_harmonics: usize,
+    /// Outer magnitude boundary above which a multiplier is called unstable,
+    /// at least one.
+    pub stability_threshold: Value,
+    /// Report modes sitting near a root of unity as subharmonic orders.
+    pub detect_subharmonics: bool,
+}
 
 /// One authored `.PSTB` run: the qualified Floquet spectrum plus the probe
 /// identity it was measured at.
@@ -56,22 +72,33 @@ pub struct PeriodicStabilityResult {
 
 impl Engine {
     /// Run one authored `.PSTB` card against a retained shooting-`.PSS`
-    /// carrier.
+    /// carrier: the loop gain at its probe, with its crossover and margins,
+    /// measured as `.STB FROM=PSS` measures it.
+    pub fn run_pstb_card_from_pss_with_abort(
+        &self,
+        netlist: &Netlist,
+        card: &PstbCard,
+        operating_point: &PssOperatingPoint,
+        abort: &dyn AbortSignal,
+    ) -> Result<StbAnalysisResult, SimulationError> {
+        let config = StbConfig::try_from(&card.as_stb())
+            .map_err(|error| SimulationError::Circuit(format!("invalid .PSTB card: {error}")))?;
+        self.run_stb_from_pss_with_abort(netlist, config, operating_point, abort)
+    }
+
+    /// Read the Floquet spectrum of a retained shooting-`.PSS` carrier at one
+    /// loop probe.
     ///
-    /// The carrier supplies the period and the monodromy matrix; the card
+    /// The carrier supplies the period and the monodromy matrix; the request
     /// supplies the loop probe and the classification boundary the spectrum
     /// is judged under. Every invariant the result
     /// publishes is established by
     /// [`PstbAnalyzer`](crate::analysis::pstb::PstbAnalyzer) before it is
     /// returned, so a caller has nothing left to re-derive.
-    ///
-    /// There is deliberately no `..._from_hb_with_abort` sibling: a
-    /// harmonic-balance operating point has no monodromy matrix, and the plan
-    /// refuses a `.PSTB` that names one.
-    pub fn run_pstb_card_from_pss_with_abort(
+    pub fn run_floquet_stability_from_pss_with_abort(
         &self,
         netlist: &Netlist,
-        card: &PstbCard,
+        card: &FloquetStabilityRequest,
         operating_point: &PssOperatingPoint,
         abort: &dyn AbortSignal,
     ) -> Result<PeriodicStabilityResult, SimulationError> {
@@ -520,7 +547,7 @@ struct ResolvedPstbProbe {
     projection: Vec<(usize, Value)>,
 }
 
-fn validate_card(card: &PstbCard) -> Result<(), SimulationError> {
+fn validate_card(card: &FloquetStabilityRequest) -> Result<(), SimulationError> {
     if card.probe_instance.trim().is_empty() {
         return Err(SimulationError::Circuit(
             "PSTB requires a loop-probe instance name".to_owned(),

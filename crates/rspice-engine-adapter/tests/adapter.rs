@@ -525,17 +525,16 @@ fn family_expectation(kind: AnalysisResultKind) -> FamilyExpectation {
                    .hb 1meg harms=8 source1=vlo\n\
                    .hbsp lin 2 10k 100k maxsideband=1 from=hb\n.end\n",
         },
-        // A loop probe is an inductor current, so this family needs a deck
-        // with an inductor, and its carrier must be a shooting `.PSS`.
+        // A loop broken at a 0 V source around a driven shooting `.PSS`.
         AnalysisResultKind::Pstb => FamilyExpectation::Runs {
             request_kind: "pstb",
             analysis_tag: "pstb-001",
             declared: DeclaredStatus::Mapped,
             library: None,
-            deck: "rf periodic stability\nVIN in 0 SIN(0 1 1meg)\nR1 in a 50\n\
-                   L1 a out 10u\nC1 out 0 1n\n\
+            deck: "rf periodic loop\nVIN drv 0 SIN(0 0.1 1meg)\nR9 drv ctrl 10k\n\
+                   E1 eo 0 ctrl 0 -2\nVPROBE eo x 0\nR1 x ctrl 1k\nC1 ctrl 0 1n\n\
                    .pss fund=1meg harms=8 points=64 tstabperiods=2\n\
-                   .pstb probe=L1 maxharm=4\n.end\n",
+                   .pstb dec 5 10k 10meg probe=VPROBE\n.end\n",
         },
         AnalysisResultKind::Envelope => FamilyExpectation::Runs {
             request_kind: "envelope",

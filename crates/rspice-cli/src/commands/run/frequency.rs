@@ -1225,7 +1225,7 @@ pub(super) fn run_stb(
             path,
             analysis: Some(artifact.analysis),
         });
-        return publish_stb_result(ctx, &stb, || output, Some(upstream));
+        return publish_stb_result(ctx, &stb, StbFamily::STB, || output, Some(upstream));
     }
 
     if !ctx.quiet {
@@ -1246,7 +1246,55 @@ pub(super) fn finish_stb_result(
     ctx: &RunContext<'_>,
     stb: &rspice_core::engine::StbAnalysisResult,
 ) -> Result<(), CliError> {
-    publish_stb_result(ctx, stb, || ctx.resolve_output("stb"), None)
+    publish_stb_result(ctx, stb, StbFamily::STB, || ctx.resolve_output("stb"), None)
+}
+
+/// Report a `.PSTB` loop-gain sweep and publish it where the plan resolved
+/// the card's artifact, measured around `upstream`.
+pub(super) fn publish_periodic_stb_result(
+    ctx: &RunContext<'_>,
+    stb: &rspice_core::engine::StbAnalysisResult,
+    artifact: super::context::PeriodicArtifact,
+    upstream: rspice_core::execution::AnalysisInstanceId,
+) -> Result<(), CliError> {
+    let output = artifact.path.map(|path| super::context::ResolvedOutput {
+        path,
+        analysis: Some(artifact.analysis),
+    });
+    publish_stb_result(ctx, stb, StbFamily::PSTB, || output, Some(upstream))
+}
+
+/// The card a loop-gain sweep was authored as: `.STB` or `.PSTB`, which
+/// report and publish the same sweep under their own names.
+struct StbFamily {
+    /// The name the console reports the sweep under.
+    label: &'static str,
+    /// The artifact's analysis tag.
+    tag: &'static str,
+    /// The flat table's plot name.
+    plot: &'static str,
+    document: fn(
+        rspice_core::execution::AnalysisInstanceId,
+        &rspice_core::analysis::stb::StbResult,
+    ) -> Result<
+        rspice_core::execution::AnalysisResultDocumentBuilder,
+        rspice_core::execution::ResultDocumentError,
+    >,
+}
+
+impl StbFamily {
+    const STB: Self = Self {
+        label: "STB",
+        tag: "stb",
+        plot: "STB Loop Gain",
+        document: rspice_core::execution::AnalysisResultDocument::from_stability,
+    };
+    const PSTB: Self = Self {
+        label: "PSTB",
+        tag: "pstb",
+        plot: "PSTB Loop Gain",
+        document: rspice_core::execution::AnalysisResultDocument::from_periodic_stability,
+    };
 }
 
 /// Report a loop-gain sweep and publish it where `output` resolves, with
@@ -1254,6 +1302,7 @@ pub(super) fn finish_stb_result(
 fn publish_stb_result(
     ctx: &RunContext<'_>,
     stb: &rspice_core::engine::StbAnalysisResult,
+    family: StbFamily,
     output: impl FnOnce() -> Option<super::context::ResolvedOutput>,
     parent: Option<rspice_core::execution::AnalysisInstanceId>,
 ) -> Result<(), CliError> {
@@ -1265,7 +1314,7 @@ fn publish_stb_result(
                         "loop gain is non-finite at {freq:e} Hz; the solution is not \
                          physical. Use --allow-nonfinite to export anyway."
                     ),
-                    analysis: Some("STB".to_string()),
+                    analysis: Some(family.label.to_string()),
                 });
             }
         }
@@ -1274,7 +1323,8 @@ fn publish_stb_result(
     let margins = &stb.result.margins;
     if !ctx.quiet {
         crate::console::line(format_args!(
-            "STB Analysis: {} frequency points, probe {}",
+            "{} Analysis: {} frequency points, probe {}",
+            family.label,
             stb.frequencies.len(),
             stb.probe_name
         ))?;
@@ -1315,13 +1365,13 @@ fn publish_stb_result(
     }
 
     if let Some(output) = output() {
-        let analysis_id = output.analysis("stb")?;
+        let analysis_id = output.analysis(family.tag)?;
         use super::export::{ColumnData, ExportColumn, ExportTable};
 
         let mut table = ExportTable {
             scale_unit: Some("Hz".into()),
-            analysis: "stb".to_string(),
-            plot_name: "STB Loop Gain".to_string(),
+            analysis: family.tag.to_string(),
+            plot_name: family.plot.to_string(),
             scale_name: "frequency".to_string(),
             scale_type: "frequency".to_string(),
             logarithmic: false,
@@ -1378,11 +1428,7 @@ fn publish_stb_result(
             analysis_id,
             schema,
             || {
-                rspice_core::execution::AnalysisResultDocument::from_stability(
-                    analysis_id,
-                    &stb.result,
-                )
-                .map(|builder| match parent {
+                (family.document)(analysis_id, &stb.result).map(|builder| match parent {
                     Some(parent) => builder.parent_analysis(parent),
                     None => builder,
                 })

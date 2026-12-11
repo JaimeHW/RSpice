@@ -95,6 +95,24 @@ fn answers(netlist: &Netlist) -> Vec<(String, Vec<Complex64>)> {
                     .collect();
                 answers.push((format!(".STB {carrier:?}"), values));
             }
+            // `.PSTB` answers what `.STB FROM=PSS` answers.
+            AnalysisCommand::Pstb(card) => {
+                let run = engine
+                    .run_pstb_card_from_pss_with_abort(
+                        netlist,
+                        card,
+                        shooting.as_ref().expect("a pss precedes the loop gain"),
+                        &NoAbort,
+                    )
+                    .expect(".PSTB runs");
+                let values = run
+                    .frequencies
+                    .iter()
+                    .map(|&frequency| real(frequency))
+                    .chain(run.loop_gains.iter().copied())
+                    .collect();
+                answers.push((format!(".STB {:?}", StbCarrier::Shooting), values));
+            }
             AnalysisCommand::Hb(card) => {
                 let config = HbConfig::from_hb_card(card, &netlist.options).expect("hb configures");
                 harmonic_balance = Some(
