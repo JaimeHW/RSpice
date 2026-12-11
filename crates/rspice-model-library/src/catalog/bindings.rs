@@ -41,12 +41,13 @@ impl ModelCatalog {
 }
 
 /// The corners a test making `choices` reads `library` under: with no
-/// choice for it, the first section the file declares; with a choice, the
-/// sections it names, or none, which reads no section.
+/// choice for it, the file's typical section, as adding the file chooses
+/// it; with a choice, the sections it names, or none, which reads no
+/// section.
 #[must_use]
 pub fn corners_read(library: &ModelLibrary, choices: &[ModelFileChoice]) -> Vec<Option<String>> {
     match model_file_choice(choices, &library.name) {
-        None => vec![library.first_section()],
+        None => vec![library.typical_section()],
         Some(choice) if choice.sections.is_empty() => vec![None],
         Some(choice) => choice.sections.iter().cloned().map(Some).collect(),
     }

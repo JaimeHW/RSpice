@@ -195,7 +195,7 @@ fn card_of<'a>(
     }
     // The sections holding it, the one a test naming none of the file's
     // reads first.
-    let first = library.first_section();
+    let first = library.typical_section();
     let mut holding = library
         .section_models
         .iter()

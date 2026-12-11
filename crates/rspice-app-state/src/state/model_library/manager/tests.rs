@@ -659,8 +659,7 @@ fn the_nominal_point_reads_the_section_its_row_gives_it_first() {
         .load_library_file(&path, None)
         .expect("load sectioned model library");
 
-    // A test that says nothing of the file reads the first section it
-    // declares.
+    // A test that says nothing of the file reads its typical section.
     let tt_plan = manager
         .seal_execution_sources_for_plan(&[], &RunSetState::default())
         .expect("seal the file")
@@ -1531,7 +1530,7 @@ fn complete_project_revision_publishes_sections_and_executes_selected_corner() {
         panic!("complete revision must be project-owned")
     };
     assert_eq!(revision, ObjectRevision::INITIAL);
-    assert_eq!(created.after.first_section().as_deref(), Some("TT"));
+    assert_eq!(created.after.typical_section().as_deref(), Some("TT"));
     assert_eq!(created.after.corners.len(), 1);
     let metadata = &created.after.model_definition_metadata["owned_nch"];
     assert_eq!(metadata.sections[0].model_files.len(), 1);

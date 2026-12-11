@@ -4,8 +4,9 @@
 //! ([`crate::ModelCatalog`]); the order is the lookup order
 //! ([`crate::lookup`]). Every file serves every test. A test stores only its
 //! choices on the list: whether it reads a file, and which of the file's
-//! sections it reads. A file a test holds no choice for is read under the
-//! first section it declares.
+//! sections it reads. A file a test holds no choice for is read under its
+//! typical section, as adding the file chooses it for every test; a file
+//! with none is read under no section, and a run asks for one.
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;

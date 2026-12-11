@@ -27,6 +27,10 @@ use rspice_vocabulary::product::{ContentDigest, ModelSourceId, ObjectRevision};
 /// across a layer for it.
 pub const SEALED_MODEL_SOURCE_MARKER: &str = "* RSpice sealed model source: ";
 
+/// The names a file's typical section goes by, the one preferred first: the
+/// section adding a file chooses for every test.
+pub const TYPICAL_SECTIONS: [&str; 4] = ["typical", "tt", "tm", "nom"];
+
 /// The sealed model sources one deck's own comments name.
 pub fn sealed_model_sources(deck: &str) -> Vec<String> {
     deck.lines()
@@ -524,25 +528,18 @@ impl ModelLibrary {
         names
     }
 
-    /// The section a test that says nothing of the file reads: the first
-    /// the file declares, or `None` for a file of no sections.
+    /// The section a test that says nothing of the file reads, as adding
+    /// the file chooses it: the one named `typical`, `tt`, `tm` or `nom`, in
+    /// that order, spelled as the file spells it. `None` where the file has
+    /// none of them, and then a run asks for a section to be chosen.
     #[must_use]
-    pub fn first_section(&self) -> Option<String> {
-        let held = |name: &str| {
+    pub fn typical_section(&self) -> Option<String> {
+        TYPICAL_SECTIONS.iter().find_map(|typical| {
             self.corners
                 .keys()
-                .any(|corner| corner.eq_ignore_ascii_case(name))
-        };
-        self.declared_sections
-            .iter()
-            .find(|section| held(section))
-            .cloned()
-            .or_else(|| {
-                self.corners
-                    .keys()
-                    .min_by_key(|corner| corner.to_ascii_lowercase())
-                    .cloned()
-            })
+                .find(|corner| corner.eq_ignore_ascii_case(typical))
+                .cloned()
+        })
     }
 
     /// The definitions a test reading the sections `sections` of the file
