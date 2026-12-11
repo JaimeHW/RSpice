@@ -145,7 +145,8 @@ impl Mosfet {
         if matches!(self.level, 4 | 5) {
             // b1ld.c/b2ld.c use CONSTvt0, fixed at 27 C, for both the
             // body-diode equation and junction limiting.
-            VT_REFERENCE
+            self.physical_constants
+                .thermal_voltage(crate::constants::TEMP_REFERENCE)
         } else {
             self.vt.max(1e-12)
         }

@@ -27,15 +27,6 @@ struct Level2SurfaceShiftGeometry {
     xd: Value,
 }
 
-// MOS2 is a Berkeley/Xyce legacy model.  Xyce 7.10 intentionally retains
-// the historical device constants from N_DEV_Const.h rather than the modern
-// SI values used by the rest of the native device library.  Keep that
-// compatibility local to the canonical MOS2 equations.
-const XYCE_CHARGE: Value = 1.602_191_8e-19;
-const XYCE_BOLTZMANN: Value = 1.380_622_6e-23;
-const XYCE_K_OVER_Q: Value = XYCE_BOLTZMANN / XYCE_CHARGE;
-const PHYSICAL_K_OVER_Q: Value = crate::constants::K_BOLTZMANN / crate::constants::Q_ELECTRON;
-
 #[derive(Debug, Clone, Copy)]
 pub(in crate::device::mosfet::classic) struct Mos2Evaluation {
     pub(in crate::device::mosfet::classic) id: Value,
@@ -82,11 +73,6 @@ impl Level2BiasState {
 }
 
 impl Mosfet {
-    #[inline]
-    fn level2_xyce_thermal_voltage(&self) -> Value {
-        self.vt * (XYCE_K_OVER_Q / PHYSICAL_K_OVER_Q)
-    }
-
     /// The gate bias at or below which a level-2 channel without fast
     /// surface states carries no current. ngspice tests VBIN
     /// (mos2load.c:676) and so sends VBIN < VGS <= VON through the
@@ -1059,7 +1045,7 @@ impl Mosfet {
         };
         let dxndvb = 2.0 * dgdvbs * dsrgdb + gamasd * d2sdb2 + dgddb2 * sarg;
         let dxndvd = dgdvds * dsrgdb;
-        let vt = self.level2_xyce_thermal_voltage();
+        let vt = self.vt;
         let dodvbs = -factor + dgdvbs * sarg + gamasd * dsrgdb + vt * dxndvb;
         let dodvds = dgdvds * sarg + vt * dxndvd;
 
@@ -1183,10 +1169,11 @@ impl Mosfet {
             return None;
         }
 
-        let cfs = XYCE_CHARGE * self.mos2_fast_surface_state_density * 1.0e4;
+        let cfs =
+            self.physical_constants.electron_charge * self.mos2_fast_surface_state_density * 1.0e4;
         let cdonco = -(gamasd * dsrgdb + dgddvb * sarg) + factor;
         let xn = 1.0 + cfs / cox + cdonco;
-        let thermal_slope = self.level2_xyce_thermal_voltage() * xn;
+        let thermal_slope = self.vt * xn;
         if thermal_slope.is_finite() && thermal_slope > 0.0 {
             Some((thermal_slope, 1.0 / thermal_slope))
         } else {
@@ -1219,7 +1206,8 @@ impl Mosfet {
             return None;
         }
 
-        let cfs = XYCE_CHARGE * self.mos2_fast_surface_state_density * 1.0e4;
+        let cfs =
+            self.physical_constants.electron_charge * self.mos2_fast_surface_state_density * 1.0e4;
         // The shift's value takes the analytic body derivative of the
         // short-channel gamma, as the scalar evaluation and Xyce's cdonco
         // do, so the current it shifts is the scalar current to the bit.
@@ -1233,7 +1221,7 @@ impl Mosfet {
         );
         let cdonco = -(gamasd.value * dsrgdb + dgddvb * sarg.value) + factor;
         let xn = 1.0 + cfs / cox + cdonco;
-        let thermal_slope = self.level2_xyce_thermal_voltage() * xn;
+        let thermal_slope = self.vt * xn;
         if thermal_slope.is_finite() && thermal_slope > 0.0 {
             // Xyce's MOS2 load evaluates the fast-surface-state threshold
             // shift as part of the Newton Jacobian.  The scalar value above
@@ -1276,11 +1264,7 @@ impl Mosfet {
             let dxndvd = dgdvds * dsrgdb;
             let slope = Dual3 {
                 value: thermal_slope,
-                derivative: [
-                    0.0,
-                    self.level2_xyce_thermal_voltage() * dxndvd,
-                    self.level2_xyce_thermal_voltage() * dxndvb,
-                ],
+                derivative: [0.0, self.vt * dxndvd, self.vt * dxndvb],
             };
             Some((slope, 1.0 / slope))
         } else {
@@ -1323,12 +1307,7 @@ impl Mosfet {
         }
 
         let nsub_m3 = self.mos2_substrate_doping * 1.0e6;
-        // The Rust model's temperature-normalized substrate geometry is
-        // derived from the SI parameter set used by construction.  Keep that
-        // geometric depletion width on the physical charge constant; the
-        // legacy Xyce charge constant remains localized to the explicitly
-        // Xyce-defined surface-state charge path above.
-        let denom = crate::constants::Q_ELECTRON * nsub_m3;
+        let denom = self.physical_constants.electron_charge * nsub_m3;
         if denom <= 0.0 {
             0.0
         } else {

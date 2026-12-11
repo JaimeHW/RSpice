@@ -59,9 +59,11 @@ impl Mosfet {
         let mut von = vbin + gamma * sarg;
         let fast = self.mos2_fast_surface_state_density != 0.0 && oxide > 0.0;
         if fast {
-            let cfs = XYCE_CHARGE * self.mos2_fast_surface_state_density * 1e4;
+            let cfs = self.physical_constants.electron_charge
+                * self.mos2_fast_surface_state_density
+                * 1e4;
             let cdonco = -(gamma * dsrgdb + dgamma_db * sarg) + factor;
-            let shift = self.level2_xyce_thermal_voltage() * (1.0 + cfs / cox + cdonco);
+            let shift = self.vt * (1.0 + cfs / cox + cdonco);
             if shift.value.is_finite() && shift.value > 0.0 {
                 von = von + shift;
             }

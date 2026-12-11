@@ -194,6 +194,7 @@ impl Mosfet {
             junction_limited: false,
             native_xyce_transient_convergence: false,
             ngspice_dialect: true,
+            physical_constants: crate::constants::PhysicalConstants::CODATA_2018,
             xyce_initial_fix: false,
             voltage_limiting: true,
             level2_vbin_cutoff: true,
@@ -696,7 +697,6 @@ impl Mosfet {
         const EPS0: Value = 8.854_214_871e-12;
         const EPS_SI_REL: Value = 11.7;
         const EPS_OX_REL: Value = 3.9;
-        use crate::constants::Q_ELECTRON as Q_E;
         const N_I_CM3: Value = 1.45e10;
 
         if let Some(level) = params
@@ -939,7 +939,8 @@ impl Mosfet {
         } else {
             crate::constants::TEMP_REFERENCE
         };
-        let k_over_q = crate::constants::thermal_voltage(1.0);
+        let k_over_q = self.physical_constants.thermal_voltage_per_kelvin;
+        let q_e = self.physical_constants.electron_charge;
         let vtnom = k_over_q * tnom;
         let egfet1 = 1.16 - (7.02e-4 * tnom * tnom) / (tnom + 1108.0);
         let ni_cm3 = if matches!(self.level, 3 | 9) {
@@ -963,7 +964,7 @@ impl Mosfet {
                 }
             }
             if gamma_explicit.is_none() {
-                let gamma_derived = (2.0 * Q_E * EPS_SI_REL * EPS0 * nsub_m3).sqrt() / self.cox;
+                let gamma_derived = (2.0 * q_e * EPS_SI_REL * EPS0 * nsub_m3).sqrt() / self.cox;
                 if gamma_derived.is_finite() && gamma_derived >= 0.0 {
                     self.gamma = gamma_derived;
                 }
@@ -994,7 +995,7 @@ impl Mosfet {
                 .copied()
                 .filter(|v| v.is_finite())
                 .unwrap_or(0.0);
-            let vfb = wkfngs - surface_state_density * 1.0e4 * Q_E / self.cox;
+            let vfb = wkfngs - surface_state_density * 1.0e4 * q_e / self.cox;
             let derived_vto = vfb + p * (self.gamma * self.phi.sqrt() + self.phi);
             if derived_vto.is_finite() {
                 self.vto = derived_vto;
@@ -1279,7 +1280,7 @@ impl Mosfet {
     /// Call once, after model and instance parameters are applied.
     #[doc(hidden)]
     pub fn set_temperature(&mut self, temp_kelvin: Value, tnom_kelvin: Value) {
-        use crate::constants::{TEMP_REFERENCE, VT_REFERENCE, thermal_voltage};
+        use crate::constants::TEMP_REFERENCE;
 
         let temp = temp_kelvin;
         let tnom = tnom_kelvin;
@@ -1289,25 +1290,26 @@ impl Mosfet {
         self.linearization_cache_valid = false;
         self.forget_level2_bias_states();
 
-        // The engine's single SI k/q ratio, not a local quotient of the two
-        // rounded CODATA constants: those differ in the last bit, and a device
-        // that used its own spelling landed one ulp away from
+        // The dialect's k/q ratio, not a local quotient of the two rounded
+        // constants: those differ in the last bit, and a device that used its
+        // own spelling landed one ulp away from
         // [`crate::constants::VT_REFERENCE`] at the reference temperature.
-        let vt = thermal_voltage(temp);
+        let vt = self.physical_constants.thermal_voltage(temp);
         self.vt = vt;
         if self.legacy_bsim_model.is_some() {
             return;
         }
 
-        let vtnom = thermal_voltage(tnom);
+        let vtnom = self.physical_constants.thermal_voltage(tnom);
+        let vt_reference = self.physical_constants.thermal_voltage(TEMP_REFERENCE);
         let ratio = temp / tnom;
         let fact1 = tnom / TEMP_REFERENCE;
         let fact2 = temp / TEMP_REFERENCE;
         let egfet = 1.16 - (7.02e-4 * temp * temp) / (temp + 1108.0);
         let egfet1 = 1.16 - (7.02e-4 * tnom * tnom) / (tnom + 1108.0);
         // ngspice's CHARGE*arg terms, folded through k/q to stay in volts.
-        let arg = -egfet / (2.0 * vt) + 1.1150877 / (2.0 * VT_REFERENCE);
-        let arg1 = -egfet1 / (2.0 * vtnom) + 1.1150877 / (2.0 * VT_REFERENCE);
+        let arg = -egfet / (2.0 * vt) + 1.1150877 / (2.0 * vt_reference);
+        let arg1 = -egfet1 / (2.0 * vtnom) + 1.1150877 / (2.0 * vt_reference);
         let pbfact = -2.0 * vt * (1.5 * fact2.ln() + arg);
         let pbfact1 = -2.0 * vtnom * (1.5 * fact1.ln() + arg1);
         let ratio4 = ratio * ratio.sqrt();

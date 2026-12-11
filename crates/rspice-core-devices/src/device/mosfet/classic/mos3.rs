@@ -3,7 +3,6 @@ use super::{MosRegion, Mosfet};
 use crate::Value;
 
 const EPSSIL: Value = 11.7 * 8.854_214_871e-12;
-use crate::constants::Q_ELECTRON as CHARGE;
 
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Mos3State {
@@ -166,7 +165,7 @@ impl Mosfet {
         let mut dvodvb = 0.0;
         let fast_surface = self.mos3_fast_surface_state_density != 0.0 && oxide_cap > 0.0;
         if fast_surface {
-            let csonco = CHARGE
+            let csonco = self.physical_constants.electron_charge
                 * self.mos3_fast_surface_state_density
                 * 1.0e4
                 * effective_length
@@ -502,7 +501,7 @@ impl Mosfet {
             0.0
         } else {
             let nsub_m3 = self.mos2_substrate_doping * 1.0e6;
-            let denom = CHARGE * nsub_m3;
+            let denom = self.physical_constants.electron_charge * nsub_m3;
             if denom > 0.0 {
                 (EPSSIL + EPSSIL) / denom
             } else {

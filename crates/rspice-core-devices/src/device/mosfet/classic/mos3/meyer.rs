@@ -46,8 +46,12 @@ impl Mosfet {
         let vth = self.polarity() * vbi - eta * drain + qbonco;
         let mut von = vth;
         if self.mos3_fast_surface_state_density != 0.0 && oxide > 0.0 {
-            let csonco =
-                CHARGE * self.mos3_fast_surface_state_density * 1e4 * length * width / oxide;
+            let csonco = self.physical_constants.electron_charge
+                * self.mos3_fast_surface_state_density
+                * 1e4
+                * length
+                * width
+                / oxide;
             let cdonco = qbonco / (phibs + phibs).max_const(1e-18);
             von = vth + self.vt * (1.0 + csonco + cdonco);
         } else if gate.value <= von.value {

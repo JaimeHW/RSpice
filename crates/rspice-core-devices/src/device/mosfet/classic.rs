@@ -534,6 +534,10 @@ pub struct Mosfet {
     /// drain and bulk currents alone, not Xyce's branch-voltage step test,
     /// and its DEVfetlim and DEVpnjlim, not Xyce's DeviceSupport ones.
     ngspice_dialect: bool,
+    /// Boltzmann's constant and the electron charge of the simulator the
+    /// dialect follows: the thermal voltage, the NSUB preprocessing and the
+    /// fast-surface-state charge read them.
+    physical_constants: crate::constants::PhysicalConstants,
     /// Cut a level-2 channel without fast surface states off at VBIN, as
     /// ngspice does (the ngspice dialect), not at VON as QSPICE, LTspice and
     /// Xyce do.
@@ -786,6 +790,16 @@ impl Mosfet {
     #[doc(hidden)]
     pub fn set_ngspice_dialect(&mut self, enabled: bool) {
         self.ngspice_dialect = enabled;
+        self.forget_level2_bias_states();
+    }
+
+    /// Take the physical constants of the simulator the dialect follows.
+    /// Set them before the model card, whose NSUB preprocessing reads them,
+    /// and before the temperature.
+    #[doc(hidden)]
+    pub fn set_physical_constants(&mut self, constants: crate::constants::PhysicalConstants) {
+        self.physical_constants = constants;
+        self.linearization_cache_valid = false;
         self.forget_level2_bias_states();
     }
 
