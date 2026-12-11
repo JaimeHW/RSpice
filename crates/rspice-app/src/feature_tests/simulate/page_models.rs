@@ -106,9 +106,9 @@ fn model_file_actions_commit_exact_order_section_and_removal() {
 
     act(
         &mut app,
-        ModelFileAction::SetCorner {
+        ModelFileAction::SetSections {
             index: 0,
-            corner: Some("FF".to_owned()),
+            sections: vec!["FF".to_owned()],
         },
     );
     let choices = &app.state.model.sim_setup.model_file_choices;
@@ -137,9 +137,9 @@ fn refused_model_file_actions_preserve_test_state_and_revision() {
 
     act(
         &mut app,
-        ModelFileAction::SetCorner {
+        ModelFileAction::SetSections {
             index: 0,
-            corner: Some("NONEXISTENT".to_owned()),
+            sections: vec!["NONEXISTENT".to_owned()],
         },
     );
     assert_eq!(app.state.model.sim_setup.model_file_choices, before_choices);
@@ -264,9 +264,9 @@ fn a_section_picked_on_a_row_reaches_the_deck() {
     let (mut app, _, _) = two_files();
     act(
         &mut app,
-        ModelFileAction::SetCorner {
+        ModelFileAction::SetSections {
             index: 0,
-            corner: Some("FF".to_owned()),
+            sections: vec!["FF".to_owned()],
         },
     );
     assert!(
@@ -276,9 +276,9 @@ fn a_section_picked_on_a_row_reaches_the_deck() {
     );
     act(
         &mut app,
-        ModelFileAction::SetCorner {
+        ModelFileAction::SetSections {
             index: 0,
-            corner: Some("TT".to_owned()),
+            sections: vec!["TT".to_owned()],
         },
     );
     assert!(

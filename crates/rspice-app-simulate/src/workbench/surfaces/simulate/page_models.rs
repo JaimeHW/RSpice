@@ -36,10 +36,13 @@ use crate::workbench::simulate::{SimulateFeature, invalidate_preflight, record_p
 
 const TABLE_ID: &str = "workbench.simulate.models";
 
-/// What a row's Section cell reads, and its drop-down offers first, when the
-/// test names no section: the run reads the section named for its process
-/// corner.
-const AUTOMATIC: &str = "Automatic";
+/// What a row's Section cell reads when the test chooses none of the file's
+/// sections.
+const NONE_CHOSEN: &str = "None";
+
+/// What a row's Status says when the test chooses none of the file's
+/// sections, which a run needs one of.
+const CHOOSE_A_SECTION: &str = "Choose a section";
 
 /// The table's columns, in the page's order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -126,7 +129,8 @@ struct Row {
     /// Where the library came from, when it is no file on disk.
     origin: Option<PlanModelOrigin>,
     sections: Vec<String>,
-    section: Option<String>,
+    /// The file's sections the test reads, in the order it reads them.
+    chosen: Vec<String>,
     /// Where the file stands, as every place that lists it says.
     status: Option<ModelFileStatus>,
     /// The section the row picks that the file does not declare.
@@ -143,10 +147,10 @@ impl Row {
             file: model.plan_model_file(&library.name),
             origin: model.plan_model_origin(&library.name),
             sections: model.plan_model_sections(&library.name),
-            section: crate::state::model_library::corners_read(library, choices)
+            chosen: crate::state::model_library::corners_read(library, choices)
                 .into_iter()
                 .flatten()
-                .next(),
+                .collect(),
             status: model.model_file_status(&library.name),
             section_missing: model.plan_model_section_missing(&library.name, choices),
         }
@@ -155,6 +159,11 @@ impl Row {
     /// Whether the file can be read where the row says it is.
     fn readable(&self) -> bool {
         self.status.as_ref().is_none_or(ModelFileStatus::readable)
+    }
+
+    /// Whether the file has sections and the test chooses none of them.
+    fn unchosen(&self) -> bool {
+        !self.sections.is_empty() && self.chosen.is_empty()
     }
 
     /// The row's Status: the file's status when it is a problem, else the
@@ -186,6 +195,12 @@ impl Row {
                 stops(self.enabled),
             );
         }
+        if self.unchosen() {
+            return Cell::problem(CHOOSE_A_SECTION, stops(self.enabled)).hint(format!(
+                "A run reads one or more of {}'s sections; choose them in the Section column.",
+                file_name(&self.file)
+            ));
+        }
         match &self.status {
             Some(status) => match (status.shared_label(), status.shared_words()) {
                 (Some(shared), Some(words)) => {
@@ -204,9 +219,12 @@ impl Row {
         let section = if self.sections.is_empty() || !self.readable() {
             Cell::absent()
         } else {
-            Cell::text(self.section.as_deref().unwrap_or(AUTOMATIC))
-                .trailing(Icon::ChevronDown)
-                .editable()
+            let chosen = if self.chosen.is_empty() {
+                Cell::text(NONE_CHOSEN).secondary()
+            } else {
+                Cell::text(self.chosen.join(" + "))
+            };
+            chosen.trailing(Icon::ChevronDown).editable()
         };
         let status = self.status_cell();
         // A library held without a file is named, with where it came from
@@ -729,7 +747,9 @@ fn locate_file(cx: &mut Cx<'_, SimulateFeature>, library: &str) {
         });
 }
 
-/// The section drop-down of one row: Automatic, then the file's sections.
+/// The section menu of one row: a tick for each of the file's sections, the
+/// ones the test reads ticked. It stays open while sections are ticked, so
+/// several are chosen in one visit.
 fn section_menu(ui: &Ui, cx: &mut Cx<'_, SimulateFeature>, rows: &[Row]) {
     let Some((row, position)) = cx.state.models.sections else {
         return;
@@ -740,7 +760,7 @@ fn section_menu(ui: &Ui, cx: &mut Cx<'_, SimulateFeature>, rows: &[Row]) {
     };
     let menu_id = egui::Id::new((TABLE_ID, "sections"));
     let mut open = true;
-    let mut chosen: Option<Option<String>> = None;
+    let mut chosen: Option<Vec<String>> = None;
     crate::ui::widgets::menu_popup_at(
         menu_id,
         ui.ctx().clone(),
@@ -750,34 +770,29 @@ fn section_menu(ui: &Ui, cx: &mut Cx<'_, SimulateFeature>, rows: &[Row]) {
     .open_bool(&mut open)
     .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
     .show(|ui| {
-        if ui
-            .selectable_label(shown.section.is_none(), AUTOMATIC)
-            .on_hover_text("The section named for the run's process corner")
-            .clicked()
-        {
-            chosen = Some(None);
-        }
         for section in &shown.sections {
-            let on = shown
-                .section
-                .as_deref()
-                .is_some_and(|picked| picked.eq_ignore_ascii_case(section));
-            if ui.selectable_label(on, section).clicked() {
-                chosen = Some(Some(section.clone()));
+            let held = |picked: &String| picked.eq_ignore_ascii_case(section);
+            let mut on = shown.chosen.iter().any(held);
+            if ui.checkbox(&mut on, section).changed() {
+                let mut next = shown.chosen.clone();
+                if on {
+                    next.push(section.clone());
+                } else {
+                    next.retain(|picked| !held(picked));
+                }
+                chosen = Some(next);
             }
         }
     });
-    if !open || chosen.is_some() {
+    if !open {
         cx.state.models.sections = None;
     }
-    if let Some(section) = chosen
-        && section != shown.section
-    {
+    if let Some(sections) = chosen {
         apply_model_file_action(
             cx,
-            ModelFileAction::SetCorner {
+            ModelFileAction::SetSections {
                 index: row,
-                corner: section,
+                sections,
             },
         );
     }
@@ -794,12 +809,9 @@ pub enum Step {
 /// Rows are positions in the list.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ModelFileAction {
-    /// The test reads the row under `corner`, or under the section named for
-    /// the run's process.
-    SetCorner {
-        index: usize,
-        corner: Option<String>,
-    },
+    /// The test reads the row's sections `sections`, in that order; none
+    /// leaves a run asking for one.
+    SetSections { index: usize, sections: Vec<String> },
     /// Tick or untick the rows for this test.
     SetEnabled(Vec<usize>, bool),
     /// Move each row one place in the project's order, as far as the rows
@@ -838,7 +850,7 @@ fn moved<T>(items: &mut [T], rows: &[usize], step: Step) {
 }
 
 /// This test's choice for `library`, made the default one first when it has
-/// none: read it, under the first section the file declares.
+/// none: read it, under the file's typical section.
 fn choice_for<'a>(
     choices: &'a mut Vec<ModelFileChoice>,
     library: &ModelLibrary,
@@ -875,25 +887,29 @@ pub fn apply_model_file_action(cx: &mut Cx<'_, SimulateFeature>, action: ModelFi
         .cloned()
         .collect::<Vec<_>>();
     match action {
-        ModelFileAction::SetCorner { index, corner } => {
+        ModelFileAction::SetSections { index, sections } => {
             let Some(library) = listed.get(index) else {
                 return record_plan_refusal(cx, gone());
             };
-            if let Some(section) = corner.as_deref()
-                && !cx
-                    .model
-                    .plan_model_sections(&library.name)
-                    .iter()
-                    .any(|held| held.eq_ignore_ascii_case(section))
+            let held = cx.model.plan_model_sections(&library.name);
+            if let Some(section) = sections
+                .iter()
+                .find(|section| !held.iter().any(|held| held.eq_ignore_ascii_case(section)))
             {
                 return record_plan_refusal(
                     cx,
                     format!("{} has no section named {section}.", library.name),
                 );
             }
-            let detail = format!("Changed the section of {}.", library.name);
+            let mut read: Vec<String> = Vec::new();
+            for section in sections {
+                if !read.iter().any(|kept| kept.eq_ignore_ascii_case(&section)) {
+                    read.push(section);
+                }
+            }
+            let detail = format!("Changed the sections of {}.", library.name);
             change_choices(cx, detail, |choices| {
-                choice_for(choices, library).sections = corner.into_iter().collect();
+                choice_for(choices, library).sections = read;
             });
         }
         ModelFileAction::SetEnabled(rows, on) => {

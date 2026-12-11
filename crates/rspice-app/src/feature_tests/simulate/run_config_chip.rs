@@ -199,9 +199,9 @@ fn bind_corner_library(app: &mut RSpiceApp) {
         .expect("a sectioned library imports");
     apply_model_file_action(
         &mut crate::workbench::features::cx(app),
-        ModelFileAction::SetCorner {
+        ModelFileAction::SetSections {
             index: 0,
-            corner: Some("tt".to_owned()),
+            sections: vec!["tt".to_owned()],
         },
     );
 }
@@ -210,9 +210,9 @@ fn bind_corner_library(app: &mut RSpiceApp) {
 fn choose_section(app: &mut RSpiceApp, section: Option<&str>) {
     apply_model_file_action(
         &mut crate::workbench::features::cx(app),
-        ModelFileAction::SetCorner {
+        ModelFileAction::SetSections {
             index: 0,
-            corner: section.map(str::to_owned),
+            sections: section.map(str::to_owned).into_iter().collect(),
         },
     );
 }

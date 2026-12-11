@@ -769,10 +769,15 @@ impl Engineer {
     }
 
     /// The section the test reads of the one file the project lists, now
-    /// `from`, set to `section` from its row's Section cell on Models.
+    /// `from` alone, made `section` alone from its row's Section cell on
+    /// Models: `section` ticked, then `from` unticked, and the menu shut.
     pub(super) fn model_section(&mut self, from: &str, section: &str) {
         self.press(&format!("Edit Section: {from}"), Role::Button);
-        self.press(section, Role::Button);
+        if !from.eq_ignore_ascii_case(section) {
+            self.press(section, Role::CheckBox);
+            self.press(from, Role::CheckBox);
+        }
+        self.escape();
     }
 
     /// The plan's transient: Simulate > Setup > Analyses, its stop and
