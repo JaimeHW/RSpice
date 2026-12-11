@@ -1,7 +1,8 @@
 //! Update…: what the RSpice library now writes for a functional part that
 //! the design keeps older text of, parameter by parameter, and giving the
 //! design the newer text. Nothing changes until Update is pressed, and Undo
-//! takes it back.
+//! takes it back. A part whose pins changed cannot take the newer text in
+//! place: the sheet names the pins, says to place the new part, and closes.
 
 use egui::{Context, Margin, RichText, Ui};
 
@@ -108,7 +109,8 @@ struct Kept<'a> {
 }
 
 /// The placements of `part` that keep older text, grouped by the text each
-/// keeps, in the order the first of each is listed.
+/// keeps, in the order the first of each is listed, each group's names in
+/// name order.
 fn kept_texts(part: &PartRow) -> Vec<Kept<'_>> {
     let mut groups: Vec<Kept<'_>> = Vec::new();
     for placement in &part.older {
@@ -129,7 +131,75 @@ fn kept_texts(part: &PartRow) -> Vec<Kept<'_>> {
             }),
         }
     }
+    for group in &mut groups {
+        group.names.sort_by_key(|name| name.to_ascii_lowercase());
+    }
     groups
+}
+
+/// `pins` as a sentence names them: "a pin named EN", "pins named EN and SD".
+fn pins_named(pins: &[String]) -> String {
+    match pins {
+        [only] => format!("a pin named {only}"),
+        _ => format!("pins named {}", name_list(pins)),
+    }
+}
+
+/// Why the placements cannot take the newer text in place, in words: the
+/// pins `part` has in RSpice `version` and those each group's text has
+/// differ by, then what to do instead. None when every group keeps the pins
+/// the library's part has.
+fn rewiring(part: &str, groups: &[Kept<'_>], library: &str, version: &str) -> Option<String> {
+    let mut sentences = Vec::new();
+    let mut added: Vec<String> = Vec::new();
+    let mut affected: Vec<String> = Vec::new();
+    for group in groups {
+        let Some(change) = crate::state::pin_change(group.text, library) else {
+            continue;
+        };
+        let names = name_list(&group.names);
+        let several = group.names.len() > 1;
+        let have = if several { "have" } else { "has" };
+        if !change.added.is_empty() {
+            sentences.push(format!(
+                "The {part} in RSpice {version} has {} that {names} {} not have.",
+                pins_named(&change.added),
+                if several { "do" } else { "does" }
+            ));
+        }
+        if !change.removed.is_empty() {
+            sentences.push(format!(
+                "{names} {have} {} that the {part} in RSpice {version} does not have.",
+                pins_named(&change.removed),
+            ));
+        }
+        if change.added.is_empty() && change.removed.is_empty() {
+            sentences.push(format!(
+                "The {part} in RSpice {version} has the pins {names} {have}, in another order."
+            ));
+        }
+        for pin in change.added {
+            if !added.iter().any(|known| known.eq_ignore_ascii_case(&pin)) {
+                added.push(pin);
+            }
+        }
+        affected.extend(group.names.iter().cloned());
+    }
+    if sentences.is_empty() {
+        return None;
+    }
+    affected.sort_by_key(|name| name.to_ascii_lowercase());
+    affected.dedup();
+    let names = name_list(&affected);
+    sentences.push(match added.as_slice() {
+        [] => format!("To use the new {part}, replace {names} with it and wire its pins."),
+        [pin] => format!("To use the new {part}, replace {names} with it and wire its {pin} pin."),
+        pins => format!(
+            "To use the new {part}, replace {names} with it and wire its {} pins.",
+            name_list(pins)
+        ),
+    });
+    Some(sentences.join(" "))
 }
 
 /// Which RSpice wrote `version`'s text, in words that stay true when this
@@ -183,17 +253,27 @@ pub(super) fn show(ctx: &Context, cx: &mut Cx<'_, ModelsFeature>, catalog: &Cata
     let groups = kept_texts(part);
     let names = older_names(part);
     let version = rspice_core::library::LIBRARY_VERSION;
-    let description = format!(
-        "{}. Update gives {} the text RSpice {version} writes; Undo takes it back.",
-        keeping(part),
-        if names.len() == 1 { "it" } else { "them" },
-    );
+    let rewire = rewiring(&part.name, &groups, library, version);
+    let description = match &rewire {
+        Some(rewire) => format!("{}. {rewire}", keeping(part)),
+        None => format!(
+            "{}. Update gives {} the text RSpice {version} writes; Undo takes it back.",
+            keeping(part),
+            if names.len() == 1 { "it" } else { "them" },
+        ),
+    };
+    // A part whose pins changed is placed anew and rewired, never rebound in
+    // place, so that sheet only says why and closes.
+    let dialog = match rewire {
+        Some(_) => Dialog::new(format!("{} cannot be updated", part.name), "Close"),
+        None => Dialog::new(format!("Update {}?", part.name), "Update").secondary("Cancel"),
+    };
+    let updates = rewire.is_none();
     let several = groups.len() > 1;
-    let choice = Dialog::new(format!("Update {}?", part.name), "Update")
+    let choice = dialog
         .description(description.clone())
         .size(DialogSize::Confirmation)
         .flush_body()
-        .secondary("Cancel")
         .show(ctx, |ui| {
             ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
             words(ui, &description);
@@ -225,7 +305,7 @@ pub(super) fn show(ctx: &Context, cx: &mut Cx<'_, ModelsFeature>, catalog: &Cata
             }
         });
     match choice {
-        DialogChoice::Primary => {
+        DialogChoice::Primary if updates => {
             match cx.model.update_functional_part(&part.card) {
                 Ok(_) => cx.wb.prompt(format!(
                     "{} now {} the {} RSpice {version} writes.",
@@ -319,5 +399,42 @@ mod tests {
         let rewired = KEPT.replace("E1 OUT 0 IN 0", "E1 OUT 0 0 IN");
         assert!(circuit_changed(KEPT, &rewired));
         assert!(changed_parameters(KEPT, &rewired).is_empty());
+    }
+
+    /// A newer part with other pins is never rebound in place: the sheet
+    /// names the pins each side lacks and says to place the new part.
+    #[test]
+    fn the_sheet_names_the_pins_a_newer_part_changed() {
+        let kept = |names: &[&str]| Kept {
+            text: KEPT,
+            version: "0.0.9",
+            names: names.iter().map(|name| (*name).to_owned()).collect(),
+        };
+        assert_eq!(rewiring("Amplifier", &[kept(&["X1"])], KEPT, "0.1.0"), None);
+        let enabled = KEPT.replacen("IN OUT", "IN EN OUT", 1);
+        assert_eq!(
+            rewiring("Amplifier", &[kept(&["X1", "X2"])], &enabled, "0.1.0").as_deref(),
+            Some(
+                "The Amplifier in RSpice 0.1.0 has a pin named EN that X1 and X2 do not have. \
+                 To use the new Amplifier, replace X1 and X2 with it and wire its EN pin."
+            )
+        );
+        let bare = KEPT.replacen("IN OUT", "OUT", 1);
+        assert_eq!(
+            rewiring("Amplifier", &[kept(&["X3"])], &bare, "0.1.0").as_deref(),
+            Some(
+                "X3 has a pin named IN that the Amplifier in RSpice 0.1.0 does not have. \
+                 To use the new Amplifier, replace X3 with it and wire its pins."
+            )
+        );
+        let both = KEPT.replacen("IN OUT", "INP INN OUT", 1);
+        assert_eq!(
+            rewiring("Amplifier", &[kept(&["X1"])], &both, "0.1.0").as_deref(),
+            Some(
+                "The Amplifier in RSpice 0.1.0 has pins named INP and INN that X1 does not \
+                 have. X1 has a pin named IN that the Amplifier in RSpice 0.1.0 does not have. \
+                 To use the new Amplifier, replace X1 with it and wire its INP and INN pins."
+            )
+        );
     }
 }
