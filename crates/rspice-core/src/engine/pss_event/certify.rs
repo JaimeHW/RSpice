@@ -203,7 +203,9 @@ impl Orbit<'_> {
                 let (Some(&a), Some(&b)) = (a.get(coarse_index), b.get(fine_index)) else {
                     continue;
                 };
-                note(tolerance.deviation(a, b), &|| format!("{name} at t={time:.6e} s"));
+                note(tolerance.deviation(a, b), &|| {
+                    format!("{name} at t={time:.6e} s")
+                });
             }
         }
         let period = traversal_period(coarse);
@@ -393,9 +395,12 @@ fn worst_miss(measured: &[Value], predicted: &[Value], floor: Value) -> (usize, 
         .zip(predicted)
         .map(|(a, b)| (a - b).abs() / reference)
         .enumerate()
-        .fold((0, 0.0), |best, (row, miss)| {
-            if miss > best.1 { (row, miss) } else { best }
-        })
+        .fold(
+            (0, 0.0),
+            |best, (row, miss)| {
+                if miss > best.1 { (row, miss) } else { best }
+            },
+        )
 }
 
 /// The span a traversal covered.
@@ -438,8 +443,14 @@ mod tests {
     fn richardsons_rule_converges_a_second_order_mesh_by_its_extrapolated_error() {
         let mut rule = MeshConvergence::default();
         assert_eq!(rule.judge(142.45), MeshVerdict::Refine { needed: None });
-        assert!(matches!(rule.judge(35.685), MeshVerdict::Refine { needed: Some(2) }));
-        assert!(matches!(rule.judge(8.9141), MeshVerdict::Refine { needed: Some(1) }));
+        assert!(matches!(
+            rule.judge(35.685),
+            MeshVerdict::Refine { needed: Some(2) }
+        ));
+        assert!(matches!(
+            rule.judge(8.9141),
+            MeshVerdict::Refine { needed: Some(1) }
+        ));
         let MeshVerdict::Converged { error } = rule.judge(2.2623) else {
             panic!("a second-order mesh at 2.26 tolerances has converged");
         };
@@ -453,7 +464,10 @@ mod tests {
     fn richardsons_rule_stops_a_mesh_that_converges_slower_than_first_order() {
         let mut rule = MeshConvergence::default();
         assert_eq!(rule.judge(648.94), MeshVerdict::Refine { needed: None });
-        assert!(matches!(rule.judge(203.12), MeshVerdict::Refine { needed: Some(_) }));
+        assert!(matches!(
+            rule.judge(203.12),
+            MeshVerdict::Refine { needed: Some(_) }
+        ));
         assert!(matches!(rule.judge(132.83), MeshVerdict::Stalled { order } if order < 1.0));
         let mut rising = MeshConvergence::default();
         rising.judge(3.0);
