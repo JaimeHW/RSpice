@@ -74,6 +74,9 @@ fn summary_includes_special_format_and_companion_artifacts_exactly_once() {
     }
 }
 
+/// A document the run holds in memory is published within the JSON byte budget, or not at
+/// all. A transient's JSON is written from its store a column at a time and is bounded by its
+/// volume's free space instead, as its HDF5 file is (`results_store.rs`).
 #[test]
 fn rejected_json_publication_does_not_claim_a_new_or_existing_destination() {
     for existing in [false, true] {
@@ -81,17 +84,11 @@ fn rejected_json_publication_does_not_claim_a_new_or_existing_destination() {
             (".OP", vec![]),
             (".OP", vec!["--pz-input", "in", "--pz-output", "out"]),
             (".OP", vec!["--monte-carlo", "3"]),
-            (".TRAN 0.1 1", vec![]),
-            (
-                ".TRAN 0.1 1\n.FFT V(out) NP=8 WINDOW=RECT FORMAT=UNORM",
-                vec![],
-            ),
         ] {
             let dir = test_dir("unpublished_summary");
             let deck = dir.join("input.sp");
             let config = dir.join("config.toml");
             let artifact = dir.join("result.json");
-            let fft_artifact = dir.join("result.fft.json");
             std::fs::write(
                 &deck,
                 format!(
@@ -102,7 +99,6 @@ fn rejected_json_publication_does_not_claim_a_new_or_existing_destination() {
             std::fs::write(&config, "[resources]\nmax_external_data_bytes = 200\n").unwrap();
             if existing {
                 std::fs::write(&artifact, b"previous result").unwrap();
-                std::fs::write(&fft_artifact, b"previous FFT result").unwrap();
             }
             let output = Command::new(env!("CARGO_BIN_EXE_rspice"))
                 .args(["--quiet", "--error-format", "json", "--config"])
@@ -132,13 +128,8 @@ fn rejected_json_publication_does_not_claim_a_new_or_existing_destination() {
             assert_eq!(summary["runs"][0]["error_details"]["limit"], 200);
             if existing {
                 assert_eq!(std::fs::read(&artifact).unwrap(), b"previous result");
-                assert_eq!(
-                    std::fs::read(&fft_artifact).unwrap(),
-                    b"previous FFT result"
-                );
             } else {
                 assert!(!artifact.exists());
-                assert!(!fft_artifact.exists());
             }
         }
     }
