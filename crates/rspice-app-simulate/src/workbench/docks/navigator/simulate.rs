@@ -79,10 +79,13 @@ pub(in crate::workbench) fn simulate(
         })
         .collect();
     let rail = ui.available_rect_before_wrap();
-    // What each part asks for whole: every test's row, and the Setup
-    // heading over every page's.
+    // What each part asks for whole: the tests list as tall as it drew last
+    // frame, a refused name's reason line included (every test's row before
+    // it has drawn), and the Setup heading over every page's.
     let row = list_row_height(&t, true);
-    let listed = navigator.model.sim_setup.plan_order().len() as f32 * row;
+    let drawn_id = ui.id().with("tests-drawn");
+    let drawn = ui.ctx().data(|data| data.get_temp::<f32>(drawn_id));
+    let listed = drawn.unwrap_or(navigator.model.sim_setup.plan_order().len() as f32 * row);
     let setup = PANEL_SECTION_H + pages.len() as f32 * list_row_height(&t, false);
     let least = row.min(listed);
     let most = (rail.height() - PANEL_SECTION_H).max(least);
@@ -95,15 +98,28 @@ pub(in crate::workbench) fn simulate(
 
     // The dock's own header names the tests, which come first.
     let list = Rect::from_x_y_ranges(rail.x_range(), rail.top()..=split);
-    ui.scope_builder(UiBuilder::new().max_rect(list), |ui| {
-        ScrollArea::vertical()
-            .id_salt("workbench.simulation.tests")
-            .auto_shrink([false, false])
-            .max_height(list.height())
-            .show(ui, |ui| {
-                asked.tests = tests_list(ui, navigator.model, navigator.report, tests);
-            });
-    });
+    let content = ui
+        .scope_builder(UiBuilder::new().max_rect(list), |ui| {
+            ScrollArea::vertical()
+                .id_salt("workbench.simulation.tests")
+                .auto_shrink([false, false])
+                .max_height(list.height())
+                .show(ui, |ui| {
+                    asked.tests = tests_list(ui, navigator.model, navigator.report, tests);
+                })
+                .content_size
+                .y
+        })
+        .inner;
+    // A list that drew taller or shorter than it was given is sized to it
+    // in the next frame, asked for at once.
+    if drawn.is_none_or(|drawn| (drawn - content).abs() > 0.5) {
+        ui.ctx()
+            .data_mut(|data| data.insert_temp(drawn_id, content));
+        if (listed - content).abs() > 0.5 {
+            ui.ctx().request_repaint();
+        }
+    }
     let under = Rect::from_x_y_ranges(rail.x_range(), split..=rail.bottom());
     ui.scope_builder(UiBuilder::new().max_rect(under), |ui| {
         ScrollArea::vertical()
