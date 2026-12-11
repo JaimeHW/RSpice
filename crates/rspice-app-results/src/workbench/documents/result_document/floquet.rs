@@ -74,10 +74,27 @@ fn data(state: ResultsReads<'_>) -> Option<view::FloquetData> {
 
 pub(super) fn availability(state: ResultsReads<'_>) -> ViewerAvailability {
     if data(state).is_some() {
-        ViewerAvailability::available("Floquet multipliers are available on the unit circle")
+        return ViewerAvailability::available(
+            "Floquet multipliers are available on the unit circle",
+        );
+    }
+    if failed_pss(state) {
+        ViewerAvailability::unavailable("The PSS failed, so it has no multipliers")
     } else {
         ViewerAvailability::unavailable("Requires a PSS analysis")
     }
+}
+
+/// Whether the shown analysis is a PSS that ran and failed: it has no
+/// steady state to take multipliers of.
+fn failed_pss(state: ResultsReads<'_>) -> bool {
+    state
+        .model
+        .simulation
+        .active_analysis()
+        .is_some_and(|analysis| {
+            analysis.analysis_type == crate::state::AnalysisType::Pss && !analysis.success
+        })
 }
 
 fn digits(state: ResultsReads<'_>) -> usize {
@@ -126,7 +143,12 @@ pub fn show(ui: &mut Ui, state: &mut ResultsParts<'_>) {
 
 pub fn right_panel(ui: &mut Ui, state: &mut ResultsParts<'_>) {
     let reads = state.results_reads();
-    view::right_panel(ui, data(reads).as_ref(), digits(reads));
+    let empty = if failed_pss(reads) {
+        "The PSS failed, so it has no multipliers."
+    } else {
+        "Multipliers appear once a PSS run finishes."
+    };
+    view::right_panel(ui, data(reads).as_ref(), digits(reads), empty);
 }
 
 #[cfg(test)]

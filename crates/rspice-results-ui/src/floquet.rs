@@ -546,11 +546,12 @@ fn mode_table(
     })
 }
 
-/// The run's verdict and what makes it, at the reader's `digits`.
-pub fn right_panel(ui: &mut Ui, data: Option<&FloquetData>, digits: usize) {
+/// The run's verdict and what makes it, at the reader's `digits`; with no
+/// spectrum, the note `empty` says why.
+pub fn right_panel(ui: &mut Ui, data: Option<&FloquetData>, digits: usize, empty: &str) {
     section_header(ui, "Stability", None);
     let Some(data) = data else {
-        crate::presentation::panel_note(ui, "Multipliers appear once a PSS run finishes.");
+        crate::presentation::panel_note(ui, empty);
         return;
     };
     let rows: Vec<(&str, String, bool)> = vec![
