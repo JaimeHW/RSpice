@@ -63,8 +63,11 @@ fn cutoff_devices_shunt_a_very_high_impedance_pac_load_by_gmin_alone() {
     const LOAD: f64 = 1.0e15;
     const GMIN: f64 = 1.0e-12;
     // Each case names the GMIN conductances its device lays from the load to
-    // AC ground: one beside a diode or a JFET gate-drain junction, two from
-    // a level-1 drain, beside its bulk junction and across its channel.
+    // AC ground: one beside a diode, two from a level-1 drain, beside its
+    // bulk junction and across its channel, and none from a JFET drain. The
+    // default dialect loads a JFET gate's GMIN as QSPICE does, from the gate
+    // to the acting source, and QSPICE's AC of both JFET decks gives the
+    // load's own 1e15 V/A.
     let cases = [
         (
             "diode",
@@ -94,7 +97,7 @@ RLOAD out 0 1e15
         ),
         (
             "cutoff JFET",
-            1.0,
+            0.0,
             "\
 * cutoff zero-leakage JFET on a high-impedance node
 IIN 0 out DC 0
@@ -120,7 +123,7 @@ RLOAD out 0 1e15
         ),
         (
             "zero-BETA active JFET",
-            1.0,
+            0.0,
             "\
 * zero-BETA active JFET on a high-impedance node
 IIN 0 out DC 0

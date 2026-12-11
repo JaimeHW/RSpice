@@ -855,13 +855,26 @@ impl Jfet {
         }
     }
 
-    /// The conductance ngspice's level-1 gate law loads beside each gate
-    /// junction: the junction GMIN times the instance multiplier. Harmonic
-    /// balance loads it in every dialect.
+    /// The conductance the gate law loads beside each gate junction: the
+    /// junction GMIN times the instance multiplier, or none where QSPICE's
+    /// gate GMIN ([`Self::stamped_acting_source_gmin`]) takes its place.
     #[inline]
     #[doc(hidden)]
     pub fn stamped_junction_gmin(&self) -> Value {
-        self.junction_gmin * self.m
+        if self.qspice_gate_gmin() > 0.0 {
+            0.0
+        } else {
+            self.junction_gmin * self.m
+        }
+    }
+
+    /// The conductance the gate law loads from the gate to whichever of
+    /// source and drain acts as the source: QSPICE's GMIN/10 times M where
+    /// [`Self::set_qspice_gate_gmin`] applies, else none.
+    #[inline]
+    #[doc(hidden)]
+    pub fn stamped_acting_source_gmin(&self) -> Value {
+        self.qspice_gate_gmin()
     }
 
     #[inline]

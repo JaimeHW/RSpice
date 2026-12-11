@@ -1387,6 +1387,9 @@ pub struct NonlinearDeviceParams {
     pub tt_f: Value,
     /// Junction GMIN beside each JFET gate junction (zero disables it)
     pub junction_gmin: Value,
+    /// GMIN from a JFET's gate to whichever of source and drain acts as the
+    /// source, as QSPICE loads it (zero disables it)
+    pub jfet_acting_source_gmin: Value,
 }
 
 impl Default for NonlinearDeviceParams {
@@ -1412,6 +1415,7 @@ impl Default for NonlinearDeviceParams {
             cox_wl: 0.0,
             tt_f: 0.0,
             junction_gmin: 0.0,
+            jfet_acting_source_gmin: 0.0,
         }
     }
 }

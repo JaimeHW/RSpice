@@ -163,6 +163,7 @@ impl Engine {
             let instance = instance
                 .with_thermal_voltage(vt_jfet)
                 .with_junction_gmin(jfet.stamped_junction_gmin())
+                .with_jfet_acting_source_gmin(jfet.stamped_acting_source_gmin())
                 .with_junction_caps(
                     DepletionCap::new(jfet.params.cgs, jfet.params.pb, jfet.params.m, 0.5),
                     DepletionCap::new(jfet.params.cgd, jfet.params.pb, jfet.params.m, 0.5),

@@ -187,10 +187,14 @@ fn a_driven_amplifier_moves_by_gmin_and_no_more() {
 /// A reverse-biased junction of each family the periodic solvers stamp, fed
 /// through 1 MOhm under `.options gmin=1e-6`: the deck's GMIN is the
 /// junction's whole conductance, so it halves the node, or thirds it where
-/// two junctions or a channel shunt share it. The steady state's DC harmonic
-/// is the operating point's, which reads the same GMIN.
+/// two junctions or a channel shunt share it. A JFET's gate takes QSPICE's
+/// GMIN/10 to its source, which holds the node at QSPICE's -0.9090909 V
+/// (ngspice's GMIN across both junctions gives -0.3333333 V). The steady
+/// state's DC harmonic is the operating point's, which reads the same GMIN.
 #[test]
 fn the_deck_gmin_reaches_every_family_harmonic_balance_stamps() {
+    // QSPICE's operating point for the JFET deck.
+    const QSPICE_JFET: f64 = -0.909_090_890_909_091;
     for (family, bias, device) in [
         ("diode", 1.0, "d1 0 a dd\n.model dd d is=1e-14\n"),
         ("bjt", 1.0, "q1 a 0 0 qn\n.model qn npn is=1e-16 bf=100\n"),
@@ -220,10 +224,17 @@ fn the_deck_gmin_reaches_every_family_harmonic_balance_stamps() {
              {device}.options gmin=1e-6\n"
         ));
         let expected = voltage(&operating_point(&netlist), "a");
-        assert!(
-            (expected / bias) < 0.6,
-            "{family}: the operating point reads the deck GMIN, {expected} V of {bias} V"
-        );
+        if family == "jfet" {
+            assert!(
+                (expected - QSPICE_JFET).abs() <= 1e-9 * QSPICE_JFET.abs(),
+                "{family}: the operating point reads the deck GMIN, {expected} V, QSPICE {QSPICE_JFET} V"
+            );
+        } else {
+            assert!(
+                (expected / bias) < 0.6,
+                "{family}: the operating point reads the deck GMIN, {expected} V of {bias} V"
+            );
+        }
         let actual = spectrum(&steady_state(&netlist, 4), "a")[0].re;
         assert!(
             (actual - expected).abs() <= 1e-6 * expected.abs(),

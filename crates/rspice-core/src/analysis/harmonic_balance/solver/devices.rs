@@ -549,6 +549,18 @@ impl NonlinearDeviceInstance {
         self
     }
 
+    /// Set the GMIN a JFET loads from its gate to whichever of source and
+    /// drain acts as the source, the value the engine resolved onto the
+    /// device it was built from.
+    pub(crate) fn with_jfet_acting_source_gmin(mut self, gmin: Value) -> Self {
+        self.params.jfet_acting_source_gmin = if gmin.is_finite() && gmin > 0.0 {
+            gmin
+        } else {
+            0.0
+        };
+        self
+    }
+
     /// Attach junction charge parameters: `cap_a` is the diode or JFET G-S
     /// junction, `cap_b` is the optional JFET G-D junction, and
     /// `transit_time` is diode diffusion transit time.
@@ -1115,29 +1127,42 @@ impl NonlinearDeviceInstance {
         (igs, ggs, igd, ggd)
     }
 
-    /// [`Self::jfet_gate_junctions`] with the junction GMIN beside each gate
-    /// junction, as the JFET loads it in every analysis (ngspice jfetload.c
-    /// `cg = csat*(evgs-1) + CKTgmin*vgs`). The noise reads the junctions
-    /// alone: GMIN carries no shot noise.
+    /// [`Self::jfet_gate_junctions`] with the GMIN the JFET loads in DC and
+    /// transient: beside each gate junction (ngspice jfetload.c
+    /// `cg = csat*(evgs-1) + CKTgmin*vgs`), or from the gate to whichever of
+    /// source and drain acts as the source, as QSPICE loads it. The noise
+    /// reads the junctions alone: GMIN carries no shot noise.
     fn jfet_stamped_gate_junctions(
         &self,
         node_voltages: &[Value],
         polarity: Value,
     ) -> (Value, Value, Value, Value) {
-        let (igs, ggs, igd, ggd) = self.jfet_gate_junctions(node_voltages, polarity);
+        let (mut igs, mut ggs, mut igd, mut ggd) =
+            self.jfet_gate_junctions(node_voltages, polarity);
         let gmin = self.params.junction_gmin;
-        if gmin == 0.0 {
+        let acting = self.params.jfet_acting_source_gmin;
+        if gmin == 0.0 && acting == 0.0 {
             return (igs, ggs, igd, ggd);
         }
         let v_d = self.get_terminal_voltage(node_voltages, 0);
         let v_g = self.get_terminal_voltage(node_voltages, 1);
         let v_s = self.get_terminal_voltage(node_voltages, 2);
-        (
-            igs + gmin * polarity * (v_g - v_s),
-            ggs + gmin,
-            igd + gmin * polarity * (v_g - v_d),
-            ggd + gmin,
-        )
+        let vgs = polarity * (v_g - v_s);
+        let vgd = polarity * (v_g - v_d);
+        igs += gmin * vgs;
+        ggs += gmin;
+        igd += gmin * vgd;
+        ggd += gmin;
+        if acting > 0.0 {
+            if vgs >= vgd {
+                igs += acting * vgs;
+                ggs += acting;
+            } else {
+                igd += acting * vgd;
+                ggd += acting;
+            }
+        }
+        (igs, ggs, igd, ggd)
     }
 
     fn eval_jfet(&self, polarity: Value, node_voltages: &[Value]) -> Vec<(usize, Value)> {
