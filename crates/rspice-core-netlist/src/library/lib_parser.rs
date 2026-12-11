@@ -225,6 +225,53 @@ pub struct ParsedSubcircuit {
 }
 
 impl ParsedSubcircuit {
+    /// Take the plain-number `.param` defaults its body sets as this
+    /// subcircuit's parameters, when its `.subckt` line declares none: SKY130
+    /// declares a transistor's `w`, `l`, `nf` and `mult` that way, and
+    /// ngspice lets an `X` line set them. A default that is an expression is
+    /// a value the body works out, not one an instance sets, so it is left
+    /// out.
+    fn adopt_body_parameter_defaults(&mut self, body: &[String]) {
+        for card in body {
+            let Some(rest) = LibParser::directive_rest(card, ".param") else {
+                continue;
+            };
+            let fields = LibParser::tokenize_subcircuit_header(rest);
+            let mut index = 0;
+            while index < fields.len() {
+                let (key, value) = match fields[index].split_once('=') {
+                    Some((key, "")) => {
+                        index += 1;
+                        (key, fields.get(index).map(String::as_str).unwrap_or(""))
+                    }
+                    Some((key, value)) => (key, value),
+                    None if fields.get(index + 1).is_some_and(|field| field == "=") => {
+                        index += 2;
+                        (
+                            fields[index - 2].as_str(),
+                            fields.get(index).map(String::as_str).unwrap_or(""),
+                        )
+                    }
+                    None => {
+                        index += 1;
+                        continue;
+                    }
+                };
+                index += 1;
+                let (key, value) = (key.trim(), value.trim());
+                if key.is_empty() {
+                    continue;
+                }
+                if let Ok(number) = LibParser::parse_spice_number(value) {
+                    self.parameter_defaults
+                        .entry(key.to_owned())
+                        .or_insert_with(|| value.to_owned());
+                    self.parameters.entry(key.to_owned()).or_insert(number);
+                }
+            }
+        }
+    }
+
     /// Create a new parsed subcircuit
     pub fn new(name: impl Into<String>, pins: Vec<String>) -> Self {
         Self {
@@ -1047,6 +1094,9 @@ impl CardReader {
                 if let Some((mut subckt, mut content_lines)) = subckt_content.take() {
                     content_lines.push(line.to_string());
                     subckt.content = content_lines.join("\n");
+                    if subckt.parameter_defaults.is_empty() {
+                        subckt.adopt_body_parameter_defaults(&content_lines);
+                    }
 
                     let scope = match current_section.as_mut() {
                         Some((section, _, _)) => &mut section.subcircuits,
@@ -2124,6 +2174,50 @@ mod tests {
             "errors should name the unterminated subcircuit: {:?}",
             result.errors
         );
+    }
+
+    #[test]
+    fn a_subcircuit_declaring_no_parameters_takes_its_bodys_plain_defaults() {
+        let mut parser = LibParser::new(".");
+        let result = parser.parse_string(
+            ".subckt nfet d g s b\n\
+             +\n\
+             .param l = 1 w = 1 nf = 1.0 mult = 1\n\
+             .param leff = {l-0.02}\n\
+             m1 d g s b nfet__model l={leff} w={w} nf={nf}\n\
+             .ends nfet\n\
+             .subckt declared d g s b w=2u\n\
+             .param l = 1\n\
+             m1 d g s b nmos w={w} l={l}\n\
+             .ends declared\n",
+        );
+
+        assert!(result.is_ok(), "{:?}", result.errors);
+        let defaults = |name: &str| {
+            let subcircuit = result
+                .top_level_subcircuits
+                .iter()
+                .find(|subcircuit| subcircuit.name == name)
+                .expect("the subcircuit");
+            let mut defaults = subcircuit
+                .parameter_defaults
+                .iter()
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect::<Vec<_>>();
+            defaults.sort();
+            defaults
+        };
+        let pairs = |list: &[(&str, &str)]| {
+            list.iter()
+                .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            defaults("nfet"),
+            pairs(&[("l", "1"), ("mult", "1"), ("nf", "1.0"), ("w", "1")]),
+            "the worked-out leff is no parameter"
+        );
+        assert_eq!(defaults("declared"), pairs(&[("w", "2u")]));
     }
 
     #[test]
