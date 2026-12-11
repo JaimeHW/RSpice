@@ -364,7 +364,7 @@ fn in_analysis_table<W: AsRef<RetainedWaveform>>(
         } => {
             let axes = varying(vec![
                 SweptAxis {
-                    name: "corner".to_owned(),
+                    name: CORNER_AXIS.to_owned(),
                     unit: String::new(),
                     values: corner_labels
                         .iter()
@@ -639,15 +639,21 @@ fn pvt_axes<W: AsRef<RetainedWaveform>>(members: &[&AnalysisResult<W>]) -> Vec<S
         .any(|point| point.is_some_and(|point| point.corner().is_some()));
     let mut axes = Vec::new();
     if named {
+        // The nominal point is named as Verify names it; a swept point no
+        // corner made has no name of its own.
         axes.push(SweptAxis {
-            name: "corner".to_owned(),
+            name: CORNER_AXIS.to_owned(),
             unit: String::new(),
             values: points
                 .iter()
                 .map(|point| {
                     SweptValue::Text(
                         point
-                            .and_then(AnalysisResultPvtPoint::corner)
+                            .and_then(|point| {
+                                point
+                                    .corner()
+                                    .or_else(|| point.is_nominal().then_some(NOMINAL_POINT))
+                            })
                             .unwrap_or_default()
                             .to_owned(),
                     )
@@ -764,12 +770,49 @@ fn varying(axes: Vec<SweptAxis>) -> Vec<SweptAxis> {
         .collect()
 }
 
+/// The axis that holds the name of the corner each point belongs to.
+const CORNER_AXIS: &str = "corner";
+
+/// The nominal point of a run with named corners, as Verify names it.
+const NOMINAL_POINT: &str = "Nominal";
+
 /// A point named by every axis that varies, as a legend names it:
 /// `r=2k, C1=10pF`, `ff, temp=125 °C`.
+///
+/// A point a corner names is named by the corner, and after it only by what
+/// tells it from the corner's other points: the sections and values the
+/// corner sets are what its name stands for, so the fast corner is `ff`,
+/// never `ff, ff`. A point no corner names is named by its values alone.
 #[must_use]
 pub fn point_name(axes: &[SweptAxis], row: usize) -> String {
-    axes.iter()
-        .map(|axis| axis.assignment(row))
+    let corner = axes.iter().find(|axis| axis.name == CORNER_AXIS);
+    let named = corner
+        .map(|axis| axis.spelled(row))
+        .filter(|name| !name.is_empty());
+    // The other rows of the corner that names this one.
+    let siblings: Vec<usize> = match (corner, &named) {
+        (Some(corner), Some(name)) => (0..corner.values.len())
+            .filter(|&other| corner.spelled(other) == *name)
+            .collect(),
+        _ => Vec::new(),
+    };
+    let tells_apart = |axis: &SweptAxis| {
+        named.is_none()
+            || siblings.iter().any(
+                |&other| match (axis.values.get(other), axis.values.get(row)) {
+                    (Some(other), Some(own)) => !same_value(other, own),
+                    _ => false,
+                },
+            )
+    };
+    named
+        .clone()
+        .into_iter()
+        .chain(
+            axes.iter()
+                .filter(|axis| axis.name != CORNER_AXIS && tells_apart(axis))
+                .map(|axis| axis.assignment(row)),
+        )
         .collect::<Vec<_>>()
         .join(", ")
 }

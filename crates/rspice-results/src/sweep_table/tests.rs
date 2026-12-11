@@ -223,6 +223,69 @@ fn a_corner_run_keeps_only_the_quantities_that_differ() {
     assert_eq!(table.numeric_axes().count(), 0);
 }
 
+/// A family of one authored analysis, one member at each point `points`
+/// names: its sections, its temperature, the corner that made it and
+/// whether it is the nominal point.
+fn pvt_family(points: &[(&str, f64, Option<&str>, bool)]) -> Vec<AnalysisResult> {
+    let authored = AnalysisInstanceId::new();
+    points
+        .iter()
+        .enumerate()
+        .map(|(index, (sections, temperature, corner, nominal))| {
+            let point = AnalysisResultPvtPoint::new(*sections, None, *temperature, None, *nominal)
+                .unwrap()
+                .with_corner(corner.map(str::to_owned))
+                .unwrap();
+            let provenance = AnalysisResultProvenance::new_with_authored_source_domain(
+                AnalysisResultSourceDomain::SimulationPlan,
+                AnalysisInstanceId::new(),
+                authored,
+                ObjectRevision::INITIAL,
+                ContentDigest::from_bytes([7; 32]),
+                Vec::new(),
+            )
+            .unwrap()
+            .with_pvt_point(Some(point));
+            AnalysisResult::new(index as u64, AnalysisType::Ac, "AC", 0.0)
+                .with_waveforms(vec![RetainedWaveform::new(
+                    "V(out)",
+                    vec![1.0, 10.0],
+                    vec![1.0, 0.5],
+                )])
+                .with_provenance(provenance)
+        })
+        .collect()
+}
+
+/// A corner named for the section it reads is named once, and the nominal
+/// point as Verify names it, never by an empty corner and a comma.
+#[test]
+fn a_named_corner_is_named_once_and_the_nominal_point_nominal() {
+    let family = pvt_family(&[
+        ("ff", 27.0, Some("ff"), false),
+        ("ss", 27.0, Some("ss"), false),
+        ("typical", 27.0, None, true),
+    ]);
+    let table = sweep_table(&family, 2).expect("a PVT family");
+    assert_eq!(table.rows, ["ff", "ss", "Nominal"]);
+}
+
+/// A corner the run also steps over temperature names each of its points by
+/// the temperature too, which is what tells them apart.
+#[test]
+fn a_corner_swept_over_temperature_names_each_temperature() {
+    let family = pvt_family(&[
+        ("ff", -40.0, Some("fast"), false),
+        ("ff", 125.0, Some("fast"), false),
+        ("typical", 27.0, None, true),
+    ]);
+    let table = sweep_table(&family, 2).expect("a PVT family");
+    assert_eq!(
+        table.rows,
+        ["fast, temp=\u{2212}40 °C", "fast, temp=125 °C", "Nominal"]
+    );
+}
+
 /// Points of one authored analysis solved at PVT corners read as one table:
 /// the process and the temperature, each where it differs.
 #[test]
