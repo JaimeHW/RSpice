@@ -803,7 +803,7 @@ fn the_footer_states_a_specification_rather_than_a_card() {
 }
 
 /// A name the library already holds is refused when it is committed, the
-/// stimulus keeps its name and the console says why; a free name is taken.
+/// stimulus keeps its name and a notice says why; a free name is taken.
 #[test]
 fn a_name_the_library_holds_is_refused_when_committed() {
     use rspice_app_design::workbench::app::actions::stimulus::commit_pending_field;
@@ -822,12 +822,13 @@ fn a_name_the_library_holds_is_refused_when_committed() {
         &mut state.workbench,
     );
     assert_eq!(held(&app, "bridge_cal_step"), id, "the name is kept");
+    let notices = app.state.raised_notices();
     assert!(
-        app.state
-            .prompt_text()
-            .is_some_and(|line| line.contains("sensor_diff_1k")),
-        "{:?}",
-        app.state.prompt_text()
+        matches!(
+            notices.as_slice(),
+            [(title, why)] if title == "Stimulus not renamed" && why.contains("sensor_diff_1k")
+        ),
+        "{notices:?}"
     );
 
     type_into(&mut app, "bridge_cal_step", NAME_FIELD, "bridge_cal_step_2");

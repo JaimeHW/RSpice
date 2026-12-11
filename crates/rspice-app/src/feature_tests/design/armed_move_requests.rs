@@ -115,3 +115,48 @@ fn move_requests_recheck_source_mode_and_draft_without_cancelling_a_replacement(
         }
     }
 }
+
+/// A Move armed on a selection that is then emptied stops at the next frame
+/// with one warning notice that says why, and the tool lets go.
+#[test]
+fn a_move_whose_selection_went_stops_with_one_warning_notice() {
+    use crate::workbench::RSpiceApp;
+    use rspice_app_design::workbench::design::commands::DesignCommand;
+    use rspice_app_state::workbench::workspace::Workspace;
+
+    let mut app = RSpiceApp::test_instance();
+    app.state.open_project_session();
+    app.state.workbench.activate(Workspace::Design);
+    let id = app
+        .state
+        .model
+        .schematic
+        .add_component(ComponentType::Resistor, Point::new(40, 40));
+    app.state
+        .model
+        .schematic
+        .session
+        .editor
+        .selection
+        .select_only_component(id);
+    app.execute_command_key(DesignCommand::MoveSelection.key());
+    assert!(app.state.design.move_selection.armed, "Move is armed");
+    app.state.raised_notices();
+
+    app.state.model.schematic.session.editor.selection.clear();
+    let mut user = crate::workbench::app::veriloga_flow_tests::User::new(app);
+    user.settle();
+
+    assert_eq!(
+        user.app.state.raised_notices(),
+        [(
+            "Move cancelled".to_owned(),
+            "The selected-object set changed. Close and reopen Move.".to_owned()
+        )]
+    );
+    assert!(!user.app.state.design.move_selection.armed);
+    assert_ne!(
+        user.app.state.model.schematic.session.editor.tool,
+        Tool::MoveSelection
+    );
+}

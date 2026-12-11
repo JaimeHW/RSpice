@@ -447,7 +447,7 @@ fn breadcrumb_separator(ui: &mut Ui, t: &Tokens) {
 /// A crumb that opens a level is a control: it takes focus, answers the pointer
 /// and the keyboard alike, and underlines itself so the affordance is visible
 /// before the click rather than only after it. One `held` for a reason is
-/// greyed and says it on hover.
+/// a greyed link that says it on hover and in the status line when pressed.
 fn breadcrumb_crumb(
     ui: &mut Ui,
     t: &Tokens,
@@ -459,8 +459,19 @@ fn breadcrumb_crumb(
         let text = egui::RichText::new(crumb.label.as_str())
             .font(theme::sans(CANVAS_BREADCRUMB_FONT_SIZE, FontWeight::Medium))
             .color(t.color.text_faint);
-        ui.add(egui::Label::new(text).selectable(false))
-            .on_hover_text(reason);
+        let response = ui.add_enabled(
+            false,
+            egui::Label::new(text)
+                .selectable(false)
+                .sense(Sense::click()),
+        );
+        response.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::WidgetType::Link, false, crumb.label.as_str())
+        });
+        if crate::ui::widgets::pressed_while_disabled(ui, &response) {
+            crate::ui::widgets::refuse_press(ui.ctx(), reason);
+        }
+        response.on_disabled_hover_text(reason);
         return false;
     }
     let navigable = crumb.level.is_some();

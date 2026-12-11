@@ -122,19 +122,17 @@ const DIRECTIONS: [PortDirection; 4] = [
     PortDirection::Supply,
 ];
 
-pub fn open_create_hierarchy_dialog(
-    dialog: &mut CreateHierarchyDialogState,
-    model: &Model,
-    workbench: &mut WorkbenchSession,
-) {
+pub fn open_create_hierarchy_dialog(dialog: &mut CreateHierarchyDialogState, model: &mut Model) {
     // The command is greyed whenever this does not hold.
     if !model.create_hierarchy_available() {
         return;
     }
     let plan = match model.hierarchy_source_plan() {
         Ok(plan) => plan,
+        // Planning the extraction reads every part's terminals, too much to
+        // do each frame to grey the command with; a notice says why.
         Err(error) => {
-            workbench.prompt(format!("Create hierarchy cannot open: {error}"));
+            model.report_failure("Create hierarchy not opened", error);
             return;
         }
     };
@@ -894,11 +892,7 @@ mod tests {
     fn the_new_cell_is_named_after_its_parent() {
         let mut state = two_selected_resistors();
         let parent = state.model.workspace.content.active_view.clone();
-        open_create_hierarchy_dialog(
-            &mut state.design.create_hierarchy,
-            &state.model,
-            &mut state.workbench,
-        );
+        open_create_hierarchy_dialog(&mut state.design.create_hierarchy, &mut state.model);
         assert_eq!(
             state.design.create_hierarchy.cell_name,
             format!("{}_sub", parent.cell)
@@ -911,11 +905,7 @@ mod tests {
             .get_library_mut(&parent.library)
             .expect("the parent's library")
             .add_cell(Cell::new(format!("{}_sub", parent.cell)));
-        open_create_hierarchy_dialog(
-            &mut state.design.create_hierarchy,
-            &state.model,
-            &mut state.workbench,
-        );
+        open_create_hierarchy_dialog(&mut state.design.create_hierarchy, &mut state.model);
         assert_eq!(
             state.design.create_hierarchy.cell_name,
             format!("{}_sub2", parent.cell)
@@ -981,11 +971,7 @@ mod tests {
 
         let (mut state, _) = two_resistors_boxed_with_their_wire();
         let parent = state.model.workspace.content.active_view.clone();
-        open_create_hierarchy_dialog(
-            &mut state.design.create_hierarchy,
-            &state.model,
-            &mut state.workbench,
-        );
+        open_create_hierarchy_dialog(&mut state.design.create_hierarchy, &mut state.model);
         assert!(state.design.create_hierarchy.open);
         state.design.create_hierarchy.descend = true;
         commit_create_hierarchy(
@@ -1080,11 +1066,7 @@ mod tests {
         state.model.schematic.session.editor.selection = boxed;
 
         let parent = state.model.workspace.content.active_view.clone();
-        open_create_hierarchy_dialog(
-            &mut state.design.create_hierarchy,
-            &state.model,
-            &mut state.workbench,
-        );
+        open_create_hierarchy_dialog(&mut state.design.create_hierarchy, &mut state.model);
         assert!(state.design.create_hierarchy.open);
         commit_create_hierarchy(
             &mut state.design.create_hierarchy,
@@ -1133,11 +1115,7 @@ mod tests {
             .model
             .library_manager
             .add_library(crate::state::Library::new("blocks"));
-        open_create_hierarchy_dialog(
-            &mut state.design.create_hierarchy,
-            &state.model,
-            &mut state.workbench,
-        );
+        open_create_hierarchy_dialog(&mut state.design.create_hierarchy, &mut state.model);
         let dialog = &mut state.design.create_hierarchy;
         assert_eq!(dialog.library, parent.library, "the parent's library first");
         assert!(dialog.libraries.contains(&"blocks".to_owned()));
@@ -1194,11 +1172,7 @@ mod tests {
     fn create_hierarchy_binds_the_schematic_whichever_view_opens() {
         let (mut state, _) = two_resistors_boxed_with_their_wire();
         let parent = state.model.workspace.content.active_view.clone();
-        open_create_hierarchy_dialog(
-            &mut state.design.create_hierarchy,
-            &state.model,
-            &mut state.workbench,
-        );
+        open_create_hierarchy_dialog(&mut state.design.create_hierarchy, &mut state.model);
         state.design.create_hierarchy.target_view = ViewType::Symbol;
         state.design.create_hierarchy.descend = true;
         let child = state.design.create_hierarchy.cell_name.clone();
@@ -1297,11 +1271,7 @@ mod tests {
             );
         let before = crate::state::SchematicSnapshot::capture(state.model.schematic.document());
 
-        open_create_hierarchy_dialog(
-            &mut state.design.create_hierarchy,
-            &state.model,
-            &mut state.workbench,
-        );
+        open_create_hierarchy_dialog(&mut state.design.create_hierarchy, &mut state.model);
         assert!(state.design.create_hierarchy.open);
         let child = state.design.create_hierarchy.cell_name.clone();
         let error = commit_create_hierarchy(
@@ -1468,11 +1438,7 @@ mod tests {
             for wire in boxed_wires {
                 selection.select_wire(wire);
             }
-            open_create_hierarchy_dialog(
-                &mut state.design.create_hierarchy,
-                &state.model,
-                &mut state.workbench,
-            );
+            open_create_hierarchy_dialog(&mut state.design.create_hierarchy, &mut state.model);
             assert!(state.design.create_hierarchy.open);
             state.design.create_hierarchy.cell_name = "rc_filter".to_owned();
             let library = state.design.create_hierarchy.library.clone();
@@ -1625,11 +1591,7 @@ mod tests {
                 .editor
                 .selection
                 .select_component(resistor);
-            open_create_hierarchy_dialog(
-                &mut state.design.create_hierarchy,
-                &state.model,
-                &mut state.workbench,
-            );
+            open_create_hierarchy_dialog(&mut state.design.create_hierarchy, &mut state.model);
             state.design.create_hierarchy.cell_name = "r_block".to_owned();
             let library = state.design.create_hierarchy.library.clone();
             commit_create_hierarchy(
@@ -1746,11 +1708,7 @@ mod tests {
         for wire in [wires[2], wires[3], wires[5]] {
             selection.select_wire(wire);
         }
-        open_create_hierarchy_dialog(
-            &mut state.design.create_hierarchy,
-            &state.model,
-            &mut state.workbench,
-        );
+        open_create_hierarchy_dialog(&mut state.design.create_hierarchy, &mut state.model);
         state.design.create_hierarchy.cell_name = "rc_filter".to_owned();
         let library = state.design.create_hierarchy.library.clone();
         commit_create_hierarchy(
@@ -1917,11 +1875,7 @@ mod tests {
             .editor
             .selection
             .select_component(resistor);
-        open_create_hierarchy_dialog(
-            &mut state.design.create_hierarchy,
-            &state.model,
-            &mut state.workbench,
-        );
+        open_create_hierarchy_dialog(&mut state.design.create_hierarchy, &mut state.model);
         state.design.create_hierarchy.cell_name = "rc_filter".to_owned();
         commit_create_hierarchy(
             &mut state.design.create_hierarchy,

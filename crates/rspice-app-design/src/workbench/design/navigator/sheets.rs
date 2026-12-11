@@ -88,6 +88,10 @@ struct RenameGesture {
     /// The name last refused, and why: said under the field while it still
     /// holds that name.
     refused: Option<(String, String)>,
+    /// Whether the field takes the keyboard on its next pass: as it
+    /// appears, and after Enter is refused. A name refused as the field
+    /// was left keeps it and its reason without taking the keyboard back.
+    claim: bool,
 }
 
 impl RenameGesture {
@@ -97,6 +101,7 @@ impl RenameGesture {
             sheet: Some(row.id),
             draft: row.name.clone(),
             refused: None,
+            claim: true,
         }
     }
 
@@ -114,12 +119,19 @@ impl RenameGesture {
 /// the field can keep the name and say why before anything is asked of the
 /// sheets feature.
 fn rename_refusal(model: &Model, sheet: SheetId, name: &str) -> Option<String> {
+    use rspice_design_model::design_management::DesignManagementError;
+
     let mut catalog = model.active_sheet_catalog()?.clone();
     let revision = catalog.find(sheet)?.revision();
-    catalog
+    let error = catalog
         .rename_sheet(sheet, revision, name.to_owned())
-        .err()
-        .map(|error| error.to_string())
+        .err()?;
+    Some(match error {
+        DesignManagementError::DuplicateName { name, .. } => {
+            format!("Another sheet is already named \u{201c}{name}\u{201d}.")
+        }
+        other => crate::schematic::view::notice_sentence(&other.to_string()),
+    })
 }
 
 /// The sheet being dragged, the sheet on the canvas when the drag began,
@@ -205,15 +217,22 @@ pub fn sheets_section(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) -> bool {
         let current = active == Some(row.id);
         if rename.sheet == Some(row.id) {
             let refusal = rename.refusal().map(str::to_owned);
-            match rename_row(ui, row, &mut rename.draft, refusal.as_deref()) {
-                RenameOutcome::Pending => {}
-                RenameOutcome::Commit => {
+            match rename_row(ui, row, &mut rename.draft, refusal.as_deref(), rename.claim) {
+                // Claimed until the field holds the keyboard.
+                RenameOutcome::Pending { focused } => rename.claim &= !focused,
+                RenameOutcome::Commit { entered } => {
                     let name = rename.draft.trim().to_owned();
                     // A refused name stays in the field, with why under it.
                     let refused = (!name.is_empty() && name != row.name)
                         .then(|| rename_refusal(cx.model, row.id, &name))
                         .flatten();
                     if let Some(reason) = refused {
+                        // Enter takes the keyboard back to change the name;
+                        // leaving the field does not, but the pass after a
+                        // refused Enter, where the field lets go of it,
+                        // keeps the claim Enter made.
+                        let again = rename.refusal().is_some();
+                        rename.claim = entered || (again && rename.claim);
                         rename.refused = Some((rename.draft.clone(), reason));
                     } else {
                         if !name.is_empty() && name != row.name {
@@ -395,19 +414,27 @@ fn sheet_row(ui: &mut Ui, row: &SheetRow, current: bool, draggable: bool) -> Res
 }
 
 enum RenameOutcome {
-    Pending,
-    Commit,
+    /// Still typing; whether the field holds the keyboard.
+    Pending {
+        focused: bool,
+    },
+    /// Enter, or leaving the field; `entered` when it was Enter.
+    Commit {
+        entered: bool,
+    },
     Cancel,
 }
 
 /// The row of the sheet being renamed: its page number, and the name in a
-/// field where the name stood. A name refused for `refusal` rings the field
-/// and stands the reason under the row, from the name's left.
+/// field where the name stood, which takes the keyboard when `claim` says
+/// so. A name refused for `refusal` rings the field and stands the reason
+/// under the row, from the name's left.
 fn rename_row(
     ui: &mut Ui,
     row: &SheetRow,
     draft: &mut String,
     refusal: Option<&str>,
+    claim: bool,
 ) -> RenameOutcome {
     let t = Tokens::get(ui.ctx());
     let (rect, response) = ui.allocate_exact_size(
@@ -435,9 +462,11 @@ fn rename_row(
             .id(rename_id().with(row.id))
             .font(theme::sans(SCHEMATIC_NAV_LABEL_SIZE, FontWeight::Regular)),
     );
-    // Claimed once, on the pass the field appears: claiming it every pass
-    // would hold the keyboard in the field until Enter or Escape.
-    if !response.has_focus() && !response.lost_focus() {
+    // Claimed as the field appears and after Enter was refused, until it is
+    // drawn holding the keyboard: claiming it on every pass would hold the
+    // keyboard in the field until Escape once a name is refused.
+    let held = response.has_focus();
+    if claim && !held && !response.lost_focus() {
         response.request_focus();
     }
     if let Some(reason) = refusal {
@@ -449,12 +478,13 @@ fn rename_row(
         );
         crate::ui::widgets::compact_field_refusal(ui, rect.left() + NAME_LEFT, 6.0, reason);
     }
+    let entered = ui.input(|input| input.key_pressed(Key::Enter));
     if ui.input(|input| input.key_pressed(Key::Escape)) {
         RenameOutcome::Cancel
-    } else if response.lost_focus() || ui.input(|input| input.key_pressed(Key::Enter)) {
-        RenameOutcome::Commit
+    } else if response.lost_focus() || (response.has_focus() && entered) {
+        RenameOutcome::Commit { entered }
     } else {
-        RenameOutcome::Pending
+        RenameOutcome::Pending { focused: held }
     }
 }
 

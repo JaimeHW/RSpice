@@ -192,14 +192,12 @@ fn a_stimulus_deleted_while_armed_is_not_placed_at_the_click() {
         "nothing is placed for a stimulus the project no longer has"
     );
     assert_eq!(app.state.model.schematic.session.editor.tool, Tool::Select);
-    assert!(
-        app.state
-            .prompt_text()
-            .is_some_and(|prompt| prompt.contains(
-                "Nothing was placed: this project no longer has the stimulus 'sensor_drive'."
-            )),
-        "{:?}",
-        app.state.prompt_text()
+    assert_eq!(
+        app.state.raised_notices(),
+        [(
+            "Source not placed".to_owned(),
+            "This project no longer has the stimulus 'sensor_drive'.".to_owned()
+        )]
     );
 }
 

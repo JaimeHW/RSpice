@@ -791,8 +791,7 @@ fn create_hierarchy_opens_and_draws_in_the_frame() {
     two_of_three_resistors_selected(&mut app);
     rspice_app_design::workbench::app::dialogs::hierarchy::create::open_create_hierarchy_dialog(
         &mut app.state.design.create_hierarchy,
-        &app.state.model,
-        &mut app.state.workbench,
+        &mut app.state.model,
     );
     assert!(draws_dialog(&mut app, "Create hierarchical cell"));
     assert!(app.state.design.create_hierarchy.open);
@@ -808,8 +807,7 @@ fn an_extraction_is_carried_out_in_the_frame_it_is_chosen() {
     let parent = replay.app.state.model.workspace.content.active_view.clone();
     rspice_app_design::workbench::app::dialogs::hierarchy::create::open_create_hierarchy_dialog(
         &mut replay.app.state.design.create_hierarchy,
-        &replay.app.state.model,
-        &mut replay.app.state.workbench,
+        &mut replay.app.state.model,
     );
     let child = replay.app.state.design.create_hierarchy.cell_name.clone();
     replay.click("Create and descend", Role::Button);

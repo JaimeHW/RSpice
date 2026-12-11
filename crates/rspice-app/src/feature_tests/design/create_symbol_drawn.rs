@@ -86,8 +86,8 @@ fn create_symbol_on_a_new_project_opens_the_symbol_editor() {
     );
 }
 
-/// Opening a view the library does not hold is refused on the status bar;
-/// no schematic document is made up for it.
+/// Opening a view the library does not hold is refused with a notice that
+/// says why; no schematic document is made up for it.
 #[test]
 fn a_view_the_library_does_not_hold_is_refused_not_opened_as_a_schematic() {
     let mut replay = new_project();
@@ -101,14 +101,13 @@ fn a_view_the_library_does_not_hold_is_refused_not_opened_as_a_schematic() {
     assert!(content.open_views.iter().all(|open| open.reference != gone));
     assert!(!content.schematic_buffers.contains_key(&gone.key()));
     assert_eq!(catalog_type(&replay.app, &gone), None);
+    let notices = replay.app.state.raised_notices();
     assert!(
-        replay
-            .app
-            .state
-            .prompt_text()
-            .is_some_and(|prompt| prompt.contains("is not in the library")),
-        "{:?}",
-        replay.app.state.prompt_text()
+        matches!(
+            notices.as_slice(),
+            [(title, why)] if title == "View not opened" && why.contains("is not in the library")
+        ),
+        "{notices:?}"
     );
 }
 

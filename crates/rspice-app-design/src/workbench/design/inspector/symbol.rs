@@ -76,7 +76,7 @@ pub fn apply_request(cx: &mut Cx<'_, DesignFeature>, mut request: SymbolInspecto
             Ok(()) => request
                 .session
                 .accept_source(symbol_editor_request_source(cx.model, cx.wb)),
-            Err(error) => cx.wb.prompt(error),
+            Err(error) => cx.model.report_failure("Symbol edit not kept", error),
         }
     }
     cx.state.symbol.editor.inspector = request.session;

@@ -197,11 +197,7 @@ fn a_port_added_inside_a_created_block_is_a_new_pin_of_its_instance() {
     user.app.state.workbench.activate(Workspace::Design);
     user.settle();
     let state = &mut user.app.state;
-    open_create_hierarchy_dialog(
-        &mut state.design.create_hierarchy,
-        &state.model,
-        &mut state.workbench,
-    );
+    open_create_hierarchy_dialog(&mut state.design.create_hierarchy, &mut state.model);
     state.design.create_hierarchy.cell_name = "rblock".to_owned();
     user.settle();
     user.click("Create");

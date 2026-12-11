@@ -353,12 +353,14 @@ impl StimulusBrowserState {
     }
 
     /// Keep typing `name` for `id`, refused for `reason`: the field stays
-    /// open with the name, and the reason stands under the row.
-    pub fn refuse_rename(&mut self, id: StimulusId, name: &str, reason: String) {
+    /// open with the name, and the reason stands under the row. The field
+    /// takes the keyboard back when `focus` says so, after Enter; a name
+    /// refused as the field was left does not pull the keyboard back.
+    pub fn refuse_rename(&mut self, id: StimulusId, name: &str, reason: String, focus: bool) {
         self.rename = Some(StimulusRename {
             id,
             text: name.to_owned(),
-            focus: true,
+            focus,
             refused: Some((name.to_owned(), reason)),
         });
     }

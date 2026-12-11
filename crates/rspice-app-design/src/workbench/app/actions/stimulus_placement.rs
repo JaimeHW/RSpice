@@ -55,7 +55,7 @@ pub fn armed_stimulus_refusal(model: &Model, kind: ComponentType) -> Option<Stri
         .is_none()
         .then(|| {
             format!(
-                "Nothing was placed: this project no longer has the stimulus '{}'.",
+                "This project no longer has the stimulus '{}'.",
                 armed.definition()
             )
         })

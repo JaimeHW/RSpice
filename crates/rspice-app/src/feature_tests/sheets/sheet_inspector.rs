@@ -315,17 +315,20 @@ fn document_values_typed_in_the_panel_land_on_the_project() {
     );
 }
 
-/// A date the document control cannot read is refused in its words and
-/// changes nothing.
+/// A date the document control cannot read stays in its field with why
+/// under it, and changes nothing.
 #[test]
 fn the_document_date_is_held_to_the_document_controls_rules() {
     let mut panel = SheetPanel::new();
     panel.enter("Date of issue", "18/10/2026");
     assert_eq!(panel.document_value(DrawingSheetTitleFieldId::Date), "");
-    assert_eq!(
-        panel.app.state.prompt_text(),
-        Some("The date must be a calendar date written YYYY-MM-DD.")
+    let words = panel.words();
+    assert!(
+        words.contains("18/10/2026\n")
+            && words.contains("The date must be a calendar date written YYYY-MM-DD.\n"),
+        "{words}"
     );
+    assert_eq!(panel.app.state.prompt_text(), None);
     assert!(!panel.app.state.model.can_undo_project_design());
 
     panel.enter("Revision", "A");
@@ -662,8 +665,8 @@ fn today_fills_the_date_of_issue_with_todays_date() {
     assert_eq!(stored(&panel), "");
 }
 
-/// An edge the sheet cannot have is refused in the words that say why, and
-/// changes nothing.
+/// An edge the sheet cannot have stays in its field with the words that say
+/// why under it, and changes nothing.
 #[test]
 fn an_edge_the_sheet_cannot_have_is_refused_in_its_words() {
     let mut panel = SheetPanel::new();
@@ -677,15 +680,20 @@ fn an_edge_the_sheet_cannot_have_is_refused_in_its_words() {
     .unwrap();
     let before = sheet_format(&panel.app.state);
     panel.enter("Width (mm)", "twelve");
-    assert_eq!(
-        panel.app.state.prompt_text(),
-        Some("Use a decimal physical dimension.")
+    let words = panel.words();
+    assert!(
+        words.contains("twelve\n") && words.contains("Use a decimal physical dimension.\n"),
+        "{words}"
     );
     panel.enter("Width (mm)", "3000");
-    assert_eq!(
-        panel.app.state.prompt_text(),
-        Some("Sheet edges must be between 50.8 mm and 2540 mm.")
+    let words = panel.words();
+    assert!(
+        words.contains("3000\n")
+            && words.contains("Sheet edges must be between 50.8 mm and 2540 mm.\n")
+            && !words.contains("Use a decimal physical dimension."),
+        "{words}"
     );
+    assert_eq!(panel.app.state.prompt_text(), None);
     assert_eq!(sheet_format(&panel.app.state), before);
 }
 

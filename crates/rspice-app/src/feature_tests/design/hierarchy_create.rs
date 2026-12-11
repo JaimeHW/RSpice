@@ -46,11 +46,7 @@ fn commit_publishes_synchronized_cell_and_exact_project_history() {
     let parent_ref = state.model.workspace.content.active_view.clone();
     let library_name = parent_ref.library.clone();
 
-    open_create_hierarchy_dialog(
-        &mut state.design.create_hierarchy,
-        &state.model,
-        &mut state.workbench,
-    );
+    open_create_hierarchy_dialog(&mut state.design.create_hierarchy, &mut state.model);
     assert!(state.design.create_hierarchy.open);
     let child = state.design.create_hierarchy.cell_name.clone();
     state.design.create_hierarchy.descend = true;
@@ -140,11 +136,7 @@ fn the_new_cell_draws_inside_its_sheet_clear_of_the_frame_and_title_block() {
     schematic.add_wire(vec![Point::new(100, 0), Point::new(140, 0)]);
     schematic.session.editor.selection.select_component(r1);
     schematic.session.editor.selection.select_component(r2);
-    open_create_hierarchy_dialog(
-        &mut state.design.create_hierarchy,
-        &state.model,
-        &mut state.workbench,
-    );
+    open_create_hierarchy_dialog(&mut state.design.create_hierarchy, &mut state.model);
     state.design.create_hierarchy.descend = true;
     commit_create_hierarchy(
         &mut state.design.create_hierarchy,

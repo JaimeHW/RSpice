@@ -3627,6 +3627,18 @@ impl PastedProbes {
         if !line.is_empty() {
             state.prompt(line);
         }
+        // Probes the copy carried that found no signal where they landed
+        // raise one notice for the paste.
+        match (self.alone, landed, missed) {
+            (_, _, 0) => {}
+            (true, 0, _) => state.model.report_warning(
+                format!("Nothing {}", self.verb.to_lowercase()),
+                "A probe goes on a wire, a pin or a part.",
+            ),
+            (_, _, missed) => state
+                .model
+                .report_warning("Probes left out", left_out(missed)),
+        }
         !kept.is_empty()
     }
 }
@@ -3751,7 +3763,9 @@ fn show_conductor_net(state: &mut CanvasParts<'_>, target: PointerTarget) {
         .iter()
         .find(|net| net.wire_ids.iter().any(|id| wire_ids.contains(id)))
     else {
-        state.prompt("The design resolves no net for that wire.");
+        state
+            .model
+            .report_warning("Net not shown", "The design resolves no net for that wire.");
         return;
     };
     let editor = &mut state.model.schematic.session.editor;

@@ -217,8 +217,9 @@ enum Asked {
     New(StimulusFamily, StimulusKind),
     /// Put a stimulus's name in its row, ready to type.
     StartRename(StimulusId),
-    /// Name a stimulus what was typed into its row.
-    Rename(StimulusId, String),
+    /// Name a stimulus what was typed into its row; whether it was given
+    /// with Enter rather than by leaving the field.
+    Rename(StimulusId, String, bool),
     /// Copy the stimuli into new ones.
     Duplicate(Vec<StimulusId>),
     /// Delete the stimuli, asking first where it must.
@@ -378,7 +379,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
     browser.rename = rename.filter(|field| {
         !asked
             .iter()
-            .any(|action| matches!(action, Asked::Rename(id, _) if *id == field.id))
+            .any(|action| matches!(action, Asked::Rename(id, ..) if *id == field.id))
     });
     browser.set_shown(shown);
     cx.state.stimulus_browser = browser;
@@ -466,9 +467,13 @@ fn tree(
                 focused = Some(shown.len() - 1);
             }
             match listed.renamed {
-                Some(EditOutcome::Commit | EditOutcome::Left) => {
+                Some(closed @ (EditOutcome::Commit | EditOutcome::Left)) => {
                     if let Some(field) = rename.as_ref() {
-                        asked.push(Asked::Rename(field.id, field.text.clone()));
+                        asked.push(Asked::Rename(
+                            field.id,
+                            field.text.clone(),
+                            closed == EditOutcome::Commit,
+                        ));
                     }
                 }
                 Some(EditOutcome::Cancel) => *rename = None,
@@ -1084,8 +1089,9 @@ fn apply(cx: &mut Cx<'_, DesignFeature>, open: Option<StimulusId>, action: Asked
                 cx.state.stimulus_browser.start_rename(id, &name);
             }
         }
-        // A refused name stays in its field, with why under it.
-        Asked::Rename(id, name) => {
+        // A refused name stays in its field, with why under it; given with
+        // Enter, the field takes the keyboard back to change it.
+        Asked::Rename(id, name, entered) => {
             if let Err(reason) = stimulus_actions::rename_stimulus(
                 id,
                 &name,
@@ -1093,7 +1099,9 @@ fn apply(cx: &mut Cx<'_, DesignFeature>, open: Option<StimulusId>, action: Asked
                 cx.model,
                 cx.wb,
             ) {
-                cx.state.stimulus_browser.refuse_rename(id, &name, reason);
+                cx.state
+                    .stimulus_browser
+                    .refuse_rename(id, &name, reason, entered);
             }
         }
         Asked::Duplicate(ids) => {

@@ -42,9 +42,7 @@ fn array_requests_recheck_the_source_draft_and_operation_without_cancelling_a_re
             &mut state.design.array_selection,
             &mut state.design.move_selection,
             &mut state.design.stretch_selection,
-            &mut state.model,
-            &mut state.workbench,
-        );
+            &mut state.model,);
         state.design.array_selection.arm();
         state.model.schematic.arm_tool(Tool::ArraySelection);
         let expected = state.design.array_selection.canvas.clone();
@@ -81,9 +79,7 @@ fn array_requests_recheck_the_source_draft_and_operation_without_cancelling_a_re
                     &mut state.design.array_selection,
                     &mut state.design.move_selection,
                     &mut state.design.stretch_selection,
-                    &mut state.model,
-                    &mut state.workbench,
-                );
+                    &mut state.model,);
                 state.design.array_selection.arm();
                 state.model.schematic.arm_tool(Tool::ArraySelection);
                 assert_eq!(

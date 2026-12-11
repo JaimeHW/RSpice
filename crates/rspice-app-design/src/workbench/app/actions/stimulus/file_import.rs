@@ -276,7 +276,7 @@ fn take_in(
 
 /// Say `refusal` in a notice, which the Console keeps.
 fn refuse(model: &mut Model, refusal: String) {
-    model.report_failure("File not imported", refusal);
+    model.report_failure("Stimulus unchanged", refusal);
 }
 
 #[cfg(test)]

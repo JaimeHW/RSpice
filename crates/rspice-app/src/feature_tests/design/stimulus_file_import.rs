@@ -118,10 +118,10 @@ fn a_picked_file_is_read_beside_the_window_and_goes_in_the_frame_after() {
     std::fs::remove_dir_all(folder).ok();
 }
 
-/// A file the engine would not read is refused in the status line, saying
+/// A file the engine would not read is refused with one notice that says
 /// why, and the stimulus is left as it was.
 #[test]
-fn a_refused_file_says_why_in_the_status_line() {
+fn a_refused_file_says_why_in_a_notice() {
     let folder = unique_temp_dir("stimulus-import-refused");
     let junk = folder.join("capture.bin");
     std::fs::write(&junk, [0x52, 0x49, 0xff, 0xfe]).expect("the file is written");
@@ -131,13 +131,15 @@ fn a_refused_file_says_why_in_the_status_line() {
     replay.click(&import_file(), Role::Button);
     replay.frames(Vec::new());
     finish_imports(&replay);
-    let shown = replay.frames(Vec::new());
+    replay.frames(Vec::new());
+    let notices = replay.app.state.raised_notices();
     assert!(
-        shown.iter().any(|control| control.role == Role::Status
-            && control
-                .label
-                .starts_with("'capture.bin' was not imported: ")),
-        "the status line says why the file was refused"
+        matches!(
+            notices.as_slice(),
+            [(title, why)] if title == "Stimulus unchanged"
+                && why.starts_with("'capture.bin' was not imported: ")
+        ),
+        "{notices:?}"
     );
     assert_eq!(stored(&replay, id), None, "the stimulus is as it was");
     std::fs::remove_dir_all(folder).ok();

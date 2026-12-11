@@ -641,11 +641,7 @@ pub(super) fn rc_in_a_block() -> RSpiceApp {
             .selection
             .select_component(id);
     }
-    open_create_hierarchy_dialog(
-        &mut app.state.design.create_hierarchy,
-        &app.state.model,
-        &mut app.state.workbench,
-    );
+    open_create_hierarchy_dialog(&mut app.state.design.create_hierarchy, &mut app.state.model);
     app.state.design.create_hierarchy.descend = true;
     commit_create_hierarchy(
         &mut app.state.design.create_hierarchy,

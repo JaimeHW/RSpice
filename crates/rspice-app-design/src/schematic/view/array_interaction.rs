@@ -205,7 +205,6 @@ mod tests {
             &mut state.design.move_selection,
             &mut state.design.stretch_selection,
             &mut state.model,
-            &mut state.workbench,
         );
         state.design.array_selection.arm();
         state.design.array_selection.canvas.preview_delta = Point::new(100, 0);
@@ -305,7 +304,6 @@ mod tests {
             &mut state.design.move_selection,
             &mut state.design.stretch_selection,
             &mut state.model,
-            &mut state.workbench,
         );
         state.design.array_selection.arm();
         state.design.array_selection.canvas.preview_delta = pitch;
@@ -407,7 +405,6 @@ mod tests {
             &mut state.design.move_selection,
             &mut state.design.stretch_selection,
             &mut state.model,
-            &mut state.workbench,
         );
         state.design.array_selection.arm();
         state.design.array_selection.canvas.preview_delta = Point::new(1, 0);

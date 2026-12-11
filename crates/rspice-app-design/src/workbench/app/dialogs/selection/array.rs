@@ -31,7 +31,6 @@ use crate::workbench::app::dialogs::selection::stretch::{
     StretchSelectionDialogState, cancel_armed_stretch_selection_in,
 };
 use crate::workbench::app_state::Model;
-use crate::workbench::state::WorkbenchSession;
 
 /// Isolated authority, typed draft, and canvas interaction state for the
 /// mockup-owned Create object array transaction. The complete replica set is
@@ -308,7 +307,6 @@ pub fn open_array_selection_dialog_in(
     move_draft: &mut MoveSelectionDialogState,
     stretch: &mut StretchSelectionDialogState,
     model: &mut Model,
-    wb: &mut WorkbenchSession,
 ) {
     // Create array is greyed on a read-only schematic and on a selection it
     // cannot repeat, so those two return without a word.
@@ -325,8 +323,13 @@ pub fn open_array_selection_dialog_in(
         });
     let naming = match model.schematic.default_array_naming(count) {
         Ok(naming) => naming.to_string(),
+        // Found by searching the drawing's names, too much to do each frame
+        // to grey the command with; a notice says why.
         Err(error) => {
-            wb.prompt(format!("Create array could not find unused names: {error}"));
+            model.report_failure(
+                "Create array not opened",
+                format!("No unused names were found for the copies: {error}"),
+            );
             return;
         }
     };
@@ -780,7 +783,6 @@ mod tests {
             &mut state.design.move_selection,
             &mut state.design.stretch_selection,
             &mut state.model,
-            &mut state.workbench,
         );
         let eight = state.design.array_selection.naming.clone();
         state.design.array_selection.count = "4 \u{00d7} 1".to_owned();
@@ -824,7 +826,6 @@ mod tests {
             &mut state.design.move_selection,
             &mut state.design.stretch_selection,
             &mut state.model,
-            &mut state.workbench,
         );
 
         assert!(state.design.array_selection.open);
@@ -883,7 +884,6 @@ mod tests {
             &mut state.design.move_selection,
             &mut state.design.stretch_selection,
             &mut state.model,
-            &mut state.workbench,
         );
         state.design.array_selection.kind = SchematicArrayKind::RadialDocumentation;
 
@@ -920,7 +920,6 @@ mod tests {
             &mut state.design.move_selection,
             &mut state.design.stretch_selection,
             &mut state.model,
-            &mut state.workbench,
         );
         assert_eq!(
             state.design.array_selection.kind,
@@ -962,7 +961,6 @@ mod tests {
             &mut state.design.move_selection,
             &mut state.design.stretch_selection,
             &mut state.model,
-            &mut state.workbench,
         );
         state.design.array_selection.naming = "R1 to R8".to_owned();
 
@@ -1001,7 +999,6 @@ mod tests {
             &mut state.design.move_selection,
             &mut state.design.stretch_selection,
             &mut state.model,
-            &mut state.workbench,
         );
         state.design.array_selection.authority = None;
 

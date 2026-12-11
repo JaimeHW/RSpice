@@ -579,9 +579,7 @@ pub(in crate::workbench) fn answer_project_request(app: &mut RSpiceApp, request:
         ProjectRequest::OpenCreateHierarchy => {
             rspice_app_design::workbench::app::dialogs::hierarchy::create::open_create_hierarchy_dialog(
                 &mut app.state.design.create_hierarchy,
-                &app.state.model,
-                &mut app.state.workbench,
-            );
+                &mut app.state.model,);
         }
         ProjectRequest::OpenAnyway => {
             crate::workbench::app_state::services_access::open_anyway(&mut app.state);

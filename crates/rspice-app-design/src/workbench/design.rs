@@ -899,7 +899,7 @@ impl CommandSet for DesignCommand {
                 cx.wb,
             ),
             Self::CreateHierarchy => {
-                open_create_hierarchy_dialog(&mut cx.state.create_hierarchy, cx.model, cx.wb);
+                open_create_hierarchy_dialog(&mut cx.state.create_hierarchy, cx.model);
             }
             Self::ImportLtspiceSymbol => symbol_definition::open_symbol_import_dialog(
                 &mut cx.state.symbol_import,
@@ -1223,7 +1223,6 @@ impl CommandSet for DesignCommand {
                 &mut cx.state.move_selection,
                 &mut cx.state.stretch_selection,
                 cx.model,
-                cx.wb,
             ),
             Self::SwapToRSpiceSymbols => {
                 let selected = !cx.model.schematic.session.editor.selection.is_empty();
