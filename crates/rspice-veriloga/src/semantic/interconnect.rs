@@ -175,14 +175,13 @@ impl Resolver<'_> {
     /// neither block uses is left undetermined, the analog node it has
     /// always been.
     fn undeclared_domain(&mut self, module: &Module, name: &str, depth: usize) -> Option<Domain> {
-        let analog = analog_blocks(module).next().is_some();
-        if analog && analog_touches(module, name) {
+        if analog_node(module, name) {
             return Some(Domain::Continuous);
         }
         if digital_uses(module, name) {
             return Some(Domain::Discrete);
         }
-        if analog {
+        if analog_blocks(module).next().is_some() {
             return None;
         }
         let mut joined = false;
@@ -256,6 +255,19 @@ fn names(connection: &Connection, name: &str) -> bool {
         Connection::Ordered { signal, .. } | Connection::Named { signal, .. } => signal,
     };
     matches!(signal, Some(Expression::Identifier(identifier)) if identifier.name == name)
+}
+
+/// Whether `name` is a port its module declares nothing for and one of its
+/// analog blocks uses as a node. Such a port is continuous however the
+/// module's digital code uses it too, so the module's own analysis keeps it
+/// a node rather than the wire its other undeclared ports are.
+pub(super) fn undeclared_analog_port(module: &Module, name: &str, db: &DisciplineDb) -> bool {
+    declared_domain(module, name, db).is_none() && analog_node(module, name)
+}
+
+/// Whether an analog block of the module uses `name` as a node.
+fn analog_node(module: &Module, name: &str) -> bool {
+    analog_blocks(module).next().is_some() && analog_touches(module, name)
 }
 
 fn analog_blocks(module: &Module) -> impl Iterator<Item = &crate::ast::AnalogBlock> {

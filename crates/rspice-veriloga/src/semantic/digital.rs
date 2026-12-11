@@ -2221,6 +2221,11 @@ impl SemanticAnalyzer {
     ///
     /// In a module with no digital content of its own, only the ports that
     /// join discrete ports below them (`implicit_discrete_ports`) are wires.
+    /// A port that declares nothing and that an analog block probes,
+    /// contributes to or declares a branch on is never one: it is a
+    /// continuous node (Annex F.2.1), as `implicit_discrete_ports` resolves
+    /// it, and a discrete port that meets it converts through a connect
+    /// module.
     fn push_implicit_port_nets(
         &mut self,
         module: &Module,
@@ -2259,6 +2264,7 @@ impl SemanticAnalyzer {
                     || analog.contains(name)
                     || (implicit_only
                         && !implicit.as_ref().is_some_and(|ports| ports.contains(name)))
+                    || super::interconnect::undeclared_analog_port(module, name, &self.disciplines)
                 {
                     continue;
                 }

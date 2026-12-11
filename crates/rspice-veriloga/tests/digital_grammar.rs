@@ -2904,6 +2904,112 @@ fn an_undeclared_port_both_domains_read_stays_analog_with_its_boundary_linked() 
     );
 }
 
+/// A mixed module's ports that declare nothing, through its parent: `a`,
+/// which only its `always` block reads, is a wire the parent's `reg` drives
+/// directly, and `b`, which its analog block probes, is a node on the
+/// parent's electrical net. Neither needs a connect module. `b` used to be a
+/// wire as well, and `V(b)` named nothing: "Undeclared symbol: 'b'".
+#[test]
+fn a_mixed_modules_undeclared_ports_join_their_parents_nets_in_their_own_domains() {
+    let artifact = VerilogACompiler::new(CompilerOptions {
+        enable_ams: true,
+        ..CompilerOptions::default()
+    })
+    .compile_canonical_ir_module(
+        &hierarchy(
+            "module mix(a, b, y);\n\
+             \x20   input a, b; output y; electrical y;\n\
+             \x20   reg r;\n\
+             \x20   always @(a) r = a;\n\
+             \x20   analog V(y) <+ 2.0 * V(b);\n\
+             endmodule\n",
+            "    reg d;\n     electrical m;\n     mix u(d, m, p);",
+        ),
+        Some("top"),
+    )
+    .unwrap_or_else(|error| panic!("the mixed module compiles: {error}"));
+    assert!(
+        artifact.hir.hoisted_ports.is_empty(),
+        "{:?}",
+        artifact.hir.hoisted_ports
+    );
+    let plan = &artifact.digital;
+    let d = plan
+        .signals
+        .iter()
+        .find(|signal| signal.name == "d")
+        .expect("`top`'s `d`")
+        .id;
+    assert!(
+        plan.signal_aliases
+            .iter()
+            .any(|alias| alias.name == "u.a" && alias.signal == d),
+        "`u.a` joins `top`'s `d`: {:?}",
+        plan.signal_aliases
+    );
+    let digital: Vec<&str> = plan
+        .signals
+        .iter()
+        .map(|signal| signal.name.as_str())
+        .chain(plan.signal_aliases.iter().map(|alias| alias.name.as_str()))
+        .collect();
+    assert!(!digital.contains(&"u.b"), "{digital:?}");
+}
+
+/// A port of a mixed module that its analog block probes and a digital
+/// instance inside it reads is continuous (Annex F.2.1 step 4b), so the
+/// connect module goes in at the digital instance's input: its port is
+/// hoisted onto the electrical net the parent joins. Before, the module's
+/// digital content made the port a wire, and `V(a)` named nothing.
+#[test]
+fn a_port_a_mixed_modules_analog_block_and_digital_instance_share_converts_at_the_instance() {
+    let artifact = VerilogACompiler::new(CompilerOptions {
+        enable_ams: true,
+        ..CompilerOptions::default()
+    })
+    .compile_canonical_ir_module(
+        &hierarchy(
+            "module buf1(y, a);\n\
+             \x20   input a; output y;\n\
+             \x20   assign y = a;\n\
+             endmodule\n\
+             module hier(a, c, y, q);\n\
+             \x20   input a, c; output y, q; electrical y;\n\
+             \x20   reg r;\n\
+             \x20   always @(c) r = c;\n\
+             \x20   buf1 d(q, a);\n\
+             \x20   analog V(y) <+ 2.0 * V(a);\n\
+             endmodule\n",
+            "    reg e;\n     wire q;\n     electrical m;\n     hier s(m, e, p, q);",
+        ),
+        Some("top"),
+    )
+    .unwrap_or_else(|error| panic!("the shared port compiles: {error}"));
+    let [port] = artifact.hir.hoisted_ports.as_slice() else {
+        panic!("{:?}", artifact.hir.hoisted_ports);
+    };
+    assert_eq!(port.signal, "s.d.a");
+    assert_eq!(port.direction, PortDirection::Input);
+    assert_eq!(
+        port.net,
+        rspice_veriloga::canonical_ir::HirExternalNet::Net("m".into())
+    );
+    let plan = &artifact.digital;
+    let e = plan
+        .signals
+        .iter()
+        .find(|signal| signal.name == "e")
+        .expect("`top`'s `e`")
+        .id;
+    assert!(
+        plan.signal_aliases
+            .iter()
+            .any(|alias| alias.name == "s.c" && alias.signal == e),
+        "`s.c` joins `top`'s `e`: {:?}",
+        plan.signal_aliases
+    );
+}
+
 /// Both connection forms describe the same design, so they must elaborate to
 /// the same plan — the same nets, the same drivers, the same identities. A
 /// test that only checked one form would not notice a binder that read the

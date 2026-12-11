@@ -3634,3 +3634,37 @@ fn an_undeclared_name_in_a_parameter_default_is_reported_at_the_name() {
     ))
     .expect("parameters, constants and ports resolve in a default");
 }
+
+/// The ports of a mixed module that declare nothing take the domain their
+/// uses give them (Verilog-AMS LRM 2.4 Annex F.2.1): `a`, which only the
+/// `always` block reads, is a wire, and `b`, which the analog block probes,
+/// stays a continuous node. `b` used to be a wire as well, which left `V(b)`
+/// naming no node at all: "Undeclared symbol: 'b'".
+#[test]
+fn a_mixed_modules_undeclared_ports_take_the_domain_their_uses_give_them() {
+    let module = analyze_one(
+        "module mix(a, b, y);\n\
+         input a, b; output y; electrical y;\n\
+         reg r;\n\
+         always @(a) r = a;\n\
+         analog V(y) <+ 2.0 * V(b);\n\
+         endmodule",
+    );
+    let wires: Vec<&str> = module
+        .digital
+        .signals
+        .iter()
+        .filter(|signal| signal.class == DigitalSignalClass::Net(DigitalNetKind::Wire))
+        .map(|signal| signal.name.as_str())
+        .collect();
+    assert_eq!(wires, ["a"]);
+    let disciplines: Vec<(&str, &str)> = module
+        .ports
+        .iter()
+        .map(|port| (port.name.as_str(), port.discipline.as_str()))
+        .collect();
+    assert!(
+        disciplines.contains(&("b", "electrical")),
+        "{disciplines:?}"
+    );
+}
