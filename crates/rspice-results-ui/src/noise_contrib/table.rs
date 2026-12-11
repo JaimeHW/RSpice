@@ -67,7 +67,8 @@ pub(super) fn listed_order(
 /// shows its device on the schematic, as its menu's first item does; the
 /// menu also pins its contributor above the rest, whatever the sort, and
 /// copies the row. Without `pinned` the table offers no pins. The figure
-/// column reads in `figure.1`, named in its head.
+/// column reads in `figure.1`, named in its head. `locate` says why a
+/// device cannot be shown on the schematic, which greys the menu's item.
 pub(crate) fn contributor_table(
     ui: &mut Ui,
     salt: &str,
@@ -75,6 +76,7 @@ pub(crate) fn contributor_table(
     figure: (&str, &str),
     digits: usize,
     mut pinned: Option<&mut Vec<PinnedContributor>>,
+    locate: &dyn Fn(&str) -> Option<String>,
 ) -> ContributorResponse {
     let (order, leading) = listed_order(lines, pinned.as_deref().map_or(&[], Vec::as_slice));
     let groups = if leading > 0 {
@@ -154,9 +156,18 @@ pub(crate) fn contributor_table(
         let Some(line) = order.get(row).map(|&index| &lines[index]) else {
             return;
         };
-        if ui.button("Show on schematic").clicked() {
-            shown = Some(line.device.to_owned());
-            ui.close();
+        let refusal = locate(line.device);
+        let show = ui.add_enabled(refusal.is_none(), egui::Button::new("Show on schematic"));
+        match refusal {
+            Some(refusal) => {
+                use rspice_ui_kit::widgets::MenuRowReason;
+                let _ = show.menu_row_reason(refusal);
+            }
+            None if show.clicked() => {
+                shown = Some(line.device.to_owned());
+                ui.close();
+            }
+            None => {}
         }
         if let Some(pins) = pinned.as_mut() {
             let at = pins.iter().position(|pin| line.is(pin));
@@ -300,7 +311,7 @@ mod tests {
             };
             let mut response = ContributorResponse::default();
             let (_, geometry) = rspice_ui_kit::probe::pass(&ctx, input, |ui| {
-                response = contributor_table(ui, "test", &lines, ("Power", "V2"), 4, None);
+                response = contributor_table(ui, "test", &lines, ("Power", "V2"), 4, None, &|_| None);
             });
             (response, geometry)
         };

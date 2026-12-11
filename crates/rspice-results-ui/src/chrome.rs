@@ -408,16 +408,27 @@ pub struct ExportRequests {
     pub figure: bool,
 }
 
-pub fn export_menu(ui: &mut Ui) -> ExportRequests {
+/// The sheet bar's Export menu. `copy_refusal`, asked only while the menu
+/// is open, says why the sheet has no values to copy.
+pub fn export_menu(ui: &mut Ui, copy_refusal: impl FnOnce() -> Option<String>) -> ExportRequests {
+    use rspice_ui_kit::widgets::MenuRowReason;
     let mut requests = ExportRequests::default();
     // The kit's bordered button, as every text control on the bar is.
     let export = rspice_ui_kit::widgets::Button::new("Export…").show(ui);
     rspice_ui_kit::widgets::menu_popup(&export).show(|ui| {
         // The same table the data export writes, for pasting into a
         // spreadsheet or a report without a file in between.
-        if ui.button("Copy values").clicked() {
-            requests.copy = true;
-            ui.close();
+        let refusal = copy_refusal();
+        let copy = ui.add_enabled(refusal.is_none(), egui::Button::new("Copy values"));
+        match refusal {
+            Some(refusal) => {
+                let _ = copy.menu_row_reason(refusal);
+            }
+            None if copy.clicked() => {
+                requests.copy = true;
+                ui.close();
+            }
+            None => {}
         }
         // Not "waveform data": the export routes on the active sheet and then
         // on the retained payload, so it writes a spectrum here and optimizer

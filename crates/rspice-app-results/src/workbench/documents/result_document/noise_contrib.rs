@@ -63,13 +63,27 @@ pub fn right_panel(ui: &mut Ui, state: &mut ResultsParts<'_>) {
             .get(),
     );
     let mut pins = pinned(state.results_reads());
-    let response = view::right_panel(ui, evidence, &quantity_policy, digits, &mut pins);
+    let model = &*state.model;
+    let locate = |device: &str| contributor_locate_refusal(model, device);
+    let response = view::right_panel(ui, evidence, &quantity_policy, digits, &mut pins, &locate);
     if response.pins_changed {
         keep_pinned(state, pins);
     }
     if let Some(device) = response.shown {
         show_on_schematic(state, &device);
     }
+}
+
+/// Why the part a noise contributor names cannot be shown on the
+/// schematic, known before its menu item is pressed.
+pub(super) fn contributor_locate_refusal(
+    model: &crate::workbench::app_state::Model,
+    device: &str,
+) -> Option<String> {
+    crate::workbench::commands::schematic_cross_probe::locate_refusal(
+        model,
+        &format!("I({device})"),
+    )
 }
 
 /// Show the part a noise contributor names on the schematic, or say on the

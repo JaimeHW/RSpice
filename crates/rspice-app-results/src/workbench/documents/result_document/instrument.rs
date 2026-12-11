@@ -193,6 +193,9 @@ impl WaveInstrumentHost for Host<'_, '_> {
     fn export(&mut self, requests: ExportRequests) {
         super::bars::raise_exports(&self.ctx, self.state, requests);
     }
+    fn copy_refusal(&self) -> Option<String> {
+        super::bars::copy_refusal(self.state.results_reads())
+    }
 
     fn inline_cursor_readout(&mut self) -> Option<String> {
         waves::inline_cursor_readout(self.state, self.tokens)

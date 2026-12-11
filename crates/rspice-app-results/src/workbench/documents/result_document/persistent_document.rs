@@ -1611,6 +1611,31 @@ pub(super) fn expression_edits_for(
 /// Keep `text`, an expression the calculator plotted, in the pane the reader
 /// works in on `document_id`, beside the expressions it already keeps.
 /// `false` when the pane already keeps it.
+/// Why an expression cannot be plotted into `document_id`, known before
+/// Plot is pressed: it has no pane to keep it, or the pane reads no run.
+pub(super) fn expression_pane_refusal(
+    state: ResultsReads<'_>,
+    document_id: ResultDocumentId,
+) -> Option<String> {
+    let Some(projected) = projection(state, document_id) else {
+        return Some("The result document is no longer in the project.".to_owned());
+    };
+    let working_in = state.results.session.persistent_document_pane(document_id);
+    let panes = || projected.pages.iter().flat_map(|page| page.panes.iter());
+    let Some(pane) = panes()
+        .find(|pane| Some(pane.id) == working_in)
+        .or_else(|| panes().next())
+    else {
+        return Some("The result document has no pane to keep the expression.".to_owned());
+    };
+    pane.binding.is_none().then(|| {
+        format!(
+            "'{}' reads no run to evaluate the expression on.",
+            pane.title
+        )
+    })
+}
+
 pub(super) fn keep_plotted_expression(
     state: &mut ResultsParts<'_>,
     document_id: ResultDocumentId,

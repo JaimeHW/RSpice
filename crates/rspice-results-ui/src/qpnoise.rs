@@ -67,12 +67,13 @@ fn ranked_lines<'a>(
 /// each contributor's share are facts with names, and they sit on the same
 /// label/value grid as the rest of the inspector rather than as sentences on
 /// its edge. Returns the contributor the reader asked to see on the
-/// schematic.
+/// schematic; `locate` says why a device cannot be shown there.
 pub fn summary(
     ui: &mut egui::Ui,
     response: &QpnoiseAnalysisResult,
     quantity_policy: &QuantityPresentationPolicy,
     digits: usize,
+    locate: &dyn Fn(&str) -> Option<String>,
 ) -> Option<String> {
     let mut shown = None;
     section_header(ui, "Noise", None);
@@ -166,6 +167,7 @@ pub fn summary(
                 ("RMS", unit),
                 digits,
                 None,
+                locate,
             )
             .shown);
         }

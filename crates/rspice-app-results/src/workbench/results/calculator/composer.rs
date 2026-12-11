@@ -268,13 +268,15 @@ impl CalculatorPanel {
     }
 
     /// The verbs, laid right to left from the right end of the row. `test`
-    /// is the open test an expression is added to as an output, if any.
+    /// is the open test an expression is added to as an output, if any;
+    /// `plot_refusal` why nothing can be plotted now, if so.
     pub(super) fn verbs(
         &mut self,
         ui: &mut Ui,
         simulation: &SimulationState,
         cursors: CursorPair,
         test: Option<&str>,
+        plot_refusal: Option<String>,
     ) -> Asks {
         let mut asks = Asks::default();
         let empty = self.expression.trim().is_empty();
@@ -284,6 +286,7 @@ impl CalculatorPanel {
                 .compact()
                 .menu()
                 .enabled(!empty)
+                .unavailable(plot_refusal)
                 .show(ui);
             crate::ui::widgets::menu_popup(&plot)
                 .align(egui::RectAlign::BOTTOM_END)

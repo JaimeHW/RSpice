@@ -36,7 +36,8 @@ use rspice_results_ui::waves::header::signal_words;
 
 use crate::workbench::documents::result_document::ResultQuantityDrag;
 use crate::workbench::documents::result_document::browser_plot::{
-    BUS_ROW_PREFIX, EVENT_NET_ROW_PREFIX, drag_name, last_strip_models, plotted_signal_color,
+    BUS_ROW_PREFIX, EVENT_NET_ROW_PREFIX, drag_name, last_strip_models, overlay_refusal,
+    plotted_signal_color,
 };
 pub const EXPRESSION_HEADER_HEIGHT: f32 = 24.0;
 pub const SIGNAL_ROW_HEIGHT: f32 = 22.0;
@@ -1294,6 +1295,11 @@ pub(super) fn show_virtualized_result_signals(
                             let signal_ticked = ticked.contains(
                                 &ResultBrowserSelectionKey::Waveform(signal.identity.clone()),
                             );
+                            // A signal of another run the active run has no
+                            // curve of cannot be ticked, and says why.
+                            let refusal = (!signal_ticked)
+                                .then(|| overlay_refusal(state, &signal.identity))
+                                .flatten();
                             let responses = result_quantity_row(
                                 ui,
                                 result_signal_row_id(&ResultBrowserSelectionKey::Waveform(
@@ -1310,7 +1316,7 @@ pub(super) fn show_virtualized_result_signals(
                                 signal.value.as_deref(),
                                 color,
                                 signal_selected,
-                                signal_ticked,
+                                (signal_ticked, refusal),
                             );
                             if responses.selection.drag_started() {
                                 start_browser_drag(
@@ -2361,7 +2367,8 @@ pub(super) struct SignalRowResponses {
 ///
 /// Each mark states exactly one fact. The tick is plot membership, and so is
 /// the name's ink; the kind mark is what the quantity is. A resting list is
-/// pure data, with no column of controls down the panel.
+/// pure data, with no column of controls down the panel. `(visible,
+/// refusal)`: whether the row is ticked, and why it cannot be, if so.
 fn result_quantity_row(
     ui: &mut Ui,
     id: egui::Id,
@@ -2370,7 +2377,7 @@ fn result_quantity_row(
     value: Option<&str>,
     color: Option<egui::Color32>,
     selected: bool,
-    visible: bool,
+    (visible, refusal): (bool, Option<&str>),
 ) -> SignalRowResponses {
     let name = label.full_name;
     let t = Tokens::get(ui.ctx());
@@ -2399,11 +2406,19 @@ fn result_quantity_row(
     );
     // The tick is the row's plot membership; a click anywhere else selects
     // the row for the Inspector and plots nothing.
-    let check = ui.interact(visibility_rect, id.with("check"), egui::Sense::click());
+    let check = ui.interact(
+        visibility_rect,
+        id.with("check"),
+        if refusal.is_some() {
+            egui::Sense::hover()
+        } else {
+            egui::Sense::click()
+        },
+    );
     check.widget_info(|| {
         egui::WidgetInfo::selected(
             egui::WidgetType::Checkbox,
-            ui.is_enabled(),
+            ui.is_enabled() && refusal.is_none(),
             visible,
             format!("Plot {name}"),
         )
@@ -2466,7 +2481,14 @@ fn result_quantity_row(
         ui.painter().rect_stroke(
             box_rect,
             3.0,
-            egui::Stroke::new(1.0, c.border_strong),
+            egui::Stroke::new(
+                1.0,
+                if refusal.is_some() {
+                    c.border
+                } else {
+                    c.border_strong
+                },
+            ),
             egui::StrokeKind::Inside,
         );
     }
@@ -2504,10 +2526,10 @@ fn result_quantity_row(
 
     theme::paint_focus_ring(ui, &check, visibility_rect);
     theme::paint_focus_ring(ui, &selection, selection_rect);
-    let check = check.on_hover_text(if visible {
-        format!("Remove {name} from the plot")
-    } else {
-        format!("Plot {name}")
+    let check = check.on_hover_text(match refusal {
+        Some(refusal) => refusal.to_owned(),
+        None if visible => format!("Remove {name} from the plot"),
+        None => format!("Plot {name}"),
     });
     let selection = selection.on_hover_text(format!("Inspect {name}"));
     SignalRowResponses {

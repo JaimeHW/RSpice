@@ -56,6 +56,10 @@ pub fn dock_page(ui: &mut Ui, panel: &mut CalculatorPanel, state: &mut ResultsPa
         .stable_analysis_plan()
         .is_ok()
         .then(|| state.model.sim_setup.active_plan_name().as_str().to_owned());
+    let plot_refusal =
+        crate::workbench::documents::result_document::expression_plot_refusal(
+            state.results_reads(),
+        );
     let mut asks = composer::Asks::default();
     console::toolbar(ui, |ui| {
         ui.horizontal(|ui| {
@@ -64,7 +68,7 @@ pub fn dock_page(ui: &mut Ui, panel: &mut CalculatorPanel, state: &mut ResultsPa
             let verbs = CalculatorPanel::verbs_width(ui) + 8.0;
             let width = (ui.available_width() - verbs).max(320.0);
             panel.expression_line(ui, width, simulation, cursors);
-            asks = panel.verbs(ui, simulation, cursors, test.as_deref());
+            asks = panel.verbs(ui, simulation, cursors, test.as_deref(), plot_refusal);
         });
     });
     if asks.plot {
@@ -155,7 +159,7 @@ pub fn plot_expression(panel: &mut CalculatorPanel, state: &mut ResultsParts<'_>
     let added = match added {
         Ok(added) => added,
         Err(error) => {
-            state.workbench.prompt(error);
+            state.report_failure("Expression not plotted", error);
             return;
         }
     };

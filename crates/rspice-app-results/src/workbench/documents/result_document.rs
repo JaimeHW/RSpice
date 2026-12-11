@@ -1141,6 +1141,30 @@ pub(crate) fn marker_note(label: &str, trace_name: &str) -> String {
 /// Keep an expression the calculator plotted on `analysis` in the view in
 /// front: the saved document whose tab is active, or else the shown run's
 /// working view, which the quick view draws.
+/// Why an expression cannot be plotted now, known before Plot is pressed:
+/// no run or analysis is picked, or the result document in front has no
+/// pane that reads a run.
+pub fn expression_plot_refusal(state: ResultsReads<'_>) -> Option<String> {
+    let simulation = &state.model.simulation;
+    let Some(run) = simulation.active_run() else {
+        return Some("Select a retained result dataset before plotting an expression.".to_owned());
+    };
+    if simulation
+        .view
+        .active_analysis_idx
+        .and_then(|index| run.analyses.get(index))
+        .is_none()
+    {
+        return Some("Pick an analysis in the data browser to plot an expression.".to_owned());
+    }
+    match crate::workbench::chrome::document_bar::results::active_result_document(state) {
+        Some(crate::workbench::state::WorkspaceDocumentId::VisualizationDocument(document)) => {
+            persistent_document::expression_pane_refusal(state, document)
+        }
+        _ => None,
+    }
+}
+
 pub fn keep_plotted_expression(
     state: &mut ResultsParts<'_>,
     analysis: AnalysisPresentationKey,
@@ -3821,7 +3845,15 @@ pub fn right_panel(ui: &mut Ui, state: &mut ResultsParts<'_>) {
                 .displayed_significant_digits()
                 .get(),
         );
-        let shown = rspice_results_ui::qpnoise::summary(ui, response, &quantity_policy, digits);
+        let model = &*state.model;
+        let locate = |device: &str| noise_contrib::contributor_locate_refusal(model, device);
+        let shown = rspice_results_ui::qpnoise::summary(
+            ui,
+            response,
+            &quantity_policy,
+            digits,
+            &locate,
+        );
         let contributors = view.viewer == ResultViewer::NoiseContrib;
         if let Some(device) = shown {
             noise_contrib::show_on_schematic(state, &device);

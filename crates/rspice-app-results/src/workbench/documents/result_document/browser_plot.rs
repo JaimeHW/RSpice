@@ -524,6 +524,24 @@ fn result_signal_ticked(state: &ResultsParts<'_>, key: &SourceWaveformPresentati
         })
 }
 
+/// Why a signal of another run cannot go on the plot: the strip overlays
+/// it over the active run's curve of its name, which there is none of.
+const NO_COUNTERPART: &str = "The active result has no curve of this name to overlay.";
+
+/// Why ticking `key` would plot nothing, known before it is ticked: it is
+/// a signal of another run that the active run has no curve of.
+pub(crate) fn overlay_refusal(
+    state: &ResultsParts<'_>,
+    key: &SourceWaveformPresentationKey,
+) -> Option<&'static str> {
+    let simulation = &state.model.simulation;
+    let (run_index, ..) = key.resolve(&simulation.retained.runs)?;
+    (simulation.view.active_run_idx.is_some()
+        && simulation.view.active_run_idx != Some(run_index)
+        && active_counterpart(state, key).is_none())
+    .then_some(NO_COUNTERPART)
+}
+
 /// Put a signal on the plot or take it off, at once. A signal of another run
 /// goes on over the active run's curve of its name, and comes off with its
 /// run: the strip overlays whole runs.
@@ -594,9 +612,7 @@ fn set_found_signal_plotted(
     }
     let Some((analysis, waveform, counterpart, name, default)) = active_counterpart(state, key)
     else {
-        state
-            .workbench
-            .prompt("The active result has no curve of this name to overlay.");
+        state.workbench.prompt(NO_COUNTERPART);
         return;
     };
     if !overlaid {

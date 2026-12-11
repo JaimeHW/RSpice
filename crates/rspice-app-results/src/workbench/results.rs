@@ -593,7 +593,9 @@ impl CommandSet for ResultsCommand {
         let on_results_surface = workbench.working_route().surface_id() == SurfaceId::Results;
         match self {
             Self::ImportResultDataset => {
-                if executing {
+                if !reads.platform.project_lifecycle.is_open() {
+                    CommandAvailability::Disabled("open a project before importing results")
+                } else if executing {
                     CommandAvailability::Disabled(
                         "an active simulation execution still owns result history",
                     )

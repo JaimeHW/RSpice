@@ -152,6 +152,10 @@ const PAGE_PICKER_GUTTER: f32 = 8.0;
 pub trait SheetBarHost {
     fn viewer(&self) -> ResultViewer;
     fn export(&mut self, requests: ExportRequests);
+    /// Why the sheet has no values for Export's Copy values, if so.
+    fn copy_refusal(&self) -> Option<String> {
+        None
+    }
     fn operating_point_filter(&mut self) -> &mut String;
     fn instrument(&mut self, ui: &mut Ui);
     fn eye_actions(&mut self, ui: &mut Ui);
@@ -533,7 +537,8 @@ fn show_structured_result_strip(ui: &mut Ui, host: &mut impl SheetBarHost) {
     };
 
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-        host.export(export_menu(ui));
+        let requests = export_menu(ui, || host.copy_refusal());
+        host.export(requests);
         let remaining = ui.available_size();
         ui.allocate_ui_with_layout(
             remaining,
@@ -561,7 +566,8 @@ fn show_structured_result_strip(ui: &mut Ui, host: &mut impl SheetBarHost) {
 }
 
 fn inline_result_actions(ui: &mut Ui, host: &mut impl SheetBarHost) {
-    host.export(export_menu(ui));
+    let requests = export_menu(ui, || host.copy_refusal());
+    host.export(requests);
     result_viewer_actions(ui, host);
 }
 

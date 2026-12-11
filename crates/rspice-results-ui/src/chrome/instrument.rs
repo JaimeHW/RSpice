@@ -95,6 +95,10 @@ pub trait WaveInstrumentHost {
     fn controls(&self) -> InstrumentControls;
     fn request(&mut self, action: InstrumentAction);
     fn export(&mut self, requests: ExportRequests);
+    /// Why the sheet has no values for Export's Copy values, if so.
+    fn copy_refusal(&self) -> Option<String> {
+        None
+    }
     fn inline_cursor_readout(&mut self) -> Option<String>;
     fn hidden_strip_count(&self) -> usize;
     /// Draws the sheet's own controls ahead of the tools; `true` when it drew any.
@@ -125,7 +129,8 @@ pub trait WaveInstrumentHost {
 pub fn show(ui: &mut Ui, availability: InstrumentAvailability, host: &mut impl WaveInstrumentHost) {
     let t = Tokens::get(ui.ctx());
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-        host.export(export_menu(ui));
+        let requests = export_menu(ui, || host.copy_refusal());
+        host.export(requests);
         // Zoom in, Zoom out and Fit stand beside the export, where every
         // plot sheet's bar has them, and never fold.
         instrument_separator(ui);

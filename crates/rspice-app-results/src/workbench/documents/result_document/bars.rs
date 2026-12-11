@@ -1,8 +1,8 @@
 //! Retained-source controls and application transactions for Results bars.
 
 use super::{
-    ResultViewer, ResultsParts, Ui, ViewGesture, eye, instrument, sheet_domain_controls,
-    sheet_purpose, sheet_view_gesture, sheet_zooms_plot, table,
+    ResultViewer, ResultsParts, ResultsReads, Ui, ViewGesture, eye, instrument,
+    sheet_domain_controls, sheet_purpose, sheet_view_gesture, sheet_zooms_plot, table,
 };
 use crate::workbench::framework::requests::{ExportCsv, ExportFigure};
 use rspice_results_ui::chrome::{
@@ -34,7 +34,7 @@ pub(super) fn raise_exports(
             state.results_reads(),
         ) {
             Ok(values) => ctx.copy_text(values),
-            Err(reason) => state.prompt(reason),
+            Err(reason) => state.report_failure("Values not copied", reason),
         }
     }
     if requests.csv {
@@ -45,6 +45,12 @@ pub(super) fn raise_exports(
     }
 }
 
+/// Why the sheet shown has no values to copy, known before Copy values is
+/// pressed: no result view is displayed.
+pub(super) fn copy_refusal(state: ResultsReads<'_>) -> Option<String> {
+    super::view_context::resolve_displayed_result_view(state).err()
+}
+
 struct Host<'a, 'p>(&'a mut ResultsParts<'p>, egui::Context);
 impl SheetBarHost for Host<'_, '_> {
     fn viewer(&self) -> ResultViewer {
@@ -52,6 +58,9 @@ impl SheetBarHost for Host<'_, '_> {
     }
     fn export(&mut self, requests: ExportRequests) {
         raise_exports(&self.1, self.0, requests);
+    }
+    fn copy_refusal(&self) -> Option<String> {
+        copy_refusal(self.0.results_reads())
     }
     fn operating_point_filter(&mut self) -> &mut String {
         &mut self.0.results.session.op_filter

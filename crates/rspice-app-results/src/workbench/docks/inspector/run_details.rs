@@ -1289,7 +1289,8 @@ fn inventory_table(
             let show = ui.add_enabled(refusal.is_none(), egui::Button::new(label));
             match refusal {
                 Some(refusal) => {
-                    show.on_disabled_hover_text(refusal);
+                    use rspice_ui_kit::widgets::MenuRowReason;
+                    let _ = show.menu_row_reason(refusal);
                 }
                 None if show.clicked() => {
                     route = target;

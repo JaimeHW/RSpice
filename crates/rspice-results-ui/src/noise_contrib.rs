@@ -29,13 +29,15 @@ pub enum ContributorEvidence<'a> {
 /// Show contributors for the host-selected analysis and its validated
 /// noise-figure evidence. The reader's `pinned` contributors lead the
 /// table; returns whether the reader changed them and the device they asked
-/// to see on the schematic.
+/// to see on the schematic. `locate` says why a device cannot be shown
+/// there.
 pub fn right_panel(
     ui: &mut Ui,
     evidence: ContributorEvidence<'_>,
     quantity_policy: &QuantityPresentationPolicy,
     digits: usize,
     pinned: &mut Vec<PinnedContributor>,
+    locate: &dyn Fn(&str) -> Option<String>,
 ) -> ContributorResponse {
     let frequency = |hertz| crate::presentation::frequency_readout(quantity_policy, hertz, digits);
     let summary = match evidence {
@@ -166,5 +168,6 @@ pub fn right_panel(
         ("Power", summary.power_unit()),
         digits,
         Some(pinned),
+        locate,
     )
 }
