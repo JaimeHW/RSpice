@@ -64,54 +64,119 @@ enum Ending {
     Refused(String),
 }
 
-impl ActiveOptimization {
-    /// The optimization the active test's setup asks for, or what to change
-    /// before it can run.
-    fn resolve(model: &Model) -> Result<Self, String> {
-        let (plan, revision) = model
-            .active_plan_revision()
-            .ok_or_else(|| "Open a test to optimize.".to_owned())?;
-        let payload = model
-            .workspace
-            .content
-            .plan_data(plan)
-            .ok_or_else(|| "The test holds no variables to tune.".to_owned())?;
-        let setup = model.sim_setup.run_set.optimization.clone();
+/// Why Run will not optimize the active test, asked in the order the run
+/// asks it: what to change before it can.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NotReady {
+    /// The tunable variable of this name has no Min and Max.
+    Unbounded(String),
+    /// The tunable variable `name` cannot be searched as it stands: its
+    /// value or a bound is not a number, or its bounds leave its value no
+    /// room. `words` says which, as [`NotReady::words`] does.
+    Variable {
+        name: String,
+        words: String,
+    },
+    NoGoals,
+    /// A goal cannot be scored as it stands: it reads an output the test no
+    /// longer has, or lacks its target or a weight above 0.
+    Goal(String),
+    NoTunable,
+    /// The search refuses the setup for a reason none of the above names.
+    Search(String),
+}
+
+impl NotReady {
+    /// In a few words, as the run chip's line says it: `no goals set`.
+    #[must_use]
+    pub fn words(&self) -> String {
+        match self {
+            Self::Unbounded(name) => format!("no Min and Max on {name}"),
+            Self::Variable { words, .. } | Self::Goal(words) | Self::Search(words) => words.clone(),
+            Self::NoGoals => "no goals set".to_owned(),
+            Self::NoTunable => "no tunable variables".to_owned(),
+        }
+    }
+}
+
+/// Why Run will not optimize the active test as it stands: nothing where it
+/// will, and nothing where no test is open.
+#[must_use]
+pub fn not_ready(model: &Model) -> Option<NotReady> {
+    let (plan, _) = model.active_plan_revision()?;
+    let payload = model.workspace.content.plan_data(plan)?;
+    Readied::of(model, plan, payload).err()
+}
+
+/// What an optimization of the active test searches and scores, read from
+/// its setup.
+struct Readied {
+    search: CandidateSearch,
+    /// The variables tuned, in the search's order.
+    variables: Vec<DesignVariableId>,
+    /// Each goal's output and its name, in the setup's order.
+    outputs: Vec<(SavedOutputId, String)>,
+}
+
+impl Readied {
+    /// The search and the goals of the test `plan`, whose data is
+    /// `payload`, or why the run cannot make them.
+    fn of(
+        model: &Model,
+        plan: SimulationPlanId,
+        payload: &crate::state::SimulationPlanPayload,
+    ) -> Result<Self, NotReady> {
+        let setup = &model.sim_setup.run_set.optimization;
         // Each start is read as the run reads it, shared variables and all,
         // and a tunable shared variable is tuned as the value this test runs
         // with: each candidate sets it for this test's run alone.
         let effective = model.variables_of_test(plan);
         let resolved = effective.resolve();
+        let tunable = || effective.iter().filter(|variable| variable.tunable);
+        // A variable with no range is the first thing to change, as the
+        // Variables page shows it: before its value is read.
+        if let Some(variable) = tunable().find(|variable| variable.allowed_range.is_none()) {
+            return Err(NotReady::Unbounded(variable.name.clone()));
+        }
         let mut candidates = Vec::new();
         let mut variables = Vec::new();
         for (index, variable) in effective.iter().enumerate() {
-            if !variable.tunable {
+            let Some(range) = variable.allowed_range.as_ref().filter(|_| variable.tunable) else {
                 continue;
-            }
+            };
             let name = variable.name.clone();
+            let refused = |words: String| NotReady::Variable {
+                name: name.clone(),
+                words,
+            };
             let start = resolved
                 .value(index)
                 .and_then(|value| value.as_ref().ok())
                 .copied()
-                .ok_or_else(|| format!("{name}: its value does not resolve to a number."))?;
-            let range = variable
-                .allowed_range
-                .as_ref()
-                .ok_or_else(|| format!("{name}: give it a Min and a Max on the Variables page."))?;
+                .ok_or_else(|| refused(format!("the value of {name} is not a number")))?;
             let bound = |text: &str, which: &str| {
                 read_number(text, variable.quantity)
-                    .map_err(|_| format!("{name}: its {which} must be a number."))
+                    .map_err(|_| refused(format!("the {which} of {name} is not a number")))
             };
+            let (min, max) = (bound(&range.minimum, "Min")?, bound(&range.maximum, "Max")?);
+            if min >= max {
+                return Err(refused(format!("the Min of {name} is not below its Max")));
+            }
+            if !(min..=max).contains(&start) {
+                return Err(refused(format!(
+                    "the value of {name} is outside its Min and Max"
+                )));
+            }
             candidates.push(CandidateVariable {
-                min: bound(&range.minimum, "Min")?,
-                max: bound(&range.maximum, "Max")?,
+                min,
+                max,
                 name,
                 start,
             });
             variables.push(variable.id);
         }
         if setup.goals.is_empty() {
-            return Err("Add a goal on one of the test's outputs.".to_owned());
+            return Err(NotReady::NoGoals);
         }
         let mut outputs = Vec::with_capacity(setup.goals.len());
         for goal in &setup.goals {
@@ -120,22 +185,62 @@ impl ActiveOptimization {
                 .iter()
                 .find(|output| output.id == goal.output)
                 .ok_or_else(|| {
-                    "A goal reads an output the test no longer has; pick another.".to_owned()
+                    NotReady::Goal("a goal reads an output the test no longer has".to_owned())
                 })?;
             if let Some(reason) = goal.refusal(&output.name) {
-                return Err(reason);
+                return Err(NotReady::Goal(words_of(&reason)));
             }
             outputs.push((output.id, output.name.clone()));
+        }
+        if candidates.is_empty() {
+            return Err(NotReady::NoTunable);
         }
         let method = match setup.method {
             OptimizationMethod::Local => CandidateMethod::Local,
             OptimizationMethod::Global => CandidateMethod::Global,
         };
-        let search = CandidateSearch::new(candidates, method, setup.steps as usize)?;
+        let search = CandidateSearch::new(candidates, method, setup.steps as usize)
+            .map_err(|reason| NotReady::Search(words_of(&reason)))?;
+        Ok(Self {
+            search,
+            variables,
+            outputs,
+        })
+    }
+}
+
+/// A sentence said as words after a colon: its first letter lowered and
+/// its full stop dropped, as `Give the goal on gain a target.` reads in
+/// `Optimization will not run: give the goal on gain a target.`
+fn words_of(sentence: &str) -> String {
+    let sentence = sentence.trim_end_matches('.');
+    let mut letters = sentence.chars();
+    letters.next().map_or_else(String::new, |first| {
+        first.to_lowercase().chain(letters).collect()
+    })
+}
+
+impl ActiveOptimization {
+    /// The optimization the active test's setup asks for, or, in a few
+    /// words, what to change before it can run.
+    fn resolve(model: &Model) -> Result<Self, String> {
+        let (plan, revision) = model
+            .active_plan_revision()
+            .ok_or_else(|| "no test is open".to_owned())?;
+        let payload = model
+            .workspace
+            .content
+            .plan_data(plan)
+            .ok_or_else(|| "the test holds no variables to tune".to_owned())?;
+        let Readied {
+            search,
+            variables,
+            outputs,
+        } = Readied::of(model, plan, payload).map_err(|why| why.words())?;
         Ok(Self {
             plan,
             revision,
-            setup,
+            setup: model.sim_setup.run_set.optimization.clone(),
             search,
             variables,
             outputs,
@@ -314,15 +419,18 @@ impl SimulationController {
                 self.active_optimization = Some(active);
                 self.start_candidate(state, start);
             }
+            // Run is greyed while the setup will not run, so this answers a
+            // setup that changed between the press and the start.
             Err(reason) => {
+                let message = format!("Optimization did not start: {reason}.");
                 let model = state.model_mut();
                 model.record(
                     LogSeverity::Error,
                     crate::diagnostics::LogSource::Run,
-                    format!("Optimization did not start: {reason}"),
+                    message.clone(),
                 );
                 model.simulation.execution.status = "Run blocked".to_owned();
-                state.prompt(reason);
+                state.prompt(message);
             }
         }
     }

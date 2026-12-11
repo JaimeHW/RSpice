@@ -14,10 +14,10 @@ use rspice_simulation_contract::run_set::{RunSetAction, RunSetDimensionKind, Run
 
 use crate::io::file_exchange::{self, FileKind};
 use crate::workbench::framework::feature::Cx;
-use crate::workbench::simulate::{SimulateFeature, record_plan_refusal};
+use crate::workbench::simulate::SimulateFeature;
 
 use super::axes::{kind_word, values_from_words, values_words};
-use super::commit_edit;
+use super::commit_edit_refused_by;
 
 /// The heads of the columns before the corners', in order.
 const HEADS: [&str; 5] = ["Row", "Kind", "Sets", "Values", "On"];
@@ -55,7 +55,7 @@ fn sheet_bytes() -> usize {
 /// Start an import by asking for the sheet; it arrives at [`poll`].
 pub(super) fn import_from_file(ctx: &egui::Context, cx: &mut Cx<'_, SimulateFeature>) {
     if let Err(error) = file_exchange::open_file(ctx, import_id(), SHEET, sheet_bytes()) {
-        record_plan_refusal(cx, format!("Nothing was imported. {error}"));
+        cx.model.report_failure(NOT_IMPORTED, error);
     }
 }
 
@@ -71,7 +71,7 @@ pub(super) fn export_to_file(ctx: &egui::Context, cx: &mut Cx<'_, SimulateFeatur
         text.into_bytes(),
     );
     if let Err(error) = saved {
-        record_plan_refusal(cx, error);
+        cx.model.report_failure(NOT_EXPORTED, error);
     }
 }
 
@@ -81,12 +81,12 @@ pub(super) fn poll(ctx: &egui::Context, cx: &mut Cx<'_, SimulateFeature>) {
         Some(Ok(Some(sheet))) => {
             let _ = import_sheet(cx, &sheet.name, &sheet.text);
         }
-        Some(Err(error)) => record_plan_refusal(cx, format!("Nothing was imported. {error}")),
+        Some(Err(error)) => cx.model.report_failure(NOT_IMPORTED, error),
         // A cancelled pick is a choice, and there is nothing to report.
         Some(Ok(None)) | None => {}
     }
     if let Some(Err(error)) = file_exchange::take_saved(ctx, export_id()) {
-        record_plan_refusal(cx, error);
+        cx.model.report_failure(NOT_EXPORTED, error);
     }
 }
 
@@ -258,9 +258,15 @@ fn read_sheet(text: &str) -> Result<Sheet, String> {
     Ok(Sheet { corners, axes })
 }
 
+/// The title of the notice an import that lands nothing raises.
+const NOT_IMPORTED: &str = "Run set not imported";
+
+/// The title of the notice an export that writes nothing raises.
+const NOT_EXPORTED: &str = "Run set not exported";
+
 /// Replace the run set's axes and corners with the ones `text` lists, as one
 /// step of Undo. Nothing lands when any line is refused; the refusal names
-/// the line and what to change.
+/// the line and what to change, in one notice.
 pub(super) fn import_sheet(
     cx: &mut Cx<'_, SimulateFeature>,
     file: &str,
@@ -270,98 +276,104 @@ pub(super) fn import_sheet(
         Ok(sheet) => sheet,
         Err(reason) => {
             let reason = format!("Nothing was imported. {reason}");
-            record_plan_refusal(cx, reason.clone());
+            cx.model.report_failure(NOT_IMPORTED, reason.clone());
             return Err(reason);
         }
     };
     let file = file.to_owned();
-    commit_edit(cx, |edit| {
-        let refused = |line: u64| {
-            move |reason: String| format!("Nothing was imported. Line {line}: {reason}")
-        };
-        let held = edit.state().clone();
-        for key in &held.composition.excluded_points {
-            edit.apply(RunSetAction::IncludePoint { key: key.clone() })
+    let refuse =
+        |cx: &mut Cx<'_, SimulateFeature>, reason| cx.model.report_failure(NOT_IMPORTED, reason);
+    commit_edit_refused_by(
+        cx,
+        |edit| {
+            let refused = |line: u64| {
+                move |reason: String| format!("Nothing was imported. Line {line}: {reason}")
+            };
+            let held = edit.state().clone();
+            for key in &held.composition.excluded_points {
+                edit.apply(RunSetAction::IncludePoint { key: key.clone() })
+                    .map_err(|reason| format!("Nothing was imported. {reason}"))?;
+            }
+            for corner in &held.corners {
+                edit.apply(RunSetAction::RemoveCorner {
+                    id: corner.id.clone(),
+                })
                 .map_err(|reason| format!("Nothing was imported. {reason}"))?;
-        }
-        for corner in &held.corners {
-            edit.apply(RunSetAction::RemoveCorner {
-                id: corner.id.clone(),
-            })
-            .map_err(|reason| format!("Nothing was imported. {reason}"))?;
-        }
-        for dimension in &held.dimensions {
-            edit.apply(RunSetAction::RemoveDimension {
-                id: dimension.id.clone(),
-            })
-            .map_err(|reason| format!("Nothing was imported. {reason}"))?;
-        }
-        let mut ids = Vec::with_capacity(sheet.axes.len());
-        for axis in &sheet.axes {
-            let refused = refused(axis.line);
-            edit.apply(RunSetAction::AddDimension(axis.kind))
-                .map_err(refused)?;
-            let id = edit
-                .state()
-                .dimensions
-                .last()
-                .map(|dimension| dimension.id.clone())
-                .unwrap_or_default();
-            edit.apply(RunSetAction::Rename {
-                id: id.clone(),
-                name: axis.name.clone(),
-            })
-            .map_err(refused)?;
-            if !axis.sets.trim().is_empty() {
-                edit.apply(RunSetAction::SetTarget {
+            }
+            for dimension in &held.dimensions {
+                edit.apply(RunSetAction::RemoveDimension {
+                    id: dimension.id.clone(),
+                })
+                .map_err(|reason| format!("Nothing was imported. {reason}"))?;
+            }
+            let mut ids = Vec::with_capacity(sheet.axes.len());
+            for axis in &sheet.axes {
+                let refused = refused(axis.line);
+                edit.apply(RunSetAction::AddDimension(axis.kind))
+                    .map_err(refused)?;
+                let id = edit
+                    .state()
+                    .dimensions
+                    .last()
+                    .map(|dimension| dimension.id.clone())
+                    .unwrap_or_default();
+                edit.apply(RunSetAction::Rename {
                     id: id.clone(),
-                    text: axis.sets.clone(),
+                    name: axis.name.clone(),
                 })
                 .map_err(refused)?;
-            }
-            edit.apply(RunSetAction::SetValues {
-                id: id.clone(),
-                text: values_from_words(&axis.values),
-            })
-            .map_err(refused)?;
-            if !axis.on {
-                edit.apply(RunSetAction::SetEnabled {
-                    id: id.clone(),
-                    enabled: false,
-                })
-                .map_err(refused)?;
-            }
-            ids.push(id);
-        }
-        for (index, (name, on)) in sheet.corners.iter().enumerate() {
-            edit.apply(RunSetAction::AddCorner { name: name.clone() })
-                .map_err(refused(1))?;
-            let corner = edit
-                .state()
-                .corners
-                .last()
-                .map(|corner| corner.id.clone())
-                .unwrap_or_default();
-            for (axis, id) in sheet.axes.iter().zip(&ids) {
-                let value = axis.corners.get(index).map_or("", String::as_str);
-                if value.is_empty() {
-                    continue;
+                if !axis.sets.trim().is_empty() {
+                    edit.apply(RunSetAction::SetTarget {
+                        id: id.clone(),
+                        text: axis.sets.clone(),
+                    })
+                    .map_err(refused)?;
                 }
-                edit.apply(RunSetAction::SetCornerValue {
-                    id: corner.clone(),
-                    dimension_id: id.clone(),
-                    text: value.to_owned(),
+                edit.apply(RunSetAction::SetValues {
+                    id: id.clone(),
+                    text: values_from_words(&axis.values),
                 })
-                .map_err(refused(axis.line))?;
+                .map_err(refused)?;
+                if !axis.on {
+                    edit.apply(RunSetAction::SetEnabled {
+                        id: id.clone(),
+                        enabled: false,
+                    })
+                    .map_err(refused)?;
+                }
+                ids.push(id);
             }
-            if !on {
-                edit.apply(RunSetAction::SetCornerEnabled {
-                    id: corner,
-                    enabled: false,
-                })
-                .map_err(refused(1))?;
+            for (index, (name, on)) in sheet.corners.iter().enumerate() {
+                edit.apply(RunSetAction::AddCorner { name: name.clone() })
+                    .map_err(refused(1))?;
+                let corner = edit
+                    .state()
+                    .corners
+                    .last()
+                    .map(|corner| corner.id.clone())
+                    .unwrap_or_default();
+                for (axis, id) in sheet.axes.iter().zip(&ids) {
+                    let value = axis.corners.get(index).map_or("", String::as_str);
+                    if value.is_empty() {
+                        continue;
+                    }
+                    edit.apply(RunSetAction::SetCornerValue {
+                        id: corner.clone(),
+                        dimension_id: id.clone(),
+                        text: value.to_owned(),
+                    })
+                    .map_err(refused(axis.line))?;
+                }
+                if !on {
+                    edit.apply(RunSetAction::SetCornerEnabled {
+                        id: corner,
+                        enabled: false,
+                    })
+                    .map_err(refused(1))?;
+                }
             }
-        }
-        Ok(format!("Imported the rows and corners of {file}"))
-    })
+            Ok(format!("Imported the rows and corners of {file}"))
+        },
+        refuse,
+    )
 }

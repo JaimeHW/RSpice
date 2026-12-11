@@ -77,6 +77,19 @@ struct OpenSigma {
     row: String,
     text: String,
     focus: bool,
+    /// The text the run set last refused here, and why: said at the field
+    /// while the field still holds it.
+    refused: Option<(String, String)>,
+}
+
+impl OpenSigma {
+    /// Why the field's text was refused, while it still holds that text.
+    fn refusal(&self) -> Option<String> {
+        self.refused
+            .as_ref()
+            .filter(|(text, _)| *text == self.text)
+            .map(|(_, reason)| reason.clone())
+    }
 }
 
 /// A picker up over a row's cell; `row` is `None` for the row Add
@@ -624,6 +637,7 @@ fn parameters(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, digits: usize) {
         .sigma
         .take()
         .filter(|open| setup.parameters.iter().any(|row| row.id == open.row));
+    let refusal = open.as_ref().and_then(OpenSigma::refusal);
     let editor = open.as_mut().and_then(|open| {
         let row = setup.parameters.iter().position(|row| row.id == open.row)?;
         Some(CellEditor {
@@ -641,16 +655,18 @@ fn parameters(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, digits: usize) {
         .standard_rows()
         .max_height(height)
         .editing(editor)
+        .editor_refusal(refusal.as_deref())
         .show(ui, |index| cells[index].clone());
 
     match response.edited {
         Some(EditOutcome::Cancel) => open = None,
         Some(EditOutcome::Commit | EditOutcome::Left) => {
             if let Some(typed) = open.take()
-                && commit_sigma(cx, &typed).is_err()
+                && let Err(reason) = commit_sigma(cx, &typed)
             {
                 open = Some(OpenSigma {
                     focus: true,
+                    refused: Some((typed.text.clone(), reason)),
                     ..typed
                 });
             }
@@ -681,6 +697,7 @@ fn parameters(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, digits: usize) {
                     row: row.id.clone(),
                     text: sigma_written(row),
                     focus: true,
+                    refused: None,
                 });
             }
             _ => {}

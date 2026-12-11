@@ -23,6 +23,8 @@ use crate::workbench::state::{WorkbenchSession, Workspace};
 use crate::workbench::surfaces::simulate::drafts;
 use crate::workbench::surfaces::simulate::tests_list::TestsAction;
 use commands::SimulateCommand;
+use rspice_app_runs::workbench::slots::runs::RunsState;
+use rspice_simulation_contract::run_set::RunMode;
 
 /// The simulate feature.
 pub struct SimulateFeature;
@@ -87,6 +89,55 @@ const HELD_FOR_MEMORY: &str =
 const HELD_FOR_DISK: &str =
     "Run is waiting for your answer to the disk space warning: choose Run anyway or Stop";
 
+/// Why Run waits while the run it started has not started yet.
+const STILL_STARTING: &str = "the last Run is still starting";
+
+/// Why Run refuses an optimization while any run goes: an optimization does
+/// not wait behind another run, as the other modes do.
+const RUN_IN_PROGRESS: &str = "A run is already in progress. Wait for it to finish, or cancel it.";
+
+/// Why Run cannot start the active test now, known before the press.
+enum RunHeld {
+    /// The run Run started waits: on the memory or disk question, or to
+    /// start. What it waits on stands beside Run.
+    Waiting(&'static str),
+    /// An optimization is asked for while a run goes.
+    InProgress,
+    /// The run mode will not run, in the words the run chip says it in.
+    Refused(String),
+}
+
+impl RunHeld {
+    /// Why Run cannot start the active test now: held on the memory or disk
+    /// question, still starting, an optimization asked for while a run goes,
+    /// or a run mode that will not run. A Run pressed while a run goes
+    /// otherwise waits behind it.
+    fn of(model: &Model, runs: &RunsState) -> Option<Self> {
+        if runs.preflight.held_for_memory.is_some() {
+            Some(Self::Waiting(HELD_FOR_MEMORY))
+        } else if runs.preflight.held_for_disk.is_some() {
+            Some(Self::Waiting(HELD_FOR_DISK))
+        } else if model.simulation.execution.trigger_simulation || runs.preparing_deck.is_some() {
+            Some(Self::Waiting(STILL_STARTING))
+        } else if model.sim_setup.run_set.mode == RunMode::Optimization
+            && model.simulation.execution.has_active_execution()
+        {
+            Some(Self::InProgress)
+        } else {
+            crate::workbench::surfaces::simulate::page_runset::run_refusal(model).map(Self::Refused)
+        }
+    }
+
+    /// Run greyed for this reason.
+    fn availability(&self) -> CommandAvailability {
+        match self {
+            Self::Waiting(reason) => CommandAvailability::Disabled(reason),
+            Self::InProgress => CommandAvailability::Disabled(RUN_IN_PROGRESS),
+            Self::Refused(why) => CommandAvailability::refused(why),
+        }
+    }
+}
+
 impl CommandSet for SimulateCommand {
     type Feature = SimulateFeature;
     const REGISTERED: &'static [Self] = &Self::ALL;
@@ -132,7 +183,7 @@ impl CommandSet for SimulateCommand {
                     || reads.runs.preparing_deck.is_some()
                     || reads.runs.waiting.enabled_tests.is_some()
                 {
-                    (false, "the last Run is still starting")
+                    (false, STILL_STARTING)
                 } else {
                     (
                         !enabled_tests::enabled_tests(reads.model).is_empty(),
@@ -140,15 +191,10 @@ impl CommandSet for SimulateCommand {
                     )
                 }
             }
-            // A Run pressed while a run goes waits behind it; only a press
-            // not yet prepared holds the next one back, and a run held on the
-            // memory question waits for its answer.
-            Self::Run if reads.runs.preflight.held_for_memory.is_some() => (false, HELD_FOR_MEMORY),
-            Self::Run if reads.runs.preflight.held_for_disk.is_some() => (false, HELD_FOR_DISK),
-            Self::Run => (
-                !simulation.execution.trigger_simulation && reads.runs.preparing_deck.is_none(),
-                "the last Run is still starting",
-            ),
+            Self::Run => {
+                return RunHeld::of(reads.model, reads.runs)
+                    .map_or(CommandAvailability::Available, |held| held.availability());
+            }
             Self::Stop => (
                 reads.runs.preflight.checking.is_some()
                     || reads.runs.preparing_deck.is_some()
@@ -193,23 +239,26 @@ impl CommandSet for SimulateCommand {
     fn execute(self, cx: &mut Cx<'_, SimulateFeature>) {
         match self {
             // The open field commits first; text there that does not read
-            // starts nothing.
+            // starts nothing. Run states its own refusal, so its key reaches
+            // it while it is greyed: a run mode that will not run, or an
+            // optimization while a run goes, is answered in the greyed Run's
+            // words, before anything is prepared. A run held or still
+            // starting already shows why beside Run.
             Self::Run => {
                 if drafts::commit_open_drafts(cx).is_err() {
                     return;
                 }
-                // A mode the run chip already says will not run is refused
-                // in its words, before anything is prepared.
-                if let Some(why) =
-                    crate::workbench::surfaces::simulate::page_runset::run_refusal(cx.model)
-                {
-                    cx.model
-                        .record(LogSeverity::Error, LogSource::Run, why.clone());
-                    cx.model.simulation.execution.status = "Run blocked".to_owned();
-                    cx.wb.prompt(why);
-                    return;
+                match RunHeld::of(cx.model, cx.runs) {
+                    None => cx.runs.preflight.request_run_and_queue(),
+                    Some(RunHeld::Waiting(_)) => {}
+                    Some(RunHeld::InProgress) => cx.wb.prompt(RUN_IN_PROGRESS),
+                    Some(RunHeld::Refused(why)) => {
+                        cx.model
+                            .record(LogSeverity::Error, LogSource::Run, why.clone());
+                        cx.model.simulation.execution.status = "Run blocked".to_owned();
+                        cx.wb.prompt(why);
+                    }
                 }
-                cx.runs.preflight.request_run_and_queue();
             }
             // Stop is disabled, and names why, while the run cannot take it.
             Self::Stop => {

@@ -215,10 +215,23 @@ impl RSpiceApp {
         }
     }
 
-    /// Whether the command `key` names is available here, as the shortcut
-    /// resolver asks it before a chord may fire.
+    /// Whether the command `key` names is available here.
+    #[cfg(test)]
     pub(crate) fn command_key_available(&self, key: CommandKey) -> bool {
         self.command_availability(key).is_available()
+    }
+
+    /// Whether a chord may fire the command `key` names, as the shortcut
+    /// resolver asks it: where the command is available, and where a command
+    /// that states its own refusal is greyed, so its key says why as the
+    /// greyed control does.
+    pub(crate) fn command_key_answers(&self, key: CommandKey) -> bool {
+        match self.command_availability(key) {
+            CommandAvailability::Available => true,
+            CommandAvailability::Disabled(_) => features::spec(key)
+                .is_some_and(|spec| spec.flags.contains(CommandFlags::STATES_ITS_REFUSAL)),
+            CommandAvailability::Hidden => false,
+        }
     }
 
     /// Whether the plot takes the command `key` names from a key it holds:

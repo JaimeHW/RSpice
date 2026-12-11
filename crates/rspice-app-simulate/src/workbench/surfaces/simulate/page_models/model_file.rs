@@ -20,7 +20,7 @@ use egui::{Context, Id};
 use crate::product::ProjectId;
 use crate::state::model_library::ModelLibrary;
 use crate::workbench::framework::feature::Cx;
-use crate::workbench::simulate::{SimulateFeature, record_plan_refusal};
+use crate::workbench::simulate::SimulateFeature;
 
 use super::change_choices;
 
@@ -127,7 +127,9 @@ fn start(ctx: &Context, cx: &mut Cx<'_, SimulateFeature>, purpose: Purpose, path
             };
             ctx.data_mut(|data| data.insert_temp(slot(), reading));
         }
-        Err(error) => record_plan_refusal(cx, format!("The model files were not read: {error}")),
+        Err(error) => cx
+            .model
+            .report_failure("Model files not read", error.to_string()),
     }
 }
 
@@ -142,6 +144,7 @@ pub(super) fn finish_read(ctx: &Context, cx: &mut Cx<'_, SimulateFeature>) {
     };
     ctx.data_mut(|data| data.remove::<Reading>(slot()));
     let same_project = reading.project == cx.model.workspace.content.project.id();
+    let mut refused = Vec::new();
     for (path, read) in reads {
         let file = path.file_name().map_or_else(
             || path.display().to_string(),
@@ -153,8 +156,20 @@ pub(super) fn finish_read(ctx: &Context, cx: &mut Cx<'_, SimulateFeature>) {
             Err("the project changed while it was read".to_owned())
         };
         if let Err(error) = added {
-            record_plan_refusal(cx, format!("{file} was not added: {error}"));
+            refused.push(super::super::page_variables::sentence(&format!(
+                "{file} was not added: {error}"
+            )));
         }
+    }
+    // What a read could not add is known only once it has read, and is one
+    // notice for every file it names.
+    if !refused.is_empty() {
+        let title = if refused.len() == 1 {
+            "Model file not added"
+        } else {
+            "Model files not added"
+        };
+        cx.model.report_failure(title, refused.join(" "));
     }
 }
 

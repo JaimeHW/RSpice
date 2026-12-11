@@ -196,7 +196,9 @@ impl SimulateCommand {
             Self::Run => (
                 "Run",
                 "Simulate",
-                commits.with(CommandFlags::PRIMARY_RESERVED_BY_BROWSER, true),
+                commits
+                    .with(CommandFlags::PRIMARY_RESERVED_BY_BROWSER, true)
+                    .with(CommandFlags::STATES_ITS_REFUSAL, true),
                 ShortcutContext::RunnableProject,
                 RUN,
             ),

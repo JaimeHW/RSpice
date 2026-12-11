@@ -63,13 +63,10 @@ impl SimulationController {
         let Some(request) = state.model_mut().simulation.execution.run_again.take() else {
             return;
         };
+        // The menu greys what it knows before the press; a refusal found
+        // while preparing is a notice, since nothing ran.
         if let Err(reason) = self.run_again(state, request) {
-            state.model_mut().record(
-                LogSeverity::Error,
-                crate::diagnostics::LogSource::Run,
-                reason.clone(),
-            );
-            state.prompt(reason);
+            state.model_mut().report_failure("Not run again", reason);
         }
     }
 

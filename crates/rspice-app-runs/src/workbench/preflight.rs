@@ -430,10 +430,10 @@ pub fn poll(state: &mut impl RunHost, controller: &mut SimulationController) {
         // The controller dropped the worker: the design was replaced under it.
         let queue = check.queue;
         state.runs_mut().preflight.checking = None;
-        state.model_mut().record(
-            LogSeverity::Warning,
-            LogSource::Studio,
-            stopped_line("the design was replaced while it was checked", queue),
+        report_stopped(
+            state.model_mut(),
+            "the design was replaced while it was checked",
+            queue,
         );
         return;
     }
@@ -592,11 +592,23 @@ fn conclude_stale(
     if let Some(inputs_at_press) = inputs_at_press {
         model.publish_dispatch_diagnostics_against(&report, inputs_at_press);
     }
-    model.record(
-        LogSeverity::Warning,
-        LogSource::Studio,
-        stopped_line("the design changed while it was checked", queue),
-    );
+    report_stopped(model, "the design changed while it was checked", queue);
+}
+
+/// Say, in one notice, that the pass a press of Run or Check started
+/// stopped for `why` before it finished: what was pressed did not happen,
+/// and only a notice reaches a reader who has the Console closed.
+fn report_stopped(model: &mut Model, why: &str, queue: bool) {
+    let (title, ending) = if queue {
+        ("Run did not start", " Nothing was run. Press Run again.")
+    } else {
+        ("Check did not finish", " Press Check again.")
+    };
+    let mut why = why.chars();
+    let why = why.next().map_or_else(String::new, |first| {
+        first.to_uppercase().chain(why).collect()
+    });
+    model.report_warning(title, format!("{why}.{ending}"));
 }
 
 /// Retain a finished pass's report, publish what it found, say what it

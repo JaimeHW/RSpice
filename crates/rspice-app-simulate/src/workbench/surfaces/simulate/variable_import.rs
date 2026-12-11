@@ -24,7 +24,7 @@ use crate::ui::tokens::{self, Tokens};
 use crate::ui::widgets::{Dialog, DialogSize, select};
 use crate::workbench::app_state::Model;
 use crate::workbench::framework::feature::Cx;
-use crate::workbench::simulate::{SimulateFeature, record_plan_refusal};
+use crate::workbench::simulate::SimulateFeature;
 use crate::workbench::state::{
     DesignVariableDraft, DesignVariableImportDraft, DesignVariableImportRow,
     SimulationWorkflowDialog, VariableImportRefusal,
@@ -202,11 +202,17 @@ pub(super) fn poll_pending_import(
     }
 }
 
-/// Report a refused import where a refused edit is already reported: the
-/// plan's status line, which `commit_plan_change` itself writes on failure.
+/// Report a refused import in one notice: the file is read only after it
+/// is chosen.
 fn refuse(cx: &mut Cx<'_, SimulateFeature>, refusal: &VariableImportRefusal) {
-    record_plan_refusal(cx, format!("Nothing was imported. {}", refusal.message()));
+    cx.model.report_failure(
+        "Variables not imported",
+        format!("Nothing was imported. {}", refusal.message()),
+    );
 }
+
+/// The title of the notice an export that writes nothing raises.
+const NOT_EXPORTED: &str = "Variables not exported";
 
 /// Write every variable the test reads, the shared ones and its own, to a
 /// CSV file the import reads back the same. A save that lands says nothing;
@@ -225,14 +231,14 @@ pub(super) fn export_to_file(
         sheet_text(shared, own).into_bytes(),
     );
     if let Err(error) = saved {
-        record_plan_refusal(cx, error);
+        cx.model.report_failure(NOT_EXPORTED, error);
     }
 }
 
 /// Say why an export failed, once its save has answered.
 pub(super) fn poll_export(ctx: &egui::Context, cx: &mut Cx<'_, SimulateFeature>) {
     if let Some(Err(error)) = file_exchange::take_saved(ctx, export_id()) {
-        record_plan_refusal(cx, error);
+        cx.model.report_failure(NOT_EXPORTED, error);
     }
 }
 

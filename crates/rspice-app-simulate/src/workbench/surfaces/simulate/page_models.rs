@@ -25,7 +25,7 @@ use crate::ui::icons::Icon;
 use crate::ui::widgets::table::{
     Cell, Column, DataTable, LineHeights, RowKey, TableState, TextRun, fitted_standard_width,
 };
-use crate::ui::widgets::{Button, Problem};
+use crate::ui::widgets::{Button, MenuRowReason, Problem};
 use crate::workbench::app_state::Model;
 use crate::workbench::app_state::design_history::SetupParts;
 use crate::workbench::app_state::model::{PlanModelOrigin, PlanModelProblem};
@@ -323,20 +323,19 @@ pub(super) fn bar(ui: &mut Ui, cx: &Cx<'_, SimulateFeature>) -> BarPresses {
     let count = listed.len();
     let selected = selected_rows(&cx.state.models.table, count);
     let reading = add_unavailable(ui.ctx());
+    let locked = files_locked(cx.model);
     let add = Button::new("Add file\u{2026}")
-        .unavailable(reading)
+        .unavailable(locked.or(reading))
         .show(ui)
         .on_hover_text("Add model files to the project; a run reads them in list order.")
         .clicked();
     let unmoved = |step: Step, end: &str| {
-        if selected.is_empty() {
+        if let Some(locked) = locked {
+            Some(locked.to_owned())
+        } else if selected.is_empty() {
             Some("Select a model file first.".to_owned())
-        } else if can_move(&selected, count, step) {
-            None
         } else {
-            Some(format!(
-                "The selected files are already at the {end} of the list."
-            ))
+            unmoved(&selected, count, step, end)
         }
     };
     let up = Button::new("Move up")
@@ -348,7 +347,9 @@ pub(super) fn bar(ui: &mut Ui, cx: &Cx<'_, SimulateFeature>) -> BarPresses {
         .show(ui)
         .clicked();
     let remove = Button::new("Remove")
-        .unavailable(if selected.is_empty() {
+        .unavailable(if let Some(locked) = locked {
+            Some(locked.to_owned())
+        } else if selected.is_empty() {
             Some("Select a model file first.".to_owned())
         } else {
             removal_refusal(cx.model, &selected)
@@ -384,6 +385,25 @@ pub(super) fn bar(ui: &mut Ui, cx: &Cx<'_, SimulateFeature>) -> BarPresses {
         remove,
         locate,
     }
+}
+
+/// Why the project's model files cannot change now: no project is open, or
+/// it is read-only. The same words the change would be refused in.
+fn files_locked(model: &Model) -> Option<&'static str> {
+    if !model.project_open.is_open() {
+        Some("Model libraries require an open project.")
+    } else if model.safe_mode.project_read_only() {
+        Some("Model libraries cannot change while the project is read-only.")
+    } else {
+        None
+    }
+}
+
+/// Why the rows `rows` cannot take the step `step` in a list of `count`, if
+/// they cannot: they stand at its `end` already.
+fn unmoved(rows: &[usize], count: usize, step: Step, end: &str) -> Option<String> {
+    (!can_move(rows, count, step))
+        .then(|| format!("The selected files are already at the {end} of the list."))
 }
 
 /// Why the rows `rows` cannot leave the project, if one of them cannot: a
@@ -603,31 +623,46 @@ fn row_menu(ui: &Ui, cx: &mut Cx<'_, SimulateFeature>, rows: &[Row]) {
         }
         ui.separator();
         let count = rows.len();
-        if ui
-            .add_enabled(
-                can_move(&reached, count, Step::Up),
-                egui::Button::new("Move up").shortcut_text("Alt+Up"),
-            )
-            .clicked()
-        {
-            chosen = Some(Choice::Move(Step::Up));
-        }
-        if ui
-            .add_enabled(
-                can_move(&reached, count, Step::Down),
-                egui::Button::new("Move down").shortcut_text("Alt+Down"),
-            )
-            .clicked()
-        {
-            chosen = Some(Choice::Move(Step::Down));
-        }
+        // Each change is greyed with why it would be refused: a project
+        // that cannot change, a row already at the end, a model written in
+        // Models.
+        let locked = files_locked(cx.model);
+        let mut offer =
+            |ui: &mut Ui, label: &str, shortcut: &str, refusal: Option<String>, choice| {
+                let row = ui.add_enabled(
+                    refusal.is_none(),
+                    egui::Button::new(label).shortcut_text(shortcut),
+                );
+                if let Some(refusal) = refusal {
+                    row.menu_row_reason(refusal);
+                } else if row.clicked() {
+                    chosen = Some(choice);
+                }
+            };
+        let moved = |step, end| {
+            locked
+                .map(str::to_owned)
+                .or_else(|| unmoved(&reached, count, step, end))
+        };
+        offer(
+            ui,
+            "Move up",
+            "Alt+Up",
+            moved(Step::Up, "top"),
+            Choice::Move(Step::Up),
+        );
+        offer(
+            ui,
+            "Move down",
+            "Alt+Down",
+            moved(Step::Down, "bottom"),
+            Choice::Move(Step::Down),
+        );
         ui.separator();
-        if ui
-            .add(egui::Button::new("Remove").shortcut_text("Del"))
-            .clicked()
-        {
-            chosen = Some(Choice::Remove);
-        }
+        let removal = locked
+            .map(str::to_owned)
+            .or_else(|| removal_refusal(cx.model, &reached));
+        offer(ui, "Remove", "Del", removal, Choice::Remove);
     });
     if !open || chosen.is_some() {
         cx.state.models.menu = None;

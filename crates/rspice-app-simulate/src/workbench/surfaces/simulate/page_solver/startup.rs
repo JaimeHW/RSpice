@@ -1040,14 +1040,22 @@ fn paste_rows(
             Err(reason) => problems.push(format!("{node}: {reason}")),
         }
     }
-    if rows != rows_of(kind, &cx.model.sim_setup.options) {
-        let _ = commit_rows(cx, kind, rows);
-    }
+    let landed =
+        rows != rows_of(kind, &cx.model.sim_setup.options) && commit_rows(cx, kind, rows).is_ok();
+    // The clipboard's text is read only when it is pasted, so the lines it
+    // refused are one notice: a warning beside the rows that landed, a
+    // failure where none did.
     if !problems.is_empty() {
-        record_plan_refusal(
-            cx,
-            format!("{} not pasted: {}", kind.label(), problems.join("; ")),
-        );
+        let detail = problems.join("; ");
+        if landed {
+            cx.model.report_warning(
+                format!("Some {} not pasted", kind.label().to_lowercase()),
+                detail,
+            );
+        } else {
+            cx.model
+                .report_failure(format!("{} not pasted", kind.label()), detail);
+        }
     }
 }
 

@@ -109,6 +109,7 @@ pub(crate) fn bar(ui: &mut Ui, cx: &Cx<'_, SimulateFeature>, page: SimulationPag
     ui.push_id("run-set-bar", |ui| {
         if page == SimulationPage::Optimization {
             let add = Button::new("Add goal")
+                .unavailable(optimization::add_goal_refusal(cx.model))
                 .show(ui)
                 .on_hover_text("Add a goal on one of the test's outputs.");
             if cx.state.run_set.optimization.focus_add_goal {

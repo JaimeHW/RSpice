@@ -47,10 +47,13 @@ pub(crate) const DECK_CHANGED_SINCE_CHECK: &str =
     "The deck changed after it was checked; run again";
 
 /// State a refused dispatch: in full on the status bar, as the refusal of a
-/// gesture, and in the run status as the refusal for moved inputs it is, or
-/// as a blocked run.
+/// gesture; in a notice, since what was pressed did not start; and in the
+/// run status as the refusal for moved inputs it is, or as a blocked run.
 pub(super) fn state_refused_dispatch(state: &mut impl RunHost, error: &PreparationError) {
     state.prompt(error.to_string());
+    state
+        .model_mut()
+        .report_failure("Run did not start", error.to_string());
     state.model_mut().simulation.execution.status =
         [DESIGN_CHANGED_SINCE_CHECK, DECK_CHANGED_SINCE_CHECK]
             .into_iter()

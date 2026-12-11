@@ -716,7 +716,7 @@ pub(super) fn commit(
 ) {
     for edit in edits {
         // The outcome is announced by the writer, not here: a second report of
-        // one refusal is a second toast for one press.
+        // one refusal is a second Console line and prompt for one press.
         let _ = match edit {
             OptionEdit::Set(option, authored) => {
                 super::page_solver::write_numeric_record(cx, instance, *option, authored.trim())

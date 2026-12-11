@@ -410,8 +410,9 @@ pub(super) fn write_numeric_record(
         Err(error) => {
             // A value the record itself refuses never reaches the plan
             // transaction, so nothing downstream would announce it. Stated
-            // through the funnel every refused plan command uses, which is what
-            // makes one refused field one toast and one Console line.
+            // through the funnel every refused plan command uses: one Console
+            // warning, and one status-line prompt when the refusal is new. The
+            // field states it itself, beside the text it keeps.
             super::lifecycle::record_failure(cx, &error);
             Err(error)
         }

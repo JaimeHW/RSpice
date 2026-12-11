@@ -51,6 +51,19 @@ pub(super) struct RenameField {
     pub(super) id: AnalysisInstanceId,
     pub(super) text: String,
     focus: bool,
+    /// The name last refused here, and why: said beside the field while it
+    /// still holds that name.
+    refused: Option<(String, String)>,
+}
+
+impl RenameField {
+    /// Why the field's name was refused, while it still holds that name.
+    fn refusal(&self) -> Option<String> {
+        self.refused
+            .as_ref()
+            .filter(|(text, _)| *text == self.text)
+            .map(|(_, reason)| reason.clone())
+    }
 }
 
 /// One row of the list.
@@ -829,6 +842,7 @@ pub(super) fn analysis_list(
         list.rename = None;
     }
     let columns = list_columns(ui, &rows);
+    let refusal = list.rename.as_ref().and_then(RenameField::refusal);
     let editor = list.rename.as_mut().and_then(|field| {
         renaming_row.map(|row| CellEditor {
             row,
@@ -846,6 +860,7 @@ pub(super) fn analysis_list(
         .max_height(height)
         .reveal_selection(reveal)
         .editing(editor)
+        .editor_refusal(refusal.as_deref())
         .show(ui, |index| {
             row_cells(&rows[index], Some(index) == renaming_row)
         });
@@ -1033,11 +1048,19 @@ fn apply_list_action(cx: &mut Cx<'_, SimulateFeature>, rows: &[ListRow], action:
                 id,
                 text,
                 focus: true,
+                refused: None,
             });
         }
+        // A refused name stays in its field, with why beside it.
         ListAction::CommitName(id, text) => {
             if let Err(error) = commit_analysis_name(cx, id, &text) {
                 record_failure(cx, &error);
+                cx.state.analysis_list.rename = Some(RenameField {
+                    id,
+                    text: text.clone(),
+                    focus: true,
+                    refused: Some((text, super::lifecycle::failure_line(&error))),
+                });
             }
         }
         ListAction::Duplicate(ids) => duplicate_analyses(cx, &ids),

@@ -91,6 +91,7 @@ pub use machine_memory::machine_memory;
 mod manual_deck_tests;
 mod monte_carlo_run;
 mod optimization_run;
+pub use optimization_run::{NotReady as OptimizationNotReady, not_ready as optimization_not_ready};
 pub mod prepared_run;
 #[cfg(test)]
 mod projection_ratchet;

@@ -141,7 +141,9 @@ fn restore(cx: &mut Cx<'_, SimulateFeature>, run: RunId) {
             }
             cx.wb.prompt(said);
         }
-        Err(refusal) => cx.wb.prompt(refusal),
+        // Restore is greyed with what refuses it before the press, so what
+        // is left fails only once it acts.
+        Err(refusal) => cx.model.report_failure("Setup not restored", refusal),
     }
 }
 

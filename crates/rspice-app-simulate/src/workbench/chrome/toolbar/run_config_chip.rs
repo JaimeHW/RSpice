@@ -30,7 +30,7 @@ use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
 use crate::ui::widgets::table::{Column, DataTable, LineHeights, TABLE_EDGE_INSET};
 use crate::ui::widgets::{
-    Button, CHECK_BOX_SIDE, PROBLEM_MARK_SIDE, Problem, compact_height,
+    Button, CHECK_BOX_SIDE, PROBLEM_MARK_SIDE, Problem, compact_field_refusal, compact_height,
     compact_mono_input_with_unit, menu_popup_at, menu_scroll_area, paint_accent_radio_mark,
     paint_busy_mark, paint_problem_mark,
 };
@@ -1375,10 +1375,50 @@ fn reference_section(ui: &mut Ui, rows: &PopoverRows, opening: bool) -> Option<R
     section_head(ui, "workbench.run_chip.reference", rows.nominal_column());
     let label_width = rows.reference_label_width(ui);
     let field = reference_row(ui, TEMPERATURE, label_width);
-    match temperature_field(ui, field, reference.celsius, opening)? {
+    let asked = temperature_field(ui, field, reference.celsius, opening);
+    // Why the nominal temperature typed was refused, under its row, while
+    // the field still holds it.
+    if let Some((_, reason)) = temperature_refusal(ui.ctx()) {
+        compact_field_refusal(ui, field.left(), TABLE_EDGE_INSET, &reason);
+    }
+    match asked? {
         Err(words) => Some(RunChipRequest::Unreadable(words)),
         Ok(celsius) => Some(RunChipRequest::Reference(celsius)),
     }
+}
+
+/// Where the nominal temperature last refused is kept: what was typed, and
+/// why, until the field holds other words or the popover opens again.
+fn temperature_refusal_id() -> egui::Id {
+    egui::Id::new("workbench.run_chip.temperature.refused")
+}
+
+/// The nominal temperature last refused, and why, if the field still holds
+/// it.
+fn temperature_refusal(ctx: &egui::Context) -> Option<(String, String)> {
+    ctx.data(|data| data.get_temp::<(String, String)>(temperature_refusal_id()))
+}
+
+/// Keep the nominal temperature `celsius` refused for `reason`: the field
+/// keeps it, ringed, with the reason under its row.
+pub(crate) fn refuse_temperature(ctx: &egui::Context, celsius: f64, reason: String) {
+    let refused = (celsius_text(celsius), sentence_of(&reason));
+    ctx.data_mut(|data| data.insert_temp(temperature_refusal_id(), refused));
+}
+
+/// Let go of a refused nominal temperature: the field shows the nominal
+/// point again.
+pub(crate) fn clear_temperature_refusal(ctx: &egui::Context) {
+    ctx.data_mut(|data| data.remove::<(String, String)>(temperature_refusal_id()));
+}
+
+/// `clause` as a sentence: a capital first letter and a full stop.
+fn sentence_of(clause: &str) -> String {
+    let clause = clause.trim().trim_end_matches('.');
+    let mut letters = clause.chars();
+    letters.next().map_or_else(String::new, |first| {
+        format!("{}{}.", first.to_uppercase(), letters.as_str())
+    })
 }
 
 /// One Nominal row, a standard row tall: `label` in the label column
@@ -1431,10 +1471,13 @@ fn temperature_field(
     let draft = ui.id().with("workbench.run_chip.temperature");
     if opening {
         ui.data_mut(|data| data.remove::<String>(draft));
+        clear_temperature_refusal(ui.ctx());
     }
     let shown = celsius_text(celsius);
+    let refused = temperature_refusal(ui.ctx());
     let mut text = ui
         .data(|data| data.get_temp::<String>(draft))
+        .or_else(|| refused.as_ref().map(|(text, _)| text.clone()))
         .unwrap_or_else(|| shown.clone());
     let mut field = ui.new_child(
         egui::UiBuilder::new()
@@ -1449,6 +1492,18 @@ fn temperature_field(
         rect.width(),
         CELSIUS,
     );
+    let t = Tokens::get(ui.ctx());
+    if refused.as_ref().is_some_and(|(words, _)| *words == text) {
+        ui.painter().rect_stroke(
+            response.rect,
+            t.radius,
+            egui::Stroke::new(1.0, t.color.err),
+            egui::StrokeKind::Inside,
+        );
+    } else if refused.is_some() {
+        // Other words than the refused ones: the refusal no longer applies.
+        clear_temperature_refusal(ui.ctx());
+    }
     if response.has_focus() {
         ui.data_mut(|data| data.insert_temp(draft, text.clone()));
     } else {
@@ -1469,10 +1524,19 @@ fn temperature_field(
     if !response.lost_focus() {
         return None;
     }
-    if ui.input(|input| input.key_pressed(egui::Key::Escape)) || text.trim() == shown {
+    if ui.input(|input| input.key_pressed(egui::Key::Escape)) {
+        clear_temperature_refusal(ui.ctx());
         return None;
     }
-    Some(read_celsius(&text))
+    if text.trim() == shown || refused.is_some_and(|(words, _)| words == text) {
+        return None;
+    }
+    let read = read_celsius(&text);
+    if let Err(words) = &read {
+        let refused = (text.clone(), sentence_of(words));
+        ui.data_mut(|data| data.insert_temp(temperature_refusal_id(), refused));
+    }
+    Some(read)
 }
 
 /// A reference temperature as the field shows it: plain digits, `27`,

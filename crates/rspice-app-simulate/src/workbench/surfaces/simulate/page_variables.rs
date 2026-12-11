@@ -45,7 +45,7 @@ use crate::ui::widgets::table::{
     Cell, CellEditor, Column, DataTable, EditOutcome, Group, RowKey, SortKey, TableState, TextRun,
     Tone, fitted_standard_width, reading_runs,
 };
-use crate::ui::widgets::{Button, PageBarFilter, Problem};
+use crate::ui::widgets::{Button, MenuRowReason, PageBarFilter, Problem};
 use crate::workbench::app_state::Model;
 use crate::workbench::app_state::design_history::SetupParts;
 use crate::workbench::framework::feature::Cx;
@@ -937,8 +937,12 @@ fn selected_row(cx: &Cx<'_, SimulateFeature>) -> Option<Row> {
 pub(super) fn bar(ui: &mut Ui, cx: &Cx<'_, SimulateFeature>) -> BarPresses {
     /// Why Add variable and Import… wait, while the test has no plan.
     const NO_PLAN: &str = "Add an analysis first: variables belong to its test.";
-    let plan = plan_id(cx.model).is_some();
-    let swept = matches!(selected_row(cx), Some(Row::Stored(_)));
+    let plan_id = plan_id(cx.model);
+    let plan = plan_id.is_some();
+    let unswept = match (selected_row(cx), plan_id) {
+        (Some(Row::Stored(id)), Some(plan)) => sweep_refusal(cx.model, plan, id),
+        _ => Some("Select a variable of this test first.".to_owned()),
+    };
     let any = !cx.state.variables.view.variables().is_empty();
     let mut query = cx.state.variables.table.filter.clone();
     let filter = PageBarFilter::new(TABLE_ID, "Filter variables")
@@ -957,7 +961,7 @@ pub(super) fn bar(ui: &mut Ui, cx: &Cx<'_, SimulateFeature>) -> BarPresses {
         .on_hover_text("Add a variable every test reads.")
         .clicked();
     let sweep = Button::new("Sweep\u{2026}")
-        .unavailable((!swept).then_some("Select a variable of this test first."))
+        .unavailable(unswept)
         .show(ui)
         .on_hover_text("Put the selected variable on an axis of Corners & sweeps.")
         .clicked();
@@ -965,18 +969,7 @@ pub(super) fn bar(ui: &mut Ui, cx: &Cx<'_, SimulateFeature>) -> BarPresses {
     let selected = cx.state.selected_design_variable.as_deref();
     let unfound = match selected {
         None => Some("Select a variable first.".to_owned()),
-        Some(name)
-            if cx
-                .state
-                .variables
-                .view
-                .uses
-                .as_deref()
-                .is_none_or(|uses| uses.places(name).is_empty()) =>
-        {
-            Some(format!("No part of the design reads {name}."))
-        }
-        Some(_) => None,
+        Some(name) => find_refusal(cx, name),
     };
     let find = Button::new("Find in design")
         .unavailable(unfound)
@@ -2124,6 +2117,43 @@ fn duplicate(cx: &mut Cx<'_, SimulateFeature>, plan_id: SimulationPlanId, id: De
 
 /// Put the variable `id` on an axis of Corners & sweeps and open that page
 /// on the axis. A variable an axis already sweeps opens that axis.
+/// Why the variable `id` of the test `plan_id` cannot be swept: its value
+/// does not resolve to a number to sweep from. Nothing where it can, and
+/// nothing where a row sweeps it already, which Sweep opens.
+fn sweep_refusal(model: &Model, plan_id: SimulationPlanId, id: DesignVariableId) -> Option<String> {
+    let list = listed_variables(model, plan_id);
+    let variable = list.iter().find(|variable| variable.id == id)?;
+    if sweeping_row(model, &variable.name).is_some()
+        || read_number(&variable.expression, variable.quantity).is_ok()
+    {
+        return None;
+    }
+    let effective = model.variables_of_test(plan_id);
+    let reason = match effective
+        .named(&variable.name)
+        .and_then(|(at, _)| effective.resolve().value(at).cloned())
+    {
+        Some(Ok(_)) => return None,
+        Some(Err(why)) => unresolved_text(&why, variable.quantity, significant_digits(model)),
+        None => "it has no value to sweep from".to_owned(),
+    };
+    Some(format!("{} cannot be swept: {reason}", variable.name))
+}
+
+/// The row of Corners & sweeps that sweeps the variable `name`, if one does.
+fn sweeping_row(model: &Model, name: &str) -> Option<String> {
+    model
+        .sim_setup
+        .run_set
+        .dimensions
+        .iter()
+        .find(|dimension| {
+            matches!(&dimension.target, AxisTarget::Variable { name: Some(swept) }
+                if swept.eq_ignore_ascii_case(name))
+        })
+        .map(|dimension| dimension.id.clone())
+}
+
 fn sweep_variable(
     cx: &mut Cx<'_, SimulateFeature>,
     plan_id: SimulationPlanId,
@@ -2138,18 +2168,7 @@ fn sweep_variable(
     let resolved = effective
         .named(&variable.name)
         .and_then(|(at, _)| effective.resolve().value(at).cloned());
-    let swept = cx
-        .model
-        .sim_setup
-        .run_set
-        .dimensions
-        .iter()
-        .find(|dimension| {
-            matches!(&dimension.target, AxisTarget::Variable { name: Some(name) }
-                if name.eq_ignore_ascii_case(&variable.name))
-        })
-        .map(|dimension| dimension.id.clone());
-    let axis = match swept {
+    let axis = match sweeping_row(cx.model, &variable.name) {
         Some(axis) => axis,
         None => match add_axis(cx, &variable, resolved) {
             Ok(axis) => axis,
@@ -2325,8 +2344,15 @@ fn row_menu(ui: &Ui, cx: &mut Cx<'_, SimulateFeature>, plan_id: SimulationPlanId
     .show(|ui| {
         // Each item on one line: the menu is as wide as its widest item.
         ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
-        if stored.is_some() {
-            if ui.button(format!("Sweep {name}\u{2026}")).clicked() {
+        if let Some(id) = stored {
+            let refusal = sweep_refusal(cx.model, plan_id, id);
+            let sweep = ui.add_enabled(
+                refusal.is_none(),
+                egui::Button::new(format!("Sweep {name}\u{2026}")),
+            );
+            if let Some(refusal) = refusal {
+                sweep.menu_row_reason(refusal);
+            } else if sweep.clicked() {
                 chosen = Some(Choice::Sweep);
             }
             ui.separator();
@@ -2341,7 +2367,11 @@ fn row_menu(ui: &Ui, cx: &mut Cx<'_, SimulateFeature>, plan_id: SimulationPlanId
             ui.separator();
         }
         if used {
-            if ui.button("Find in design").clicked() {
+            let refusal = find_refusal(cx, &name);
+            let find = ui.add_enabled(refusal.is_none(), egui::Button::new("Find in design"));
+            if let Some(refusal) = refusal {
+                find.menu_row_reason(refusal);
+            } else if find.clicked() {
                 chosen = Some(Choice::Find);
             }
             ui.separator();
@@ -2506,7 +2536,7 @@ fn paste_rows(cx: &mut Cx<'_, SimulateFeature>, plan_id: SimulationPlanId, text:
     let rows = match read_pasted(text) {
         Ok(rows) => rows,
         Err(why) => {
-            cx.wb.prompt(why);
+            cx.model.report_failure(VARIABLES_NOT_PASTED, why);
             return;
         }
     };
@@ -2576,32 +2606,42 @@ fn paste_rows(cx: &mut Cx<'_, SimulateFeature>, plan_id: SimulationPlanId, text:
         let verb = if changed.len() == 1 { "takes" } else { "take" };
         said.push(format!("{} {verb} the pasted value", and_list(&changed)));
     }
-    let mut report = if said.is_empty() {
-        String::from("Nothing was pasted.")
-    } else {
-        let count = added.len() + changed.len();
-        let noun = if count == 1 { "variable" } else { "variables" };
-        let detail = format!("Pasted {count} {noun}: {}.", said.join("; "));
-        if let Err(reason) = commit(cx, plan_id, &detail, move |workspace, plan_id| {
-            edits.into_iter().try_for_each(|edit| match edit {
-                Edit::Add(variable) => workspace.content.add_design_variable(plan_id, variable),
-                Edit::Replace(variable) => workspace
-                    .content
-                    .replace_design_variable(plan_id, variable.id, variable)
-                    .map(|_| ()),
-            })
-        }) {
-            format!("Nothing was pasted: {reason}")
+    // The clipboard's text is read only when it is pasted, so what it
+    // refused is one notice: a failure where nothing landed, a warning
+    // beside the rows that did.
+    if said.is_empty() {
+        if refused.is_empty() {
+            cx.wb.prompt("Nothing was pasted.");
         } else {
-            detail
+            cx.model
+                .report_failure(VARIABLES_NOT_PASTED, refused.join(" "));
         }
-    };
-    for line in refused {
-        report.push(' ');
-        report.push_str(&line);
+        return;
     }
-    cx.wb.prompt(report);
+    let count = added.len() + changed.len();
+    let noun = if count == 1 { "variable" } else { "variables" };
+    let detail = format!("Pasted {count} {noun}: {}.", said.join("; "));
+    if let Err(reason) = commit(cx, plan_id, &detail, move |workspace, plan_id| {
+        edits.into_iter().try_for_each(|edit| match edit {
+            Edit::Add(variable) => workspace.content.add_design_variable(plan_id, variable),
+            Edit::Replace(variable) => workspace
+                .content
+                .replace_design_variable(plan_id, variable.id, variable)
+                .map(|_| ()),
+        })
+    }) {
+        cx.model.report_failure(VARIABLES_NOT_PASTED, reason);
+        return;
+    }
+    cx.wb.prompt(detail);
+    if !refused.is_empty() {
+        cx.model
+            .report_warning("Some variables not pasted", refused.join(" "));
+    }
 }
+
+/// The title of the notice a paste that lands no variable raises.
+const VARIABLES_NOT_PASTED: &str = "Variables not pasted";
 
 /// `A`, `A and B`, `A, B and C`.
 fn and_list(names: &[String]) -> String {
@@ -2617,6 +2657,26 @@ fn and_list(names: &[String]) -> String {
 /// that names a part comes through. A part's id means that part only on the
 /// drawing on screen, so a place inside another occurrence is named on the
 /// status bar instead of selected.
+/// Why Find in design has no part to select for the variable `name`: no
+/// part reads it, or only a SPICE directive note does.
+fn find_refusal(cx: &Cx<'_, SimulateFeature>, name: &str) -> Option<String> {
+    let places = cx
+        .state
+        .variables
+        .view
+        .uses
+        .as_deref()
+        .map(|uses| uses.places(name))
+        .unwrap_or_default();
+    if places.is_empty() {
+        Some(format!("No part of the design reads {name}."))
+    } else if places.iter().all(|place| place.component_id.is_none()) {
+        Some(format!("{name} is read only by a SPICE directive note."))
+    } else {
+        None
+    }
+}
+
 fn find_in_design(cx: &mut Cx<'_, SimulateFeature>, name: &str) {
     let Some(uses) = cx.state.variables.view.uses.clone() else {
         return;

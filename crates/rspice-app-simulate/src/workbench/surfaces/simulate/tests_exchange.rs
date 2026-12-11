@@ -21,7 +21,7 @@ use crate::simulation::plan::SimulationPlan;
 use crate::state::{DesignVariable, SimulationPlanPayload};
 use crate::workbench::app_state::{Model, SimulationPlanImportDocument, SimulationPlanName};
 use crate::workbench::framework::feature::Cx;
-use crate::workbench::simulate::{SimulateFeature, record_plan_refusal};
+use crate::workbench::simulate::SimulateFeature;
 
 #[cfg(test)]
 mod tests;
@@ -339,17 +339,17 @@ fn keep_shared_values(
     Ok(())
 }
 
-/// Say what an import left out: on the status bar, and each on the
-/// Console.
+/// Say what an import left out, in one notice.
 fn report_unread(cx: &mut Cx<'_, SimulateFeature>, unread: &[String]) {
     if unread.is_empty() {
         return;
     }
-    for line in unread {
-        cx.model.record_plan_receipt(line.clone());
-    }
-    cx.wb.prompt(unread.join(" "));
+    cx.model
+        .report_warning("Test imported with lines left out", unread.join(" "));
 }
+
+/// The title of the notice an import that lands nothing raises.
+const NOT_IMPORTED: &str = "Test not imported";
 
 /// The file name a test's setup is offered under: its name with what a
 /// file name cannot hold put aside.
@@ -379,7 +379,7 @@ pub(crate) fn export_to_file(cx: &mut Cx<'_, SimulateFeature>, id: SimulationPla
     let saved = export_test_setup(cx.model, id)
         .and_then(|text| save_file(&file_name(&name), text.into_bytes()));
     if let Err(error) = saved {
-        record_plan_refusal(cx, error);
+        cx.model.report_failure("Test not exported", error);
     }
 }
 
@@ -388,7 +388,7 @@ pub(crate) fn export_to_file(cx: &mut Cx<'_, SimulateFeature>, id: SimulationPla
 pub(crate) fn import_from_file(ctx: &egui::Context, cx: &mut Cx<'_, SimulateFeature>) {
     match choose_file(ctx) {
         Some(Ok((stem, text))) => finish_import(cx, &stem, &text),
-        Some(Err(error)) => record_plan_refusal(cx, error),
+        Some(Err(error)) => cx.model.report_failure(NOT_IMPORTED, error),
         None => {}
     }
 }
@@ -396,7 +396,7 @@ pub(crate) fn import_from_file(ctx: &egui::Context, cx: &mut Cx<'_, SimulateFeat
 fn finish_import(cx: &mut Cx<'_, SimulateFeature>, stem: &str, text: &str) {
     match import_test_setup(cx, stem, text) {
         Ok(unread) => report_unread(cx, &unread),
-        Err(error) => record_plan_refusal(cx, error),
+        Err(error) => cx.model.report_failure(NOT_IMPORTED, error),
     }
 }
 
@@ -404,7 +404,7 @@ fn finish_import(cx: &mut Cx<'_, SimulateFeature>, stem: &str, text: &str) {
 pub(crate) fn poll(ctx: &egui::Context, cx: &mut Cx<'_, SimulateFeature>) {
     match chooser::take(ctx) {
         Some(Ok((stem, text))) => finish_import(cx, &stem, &text),
-        Some(Err(error)) => record_plan_refusal(cx, error),
+        Some(Err(error)) => cx.model.report_failure(NOT_IMPORTED, error),
         None => {}
     }
 }

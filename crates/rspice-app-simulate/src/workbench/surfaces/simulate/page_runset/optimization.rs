@@ -62,6 +62,19 @@ struct OpenCell {
     field: NumberField,
     text: String,
     focus: bool,
+    /// The text the run set last refused here, and why: said at the field
+    /// while the field still holds it.
+    refused: Option<(String, String)>,
+}
+
+impl OpenCell {
+    /// Why the field's text was refused, while it still holds that text.
+    fn refusal(&self) -> Option<String> {
+        self.refused
+            .as_ref()
+            .filter(|(text, _)| *text == self.text)
+            .map(|(_, reason)| reason.clone())
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -531,6 +544,7 @@ fn goals(
         .open
         .take()
         .filter(|open| rows.iter().any(|row| row.id == open.goal));
+    let refusal = open.as_ref().and_then(OpenCell::refusal);
     let editor = open.as_mut().and_then(|open| {
         let row = rows.iter().position(|row| row.id == open.goal)?;
         let field = match open.field {
@@ -553,16 +567,18 @@ fn goals(
         .standard_rows()
         .max_height(height)
         .editing(editor)
+        .editor_refusal(refusal.as_deref())
         .show(ui, |index| cells[index].clone());
 
     match response.edited {
         Some(EditOutcome::Cancel) => open = None,
         Some(EditOutcome::Commit | EditOutcome::Left) => {
             if let Some(typed) = open.take()
-                && commit_number(cx, &rows, &typed).is_err()
+                && let Err(reason) = commit_number(cx, &rows, &typed)
             {
                 open = Some(OpenCell {
                     focus: true,
+                    refused: Some((typed.text.clone(), reason)),
                     ..typed
                 });
             }
@@ -599,6 +615,7 @@ fn goals(
                         .map(|target| written(target, unit(row)))
                         .unwrap_or_default(),
                     focus: true,
+                    refused: None,
                 });
             }
             Some(GoalCol::Weight) => {
@@ -607,6 +624,7 @@ fn goals(
                     field: NumberField::Weight,
                     text: written(row.goal.weight, ""),
                     focus: true,
+                    refused: None,
                 });
             }
             _ => {}
@@ -861,6 +879,17 @@ fn pickers(ui: &Ui, cx: &mut Cx<'_, SimulateFeature>, outputs: &[OutputChoice]) 
     }
 }
 
+/// Why Add goal cannot add one: the test has no output for a goal to read.
+pub(super) fn add_goal_refusal(model: &Model) -> Option<&'static str> {
+    let outputs = page_variables::plan_id(model)
+        .and_then(|plan| model.workspace.content.plan_data(plan))
+        .map_or(0, |data| data.saved_outputs.len());
+    (outputs == 0).then_some(NO_OUTPUT_TO_READ)
+}
+
+/// What Add goal says where the test has no output for a goal to read.
+const NO_OUTPUT_TO_READ: &str = "Add an output on the Outputs page first.";
+
 /// Add a goal on the first output no goal reads yet (the first output when
 /// every one is read), starting from its Verify limit, and open its Output
 /// cell's picker at `at`.
@@ -873,7 +902,7 @@ pub(super) fn add_goal(cx: &mut Cx<'_, SimulateFeature>, at: egui::Pos2) {
         .or_else(|| outputs.first())
         .cloned()
     else {
-        record_plan_refusal(cx, "Add an output on the Outputs page first.".to_owned());
+        record_plan_refusal(cx, NO_OUTPUT_TO_READ);
         return;
     };
     let (kind, target) = output
@@ -980,63 +1009,36 @@ fn own_value(shared: &DesignVariable, value: String) -> Result<DesignVariable, S
 }
 
 /// Why Run will not optimize the active test, where that is known before a
-/// run is prepared.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum NotReady {
-    /// The tunable variable of this name has no Min and Max.
-    Unbounded(String),
-    NoGoals,
-    NoTunable,
-}
+/// run is prepared: the run's own check, so the run chip, Run's greyed
+/// reason and the run say the same thing.
+pub(crate) use rspice_app_runs::simulation::controller::OptimizationNotReady as NotReady;
 
-impl NotReady {
-    /// In a few words, as the run chip's line says it: `no goals set`.
-    pub(crate) fn words(&self) -> String {
-        match self {
-            Self::Unbounded(name) => format!("no Min and Max on {name}"),
-            Self::NoGoals => "no goals set".to_owned(),
-            Self::NoTunable => "no tunable variables".to_owned(),
+/// Where a press on why Run will not optimize opens: `Open Variables at
+/// rload`.
+pub(crate) fn fix_words(why: &NotReady) -> String {
+    match why {
+        NotReady::Unbounded(name) | NotReady::Variable { name, .. } => {
+            format!("Open Variables at {name}")
         }
-    }
-
-    /// Where a press on it opens: `Open Variables at rload`.
-    pub(crate) fn fix_words(&self) -> String {
-        match self {
-            Self::Unbounded(name) => format!("Open Variables at {name}"),
-            Self::NoGoals => "Open Optimization at its goals".to_owned(),
-            Self::NoTunable => "Open Variables to tick one Tunable".to_owned(),
-        }
+        NotReady::NoGoals | NotReady::Goal(_) => "Open Optimization at its goals".to_owned(),
+        NotReady::NoTunable => "Open Variables to tick one Tunable".to_owned(),
+        NotReady::Search(_) => "Open Optimization".to_owned(),
     }
 }
 
-/// Why Run will not optimize the active test: a tunable variable without
-/// its Min and Max, no goal, or no tunable variable, asked in the order the
-/// run asks. Nothing where the test is ready, or none is open.
+/// Why Run will not optimize the active test, asked in the order the run
+/// asks. Nothing where the test is ready, or none is open.
 pub(crate) fn not_ready(model: &Model) -> Option<NotReady> {
-    let plan = page_variables::plan_id(model)?;
-    let tunable: Vec<_> = page_variables::listed_variables(model, plan)
-        .into_iter()
-        .filter(|variable| variable.tunable)
-        .collect();
-    if let Some(variable) = tunable
-        .iter()
-        .find(|variable| variable.allowed_range.is_none())
-    {
-        return Some(NotReady::Unbounded(variable.name.clone()));
-    }
-    if model.sim_setup.run_set.optimization.goals.is_empty() {
-        return Some(NotReady::NoGoals);
-    }
-    tunable.is_empty().then_some(NotReady::NoTunable)
+    rspice_app_runs::simulation::controller::optimization_not_ready(model)
 }
 
 /// Make ready the place that fixes why Run will not optimize the active
-/// test, and return its page: the variable without its Min and Max
-/// selected on Variables, Variables where no variable is tunable, and Add
-/// goal on this page where there is no goal.
+/// test, and return its page: the variable it names selected on Variables,
+/// Variables where no variable is tunable, and Add goal on this page where
+/// there is no goal.
 pub(super) fn fix_page(cx: &mut Cx<'_, SimulateFeature>) -> SimulationPage {
     match not_ready(cx.model) {
-        Some(NotReady::Unbounded(name)) => {
+        Some(NotReady::Unbounded(name) | NotReady::Variable { name, .. }) => {
             page_variables::reveal(cx, name);
             SimulationPage::Variables
         }
@@ -1045,7 +1047,7 @@ pub(super) fn fix_page(cx: &mut Cx<'_, SimulateFeature>) -> SimulationPage {
             cx.state.run_set.optimization.focus_add_goal = true;
             SimulationPage::Optimization
         }
-        None => SimulationPage::Optimization,
+        Some(NotReady::Goal(_) | NotReady::Search(_)) | None => SimulationPage::Optimization,
     }
 }
 

@@ -152,7 +152,7 @@ impl RSpiceApp {
             platform,
             environment,
             injected_now,
-            |command| self.command_key_available(command) && (!plot || self.plot_takes(command)),
+            |command| self.command_key_answers(command) && (!plot || self.plot_takes(command)),
         );
         self.state.shortcut_resolver = resolver;
 

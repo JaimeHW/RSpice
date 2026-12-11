@@ -1043,7 +1043,10 @@ pub(super) fn paste_rows(cx: &mut Cx<'_, SimulateFeature>, plan_id: SimulationPl
         ) {
             Ok(output) => output,
             Err(reason) => {
-                record_plan_refusal(cx, format!("{name} was not pasted: {}", sentence(&reason)));
+                cx.model.report_failure(
+                    OUTPUTS_NOT_PASTED,
+                    format!("{name} was not pasted: {}", sentence(&reason)),
+                );
                 return;
             }
         };
@@ -1078,9 +1081,13 @@ pub(super) fn paste_rows(cx: &mut Cx<'_, SimulateFeature>, plan_id: SimulationPl
             cx.state.selected_saved_output = last;
             cx.state.outputs.reveal = true;
         }
-        Err(reason) => record_plan_refusal(cx, reason),
+        Err(reason) => cx.model.report_failure(OUTPUTS_NOT_PASTED, reason),
     }
 }
+
+/// The title of the notice a paste that adds no output raises: the
+/// clipboard's text is read only when it is pasted.
+const OUTPUTS_NOT_PASTED: &str = "Outputs not pasted";
 
 /// Plot the output's traces from the last run in the dock under the page.
 pub(super) fn plot_in_dock(

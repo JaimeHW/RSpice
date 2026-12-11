@@ -358,6 +358,12 @@ pub(super) fn analysis_editor(
     name_field::begin_form(ui, None, picked);
     let mut action = None;
     let mut name_commit = None;
+    let refused_name = cx
+        .state
+        .refused_name
+        .as_ref()
+        .filter(|(analysis, _, _)| *analysis == selected.id)
+        .map(|(_, text, _)| text.clone());
     let envelope_sources = matches!(draft, AnalysisDraft::Envelope(_) | AnalysisDraft::Pss(_))
         .then_some(&*dependency_sources);
     // Each refusal about one field is stated under that field, the plan's
@@ -387,6 +393,15 @@ pub(super) fn analysis_editor(
                 top_refusal.get_or_insert(refusal.reason);
             }
         }
+    }
+    // A name the plan refused stays in the Name field, with why under it.
+    if let Some((_, _, reason)) = cx
+        .state
+        .refused_name
+        .as_ref()
+        .filter(|(analysis, _, _)| *analysis == selected.id)
+    {
+        keyed.push(("Name".to_owned(), reason.clone()));
     }
     if let Some((label, reason)) = cx
         .state
@@ -427,7 +442,7 @@ pub(super) fn analysis_editor(
             if let Some(reason) = &blocked {
                 problem_line(ui, Problem::Failure, reason);
             }
-            name_commit = name_row(ui, &selected);
+            name_commit = name_row(ui, &selected, refused_name.as_deref());
             if let Some(asked) = analysis_form::prerequisite_rows(ui, &selected) {
                 action = Some(asked);
             }
@@ -545,10 +560,15 @@ pub(super) fn analysis_editor(
         cx.state.form_committed = true;
         ui.ctx().request_repaint();
     }
-    if let Some(text) = name_commit
-        && let Err(error) = commit_analysis_name(cx, selected.id, &text)
-    {
-        record_failure(cx, &error);
+    if let Some(text) = name_commit {
+        match commit_analysis_name(cx, selected.id, &text) {
+            Ok(()) => cx.state.refused_name = None,
+            Err(error) => {
+                record_failure(cx, &error);
+                cx.state.refused_name =
+                    Some((selected.id, text, super::lifecycle::failure_line(&error)));
+            }
+        }
     }
     if let Some(run_at) = participation_action {
         let _ = participation::set_run_at(cx, selected.id, run_at);
@@ -762,10 +782,11 @@ fn plan_refusals(model: &Model, selected: &SelectedAnalysis) -> Vec<FieldRefusal
 /// The Name row: the analysis's name, typed in place. What is typed is held
 /// while the field has the keyboard and committed when it lets go; an empty
 /// name gives the analysis back its kind's.
-fn name_row(ui: &mut Ui, selected: &SelectedAnalysis) -> Option<String> {
+fn name_row(ui: &mut Ui, selected: &SelectedAnalysis, refused: Option<&str>) -> Option<String> {
     let key = egui::Id::new("analysis-editor-name").with(selected.id);
     let mut text = ui
         .data_mut(|data| data.get_temp::<String>(key))
+        .or_else(|| refused.map(str::to_owned))
         .unwrap_or_else(|| selected.name.clone());
     // An explicit identity, so the refusal line above it cannot move it. A
     // name is words, so it is set in the proportional face; values below it

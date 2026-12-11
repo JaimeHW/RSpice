@@ -149,7 +149,9 @@ pub(crate) fn fix_words(model: &Model, mode: RunMode) -> Option<String> {
                 None => format!("Open {page} at its rows"),
             }
         }),
-        RunMode::Optimization => optimization::not_ready(model).map(|why| why.fix_words()),
+        RunMode::Optimization => {
+            optimization::not_ready(model).map(|why| optimization::fix_words(&why))
+        }
         RunMode::MonteCarlo => None,
     }
 }
@@ -508,6 +510,16 @@ pub(super) fn commit_edit(
     cx: &mut Cx<'_, SimulateFeature>,
     edit: impl FnOnce(&mut RunSetEdit<'_>) -> Result<String, String>,
 ) -> Result<(), String> {
+    commit_edit_refused_by(cx, edit, |cx, reason| record_plan_refusal(cx, reason))
+}
+
+/// [`commit_edit`], with a refusal said by `refuse` in place of the status
+/// line: an import, whose refusal is a notice.
+pub(super) fn commit_edit_refused_by(
+    cx: &mut Cx<'_, SimulateFeature>,
+    edit: impl FnOnce(&mut RunSetEdit<'_>) -> Result<String, String>,
+    refuse: impl Fn(&mut Cx<'_, SimulateFeature>, String),
+) -> Result<(), String> {
     let targets = run_set_targets(cx.model);
     let mut space = RunSetEdit {
         state: cx.model.sim_setup.run_set.clone(),
@@ -516,7 +528,7 @@ pub(super) fn commit_edit(
     let line = match edit(&mut space) {
         Ok(line) => line,
         Err(reason) => {
-            record_plan_refusal(cx, reason.clone());
+            refuse(cx, reason.clone());
             return Err(reason);
         }
     };
@@ -537,7 +549,7 @@ pub(super) fn commit_edit(
                 Some(page) => format!("{reason} Nothing on {} changed.", page.label()),
                 None => format!("{reason} The run mode did not change."),
             };
-            record_plan_refusal(cx, reason.clone());
+            refuse(cx, reason.clone());
             return Err(reason);
         }
     };
@@ -569,7 +581,7 @@ pub(super) fn commit_edit(
         Err(error) => {
             cx.model.sim_setup.run_set = before;
             let reason = error.to_string();
-            record_plan_refusal(cx, reason.clone());
+            refuse(cx, reason.clone());
             Err(reason)
         }
     }

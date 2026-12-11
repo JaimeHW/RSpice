@@ -15,7 +15,8 @@ use crate::workbench::app_state::Model;
 use crate::workbench::app_state::run_preflight;
 use crate::workbench::chrome::toolbar::reference_pvt_label;
 use crate::workbench::chrome::toolbar::run_config_chip::{
-    ChipState, RunChipRequest, deck_chip, run_config_selector,
+    ChipState, RunChipRequest, clear_temperature_refusal, deck_chip, refuse_temperature,
+    run_config_selector,
 };
 use crate::workbench::chrome::toolbar::simulate::{RunControls, RunEntry, RunPress, run_controls};
 use crate::workbench::docks::setup_panel;
@@ -67,7 +68,7 @@ pub fn show_trailing(cx: &mut Cx<'_, SimulateFeature>, ui: &mut egui::Ui, layout
             layout.run_control_height,
         )
     {
-        apply_run_chip_request(cx, request);
+        apply_run_chip_request(cx, ui.ctx(), request);
     }
 }
 
@@ -75,7 +76,11 @@ pub fn show_trailing(cx: &mut Cx<'_, SimulateFeature>, ui: &mut egui::Ui, layout
 /// Simulate pages take: choose the run mode as the palette does, open a
 /// mode's Setup page, make a new test or open one as the tests list does,
 /// open the setup, or set the reference PVT.
-fn apply_run_chip_request(cx: &mut Cx<'_, SimulateFeature>, request: RunChipRequest) {
+fn apply_run_chip_request(
+    cx: &mut Cx<'_, SimulateFeature>,
+    ctx: &egui::Context,
+    request: RunChipRequest,
+) {
     match request {
         RunChipRequest::Mode(mode) => cx.execute(SimulateCommand::RunMode(mode).key()),
         RunChipRequest::SetUp(mode) => {
@@ -97,15 +102,20 @@ fn apply_run_chip_request(cx: &mut Cx<'_, SimulateFeature>, request: RunChipRequ
         RunChipRequest::ActivatePlan(id) => {
             crate::workbench::surfaces::simulate::tests_list::open_test(cx, id);
         }
+        // A refused temperature stays in its field, with why under it.
         RunChipRequest::Reference(celsius) => match commit_reference_pvt(cx, celsius) {
-            Ok(true) => {
-                let label = reference_pvt_label(cx.model);
-                cx.wb.prompt(format!("Nominal point changed to {label}."));
+            Ok(changed) => {
+                clear_temperature_refusal(ctx);
+                if changed {
+                    let label = reference_pvt_label(cx.model);
+                    cx.wb.prompt(format!("Nominal point changed to {label}."));
+                }
             }
-            Ok(false) => {}
-            Err(error) => cx
-                .wb
-                .prompt(format!("Nominal point was not changed: {error}")),
+            Err(error) => {
+                cx.wb
+                    .prompt(format!("Nominal point was not changed: {error}"));
+                refuse_temperature(ctx, celsius, error);
+            }
         },
         RunChipRequest::Repair(remediation) => cx.model.diagnostics.request_route(
             rspice_app_state::workbench::app_state::diagnostic_store::DiagnosticRoute::Repair(
@@ -353,19 +363,22 @@ fn missing_deck_reason(cx: &Cx<'_, SimulateFeature>, deck: &crate::state::Projec
 }
 
 /// Why Run or Stop, `command`, is unavailable: while a run is active, the
-/// dispatcher's reason; otherwise why the active plan cannot run.
+/// dispatcher's reason; otherwise why the active plan cannot run, or else
+/// the dispatcher's reason, such as a run mode that will not run.
 fn unavailable_reason(
     cx: &Cx<'_, SimulateFeature>,
     command: CommandKey,
     execution_active: bool,
 ) -> String {
+    let dispatcher = || match cx.foreign_availability(command) {
+        CommandAvailability::Disabled(reason) => Some(reason.to_owned()),
+        CommandAvailability::Available | CommandAvailability::Hidden => None,
+    };
     let reason = if execution_active {
-        match cx.foreign_availability(command) {
-            CommandAvailability::Disabled(reason) => Some(reason.to_owned()),
-            CommandAvailability::Available | CommandAvailability::Hidden => None,
-        }
+        dispatcher()
     } else {
         run_preflight::simulation_run_block_reason(cx.model, cx.runs.slot_facts())
+            .or_else(dispatcher)
     };
     reason.unwrap_or_else(|| "Command unavailable".to_owned())
 }

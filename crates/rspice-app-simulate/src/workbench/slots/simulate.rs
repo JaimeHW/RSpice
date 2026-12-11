@@ -47,6 +47,10 @@ pub struct SimulateState {
     /// label the form draws it under: the form puts it in view and gives it
     /// the keyboard the next time it draws that analysis.
     pub focus_field: Option<(crate::product::AnalysisInstanceId, String)>,
+    /// The name the analysis form's Name field last had refused, for which
+    /// analysis, and why: the field keeps the name and states why under
+    /// itself until the name changes.
+    pub refused_name: Option<(crate::product::AnalysisInstanceId, String, String)>,
     /// The analysis editor's advanced-option sections the reader opened, by
     /// heading. Each starts closed, and one opened stays open on every
     /// analysis that has it.
@@ -119,6 +123,7 @@ impl Default for SimulateState {
             simulation_workflow: None,
             open_draft: None,
             focus_field: None,
+            refused_name: None,
             open_option_sections: Default::default(),
             form_committed: false,
             selected_specification: None,

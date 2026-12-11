@@ -7,7 +7,7 @@ use crate::product::ProjectId;
 use crate::simulation::kept_trials;
 use crate::workbench::app_state::Model;
 use crate::workbench::framework::feature::Cx;
-use crate::workbench::simulate::{SimulateFeature, record_plan_refusal};
+use crate::workbench::simulate::SimulateFeature;
 
 #[cfg(test)]
 mod tests;
@@ -64,9 +64,12 @@ pub(super) fn import_from_file(ctx: &egui::Context, cx: &mut Cx<'_, SimulateFeat
             let owner = Owner::of(cx.model);
             ctx.data_mut(|data| data.insert_temp(owner_id(), owner));
         }
-        Err(error) => record_plan_refusal(cx, format!("Nothing was imported. {error}")),
+        Err(error) => cx.model.report_failure(NOT_IMPORTED, error),
     }
 }
+
+/// The title of the notice an import that lands nothing raises.
+const NOT_IMPORTED: &str = "Trials not imported";
 
 /// Read a file the picker has finished reading into the run history, where
 /// the project that asked for it is still the one open.
@@ -87,9 +90,9 @@ pub(super) fn poll(ctx: &egui::Context, cx: &mut Cx<'_, SimulateFeature>) {
             Ok(said) => {
                 cx.wb.prompt(said);
             }
-            Err(error) => record_plan_refusal(cx, format!("Nothing was imported. {error}")),
+            Err(error) => cx.model.report_failure(NOT_IMPORTED, error),
         },
-        Err(error) => record_plan_refusal(cx, format!("Nothing was imported. {error}")),
+        Err(error) => cx.model.report_failure(NOT_IMPORTED, error),
         // A cancelled pick is a choice, and there is nothing to report.
         Ok(None) => {}
     }
