@@ -1465,6 +1465,13 @@ impl<'a> NetlistGenerator<'a> {
         }
 
         let nodes = node_names.join(" ");
+        // The instance's multiplicity ends its line, templated or not: on an
+        // `X` line `m` means what the subcircuit makes of it, as in ngspice,
+        // a multiplier unless the subcircuit declares `m` itself.
+        let multiplicity = component
+            .multiplicity
+            .map(|multiplicity| format!(" m={multiplicity}"))
+            .unwrap_or_default();
         if let Some(template) = binding.netlist_template.as_deref() {
             let params = match model_bound_instance_params(binding, &component.params) {
                 Ok(params) => params,
@@ -1483,7 +1490,7 @@ impl<'a> NetlistGenerator<'a> {
                 &subckt_name,
                 &params,
             ) {
-                Ok(line) => Some(line),
+                Ok(line) => Some(format!("{line}{multiplicity}")),
                 Err(error) => {
                     self.errors.push(format!(
                         "Cell instance '{}' ({}/{}/{}) has an invalid netlist template: {error}",
@@ -1500,10 +1507,6 @@ impl<'a> NetlistGenerator<'a> {
                     return None;
                 }
             };
-            let multiplicity = component
-                .multiplicity
-                .map(|multiplicity| format!(" m={multiplicity}"))
-                .unwrap_or_default();
             Some(format!(
                 "{instance_name} {nodes} {subckt_name}{params}{multiplicity}"
             ))
@@ -1998,6 +2001,24 @@ mod cell_instance_parameter_tests {
                 "{error}"
             );
         }
+    }
+
+    /// A part made by Symbol for subcircuit writes its line from its
+    /// template; the instance's multiplicity still ends it, as on every
+    /// other cell instance's line.
+    #[test]
+    fn a_templated_line_ends_with_the_instances_multiplicity() {
+        let mut binding = amp_binding(&["r"]);
+        binding.netlist_template = Some("X{name} {nodes} {model} {params}".to_owned());
+        let mut component = Component::new(1, ComponentType::CellInstance, Point::origin())
+            .with_library_cell(binding)
+            .with_name_value("X1", "amp");
+        component.params = "r=3k".to_owned();
+        component.multiplicity = Some(InstanceMultiplicity::new(2.0).expect("valid multiplicity"));
+        let mut schematic = Schematic::default();
+        schematic.document_mut_for_test().components.push(component);
+        let line = instance_line(&generate_netlist(&schematic));
+        assert!(line.ends_with(" amp r=3k m=2"), "{line}");
     }
 
     #[test]
