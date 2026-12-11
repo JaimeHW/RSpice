@@ -379,7 +379,7 @@ pub(crate) fn delete_definitions(
 
 /// Name `stimulus` what was typed into its row. A name the library refuses
 /// changes nothing, and the reason is the answer, which the row says under
-/// its field.
+/// its field and nowhere else.
 pub(crate) fn rename_stimulus(
     stimulus: StimulusId,
     name: &str,
@@ -387,9 +387,7 @@ pub(crate) fn rename_stimulus(
     model: &mut Model,
     wb: &mut WorkbenchSession,
 ) -> Result<(), String> {
-    rename(stimulus, parts.selection, model, wb, name).inspect_err(|error| {
-        wb.prompt(error.clone());
-    })
+    rename(stimulus, parts.selection, model, wb, name)
 }
 
 /// Copy the stimuli `ids` name, as a stimulus file holds them, tables and
