@@ -13,13 +13,20 @@
 //! the report with it. A row being renamed
 //! holds a field in place of its name. A thing best known by its picture,
 //! such as a stimulus by its waveform, leads with a thumbnail instead.
+//!
+//! A row may say more of its thing on a second, muted line under the name,
+//! such as what a test runs; the lead and the report stay on the name's
+//! line, and the second line runs from the name to the row's right end.
+//! Each line is cut short with an ellipsis where it has to be, and hovering
+//! the row shows both whole. A row with nothing more to say keeps its one
+//! line.
 
 use egui::{Rect, Response, Sense, Ui, Vec2, WidgetInfo, WidgetType, pos2, vec2};
 
 use super::table::EditOutcome;
 use super::{
-    CHECK_BOX_SIDE, CheckState, PROBLEM_MARK_ADVANCE, PROBLEM_MARK_SIDE, Problem, paint_check_box,
-    paint_problem_mark,
+    CHECK_BOX_SIDE, CheckState, PROBLEM_MARK_ADVANCE, PROBLEM_MARK_SIDE, Problem,
+    paint_busy_mark_in, paint_check_box, paint_problem_mark,
 };
 use crate::panels::{WorkbenchIcon, elide_text, panel_bleed, panel_inset};
 use crate::theme::{self, FontWeight};
@@ -29,6 +36,23 @@ use crate::tokens::{self, Tokens};
 const LEAD_SIDE: f32 = 15.0;
 /// From the lead's slot to the name, and from the name to what follows it.
 const LEAD_GAP: f32 = 8.0;
+/// What a second line adds to a row's height: one line of the small face.
+const DETAIL_LINE: f32 = 14.0;
+/// The air between the name and the second line under it.
+const DETAIL_GAP: f32 = 1.0;
+
+/// The height a [`ListRow`] takes under the live metrics: one line, or two
+/// with a second line under the name. A list that shares its height out
+/// with what stands under it measures its rows by it.
+#[must_use]
+pub fn list_row_height(t: &Tokens, detail: bool) -> f32 {
+    let one_line = if t.metrics.is_touch() {
+        t.metrics.touch_target()
+    } else {
+        t.metrics.row_h
+    };
+    one_line + if detail { DETAIL_LINE } else { 0.0 }
+}
 
 /// What stands before a row's name.
 #[derive(Clone, Copy)]
@@ -89,8 +113,14 @@ pub struct ListRename<'t> {
 pub struct ListRow<'a> {
     label: &'a str,
     lead: Option<ListLead<'a>>,
+    /// What the check box's hover says it is for.
+    check_hint: Option<&'a str>,
+    /// The muted second line under the name.
+    detail: Option<&'a str>,
     meta: Option<&'a str>,
     problem: Option<Problem>,
+    /// Work under way on the thing, marked where a problem's mark stands.
+    busy: bool,
     open: bool,
     selected: bool,
     rename: Option<ListRename<'a>>,
@@ -103,8 +133,11 @@ impl<'a> ListRow<'a> {
         Self {
             label,
             lead: None,
+            check_hint: None,
+            detail: None,
             meta: None,
             problem: None,
+            busy: false,
             open: false,
             selected: false,
             rename: None,
@@ -115,6 +148,20 @@ impl<'a> ListRow<'a> {
     #[must_use]
     pub const fn check(mut self, on: bool) -> Self {
         self.lead = Some(ListLead::Check(on));
+        self
+    }
+
+    /// What hovering the lead's check box says ticking it does.
+    #[must_use]
+    pub const fn check_hint(mut self, hint: &'a str) -> Self {
+        self.check_hint = Some(hint);
+        self
+    }
+
+    /// A muted second line under the name, saying more of the thing.
+    #[must_use]
+    pub const fn detail(mut self, detail: &'a str) -> Self {
+        self.detail = Some(detail);
         self
     }
 
@@ -148,6 +195,15 @@ impl<'a> ListRow<'a> {
         self
     }
 
+    /// Work is under way on the thing, such as its run: a turning mark in
+    /// the run-in-progress colour stands before the report, in place of a
+    /// problem's mark.
+    #[must_use]
+    pub const fn busy(mut self, busy: bool) -> Self {
+        self.busy = busy;
+        self
+    }
+
     /// The row names what the page has open.
     #[must_use]
     pub const fn open(mut self, open: bool) -> Self {
@@ -174,11 +230,8 @@ impl<'a> ListRow<'a> {
     pub fn show(self, ui: &mut Ui) -> ListRowResponse {
         let t = Tokens::get(ui.ctx());
         let inset = panel_inset(ui);
-        let height = if t.metrics.is_touch() {
-            t.metrics.touch_target()
-        } else {
-            t.metrics.row_h
-        };
+        let one_line = list_row_height(&t, false);
+        let height = list_row_height(&t, self.detail.is_some());
         let (rect, response) =
             ui.allocate_exact_size(vec2(ui.available_width().max(1.0), height), Sense::click());
         let spoken = {
@@ -199,6 +252,11 @@ impl<'a> ListRow<'a> {
                 &spoken,
             )
         });
+        // The second line is read after the row's name and report.
+        if let Some(detail) = self.detail {
+            ui.ctx()
+                .accesskit_node_builder(response.id, |node| node.set_description(detail));
+        }
         let mut checked = None;
         let mut renamed = None;
         let mut rename_response = None;
@@ -215,34 +273,63 @@ impl<'a> ListRow<'a> {
             } else {
                 t.color.text_dim
             };
-            let mut left = rect.left() + inset;
-            if let Some(lead) = self.lead {
-                let side = match lead {
-                    ListLead::Thumbnail { size, .. } => size,
-                    ListLead::Check(_) | ListLead::Glyph(_) => Vec2::splat(LEAD_SIDE),
-                };
-                let slot = Rect::from_min_size(pos2(left, rect.center().y - side.y * 0.5), side);
-                match lead {
-                    ListLead::Check(on) => {
-                        checked = lead_check(ui, response.id, (rect, slot), on, self.label);
-                    }
-                    ListLead::Glyph(glyph) => glyph.paint(ui.painter(), slot, ink),
-                    ListLead::Thumbnail { paint, .. } => paint(ui.painter(), slot),
-                }
-                left = slot.right() + LEAD_GAP;
-            }
             let weight = if self.open {
                 FontWeight::SemiBold
             } else {
                 FontWeight::Regular
             };
             let font = theme::sans(tokens::FS_1, weight);
-            let mut right = rect.right() - inset;
+            let detail_font = theme::sans(tokens::FS_0, FontWeight::Regular);
+            // The name's line: the row itself, or with a second line the
+            // band the name takes at the top of the two, centred together.
+            let name_h = ui.fonts_mut(|fonts| fonts.row_height(&font));
+            let line = match self.detail {
+                None => rect,
+                Some(_) => {
+                    let detail_h = ui.fonts_mut(|fonts| fonts.row_height(&detail_font));
+                    let top = rect.center().y - (name_h + DETAIL_GAP + detail_h) * 0.5;
+                    let middle = top + name_h * 0.5;
+                    let half = (one_line - DETAIL_LINE) * 0.5;
+                    Rect::from_x_y_ranges(rect.x_range(), (middle - half)..=(middle + half))
+                }
+            };
+            let mut left = rect.left() + inset;
+            if let Some(lead) = self.lead {
+                let side = match lead {
+                    ListLead::Thumbnail { size, .. } => size,
+                    ListLead::Check(_) | ListLead::Glyph(_) => Vec2::splat(LEAD_SIDE),
+                };
+                let slot = Rect::from_min_size(pos2(left, line.center().y - side.y * 0.5), side);
+                match lead {
+                    ListLead::Check(on) => {
+                        checked = lead_check(
+                            ui,
+                            response.id,
+                            (rect, slot),
+                            on,
+                            (self.label, self.check_hint),
+                        );
+                    }
+                    ListLead::Glyph(glyph) => glyph.paint(ui.painter(), slot, ink),
+                    ListLead::Thumbnail { paint, .. } => paint(ui.painter(), slot),
+                }
+                left = slot.right() + LEAD_GAP;
+            }
+            let right_end = rect.right() - inset;
+            let mut right = right_end;
+            // A report of work under way reads a step stronger than one of
+            // work done.
+            let meta_ink = if self.busy {
+                t.color.text_dim
+            } else {
+                t.color.text_faint
+            };
+            let marked = self.busy || self.problem.is_some();
             let meta = self.meta.map(|meta| {
                 ui.painter().layout_no_wrap(
                     meta.to_owned(),
                     theme::mono(tokens::FS_0, FontWeight::Regular),
-                    t.color.text_faint,
+                    meta_ink,
                 )
             });
             let meta = meta.filter(|galley| {
@@ -254,44 +341,41 @@ impl<'a> ListRow<'a> {
                         .size()
                         .x
                 };
-                let mark = if self.problem.is_some() {
-                    PROBLEM_MARK_ADVANCE
-                } else {
-                    0.0
-                };
+                let mark = if marked { PROBLEM_MARK_ADVANCE } else { 0.0 };
                 left + named + LEAD_GAP + mark + galley.size().x <= right
             });
             if let Some(galley) = meta.clone() {
                 right -= galley.size().x;
                 ui.painter().galley(
-                    pos2(right, rect.center().y - galley.size().y * 0.5),
+                    pos2(right, line.center().y - galley.size().y * 0.5),
                     galley,
-                    t.color.text_faint,
+                    meta_ink,
                 );
             }
-            if let Some(problem) = self.problem {
+            if marked {
                 let gap = if meta.is_some() {
                     PROBLEM_MARK_ADVANCE - PROBLEM_MARK_SIDE
                 } else {
                     0.0
                 };
                 right -= gap + PROBLEM_MARK_SIDE;
-                paint_problem_mark(
-                    ui.painter(),
-                    Rect::from_min_size(
-                        pos2(right, rect.center().y - PROBLEM_MARK_SIDE * 0.5),
-                        Vec2::splat(PROBLEM_MARK_SIDE),
-                    ),
-                    problem,
+                let mark = Rect::from_min_size(
+                    pos2(right, line.center().y - PROBLEM_MARK_SIDE * 0.5),
+                    Vec2::splat(PROBLEM_MARK_SIDE),
                 );
+                if self.busy {
+                    paint_busy_mark_in(ui.painter(), mark, t.color.accent);
+                } else if let Some(problem) = self.problem {
+                    paint_problem_mark(ui.painter(), mark, problem);
+                }
             }
-            if meta.is_some() || self.problem.is_some() {
+            if meta.is_some() || marked {
                 right -= LEAD_GAP;
             }
             if let Some(rename) = self.rename {
                 let field = Rect::from_x_y_ranges(
                     (left - f32::from(RENAME_MARGIN))..=right.max(left),
-                    rect.y_range(),
+                    line.y_range(),
                 )
                 .shrink2(vec2(0.0, 1.0));
                 let (field, closed) = rename_field(ui, response.id, field, rename, font);
@@ -300,14 +384,31 @@ impl<'a> ListRow<'a> {
             } else {
                 let shown = elide_text(ui, self.label, &font, (right - left).max(0.0));
                 ui.painter().text(
-                    pos2(left, rect.center().y),
+                    pos2(left, line.center().y),
                     egui::Align2::LEFT_CENTER,
                     shown,
                     font,
                     ink,
                 );
             }
+            // The second line runs from the name to the row's right end,
+            // under the report as well as the name.
+            if let Some(detail) = self.detail {
+                let shown = elide_text(ui, detail, &detail_font, (right_end - left).max(0.0));
+                let galley = ui
+                    .painter()
+                    .layout_no_wrap(shown, detail_font, t.color.text_faint);
+                let top = line.center().y + name_h * 0.5 + DETAIL_GAP;
+                ui.painter()
+                    .galley(pos2(left, top), galley, t.color.text_faint);
+            }
         }
+        // A row of two lines says both whole under the pointer, however
+        // either is cut short.
+        let response = match self.detail {
+            Some(detail) => response.on_hover_text(format!("{}\n{detail}", self.label)),
+            None => response,
+        };
         // The ring shows where Tab moved the keyboard, not where a press
         // gave it.
         if theme::focus_is_visible(ui.ctx(), &response) {
@@ -377,10 +478,14 @@ fn lead_check(
     row_id: egui::Id,
     (row, slot): (Rect, Rect),
     on: bool,
-    label: &str,
+    (label, hint): (&str, Option<&str>),
 ) -> Option<bool> {
     let target = Rect::from_x_y_ranges(row.left()..=slot.right() + LEAD_GAP * 0.5, row.y_range());
     let check = ui.interact(target, row_id.with("check"), Sense::click());
+    let check = match hint {
+        Some(hint) => check.on_hover_text(hint),
+        None => check,
+    };
     check.widget_info(|| WidgetInfo::selected(WidgetType::Checkbox, ui.is_enabled(), on, label));
     paint_check_box(
         ui.painter(),

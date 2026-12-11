@@ -2409,7 +2409,8 @@ fn property_row_text_edit_in<'t>(
     response
 }
 
-/// The named action beside an editable property value.
+/// A named action drawn as a square bordered icon button: beside an
+/// editable property value, or at the right end of a header.
 #[derive(Debug, Clone, Copy)]
 pub struct PropertyRowAction<'a> {
     pub icon: WorkbenchIcon,
@@ -2512,12 +2513,7 @@ fn input_action_row(
     action: PropertyRowAction<'_>,
     shorter: &[String],
 ) -> (Response, Response) {
-    let PropertyRowAction {
-        icon: action_icon,
-        label: action_label,
-        enabled: action_enabled,
-        disabled_reason: action_disabled_reason,
-    } = action;
+    let action_label = action.label;
     let t = Tokens::get(ui.ctx());
     let (slot, _) = field_slot(ui, None, Sense::hover());
     row_label(ui, slot.label, label);
@@ -2653,58 +2649,78 @@ fn input_action_row(
         );
     }
 
-    let action_response = ui.interact(
+    let action_response = bordered_icon_button(
+        ui,
         action_rect,
         ui.id().with(("property-row-action", label, action_label)),
-        if action_enabled {
+        action,
+    );
+    (edit_response, action_response)
+}
+
+/// `action` as a square bordered button over `rect`, its icon centred in
+/// it: the one action of a property row or of a header. Its hover names
+/// the action, or says why it cannot be taken while it cannot.
+pub fn bordered_icon_button(
+    ui: &mut Ui,
+    rect: Rect,
+    id: egui::Id,
+    action: PropertyRowAction<'_>,
+) -> Response {
+    let PropertyRowAction {
+        icon,
+        label,
+        enabled,
+        disabled_reason,
+    } = action;
+    let t = Tokens::get(ui.ctx());
+    let response = ui.interact(
+        rect,
+        id,
+        if enabled {
             Sense::click()
         } else {
             Sense::hover()
         },
     );
-    action_response.widget_info(|| {
-        egui::WidgetInfo::labeled(
-            egui::WidgetType::Button,
-            action_enabled,
-            action_label.to_owned(),
-        )
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, label.to_owned())
     });
-    ui.ctx().accesskit_node_builder(action_response.id, |node| {
-        node.set_label(action_label);
-        if !action_enabled && let Some(reason) = action_disabled_reason {
+    ui.ctx().accesskit_node_builder(response.id, |node| {
+        node.set_label(label);
+        if !enabled && let Some(reason) = disabled_reason {
             node.set_description(reason);
         }
     });
-    let action_fill = if action_response.hovered() && action_enabled {
+    let fill = if response.hovered() && enabled {
         t.color.bg_hover
     } else {
         t.color.bg_elevated
     };
     ui.painter().rect(
-        action_rect,
+        rect,
         t.radius,
-        action_fill,
+        fill,
         Stroke::new(1.0, t.color.border),
         egui::StrokeKind::Inside,
     );
-    action_icon.paint(
+    icon.paint(
         ui.painter(),
-        Rect::from_center_size(action_rect.center(), Vec2::splat(15.0)),
-        if action_enabled {
+        Rect::from_center_size(rect.center(), Vec2::splat(15.0)),
+        if enabled {
             t.color.text_dim
         } else {
             t.color.text_faint
         },
     );
-    theme::paint_focus_ring_outset(ui, &action_response, action_rect);
-    let action_response = if action_enabled {
-        action_response.on_hover_text(action_label)
-    } else if let Some(reason) = action_disabled_reason {
-        action_response.on_hover_text(reason)
+    theme::paint_focus_ring_outset(ui, &response, rect);
+    if enabled {
+        response.on_hover_text(label)
+    } else if let Some(reason) = disabled_reason {
+        response.on_hover_text(reason)
     } else {
-        action_response.on_hover_text(action_label)
-    };
-    (edit_response, action_response)
+        response.on_hover_text(label)
+    }
 }
 
 /// What a field shows at rest: its text when that fits, else the first of

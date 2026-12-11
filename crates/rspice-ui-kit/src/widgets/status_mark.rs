@@ -243,11 +243,17 @@ pub fn busy_mark(ui: &mut Ui, size: f32) -> Response {
 /// dock costs nothing, and it stands still when reduced motion has stopped
 /// animation.
 pub fn paint_busy_mark(painter: &egui::Painter, rect: Rect) {
+    let tone = Tokens::get(painter.ctx()).color.text_dim;
+    paint_busy_mark_in(painter, rect, tone);
+}
+
+/// [`paint_busy_mark`] in `color`: the run-in-progress colour, where a
+/// list says which of its things is running.
+pub fn paint_busy_mark_in(painter: &egui::Painter, rect: Rect, color: Color32) {
     let ctx = painter.ctx();
     if !painter.clip_rect().intersects(rect) {
         return;
     }
-    let t = Tokens::get(ctx);
     let moving = ctx.global_style().animation_time > 0.0;
     let turn = if moving {
         ctx.request_repaint();
@@ -264,7 +270,7 @@ pub fn paint_busy_mark(painter: &egui::Painter, rect: Rect) {
             rect.center() + radius * vec2(angle.cos(), angle.sin())
         })
         .collect();
-    painter.add(Shape::line(points, Stroke::new(1.6, t.color.text_dim)));
+    painter.add(Shape::line(points, Stroke::new(1.6, color)));
 }
 
 /// Paint a problem's mark, in the problem's own colour from the active theme.

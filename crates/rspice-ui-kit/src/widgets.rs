@@ -117,7 +117,7 @@ pub use form::{
     mono_input, mono_input_standing_in, mono_input_with_hint, mono_input_with_unit, switch_row,
     text_field, value_row,
 };
-pub use list_row::{ListLead, ListRename, ListRow, ListRowResponse};
+pub use list_row::{ListLead, ListRename, ListRow, ListRowResponse, list_row_height};
 pub use measurement_table::measurement_table;
 pub use menu::{
     MenuPopup, MenuRowReason, context_menu_popup, menu_popup, menu_popup_at, menu_scroll_area,
@@ -153,8 +153,8 @@ pub use select::{SelectOutput, select, select_panel};
 pub use size_field::{SizeEdit, SizeField, SizeFieldOutput, SizeUnit, parse_size, size_number};
 pub use status_mark::{
     Outcome, PROBLEM_MARK_ADVANCE, PROBLEM_MARK_GAP, PROBLEM_MARK_SIDE, Problem, StatusMark,
-    busy_mark, paint_busy_mark, paint_outcome_mark, paint_problem_mark, paint_status_mark,
-    problem_line,
+    busy_mark, paint_busy_mark, paint_busy_mark_in, paint_outcome_mark, paint_problem_mark,
+    paint_status_mark, problem_line,
 };
 pub use switch::{SWITCH_WIDTH, paint_switch};
 #[cfg(any(test, feature = "test-support"))]
