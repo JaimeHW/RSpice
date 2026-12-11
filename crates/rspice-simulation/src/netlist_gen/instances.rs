@@ -1716,7 +1716,6 @@ pub(super) fn model_bound_instance_params(
             ));
         }
         if value.is_empty()
-            || value.len() > 512
             || value.chars().any(char::is_control)
             || value
                 .chars()

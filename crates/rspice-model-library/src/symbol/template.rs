@@ -8,9 +8,6 @@ pub fn validate_library_netlist_template(template: &str) -> Result<(), String> {
     if template.is_empty() {
         return Err("template is empty".to_owned());
     }
-    if template.len() > 512 {
-        return Err("template exceeds the 512-byte limit".to_owned());
-    }
     if template.chars().any(char::is_control) {
         return Err("template contains a line break or control character".to_owned());
     }
