@@ -390,7 +390,8 @@ impl ChargeEventTopology {
                 .map(|&(column, value)| (value, rates[column]));
             // Audit the original sampled equation, including any flux row.
             // A rate reference does not authorize a new current/voltage floor.
-            let value = if reference.is_some() && self.has_storage_rate_equation(row, options) {
+            let original = reference.is_some() && self.has_storage_rate_equation(row, options);
+            let value = if original {
                 sum([(physical.f.values[row], 1.0), (physical.q_time[row], 1.0)].into_iter())?
             } else {
                 equations.values[row]
@@ -404,7 +405,15 @@ impl ChargeEventTopology {
                 // Differentiated algebraic rows retain their own per-second scale.
                 scale = scale.max(physical.f.scales[row]);
             }
-            let tolerance = equations.absolute[row] + options.relative_tolerance * scale;
+            let mut tolerance = equations.absolute[row] + options.relative_tolerance * scale;
+            if original {
+                // The original row carries the incoming state's own currents,
+                // which balance only to the rounding of that state, as the
+                // KCL audit below allows. A base node at 0.2 V behind a
+                // 100 ohm RB balances to 5.5e-20 A; one ulp of its voltage
+                // moves the row by 2.8e-19 A.
+                tolerance += state_resolution(&physical.f.rows[row], &trial);
+            }
             if !tolerance.is_finite() || residual.abs() > tolerance {
                 return Err(error(format!("finite-rate equation failed at row {row}")));
             }
