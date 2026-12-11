@@ -1041,7 +1041,8 @@ impl<'a> NetlistGenerator<'a> {
     }
 
     /// A functional part's card: an X line naming its functional-library
-    /// subcircuit, which the engine resolves with no include.
+    /// subcircuit, which the engine resolves with no include, or the older
+    /// text of it the placement keeps.
     fn generate_functional_instance(
         &mut self,
         component: &Component,
@@ -1083,10 +1084,17 @@ impl<'a> NetlistGenerator<'a> {
                 return None;
             }
         };
+        // A placement that keeps older text than this build's library writes
+        // runs that text, defined in the deck under a name of its own.
+        let (subcircuit, block) =
+            rspice_design::schematic::functional_catalog::deck_subcircuit(binding)
+                .unwrap_or_else(|| (descriptor.subcircuit.to_owned(), None));
+        if let Some(block) = block {
+            self.kept_parts.entry(subcircuit.clone()).or_insert(block);
+        }
         Some(format!(
-            "{instance_name} {} {}{params}",
-            nodes.join(" "),
-            descriptor.subcircuit
+            "{instance_name} {} {subcircuit}{params}",
+            nodes.join(" ")
         ))
     }
 

@@ -24,11 +24,28 @@ impl<'a> NetlistGenerator<'a> {
 
         self.errors.extend(emission.errors);
         self.warnings.extend(emission.warnings);
+        self.kept_parts.extend(emission.kept_parts);
         self.record_defects(emission.defects);
         if !emission.blocks.is_empty() {
             self.lines.push("* Cell definitions".to_owned());
             self.lines.append(emission.blocks);
             self.lines.push(String::new());
+        }
+    }
+
+    /// Define each functional part a placement keeps older text of, once,
+    /// under the name its X lines give it, outside every cell's body.
+    pub(super) fn generate_kept_parts(&mut self) {
+        if self.kept_parts.is_empty() {
+            return;
+        }
+        self.lines.push(String::new());
+        self.lines
+            .push("* Functional parts as this project keeps them".to_owned());
+        for block in std::mem::take(&mut self.kept_parts).into_values() {
+            for line in block.lines() {
+                self.lines.push(line.to_owned());
+            }
         }
     }
 

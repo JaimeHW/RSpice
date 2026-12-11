@@ -409,6 +409,9 @@ impl<'a> MasterIndex<'a> {
             nested.generate_library_view_includes();
             nested.generate_instances();
             nested.generate_models();
+            emission
+                .kept_parts
+                .extend(std::mem::take(&mut nested.kept_parts));
             let context = draft.reference.display_path();
             emission.errors.extend(
                 nested
@@ -500,6 +503,9 @@ pub(super) struct MasterEmission {
     pub(super) defects: Vec<NetlistDefect>,
     pub(super) errors: Vec<String>,
     pub(super) warnings: Vec<String>,
+    /// The functional parts kept as older text the bodies place, by deck
+    /// name; the deck defines them once, outside every body.
+    pub(super) kept_parts: BTreeMap<String, String>,
     /// Each master cell view's nets, once however many bodies it emitted.
     pub(super) geometry: Vec<MasterNetGeometry>,
 }

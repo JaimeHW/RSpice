@@ -132,6 +132,45 @@ fn a_placed_op_amp_amplifies_by_its_feedback_ratio() {
     assert!((out - 0.5 * gain).abs() < 1e-6, "{out}");
 }
 
+/// A placement keeps the text its part had when it was placed, so a deck
+/// generated after the library changed still runs that text, beside a
+/// placement that keeps this build's.
+#[test]
+fn a_placement_runs_the_text_it_keeps_after_the_library_changes() {
+    let mut bench = Bench::default();
+    supplies(&mut bench, "15", "-15");
+    bench.primitive(ComponentType::VoltageSource, "VIN", "0.5", &["in", "0"]);
+    bench.part(
+        "rspice.functional.opamp",
+        "X1",
+        "",
+        &["in", "old", "vp", "vn", "old"],
+    );
+    bench.part(
+        "rspice.functional.opamp",
+        "X2",
+        "",
+        &["in", "new", "vp", "vn", "new"],
+    );
+    // The library X1 was placed with gave the op-amp a 100 mV offset.
+    let document = bench.schematic.document_mut_for_test();
+    let placed = document
+        .components
+        .iter_mut()
+        .find(|component| component.name == "X1")
+        .and_then(|component| component.library_cell.as_mut())
+        .and_then(|binding| binding.builtin_functional.as_mut())
+        .and_then(|contract| contract.kept.as_mut())
+        .expect("a placement keeps its text");
+    assert!(placed.text.contains("VOS=0 "), "{}", placed.text);
+    placed.text = placed.text.replacen("VOS=0 ", "VOS=100m ", 1);
+    let [old, new] = bench.operating_points(&["old", "new"])[..] else {
+        unreachable!()
+    };
+    assert!((old - 0.6).abs() < 1e-3, "{old}");
+    assert!((new - 0.5).abs() < 1e-3, "{new}");
+}
+
 #[test]
 fn a_placed_open_collector_comparator_releases_its_output_to_the_pull_up() {
     // The selector's label reaches the subcircuit as its value: an open

@@ -352,6 +352,10 @@ pub struct NetlistGenerator<'a> {
 
     /// Subcircuit definitions needed
     subcircuits: Vec<String>,
+    /// The functional parts placements keep older text of than this build's
+    /// library writes: each such text's deck name and its block, which the
+    /// deck defines so those placements run the text they keep.
+    kept_parts: BTreeMap<String, String>,
     /// Netlist generation warnings surfaced to simulation controller.
     warnings: Vec<String>,
     /// Netlist generation errors that should block simulation.
@@ -401,6 +405,7 @@ impl<'a> NetlistGenerator<'a> {
             card_nets: Vec::new(),
             models: BTreeMap::new(),
             subcircuits: Vec::new(),
+            kept_parts: BTreeMap::new(),
             warnings: Vec::new(),
             errors: Vec::new(),
             hierarchy: None,
@@ -518,6 +523,7 @@ impl<'a> NetlistGenerator<'a> {
         self.lines.clear();
         self.models.clear();
         self.subcircuits.clear();
+        self.kept_parts.clear();
         self.warnings.clear();
         self.errors.clear();
         self.defects.clear();
@@ -585,6 +591,10 @@ impl<'a> NetlistGenerator<'a> {
 
         // Phase 6: Add models if needed
         self.generate_models();
+
+        // Phase 6a: The functional parts kept as older text, as the project
+        // keeps them, wherever in the hierarchy they are placed.
+        self.generate_kept_parts();
 
         // Phase 6b: Verilog-A source registration is deck-global. Nested
         // hierarchy generators may discover the same source independently;
