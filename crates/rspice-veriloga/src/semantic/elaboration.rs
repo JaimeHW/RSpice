@@ -124,6 +124,7 @@ pub(crate) fn elaborate_executable_module<'a>(
              walk never reached it"
         )));
     }
+    elaborator.hoist_discrete_boundaries();
     Ok(Cow::Owned(elaborator.finish()?))
 }
 
@@ -349,6 +350,9 @@ struct HierarchyElaborator<'a> {
     /// The discrete pass's in-design discipline boundaries, by the path of
     /// the occurrence whose continuous net each joins.
     hoisted: HashMap<SmolStr, Vec<super::digital_elaborate::HoistedConnection>>,
+    /// The design's discrete nets that continuous ports of their children
+    /// join, by elaborated signal: the other side of `hoisted`.
+    discrete_boundaries: BTreeMap<SmolStr, external::DiscreteBoundary>,
 }
 
 impl<'a> HierarchyElaborator<'a> {
@@ -393,6 +397,7 @@ impl<'a> HierarchyElaborator<'a> {
             specialization_modules,
             specializations: HashMap::new(),
             hoisted: HashMap::new(),
+            discrete_boundaries: BTreeMap::new(),
         }
     }
 
@@ -816,7 +821,14 @@ impl<'a> HierarchyElaborator<'a> {
             .request(child_source, child, relative, &branch_inventory);
         self.references
             .extend_inventory(child_source, child, relative, &mut branch_inventory);
-        let connections = self.bind_connections(instance, child, parent_scope, path)?;
+        let parent_relative = relative.rsplit_once('.').map_or("", |(parent, _)| parent);
+        let connections = self.bind_connections(
+            instance,
+            child,
+            parent_scope,
+            (parent_relative, parent_source),
+            path,
+        )?;
         let noise_process_base = self.next_noise_process;
         self.next_noise_process = self
             .next_noise_process
@@ -1557,6 +1569,7 @@ impl<'a> HierarchyElaborator<'a> {
         instance: &ModuleInstance,
         child: &AnalyzedModule,
         parent_scope: &ScopeMap,
+        (parent, parent_source): (&str, &Module),
         path: &str,
     ) -> CompileResult<Vec<Option<NodeBinding>>> {
         let connections = super::node_vectors::bind_connections(
@@ -1565,27 +1578,48 @@ impl<'a> HierarchyElaborator<'a> {
             &parent_scope.connections,
             path,
         )?;
-        connections
-            .iter()
-            .zip(&child.ports)
-            .map(|(actual, port)| {
-                if child
-                    .digital
-                    .signals
-                    .iter()
-                    .any(|signal| signal.name == port.name)
+        let mut bindings = Vec::with_capacity(child.ports.len());
+        for (actual, port) in connections.iter().zip(&child.ports) {
+            let discrete_port = child
+                .digital
+                .signals
+                .iter()
+                .any(|signal| signal.name == port.name);
+            let binding = match actual {
+                _ if discrete_port => None,
+                None => None,
+                // A continuous port on a discrete net of the parent: section
+                // 7.8 inserts a connect module where the two meet.
+                Some(Expression::Identifier(identifier))
+                    if parent_scope.discrete_nets.contains(&identifier.name) =>
                 {
-                    Ok(None)
-                } else {
-                    actual
-                        .as_ref()
-                        .map(|actual| {
-                            resolve_connection(self.analyzed, actual, parent_scope, path, port)
-                        })
-                        .transpose()
+                    Some(self.discrete_boundary(parent, parent_source, identifier, port, path)?)
                 }
-            })
-            .collect()
+                Some(Expression::ArrayAccess(access))
+                    if parent_scope.discrete_nets.contains(&access.array) =>
+                {
+                    return Err(semantic_error(
+                        SemanticErrorKind::UnsupportedFeature(format!(
+                            "continuous port '{}' of instance '{path}' connects a bit of discrete \
+                             vector '{}'; this compiler converts a discrete net on a continuous \
+                             port only where the net is a scalar, so connect each bit through a \
+                             scalar net of its own",
+                            port.name, access.array
+                        )),
+                        access.span,
+                    ));
+                }
+                Some(actual) => Some(resolve_connection(
+                    self.analyzed,
+                    actual,
+                    parent_scope,
+                    path,
+                    port,
+                )?),
+            };
+            bindings.push(binding);
+        }
+        Ok(bindings)
     }
 
     fn digital_signal_name(&self, path: &str, local: &str) -> CompileResult<SmolStr> {
@@ -1740,20 +1774,6 @@ fn resolve_connection(
             ));
         }
     };
-    if parent_scope.discrete_nets.contains(source_name) {
-        return Err(semantic_error(
-            SemanticErrorKind::UnsupportedFeature(format!(
-                "analog port '{}' of instance '{path}' connects discrete net '{source_name}' without a \
-                 connect module; this compiler inserts connect modules only where a deck node joins \
-                 discrete and analog ports, not inside a design (LRM 2.4 clause 7). Bring \
-                 '{source_name}' out through a port of the top module to a deck node, or join the \
-                 two sides through an instance of a converter module with one discrete and one \
-                 electrical port",
-                child_port.name
-            )),
-            expression.span(),
-        ));
-    }
     let mut binding = parent_scope
         .nodes
         .get(source_name)

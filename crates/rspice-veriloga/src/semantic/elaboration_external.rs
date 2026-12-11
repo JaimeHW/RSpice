@@ -7,12 +7,20 @@
 //! scope says what every net they name stands for after flattening: a port of
 //! the selected root, ground, or a net inside the design, which the host makes
 //! a circuit node of.
+//!
+//! A continuous port of a child on a discrete net of its parent is the same
+//! boundary seen from the other side ([`DiscreteBoundary`]). Verilog-AMS LRM
+//! 2.4 section 7.8 inserts a connect module wherever the two domains meet in
+//! the hierarchy, so the port is given an analog node of its own and the net's
+//! signal is linked on it, where the host converts it with the connect rules
+//! in force as it converts a deck-level port.
 
-use super::{HierarchyElaborator, ScopeMap};
+use super::{HierarchyElaborator, NodeBinding, ScopeMap};
 use crate::ast::{DigitalVariableKind, Expression, Identifier, Module, PortDirection};
 use crate::canonical_ir::{HirExternalLeaf, HirExternalNet, HirHoistedPort, PortId};
 use crate::error::{CompileResult, SemanticError, SemanticErrorKind};
 use crate::external_cells::unsupported;
+use crate::semantic::{AnalyzedInternalNode, AnalyzedPort};
 use crate::source::Span;
 use smol_str::SmolStr;
 
@@ -240,6 +248,213 @@ impl HierarchyElaborator<'_> {
             HirExternalNet::Net(name.clone())
         }
     }
+}
+
+/// A discrete net of one occurrence that continuous ports of its children
+/// join: the analog node they share, and which ways they face it.
+///
+/// Section 7.8.3's default `merged` mode gives a net one connect module for
+/// each way it is crossed, so every continuous port on the net joins one node
+/// and the net's signal is linked on that node once.
+#[derive(Debug)]
+pub(super) struct DiscreteBoundary {
+    node: SmolStr,
+    real: bool,
+    discipline: Option<SmolStr>,
+    /// A continuous `input` or `inout` reads the net, which the discrete
+    /// side then drives onto the node.
+    read: bool,
+    /// A continuous `output` or `inout` drives the net from the node.
+    driven: bool,
+}
+
+impl HierarchyElaborator<'_> {
+    /// The node continuous port `port` of instance `path` lands on where it
+    /// joins `net`, a discrete net of its parent, the occurrence `parent`
+    /// below the root (empty at the root) whose source is `parent_source`.
+    pub(super) fn discrete_boundary(
+        &mut self,
+        parent: &str,
+        parent_source: &Module,
+        net: &Identifier,
+        port: &AnalyzedPort,
+        path: &str,
+    ) -> CompileResult<NodeBinding> {
+        let (signal, width, variable) = self.discrete_signal(parent, &net.name)?;
+        // A vector reaches here one lane at a time, as a select, which the
+        // caller refuses; a whole vector on a scalar port is a width mismatch.
+        if width > 1 {
+            return Err(super::internal_error(format!(
+                "{width}-bit discrete net `{}` reached continuous port `{}` of `{path}` whole",
+                net.name, port.name
+            )));
+        }
+        let read = matches!(port.direction, PortDirection::Input | PortDirection::Inout);
+        let driven = matches!(port.direction, PortDirection::Output | PortDirection::Inout);
+        // A converter that drives the net is a continuous driver of it, which
+        // a variable cannot have: only procedural code assigns one.
+        if driven && variable {
+            return Err(SemanticError::new(
+                SemanticErrorKind::InvalidContribution(format!(
+                    "the {} port `{}` of instance `{path}` is continuous and drives `{}`, a \
+                     variable; IEEE 1364-2005 section 12.3.9.2 connects an output or inout port \
+                     to a net, so connect it to a wire",
+                    if port.direction == PortDirection::Output {
+                        "output"
+                    } else {
+                        "inout"
+                    },
+                    port.name,
+                    net.name
+                )),
+                net.span,
+            )
+            .into());
+        }
+        let binding = |node: SmolStr| NodeBinding {
+            port_boundaries: Vec::new(),
+            name: node,
+            discipline: Some(port.discipline.clone()),
+        };
+        if let Some(boundary) = self.discrete_boundaries.get_mut(&signal) {
+            boundary.read |= read;
+            boundary.driven |= driven;
+            let node = boundary.node.clone();
+            if let Some(shared) = self
+                .flattened
+                .internal_nodes
+                .iter()
+                .find(|internal| internal.name == node)
+            {
+                self.analyzed
+                    .connect_rules
+                    .check_net_compatibility(
+                        &self.analyzed.disciplines,
+                        &shared.discipline,
+                        &port.discipline,
+                        &net.name,
+                    )
+                    .map_err(|cause| {
+                        unsupported(
+                            format!(
+                                "discipline mismatch on instance `{path}` port `{}`: {cause}",
+                                port.name
+                            ),
+                            net.span,
+                        )
+                    })?;
+            }
+            return Ok(binding(node));
+        }
+        // The net's own discrete discipline selects its connect module: the
+        // one it declares, else the `default_discipline` in force where its
+        // module was declared (section 3.8).
+        let discipline = self
+            .analyzed
+            .modules
+            .get(&parent_source.name)
+            .and_then(|module| {
+                crate::semantic::hierarchy_connections::declared_discipline(
+                    parent_source,
+                    module,
+                    &net.name,
+                )
+                .or_else(|| module.default_discipline.clone())
+            })
+            .filter(|discipline| {
+                self.analyzed
+                    .disciplines
+                    .get_discipline(discipline)
+                    .is_some_and(|discipline| {
+                        discipline.domain == crate::disciplines::Domain::Discrete
+                    })
+            });
+        let node = if !signal.contains('.') && self.used_names.insert(signal.clone()) {
+            signal.clone()
+        } else {
+            self.fresh_name(&net.name)
+        };
+        let index = self.flattened.internal_nodes.len();
+        self.flattened.internal_nodes.push(AnalyzedInternalNode {
+            name: node.clone(),
+            discipline: port.discipline.clone(),
+            is_state: false,
+            index,
+        });
+        self.discrete_boundaries.insert(
+            signal,
+            DiscreteBoundary {
+                node: node.clone(),
+                real: width == 0,
+                discipline,
+                read,
+                driven,
+            },
+        );
+        Ok(binding(node))
+    }
+
+    /// The elaborated signal of discrete net `local` of the occurrence
+    /// `parent` below the root, its width, and whether it is a variable.
+    fn discrete_signal(&self, parent: &str, local: &str) -> CompileResult<(SmolStr, u32, bool)> {
+        let found = if parent.is_empty() {
+            self.flattened
+                .digital
+                .signals
+                .iter()
+                .find(|signal| signal.name == local)
+                .map(|signal| (signal.name.clone(), signal.width, is_variable(signal)))
+        } else {
+            let signal = self.digital_signal_name(parent, local)?;
+            self.digital_frames
+                .get(parent)
+                .map(|&index| &self.flattened.digital.instances[index])
+                .and_then(|frame| {
+                    frame
+                        .signals
+                        .iter()
+                        .find(|candidate| candidate.declared.name == local)
+                })
+                .map(|declared| {
+                    let declared = &declared.declared;
+                    (signal, declared.width, is_variable(declared))
+                })
+        };
+        found.ok_or_else(|| {
+            super::internal_error(format!(
+                "discrete net `{local}` of occurrence `{parent}` has no elaborated signal"
+            ))
+        })
+    }
+
+    /// Link each discrete net that continuous ports join on the node they
+    /// share, facing the way they cross it: a net the analog side only reads
+    /// is driven onto the node, one it only drives is read from it, and one it
+    /// does both to is linked both ways.
+    pub(super) fn hoist_discrete_boundaries(&mut self) {
+        for (signal, boundary) in std::mem::take(&mut self.discrete_boundaries) {
+            let direction = match (boundary.read, boundary.driven) {
+                (true, false) => PortDirection::Output,
+                (false, true) => PortDirection::Input,
+                _ => PortDirection::Inout,
+            };
+            self.hoist(HirHoistedPort {
+                signal,
+                bit: (!boundary.real).then_some(0),
+                direction,
+                net: HirExternalNet::Net(boundary.node),
+                discipline: boundary.discipline,
+            });
+        }
+    }
+}
+
+/// Whether a discrete signal is a variable rather than a net.
+fn is_variable(signal: &crate::semantic::AnalyzedDigitalSignal) -> bool {
+    matches!(
+        signal.class,
+        crate::semantic::DigitalSignalClass::Variable(_)
+    )
 }
 
 fn vector_refusal(subject: &str, identifier: &Identifier) -> crate::error::CompileError {

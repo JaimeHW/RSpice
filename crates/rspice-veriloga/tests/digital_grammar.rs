@@ -2612,26 +2612,6 @@ fn unelaborated_instance_constructs_refuse_by_name() {
             ),
             vec!["Circular dependency", "specialization repeats ancestor"],
         ),
-        (
-            "a continuous port connected directly to a discrete net",
-            hierarchy(
-                "module res(p, n);\n\
-                 \x20   inout p, n;\n     electrical p, n;\n\
-                 \x20   analog I(p, n) <+ V(p, n);\n\
-                 endmodule\n\
-                 module gate(y, a);\n\
-                 \x20   output y;\n     input a;\n     wire y, a;\n\
-                 \x20   assign y = a;\n     res r1(y, a);\n\
-                 endmodule\n",
-                "    wire x, z;\n     gate g1(z, x);",
-            ),
-            vec![
-                "discrete net",
-                "without a connect module",
-                "deck node",
-                "converter module",
-            ],
-        ),
     ];
 
     for (label, source, fragments) in cases {
@@ -3053,6 +3033,202 @@ fn a_mixed_modules_port_that_joins_an_analog_child_is_a_node() {
         .collect();
     assert!(digital.contains(&"s.c"), "{digital:?}");
     assert!(!digital.contains(&"s.b"), "{digital:?}");
+}
+
+/// Children with `electrical` ports of each direction, for the boundaries a
+/// design's own discrete nets make with them.
+const CONTINUOUS_CHILDREN: &str = "module sense(a, y);\n\
+                                   \x20   input a; output y; electrical a, y;\n\
+                                   \x20   analog V(y) <+ V(a);\n\
+                                   endmodule\n\
+                                   module source(y);\n\
+                                   \x20   output y; electrical y;\n\
+                                   \x20   analog V(y) <+ 1.0;\n\
+                                   endmodule\n\
+                                   module load(a);\n\
+                                   \x20   inout a; electrical a;\n\
+                                   \x20   analog I(a) <+ V(a) / 1k;\n\
+                                   endmodule\n\
+                                   module pair(a, y);\n\
+                                   \x20   input [1:0] a; output y; electrical [1:0] a; electrical y;\n\
+                                   \x20   analog V(y) <+ V(a[0]) + V(a[1]);\n\
+                                   endmodule\n";
+
+/// The ports the design links on circuit nodes, as `(signal, direction,
+/// net)`, and the design's internal analog nodes.
+fn boundaries(
+    children: &str,
+    top_section: &str,
+) -> (Vec<(String, PortDirection, String)>, Vec<String>) {
+    let artifact = VerilogACompiler::new(CompilerOptions {
+        enable_ams: true,
+        ..CompilerOptions::default()
+    })
+    .compile_canonical_ir_module(&hierarchy(children, top_section), Some("top"))
+    .unwrap_or_else(|error| panic!("the design compiles: {error}"));
+    let ports = artifact
+        .hir
+        .hoisted_ports
+        .iter()
+        .map(|port| {
+            (
+                port.signal.to_string(),
+                port.direction,
+                format!("{:?}", port.net),
+            )
+        })
+        .collect();
+    let nodes = artifact
+        .hir
+        .internal_nodes
+        .iter()
+        .map(|node| node.name.to_string())
+        .collect();
+    (ports, nodes)
+}
+
+/// A continuous port of a child on a discrete net of its parent is a
+/// boundary inside the design, where Verilog-AMS LRM 2.4 section 7.8 puts a
+/// connect module. The port is given an analog node of its own, and the net's
+/// signal is linked on that node facing the way the analog side crosses it,
+/// for the host to convert with the rules in force, as at the deck: a net
+/// the analog side reads is driven onto the node, one it drives is read from
+/// it, and one it does both to is linked both ways. Every continuous port on
+/// one net shares the node (section 7.8.3's default `merged` mode). These
+/// were refused, "this compiler inserts connect modules only where a deck
+/// node joins discrete and analog ports, not inside a design".
+#[test]
+fn a_continuous_port_on_a_discrete_net_converts_inside_the_design() {
+    let cases = [
+        (
+            "a reg on an electrical input",
+            "    reg d;\n     initial d = 1'b1;\n     sense u(d, p);",
+            vec![("d", PortDirection::Output)],
+        ),
+        (
+            "two inputs on one reg",
+            "    reg d;\n     initial d = 1'b1;\n     sense u1(d, p);\n     sense u2(d, n);",
+            vec![("d", PortDirection::Output)],
+        ),
+        (
+            "an electrical output on a wire",
+            "    wire w; reg r;\n     always @(w) r = w;\n     source u(w);",
+            vec![("w", PortDirection::Input)],
+        ),
+        (
+            "an electrical inout on a wire",
+            "    reg d; wire w;\n     initial d = 1'b1;\n     assign w = d;\n     load u(w);",
+            vec![("w", PortDirection::Inout)],
+        ),
+        (
+            "an input and an output on one wire",
+            "    wire w; reg r;\n     always @(w) r = w;\n     source u1(w);\n     sense u2(w, p);",
+            vec![("w", PortDirection::Inout)],
+        ),
+    ];
+    for (label, section, expected) in cases {
+        let (ports, nodes) = boundaries(CONTINUOUS_CHILDREN, section);
+        let found: Vec<(&str, PortDirection)> = ports
+            .iter()
+            .map(|(signal, direction, _)| (signal.as_str(), *direction))
+            .collect();
+        assert_eq!(found, expected, "{label}: {ports:?}");
+        for (signal, _, net) in &ports {
+            assert_eq!(net, &format!("Net({signal:?})"), "{label}: {ports:?}");
+            assert_eq!(
+                nodes.iter().filter(|node| *node == signal).count(),
+                1,
+                "{label}: one node per net, got {nodes:?}"
+            );
+        }
+    }
+}
+
+/// A boundary below the root takes the net's elaborated name for its signal
+/// and a fresh name for its node, which cannot collide with a net of the
+/// design.
+#[test]
+fn a_boundary_inside_a_child_links_the_childs_signal() {
+    let (ports, nodes) = boundaries(
+        &format!(
+            "{CONTINUOUS_CHILDREN}\
+             module wrap(x);\n\
+             \x20   inout x; electrical x;\n\
+             \x20   reg q;\n\
+             \x20   initial q = 1'b0;\n\
+             \x20   sense k(q, x);\n\
+             endmodule\n"
+        ),
+        "    wrap w(p);",
+    );
+    let [(signal, direction, net)] = ports.as_slice() else {
+        panic!("{ports:?}")
+    };
+    assert_eq!(
+        (signal.as_str(), *direction),
+        ("w.q", PortDirection::Output)
+    );
+    let node = net
+        .strip_prefix("Net(\"")
+        .and_then(|rest| rest.strip_suffix("\")"))
+        .unwrap_or_else(|| panic!("{net}"));
+    assert!(
+        node != "q" && nodes.iter().any(|name| name == node),
+        "{node} in {nodes:?}"
+    );
+}
+
+/// A converter that drives a net is a continuous driver of it, and a
+/// variable has none: IEEE 1364-2005 section 12.3.9.2 connects an output or
+/// inout port to a net, whichever domain the port is in. Icarus refuses the
+/// discrete form of this design (ivtest `br_gh956a`), and the continuous form
+/// is refused the same way.
+#[test]
+fn a_continuous_output_on_a_variable_is_a_compile_error() {
+    for (label, section) in [
+        ("an output", "    reg x;\n     source u(x);"),
+        ("an inout", "    reg x;\n     load u(x);"),
+    ] {
+        let message = VerilogACompiler::new(CompilerOptions {
+            enable_ams: true,
+            ..CompilerOptions::default()
+        })
+        .compile_canonical_ir_module(&hierarchy(CONTINUOUS_CHILDREN, section), Some("top"))
+        .map(|_| ())
+        .expect_err("a continuous driver of a variable is refused")
+        .to_string();
+        assert!(
+            message.contains("drives `x`, a variable")
+                && message.contains("12.3.9.2")
+                && !message.contains("Unsupported feature"),
+            "{label}: {message}"
+        );
+    }
+}
+
+/// A vector net reaches a scalar converter one bit at a time, so a vector on
+/// a continuous port is refused with what to do instead.
+#[test]
+fn a_vector_net_on_a_continuous_port_is_refused() {
+    let message = VerilogACompiler::new(CompilerOptions {
+        enable_ams: true,
+        ..CompilerOptions::default()
+    })
+    .compile_canonical_ir_module(
+        &hierarchy(
+            CONTINUOUS_CHILDREN,
+            "    reg [1:0] d;\n     initial d = 2'b01;\n     pair u(d, p);",
+        ),
+        Some("top"),
+    )
+    .map(|_| ())
+    .expect_err("a vector on a continuous port is refused")
+    .to_string();
+    assert!(
+        message.contains("a bit of discrete vector 'd'")
+            && message.contains("scalar net of its own"),
+        "{message}"
+    );
 }
 
 /// Both connection forms describe the same design, so they must elaborate to
