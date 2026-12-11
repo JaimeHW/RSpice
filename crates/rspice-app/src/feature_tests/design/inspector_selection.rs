@@ -348,10 +348,10 @@ fn a_typed_shared_value_stays_with_its_selection() {
     }
 }
 
-/// Twelve zener diodes with no model share a Model row with Browse models
+/// Twelve zener diodes with no model share a Model row with Choose model…
 /// beside it, which asks for a model rather than offering the standard
-/// defaults. The browser it opens gives the one model chosen there to every
-/// zener, and one undo takes it back from all of them.
+/// defaults. Choose model… gives the one model chosen there to every zener,
+/// and one undo takes it back from all of them.
 #[test]
 fn a_model_chosen_over_twelve_zeners_goes_to_every_one_as_one_undo_step() {
     use rspice_app_design::workbench::app::dialogs::selection::shared_properties::apply_model_to_instances;
@@ -379,11 +379,11 @@ fn a_model_chosen_over_twelve_zeners_goes_to_every_one_as_one_undo_step() {
         "a zener does not run the standard defaults: {texts:?}"
     );
 
-    panel.click("Browse models");
+    panel.click("Choose model\u{2026}");
     let state = &mut panel.app.state;
     assert!(
-        state.design.selection_model.browser.open,
-        "Browse models opens the model browser over the selection"
+        state.design.selection_model.picker.open,
+        "Choose model… opens over the selection"
     );
     let changed = apply_model_to_instances(
         &state.design.selection_model,

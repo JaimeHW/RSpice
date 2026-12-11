@@ -182,7 +182,7 @@ fn a_transistor_outside_every_bin_says_so_and_the_check_lists_it() {
 
     let controls = control_names(&mut app, pull_down);
     assert!(
-        controls.iter().any(|name| name == "Browse models"),
+        controls.iter().any(|name| name == "Choose model\u{2026}"),
         "{controls:?}"
     );
     assert!(

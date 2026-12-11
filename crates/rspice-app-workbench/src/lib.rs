@@ -55,10 +55,10 @@ pub mod workbench {
         pub mod parts_table;
         pub mod reveal;
         pub mod dialogs {
+            pub mod choose_model;
             pub mod confirmation;
             pub mod confirmation_state;
             pub mod fact_grid;
-            pub mod model_browser;
             pub mod review_primitives;
             pub mod window_session;
         }

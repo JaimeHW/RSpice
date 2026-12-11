@@ -577,7 +577,7 @@ fn returning_to_the_same_view_cannot_reauthorize_an_old_dialog() {
 }
 
 #[test]
-fn escape_closes_nested_model_browser_before_dirty_parent_dialog() {
+fn escape_closes_nested_choose_model_before_dirty_parent_dialog() {
     let ctx = egui::Context::default();
     rspice_app_workbench::ui::Theme::default().apply(&ctx);
     let mut state = state_with_resistor();
@@ -587,7 +587,12 @@ fn escape_closes_nested_model_browser_before_dirty_parent_dialog() {
         .tabbed_property_dialog
         .draft
         .set_value("name", PropertyValue::String("R99".to_owned()));
-    state.design.tabbed_property_dialog.model_browser.open = true;
+    state.design.tabbed_property_dialog.choose_model.open_for(
+        "R99",
+        ComponentType::Resistor,
+        None,
+        None,
+    );
 
     let _ = ctx.run_ui(dialog_input(Vec::new()), |ctx| {
         render_property_dialog(ctx, &mut state);
@@ -596,7 +601,7 @@ fn escape_closes_nested_model_browser_before_dirty_parent_dialog() {
         render_property_dialog(ctx, &mut state);
     });
 
-    assert!(!state.design.tabbed_property_dialog.model_browser.open);
+    assert!(!state.design.tabbed_property_dialog.choose_model.open);
     assert!(state.design.tabbed_property_dialog.open);
     assert_eq!(state.model.schematic.document().components[0].name, "R1");
 }

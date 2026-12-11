@@ -17,7 +17,7 @@ use crate::property_values::render_value_editor;
 /// A Browse interaction that the host handles before the field's hint is painted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PropertyBrowseRequest<'a> {
-    /// Open the model browser using the current draft binding.
+    /// Open Choose model… for the current draft binding.
     Model,
     /// Attach data and write its reference to the named draft property.
     DataFile(&'a str),

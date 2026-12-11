@@ -41,7 +41,7 @@ impl ModelsCommand {
     pub const fn key(self) -> CommandKey {
         match self {
             Self::Workspace => ids::MODELS_CATALOG,
-            Self::AddModelFile => CommandKey::new("add-model-file"),
+            Self::AddModelFile => ids::ADD_MODEL_FILE,
             Self::ModelNew => CommandKey::new("model-new"),
             Self::ModelCreateProjectCopy => CommandKey::new("model-create-project-copy"),
             Self::ModelEditor => CommandKey::new("model-editor"),

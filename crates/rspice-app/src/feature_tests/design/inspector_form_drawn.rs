@@ -1,10 +1,10 @@
 //! The inspector's parameter form drawn through the whole application: the
 //! component editor's groups and fold, its typed editors, a refusal under the
-//! row it belongs to, and Browse beside a model.
+//! row it belongs to, and Choose model… beside a model.
 
 use crate::workbench::RSpiceApp;
 use rspice_app_design::workbench::design::inspector::component::{
-    BROWSE_MODELS, SOURCE_FUNCTION, identity_section, parameters_section,
+    CHOOSE_MODEL, SOURCE_FUNCTION, identity_section, parameters_section,
 };
 use rspice_app_design::workbench::design::inspector::inline_instance::field_value;
 use rspice_app_design::workbench::design::inspector::model_evidence::component_model_evidence;
@@ -458,21 +458,23 @@ fn a_resistors_inspector_leads_with_its_resistance() {
     assert!(model.top() < electrical.top(), "{:?}", panel.texts());
 }
 
-/// Browse beside a transistor's model opens the component editor with its
-/// model browser over it, so a model is picked from the libraries, not typed
-/// from memory.
+/// The button beside a transistor's model opens Choose model… for it, so a
+/// model is picked from the project's model files, not typed from memory.
 #[test]
-fn browse_beside_a_model_opens_the_model_browser() {
+fn the_button_beside_a_model_opens_choose_model() {
     let mut panel = Panel::with_part(ComponentType::Nmos);
     assert!(
         panel.texts().iter().any(|text| text == "Model"),
         "{:?}",
         panel.texts()
     );
-    panel.click(BROWSE_MODELS);
-    let dialog = &panel.app.state.design.tabbed_property_dialog;
-    assert!(dialog.open, "the component editor opens");
-    assert!(dialog.model_browser.open, "its model browser opens");
+    panel.click(CHOOSE_MODEL);
+    let picker = &panel.app.state.design.selection_model;
+    assert!(picker.picker.open, "Choose model… opens");
+    assert!(
+        !panel.app.state.design.tabbed_property_dialog.open,
+        "the component editor stays shut"
+    );
 }
 
 /// A source's function is a property: choosing SIN on a DC source swaps it

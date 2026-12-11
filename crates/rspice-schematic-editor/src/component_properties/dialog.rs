@@ -24,7 +24,7 @@ pub struct ComponentPropertyDialogView<'a> {
     /// A failure that leaves the draft publishable, such as a data file that
     /// could not be attached: said in the footer, never disabling OK.
     pub notice: Option<String>,
-    pub model_browser_open: bool,
+    pub choose_model_open: bool,
     pub show_source_preview: bool,
     pub quantity_policy: QuantityPresentationPolicy,
     pub number_locale: UiNumberLocale,
@@ -88,7 +88,7 @@ pub fn render_component_property_dialog(
         advisories,
         session_error,
         notice,
-        model_browser_open,
+        choose_model_open,
         show_source_preview,
         quantity_policy,
         number_locale,
@@ -132,7 +132,7 @@ pub fn render_component_property_dialog(
             FORM_ALONE_SIZE
         })
         .flush_body()
-        .interaction_enabled(!model_browser_open)
+        .interaction_enabled(!choose_model_open)
         // A read-only form has no field to type into; its one button takes
         // the keys.
         .initial_focus(if read_only {
@@ -447,7 +447,7 @@ mod tests {
                             advisories: &[],
                             session_error: None,
                             notice: None,
-                            model_browser_open: false,
+                            choose_model_open: false,
                             show_source_preview: true,
                             quantity_policy: QuantityPresentationPolicy::default(),
                             number_locale: UiNumberLocale::default(),

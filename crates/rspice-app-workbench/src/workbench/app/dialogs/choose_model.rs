@@ -1,0 +1,348 @@
+//! Choose model…: the parts table, narrowed to the models a component can
+//! take, with the Models page's search. A pick binds the model to the part,
+//! or to every selected part at once.
+//!
+//! The rows are the parts index's, so a search lists here what it lists on
+//! the Models page and on the Design shelf, less what the component cannot
+//! take. A family of size bins is one row, bound by the family's name, as a
+//! Spectre or HSPICE deck binds a foundry device: the simulator chooses the
+//! bin from the instance's L and W.
+
+use egui::{Context, Ui, vec2};
+
+use rspice_app_state::workbench::app_state::parts_index::{Catalog, PartRow};
+
+use crate::state::ComponentType;
+use crate::state::model_library::ModelLibraryManager;
+use crate::ui::widgets::table::TableState;
+use crate::ui::widgets::{
+    Button, Dialog, DialogChoice, DialogHintTone, DialogInitialFocus, DialogSize, PageBar,
+    PageBarFilter,
+};
+use crate::workbench::app::parts_table::PartsTable;
+use crate::workbench::design_system::{WorkbenchIcon, empty_state_with_actions};
+
+const TABLE_ID: &str = "workbench.choose_model.parts";
+
+/// The body's height, whatever the filter leaves, so typing never shrinks
+/// the dialog under the reader.
+const BODY_HEIGHT: f32 = 420.0;
+
+/// One session of Choose model…: what it chooses for, the filter and the
+/// pick.
+#[derive(Debug, Clone, Default)]
+pub struct ChooseModelState {
+    /// Whether the dialog is open.
+    pub open: bool,
+    target: Option<Target>,
+    filter: String,
+    table: TableState,
+    /// The picked part, by its key in the parts index.
+    pick: Option<String>,
+    /// Whether the pick has been taken from the model in use yet.
+    seeded: bool,
+}
+
+/// What a model is being chosen for.
+#[derive(Debug, Clone)]
+struct Target {
+    /// `D1`, or `3 zener diodes` for a selection.
+    named: String,
+    kind: ComponentType,
+    /// The model the parts name now, where they agree, with the file it
+    /// was bound from where it was bound from one.
+    current: Option<(String, Option<String>)>,
+}
+
+impl ChooseModelState {
+    /// Open Choose model… for parts of `kind` that `named` names, which now
+    /// name `model` from `library`.
+    pub fn open_for(
+        &mut self,
+        named: &str,
+        kind: ComponentType,
+        model: Option<String>,
+        library: Option<String>,
+    ) {
+        *self = Self {
+            open: true,
+            target: Some(Target {
+                named: named.to_owned(),
+                kind,
+                current: model.map(|model| (model, library)),
+            }),
+            ..Self::default()
+        };
+    }
+
+    /// Close the dialog.
+    pub fn close(&mut self) {
+        self.open = false;
+    }
+}
+
+/// What Choose model… decided this frame.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum ChooseModelResult {
+    /// Still open, or closed without a decision.
+    #[default]
+    None,
+    /// Dismissed without binding anything.
+    Cancelled,
+    /// Bind this model, from this library.
+    Chosen { library: String, model: String },
+    /// The reader asked to add a model file: the dialog has closed.
+    AddModelFile,
+}
+
+/// Whether `part` is the copy the target names now.
+fn is_current(target: &Target, part: &PartRow) -> bool {
+    target.current.as_ref().is_some_and(|(name, library)| {
+        part.name.eq_ignore_ascii_case(name)
+            && match library {
+                Some(library) => part.library.as_deref() == Some(library.as_str()),
+                None => part.runs,
+            }
+    })
+}
+
+/// The parts the target can take that the filter finds, in lookup order.
+fn fitting<'a>(
+    index: &'a Catalog,
+    manager: &ModelLibraryManager,
+    target: &Target,
+    filter: &str,
+) -> Vec<&'a PartRow> {
+    index
+        .parts
+        .iter()
+        .filter(|part| part.matches(filter) && part.fits(target.kind, manager))
+        .collect()
+}
+
+/// Draw Choose model… while it is open, over the parts `index` lists.
+pub fn render_choose_model(
+    ctx: &Context,
+    state: &mut ChooseModelState,
+    index: &Catalog,
+    manager: &ModelLibraryManager,
+) -> ChooseModelResult {
+    if !state.open {
+        return ChooseModelResult::None;
+    }
+    let Some(target) = state.target.clone() else {
+        state.close();
+        return ChooseModelResult::Cancelled;
+    };
+    let shown = fitting(index, manager, &target, &state.filter);
+    let any = !shown.is_empty() || !fitting(index, manager, &target, "").is_empty();
+    if !state.seeded {
+        state.seeded = true;
+        state.pick = shown
+            .iter()
+            .find(|part| is_current(&target, part))
+            .map(|part| part.key.clone());
+    }
+    let picked = state.pick.as_deref().and_then(|key| index.part(key));
+    let (hint, tone, can_choose) = footer(&target, picked, any);
+    let mut dialog = Dialog::new(format!("Choose a model for {}", target.named), "Choose")
+        .description("Choose the model the part runs with from the project's model files")
+        .size(DialogSize::StimulusLink)
+        .flush_body()
+        .manual_body_scroll()
+        .hint(hint)
+        .hint_tone(tone)
+        .ghost("Cancel")
+        .primary_enabled(can_choose)
+        .initial_focus(DialogInitialFocus::BodyControl);
+    if !any {
+        dialog = dialog.primary_enabled(false);
+    }
+    let mut filter = std::mem::take(&mut state.filter);
+    let mut table = std::mem::take(&mut state.table);
+    let mut pick = state.pick.take();
+    let mut activated = false;
+    let mut add = false;
+    let mut clear = false;
+    let choice = dialog.show_with_initial_body_focus(ctx, |ui| {
+        let width = ui.available_width();
+        ui.allocate_ui(vec2(width, BODY_HEIGHT), |ui| {
+            ui.set_min_size(vec2(width, BODY_HEIGHT));
+            ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+            let count = match shown.len() {
+                1 => "1 model".to_owned(),
+                count => format!("{count} models"),
+            };
+            PageBar::new()
+                .compact()
+                .count(count)
+                .filter(
+                    PageBarFilter::new(TABLE_ID, "Filter models").hint("Filter models\u{2026}"),
+                    &mut filter,
+                )
+                .show(ui, |_| {});
+            if shown.is_empty() {
+                let files = index.has_files();
+                empty(ui, &target, (any, files), &filter, &mut add, &mut clear);
+                return;
+            }
+            let response = PartsTable {
+                id: TABLE_ID,
+                index,
+                shown: &shown,
+                class: None,
+                unsaved: None,
+                selected: pick.as_deref(),
+            }
+            .show(ui, &mut table, width);
+            if response.selection_changed || response.clicked.is_some() {
+                pick = table
+                    .selected_row()
+                    .and_then(|row| shown.get(row))
+                    .map(|part| part.key.clone());
+            }
+            if let Some(row) = response.activate
+                && let Some(part) = shown.get(row)
+            {
+                pick = Some(part.key.clone());
+                activated = true;
+            }
+        });
+        None
+    });
+    if clear {
+        filter.clear();
+    }
+    state.filter = filter;
+    state.table = table;
+    state.pick = pick;
+    if add {
+        state.close();
+        return ChooseModelResult::AddModelFile;
+    }
+    let commit = choice == DialogChoice::Primary || activated;
+    match choice {
+        DialogChoice::Ghost | DialogChoice::Cancelled => {
+            state.close();
+            ChooseModelResult::Cancelled
+        }
+        _ if commit => {
+            let chosen = state
+                .pick
+                .as_deref()
+                .and_then(|key| index.part(key))
+                .filter(|part| part.fits(target.kind, manager) && !is_current(&target, part))
+                .and_then(|part| Some((part.library.clone()?, part.name.clone())));
+            state.close();
+            match chosen {
+                Some((library, model)) => ChooseModelResult::Chosen { library, model },
+                None => ChooseModelResult::Cancelled,
+            }
+        }
+        _ => ChooseModelResult::None,
+    }
+}
+
+/// The footer's sentence: what Choose would do, or why there is nothing to
+/// choose; how it is marked; and whether Choose is live.
+fn footer(target: &Target, picked: Option<&PartRow>, any: bool) -> (String, DialogHintTone, bool) {
+    let named = &target.named;
+    let Some(part) = picked else {
+        // With nothing listed, the table's place says why and how to go on.
+        let hint = if any {
+            format!("Pick the model for {named}.")
+        } else {
+            String::new()
+        };
+        return (hint, DialogHintTone::Neutral, false);
+    };
+    let name = &part.name;
+    if is_current(target, part) {
+        return (
+            format!("{named} already uses {name}."),
+            DialogHintTone::Neutral,
+            false,
+        );
+    }
+    let from = &part.source_name;
+    let hint = match &target.current {
+        Some((current, _)) => format!("Replaces {current} with {name} from {from} on {named}."),
+        None => format!("Gives {named} the model {name} from {from}."),
+    };
+    if !part.runs {
+        return (
+            format!("{hint} A file read earlier also defines {name}, and a run reads that copy."),
+            DialogHintTone::Warn,
+            true,
+        );
+    }
+    (hint, DialogHintTone::Neutral, true)
+}
+
+/// The table's place when it has no rows: why, and the way on.
+fn empty(
+    ui: &mut Ui,
+    target: &Target,
+    (any, files): (bool, bool),
+    filter: &str,
+    add: &mut bool,
+    clear: &mut bool,
+) {
+    let typed = filter.trim();
+    let device = in_a_sentence(rspice_design::schematic::component_palette::primitive_name(
+        target.kind,
+    ));
+    let article = rspice_design::schematic::component_palette::indefinite_article(&device);
+    let (title, words) = if any {
+        (
+            format!("No model matches \u{201c}{typed}\u{201d}"),
+            format!(
+                "No model {} can take has that name or description.",
+                target.named
+            ),
+        )
+    } else if !files {
+        (
+            "No model file in this project".to_owned(),
+            format!(
+                "Add the model file that holds {article} {device} model, and its models are \
+                 listed here."
+            ),
+        )
+    } else {
+        (
+            format!("No model here fits {}", target.named),
+            format!(
+                "None of the project's model files holds {article} {device} model. Add the file \
+                 that holds one, and its models are listed here."
+            ),
+        )
+    };
+    empty_state_with_actions(ui, WorkbenchIcon::Search, &title, &words, |ui| {
+        if any {
+            *clear = Button::new("Clear the filter").show(ui).clicked();
+        } else {
+            *add = Button::new("Add model file\u{2026}")
+                .accent()
+                .show(ui)
+                .clicked();
+        }
+    });
+}
+
+/// A kind's name as it reads inside a sentence: a word written capitalised,
+/// such as Diode, in lower case, and an initialism, such as NMOS, as it is.
+fn in_a_sentence(name: &str) -> String {
+    name.split(' ')
+        .map(|word| {
+            let mut letters = word.chars();
+            match (letters.next(), letters.next()) {
+                (Some(first), Some(second)) if first.is_uppercase() && second.is_lowercase() => {
+                    first.to_lowercase().chain(word.chars().skip(1)).collect()
+                }
+                _ => word.to_owned(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}

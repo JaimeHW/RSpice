@@ -832,8 +832,8 @@ fn parameters_section_with(
         parameter_contract
     };
     // Where the sheet has a model row, it binds the model in its group, with
-    // Browse beside it as in the component editor; otherwise the binding is
-    // stated above the rows.
+    // Choose model… beside it; otherwise the binding is stated above the
+    // rows.
     let model_row = (!cx.model.instantiates_veriloga_view(component))
         .then(|| {
             parameter_contract
@@ -1213,10 +1213,10 @@ pub fn change_source_function(
 ///
 /// A Verilog-A instance names its module and binds a card typed for it.
 /// Otherwise the instance binds a card: chosen from the cards that fit when
-/// its library offers several; typed, with Browse beside it, where the sheet
-/// has a model row (`row`, in its group); and stated where nothing here can
-/// change it. The binding's problem is said under it,
-/// and a card with library sections offers them after it.
+/// its library offers several; typed, with Choose model… beside it, where
+/// the sheet has a model row (`row`, in its group); and stated where nothing
+/// here can change it. The binding's problem is said under it, and a card
+/// with library sections offers them after it.
 fn model_binding(
     ui: &mut Ui,
     cx: &mut Cx<'_, DesignFeature>,
@@ -1336,13 +1336,13 @@ fn model_binding(
             empty,
             crate::workbench::design_system::PropertyRowAction {
                 icon: crate::workbench::design_system::WorkbenchIcon::Models,
-                label: BROWSE_MODELS,
+                label: CHOOSE_MODEL,
                 enabled: true,
                 disabled_reason: None,
             },
         );
         if browse {
-            browse_component_model(cx, component.id);
+            choose_component_model(cx, component);
         }
         field_rejection_slot(ui, cx.wb, component.id, &field, rejection.as_deref());
     } else if let Some(model) = evidence
@@ -1387,8 +1387,8 @@ fn model_binding(
     }
 }
 
-/// What the Browse beside a model's name is called.
-pub const BROWSE_MODELS: &str = "Browse models";
+/// What the button beside a model's name is called.
+pub const CHOOSE_MODEL: &str = "Choose model\u{2026}";
 
 pub use rspice_schematic_editor::property_values::{CHOOSE_A_MODEL, STANDARD_SPICE_DEFAULTS};
 
@@ -1396,19 +1396,17 @@ pub use rspice_schematic_editor::property_values::{CHOOSE_A_MODEL, STANDARD_SPIC
 /// without one.
 pub const NO_MODEL: &str = "No model";
 
-/// Open the component editor on `component` with its model browser over it,
-/// as the editor's own Browse beside the model does: the model picked there
-/// fills the editor's Model field, and OK binds it as one undo step.
-fn browse_component_model(cx: &mut Cx<'_, DesignFeature>, component: u64) {
-    crate::workbench::app::actions::property_edit::open_property_editor_in(
-        &mut cx.state.property_form_parts(),
-        cx.model,
-        cx.wb,
-        component,
-    );
-    if cx.state.tabbed_property_dialog.open {
-        cx.state.tabbed_property_dialog.browse_model();
+/// Open Choose model… for `component`: the model chosen there is bound to
+/// it as one undo step.
+pub fn choose_component_model(cx: &mut Cx<'_, DesignFeature>, component: &Component) {
+    if !commit_pending_inspector_edit(cx.model, cx.wb) {
+        return;
     }
+    crate::workbench::app::dialogs::selection::shared_properties::open_choose_model_for(
+        &mut cx.state.selection_model,
+        cx.model,
+        &[component],
+    );
 }
 
 /// One parameter row, edited as the component editor edits its property, with

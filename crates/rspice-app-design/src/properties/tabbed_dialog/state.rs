@@ -2,7 +2,7 @@
 
 use crate::state::property_types::{PropertySheet, PropertyValue};
 use crate::state::{Component, ComponentType};
-use rspice_app_workbench::workbench::app::dialogs::model_browser::ModelBrowserState;
+use rspice_app_workbench::workbench::app::dialogs::choose_model::ChooseModelState;
 use rspice_schematic_editor::component_properties::ComponentPropertyDraft;
 use rspice_schematic_editor::requests::EditorRequestSource;
 use std::collections::HashMap;
@@ -42,8 +42,12 @@ pub struct TabbedPropertyDialogState {
     /// Retained field values, invalid text, validation, and prepared edits.
     pub draft: ComponentPropertyDraft,
 
-    /// Model browser state (for semiconductor components)
-    pub model_browser: ModelBrowserState,
+    /// Choose model…, over the editor, for a part that takes a model.
+    pub choose_model: ChooseModelState,
+
+    /// Add model file… was asked for from Choose model…: the shell runs it
+    /// once the editor has drawn.
+    pub add_model_file: bool,
 
     /// Project folder that an attached data file is copied into and stored
     /// relative to. `None` for an unsaved project, which has no folder to be
@@ -211,7 +215,7 @@ impl TabbedPropertyDialogState {
         self.component_baseline = Some(component_baseline);
         self.source = source;
         self.view_path = view_path;
-        self.model_browser = ModelBrowserState::default();
+        self.choose_model = ChooseModelState::default();
     }
 
     /// Close the dialog and discard the isolated transaction.
@@ -225,7 +229,7 @@ impl TabbedPropertyDialogState {
         self.component_baseline = None;
         self.source = None;
         self.view_path.clear();
-        self.model_browser = ModelBrowserState::default();
+        self.choose_model = ChooseModelState::default();
     }
 
     /// Close and discard the isolated draft immediately.
@@ -300,11 +304,11 @@ mod tests {
     fn cancel_discards_the_transaction_and_resets_child_state() {
         let sheet = constrained_sheet();
         let mut state = edited_dialog(&sheet);
-        state.model_browser.open = true;
+        state.choose_model.open = true;
 
         state.close();
         assert!(!state.open);
-        assert!(!state.model_browser.open);
+        assert!(!state.choose_model.open);
         assert!(state.component_id.is_none());
         assert!(state.component_baseline.is_none());
         assert!(state.draft.values.is_empty());

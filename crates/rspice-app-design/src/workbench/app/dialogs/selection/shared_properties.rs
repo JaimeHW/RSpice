@@ -235,20 +235,22 @@ pub(crate) fn apply_shared_properties(
     Ok(changed)
 }
 
-/// The model browser opened from the inspector's Model row over several
-/// selected instances: the one model chosen there goes to every one of them.
+/// Choose model…, opened for one part or for several selected parts of one
+/// kind: the one model chosen there goes to every one of them.
 #[derive(Debug, Clone, Default)]
 pub struct SelectionModelState {
-    pub browser: rspice_app_workbench::workbench::app::dialogs::model_browser::ModelBrowserState,
+    pub picker: rspice_app_workbench::workbench::app::dialogs::choose_model::ChooseModelState,
     pub(crate) ids: Vec<u64>,
-    /// The drawing the browser was opened on; an edit since refuses the
+    /// What the parts are called: "D1", or "12 zener diodes".
+    pub(crate) named: String,
+    /// The drawing Choose model… was opened on; an edit since refuses the
     /// choice.
     pub(crate) content_version: u64,
 }
 
 impl SelectionModelState {
-    /// Open the browser to choose the model the instances `ids`, of `kind`,
-    /// run with. `parts` is what the browser calls them, "12 zener diodes";
+    /// Open Choose model… for the model the instances `ids`, of `kind`, run
+    /// with. `parts` is what it calls them, "D1" or "12 zener diodes";
     /// `current` is the model and library they all name, where they agree.
     pub(crate) fn open_for(
         &mut self,
@@ -260,22 +262,57 @@ impl SelectionModelState {
     ) {
         let (current, library) =
             current.map_or((None, None), |(name, library)| (Some(name), library));
-        self.browser.open_for_instance(
-            parts,
-            kind,
-            current,
-            library,
-            rspice_app_workbench::workbench::app::dialogs::model_browser::InstanceGeometry::default(
-            ),
-        );
+        self.picker.open_for(parts, kind, current, library);
+        self.named = parts.to_owned();
         self.ids = ids.to_vec();
         self.content_version = model.schematic.content_version();
     }
 }
 
-/// Draw the model browser the Model row over a selection opened, and give
-/// every instance it was opened for the model chosen in it, as one undo
-/// step.
+/// Open Choose model… for `parts`, all of one kind: called by the one
+/// part's name, or by how many there are, and showing the model and library
+/// they all name, where they agree.
+pub(crate) fn open_choose_model_for(
+    state: &mut SelectionModelState,
+    model: &Model,
+    parts: &[&Component],
+) {
+    use rspice_design::schematic::component::UnchosenModel;
+    let Some(first) = parts.first() else {
+        return;
+    };
+    let named = match parts {
+        [one] => one.name.clone(),
+        _ => match first.unchosen_model() {
+            Some(UnchosenModel::MustBeChosen(requirement))
+                if parts.iter().all(|part| {
+                    part.unchosen_model() == Some(UnchosenModel::MustBeChosen(requirement))
+                }) =>
+            {
+                requirement.counted(parts.len())
+            }
+            _ => format!("{} selected instances", parts.len()),
+        },
+    };
+    let bound = |part: &Component| {
+        crate::state::explicit_component_model(part).map(|name| {
+            let library = crate::state::parse_params_string(&part.params)
+                .remove("model_library")
+                .filter(|library| !library.is_empty());
+            (name.trim().to_owned(), library)
+        })
+    };
+    let current = bound(first).filter(|current| {
+        parts
+            .iter()
+            .all(|part| bound(part).as_ref() == Some(current))
+    });
+    let ids = parts.iter().map(|part| part.id).collect::<Vec<_>>();
+    state.open_for(model, &ids, first.kind, &named, current);
+}
+
+/// Draw Choose model…, and give every part it was opened for the model
+/// chosen in it, as one undo step.
 pub(in crate::workbench) fn render_selection_model_browser(
     state: &mut SelectionModelState,
     registry: &PropertyEditorSchema,
@@ -283,38 +320,34 @@ pub(in crate::workbench) fn render_selection_model_browser(
     workbench: &mut WorkbenchSession,
     ctx: &Context,
 ) {
-    use rspice_app_workbench::workbench::app::dialogs::model_browser::{
-        ModelBrowserResult, TestReads, render_model_browser,
+    use rspice_app_workbench::workbench::app::dialogs::choose_model::{
+        ChooseModelResult, render_choose_model,
     };
-    if !state.browser.open {
+    if !state.picker.open {
         return;
     }
-    let named = model.named_model_sources();
-    let rows = model.sim_setup.run_set.sections_named();
-    let reads = TestReads {
-        choices: &model.sim_setup.model_file_choices,
-        named: Some(&named.sources),
-        rows: Some(&rows),
-    };
-    match render_model_browser(ctx, &mut state.browser, &model.model_library_manager, reads) {
-        ModelBrowserResult::Selected {
+    let index = model.parts_index();
+    match render_choose_model(ctx, &mut state.picker, &index, &model.model_library_manager) {
+        ChooseModelResult::Chosen {
             library,
             model: chosen,
-        } => {
-            state.browser.close();
-            match apply_model_to_instances(state, registry, model, workbench, &library, &chosen) {
-                Ok(changed) => workbench.prompt(match changed {
-                    0 => format!("Every selected instance already uses {chosen}."),
-                    1 => format!("1 instance now uses {chosen}."),
-                    count => format!("{count} instances now use {chosen}."),
-                }),
-                // Found only on the choice: the browser stays open on the
-                // model chosen, with why in its footer.
-                Err(error) => state.browser.refuse(error),
-            }
+        } => match apply_model_to_instances(state, registry, model, workbench, &library, &chosen) {
+            Ok(changed) => workbench.prompt(match changed {
+                0 => format!("Every part already uses {chosen}."),
+                1 if state.ids.len() == 1 => format!("{} now uses {chosen}.", state.named),
+                1 => format!("1 part now uses {chosen}."),
+                count => format!("{count} parts now use {chosen}."),
+            }),
+            Err(error) => workbench.prompt(error),
+        },
+        ChooseModelResult::AddModelFile => {
+            workbench
+                .outbox
+                .push(crate::workbench::framework::feature::Execute(
+                    crate::workbench::framework::command_registry::ids::ADD_MODEL_FILE,
+                ));
         }
-        ModelBrowserResult::Cancelled => state.browser.close(),
-        ModelBrowserResult::None => {}
+        ChooseModelResult::Cancelled | ChooseModelResult::None => {}
     }
 }
 
@@ -332,8 +365,7 @@ pub fn apply_model_to_instances(
 ) -> Result<usize, String> {
     if state.content_version != model.schematic.content_version() {
         return Err(
-            "The drawing changed while the model browser was open, so no model was given."
-                .to_owned(),
+            "The drawing changed while Choose model was open, so no model was given.".to_owned(),
         );
     }
     let mut edits = Vec::new();

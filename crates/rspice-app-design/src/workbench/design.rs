@@ -1719,7 +1719,7 @@ const DIALOGS: &[FeatureDialog<DesignFeature>] = &[
     },
     FeatureDialog {
         key: DialogKey("design.selection_model"),
-        is_open: |design| design.selection_model.browser.open,
+        is_open: |design| design.selection_model.picker.open,
         render: DesignFeature::render_selection_model_browser,
     },
 ];
@@ -1915,7 +1915,7 @@ impl DesignFeature {
         renumber::render_renumber_dialog(&mut cx.state.renumber_parts, cx.model, cx.wb, ctx);
     }
 
-    /// The model browser over several selected instances.
+    /// Choose model…, over the parts it was opened for.
     fn render_selection_model_browser(cx: &mut Cx<'_, Self>, ctx: &Context) {
         shared_properties::render_selection_model_browser(
             &mut cx.state.selection_model,

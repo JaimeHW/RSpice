@@ -467,10 +467,10 @@ fn model_card_parts(model: &Model, ids: &[u64], key: &str) -> Option<Vec<Compone
 }
 
 /// The Model row over several parts of one kind, drawn as a single part's
-/// Model row is: Browse models beside the field, and the empty field saying
+/// Model row is: Choose model… beside the field, and the empty field saying
 /// what the parts run without a model, the standard SPICE defaults or
-/// nothing until one is chosen. A model typed there, or chosen in the
-/// browser, goes to every part at once, as one undo step.
+/// nothing until one is chosen. A model typed there, or chosen in Choose
+/// model…, goes to every part at once, as one undo step.
 fn shared_model_row(
     ui: &mut Ui,
     cx: &mut Cx<'_, DesignFeature>,
@@ -520,7 +520,7 @@ fn shared_model_row(
         .filter(|first| libraries.iter().all(|other| other.as_ref() == Some(first)));
     let action = crate::workbench::design_system::PropertyRowAction {
         icon: crate::workbench::design_system::WorkbenchIcon::Models,
-        label: BROWSE_MODELS,
+        label: CHOOSE_MODEL,
         enabled: true,
         disabled_reason: None,
     };

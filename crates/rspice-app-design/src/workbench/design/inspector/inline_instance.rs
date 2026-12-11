@@ -567,8 +567,8 @@ impl<'a> EmptyValue<'a> {
     }
 }
 
-/// An editable row with one action beside its field, such as Browse beside a
-/// model's name, and `note` muted after its value at rest, such as the
+/// An editable row with one action beside its field, such as Choose model…
+/// beside a model's name, and `note` muted after its value at rest, such as the
 /// library the model is bound from. `empty` is what the field shows while it
 /// holds nothing. Returns the row's refusal and whether the action was taken;
 /// a read-only document shows the value alone.

@@ -18,7 +18,6 @@ use crate::workbench::app::dialogs::stimulus_link::{
 };
 use crate::workbench::app_state::Model;
 use crate::workbench::state::WorkbenchSession;
-use rspice_app_workbench::workbench::app::dialogs::model_browser::TestReads;
 use rspice_schematic_editor::component_properties::{
     ComponentEditorContext, ComponentPropertyDialogResult, SourceFollows, StimulusEditorContext,
 };
@@ -54,27 +53,15 @@ impl PropertyDialog<'_> {
         );
         self.dialog.draft.standard_series = self.model.workspace.content.standard_value_series;
         let editor_context = component_editor_context(self.dialog, self.model);
-        // What a run of the open test reads, which the model browser marks
-        // its rows by; the design is frozen to ask only while it is open.
-        let named = self
-            .dialog
-            .model_browser
-            .open
-            .then(|| self.model.named_model_sources());
-        let rows = self.model.sim_setup.run_set.sections_named();
-        let test_reads = TestReads {
-            choices: &self.model.sim_setup.model_file_choices,
-            named: named.as_deref().map(|named| &named.sources),
-            rows: Some(&rows),
-        };
+        let parts_index = self.model.parts_index();
         let result = render_tabbed_property_dialog(
             ctx,
             self.dialog,
             &editor_context,
             &self.model.workspace.content.stimulus_library,
             self.registry,
+            &parts_index,
             &self.model.model_library_manager,
-            test_reads,
             quantity_policy,
             number_locale,
             significant_digits,
@@ -83,6 +70,14 @@ impl PropertyDialog<'_> {
             // as it was typed, with the reason it cannot be applied.
             self.model.schematic_edit_read_only() && !self.dialog.draft.has_modifications(),
         );
+
+        if std::mem::take(&mut self.dialog.add_model_file) {
+            self.workbench
+                .outbox
+                .push(crate::workbench::framework::feature::Execute(
+                    crate::workbench::framework::command_registry::ids::ADD_MODEL_FILE,
+                ));
+        }
 
         // Handle dialog result - apply changes back to component
         if matches!(

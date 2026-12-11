@@ -140,8 +140,8 @@ pub struct DesignState {
     /// its first field, the next time it shows.
     pub reveal_shared_parameters: bool,
 
-    /// The model browser the inspector's Model row opens over several
-    /// selected instances, which gives them all the model chosen there.
+    /// Choose model…, opened for one part or for several selected parts of
+    /// one kind, which gives them all the model chosen there.
     pub selection_model:
         crate::workbench::app::dialogs::selection::shared_properties::SelectionModelState,
 

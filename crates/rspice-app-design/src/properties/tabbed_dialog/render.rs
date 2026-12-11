@@ -6,7 +6,8 @@ use crate::quantity::{QuantityPresentationPolicy, UiNumberLocale};
 use crate::simulation::stimulus_realize::PreviewTiming;
 use crate::state::{Component, ComponentType, PropertyValue};
 use egui::Ui;
-use rspice_app_workbench::workbench::app::dialogs::model_browser::{ModelBrowserState, TestReads};
+use rspice_app_state::workbench::app_state::parts_index::Catalog;
+use rspice_app_workbench::workbench::app::dialogs::choose_model::ChooseModelState;
 use rspice_schematic_editor::component_properties::{
     ComponentPropertyDialogResult, ComponentPropertyDialogView, ComponentPropertyDraft,
     ComponentPropertyServices, PropertyBrowseRequest, render_component_property_dialog,
@@ -18,8 +19,8 @@ pub fn render_tabbed_property_dialog(
     context: &ComponentPropertyContext,
     stimulus_library: &crate::state::StimulusLibrary,
     registry: &PropertyEditorSchema,
+    parts_index: &Catalog,
     model_library_manager: &crate::state::ModelLibraryManager,
-    test_reads: TestReads<'_>,
     quantity_policy: QuantityPresentationPolicy,
     number_locale: UiNumberLocale,
     significant_digits: usize,
@@ -43,7 +44,7 @@ pub fn render_tabbed_property_dialog(
         advisories: &state.source_advisories,
         session_error: state.session_error.clone(),
         notice: state.browse_error.clone(),
-        model_browser_open: state.model_browser.open,
+        choose_model_open: state.choose_model.open,
         show_source_preview: crate::simulation::stimulus_realize::is_independent_source(kind),
         quantity_policy,
         number_locale,
@@ -52,7 +53,7 @@ pub fn render_tabbed_property_dialog(
     };
     let mut services = ComponentDialogServices {
         reference: state.component_name.as_deref(),
-        model_browser: &mut state.model_browser,
+        choose_model: &mut state.choose_model,
         browse_error: &mut state.browse_error,
         preview: ComponentPreview {
             baseline: state.component_baseline.as_ref(),
@@ -73,7 +74,7 @@ pub fn render_tabbed_property_dialog(
     } else if let Some(function) = state.draft.take_function_request() {
         change_function(state, registry, function);
     }
-    render_model_browser(ctx, state, model_library_manager, test_reads);
+    render_choose_model(ctx, state, parts_index, model_library_manager);
     result
 }
 
@@ -160,7 +161,7 @@ struct ComponentPreview<'a> {
 struct ComponentDialogServices<'a> {
     /// The instance's designator when the editor was opened.
     reference: Option<&'a str>,
-    model_browser: &'a mut ModelBrowserState,
+    choose_model: &'a mut ChooseModelState,
     browse_error: &'a mut Option<String>,
     preview: ComponentPreview<'a>,
 }
@@ -179,7 +180,7 @@ impl ComponentPropertyServices for ComponentDialogServices<'_> {
                 }
             }
             PropertyBrowseRequest::Model => {
-                open_model_browser(self.model_browser, self.reference, draft);
+                open_choose_model(self.choose_model, self.reference, draft);
             }
         }
     }
@@ -188,12 +189,11 @@ impl ComponentPropertyServices for ComponentDialogServices<'_> {
     }
 }
 
-/// Open the model browser for the instance `draft` edits, as the editor's
-/// Browse beside a model's name does: speaking to the designator and size the
-/// draft holds, so a rename or a resize typed first is what the browser
-/// reads.
-fn open_model_browser(
-    model_browser: &mut ModelBrowserState,
+/// Open Choose model… for the instance `draft` edits, as the editor's
+/// Browse beside a model's name does: speaking to the designator the draft
+/// holds, so a rename typed first is the name it speaks to.
+fn open_choose_model(
+    choose_model: &mut ChooseModelState,
     reference: Option<&str>,
     draft: &ComponentPropertyDraft,
 ) {
@@ -207,47 +207,10 @@ fn open_model_browser(
             .map(|value| value.trim().to_owned())
             .filter(|value| !value.is_empty())
     };
-    // The designator as the draft holds it, so a rename typed
-    // before Browse is the name the browser speaks to.
     let reference = text("name")
         .or_else(|| reference.map(str::to_owned))
         .unwrap_or_else(|| rspice_schematic_editor::primitive_name(kind).to_owned());
-    // The drawn size as the draft holds it, which selects the bin
-    // of a binned family. An expression of design variables is
-    // not evaluated here, and selects none.
-    let dimension = |name: &str| {
-        let value = draft.get_value(name)?;
-        value.as_number().or_else(|| {
-            let text = value.display_string();
-            let text = text.trim();
-            let literal = text
-                .strip_prefix('{')
-                .and_then(|text| text.strip_suffix('}'))
-                .unwrap_or(text);
-            crate::quantity::parse_engineering_value(literal).ok()
-        })
-    };
-    model_browser.open_for_instance(
-        &reference,
-        kind,
-        text("model"),
-        text("model_library"),
-        rspice_app_workbench::workbench::app::dialogs::model_browser::InstanceGeometry {
-            length: dimension("l"),
-            width: dimension("w"),
-        },
-    );
-}
-
-impl TabbedPropertyDialogState {
-    /// Open the model browser over the open editor, as its own Browse does.
-    pub fn browse_model(&mut self) {
-        open_model_browser(
-            &mut self.model_browser,
-            self.component_name.as_deref(),
-            &self.draft,
-        );
-    }
+    choose_model.open_for(&reference, kind, text("model"), text("model_library"));
 }
 
 /// The engine's own evaluation of this source, over the plan's transient.
@@ -515,41 +478,29 @@ fn attach_data_file(_data_root: Option<&std::path::Path>) -> Result<Option<Strin
     )
 }
 
-fn render_model_browser(
+fn render_choose_model(
     ctx: &egui::Context,
     state: &mut TabbedPropertyDialogState,
+    parts_index: &Catalog,
     model_library_manager: &crate::state::ModelLibraryManager,
-    test_reads: TestReads<'_>,
 ) {
-    if state.model_browser.open {
-        use rspice_app_workbench::workbench::app::dialogs::model_browser::{
-            ModelBrowserResult, render_model_browser,
-        };
-
-        match render_model_browser(
-            ctx,
-            &mut state.model_browser,
-            model_library_manager,
-            test_reads,
-        ) {
-            ModelBrowserResult::Selected { library, model } => {
-                state.draft.set_value("model", PropertyValue::String(model));
-                state
-                    .draft
-                    .set_value("model_library", PropertyValue::String(library));
-                // Process corner is owned by the simulation plan. Clear any
-                // legacy per-instance hint rather than presenting it as an
-                // executable component property.
-                state
-                    .draft
-                    .set_value("model_corner", PropertyValue::String(String::new()));
-                state.model_browser.open = false;
-            }
-            ModelBrowserResult::Cancelled => {
-                state.model_browser.open = false;
-            }
-            ModelBrowserResult::None => {}
+    use rspice_app_workbench::workbench::app::dialogs::choose_model::{
+        ChooseModelResult, render_choose_model,
+    };
+    match render_choose_model(
+        ctx,
+        &mut state.choose_model,
+        parts_index,
+        model_library_manager,
+    ) {
+        ChooseModelResult::Chosen { library, model } => {
+            state.draft.set_value("model", PropertyValue::String(model));
+            state
+                .draft
+                .set_value("model_library", PropertyValue::String(library));
         }
+        ChooseModelResult::AddModelFile => state.add_model_file = true,
+        ChooseModelResult::Cancelled | ChooseModelResult::None => {}
     }
 }
 
