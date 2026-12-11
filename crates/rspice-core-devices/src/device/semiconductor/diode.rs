@@ -4102,7 +4102,8 @@ mod tests {
         let temp = 273.15 + 125.0;
         d.set_temperature(temp, tnom);
 
-        let vtt = 10.0 * PhysicalConstants::CODATA_2018.thermal_voltage(temp);
+        // A LEVEL=3 card reads ngspice's pair in the default dialect.
+        let vtt = 10.0 * PhysicalConstants::NGSPICE_46.thermal_voltage(temp);
         let expected =
             jtun * (((temp / tnom) - 1.0) * 1.17 / vtt + (-25.0 / 10.0) * (temp / tnom).ln()).exp();
         assert!(
