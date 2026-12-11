@@ -383,7 +383,7 @@ pub fn read_sections(text: &str, kind: RunSetDimensionKind) -> Vec<String> {
 
 /// Whether one value of an axis of `kind` reads, or why it does not: to a
 /// number, or, on a model file's row, to the sections it names.
-pub(super) fn read_point(text: &str, kind: RunSetDimensionKind) -> Result<(), String> {
+pub fn read_point(text: &str, kind: RunSetDimensionKind) -> Result<(), String> {
     if kind == RunSetDimensionKind::ModelSection {
         section_names(text).map(|_| ())
     } else {

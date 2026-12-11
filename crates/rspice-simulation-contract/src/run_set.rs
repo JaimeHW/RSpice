@@ -43,7 +43,9 @@ pub use validate::{
     RunSetError, RunSetValidation, RunSetWarning, forecast_point_count, space_refusal, validate,
     validate_for_plan, validate_with_task_count,
 };
-pub use values::{RangeSpacing, VALUES_SYNTAX, WrittenValues, read_sections, read_value};
+pub use values::{
+    RangeSpacing, VALUES_SYNTAX, WrittenValues, read_point, read_sections, read_value,
+};
 
 pub use state_contracts::{
     ReferencePoint, RunSetForecast, RunSetReceipt, RunSetReceiptStatus, RunSetStatus,

@@ -50,6 +50,26 @@ fn a_bad_value_marks_its_own_row() {
     );
 }
 
+/// A model file's row lists section names, each row one value, several
+/// sections in a row joined by `+`; none is marked, and the list writes
+/// as it stands.
+#[test]
+fn a_model_file_row_lists_section_names() {
+    let mut draft = ValuesDraft::of(None, "typical", RunSetDimensionKind::ModelSection);
+    draft.values = vec!["typical".into(), "ff + bjt_ff".into(), String::new()];
+    assert!(
+        draft.problems().iter().all(Option::is_none),
+        "{:?}",
+        draft.problems()
+    );
+    assert_eq!(
+        written(&draft),
+        WrittenValues::List {
+            values: vec!["typical".into(), "ff + bjt_ff".into()]
+        }
+    );
+}
+
 /// A linear range writes so many points from From to To, and a log range
 /// so many points a decade; each reads back as the range it was.
 #[test]

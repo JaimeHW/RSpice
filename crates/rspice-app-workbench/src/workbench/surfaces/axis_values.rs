@@ -146,7 +146,7 @@ impl ValuesDraft {
             self.values
                 .iter()
                 .map(|value| value.trim())
-                .filter(|value| run_set::read_value(value, self.kind).is_ok())
+                .filter(|value| run_set::read_point(value, self.kind).is_ok())
                 .collect::<Vec<_>>()
                 .join(", ")
         }
@@ -164,7 +164,7 @@ impl ValuesDraft {
             .map(|value| {
                 let value = value.trim();
                 (!value.is_empty())
-                    .then(|| run_set::read_value(value, self.kind).err())
+                    .then(|| run_set::read_point(value, self.kind).err())
                     .flatten()
             })
             .collect()
