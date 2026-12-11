@@ -326,6 +326,7 @@ pub(crate) fn show(
                 &name,
                 &quantity,
                 &unit,
+                &[],
                 &reckoning,
             )
         });

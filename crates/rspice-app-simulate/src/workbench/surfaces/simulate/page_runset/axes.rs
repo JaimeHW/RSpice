@@ -56,6 +56,9 @@ pub(super) struct AxesTable {
     pub(super) open: Option<OpenCell>,
     /// An axis's values open in the values editor.
     pub(super) values: Option<ValuesPopover>,
+    /// A corner's sections on a model file's row, open as a menu of the
+    /// file's sections.
+    sections: Option<SectionsMenu>,
     /// The cell the run set last refused, closed, with what was typed and
     /// why.
     pub(super) refused: Option<RefusedCell>,
@@ -110,6 +113,15 @@ pub(super) struct ValuesPopover {
     cell: egui::Rect,
     targets: RunSetTargets,
     refused: Option<String>,
+}
+
+/// A corner's cell on a model file's row, open as a menu of ticks: the
+/// corner, the row, and where the menu hangs.
+#[derive(Debug, Clone)]
+struct SectionsMenu {
+    corner: String,
+    axis: String,
+    at: egui::Pos2,
 }
 
 #[derive(Debug, Clone)]
@@ -884,9 +896,14 @@ pub(super) fn show(
             }
             Act::Open(place)
                 if cx.state.run_set.axes.open.is_none()
-                    && cx.state.run_set.axes.values.is_none() =>
+                    && cx.state.run_set.axes.values.is_none()
+                    && cx.state.run_set.axes.sections.is_none() =>
             {
                 open_cell(cx, place);
+                if let Some(menu) = cx.state.run_set.axes.sections.as_mut() {
+                    menu.at = opened_at.left_bottom();
+                    ui.ctx().request_repaint();
+                }
                 if let Some(popover) = cx.state.run_set.axes.values.as_mut() {
                     popover.cell = opened_at;
                     // The keyboard leaves the table for the editor.
@@ -917,7 +934,73 @@ pub(super) fn show(
         }
     }
     values_editor(ui, cx);
+    sections_menu(ui, cx);
     menu(ui, cx);
+}
+
+/// The open corner cell's menu of the file's sections, each ticked that the
+/// corner reads. Each tick is one step of Undo; the menu stays open while
+/// sections are ticked.
+fn sections_menu(ui: &Ui, cx: &mut Cx<'_, SimulateFeature>) {
+    let Some(open) = cx.state.run_set.axes.sections.clone() else {
+        return;
+    };
+    let state = &cx.model.sim_setup.run_set;
+    let (Some(dimension), Some(corner)) = (state.dimension(&open.axis), state.corner(&open.corner))
+    else {
+        cx.state.run_set.axes.sections = None;
+        return;
+    };
+    let Some(file) = dimension.target.model_file().map(str::to_owned) else {
+        cx.state.run_set.axes.sections = None;
+        return;
+    };
+    let read = corner
+        .value_for(&open.axis)
+        .map(|value| value.sections.clone())
+        .unwrap_or_default();
+    let offered = super::run_set_targets(cx.model)
+        .model_file_named(&file)
+        .map(|file| file.sections)
+        .unwrap_or_default();
+    let mut menu_open = true;
+    let mut chosen: Option<Vec<String>> = None;
+    crate::ui::widgets::menu_popup_at(
+        egui::Id::new(("run-set-sections", &open.corner, &open.axis)),
+        ui.ctx().clone(),
+        egui::PopupAnchor::Position(open.at),
+        ui.layer_id(),
+    )
+    .open_bool(&mut menu_open)
+    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+    .show(|ui| {
+        for section in &offered {
+            let held = |picked: &String| picked.eq_ignore_ascii_case(section);
+            let mut on = read.iter().any(held);
+            if ui.checkbox(&mut on, section).changed() {
+                let mut next = read.clone();
+                if on {
+                    next.push(section.clone());
+                } else {
+                    next.retain(|picked| !held(picked));
+                }
+                chosen = Some(next);
+            }
+        }
+    });
+    if !menu_open {
+        cx.state.run_set.axes.sections = None;
+    }
+    if let Some(sections) = chosen {
+        let _ = commit_one(
+            cx,
+            RunSetAction::SetCornerValue {
+                id: open.corner,
+                dimension_id: open.axis,
+                text: sections.join(" + "),
+            },
+        );
+    }
 }
 
 /// The table's columns: the box, headed "On" as the sheet heads it, the
@@ -1028,6 +1111,20 @@ pub(super) fn open_cell(cx: &mut Cx<'_, SimulateFeature>, place: Place) {
     }
     let state = &cx.model.sim_setup.run_set;
     let page = &mut cx.state.run_set.axes;
+    // A corner reads sections of a model file's row by ticking them among
+    // the file's own, so no corner names a section the file lacks.
+    if let Place::Corner { corner, axis } = &place
+        && state
+            .dimension(axis)
+            .is_some_and(|dimension| dimension.target.model_file().is_some())
+    {
+        page.sections = Some(SectionsMenu {
+            corner: corner.clone(),
+            axis: axis.clone(),
+            at: egui::Pos2::ZERO,
+        });
+        return;
+    }
     if let Place::Axis {
         axis,
         field: Field::Sets,
@@ -1154,6 +1251,13 @@ fn values_editor(ui: &Ui, cx: &mut Cx<'_, SimulateFeature>) {
     let dimension = &state.dimensions[at];
     let name = dimension.name.clone();
     let unit = dimension.unit().unwrap_or_default();
+    // A model file's row offers the file's own sections.
+    let sections = dimension
+        .target
+        .model_file()
+        .and_then(|file| popover.targets.model_file_named(file).ok())
+        .map(|file| file.sections)
+        .unwrap_or_default();
     let reckoning = popover.draft.reckon(state.clone(), at, &popover.targets);
     let refusal = reckoning
         .refusal
@@ -1174,6 +1278,7 @@ fn values_editor(ui: &Ui, cx: &mut Cx<'_, SimulateFeature>) {
                 &name,
                 &name,
                 unit,
+                &sections,
                 &reckoning,
             )
         });
@@ -1585,6 +1690,130 @@ pub(super) fn add_corner(cx: &mut Cx<'_, SimulateFeature>) {
         && let Some(corner) = added
     {
         open_cell(cx, Place::Head { corner });
+    }
+}
+
+/// A corner for each of `sections` of the model file `file`, named after
+/// the section and reading it on the file's row, with each other row's
+/// first value, as `add_corner` gives them; as one step of Undo. Where the
+/// test has no row for the file, one is added first, stepping the sections
+/// the test reads of it, so the swept point stays the nominal one.
+pub(super) fn add_corners_from_sections(
+    cx: &mut Cx<'_, SimulateFeature>,
+    file: &str,
+    sections: &[String],
+) {
+    if sections.is_empty() {
+        return;
+    }
+    let state = &cx.model.sim_setup.run_set;
+    let row = state
+        .dimensions
+        .iter()
+        .find(|dimension| {
+            dimension
+                .target
+                .model_file()
+                .is_some_and(|held| held.eq_ignore_ascii_case(file))
+        })
+        .map(|dimension| dimension.id.clone());
+    let nominal = cx
+        .model
+        .model_library_manager
+        .get_library(file)
+        .map(|library| {
+            crate::state::model_library::corners_read(
+                library,
+                &cx.model.sim_setup.model_file_choices,
+            )
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+        })
+        .filter(|read| !read.is_empty())
+        .map_or_else(|| sections[0].clone(), |read| read.join(" + "));
+    let firsts = state
+        .dimensions
+        .iter()
+        .filter_map(|dimension| {
+            let first = dimension.values().first()?;
+            Some((dimension.id.clone(), first.lexical.clone()))
+        })
+        .collect::<Vec<_>>();
+    let mut added = None;
+    let landed = commit_edit(cx, |edit| {
+        let row = match &row {
+            Some(row) => row.clone(),
+            None => {
+                edit.apply(RunSetAction::AddDimension(
+                    rspice_simulation_contract::run_set::RunSetDimensionKind::ModelSection,
+                ))?;
+                let id = edit
+                    .state()
+                    .dimensions
+                    .last()
+                    .map(|dimension| dimension.id.clone())
+                    .ok_or_else(|| "No row was added.".to_owned())?;
+                edit.apply(RunSetAction::SetTarget {
+                    id: id.clone(),
+                    text: file.to_owned(),
+                })?;
+                edit.apply(RunSetAction::Rename {
+                    id: id.clone(),
+                    name: file.to_owned(),
+                })?;
+                edit.apply(RunSetAction::SetValues {
+                    id: id.clone(),
+                    text: nominal.clone(),
+                })?;
+                id
+            }
+        };
+        for section in sections {
+            let taken = |name: &str| {
+                edit.state()
+                    .corners
+                    .iter()
+                    .any(|corner| corner.name.eq_ignore_ascii_case(name))
+            };
+            let name = if taken(section) {
+                (2_u32..)
+                    .map(|count| format!("{section} ({count})"))
+                    .find(|name| !taken(name))
+                    .unwrap_or_else(|| section.clone())
+            } else {
+                section.clone()
+            };
+            edit.apply(RunSetAction::AddCorner { name })?;
+            let corner = edit
+                .state()
+                .corners
+                .last()
+                .map(|corner| corner.id.clone())
+                .ok_or_else(|| "No corner was added.".to_owned())?;
+            edit.apply(RunSetAction::SetCornerValue {
+                id: corner.clone(),
+                dimension_id: row.clone(),
+                text: section.clone(),
+            })?;
+            for (axis, text) in firsts.iter().filter(|(axis, _)| *axis != row) {
+                edit.apply(RunSetAction::SetCornerValue {
+                    id: corner.clone(),
+                    dimension_id: axis.clone(),
+                    text: text.clone(),
+                })?;
+            }
+            added = Some(corner);
+        }
+        Ok(match sections {
+            [one] => format!("Added corner {one}"),
+            many => format!("Added {} corners from the sections of {file}", many.len()),
+        })
+    });
+    if landed.is_ok()
+        && let Some(corner) = added
+    {
+        select_corner(cx, &corner);
     }
 }
 

@@ -21,7 +21,9 @@ use crate::ui::widgets::{
 use crate::workbench::framework::feature::Cx;
 use crate::workbench::simulate::SimulateFeature;
 
-use super::axes::{add_corner, duplicate_axis, duplicate_corner, move_axis, select_axis};
+use super::axes::{
+    add_corner, add_corners_from_sections, duplicate_axis, duplicate_corner, move_axis, select_axis,
+};
 use super::{
     commit_edit, commit_one, exchange, leaves_an_analysis_nowhere, monte_carlo, optimization,
 };
@@ -34,6 +36,8 @@ pub(crate) struct BarPresses {
     move_axis: Option<(String, bool)>,
     duplicate_axis: Option<String>,
     add_corner: bool,
+    /// A model file, and the sections of it that each make a corner.
+    from_sections: Option<(String, Vec<String>)>,
     /// The corner whose name opens for typing.
     rename_corner: Option<String>,
     duplicate_corner: Option<String>,
@@ -68,6 +72,7 @@ pub(super) enum AddRow {
 enum SweepAction {
     AddRow,
     AddCorner,
+    FromSections,
     Row,
     Corner,
     Combination,
@@ -75,9 +80,10 @@ enum SweepAction {
     Export,
 }
 
-const SWEEP_ACTIONS: [SweepAction; 7] = [
+const SWEEP_ACTIONS: [SweepAction; 8] = [
     SweepAction::AddRow,
     SweepAction::AddCorner,
+    SweepAction::FromSections,
     SweepAction::Row,
     SweepAction::Corner,
     SweepAction::Combination,
@@ -193,6 +199,7 @@ fn sweep_action(
             )
             .clicked();
         }
+        SweepAction::FromSections => from_sections_menu(ui, place, cx, presses),
         SweepAction::Row => row_menu(ui, place, cx, presses),
         SweepAction::Corner => corner_menu(ui, place, cx, presses),
         SweepAction::Combination => {
@@ -332,14 +339,11 @@ fn add_menu(ui: &mut Ui, cx: &Cx<'_, SimulateFeature>) -> Option<AddRow> {
         .response
         .menu_row_reason("The design places no independent source.");
     });
-    // One row per model file: each steps the sections of its own file.
-    let files = cx
-        .model
-        .files_read()
-        .into_iter()
-        .map(|library| library.name.clone())
-        .filter(|file| !cx.model.plan_model_sections(file).is_empty())
-        .collect::<Vec<_>>();
+    // One row per model file: each steps the sections of its own file. The
+    // menu lists the files the run set checks a row against, so a file it
+    // would refuse is greyed with the reason it gives.
+    let targets = super::run_set_targets(cx.model);
+    let files = targets.model_files.clone().unwrap_or_default();
     ui.add_enabled_ui(!files.is_empty(), |ui| {
         menu_button(ui, "Model sections\u{2026}", |ui| {
             for file in &files {
@@ -347,19 +351,24 @@ fn add_menu(ui: &mut Ui, cx: &Cx<'_, SimulateFeature>) -> Option<AddRow> {
                     dimension
                         .target
                         .model_file()
-                        .is_some_and(|held| held.eq_ignore_ascii_case(file))
+                        .is_some_and(|held| held.eq_ignore_ascii_case(&file.name))
                 });
-                if ui
-                    .add_enabled(!has_row, egui::Button::new(file.as_str()))
-                    .menu_row_reason(format!("{file} has a row."))
-                    .clicked()
-                {
-                    picked = Some(AddRow::ModelFile(file.clone()));
+                let refusal = targets
+                    .model_file_named(&file.name)
+                    .err()
+                    .or_else(|| has_row.then(|| format!("{} has a row.", file.name)));
+                let row = ui.add_enabled(refusal.is_none(), egui::Button::new(file.name.as_str()));
+                let row = match refusal {
+                    Some(reason) => row.menu_row_reason(reason),
+                    None => row,
+                };
+                if row.clicked() {
+                    picked = Some(AddRow::ModelFile(file.name.clone()));
                 }
             }
         })
         .response
-        .menu_row_reason("The test reads no model file with sections.");
+        .menu_row_reason("The test reads no model file.");
     });
     picked
 }
@@ -481,6 +490,56 @@ fn corner_menu(
     let _ = bar_hover(button, place, "Rename, copy or delete the selected corner.");
 }
 
+/// Add corners from sections: a submenu for each model file the test reads,
+/// greyed with the reason the run set gives where a row cannot step it,
+/// holding every section of the file at once and then each section alone.
+/// Each section picked makes a corner named after it that reads it.
+fn from_sections_menu(
+    ui: &mut Ui,
+    place: ActionPlace,
+    cx: &Cx<'_, SimulateFeature>,
+    presses: &mut BarPresses,
+) {
+    let targets = super::run_set_targets(cx.model);
+    let files = targets.model_files.clone().unwrap_or_default();
+    let unavailable = files
+        .iter()
+        .all(|file| file.sections.is_empty())
+        .then_some("The test reads no model file with sections.");
+    let button = bar_menu(ui, place, "Add corners from sections", unavailable, |ui| {
+        for file in &files {
+            let refusal = targets.model_file_named(&file.name).err();
+            ui.add_enabled_ui(refusal.is_none(), |ui| {
+                let row = menu_button(ui, file.name.as_str(), |ui| {
+                    let every = format!("Every section ({})", file.sections.len());
+                    if menu_command(ui, &every, None) {
+                        presses.from_sections = Some((file.name.clone(), file.sections.clone()));
+                    }
+                    ui.separator();
+                    for section in &file.sections {
+                        if menu_command(ui, section, None) {
+                            presses.from_sections =
+                                Some((file.name.clone(), vec![section.clone()]));
+                        }
+                    }
+                })
+                .response;
+                if let Some(reason) = &refusal {
+                    row.menu_row_reason(reason.as_str());
+                }
+            });
+        }
+        if presses.from_sections.is_some() {
+            ui.close();
+        }
+    });
+    let _ = bar_hover(
+        button,
+        place,
+        "Add a corner for each section picked of a model file, reading that section.",
+    );
+}
+
 /// Apply what was pressed in the bar.
 pub(super) fn apply(ctx: &egui::Context, cx: &mut Cx<'_, SimulateFeature>, presses: BarPresses) {
     if let Some(at) = presses.add_goal {
@@ -503,6 +562,9 @@ pub(super) fn apply(ctx: &egui::Context, cx: &mut Cx<'_, SimulateFeature>, press
     }
     if presses.add_corner {
         add_corner(cx);
+    }
+    if let Some((file, sections)) = presses.from_sections {
+        add_corners_from_sections(cx, &file, &sections);
     }
     if let Some(corner) = presses.rename_corner {
         super::axes::open_cell(cx, super::axes::Place::Head { corner });

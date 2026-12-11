@@ -11,7 +11,7 @@ use rspice_simulation_contract::run_set::{
     self, PRINCIPAL_VALUE, RangeSpacing, RunSetDimensionKind, RunSetState, RunSetTargets,
     RunSetValue, RunSetValueType, WrittenValues,
 };
-use rspice_ui_kit::widgets::{CanvasEntryRows, ValueList, value_rows};
+use rspice_ui_kit::widgets::{CanvasEntryRows, MenuRowReason, ValueList, menu_button, value_rows};
 
 use crate::workbench::app_state::session::shortcuts::report_escape_owner;
 
@@ -342,6 +342,27 @@ fn shown_value(value: &RunSetValue) -> String {
     )
 }
 
+/// The file's sections a model file's row may step, each added to the list
+/// as a value of its own; one the list already holds is greyed.
+fn offer_sections(ui: &mut egui::Ui, draft: &mut ValuesDraft, sections: &[String]) {
+    menu_button(ui, "Add a section\u{2026}", |ui| {
+        for section in sections {
+            let listed = draft
+                .values
+                .iter()
+                .any(|value| value.trim().eq_ignore_ascii_case(section));
+            let row = ui
+                .add_enabled(!listed, egui::Button::new(section.as_str()))
+                .menu_row_reason(format!("{section} is in the list."));
+            if row.clicked() {
+                draft.values.retain(|value| !value.trim().is_empty());
+                draft.values.push(section.clone());
+                ui.close();
+            }
+        }
+    });
+}
+
 /// The editor's rows on an entry card: the List | Range switch where the
 /// axis takes a range; the list's table, headed by its `quantity` and
 /// `unit`, its values named `name` and their row's number, or the range's
@@ -349,9 +370,11 @@ fn shown_value(value: &RunSetValue) -> String {
 /// line counting the points `reckoning` found, on one line: naming the
 /// other axes where that fits, their counts alone where it does not, since
 /// the table beside the card names them. `caret` names the row of the list
-/// that takes the keyboard next. Escape, from any of its fields, is the
-/// card's. Returns the field that takes the caret as the card opens, where a
-/// range has one.
+/// that takes the keyboard next. A model file's row offers `sections`, the
+/// file's own, under the list, each added as a value of its own. Escape,
+/// from any of its fields, is the card's. Returns the field that takes the
+/// caret as the card opens, where a range has one.
+#[allow(clippy::too_many_arguments)]
 pub fn edit(
     rows: &mut CanvasEntryRows<'_>,
     draft: &mut ValuesDraft,
@@ -359,6 +382,7 @@ pub fn edit(
     name: &str,
     quantity: &str,
     unit: &str,
+    sections: &[String],
     reckoning: &Reckoning,
 ) -> Option<Id> {
     let head = if unit.is_empty() {
@@ -416,6 +440,9 @@ pub fn edit(
                 .problems(&reckoning.problems)
                 .show(ui, &mut draft.values, caret)
         });
+        if !sections.is_empty() {
+            rows.block(|ui| offer_sections(ui, draft, sections));
+        }
         (None, listed.focused)
     };
     rows.derived_flush_fitting(&reckoning.line, &reckoning.counts);
