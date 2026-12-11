@@ -35,6 +35,7 @@ mod inductor_transient;
 mod jfet2_native;
 mod jfet_family_native;
 mod junction_conductance_limit;
+mod junction_voltage_resolution;
 mod ltra_ac_oracle;
 mod ltra_model_validation;
 mod ltra_rg_line;
