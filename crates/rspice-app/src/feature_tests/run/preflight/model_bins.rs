@@ -278,62 +278,109 @@ fn inverter_placed_in_the_root(models: Vec<u8>) -> (RSpiceApp, CellViewRef) {
     (app, inv)
 }
 
+/// One frame of the inspector over the component `id`, in `ctx`, carrying
+/// `events`: every text it painted, and where.
+fn panel_frame(
+    ctx: &egui::Context,
+    app: &mut RSpiceApp,
+    id: u64,
+    events: Vec<egui::Event>,
+) -> Vec<(String, egui::Rect)> {
+    fn walk(shape: &egui::epaint::Shape, into: &mut Vec<(String, egui::Rect)>) {
+        match shape {
+            egui::epaint::Shape::Text(text) => into.push((
+                text.galley.text().to_owned(),
+                egui::Rect::from_min_size(text.pos, text.galley.size()),
+            )),
+            egui::epaint::Shape::Vec(shapes) => {
+                for shape in shapes {
+                    walk(shape, into);
+                }
+            }
+            _ => {}
+        }
+    }
+    let sheet = sheet_connectivity(&app.state.model);
+    let output = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(312.0, 2000.0),
+            )),
+            events,
+            ..Default::default()
+        },
+        |ctx| {
+            egui::CentralPanel::default()
+                .frame(egui::Frame::NONE)
+                .show(ctx, |ui| {
+                    component_panel(ui, &mut app.design_cx(), id, &sheet);
+                });
+        },
+    );
+    let mut painted = Vec::new();
+    for clipped in &output.shapes {
+        walk(&clipped.shape, &mut painted);
+    }
+    painted
+}
+
+/// A context in the application's theme, kept across frames as the
+/// window keeps it.
+fn themed() -> egui::Context {
+    let ctx = egui::Context::default();
+    rspice_app_workbench::ui::Theme::default().apply(&ctx);
+    ctx
+}
+
+/// The value painted after the row label `label` in a frame's texts.
+fn row_in(painted: &[(String, egui::Rect)], label: &str) -> Option<String> {
+    let mut texts = painted.iter().map(|(text, _)| text);
+    texts.find(|text| *text == label)?;
+    texts.next().cloned()
+}
+
+/// The bin row follows an edit of the transistor's length made the way the
+/// inspector makes it, in a window that keeps what it drew before.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn the_bin_row_follows_an_edit_of_the_length() {
+    use rspice_app_design::workbench::design::inspector::inline_instance::{
+        begin_edit, update_edit,
+    };
+    use rspice_app_workbench::workbench::state::console_views::InlineEditField;
+
+    let mut app = inverter_on(binned_library(None));
+    app.state.model.schematic.init_undo_history();
+    let pull_down = drawn(&app, "MN");
+    let ctx = themed();
+    panel_frame(&ctx, &mut app, pull_down, Vec::new());
+    let before = panel_frame(&ctx, &mut app, pull_down, Vec::new());
+    assert_eq!(row_in(&before, "Bin").as_deref(), Some("nch.3"));
+
+    let length = InlineEditField::Parameter("l".to_owned());
+    assert!(begin_edit(&mut app.design_cx(), pull_down, length));
+    update_edit(&mut app.design_cx(), "0.1u".to_owned());
+    assert!(app.state.commit_inline_component_edit().unwrap());
+
+    let after = panel_frame(&ctx, &mut app, pull_down, Vec::new());
+    assert_eq!(row_in(&after, "Bin").as_deref(), Some("Outside every bin"));
+}
+
 /// Press the text `text` the inspector paints for the component `id`, and
 /// run what the press asked for.
 fn press_text(app: &mut RSpiceApp, id: u64, text: &str) {
-    fn texts(output: &egui::FullOutput) -> Vec<(String, egui::Rect)> {
-        fn walk(shape: &egui::epaint::Shape, into: &mut Vec<(String, egui::Rect)>) {
-            match shape {
-                egui::epaint::Shape::Text(text) => into.push((
-                    text.galley.text().to_owned(),
-                    egui::Rect::from_min_size(text.pos, text.galley.size()),
-                )),
-                egui::epaint::Shape::Vec(shapes) => {
-                    for shape in shapes {
-                        walk(shape, into);
-                    }
-                }
-                _ => {}
-            }
-        }
-        let mut painted = Vec::new();
-        for clipped in &output.shapes {
-            walk(&clipped.shape, &mut painted);
-        }
-        painted
-    }
-
-    let ctx = egui::Context::default();
-    rspice_app_workbench::ui::Theme::default().apply(&ctx);
-    let sheet = sheet_connectivity(&app.state.model);
-    let frame = |app: &mut RSpiceApp, events: Vec<egui::Event>| {
-        let output = ctx.run_ui(
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(312.0, 2000.0),
-                )),
-                events,
-                ..Default::default()
-            },
-            |ctx| {
-                egui::CentralPanel::default()
-                    .frame(egui::Frame::NONE)
-                    .show(ctx, |ui| {
-                        component_panel(ui, &mut app.design_cx(), id, &sheet);
-                    });
-            },
-        );
-        texts(&output)
-    };
-    frame(app, Vec::new());
-    let at = frame(app, Vec::new())
+    let ctx = themed();
+    panel_frame(&ctx, app, id, Vec::new());
+    let at = panel_frame(&ctx, app, id, Vec::new())
         .into_iter()
         .find(|(painted, _)| painted == text)
         .map(|(_, rect)| rect.center())
         .unwrap_or_else(|| panic!("{text} is painted"));
-    frame(
+    panel_frame(
+        &ctx,
         app,
+        id,
         vec![
             egui::Event::PointerMoved(at),
             egui::Event::PointerButton {
@@ -344,8 +391,10 @@ fn press_text(app: &mut RSpiceApp, id: u64, text: &str) {
             },
         ],
     );
-    frame(
+    panel_frame(
+        &ctx,
         app,
+        id,
         vec![egui::Event::PointerButton {
             pos: at,
             button: egui::PointerButton::Primary,
