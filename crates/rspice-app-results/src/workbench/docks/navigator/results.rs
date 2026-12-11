@@ -542,6 +542,7 @@ pub(in crate::workbench) fn results(
                     clipboard_sample_count,
                     datasets,
                     names,
+                    names_error,
                 } = ticked.facts(state).clone();
                 let exact_evidence_available = exact_validation_error.is_none();
                 let clipboard_exact_available = exact_evidence_available
@@ -563,13 +564,15 @@ pub(in crate::workbench) fn results(
                     }
                     ui.close();
                 }
-                if ui
-                    .add_enabled(
-                        !ticked.is_empty(),
-                        egui::Button::new("Copy names"),
-                    )
-                    .clicked()
-                {
+                let copy_names = ui.add_enabled(
+                    !ticked.is_empty() && names_error.is_none(),
+                    egui::Button::new("Copy names"),
+                );
+                if let Some(reason) = names_error.filter(|_| !ticked.is_empty()) {
+                    use rspice_ui_kit::widgets::MenuRowReason;
+                    let _ = copy_names.clone().menu_row_reason(reason);
+                }
+                if copy_names.clicked() {
                     let result = ticked
                         .ordered(state)
                         .iter()
@@ -583,7 +586,7 @@ pub(in crate::workbench) fn results(
                         .map(|names| names.join("\n"));
                     match result {
                         Ok(names) => ui.ctx().copy_text(names),
-                        Err(error) => state.workbench.prompt(error),
+                        Err(error) => state.report_failure("Names not copied", error),
                     }
                     ui.close();
                 }
@@ -606,11 +609,15 @@ pub(in crate::workbench) fn results(
                         Ok(exact) if exact.len() <= RESULT_BROWSER_CLIPBOARD_BYTE_LIMIT => {
                             ui.ctx().copy_text(exact);
                         }
-                        Ok(exact) => state.workbench.prompt(format!(
-                            "The selection is {} bytes; clipboard copy is limited to {RESULT_BROWSER_CLIPBOARD_BYTE_LIMIT} bytes. Export it instead.",
-                            exact.len()
-                        )),
-                        Err(error) => state.workbench.prompt(error),
+                        // Its size is known only once it is written out.
+                        Ok(exact) => state.report_failure(
+                            "Data not copied",
+                            format!(
+                                "The selection is {} bytes; clipboard copy is limited to {RESULT_BROWSER_CLIPBOARD_BYTE_LIMIT} bytes. Export it instead.",
+                                exact.len()
+                            ),
+                        ),
+                        Err(error) => state.report_failure("Data not copied", error),
                     }
                     ui.close();
                 }
@@ -1099,7 +1106,13 @@ struct TickedFacts {
     datasets: usize,
     /// The distinct names the quantities have.
     names: usize,
+    /// Why the quantities' names cannot be copied: one is no longer found
+    /// in its run.
+    names_error: Option<&'static str>,
 }
+
+/// Why Copy names is greyed while a ticked signal is gone from its run.
+const MISSING_NAME: &str = "The selected signal is missing from its run or is no longer unique.";
 
 impl TickedFacts {
     fn of(
@@ -1137,11 +1150,18 @@ impl TickedFacts {
             })
             .collect::<std::collections::HashSet<_>>()
             .len();
+        let names_error = selection
+            .iter()
+            .any(|(key, signal)| {
+                matches!(key, ResultBrowserSelectionKey::Waveform(_)) && signal.is_none()
+            })
+            .then_some(MISSING_NAME);
         Self {
             exact_validation_error,
             clipboard_sample_count,
             datasets,
             names,
+            names_error,
         }
     }
 }
@@ -2252,11 +2272,16 @@ pub(super) fn locate_results(state: &mut ResultsParts<'_>) {
     {
         let located =
             crate::io::result_segments::locate_results(&mut state.model.simulation, &folder);
-        state.workbench.prompt(match located {
-            0 => format!("{} holds no results store of these runs.", folder.display()),
-            1 => "The results of 1 run were found.".to_owned(),
-            runs => format!("The results of {runs} runs were found."),
-        });
+        match located {
+            0 => state.report_failure(
+                "Results not found",
+                format!("{} holds no results store of these runs.", folder.display()),
+            ),
+            1 => state.workbench.prompt("The results of 1 run were found."),
+            runs => state
+                .workbench
+                .prompt(format!("The results of {runs} runs were found.")),
+        }
     }
     #[cfg(target_arch = "wasm32")]
     let _ = (state, folder);
@@ -2290,7 +2315,7 @@ pub(super) fn result_dataset_row(
     selected: bool,
     meta: &str,
     overlaid: bool,
-    pinned: Option<bool>,
+    pinned: Option<(bool, Option<&str>)>,
     mark_width: Option<f32>,
 ) -> ResultDatasetRowResponses {
     let t = Tokens::get(ui.ctx());
@@ -2320,7 +2345,8 @@ pub(super) fn result_dataset_row(
             label,
         )
     });
-    let pin = pinned.map(|pinned| {
+    // A pin that cannot be released takes no press, and says why.
+    let pin = pinned.map(|(pinned, release)| {
         let pin_rect = egui::Rect::from_min_max(
             egui::pos2(selection_rect.right(), rect.top()),
             egui::pos2(band.right(), rect.bottom()),
@@ -2328,17 +2354,21 @@ pub(super) fn result_dataset_row(
         let response = ui.interact(
             pin_rect,
             ui.id().with(("result-dataset-pin", label)),
-            egui::Sense::click(),
+            if release.is_some() {
+                egui::Sense::hover()
+            } else {
+                egui::Sense::click()
+            },
         );
         response.widget_info(|| {
             egui::WidgetInfo::selected(
                 egui::WidgetType::Button,
-                ui.is_enabled(),
+                ui.is_enabled() && release.is_none(),
                 pinned,
                 format!("Pin {label}"),
             )
         });
-        (pin_rect, pinned, response)
+        (pin_rect, pinned, release, response)
     });
     let overlay = (!selected).then(|| {
         let overlay_rect =
@@ -2385,7 +2415,7 @@ pub(super) fn result_dataset_row(
     });
     let pin_hovered = pin
         .as_ref()
-        .is_some_and(|(_, _, response)| response.hovered());
+        .is_some_and(|(_, _, _, response)| response.hovered());
     if selected || selection.hovered() || pin_hovered {
         ui.painter().rect_filled(
             band,
@@ -2399,12 +2429,14 @@ pub(super) fn result_dataset_row(
     }
     // A pinned run shows its pin; any other row offers one while the pointer
     // is on it.
-    let pin = pin.map(|(pin_rect, pinned, response)| {
+    let pin = pin.map(|(pin_rect, pinned, release, response)| {
         if pinned || selection.hovered() || response.hovered() || response.has_focus() {
             WorkbenchIcon::Pin.paint(
                 ui.painter(),
                 egui::Rect::from_center_size(pin_rect.center(), egui::vec2(13.0, 13.0)),
-                if response.hovered() {
+                if release.is_some() {
+                    t.color.text_faint
+                } else if response.hovered() {
                     t.color.text
                 } else if pinned {
                     t.color.text_dim
@@ -2414,13 +2446,16 @@ pub(super) fn result_dataset_row(
             );
         }
         theme::paint_focus_ring(ui, &response, pin_rect);
-        response
-            .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .on_hover_text(if pinned {
-                format!("Unpin {label}; retention may then discard it")
-            } else {
-                format!("Pin {label}, so retention never discards it")
-            })
+        match release {
+            Some(refusal) => response.on_hover_text(refusal),
+            None => response
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text(if pinned {
+                    format!("Unpin {label}; retention may then discard it")
+                } else {
+                    format!("Pin {label}, so retention never discards it")
+                }),
+        }
     });
     if selected {
         ui.painter().rect_filled(

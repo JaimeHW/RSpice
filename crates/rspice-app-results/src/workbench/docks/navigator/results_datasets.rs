@@ -197,7 +197,14 @@ fn run_row(
         run_active,
         run_meta,
         overlaid,
-        retained.is_some().then_some(pinned),
+        retained.map(|retained| {
+            (
+                pinned,
+                pinned
+                    .then(|| super::results_runs::release_refusal(state, retained))
+                    .flatten(),
+            )
+        }),
         mark.as_ref().map(|mark| mark.width(ui)),
     );
     if let (Some(mark), Some(slot)) = (&mark, responses.mark) {

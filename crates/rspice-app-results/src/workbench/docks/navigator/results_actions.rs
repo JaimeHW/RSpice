@@ -24,7 +24,7 @@ use rspice_results::result_presentation::{
 use rspice_results_ui::selection::ResultBrowserSelectionKey;
 
 use super::super::super::commands::result_navigation::{open_run_log, producing_run};
-use super::super::super::commands::schematic_cross_probe::{self, schematic_refusal};
+use super::super::super::commands::schematic_cross_probe;
 use super::results::{RESULT_BROWSER_CLIPBOARD_SAMPLE_LIMIT, ResultArtifact};
 use super::results_rows::VisibleKeys;
 use rspice_app_workbench::workbench::docks::navigator::row_context_menu;
@@ -716,7 +716,7 @@ fn open_signal_table(
 /// why nothing does.
 fn show_signal_on_schematic(state: &mut ResultsParts<'_>, signal: &str) {
     if let Err(reason) = schematic_cross_probe::show_signal_on_schematic(state, signal) {
-        state.workbench.prompt(reason);
+        state.report_failure("Signal not shown on the schematic", reason);
     }
 }
 
@@ -738,7 +738,7 @@ pub(super) fn locate_on_schematic_menu(
 /// The menu row that shows `signal` on the schematic: disabled, saying why,
 /// when no one net or part carries it.
 fn show_on_schematic_item(ui: &mut egui::Ui, state: &mut ResultsParts<'_>, signal: &str) {
-    let refusal = schematic_refusal(signal);
+    let refusal = schematic_cross_probe::locate_refusal(state.model, signal);
     let show = ui.add_enabled(refusal.is_none(), egui::Button::new("Show on schematic"));
     match refusal {
         Some(refusal) => {

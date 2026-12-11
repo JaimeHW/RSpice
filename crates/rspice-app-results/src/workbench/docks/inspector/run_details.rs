@@ -354,7 +354,7 @@ pub fn show(
             panel_body(ui, |ui| {
                 let _ = facts(ui, &summary, label_width);
                 section_header(ui, "Analyses", None);
-                inventory_route = inventory_table(ui, manifest, run, dialog.rows_are_analyses);
+                inventory_route = inventory_table(ui, manifest, (model, run), dialog.rows_are_analyses);
                 settings_section(
                     ui,
                     "Design variables",
@@ -1098,7 +1098,7 @@ fn point_words(
 fn inventory_table(
     ui: &mut Ui,
     manifest: &rspice_results::manifest::ManifestViewModel,
-    run: &crate::state::SimulationRun,
+    (model, run): (&Model, &crate::state::SimulationRun),
     rows_are_analyses: bool,
 ) -> Option<InventoryRoute> {
     let id = egui::Id::new(("rspice.results.run-details.inventory", run.id));
@@ -1280,7 +1280,9 @@ fn inventory_table(
                         .to_owned(),
                 ),
                 Some(InventoryRoute::Signal(signal)) => {
-                    crate::workbench::commands::schematic_cross_probe::schematic_refusal(signal)
+                    crate::workbench::commands::schematic_cross_probe::locate_refusal(
+                        model, signal,
+                    )
                 }
                 Some(InventoryRoute::Analysis(_)) => None,
             };

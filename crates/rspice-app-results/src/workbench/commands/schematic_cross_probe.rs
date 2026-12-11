@@ -38,6 +38,32 @@ pub fn schematic_refusal(signal: &str) -> Option<String> {
     (!cross_probe::locates_on_schematic(signal)).then(|| LocateSignalError::NotANet.message(signal))
 }
 
+/// Why `signal` cannot be shown on the schematic now, read without selecting
+/// anything, so a row that would show it greys with this sentence before it
+/// is pressed: it is no one net or part's, or the drawing has no conductor
+/// or part by its name. A signal read in another occurrence is answered
+/// there.
+pub fn locate_refusal(model: &crate::workbench::app_state::Model, signal: &str) -> Option<String> {
+    if let Some(refusal) = schematic_refusal(signal) {
+        return Some(refusal);
+    }
+    if model.signal_read_elsewhere(signal).is_some() {
+        return None;
+    }
+    if cross_probe::probed_device(signal).is_some() {
+        return model
+            .locate_signal_device(signal)
+            .err()
+            .map(|error| error.message(signal));
+    }
+    let net = cross_probe::wrapped_signal_name(signal, 'V')?;
+    let leaf = crate::state::ProbeTarget::parse(net)
+        .map(|probe| probe.leaf)
+        .unwrap_or_else(|_| net.to_owned());
+    (!model.drawing_draws_net(&leaf))
+        .then(|| format!("No sheet of this drawing has a conductor named {leaf}."))
+}
+
 /// Show `signal` where the drawing carries it, selected and centred, and
 /// open Design there. A signal read on another sheet brings that sheet
 /// forward; one read in another occurrence takes the canvas to that

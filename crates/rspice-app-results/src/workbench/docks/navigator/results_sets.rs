@@ -251,6 +251,11 @@ fn member_label(name: &str) -> &str {
     name.rsplit('/').next().unwrap_or(name)
 }
 
+/// Why no new set can be saved while a project keeps as many as it can.
+fn sets_full() -> String {
+    format!("A project keeps at most {MAX_SIGNAL_SETS} signal sets. Delete one first.")
+}
+
 fn draft_id(salt: impl std::hash::Hash + std::fmt::Debug) -> egui::Id {
     egui::Id::new(("workbench.results.signal-set-draft", salt))
 }
@@ -308,18 +313,28 @@ pub(super) fn save_ticked_as_set(
     let new_id = draft_id("new");
     let mut draft = take_draft(ui, new_id, "");
     let mut save = false;
+    // A new name past the number of sets a project keeps is refused before
+    // it is pressed: a name already in use saves over its set.
+    let full = state.results.signal_sets.len() >= MAX_SIGNAL_SETS
+        && signal_set_name(&draft)
+            .ok()
+            .is_none_or(|name| signal_set_index(&state.results.signal_sets, &name).is_none());
     ui.horizontal(|ui| {
-        let field = ui.add(
-            egui::TextEdit::singleline(&mut draft)
-                .hint_text("New set name")
-                .font(theme::field_sans())
-                .desired_width(150.0),
-        );
+        let field = super::results_runs::refusable_menu_field(ui, new_id, |ui| {
+            ui.add(
+                egui::TextEdit::singleline(&mut draft)
+                    .hint_text("New set name")
+                    .font(theme::field_sans())
+                    .desired_width(150.0),
+            )
+        });
         save |= field.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
-        let can_save = !ticked.is_empty() && !draft.trim().is_empty();
+        let can_save = !ticked.is_empty() && !draft.trim().is_empty() && !full;
         let button = ui.add_enabled(can_save, egui::Button::new("Save"));
         let button = if ticked.is_empty() {
             button.on_disabled_hover_text("Tick the signals the set should hold first")
+        } else if full {
+            button.on_disabled_hover_text(sets_full())
         } else {
             button.on_hover_text(format!(
                 "Save the {} ticked signal{}",
@@ -335,10 +350,12 @@ pub(super) fn save_ticked_as_set(
             Ok(message) => {
                 state.workbench.prompt(message);
                 forget_draft(ui, new_id);
+                super::results_runs::forget_refusal(ui, new_id);
                 ui.close();
                 return true;
             }
-            Err(error) => state.workbench.prompt(error),
+            // The name stays in the field, with why under it.
+            Err(error) => super::results_runs::refuse_field(ui, new_id, draft.clone(), error),
         }
     }
     store_draft(ui, new_id, draft);
@@ -384,11 +401,17 @@ fn signal_set_submenu(
     index: usize,
     name: &str,
 ) {
-    if ui
-        .button("Apply")
-        .on_hover_text("Plot exactly this set in the active run")
-        .clicked()
-    {
+    let apply = ui.add_enabled(
+        !state.model.simulation.retained.runs.is_empty(),
+        egui::Button::new("Apply"),
+    );
+    let apply = if state.model.simulation.retained.runs.is_empty() {
+        use rspice_ui_kit::widgets::MenuRowReason;
+        apply.menu_row_reason("There is no run to apply the set to.")
+    } else {
+        apply.on_hover_text("Plot exactly this set in the active run")
+    };
+    if apply.clicked() {
         let message = apply_signal_set(state, index).unwrap_or_else(|error| error);
         state.workbench.prompt(message);
         ui.close();
@@ -408,20 +431,24 @@ fn signal_set_submenu(
     ui.separator();
     let rename_id = draft_id(("rename", index));
     let mut draft = take_draft(ui, rename_id, name);
-    let field = ui.add(
-        egui::TextEdit::singleline(&mut draft)
-            .font(theme::field_sans())
-            .desired_width(160.0),
-    );
+    let field = super::results_runs::refusable_menu_field(ui, rename_id, |ui| {
+        ui.add(
+            egui::TextEdit::singleline(&mut draft)
+                .font(theme::field_sans())
+                .desired_width(160.0),
+        )
+    });
     let field = field.on_hover_text("Rename: type a name and press Enter");
     if field.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter)) {
         match rename_signal_set(state, index, &draft) {
             Ok(()) => {
                 forget_draft(ui, rename_id);
+                super::results_runs::forget_refusal(ui, rename_id);
                 ui.close();
                 return;
             }
-            Err(error) => state.workbench.prompt(error),
+            // The name stays in the field, with why under it.
+            Err(error) => super::results_runs::refuse_field(ui, rename_id, draft.clone(), error),
         }
     }
     store_draft(ui, rename_id, draft);
@@ -459,7 +486,13 @@ pub(super) fn add_to_set_menu(
         if !sets.is_empty() {
             ui.separator();
         }
-        if ui.button("New set").clicked() {
+        let full = sets.len() >= MAX_SIGNAL_SETS;
+        let new_set = ui.add_enabled(!full, egui::Button::new("New set"));
+        if full {
+            use rspice_ui_kit::widgets::MenuRowReason;
+            let _ = new_set.clone().menu_row_reason(sets_full());
+        }
+        if new_set.clicked() {
             let base = member_of(state, key).map_or_else(
                 || "Signals".to_owned(),
                 |member| member_label(&member.name).to_owned(),

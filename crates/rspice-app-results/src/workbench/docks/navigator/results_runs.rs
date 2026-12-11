@@ -38,6 +38,9 @@ fn kept_trials_id() -> egui::Id {
     egui::Id::new("workbench.results.kept-trials.export")
 }
 
+/// The title a failed export of kept trials is said under.
+const KEPT_TRIALS_NOT_EXPORTED: &str = "Kept trials not exported";
+
 /// Write the trials `dataset`'s run kept for resume to a file the reader
 /// chooses, for another project to import.
 pub fn export_kept_trials(
@@ -62,7 +65,7 @@ pub fn take_exported_trials(ctx: &egui::Context, state: &mut ResultsParts<'_>) {
         Some(Ok(Some(saved))) => state
             .workbench
             .prompt(format!("Exported the kept trials to {}.", saved.name)),
-        Some(Err(error)) => state.workbench.prompt(error),
+        Some(Err(error)) => state.report_failure(KEPT_TRIALS_NOT_EXPORTED, error),
         // A cancelled save is a choice, and there is nothing to report.
         Some(Ok(None)) | None => {}
     }
@@ -118,7 +121,10 @@ pub fn write_run_note(
 
 /// Why the run cannot be released from its pin, if it cannot: the plan's
 /// regression checks compare against it.
-fn release_refusal(state: &ResultsParts<'_>, run: &SimulationRun) -> Option<&'static str> {
+pub(super) fn release_refusal(
+    state: &ResultsParts<'_>,
+    run: &SimulationRun,
+) -> Option<&'static str> {
     let plan = run.prepared_receipt()?.simulation_plan_id()?;
     let baseline = state
         .model
@@ -231,20 +237,82 @@ fn committed_field(
         .ctx()
         .data(|data| data.get_temp::<String>(id))
         .unwrap_or_else(|| current.to_owned());
-    let field = ui
-        .add(
+    let field = refusable_menu_field(ui, id, |ui| {
+        ui.add(
             egui::TextEdit::singleline(&mut draft)
                 .font(theme::field_sans())
                 .hint_text(hint)
-                .desired_width(220.0),
+                .desired_width(FIELD_WIDTH),
         )
-        .on_hover_text(hover);
+    })
+    .on_hover_text(hover);
     if field.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter)) {
         ui.ctx().data_mut(|data| data.remove::<String>(id));
         return Some(draft);
     }
     ui.ctx().data_mut(|data| data.insert_temp(id, draft));
     None
+}
+
+/// How wide a field on the run menu is.
+const FIELD_WIDTH: f32 = 220.0;
+
+/// A menu's field `id`, drawn by `field`: when what was typed in it was
+/// refused, framed as a refused value is, with why under it, until it is
+/// typed in again.
+pub(super) fn refusable_menu_field(
+    ui: &mut Ui,
+    id: egui::Id,
+    field: impl FnOnce(&mut Ui) -> egui::Response,
+) -> egui::Response {
+    let refused_id = id.with("refused");
+    let refused = ui.ctx().data(|data| data.get_temp::<String>(refused_id));
+    let t = crate::ui::tokens::Tokens::get(ui.ctx());
+    let response = ui
+        .scope(|ui| {
+            if refused.is_some() {
+                let stroke = egui::Stroke::new(1.0, t.color.err);
+                let widgets = &mut ui.visuals_mut().widgets;
+                widgets.inactive.bg_stroke = stroke;
+                widgets.hovered.bg_stroke = stroke;
+                widgets.active.bg_stroke = stroke;
+                ui.visuals_mut().selection.stroke = stroke;
+            }
+            field(ui)
+        })
+        .inner;
+    if let Some(reason) = &refused {
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new(reason)
+                    .font(theme::sans(
+                        crate::ui::tokens::FS_0,
+                        theme::FontWeight::Regular,
+                    ))
+                    .color(t.color.err),
+            )
+            .wrap(),
+        );
+    }
+    if response.changed() {
+        ui.ctx().data_mut(|data| data.remove::<String>(refused_id));
+    }
+    response
+}
+
+/// Keep `draft` in the menu field `id` with `reason` under it, the menu
+/// open, when what was typed there was refused.
+pub(super) fn refuse_field(ui: &Ui, id: egui::Id, draft: String, reason: String) {
+    ui.ctx().data_mut(|data| {
+        data.insert_temp(id, draft);
+        data.insert_temp(id.with("refused"), reason);
+    });
+}
+
+/// Forget that what was typed in the menu field `id` was refused.
+pub(super) fn forget_refusal(ui: &Ui, id: egui::Id) {
+    ui.ctx()
+        .data_mut(|data| data.remove::<String>(id.with("refused")));
 }
 
 /// The run operations on a run row's menu, above the details and the log.
@@ -315,11 +383,13 @@ pub fn run_menu(ui: &mut Ui, state: &mut ResultsParts<'_>, dataset: DatasetId) {
         "Name",
         "Rename: type a name and press Enter",
     ) {
-        said = Some(match rename_run(state, dataset, &draft) {
-            Ok(()) => format!("Renamed {name} to {}.", draft.trim()),
-            Err(error) => error,
-        });
-        ui.close();
+        match rename_run(state, dataset, &draft) {
+            Ok(()) => {
+                said = Some(format!("Renamed {name} to {}.", draft.trim()));
+                ui.close();
+            }
+            Err(error) => refuse_field(ui, field, draft, error),
+        }
     }
     let field = ui.id().with(("workbench.results.run-note", dataset));
     if let Some(draft) = committed_field(
@@ -329,12 +399,17 @@ pub fn run_menu(ui: &mut Ui, state: &mut ResultsParts<'_>, dataset: DatasetId) {
         "Note",
         "Note: type a note and press Enter; an empty note removes it",
     ) {
-        said = Some(match write_run_note(state, dataset, &draft) {
-            Ok(()) if draft.trim().is_empty() => format!("Removed the note on {name}."),
-            Ok(()) => format!("Noted {name}."),
-            Err(error) => error,
-        });
-        ui.close();
+        match write_run_note(state, dataset, &draft) {
+            Ok(()) => {
+                said = Some(if draft.trim().is_empty() {
+                    format!("Removed the note on {name}.")
+                } else {
+                    format!("Noted {name}.")
+                });
+                ui.close();
+            }
+            Err(error) => refuse_field(ui, field, draft, error),
+        }
     }
     if item(ui, if pinned { "Unpin" } else { "Pin" }, release) {
         said = Some(match set_run_pinned(state, dataset, !pinned) {
@@ -345,7 +420,9 @@ pub fn run_menu(ui: &mut Ui, state: &mut ResultsParts<'_>, dataset: DatasetId) {
         ui.close();
     }
     if kept_trials && item(ui, "Export kept trials\u{2026}", None) {
-        said = export_kept_trials(ui.ctx(), state, dataset).err();
+        if let Err(error) = export_kept_trials(ui.ctx(), state, dataset) {
+            state.report_failure(KEPT_TRIALS_NOT_EXPORTED, error);
+        }
         ui.close();
     }
     ui.separator();
