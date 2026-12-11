@@ -64,7 +64,17 @@ impl HoverCard {
     /// severity colour: a name the deck has not bound yet is an ordinary
     /// state of a document being written.
     pub(super) fn ui(&self, ui: &mut Ui) {
-        ui.set_max_width(CARD_WIDTH);
+        self.ui_within(ui, CARD_WIDTH);
+    }
+
+    /// [`Self::ui`], a sentence saying why there is no answer laid out on
+    /// one line where `room` holds it, so it does not break before its last
+    /// word as a card of a value's width would break it.
+    fn ui_within(&self, ui: &mut Ui, room: f32) {
+        ui.set_max_width(match self {
+            Self::Said(_) => room.clamp(CARD_WIDTH, SAID_WIDTH),
+            _ => CARD_WIDTH,
+        });
         match self {
             Self::Value(hover) => {
                 ui.horizontal(|ui| {
@@ -261,7 +271,12 @@ pub(super) fn show(
     let line_bottom = below_line.y - CARET_ANCHOR_GAP;
     let height = ctx.data(|data| data.get_temp::<f32>(id.with("height")));
     let above = height.is_none_or(|height| line_top - CARD_GAP - height >= view.top());
-    let x = below_line.x.min(view.right() - CARD_WIDTH).max(view.left());
+    // The card's width as it was last drawn, so a wide one keeps inside the
+    // editor at its right edge too.
+    let width = ctx
+        .data(|data| data.get_temp::<f32>(id.with("width")))
+        .unwrap_or(CARD_WIDTH);
+    let x = below_line.x.min(view.right() - width).max(view.left());
     let (pivot, y) = if above {
         (egui::Align2::LEFT_BOTTOM, line_top - CARD_GAP)
     } else {
@@ -272,10 +287,13 @@ pub(super) fn show(
         .pivot(pivot)
         .fixed_pos(egui::pos2(x, y))
         .show(ctx, |ui| {
-            egui::Frame::popup(ui.style()).show(ui, |ui| open.card.ui(ui));
+            egui::Frame::popup(ui.style()).show(ui, |ui| open.card.ui_within(ui, view.width()));
         });
-    let height = shown.response.rect.height();
-    ctx.data_mut(|data| data.insert_temp(id.with("height"), height));
+    let (width, height) = (shown.response.rect.width(), shown.response.rect.height());
+    ctx.data_mut(|data| {
+        data.insert_temp(id.with("height"), height);
+        data.insert_temp(id.with("width"), width);
+    });
 }
 
 /// Whether a word character stands just before character `caret` of
@@ -293,3 +311,6 @@ const CARET_ANCHOR_GAP: f32 = 4.0;
 const CARD_GAP: f32 = 2.0;
 /// The card's widest, which keeps it inside the editor at its right edge.
 const CARD_WIDTH: f32 = 360.0;
+/// The widest a card saying why there is no answer grows, where the editor
+/// has the room: wide enough for any of those sentences on one line.
+const SAID_WIDTH: f32 = 600.0;
