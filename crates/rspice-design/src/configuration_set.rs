@@ -26,22 +26,20 @@ use rspice_vocabulary::hierarchy_path::{
     HierarchyPathError, InstancePath, InstancePathPattern, PatternSegment,
 };
 
-pub const CONFIGURATION_SET_CATALOG_SCHEMA_VERSION: u16 = 2;
+pub const CONFIGURATION_SET_CATALOG_SCHEMA_VERSION: u16 = 3;
 
 // The hierarchy-audit receipts in `rspice-design-model` name this identity, so
 // it is defined there and re-exported from the module that owns configuration
 // sets.
 pub use rspice_design_model::ConfigurationSetId;
 
-/// Exact-path view and model override inside a configuration's expanded DUT
-/// hierarchy.
+/// Exact-path view override inside a configuration's expanded DUT hierarchy.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ConfigurationSetOverride {
     pub instance_path: String,
     pub executable_views: Vec<String>,
     pub stop_view: Option<String>,
-    pub model_section: Option<String>,
     #[serde(default = "default_configuration_platforms")]
     pub eligible_platforms: Vec<ConfigurationPlatform>,
     /// The cell that runs in the instance's place; `None` runs the cell it
@@ -969,10 +967,6 @@ fn normalize_definition(mut definition: ConfigurationSetDefinition) -> Configura
             .stop_view
             .take()
             .map(|view| view.trim().to_ascii_lowercase());
-        scoped.model_section = scoped
-            .model_section
-            .take()
-            .map(|section| section.trim().to_owned());
         scoped.eligible_platforms.sort();
         scoped.eligible_platforms.dedup();
         normalize_target(&mut scoped.target);
@@ -1138,7 +1132,7 @@ fn validate_definition(
         }
         patterns.push(pattern);
         // An override that names no views leaves them to what it would
-        // otherwise inherit; its model section and platforms still apply.
+        // otherwise inherit; its platforms still apply.
         validate_view_policy(
             "configuration.override.executable-views",
             &scoped.executable_views,
@@ -1151,10 +1145,6 @@ fn validate_definition(
                 stop_view,
                 &scoped.executable_views,
             )?;
-        }
-        if let Some(model_section) = scoped.model_section.as_deref() {
-            validate_text("configuration.override.model-section", model_section)?;
-            validate_model_section_identifier(model_section)?;
         }
         if scoped.eligible_platforms.is_empty() {
             return Err(ConfigurationSetError::NoEligiblePlatforms(
@@ -1251,23 +1241,6 @@ fn validate_text(field: &'static str, value: &str) -> Result<(), ConfigurationSe
         return Err(ConfigurationSetError::InvalidText { field });
     }
     Ok(())
-}
-
-fn validate_model_section_identifier(section: &str) -> Result<(), ConfigurationSetError> {
-    let mut characters = section.chars();
-    let valid_start = characters
-        .next()
-        .is_some_and(|character| character.is_ascii_alphabetic() || character == '_');
-    let valid_tail = characters.all(|character| {
-        character.is_ascii_alphanumeric() || matches!(character, '_' | '.' | '$' | '-')
-    });
-    if valid_start && valid_tail {
-        Ok(())
-    } else {
-        Err(ConfigurationSetError::InvalidModelSection(
-            section.to_owned(),
-        ))
-    }
 }
 
 /// Read a stored path in the canonical grammar.
@@ -1573,8 +1546,6 @@ pub enum ConfigurationSetError {
     DuplicateCellBinding { library: String, cell: String },
     #[error("cell bindings must be stored in canonical case-insensitive library/cell order")]
     UnsortedCellBindings,
-    #[error("model section {0:?} is not a valid SPICE library-section identifier")]
-    InvalidModelSection(String),
     #[error("configuration-set digest serialization failed: {0}")]
     Serialization(String),
 }
@@ -1603,7 +1574,6 @@ mod tests {
                 instance_path: "/XAFE/XADC".to_owned(),
                 executable_views: vec!["spice".to_owned()],
                 stop_view: Some("spice".to_owned()),
-                model_section: Some("tt".to_owned()),
                 eligible_platforms: all_configuration_platforms(),
                 target: None,
             }],
@@ -1888,7 +1858,6 @@ mod tests {
                 instance_path: "/*".to_owned(),
                 executable_views: vec!["schematic".to_owned()],
                 stop_view: None,
-                model_section: None,
                 eligible_platforms: all_configuration_platforms(),
                 target: None,
             },
@@ -1896,7 +1865,6 @@ mod tests {
                 instance_path: "/XAFE".to_owned(),
                 executable_views: vec!["spice".to_owned()],
                 stop_view: Some("spice".to_owned()),
-                model_section: None,
                 eligible_platforms: all_configuration_platforms(),
                 target: None,
             },
@@ -1912,7 +1880,6 @@ mod tests {
                 instance_path: "/*/X1".to_owned(),
                 executable_views: vec!["schematic".to_owned()],
                 stop_view: None,
-                model_section: None,
                 eligible_platforms: all_configuration_platforms(),
                 target: None,
             },
@@ -1920,7 +1887,6 @@ mod tests {
                 instance_path: "/XAFE/*".to_owned(),
                 executable_views: vec!["spice".to_owned()],
                 stop_view: Some("spice".to_owned()),
-                model_section: None,
                 eligible_platforms: all_configuration_platforms(),
                 target: None,
             },
@@ -2034,7 +2000,6 @@ mod tests {
             instance_path: instance_path.to_owned(),
             executable_views: vec!["spice".to_owned()],
             stop_view: Some("spice".to_owned()),
-            model_section: None,
             eligible_platforms: all_configuration_platforms(),
             target: None,
         }

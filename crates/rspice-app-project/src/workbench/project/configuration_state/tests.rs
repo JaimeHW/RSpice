@@ -142,7 +142,6 @@ fn view_to_use_puts_a_view_first_and_inherited_keeps_the_rest_of_the_binding() {
         instance_path: "/*".to_owned(),
         executable_views: vec!["spice".to_owned()],
         stop_view: Some("spice".to_owned()),
-        model_section: None,
         eligible_platforms: vec![crate::state::ConfigurationPlatform::Desktop],
         target: None,
     });
@@ -161,7 +160,7 @@ fn view_to_use_puts_a_view_first_and_inherited_keeps_the_rest_of_the_binding() {
     assert!(!is_pattern(exact));
 
     // Picking a view puts it first and keeps the others as fallbacks.
-    definition.overrides[1].model_section = Some("tt".to_owned());
+    definition.overrides[1].eligible_platforms = vec![crate::state::ConfigurationPlatform::Desktop];
     set_instance_view(&mut definition, "/X1", Some("schematic"));
     assert_eq!(
         instance_binding(&definition, "/X1")
@@ -173,22 +172,25 @@ fn view_to_use_puts_a_view_first_and_inherited_keeps_the_rest_of_the_binding() {
     let exact = instance_binding(&definition, "/X1").unwrap();
     assert_eq!(exact.executable_views, ["extracted", "schematic"]);
     assert_eq!(
-        exact.model_section.as_deref(),
-        Some("tt"),
+        exact.eligible_platforms,
+        [crate::state::ConfigurationPlatform::Desktop],
         "a change of view keeps the binding's other properties"
     );
 
-    // Inherited stops naming views; the model section stays bound.
+    // Inherited stops naming views; the platform restriction stays bound.
     set_instance_view(&mut definition, "/X1", None);
     let exact = instance_binding(&definition, "/X1").unwrap();
     assert!(exact.executable_views.is_empty());
-    assert_eq!(exact.model_section.as_deref(), Some("tt"));
+    assert_eq!(
+        exact.eligible_platforms,
+        [crate::state::ConfigurationPlatform::Desktop]
+    );
     // A binding left setting nothing is no binding.
     apply_binding_change(
         &mut definition,
         "/X1",
         &[],
-        BindingChange::ModelSection(None),
+        BindingChange::OnlyOn(crate::state::ConfigurationPlatform::ALL.to_vec()),
     );
     assert!(instance_binding(&definition, "/X1").is_none());
     assert_eq!(definition.overrides.len(), 1, "the pattern binding stays");
@@ -223,14 +225,14 @@ fn an_instance_inherits_in_the_order_the_resolver_binds() {
         &mut definition,
         "/X1",
         &[],
-        BindingChange::ModelSection(Some("tt".to_owned())),
+        BindingChange::OnlyOn(vec![crate::state::ConfigurationPlatform::Desktop]),
     );
     assert_eq!(
         instance_binding(&definition, "/X1")
             .unwrap()
             .executable_views,
         Vec::<String>::new(),
-        "a model section set alone copies no view list"
+        "a platform restriction set alone copies no view list"
     );
     assert_eq!(
         inherited_views(&definition, "/X1", amp).0,
@@ -242,7 +244,6 @@ fn an_instance_inherits_in_the_order_the_resolver_binds() {
             instance_path: "/*".to_owned(),
             executable_views: vec!["spice".to_owned()],
             stop_view: None,
-            model_section: None,
             eligible_platforms: crate::state::ConfigurationPlatform::ALL.to_vec(),
             target: None,
         },
@@ -268,7 +269,6 @@ fn the_tree_puts_children_under_their_parents_and_opens_an_instance_at_a_time() 
         purpose: String::new(),
         view_search_order: vec!["schematic".to_owned()],
         stop_view: None,
-        model_section: String::new(),
         status: HierarchyBindingStatus::Resolved,
         rule: HierarchyBindingRule::ViewList,
         instance_count: paths.len(),
@@ -378,13 +378,13 @@ fn view_to_use_on_a_cell_writes_a_cell_binding_and_inherited_removes_it() {
     assert_eq!(binding.executable_views, ["spice", "schematic"]);
     assert_eq!(binding.stop_view.as_deref(), Some("spice"));
 
-    // Model sections and platforms belong to instance bindings.
+    // Platforms belong to instance bindings.
     apply_cell_binding_change(
         &mut definition,
         "vendor",
         "filter",
         &[],
-        BindingChange::ModelSection(Some("tt".to_owned())),
+        BindingChange::OnlyOn(vec![crate::state::ConfigurationPlatform::Desktop]),
     );
     assert_eq!(definition.cell_bindings.len(), 1);
 

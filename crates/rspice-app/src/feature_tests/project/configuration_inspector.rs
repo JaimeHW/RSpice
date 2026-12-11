@@ -4,9 +4,8 @@
 use crate::workbench::RSpiceApp;
 use crate::workbench::examples::hierarchy_reference;
 use rspice_app_project::workbench::docks::inspector::project::configuration::project_configuration;
-use rspice_app_project::workbench::project::configuration_state::{
-    ConfigurationRow, instance_binding,
-};
+use rspice_app_project::workbench::project::configuration_state::ConfigurationRow;
+use rspice_app_state::state::{ConfigurationPlatform, ConfigurationSetOverride};
 
 fn reference_app() -> RSpiceApp {
     let mut app = RSpiceApp::test_instance();
@@ -115,19 +114,46 @@ fn on_default_it_states_the_built_in_facts() {
     }
 }
 
-/// A model section is typed into a buffer; only Enter commits it, so the
-/// design is resolved again once, not once per keystroke.
+/// A pattern is typed into a buffer; only Enter commits it, so the design is
+/// resolved again once, not once per keystroke.
 #[test]
-fn typing_a_model_section_resolves_the_design_only_when_it_commits() {
+fn typing_a_pattern_resolves_the_design_only_when_it_commits() {
     let mut app = reference_app();
-    app.state.project.configuration.row = Some(ConfigurationRow::Instance("/X1".to_owned()));
+    let catalog = app.state.model.workspace.content.configuration_sets.clone();
+    let id = catalog.active_configuration_id().unwrap();
+    assert!(
+        app.state
+            .project
+            .configuration
+            .edit(&catalog, id, |definition| {
+                definition.overrides.push(ConfigurationSetOverride {
+                    instance_path: "/*".to_owned(),
+                    executable_views: vec!["schematic".to_owned()],
+                    stop_view: None,
+                    eligible_platforms: ConfigurationPlatform::ALL.to_vec(),
+                    target: None,
+                });
+            })
+    );
+    let patterns = |app: &RSpiceApp| {
+        app.state
+            .project
+            .configuration
+            .definition(&catalog, id)
+            .unwrap()
+            .overrides
+            .iter()
+            .map(|binding| binding.instance_path.clone())
+            .collect::<Vec<_>>()
+    };
+    app.state.project.configuration.row = Some(ConfigurationRow::Pattern("/*".to_owned()));
     resolve(&mut app);
     let builds = app.state.project.configuration.resolution_builds();
     let ctx = context();
     frame(&ctx, &mut app, Vec::new());
-    let field = egui::Id::new(("configuration-field", "instance-/X1-section"));
+    let field = egui::Id::new(("configuration-field", "pattern-/*"));
     ctx.memory_mut(|memory| memory.request_focus(field));
-    for keystroke in ["t", "t"] {
+    for keystroke in ["/", "X", "1"] {
         frame(
             &ctx,
             &mut app,
@@ -135,7 +161,6 @@ fn typing_a_model_section_resolves_the_design_only_when_it_commits() {
         );
         resolve(&mut app);
     }
-    let catalog = app.state.model.workspace.content.configuration_sets.clone();
     assert_eq!(
         app.state
             .project
@@ -143,9 +168,9 @@ fn typing_a_model_section_resolves_the_design_only_when_it_commits() {
             .field_edit
             .as_ref()
             .map(|edit| edit.text.as_str()),
-        Some("tt")
+        Some("/*/X1")
     );
-    assert!(!app.state.project.configuration.is_dirty(&catalog));
+    assert!(patterns(&app).contains(&"/*".to_owned()));
     assert_eq!(app.state.project.configuration.resolution_builds(), builds);
 
     frame(
@@ -160,16 +185,10 @@ fn typing_a_model_section_resolves_the_design_only_when_it_commits() {
         }],
     );
     resolve(&mut app);
-    let id = catalog.active_configuration_id().unwrap();
-    let definition = app
-        .state
-        .project
-        .configuration
-        .definition(&catalog, id)
-        .unwrap();
-    assert_eq!(
-        instance_binding(definition, "/X1").and_then(|binding| binding.model_section.as_deref()),
-        Some("tt")
+    assert!(
+        patterns(&app).contains(&"/*/X1".to_owned()),
+        "{:?}",
+        patterns(&app)
     );
     assert_eq!(
         app.state.project.configuration.resolution_builds(),

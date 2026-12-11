@@ -425,7 +425,6 @@ fn project_file_round_trips_configuration_execution_authority() {
                 instance_path: "/XDUT/*".to_owned(),
                 executable_views: vec!["spice".to_owned()],
                 stop_view: Some("spice".to_owned()),
-                model_section: Some("tt".to_owned()),
                 eligible_platforms: vec![crate::state::ConfigurationPlatform::Browser],
                 target: None,
             }],

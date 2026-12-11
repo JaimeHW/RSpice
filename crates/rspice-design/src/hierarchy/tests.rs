@@ -341,7 +341,6 @@ fn instance_binding(path: &str, list: &[&str], stop: Option<&str>) -> Configurat
         instance_path: path.to_owned(),
         executable_views: views(list),
         stop_view: stop.map(str::to_owned),
-        model_section: None,
         eligible_platforms: ConfigurationPlatform::ALL.to_vec(),
         target: None,
     }
@@ -555,8 +554,7 @@ fn rows_a_different_rule_chose_are_never_merged() {
 
 /// An instance binding that names no views inherits them, from a pattern
 /// binding, the cell binding or the global list, in that order, while its
-/// platforms and model section still apply: setting either never changes a
-/// view.
+/// platforms still apply: setting them never changes a view.
 #[test]
 fn an_instance_binding_without_views_inherits_them() {
     let desktop_only = |path: &str| {
@@ -587,23 +585,6 @@ fn an_instance_binding_without_views_inherits_them() {
     let patterned = row(&resolution, "/X2");
     assert_eq!(patterned.reference, CellViewRef::new("work", "amp", "slow"));
     assert_eq!(patterned.rule, HierarchyBindingRule::InstanceBinding);
-
-    // A model section set alone keeps the inherited view and still applies:
-    // here it asks for a source-backed view the inherited one is not.
-    let mut sectioned = instance_binding("/X1", &[], None);
-    sectioned.model_section = Some("ff".to_owned());
-    definition.overrides = vec![sectioned];
-    let resolution = resolve_bound(Some(definition.clone()));
-    let sectioned = row(&resolution, "/X1");
-    assert_eq!(sectioned.reference, CellViewRef::new("work", "amp", "fast"));
-    assert!(
-        sectioned
-            .diagnostic
-            .as_deref()
-            .is_some_and(|problem| problem.contains("model section 'ff' at /X1")),
-        "{:?}",
-        sectioned.diagnostic
-    );
 
     // A stop belongs to a view list, so a binding that names none has none.
     definition.overrides = vec![instance_binding("/X1", &[], Some("fast"))];

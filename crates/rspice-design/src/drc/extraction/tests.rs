@@ -824,7 +824,6 @@ fn a_rebound_occurrence_is_checked_with_what_it_instantiates() {
                 instance_path: "/X2/XA".to_owned(),
                 executable_views: vec!["schematic_v2".to_owned()],
                 stop_view: None,
-                model_section: None,
                 eligible_platforms: crate::configuration_set::ConfigurationPlatform::ALL.to_vec(),
                 target: None,
             }],

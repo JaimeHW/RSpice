@@ -901,7 +901,6 @@ fn configured_exact_paths_materialize_distinct_schematic_and_source_views() {
                 instance_path: "/X2".to_owned(),
                 executable_views: vec!["spice".to_owned()],
                 stop_view: Some("spice".to_owned()),
-                model_section: Some("tt".to_owned()),
                 eligible_platforms: vec![crate::state::ConfigurationPlatform::Desktop],
                 target: None,
             }],
@@ -921,7 +920,6 @@ fn configured_exact_paths_materialize_distinct_schematic_and_source_views() {
     let x2 = plan.binding(&instance_path("/X2")).expect("X2 binding");
     assert_eq!(x1.resolved_reference().view, "schematic");
     assert_eq!(x2.resolved_reference().view, "spice");
-    assert_eq!(x2.model_section(), Some("tt"));
     assert_eq!(
         master_name(plan, &instance_path("/X1")),
         Some("div"),
@@ -1073,7 +1071,6 @@ fn two_instances_with_different_descendant_bindings_emit_v2() {
                 instance_path: "/X2/X1".to_owned(),
                 executable_views: vec!["spice".to_owned()],
                 stop_view: Some("spice".to_owned()),
-                model_section: None,
                 eligible_platforms: vec![crate::state::ConfigurationPlatform::Desktop],
                 target: None,
             }],

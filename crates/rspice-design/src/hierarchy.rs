@@ -572,7 +572,6 @@ pub struct ResolvedHierarchyBinding {
     pub purpose: String,
     pub view_search_order: Vec<String>,
     pub stop_view: Option<String>,
-    pub model_section: String,
     pub status: HierarchyBindingStatus,
     pub instance_count: usize,
     /// The expanded occurrences this grouped binding stands for: their paths
@@ -993,18 +992,12 @@ impl<'a, D: HierarchyDocuments, F: HierarchySourceFiles> HierarchyResolver<'a, D
         let searched = target.as_ref().unwrap_or(&requested);
         let search_order =
             self.view_search_order(&requested, &requested.view, is_root, instance_path);
-        let configured_model_section = self.configured_model_section(instance_path);
         let instance = instance_path.segments().last().map_or("", String::as_str);
-        let (master, resolution_error) = match self.resolve_master(
-            instance,
-            searched,
-            placement,
-            &search_order,
-            configured_model_section.as_deref(),
-        ) {
-            Ok(master) => (master, None),
-            Err(error) => (None, Some(error)),
-        };
+        let (master, resolution_error) =
+            match self.resolve_master(instance, searched, placement, &search_order) {
+                Ok(master) => (master, None),
+                Err(error) => (None, Some(error)),
+            };
         // A placement refused only because its pins no longer match its
         // cell resolves once its pins are not compared: the cell is there,
         // and the refusal already says what to update.
@@ -1015,14 +1008,8 @@ impl<'a, D: HierarchyDocuments, F: HierarchySourceFiles> HierarchyResolver<'a, D
                 }
                 let mut unpinned = placed.clone();
                 unpinned.terminal_order.clear();
-                self.resolve_master(
-                    instance,
-                    searched,
-                    Some(&unpinned),
-                    &search_order,
-                    configured_model_section.as_deref(),
-                )
-                .is_ok_and(|master| master.is_some())
+                self.resolve_master(instance, searched, Some(&unpinned), &search_order)
+                    .is_ok_and(|master| master.is_some())
             });
         self.nodes[node].stale = stale;
         let resolved_reference = master
@@ -1146,12 +1133,10 @@ impl<'a, D: HierarchyDocuments, F: HierarchySourceFiles> HierarchyResolver<'a, D
                 "binding at {instance_path} declares Browser eligibility, but its filesystem-backed source is unavailable in this browser session"
             ));
         }
-        let model_section = configured_model_section.or_else(|| {
-            master
-                .as_ref()
-                .and_then(|master| master.materialized_binding.as_ref())
-                .and_then(|binding| binding.model_section.clone())
-        });
+        let model_section = master
+            .as_ref()
+            .and_then(|master| master.materialized_binding.as_ref())
+            .and_then(|binding| binding.model_section.clone());
         if let Some(section) = model_section.as_deref()
             && status.is_resolved()
             && master
@@ -1252,9 +1237,6 @@ impl<'a, D: HierarchyDocuments, F: HierarchySourceFiles> HierarchyResolver<'a, D
                 placed: target.as_ref().map(|_| requested.clone()),
             },
         );
-        if let Some(section) = model_section {
-            row.model_section = section;
-        }
         row.warnings = warnings;
         self.upsert(row, node);
         if status.is_resolved() {
@@ -1348,8 +1330,8 @@ impl<'a, D: HierarchyDocuments, F: HierarchySourceFiles> HierarchyResolver<'a, D
     }
 
     /// Resolve a compiled built-in placement: an XSPICE code model or a
-    /// functional part. Both are leaves the engine owns, so neither a view
-    /// search nor a model section can apply to them.
+    /// functional part. Both are leaves the engine owns, so no view search
+    /// applies to them.
     fn resolve_builtin_leaf(
         &mut self,
         node: usize,
@@ -1360,10 +1342,10 @@ impl<'a, D: HierarchyDocuments, F: HierarchySourceFiles> HierarchyResolver<'a, D
         is_root: bool,
     ) {
         let functional = binding.is_builtin_functional();
-        let (kind, purpose, view) = if functional {
-            ("functional part", "built-in functional part", "functional")
+        let (purpose, view) = if functional {
+            ("built-in functional part", "functional")
         } else {
-            ("XSPICE device", "built-in XSPICE code model", "xspice")
+            ("built-in XSPICE code model", "xspice")
         };
         let mut status = HierarchyBindingStatus::Resolved;
         let mut diagnostic = if functional {
@@ -1383,14 +1365,6 @@ impl<'a, D: HierarchyDocuments, F: HierarchySourceFiles> HierarchyResolver<'a, D
             diagnostic = Some(format!(
                 "binding at {instance_path} is not supported by this execution target ({})",
                 current_platform.label()
-            ));
-        }
-        if status.is_resolved()
-            && let Some(section) = self.configured_model_section(instance_path)
-        {
-            status = HierarchyBindingStatus::Unresolved;
-            diagnostic = Some(format!(
-                "model section '{section}' at {instance_path} cannot be applied to a compiled built-in {kind}"
             ));
         }
 
@@ -1420,7 +1394,6 @@ impl<'a, D: HierarchyDocuments, F: HierarchySourceFiles> HierarchyResolver<'a, D
         row.purpose = purpose.to_owned();
         row.view_search_order = vec![view.to_owned()];
         row.stop_view = Some(view.to_owned());
-        row.model_section.clear();
         self.upsert(row, node);
         if status.is_resolved() {
             self.nodes[node].resolved = true;
@@ -1451,14 +1424,6 @@ impl<'a, D: HierarchyDocuments, F: HierarchySourceFiles> HierarchyResolver<'a, D
                 current_platform.label()
             ));
         }
-        if status.is_resolved()
-            && let Some(section) = self.configured_model_section(instance_path)
-        {
-            status = HierarchyBindingStatus::Unresolved;
-            diagnostic = Some(format!(
-                "model section '{section}' at {instance_path} cannot be applied to a compiled generated Verilog-A device"
-            ));
-        }
         if status.is_resolved() {
             self.stage_binding(
                 node,
@@ -1484,7 +1449,6 @@ impl<'a, D: HierarchyDocuments, F: HierarchySourceFiles> HierarchyResolver<'a, D
         row.purpose = "compiled generated Verilog-A model".to_owned();
         row.view_search_order = vec!["veriloga-generated".to_owned()];
         row.stop_view = Some("veriloga-generated".to_owned());
-        row.model_section.clear();
         self.upsert(row, node);
         if status.is_resolved() {
             self.nodes[node].resolved = true;
@@ -1586,7 +1550,6 @@ impl<'a, D: HierarchyDocuments, F: HierarchySourceFiles> HierarchyResolver<'a, D
             })
         };
         ResolvedHierarchyBinding {
-            model_section: self.model_section(&reference, own, instance_path),
             rule: self.binding_rule(governed, instance_path),
             placed_ports: if is_root {
                 Vec::new()
@@ -1623,7 +1586,7 @@ impl<'a, D: HierarchyDocuments, F: HierarchySourceFiles> HierarchyResolver<'a, D
     /// chose it: the most specific override naming views, then a cell
     /// binding for its master's library and cell, then the configuration's
     /// global view list. An override that names no views inherits them, so
-    /// setting its model section or platforms never changes its view.
+    /// setting its platforms never changes its view.
     ///
     /// A binding that runs another cell chose the row even where it names no
     /// views of its own: the instance's own binding when it names one, else
@@ -1839,21 +1802,6 @@ impl<'a, D: HierarchyDocuments, F: HierarchySourceFiles> HierarchyResolver<'a, D
             .find(|stop| stop.eq_ignore_ascii_case(resolved_view))
     }
 
-    fn model_section(
-        &self,
-        reference: &CellViewRef,
-        binding: Option<&LibraryCellInstance>,
-        instance_path: &InstancePath,
-    ) -> String {
-        self.configured_model_section(instance_path)
-            .unwrap_or_else(|| hierarchy_model_section(self.context.libraries, reference, binding))
-    }
-
-    fn configured_model_section(&self, instance_path: &InstancePath) -> Option<String> {
-        self.configured_override(instance_path)
-            .and_then(|scoped| scoped.model_section.clone())
-    }
-
     fn configured_platform_eligible(
         &self,
         instance_path: &InstancePath,
@@ -1925,7 +1873,6 @@ impl<'a, D: HierarchyDocuments, F: HierarchySourceFiles> HierarchyResolver<'a, D
         requested: &CellViewRef,
         binding: Option<&LibraryCellInstance>,
         search_order: &[String],
-        configured_model_section: Option<&str>,
     ) -> Result<Option<(HierarchyMaster<'a>, Option<CellViewRef>)>, String> {
         let library = find_library(self.context.libraries, &requested.library);
         let cell = library.and_then(|library| find_cell(library, &requested.cell));
@@ -2025,7 +1972,7 @@ impl<'a, D: HierarchyDocuments, F: HierarchySourceFiles> HierarchyResolver<'a, D
                         candidate
                     ));
                 };
-                let mut materialized = materialize_authoritative_source_binding(
+                let materialized = materialize_authoritative_source_binding(
                     instance,
                     placed,
                     (
@@ -2037,9 +1984,6 @@ impl<'a, D: HierarchyDocuments, F: HierarchySourceFiles> HierarchyResolver<'a, D
                     self.context.project_sources,
                     self.context.libraries,
                 )?;
-                if let Some(section) = configured_model_section {
-                    materialized.model_section = Some(section.to_owned());
-                }
                 self.validate_source_binding(&materialized)?;
                 return Ok(Some((
                     HierarchyMaster {
@@ -2224,10 +2168,10 @@ impl<'a, D: HierarchyDocuments, F: HierarchySourceFiles> HierarchyResolver<'a, D
         // review row while its occurrences name every exact instance;
         // a recursive or unresolved occurrence then promotes the aggregate to
         // the most severe observed status. Configuration variants still split
-        // naturally through their ordered views, stop, model, and fallback
-        // fields below, and so do rows a different rule chose.
+        // naturally through their ordered views, stop, and fallback fields
+        // below, and so do rows a different rule chose.
         let key = format!(
-            "{}|{}|{}|{}|{}|{}|{:?}",
+            "{}|{}|{}|{}|{}|{:?}",
             row.reference.key().to_ascii_lowercase(),
             row.placed
                 .as_ref()
@@ -2238,7 +2182,6 @@ impl<'a, D: HierarchyDocuments, F: HierarchySourceFiles> HierarchyResolver<'a, D
                 .as_deref()
                 .unwrap_or_default()
                 .to_ascii_lowercase(),
-            row.model_section.to_ascii_lowercase(),
             row.used_review_fallback,
             row.rule,
         );

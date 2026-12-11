@@ -2,9 +2,9 @@
 
 use super::*;
 
-/// A catalog exactly as the release before cell bindings wrote it: one
-/// configuration and a lineage clone, compact JSON, digests as stored.
-const CATALOG_WITHOUT_CELL_BINDINGS: &str = r#"{"schema_version":2,"configurations":[{"id":"5a990559-0eac-45c2-927a-f0da01afd4ef","revision":1,"lineage":null,"semantic_digest":"62c96728dae3fa8deec885434afeabba7b0d5eec1be25fb5ccfb53b97409f51d","definition":{"name":"Release","root":{"library":"user","cell":"top_tb","view":"testbench"},"dut_path":"/XAFE","executable_view_policy":["schematic","spice"],"stop_views":["spice"],"unresolved_policy":"explicit-fallback-with-review","black_box_policy":"materialized-source-boundaries-only","overrides":[{"instance_path":"/XAFE/XADC","executable_views":["spice"],"stop_view":"spice","model_section":"tt","eligible_platforms":["desktop"]}],"model_profile":"project-run-set-sections","owner":"Analog design"}},{"id":"21fbc4d5-4a69-4407-b8a6-b0c1b3729083","revision":1,"lineage":{"source_id":"5a990559-0eac-45c2-927a-f0da01afd4ef","source_revision":1},"semantic_digest":"6f193767e830ba825206d3c9c8f9e50353453fc663707b2526a1c98c4610d54e","definition":{"name":"Post-layout","root":{"library":"user","cell":"top_tb","view":"testbench"},"dut_path":"/XAFE","executable_view_policy":["schematic","spice"],"stop_views":["spice"],"unresolved_policy":"explicit-fallback-with-review","black_box_policy":"materialized-source-boundaries-only","overrides":[{"instance_path":"/XAFE/XADC","executable_views":["spice"],"stop_view":"spice","model_section":"tt","eligible_platforms":["desktop"]}],"model_profile":"project-run-set-sections","owner":"Analog design"}}],"active_configuration_id":"5a990559-0eac-45c2-927a-f0da01afd4ef"}"#;
+/// A stored catalog with no cell binding: one configuration and a lineage
+/// clone, compact JSON, digests as stored.
+const CATALOG_WITHOUT_CELL_BINDINGS: &str = r#"{"schema_version":3,"configurations":[{"id":"5a990559-0eac-45c2-927a-f0da01afd4ef","revision":1,"lineage":null,"semantic_digest":"28600b93a01bb4d9eadc6ca633740a23d6b96fa6855e87a92b16dcaff3a56840","definition":{"name":"Release","root":{"library":"user","cell":"top_tb","view":"testbench"},"dut_path":"/XAFE","executable_view_policy":["schematic","spice"],"stop_views":["spice"],"unresolved_policy":"explicit-fallback-with-review","black_box_policy":"materialized-source-boundaries-only","overrides":[{"instance_path":"/XAFE/XADC","executable_views":["spice"],"stop_view":"spice","eligible_platforms":["desktop"]}],"model_profile":"project-run-set-sections","owner":"Analog design"}},{"id":"21fbc4d5-4a69-4407-b8a6-b0c1b3729083","revision":1,"lineage":{"source_id":"5a990559-0eac-45c2-927a-f0da01afd4ef","source_revision":1},"semantic_digest":"c3084b05b6e7e4d3285bbd794a0b492433b9b3a165b07ef3352cb8cefad7c790","definition":{"name":"Post-layout","root":{"library":"user","cell":"top_tb","view":"testbench"},"dut_path":"/XAFE","executable_view_policy":["schematic","spice"],"stop_views":["spice"],"unresolved_policy":"explicit-fallback-with-review","black_box_policy":"materialized-source-boundaries-only","overrides":[{"instance_path":"/XAFE/XADC","executable_views":["spice"],"stop_view":"spice","eligible_platforms":["desktop"]}],"model_profile":"project-run-set-sections","owner":"Analog design"}}],"active_configuration_id":"5a990559-0eac-45c2-927a-f0da01afd4ef"}"#;
 
 fn definition(name: &str) -> ConfigurationSetDefinition {
     ConfigurationSetDefinition {
@@ -39,7 +39,7 @@ fn with_bindings(bindings: Vec<ConfigurationCellBinding>) -> ConfigurationSetDef
 }
 
 #[test]
-fn a_catalog_written_before_cell_bindings_keeps_its_bytes_and_digests() {
+fn a_catalog_without_cell_bindings_keeps_its_bytes_and_digests() {
     let catalog: ConfigurationSetCatalog =
         serde_json::from_str(CATALOG_WITHOUT_CELL_BINDINGS).expect("the stored catalog loads");
     catalog.validate().expect("the stored catalog validates");

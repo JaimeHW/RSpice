@@ -264,7 +264,6 @@ fn pattern_bindings_are_rows_of_the_tree() {
                 instance_path: format!("/B{index}/*"),
                 executable_views: vec!["schematic".to_owned()],
                 stop_view: None,
-                model_section: None,
                 eligible_platforms: ConfigurationPlatform::ALL.to_vec(),
                 target: None,
             });
@@ -282,8 +281,7 @@ fn pattern_bindings_are_rows_of_the_tree() {
     assert_eq!(heads, 1, "the patterns and the tree share one head");
     let row = format!(
         "Instance: /B0/*, Cell: {dash}, Cell to use: {dash}, View found: {dash}, \
-         View to use: schematic, \
-         Bound by: Pattern binding, Model section: {dash}",
+         View to use: schematic, Bound by: Pattern binding",
         dash = '\u{2014}'
     );
     assert!(
@@ -319,7 +317,6 @@ fn copy_paste_and_remove_act_on_the_selected_rows() {
             .iter_mut()
             .find(|binding| binding.instance_path == "/X2")
             .expect("the reference binds X2");
-        binding.model_section = Some("tt".to_owned());
         binding.eligible_platforms = vec![ConfigurationPlatform::Desktop];
     });
     let output = settle(&ctx, &mut app, Vec::new());
@@ -333,7 +330,6 @@ fn copy_paste_and_remove_act_on_the_selected_rows() {
     let pasted = instance_binding(&definition, "/X1").expect("X1 has the pasted binding");
     let copied = instance_binding(&definition, "/X2").expect("X2 keeps its own");
     assert_eq!(pasted.executable_views, copied.executable_views);
-    assert_eq!(pasted.model_section.as_deref(), Some("tt"));
     assert_eq!(pasted.eligible_platforms, [ConfigurationPlatform::Desktop]);
 
     let output = settle(&ctx, &mut app, Vec::new());

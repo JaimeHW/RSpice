@@ -841,7 +841,6 @@ fn active_configuration_drives_exact_path_resolution_and_receipt_identity() {
                 instance_path: "/X2".to_owned(),
                 executable_views: vec!["spice".to_owned()],
                 stop_view: Some("spice".to_owned()),
-                model_section: Some("tt".to_owned()),
                 eligible_platforms: crate::state::ConfigurationPlatform::ALL.to_vec(),
                 target: None,
             }],
@@ -872,7 +871,6 @@ fn active_configuration_drives_exact_path_resolution_and_receipt_identity() {
         .find(|binding| binding.occurrences.paths() == ["/X2"])
         .expect("exact overridden instance row");
     assert_eq!(configured.view_search_order, ["spice"]);
-    assert_eq!(configured.model_section, "tt");
     assert_eq!(configured.status, HierarchyBindingStatus::Unresolved);
     assert!(resolution.bindings.iter().any(|binding| {
         binding.occurrences.paths().iter().any(|path| path == "/X1") && binding.status.is_resolved()
@@ -900,7 +898,6 @@ fn active_configuration_rejects_missing_dut_and_override_paths() {
                 instance_path: "/XOTHER".to_owned(),
                 executable_views: vec!["schematic".to_owned()],
                 stop_view: None,
-                model_section: None,
                 eligible_platforms: crate::state::ConfigurationPlatform::ALL.to_vec(),
                 target: None,
             }],

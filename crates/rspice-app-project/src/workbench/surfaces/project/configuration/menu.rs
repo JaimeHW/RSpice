@@ -443,7 +443,6 @@ fn copy(definition: &ConfigurationSetDefinition, row: &ConfigurationRow) -> Opti
     let from_override = |binding: &ConfigurationSetOverride| CopiedBinding {
         views: binding.executable_views.clone(),
         stop: binding.stop_view.clone(),
-        model_section: binding.model_section.clone(),
         platforms: Some(binding.eligible_platforms.clone()),
     };
     match row {
@@ -455,7 +454,6 @@ fn copy(definition: &ConfigurationSetDefinition, row: &ConfigurationRow) -> Opti
             cell_binding(definition, library, cell).map(|binding| CopiedBinding {
                 views: binding.executable_views.clone(),
                 stop: binding.stop_view.clone(),
-                model_section: None,
                 platforms: None,
             })
         }
@@ -471,7 +469,7 @@ fn takes(copied: &CopiedBinding, row: &ConfigurationRow) -> bool {
 }
 
 /// Give `row` the binding `copied` holds in place of its own: the views, the
-/// stop, and on an instance or a pattern the model section and platforms.
+/// stop, and on an instance or a pattern the platforms.
 fn paste(
     definition: &mut ConfigurationSetDefinition,
     row: &ConfigurationRow,
@@ -499,7 +497,6 @@ fn paste(
                 instance_path: path.to_string(),
                 executable_views: copied.views.clone(),
                 stop_view: copied.stop.clone(),
-                model_section: copied.model_section.clone(),
                 eligible_platforms: platforms,
                 target: existing.and_then(|index| definition.overrides[index].target.clone()),
             };
@@ -517,7 +514,6 @@ fn paste(
             }) {
                 binding.executable_views = copied.views.clone();
                 binding.stop_view = copied.stop.clone();
-                binding.model_section = copied.model_section.clone();
                 binding.eligible_platforms = platforms;
             }
         }

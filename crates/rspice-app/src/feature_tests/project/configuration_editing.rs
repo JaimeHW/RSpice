@@ -22,7 +22,8 @@ use rspice_app_project::workbench::project::configuration_state::{
 };
 use rspice_app_project::workbench::project::workspace_state::ProjectPage;
 use rspice_app_state::state::{
-    ConfigurationCellBinding, ConfigurationPlatform, ConfigurationSetDefinition, ConfigurationSetId,
+    ConfigurationCellBinding, ConfigurationPlatform, ConfigurationSetDefinition,
+    ConfigurationSetId, ConfigurationSetOverride,
 };
 use rspice_app_state::workbench::workspace::Workspace;
 use rspice_app_workbench::workbench::framework::command_registry::ids;
@@ -356,9 +357,9 @@ fn inheriting_the_view_list_keeps_the_rest_of_the_binding() {
     assert_eq!(binding.eligible_platforms, [ConfigurationPlatform::Desktop]);
 }
 
-/// A model section the configuration cannot store is refused in its field,
-/// which keeps what was typed and says why; the draft and the tables stay.
-/// The global view list offers no Remove on its last view.
+/// A pattern the configuration cannot store is refused in its field, which
+/// keeps what was typed and says why; the draft and the tables stay. The
+/// global view list offers no Remove on its last view.
 #[test]
 fn an_invalid_entry_is_refused_at_its_field_and_the_tables_stay() {
     let ctx = offscreen();
@@ -371,12 +372,29 @@ fn an_invalid_entry_is_refused_at_its_field_and_the_tables_stay() {
             .any(|node| node.label == "Remove schematic from View list"),
         "the global view list's only view cannot be removed"
     );
-    select_row(&mut app, ConfigurationRow::Instance("/X1".to_owned()));
+    edit(&mut app, |definition| {
+        definition.overrides.push(ConfigurationSetOverride {
+            instance_path: "/*".to_owned(),
+            executable_views: vec!["schematic".to_owned()],
+            stop_view: None,
+            eligible_platforms: ConfigurationPlatform::ALL.to_vec(),
+            target: None,
+        });
+    });
+    let catalog = app.state.model.workspace.content.configuration_sets.clone();
+    let id = catalog.active_configuration_id().unwrap();
+    let drafted = app
+        .state
+        .project
+        .configuration
+        .definition(&catalog, id)
+        .cloned();
+    select_row(&mut app, ConfigurationRow::Pattern("/*".to_owned()));
     settle(&ctx, &mut app, Vec::new());
-    let field = egui::Id::new(("configuration-field", "instance-/X1-section"));
+    let field = egui::Id::new(("configuration-field", "pattern-/*"));
     ctx.memory_mut(|memory| memory.request_focus(field));
     app_frame(&ctx, &mut app, Vec::new());
-    app_frame(&ctx, &mut app, vec![egui::Event::Text("t t".to_owned())]);
+    app_frame(&ctx, &mut app, vec![egui::Event::Text("/X 1".to_owned())]);
     let output = settle(
         &ctx,
         &mut app,
@@ -388,10 +406,14 @@ fn an_invalid_entry_is_refused_at_its_field_and_the_tables_stay() {
             modifiers: Modifiers::NONE,
         }],
     );
-    let catalog = app.state.model.workspace.content.configuration_sets.clone();
-    assert!(
-        !app.state.project.configuration.is_dirty(&catalog),
-        "the refused section reached the draft"
+    assert_eq!(
+        app.state
+            .project
+            .configuration
+            .definition(&catalog, id)
+            .cloned(),
+        drafted,
+        "the refused pattern reached the draft"
     );
     let held = app
         .state
@@ -400,7 +422,7 @@ fn an_invalid_entry_is_refused_at_its_field_and_the_tables_stay() {
         .field_edit
         .clone()
         .expect("the field keeps what was typed");
-    assert_eq!(held.text, "t t");
+    assert_eq!(held.text, "/*/X 1");
     let refusal = held.refusal.expect("the field says why");
     assert!(
         nodes(&output)
@@ -410,8 +432,7 @@ fn an_invalid_entry_is_refused_at_its_field_and_the_tables_stay() {
     );
     assert!(says(
         &output,
-        "Table columns: Instance, Cell, Cell to use, View found, View to use, Bound by, \
-         Model section"
+        "Table columns: Instance, Cell, Cell to use, View found, View to use, Bound by"
     ));
 }
 

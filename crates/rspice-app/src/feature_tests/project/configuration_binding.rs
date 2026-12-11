@@ -64,7 +64,6 @@ fn bound_xf1(app: &mut RSpiceApp) {
         instance_path: "/XF1".to_owned(),
         executable_views: vec!["schematic".to_owned()],
         stop_view: None,
-        model_section: None,
         eligible_platforms: ConfigurationPlatform::ALL.to_vec(),
         target: Some(rspice_design::configuration_set::BindingTarget::new(
             "vendor", "filter",

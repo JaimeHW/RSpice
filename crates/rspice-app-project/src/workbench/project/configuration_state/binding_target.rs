@@ -257,7 +257,6 @@ fn bind_row_to_cell(
                         instance_path: parsed.to_string(),
                         executable_views: Vec::new(),
                         stop_view: None,
-                        model_section: None,
                         eligible_platforms: ConfigurationPlatform::ALL.to_vec(),
                         target: None,
                     });

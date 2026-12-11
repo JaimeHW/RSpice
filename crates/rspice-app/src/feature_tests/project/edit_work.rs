@@ -351,7 +351,6 @@ fn a_design_that_does_not_resolve_is_projected_at_the_drop_not_on_each_move() {
                 instance_path: "/XMISSING".to_owned(),
                 executable_views: vec!["schematic".to_owned()],
                 stop_view: None,
-                model_section: None,
                 eligible_platforms: vec![ConfigurationPlatform::Desktop],
                 target: None,
             }],

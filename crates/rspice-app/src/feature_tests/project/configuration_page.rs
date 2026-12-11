@@ -320,7 +320,7 @@ fn the_instances_tree_states_what_every_instance_resolved_to() {
     ] {
         let row = format!(
             "Instance: {name}, Cell: {cell}, Cell to use: Inherited, View found: schematic, \
-             View to use: {to_use}, Bound by: {rule}, Model section: "
+             View to use: {to_use}, Bound by: {rule}"
         );
         assert!(
             shown.announced.iter().any(|label| label.starts_with(&row)),
@@ -328,10 +328,9 @@ fn the_instances_tree_states_what_every_instance_resolved_to() {
             shown.announced
         );
     }
-    assert!(shown.says(
-        "Table columns: Instance, Cell, Cell to use, View found, View to use, Bound by, \
-         Model section"
-    ));
+    assert!(
+        shown.says("Table columns: Instance, Cell, Cell to use, View found, View to use, Bound by")
+    );
 
     let collapsed = app.state.project.configuration.visible_instances().len();
     app.state.project.configuration.toggle_collapsed("/");

@@ -80,12 +80,11 @@ pub struct FieldEdit {
 pub(crate) enum BindingChange {
     Views(crate::ui::widgets::OrderedChipsEdit),
     Stop(Option<String>),
-    ModelSection(Option<String>),
     OnlyOn(Vec<ConfigurationPlatform>),
     /// A pattern binding's pattern.
     Path(String),
-    /// Stop naming views, so they are inherited again; the binding's model
-    /// section and platforms stay.
+    /// Stop naming views, so they are inherited again; the binding's
+    /// platforms stay.
     Inherit,
     Remove,
 }
@@ -115,7 +114,6 @@ pub enum ConfigurationRow {
 pub(crate) struct CopiedBinding {
     pub(crate) views: Vec<String>,
     pub(crate) stop: Option<String>,
-    pub(crate) model_section: Option<String>,
     /// The platforms an instance or pattern binding is limited to; `None`
     /// for a cell binding, which holds none.
     pub(crate) platforms: Option<Vec<ConfigurationPlatform>>,
@@ -626,7 +624,6 @@ pub(crate) struct PatternRow {
     pub(crate) pattern: String,
     /// Its views in the order they are tried, or Inherited.
     pub(crate) views: String,
-    pub(crate) model_section: Option<String>,
     /// The one platform it is limited to, if it is.
     pub(crate) only_on: Option<&'static str>,
     pub(crate) key: u64,
@@ -1033,7 +1030,6 @@ impl ConfigurationTables {
                 } else {
                     binding.executable_views.join(", then ")
                 },
-                model_section: binding.model_section.clone(),
                 only_on: Some(only_on_label(&binding.eligible_platforms))
                     .filter(|only_on| *only_on != ONLY_ON[0]),
                 key: pattern_key(&binding.instance_path),
@@ -1309,8 +1305,8 @@ pub(crate) fn cell_binding<'a>(
 
 /// Apply `change` to the cell binding for `library`/`cell`. A cell with no
 /// binding gets one, starting from `inherited`; Remove returns every
-/// instance of it to the view list. Model sections and platforms belong to
-/// instance bindings, so those changes leave a cell binding alone.
+/// instance of it to the view list. Platforms belong to instance bindings,
+/// so that change leaves a cell binding alone.
 pub(crate) fn apply_cell_binding_change(
     definition: &mut ConfigurationSetDefinition,
     library: &str,
@@ -1363,7 +1359,7 @@ pub(crate) fn apply_cell_binding_change(
             definition.cell_bindings.remove(index);
             return;
         }
-        BindingChange::ModelSection(_) | BindingChange::OnlyOn(_) | BindingChange::Path(_) => {}
+        BindingChange::OnlyOn(_) | BindingChange::Path(_) => {}
     }
     // A cell binding holds its views and the cell it binds to: with neither
     // it is none.
@@ -1438,8 +1434,8 @@ pub(crate) fn is_pattern(binding: &ConfigurationSetOverride) -> bool {
 
 /// Make `view` the first view `path`'s own binding tries, keeping the rest
 /// of its list behind it, or with `None` stop the binding naming views so
-/// `path` inherits them again. A binding's model section and platforms
-/// survive either; a new binding runs on every platform.
+/// `path` inherits them again. A binding's platforms survive either; a new
+/// binding runs on every platform.
 pub fn set_instance_view(
     definition: &mut ConfigurationSetDefinition,
     path: &str,
@@ -1464,7 +1460,6 @@ pub fn set_instance_view(
             instance_path: parsed.to_string(),
             executable_views: vec![view.to_owned()],
             stop_view: None,
-            model_section: None,
             eligible_platforms: ConfigurationPlatform::ALL.to_vec(),
             target: None,
         }),
@@ -1484,8 +1479,8 @@ pub(crate) fn view_list_label(views: &[String]) -> String {
 }
 
 /// Apply `change` to the binding stored under `path`. A binding names views
-/// only once its view list or stop is edited: a model section or platform set
-/// alone leaves the views inherited. Editing the views of a binding that
+/// only once its view list or stop is edited: a platform set alone leaves the
+/// views inherited. Editing the views of a binding that
 /// inherits them starts from `inherited`, the list it inherits, so the edit
 /// changes only what the reader changed. An instance's own binding that ends
 /// up setting nothing is removed.
@@ -1516,7 +1511,6 @@ pub(crate) fn apply_binding_change(
                     .map_or_else(|| path.to_owned(), |exact| exact.to_string()),
                 executable_views: Vec::new(),
                 stop_view: None,
-                model_section: None,
                 eligible_platforms: ConfigurationPlatform::ALL.to_vec(),
                 target: None,
             });
@@ -1539,11 +1533,6 @@ pub(crate) fn apply_binding_change(
                 .filter(|stop| views.iter().any(|view| view.eq_ignore_ascii_case(stop)));
         }
         BindingChange::Stop(stop) => binding.stop_view = stop,
-        BindingChange::ModelSection(section) => {
-            binding.model_section = section
-                .map(|section| section.trim().to_owned())
-                .filter(|section| !section.is_empty());
-        }
         BindingChange::OnlyOn(platforms) => binding.eligible_platforms = platforms,
         BindingChange::Path(pattern) => binding.instance_path = pattern.trim().to_owned(),
         BindingChange::Inherit => {
@@ -1560,12 +1549,11 @@ pub(crate) fn apply_binding_change(
     }
 }
 
-/// Whether a binding names no views, no other cell, no model section and no
-/// platform restriction: it binds as if it were not there.
+/// Whether a binding names no views, no other cell and no platform
+/// restriction: it binds as if it were not there.
 fn sets_nothing(binding: &ConfigurationSetOverride) -> bool {
     binding.executable_views.is_empty()
         && binding.target.is_none()
-        && binding.model_section.is_none()
         && ConfigurationPlatform::ALL
             .iter()
             .all(|platform| binding.eligible_platforms.contains(platform))
@@ -1767,7 +1755,6 @@ pub(crate) fn plain_refusal(error: &ConfigurationSetError) -> String {
             "configuration.override.path" => "An instance binding's path",
             "configuration.override.executable-views" => "An instance binding's view list",
             "configuration.override.stop-view" => "An instance binding's stop view",
-            "configuration.override.model-section" => "Model section",
             "configuration.cell-binding.library" => "A cell binding's library",
             "configuration.cell-binding.cell" => "A cell binding's cell",
             "configuration.cell-binding.executable-views" => "A cell binding's view list",
@@ -1833,9 +1820,6 @@ pub(crate) fn plain_refusal(error: &ConfigurationSetError) -> String {
         ConfigurationSetError::PatternBindingTarget(pattern) => format!(
             "{pattern} names instances of many cells, so it cannot bind them to one cell. Bind each instance, or the cell."
         ),
-        ConfigurationSetError::InvalidModelSection(section) => {
-            format!("{section} is not a model section name.")
-        }
         ConfigurationSetError::DuplicateCellBinding { library, cell } => {
             format!("{library}/{cell} has two cell bindings. Remove one.")
         }

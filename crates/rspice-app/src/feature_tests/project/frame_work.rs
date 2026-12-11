@@ -139,7 +139,6 @@ fn large_project(label: &str, components: usize) -> (RSpiceApp, PathBuf) {
                 .to_string(),
             executable_views: vec!["schematic".to_owned()],
             stop_view: None,
-            model_section: None,
             eligible_platforms: vec![ConfigurationPlatform::Desktop],
             target: None,
         })

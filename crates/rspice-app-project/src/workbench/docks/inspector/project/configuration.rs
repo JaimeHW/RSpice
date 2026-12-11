@@ -69,7 +69,6 @@ pub fn project_configuration(ui: &mut Ui, page: &mut ConfigurationPageState, mod
             resolution.as_deref(),
             &path,
             editable,
-            &mut fields,
         ),
         Some(ConfigurationRow::Cell { library, cell }) => cell_facts(
             ui,
@@ -227,7 +226,6 @@ fn instance(
     resolution: Option<&ConfigurationResolution>,
     path: &str,
     editable: bool,
-    fields: &mut Fields,
 ) -> Option<InspectorAction> {
     let resolved = resolution.and_then(|resolution| {
         let row = resolution.instance(path)?;
@@ -306,9 +304,6 @@ fn instance(
         ),
         None => (inherited.clone(), inherited_stop),
     };
-    let section = exact
-        .and_then(|binding| binding.model_section.clone())
-        .unwrap_or_default();
     let platforms = exact.map_or(ConfigurationPlatform::ALL.to_vec(), |binding| {
         binding.eligible_platforms.clone()
     });
@@ -325,12 +320,10 @@ fn instance(
         BindingFields {
             views: &views,
             stop: stop.as_deref(),
-            section: Some(&section),
             platforms: Some(&platforms),
             addable: &addable,
         },
         editable,
-        fields,
     );
     change.map(|change| InspectorAction::Binding {
         path: path.to_owned(),
@@ -405,22 +398,16 @@ fn cell_facts(
         Some(target) => cell_view_names(&model.library_manager, &target.library, &target.cell),
         None => cell_view_names(&model.library_manager, library, cell),
     };
-    let mut unused = Fields {
-        buffer: None,
-        committed: None,
-    };
     let change = binding_fields(
         ui,
         &format!("cell-{library}-{cell}"),
         BindingFields {
             views: &views,
             stop: stop.as_deref(),
-            section: None,
             platforms: None,
             addable: &addable,
         },
         editable,
-        &mut unused,
     );
     change.map(|change| InspectorAction::CellBinding {
         library: library.to_owned(),
@@ -464,12 +451,10 @@ fn pattern_binding(
         BindingFields {
             views: &binding.executable_views,
             stop: binding.stop_view.as_deref(),
-            section: Some(binding.model_section.as_deref().unwrap_or_default()),
             platforms: Some(&binding.eligible_platforms),
             addable: resolution.map_or(&[][..], |resolution| &resolution.view_names),
         },
         editable,
-        fields,
     );
     change = change.or(edited);
     change.map(|change| InspectorAction::Binding {
@@ -483,22 +468,20 @@ fn pattern_binding(
 struct BindingFields<'a> {
     views: &'a [String],
     stop: Option<&'a str>,
-    /// Instance and pattern bindings only: a cell binding names no model
-    /// section and binds on every platform its instances do.
-    section: Option<&'a str>,
+    /// Instance and pattern bindings only: a cell binding binds on every
+    /// platform its instances do.
     platforms: Option<&'a [ConfigurationPlatform]>,
     /// The views the view list can add: the bound cell's, or for a pattern,
     /// which binds no single cell, every view the project's libraries hold.
     addable: &'a [String],
 }
 
-/// The view list, stop view, model section and platforms of one binding.
+/// The view list, stop view and platforms of one binding.
 fn binding_fields(
     ui: &mut Ui,
     key: &str,
     fields: BindingFields<'_>,
     editable: bool,
-    text: &mut Fields,
 ) -> Option<BindingChange> {
     let mut change = None;
     let t = Tokens::get(ui.ctx());
@@ -543,21 +526,6 @@ fn binding_fields(
     {
         change = Some(BindingChange::Stop(
             (index > 0).then(|| stops[index].clone()),
-        ));
-    }
-
-    if let Some(current) = fields.section
-        && let Some(section) = committed_text(
-            ui,
-            text,
-            &format!("{key}-section"),
-            "Model section",
-            current,
-            editable,
-        )
-    {
-        change = Some(BindingChange::ModelSection(
-            (!section.trim().is_empty()).then_some(section),
         ));
     }
 

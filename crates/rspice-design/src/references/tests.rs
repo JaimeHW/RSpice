@@ -42,7 +42,6 @@ fn shared_master_renames_prepare_probes_without_mutating_sources() {
             purpose: String::new(),
             view_search_order: Vec::new(),
             stop_view: None,
-            model_section: String::new(),
             status: HierarchyBindingStatus::Resolved,
             instance_count: 2,
             occurrences: RowOccurrences::listed(

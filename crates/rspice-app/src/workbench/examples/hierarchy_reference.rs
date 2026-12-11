@@ -538,7 +538,6 @@ fn install_configuration(state: &mut AppState, top: &CellViewRef) -> Configurati
                 instance_path: HierarchyReference::instance_path(AMP_INSTANCES[1]).to_string(),
                 executable_views: vec![SCHEMATIC_VIEW.to_owned()],
                 stop_view: None,
-                model_section: None,
                 eligible_platforms: vec![
                     ConfigurationPlatform::Desktop,
                     ConfigurationPlatform::Browser,

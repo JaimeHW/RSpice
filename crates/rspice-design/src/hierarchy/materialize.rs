@@ -433,38 +433,6 @@ pub fn hierarchy_stop_view(view_type: ViewType) -> bool {
     DEFAULT_STOP_VIEW_TYPES.contains(&view_type)
 }
 
-pub(super) fn hierarchy_model_section(
-    libraries: &LibraryCatalog,
-    reference: &CellViewRef,
-    binding: Option<&LibraryCellInstance>,
-) -> String {
-    let library = find_library(libraries, &reference.library);
-    let cell = library.and_then(|library| find_cell(library, &reference.cell));
-    let view = cell.and_then(|cell| find_view(cell, &reference.view));
-    for metadata in [
-        view.map(|view| &view.metadata),
-        cell.map(|cell| &cell.metadata),
-        library.map(|library| &library.metadata),
-    ]
-    .into_iter()
-    .flatten()
-    {
-        for key in ["model_sections", "model_section", "sections", "section"] {
-            if let Some(value) = metadata.get(key).filter(|value| !value.trim().is_empty()) {
-                return value.clone();
-            }
-        }
-    }
-    if binding
-        .and_then(|value| value.source_path.as_ref())
-        .is_some()
-    {
-        "source-defined".to_owned()
-    } else {
-        "inherit PVT".to_owned()
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -476,7 +444,6 @@ mod tests {
                 instance_path: "/*".to_owned(),
                 executable_views: vec!["spice".to_owned()],
                 stop_view: Some("spice".to_owned()),
-                model_section: None,
                 eligible_platforms: ConfigurationPlatform::ALL.to_vec(),
                 target: None,
             },
@@ -484,7 +451,6 @@ mod tests {
                 instance_path: "/Xcritical".to_owned(),
                 executable_views: vec!["schematic".to_owned()],
                 stop_view: None,
-                model_section: None,
                 eligible_platforms: ConfigurationPlatform::ALL.to_vec(),
                 target: None,
             },

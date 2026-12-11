@@ -146,7 +146,6 @@ fn instance_target(path: &str, library: &str, cell: &str) -> ConfigurationSetOve
         instance_path: path.to_owned(),
         executable_views: Vec::new(),
         stop_view: None,
-        model_section: None,
         eligible_platforms: ConfigurationPlatform::ALL.to_vec(),
         target: Some(BindingTarget::new(library, cell)),
     }

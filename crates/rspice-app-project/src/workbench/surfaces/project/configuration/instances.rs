@@ -152,7 +152,6 @@ fn add_pattern_binding(definition: &mut ConfigurationSetDefinition) -> String {
         instance_path: pattern.clone(),
         executable_views: views,
         stop_view: None,
-        model_section: None,
         eligible_platforms: ConfigurationPlatform::ALL.to_vec(),
         target: None,
     });
