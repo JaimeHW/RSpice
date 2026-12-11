@@ -646,7 +646,13 @@ fn library_bar(ui: &mut Ui, cx: &mut Cx<'_, ProjectFeature>) -> Option<LibraryIn
                 index.checked_sub(1).map(|index| ViewType::ALL[index]);
             asked = true;
         }
-        if bar_button(ui, "New library\u{2026}", None) {
+        // A new library is a change a project open read-only refuses.
+        let new_library_refusal = cx
+            .model
+            .safe_mode
+            .project_read_only()
+            .then_some("The project is open read-only; libraries cannot be added to it.");
+        if bar_button(ui, "New library\u{2026}", new_library_refusal) {
             intent = Some(LibraryIntent::NewLibrary);
         }
         let attach = LibraryFileIntent::Attach;
