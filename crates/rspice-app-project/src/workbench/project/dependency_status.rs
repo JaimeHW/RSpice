@@ -578,7 +578,6 @@ pub struct DependencyRow {
     /// Editable or Read-only, or [`UNSET`] for what has no access of its
     /// own to set.
     pub access: &'static str,
-    pub digest: String,
     /// What it provides, or `None` for what cannot be counted honestly: a
     /// file or a folder, or a library that is not there to count.
     pub contents: Option<Contents>,
@@ -598,7 +597,6 @@ impl DependencyRow {
                 Some(self.version.as_str()),
                 Some(self.source.as_str()),
                 Some(self.location.as_str()),
-                Some(self.digest.as_str()),
                 self.contents
                     .as_ref()
                     .map(|contents| contents.words.as_str()),
@@ -684,7 +682,6 @@ fn build_rows(model: &Model) -> Vec<DependencyRow> {
                 } else {
                     LibraryMode::Editable.label()
                 },
-                digest: UNSET.to_owned(),
             }
         });
     let models = model
@@ -719,15 +716,6 @@ fn build_rows(model: &Model) -> Vec<DependencyRow> {
                 resolved: root.map(shown_path),
                 // RSpice reads a model file and never writes one.
                 access: LibraryMode::ReadOnly.label(),
-                digest: library
-                    .source_closure
-                    .iter()
-                    .find(|pin| library.root_path.as_ref() == Some(&pin.path))
-                    .or_else(|| library.source_closure.first())
-                    .map_or_else(
-                        || UNSET.to_owned(),
-                        |pin| pin.digest.to_string().chars().take(8).collect(),
-                    ),
             }
         });
     let mut libraries: Vec<_> = design.chain(models).collect();

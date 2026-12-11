@@ -161,8 +161,8 @@ pub(super) fn design_facts(ui: &mut Ui, model: &Model, name: &str) {
 }
 
 /// A model library: where it is read from and on whose authority, its
-/// digest, its models, the sections a `.lib` card can choose, and the files
-/// it reads as a tree under the file itself, each on one line.
+/// models, the sections a `.lib` card can choose, and the files it reads as
+/// a tree under the file itself, each on one line.
 fn model_facts(ui: &mut Ui, model: &Model, row: &DependencyRow) {
     property_row(ui, "Name", &row.library.name);
     status_rows(ui, "Status", &row.status);
@@ -188,9 +188,6 @@ fn model_facts(ui: &mut Ui, model: &Model, row: &DependencyRow) {
         ModelSourceAuthority::ProjectOwned { .. } => "Project-owned",
     };
     property_row(ui, "Authority", authority);
-    if row.digest != UNSET {
-        property_row(ui, "Digest", &row.digest);
-    }
     property_row(ui, "Models", &library.defined_model_count().to_string());
     let mut sections = library.section_models.keys().collect::<Vec<_>>();
     sections.sort_unstable_by_key(|section| section.to_ascii_lowercase());

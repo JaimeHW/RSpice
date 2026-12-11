@@ -22,7 +22,6 @@ fn a_row_is_found_by_anything_it_shows() {
         location: "../models/tt.lib".to_owned(),
         resolved: Some("/models/tt.lib".to_owned()),
         access: "Read-only",
-        digest: "12ab".to_owned(),
         contents: Some(Contents::of(21, "model", "models").and(3, "subcircuit", "subcircuits")),
         status: LibraryStatus::neutral("Found", None),
     };
@@ -32,7 +31,6 @@ fn a_row_is_found_by_anything_it_shows() {
         "2.1",
         "tt.lib",
         "../models",
-        "12ab",
         "21 models",
         "3 subcircuits",
     ] {

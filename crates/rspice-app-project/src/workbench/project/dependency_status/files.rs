@@ -164,7 +164,6 @@ fn include_path_rows(authored: &[PathBuf], folder: Option<&Path>) -> Vec<Depende
                 source: written,
                 resolved: placed.then(|| shown_path(entry.resolved())),
                 access: UNSET,
-                digest: UNSET.to_owned(),
                 contents: None,
                 status,
             }
@@ -189,7 +188,6 @@ fn deck_rows(
         location,
         resolved,
         access: UNSET,
-        digest: UNSET.to_owned(),
         contents: None,
         status,
     };
@@ -263,7 +261,6 @@ fn include_row(
         location,
         resolved,
         access: UNSET,
-        digest: UNSET.to_owned(),
         contents: None,
         status,
     }

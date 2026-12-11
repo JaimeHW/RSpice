@@ -607,10 +607,10 @@ fn a_model_library_opens_in_models_from_its_row() {
 }
 
 /// The inspector states what a model library's row has no column for: on
-/// whose authority it is read, its digest, how many models it holds and each
-/// file it was read from, whole; and its access, which is read-only.
+/// whose authority it is read, how many models it holds and each file it was
+/// read from, whole; and its access, which is read-only. No digest is shown.
 #[test]
-fn a_model_library_states_its_authority_digest_models_and_files_in_the_inspector() {
+fn a_model_library_states_its_authority_models_and_files_in_the_inspector() {
     let mut libraries = libraries();
     let name = libraries.found.clone();
     libraries.app.state.project.project_dependency_selection =
@@ -647,9 +647,9 @@ fn a_model_library_states_its_authority_digest_models_and_files_in_the_inspector
         .source_closure
         .first()
         .expect("an imported library pins its file");
-    assert_eq!(
-        value("Digest"),
-        pin.digest.to_string().chars().take(8).collect::<String>()
+    assert!(
+        nodes.iter().all(|(said, ..)| said != "Digest"),
+        "no Digest row: {nodes:#?}"
     );
     assert_eq!(value("Models"), library.models.len().to_string());
     let file = pin
