@@ -115,6 +115,7 @@ fn an_include_row_names_the_fate_of_its_own_dependency() {
             chain: None,
             shadowed_by: None,
             sections: Vec::new(),
+            refusal: None,
         },
         IncludeRowFacts {
             line: None,
@@ -124,6 +125,7 @@ fn an_include_row_names_the_fate_of_its_own_dependency() {
             chain: None,
             shadowed_by: None,
             sections: Vec::new(),
+            refusal: None,
         },
     ];
     let projection = NetlistNavigatorProjection::from_index(
@@ -683,6 +685,7 @@ fn an_include_row_states_the_chain_stage_it_resolved_through() {
             chain: Some("chain".to_owned()),
             shadowed_by: None,
             sections: Vec::new(),
+            refusal: None,
         };
         let projection = NetlistNavigatorProjection::from_index(
             &netlist_index(source),
@@ -756,6 +759,7 @@ fn a_shadowed_include_row_carries_a_warning_marker_and_names_the_other_file() {
         chain: Some("Where models.lib was looked for".to_owned()),
         shadowed_by: Some("/opt/pdk/second/models.lib".to_owned()),
         sections: Vec::new(),
+        refusal: None,
     };
     let projection = NetlistNavigatorProjection::from_index(
         &netlist_index(source),
@@ -847,6 +851,7 @@ fn library_facts(locator: &str) -> IncludeRowFacts {
         chain: Some("Search chain".to_owned()),
         shadowed_by: None,
         sections: corner_sections(),
+        refusal: None,
     }
 }
 

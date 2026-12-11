@@ -953,6 +953,10 @@ pub(super) struct IncludeRowFacts {
     /// The `.lib` sections the retained bytes declare, in declaration order.
     /// A dependency that is not a sectioned library declares none.
     pub(super) sections: Vec<rspice_core::library::LibSectionSummary>,
+    /// What the deck's check said of a file it could not read, which names
+    /// the file and where the search looked: the greyed row's reason, said
+    /// once.
+    pub(super) refusal: Option<String>,
 }
 
 /// Whether `path`, where the check read an include, is a file kept with the
@@ -1279,10 +1283,11 @@ pub(super) fn retained_include_facts(
                 line: Some(line + 1),
                 state: Some(MessageId::NetlistNavigatorDependencyMissing),
                 via: None,
-                chain: Some(finding.message.clone()),
+                chain: None,
                 shadowed_by: None,
                 sections: Vec::new(),
                 locator: named.trim_matches(['\'', '"']).to_owned(),
+                refusal: Some(finding.message.clone()),
             })
         });
         return netlist
@@ -1312,6 +1317,7 @@ pub(super) fn retained_include_facts(
                     .map(|candidate| candidate.path().display().to_string()),
                 sections: include.sections.to_vec(),
                 locator: include.requested.clone(),
+                refusal: None,
             })
             .chain(missing)
             .collect();
@@ -1350,6 +1356,7 @@ pub(super) fn retained_include_facts(
                     }),
                     sections: lib_sections::declared(source_editing, &locator),
                     locator,
+                    refusal: None,
                 }
             })
             .collect()
@@ -1948,22 +1955,32 @@ impl NetlistNavigatorProjection {
                     ),
                 };
                 // A file that was not found has nothing to open: the row is
-                // greyed, its hover saying so where the state word stood, above
-                // where the search went.
-                let refusal = unresolved.then(|| format!("Include '{label}' was not found."));
+                // greyed, its hover saying so where the state word stood. The
+                // deck's check says it naming where the search looked, and
+                // that sentence is the whole reason; elsewhere the press's
+                // sentence stands above the search chain.
+                let refusal = facts
+                    .refusal
+                    .clone()
+                    .or_else(|| unresolved.then(|| format!("Include '{label}' was not found.")));
                 let mut tooltip = match &refusal {
-                    Some(refusal) => format!("{refusal}\n"),
+                    Some(refusal) => refusal.clone(),
                     None => facts
                         .state
-                        .map(|state| format!("{}\n", messages.text(state)))
+                        .map(|state| messages.text(state))
                         .unwrap_or_default(),
                 };
-                tooltip.push_str(&facts.chain.clone().unwrap_or_else(|| {
-                    format!(
-                        "{label}\n{}",
-                        messages.text(MessageId::NetlistIncludeChainUntraced)
-                    )
-                }));
+                if facts.refusal.is_none() {
+                    if !tooltip.is_empty() {
+                        tooltip.push('\n');
+                    }
+                    tooltip.push_str(&facts.chain.clone().unwrap_or_else(|| {
+                        format!(
+                            "{label}\n{}",
+                            messages.text(MessageId::NetlistIncludeChainUntraced)
+                        )
+                    }));
+                }
                 if let Some(shadowed_by) = &facts.shadowed_by {
                     tooltip.push('\n');
                     tooltip.push_str(shadowed_by);
