@@ -463,15 +463,20 @@ fn a_failed_write_is_reported_once_and_retried_on_the_next_change() {
             .preferences_file_parts()
             .persist_preferences_file_at(start + Duration::from_millis(base + 600), false);
     }
-    let errors: Vec<_> = console(&state)
+    let warnings: Vec<_> = console(&state)
         .into_iter()
-        .filter(|(severity, _)| *severity == LogSeverity::Error)
+        .filter(|(severity, _)| *severity == LogSeverity::Warning)
         .collect();
-    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
     assert!(
-        errors[0]
+        warnings[0]
             .1
-            .starts_with("Preferences could not be saved to ")
+            .starts_with("Preferences not saved: Preferences could not be saved to ")
+    );
+    assert_eq!(
+        state.model.notices.take().len(),
+        1,
+        "one notice for the run"
     );
 
     std::fs::remove_dir(&path).unwrap();
@@ -649,11 +654,13 @@ fn an_import_whose_shortcuts_cannot_be_saved_changes_nothing() {
     assert_eq!(settings_of(&state), before);
     assert_eq!(std::fs::read(&path).unwrap(), file_before);
     assert_eq!(
-        state.prompt_text(),
-        Some(
+        state.raised_notices(),
+        vec![(
+            "Settings not imported".to_owned(),
             "Settings were not imported from rspice-settings.json: the shortcut store is \
              unavailable. Nothing was changed."
-        )
+                .to_owned()
+        )]
     );
 }
 

@@ -244,6 +244,27 @@ impl AppState {
         prompt_text(&self.workbench)
     }
 
+    /// The notices raised so far, by title and message: those a frame
+    /// already drew as toasts, then those still queued, which are taken.
+    #[cfg(test)]
+    pub(crate) fn raised_notices(&mut self) -> Vec<(String, String)> {
+        let mut raised = self
+            .workbench
+            .toasts
+            .queued()
+            .iter()
+            .map(|toast| (toast.title().to_owned(), toast.message().to_owned()))
+            .collect::<Vec<_>>();
+        raised.extend(
+            self.model
+                .notices
+                .take()
+                .into_iter()
+                .map(|notice| (notice.title, notice.detail)),
+        );
+        raised
+    }
+
     /// Whether a viewer is currently available for activation.
     #[cfg(test)]
     pub fn viewer_is_available(&self, viewer: rspice_app_state::state::ActiveViewer) -> bool {

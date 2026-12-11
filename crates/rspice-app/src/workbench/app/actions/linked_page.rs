@@ -77,8 +77,11 @@ mod tests {
         app.after_contribution();
         assert_eq!(app.state.design.selected_stimulus_definition, None);
         assert_eq!(
-            app.state.prompt_text(),
-            Some("This link names a stimulus the project does not have.")
+            app.state.raised_notices(),
+            vec![(
+                "Link not opened".to_owned(),
+                "This link names a stimulus the project does not have.".to_owned()
+            )]
         );
     }
 }

@@ -146,12 +146,12 @@ fn a_deck_that_does_not_decode_leaves_no_tab_and_no_project() {
         app.state.code.netlist.reading_deck.is_none(),
         "its tab goes"
     );
+    let raised = app.state.raised_notices();
     assert!(
-        app.state
-            .prompt_text()
-            .is_some_and(|said| said.contains("garbled.cir")),
-        "{:?}",
-        app.state.prompt_text()
+        raised
+            .iter()
+            .any(|(title, said)| title == "Deck not opened" && said.contains("garbled.cir")),
+        "{raised:?}"
     );
 
     assert!(app.state.open_deck_at(&file, true));
@@ -188,12 +188,12 @@ fn a_deck_that_does_not_decode_leaves_no_tab_and_no_project() {
         FILE_DECK
     );
     assert_eq!(app.state.code.netlist.front, NetlistTab::Deck(id));
+    let raised = app.state.raised_notices();
     assert!(
-        app.state
-            .prompt_text()
-            .is_some_and(|said| said.contains("garbled.cir")),
-        "{:?}",
-        app.state.prompt_text()
+        raised
+            .iter()
+            .any(|(title, said)| title == "Deck not opened" && said.contains("garbled.cir")),
+        "{raised:?}"
     );
     let _ = std::fs::remove_dir_all(folder);
 }

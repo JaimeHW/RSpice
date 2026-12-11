@@ -837,8 +837,12 @@ mod tests {
 
         assert_eq!(app.state.workbench.workspace, Workspace::Design);
         assert_eq!(
-            app.state.prompt_text(),
-            Some("Cannot show the instance in the netlist: no netlist line for this instance.")
+            app.state.raised_notices(),
+            vec![(
+                "Not shown in the netlist".to_owned(),
+                "Cannot show the instance in the netlist: no netlist line for this instance."
+                    .to_owned()
+            )]
         );
     }
 }

@@ -130,6 +130,53 @@ fn a_project_file_marked_read_only_opens_read_only() {
     std::fs::set_permissions(&path, permissions).unwrap();
 }
 
+/// A project open read-only greys Save, and New deck on the Netlist page,
+/// each saying why before it is pressed. Save on the Netlist page stays
+/// open, since there it may write a deck file of its own.
+#[test]
+fn a_project_open_read_only_greys_save_and_new_deck_saying_why() {
+    use rspice_app_code::workbench::code::commands::SourceCommand;
+    use rspice_app_project::workbench::project::commands::ProjectCommand;
+    use rspice_app_workbench::workbench::framework::command_registry::CommandAvailability;
+
+    let root = closed_project("read-only-greys");
+    let path = root.join(PROJECT);
+    let mut permissions = std::fs::metadata(&path).unwrap().permissions();
+    permissions.set_readonly(true);
+    std::fs::set_permissions(&path, permissions.clone()).unwrap();
+
+    let mut app = RSpiceApp::test_instance();
+    assert!(app.state.load_project_from_path(&path));
+    let reason = "the project is open read-only because its file is marked read-only";
+    app.state.workbench.activate(Workspace::Design);
+    for key in [ProjectCommand::Save.key(), ProjectCommand::SaveAll.key()] {
+        assert_eq!(
+            app.command_availability(key),
+            CommandAvailability::Disabled(reason),
+            "{key:?}"
+        );
+    }
+    assert_eq!(
+        app.command_availability(ProjectCommand::SaveAs.key()),
+        CommandAvailability::Available,
+        "Save as keeps the work in another file"
+    );
+
+    app.state.workbench.activate(Workspace::Netlist);
+    assert_eq!(
+        app.command_availability(SourceCommand::NewDeck.key()),
+        CommandAvailability::Disabled(reason),
+    );
+    assert_eq!(
+        app.command_availability(ProjectCommand::Save.key()),
+        CommandAvailability::Available,
+    );
+
+    #[allow(clippy::permissions_set_readonly_false)]
+    permissions.set_readonly(false);
+    std::fs::set_permissions(&path, permissions).unwrap();
+}
+
 /// A project file marked read-only while the project is open is not written
 /// over: Save and Save all leave the file as it was and the work unsaved, and
 /// say why on the Console. A Save As to another file keeps the work.

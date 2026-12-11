@@ -558,7 +558,8 @@ fn save_as_files_refuses_a_line_that_reaches_above_the_disk() {
 
     assert!(!state.save_deck_as_at(&path));
 
-    let said = format!("{:?}", state.prompt_text());
+    let said = format!("{:?}", state.raised_notices());
+    assert!(said.contains("Deck not saved"), "{said}");
     assert!(said.contains("Line 2 of deep.cir"), "{said}");
     assert!(said.contains("above the top of the disk"), "{said}");
     assert!(!path.exists());

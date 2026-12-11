@@ -667,6 +667,68 @@ fn an_open_pin_is_marked_no_connect_from_its_row_menu_and_undo_clears_it() {
     assert!(!marked(&app), "Undo takes the mark away");
 }
 
+/// A finding that offers to mark a pin no-connect, on a part since deleted,
+/// cannot be followed: its route is refused with the reason before it is
+/// pressed, so the row and its verb are drawn greyed saying why.
+#[test]
+fn a_route_to_a_part_since_deleted_is_refused_with_its_reason() {
+    use rspice_app_workbench::workbench::framework::workbench_host::ConsoleHost;
+
+    let mut app = design_app();
+    let part = app
+        .state
+        .model
+        .schematic
+        .add_component(ComponentType::Resistor, Point::new(40, 40));
+    app.state.model.schematic.clear_undo_history();
+    app.state.sync_active_schematic_to_workspace();
+    app.state
+        .run_active_design_checks()
+        .expect("the checks run");
+    let subject = app
+        .state
+        .model
+        .workspace
+        .content
+        .active_schematic_reference();
+    let route = app
+        .state
+        .model
+        .diagnostics
+        .batch(&DiagnosticInputs::DesignCheck { subject })
+        .expect("the checks published")
+        .records
+        .iter()
+        .flat_map(|record| record.verbs.iter())
+        .find_map(|verb| match &verb.route {
+            route @ DiagnosticRoute::MarkNoConnect { component_id, .. }
+                if *component_id == part =>
+            {
+                Some(route.clone())
+            }
+            _ => None,
+        })
+        .expect("an open pin of the part offers to mark it");
+    assert_eq!(
+        app.state.diagnostic_route_refusal(&route),
+        None,
+        "the part is drawn, so the route can be followed"
+    );
+
+    app.state
+        .model
+        .schematic
+        .session
+        .editor
+        .selection
+        .select_only_component(part);
+    assert!(app.state.model.schematic.delete_selection());
+    assert_eq!(
+        app.state.diagnostic_route_refusal(&route).as_deref(),
+        Some("That part is no longer in the drawing."),
+    );
+}
+
 /// From the keyboard, Command-C copies the finding the table stands on, and
 /// Shift+F10 opens its menu under it.
 #[test]

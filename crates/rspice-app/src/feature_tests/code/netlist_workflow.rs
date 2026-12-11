@@ -143,11 +143,13 @@ fn a_deck_changed_on_disk_is_never_overwritten() {
         "* amp\nR1 out 0 10k\n.op\n.end\n"
     );
     assert_eq!(
-        app.state.prompt_text(),
-        Some(
+        app.state.raised_notices(),
+        vec![(
+            "File not saved".to_owned(),
             "amp.cir changed on disk since you opened it, so it was not saved: reload it, \
              keep yours or compare the two."
-        )
+                .to_owned()
+        )]
     );
     assert!(
         app.state
@@ -353,8 +355,14 @@ fn a_deck_that_cannot_be_read_says_why_and_changes_nothing() {
         state.model.workspace.content.project.id(),
         original_project_id
     );
-    let prompt = state.prompt_text().expect("the reason is shown");
-    assert!(prompt.contains("missing.cir cannot be read"), "{prompt}");
+    let raised = state.raised_notices();
+    assert!(
+        matches!(
+            raised.as_slice(),
+            [(title, said)] if title == "Deck not opened" && said.contains("missing.cir cannot be read")
+        ),
+        "the reason is raised: {raised:?}"
+    );
 }
 
 /// A project open read-only takes no deck.
