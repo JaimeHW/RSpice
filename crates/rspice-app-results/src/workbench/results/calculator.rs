@@ -56,10 +56,9 @@ pub fn dock_page(ui: &mut Ui, panel: &mut CalculatorPanel, state: &mut ResultsPa
         .stable_analysis_plan()
         .is_ok()
         .then(|| state.model.sim_setup.active_plan_name().as_str().to_owned());
-    let plot_refusal =
-        crate::workbench::documents::result_document::expression_plot_refusal(
-            state.results_reads(),
-        );
+    let plot_refusal = crate::workbench::documents::result_document::expression_plot_refusal(
+        state.results_reads(),
+    );
     let mut asks = composer::Asks::default();
     console::toolbar(ui, |ui| {
         ui.horizontal(|ui| {

@@ -30,9 +30,7 @@ mod difference;
 mod worker;
 
 pub(super) use difference::plot_difference;
-pub(crate) use difference::{
-    compared, comparison_marks, difference_step_refusal, step_difference,
-};
+pub(crate) use difference::{compared, comparison_marks, difference_step_refusal, step_difference};
 
 /// A run the candidate can be compared with, and the signals the two share.
 #[derive(Debug, Clone)]

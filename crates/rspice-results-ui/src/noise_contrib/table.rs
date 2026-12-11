@@ -311,7 +311,8 @@ mod tests {
             };
             let mut response = ContributorResponse::default();
             let (_, geometry) = rspice_ui_kit::probe::pass(&ctx, input, |ui| {
-                response = contributor_table(ui, "test", &lines, ("Power", "V2"), 4, None, &|_| None);
+                response =
+                    contributor_table(ui, "test", &lines, ("Power", "V2"), 4, None, &|_| None);
             });
             (response, geometry)
         };

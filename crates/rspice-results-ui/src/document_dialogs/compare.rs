@@ -170,9 +170,7 @@ pub fn show(ctx: &Context, draft: &mut CompareDraft, choices: &CompareChoices) -
         .cancel_label(if running { "Stop" } else { "Cancel" })
         .status(match (&progress, refusal) {
             (Some(progress), _) => Ok(Some(progress.as_str())),
-            (None, refusal) => refusal
-                .or(choices.failure.as_deref())
-                .map_or(Ok(None), Err),
+            (None, refusal) => refusal.or(choices.failure.as_deref()).map_or(Ok(None), Err),
         })
         .show(ctx, |rows| {
             rows.value("Result", &choices.candidate);

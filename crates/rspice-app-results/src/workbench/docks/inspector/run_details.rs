@@ -354,7 +354,8 @@ pub fn show(
             panel_body(ui, |ui| {
                 let _ = facts(ui, &summary, label_width);
                 section_header(ui, "Analyses", None);
-                inventory_route = inventory_table(ui, manifest, (model, run), dialog.rows_are_analyses);
+                inventory_route =
+                    inventory_table(ui, manifest, (model, run), dialog.rows_are_analyses);
                 settings_section(
                     ui,
                     "Design variables",
@@ -1280,9 +1281,7 @@ fn inventory_table(
                         .to_owned(),
                 ),
                 Some(InventoryRoute::Signal(signal)) => {
-                    crate::workbench::commands::schematic_cross_probe::locate_refusal(
-                        model, signal,
-                    )
+                    crate::workbench::commands::schematic_cross_probe::locate_refusal(model, signal)
                 }
                 Some(InventoryRoute::Analysis(_)) => None,
             };

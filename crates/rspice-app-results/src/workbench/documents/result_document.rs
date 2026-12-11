@@ -3853,13 +3853,8 @@ pub fn right_panel(ui: &mut Ui, state: &mut ResultsParts<'_>) {
         );
         let model = &*state.model;
         let locate = |device: &str| noise_contrib::contributor_locate_refusal(model, device);
-        let shown = rspice_results_ui::qpnoise::summary(
-            ui,
-            response,
-            &quantity_policy,
-            digits,
-            &locate,
-        );
+        let shown =
+            rspice_results_ui::qpnoise::summary(ui, response, &quantity_policy, digits, &locate);
         let contributors = view.viewer == ResultViewer::NoiseContrib;
         if let Some(device) = shown {
             noise_contrib::show_on_schematic(state, &device);
