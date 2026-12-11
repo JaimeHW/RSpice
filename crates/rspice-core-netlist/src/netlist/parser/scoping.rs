@@ -826,6 +826,10 @@ pub(super) fn rewrite_scoped_references(
                 .or_else(|| visible_model_aliases.get(&key))
             {
                 *model_name = qualified.clone();
+            } else if family == Some("NMOS")
+                && let Some(qualified) = local_bin_family(&key, visible_model_aliases)
+            {
+                *model_name = qualified;
             }
         }
 
@@ -839,6 +843,30 @@ pub(super) fn rewrite_scoped_references(
             timing.timing_model = qualified.clone();
         }
     }
+}
+
+/// The scoped name of the bin family `key` names when the subcircuit holds
+/// its geometry bins itself, as SKY130's `sky130_fd_pr__nfet_01v8` does with
+/// `.model sky130_fd_pr__nfet_01v8__model.0 nmos` and on inside its body: a
+/// transistor naming the family picks among the local cards `<key>.<bin>`,
+/// as ngspice's binning does. The innermost scope's cards win.
+fn local_bin_family(key: &str, visible_model_aliases: &HashMap<String, String>) -> Option<String> {
+    visible_model_aliases
+        .iter()
+        .filter_map(|(local_key, qualified)| {
+            let bin = local_key.strip_prefix(key)?.strip_prefix('.')?;
+            if bin.is_empty() || bin.contains('@') {
+                return None;
+            }
+            // `qualified` is `<scope>::<local name>`; the family drops the
+            // `.<bin>` the local name ends with.
+            qualified
+                .len()
+                .checked_sub(bin.len() + 1)
+                .and_then(|end| qualified.get(..end))
+        })
+        .max_by_key(|family| family.len())
+        .map(str::to_string)
 }
 
 /// Which namespace defines an instance master, ordered the way the engine

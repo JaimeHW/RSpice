@@ -4525,7 +4525,14 @@ impl<'a> Flattener<'a> {
                     .map(|model| (None, model))
             })
         else {
-            return Ok(model_name.to_string());
+            return self.resolve_scoped_bin_family(
+                model_name,
+                scope,
+                element_path,
+                model_scope_path,
+                preserve_unresolved,
+                abort,
+            );
         };
 
         if model_def.expr_params.is_empty() && model_def.real_vector_expr_params.is_empty() {
@@ -4551,8 +4558,97 @@ impl<'a> Flattener<'a> {
             return Ok(scoped_name);
         }
 
+        let scoped_model = self.scoped_model_card(
+            model_def,
+            model_name,
+            scoped_name.clone(),
+            scope,
+            element_path,
+            preserve_unresolved,
+            abort,
+        )?;
+        self.scoped_models.push(scoped_model);
+        self.scoped_model_sources.push(source_model_index);
+        Ok(scoped_name)
+    }
+
+    /// The model a transistor inside a subcircuit names when no card carries
+    /// the name itself but the subcircuit holds a bin family of that name,
+    /// `<name>.<bin>` cards chosen by the transistor's geometry, as SKY130's
+    /// transistors do. When any card of the family reads the instance's
+    /// scope, its parameters or its own statistical draws, every card of it
+    /// is scoped to the instance under one family name, so the engine still
+    /// chooses among them; otherwise the name stands as written.
+    fn resolve_scoped_bin_family(
+        &mut self,
+        model_name: &str,
+        scope: &ParamContext,
+        element_path: &str,
+        model_scope_path: &str,
+        preserve_unresolved: bool,
+        abort: &dyn AbortSignal,
+    ) -> Result<String, ParseWithAbortError> {
+        // Only a subcircuit's own family, which the parser names
+        // `<subcircuit>::<name>`; a deck-level family is read in the deck's
+        // scope, as it always has been.
+        if !model_name.contains("::") {
+            return Ok(model_name.to_string());
+        }
+        let models = self.models;
+        let family = models
+            .iter()
+            .enumerate()
+            .filter(|(_, card)| bin_suffix(&card.name, model_name).is_some())
+            .collect::<Vec<_>>();
+        if family
+            .iter()
+            .all(|(_, card)| card.expr_params.is_empty() && card.real_vector_expr_params.is_empty())
+        {
+            return Ok(model_name.to_string());
+        }
+        let scoped_family = scoped_model_name(model_name, model_scope_path);
+        if self
+            .scoped_models
+            .iter()
+            .any(|card| bin_suffix(&card.name, &scoped_family).is_some())
+        {
+            return Ok(scoped_family);
+        }
+        for (source_model_index, card) in family {
+            let Some(bin) = bin_suffix(&card.name, model_name) else {
+                continue;
+            };
+            let scoped_model = self.scoped_model_card(
+                card,
+                &card.name,
+                format!("{scoped_family}.{bin}"),
+                scope,
+                element_path,
+                preserve_unresolved,
+                abort,
+            )?;
+            self.scoped_models.push(scoped_model);
+            self.scoped_model_sources.push(Some(source_model_index));
+        }
+        Ok(scoped_family)
+    }
+
+    /// `model_def` read in an instance's scope as card `scoped_name`: each
+    /// parameter that is an expression evaluated there, or kept as one when
+    /// it depends on temperature or a statistical draw the engine makes.
+    #[allow(clippy::too_many_arguments)]
+    fn scoped_model_card(
+        &self,
+        model_def: &ModelDef,
+        model_name: &str,
+        scoped_name: String,
+        scope: &ParamContext,
+        element_path: &str,
+        preserve_unresolved: bool,
+        abort: &dyn AbortSignal,
+    ) -> Result<ModelDef, ParseWithAbortError> {
         let mut scoped_model = model_def.clone();
-        scoped_model.name = scoped_name.clone();
+        scoped_model.name = scoped_name;
         scoped_model.expr_params.clear();
         scoped_model.real_vector_expr_params.clear();
 
@@ -4732,9 +4828,7 @@ impl<'a> Flattener<'a> {
             }
         }
 
-        self.scoped_models.push(scoped_model);
-        self.scoped_model_sources.push(source_model_index);
-        Ok(scoped_name)
+        Ok(scoped_model)
     }
 }
 
@@ -5728,6 +5822,14 @@ fn split_vector_fields(input: &str) -> Vec<String> {
     }
 
     fields
+}
+
+/// The bin `card_name` holds of the family `family`, in any case: `3` for
+/// `NFET.3` of `nfet`, and `None` for a card of another name.
+fn bin_suffix<'n>(card_name: &'n str, family: &str) -> Option<&'n str> {
+    let head = card_name.get(..family.len())?;
+    let bin = card_name[family.len()..].strip_prefix('.')?;
+    (head.eq_ignore_ascii_case(family) && !bin.is_empty()).then_some(bin)
 }
 
 fn scoped_model_name(model_name: &str, element_path: &str) -> String {

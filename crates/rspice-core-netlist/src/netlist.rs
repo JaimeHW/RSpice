@@ -15936,6 +15936,55 @@ mod tests {
         assert_eq!(values, vec![5.0; 5]);
     }
 
+    /// SKY130 keeps each transistor's geometry bins inside its subcircuit,
+    /// `.model nfet__model.0 nmos` and on, the transistor naming the family
+    /// and its cards reading the instance's own `w` and `l`. Each instance
+    /// gets the whole family read in its scope, under one family name, so the
+    /// engine still bins among them.
+    #[test]
+    fn a_subcircuits_own_bin_family_is_read_in_each_instances_scope() {
+        let netlist = Netlist::parse(
+            "subckt local bin family\n\
+             X1 d g 0 0 nfet w=1u l=1u\n\
+             X2 d g 0 0 nfet w=3u l=1u\n\
+             .subckt nfet d g s b\n\
+             .param w=1u l=1u\n\
+             M1 d g s b nfet__model l={l} w={w}\n\
+             .model nfet__model.0 nmos level=54 lmin=0 lmax=10u wmin=0 wmax=2u toxe={3n+w*l*1e9}\n\
+             .model nfet__model.1 nmos level=54 lmin=0 lmax=10u wmin=2u wmax=10u toxe={4n+w*l*1e9}\n\
+             .ends\n\
+             .end\n",
+        )
+        .expect("the deck parses");
+        assert_eq!(
+            unresolved_device_model_references(&netlist)
+                .expect("the deck flattens"),
+            Vec::new()
+        );
+        let flattened = flatten_netlist_with_models(&netlist).expect("the deck flattens");
+        let family = |element_name: &str| -> String {
+            flattened
+                .elements
+                .iter()
+                .find_map(|element| match &element.kind {
+                    ElementKind::Mosfet { model, .. } if element.name == element_name => {
+                        Some(model.clone())
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("flattened transistor {element_name} exists"))
+        };
+        let (x1, x2) = (family("X1.M1"), family("X2.M1"));
+        assert_ne!(x1, x2, "each instance reads the family in its own scope");
+        for (family, area) in [(&x1, 1e-12), (&x2, 3e-12)] {
+            for (bin, base) in [("0", 3e-9), ("1", 4e-9)] {
+                let toxe = scoped_model_param(&flattened.scoped_models, &format!("{family}.{bin}"), "TOXE")
+                    .unwrap_or_else(|| panic!("{family}.{bin} carries TOXE"));
+                assert!((toxe - (base + area * 1e9)).abs() < 1e-21, "{family}.{bin}: {toxe}");
+            }
+        }
+    }
+
     #[test]
     fn subckt_local_diode_model_expression_resolves_per_instance_when_flattened() {
         let netlist = Netlist::parse(
