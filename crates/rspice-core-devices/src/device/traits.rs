@@ -12,6 +12,11 @@ pub struct NonlinearConvergenceCriteria {
     /// nodes included, as Xyce's transient DELTAXTOL norm does. A device whose
     /// internal states are MNA unknowns then needs no test of its own on them.
     pub update_test_covers_internal_nodes: bool,
+    /// The rounding the solve that produced the iterate leaves in a voltage
+    /// between two of its nodes. An absolute voltage-step test tolerates it
+    /// on top of `voltage_abs`, which can ask for less than the solve
+    /// resolves. Zero unless the solver estimated it.
+    pub voltage_resolution: Value,
 }
 
 impl Default for NonlinearConvergenceCriteria {
@@ -21,6 +26,7 @@ impl Default for NonlinearConvergenceCriteria {
             current_abs: 1e-12,
             rel: 1e-3,
             update_test_covers_internal_nodes: false,
+            voltage_resolution: 0.0,
         }
     }
 }
@@ -33,6 +39,7 @@ impl NonlinearConvergenceCriteria {
             current_abs,
             rel,
             update_test_covers_internal_nodes: false,
+            voltage_resolution: 0.0,
         }
     }
 
@@ -42,6 +49,20 @@ impl NonlinearConvergenceCriteria {
     pub fn with_internal_nodes_in_update_test(self) -> Self {
         Self {
             update_test_covers_internal_nodes: true,
+            ..self
+        }
+    }
+
+    /// These criteria for an iterate whose solve rounds a voltage between two
+    /// nodes by up to `resolution`.
+    #[inline]
+    pub fn with_voltage_resolution(self, resolution: Value) -> Self {
+        Self {
+            voltage_resolution: if resolution.is_finite() {
+                resolution.max(0.0)
+            } else {
+                0.0
+            },
             ..self
         }
     }

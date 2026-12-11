@@ -3279,7 +3279,10 @@ impl NonlinearDevice for Diode {
     }
 
     fn is_converged(&self, criteria: NonlinearConvergenceCriteria) -> bool {
-        let tolerance = criteria.voltage_tolerance();
+        // VNTOL judges the step only above the rounding the solve leaves in
+        // the junction voltage: VNTOL=1e-15 at 0.62 V is nine ulps, and
+        // behind a 0.5 ohm RS the solve dithers the junction by 4e-14 V.
+        let tolerance = criteria.voltage_tolerance() + criteria.voltage_resolution;
         let native_xyce_transient = self.xyce_dialect && self.native_xyce_transient_convergence;
         // A pnjlim-clamped step must iterate again regardless of the
         // voltage delta (ngspice `Check` semantics).
