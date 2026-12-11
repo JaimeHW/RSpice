@@ -557,8 +557,11 @@ impl CommandSet for ProjectCommand {
     /// The launcher, the commands that open or start a project, New cell and
     /// the pages run whenever the shell lets them through. Save needs a
     /// project or a standalone schematic to write, Save all unsaved project
-    /// work, and New view a cell in a writable library. The Library page's
-    /// operations run when the page could carry them out.
+    /// work, and New view a cell in a writable library. Save, Save all and
+    /// Create symbol are refused while the project cannot be written in
+    /// place, and Save as and Save a copy while no copy may be written,
+    /// each saying why. The Library page's operations run when the page
+    /// could carry them out.
     fn availability(self, reads: &Reads<'_, ProjectFeature>) -> CommandAvailability {
         let open = reads.platform.project_lifecycle.is_open();
         let (enabled, reason) = match self {
