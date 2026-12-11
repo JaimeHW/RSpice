@@ -1250,6 +1250,7 @@ mod tests {
             state: ShootingState::new(vec![], 1.0),
             iterations: 0,
             jacobian: None,
+            steps_to_rounding: false,
             waveform: TransientResult {
                 instance_unknowns: Vec::new(),
                 potential_units: Vec::new(),

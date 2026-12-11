@@ -94,6 +94,9 @@ struct PssGridSolution {
     waveform: TransientResult,
     iterations: usize,
     jacobian: Option<Vec<Vec<Value>>>,
+    /// Whether the traversal the orbit closed on resolved its steps to
+    /// rounding (see `PssCircuit::steps_to_rounding`).
+    steps_to_rounding: bool,
 }
 
 /// How a step's Newton system carries the generated Verilog-A rows.
@@ -2785,6 +2788,33 @@ impl Engine {
                 chord_jacobian = previous.jacobian;
             }
         }
+        // A finer grid may resolve its steps to rounding after this one
+        // closed. The orbit is verified and published on that traversal, so
+        // close it there again, from its own state and Jacobian; the
+        // refinement verdict stands, the two traversals parting by no more
+        // than the transient's tolerance.
+        if coarse.steps_to_rounding != circuit.steps_to_rounding {
+            let reclosed = self
+                .pss_solve_grid(
+                    &mut circuit,
+                    &mut matrix,
+                    &config,
+                    ShootingState::new(coarse.state.x0.clone(), coarse.state.period),
+                    coarse.jacobian.as_deref().map(PssChord::Mesh),
+                    abort,
+                )
+                .map_err(|error| match error {
+                    SimulationError::ConvergenceFailed(count) => {
+                        SimulationError::ConvergenceFailed(iteration.saturating_add(count))
+                    }
+                    other => other,
+                })?;
+            iteration += reclosed.iterations;
+            coarse = PssGridSolution {
+                jacobian: reclosed.jacobian.or(coarse.jacobian),
+                ..reclosed
+            };
+        }
         let PssGridSolution {
             state: mut shooting_state,
             jacobian: preconditioner_jacobian,
@@ -2984,7 +3014,14 @@ impl Engine {
                 && !circuit.steps_to_rounding
                 && shooting_state.residual_norm() > (1.0 - 0.5 * solver.damping) * previous
             {
+                // This traversal's steps stopped at the transient's tests,
+                // so its residual belongs to the map being left: traverse
+                // the state again with them resolved to rounding before
+                // judging it, lest the orbit close on a traversal no later
+                // one repeats.
                 circuit.steps_to_rounding = true;
+                iteration += 1;
+                continue;
             }
             if config.verbose {
                 log::debug!(
@@ -3067,6 +3104,7 @@ impl Engine {
                     waveform,
                     iterations: iteration,
                     jacobian,
+                    steps_to_rounding: circuit.steps_to_rounding,
                 });
             }
             if iteration >= config.max_iterations {
