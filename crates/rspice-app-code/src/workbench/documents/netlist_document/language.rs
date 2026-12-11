@@ -1738,6 +1738,24 @@ pub(crate) fn open_project_location_in(
     Ok(())
 }
 
+/// Why the commands that read the deck's index are greyed: its language
+/// features are off, or there is no text shown to index, said as a press
+/// says it, in `none`'s words for the second. `None` while there is an
+/// index to read, or one can be built; nothing is built to answer.
+pub(crate) fn index_refusal(
+    model: &Model,
+    netlist: &NetlistDocumentState,
+    messages: MessageCatalog,
+    none: MessageId,
+) -> Option<String> {
+    if netlist.shown_language_off() {
+        return Some(messages.text(MessageId::NetlistDeckLanguageOffShort));
+    }
+    shown_root_in(model, netlist)
+        .is_none()
+        .then(|| messages.text(none))
+}
+
 /// Why an action that reads the project index has none: the deck's language
 /// features are off, or there is no index of the text shown.
 pub(crate) fn no_index(netlist: &NetlistDocumentState, messages: MessageCatalog) -> String {

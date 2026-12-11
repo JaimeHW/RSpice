@@ -62,7 +62,7 @@ pub struct NetlistToolbarLayout {
 }
 
 /// What the language tools menu offers for the text in front.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct LanguageTools {
     /// The text in front has a language service at all: a comparison has
     /// none.
@@ -74,6 +74,13 @@ struct LanguageTools {
     navigable: bool,
     /// ...and may rename it.
     renamable: bool,
+    /// Why Go to declaration, Go to definition and Workspace symbols are
+    /// greyed: the deck has no index, said as their press says it.
+    no_index: Option<String>,
+    /// Why Find references and Rename symbol are greyed, in their words.
+    no_names: Option<String>,
+    /// The deck's check found errors, so Format is greyed.
+    has_errors: bool,
 }
 
 /// Draw the toolbar in the source feature's context and do what was pressed:
@@ -117,6 +124,19 @@ pub fn code_toolbar(ui: &mut Ui, cx: &mut Cx<'_, SourceFeature>) -> NetlistToolb
             ),
         navigable: editor.is_some_and(|editor| editor.navigable),
         renamable: editor.is_some_and(|editor| editor.navigable && editor.editable),
+        no_index: crate::workbench::documents::netlist_document::language::index_refusal(
+            cx.model,
+            &cx.state.netlist,
+            messages,
+            MessageId::NetlistSignatureNoIndex,
+        ),
+        no_names: crate::workbench::documents::netlist_document::language::index_refusal(
+            cx.model,
+            &cx.state.netlist,
+            messages,
+            MessageId::NetlistFollowNoNames,
+        ),
+        has_errors: cx.state.netlist.diagnostics.summary().current_errors > 0,
     };
     // Every control in the strip stands at the kit's compact control height
     // and the icons are square at it, so they sit level with the dialect
@@ -172,7 +192,16 @@ pub fn code_toolbar(ui: &mut Ui, cx: &mut Cx<'_, SourceFeature>) -> NetlistToolb
     if find.clicked() {
         action = Some(NetlistToolbarAction::Find);
     }
-    let manage_source = actions.add(|ui: &mut Ui| {
+    // Greyed, saying why, where there is no deck to manage.
+    let manage_refusal =
+        crate::workbench::app::dialogs::source_document::source_document_dialog_refusal(
+            cx.wb.workspace,
+            cx.model,
+            &cx.state.netlist,
+            cx.platform,
+            messages,
+        );
+    let manage_source = actions.add_enabled(manage_refusal.is_none(), |ui: &mut Ui| {
         icon_button(
             ui,
             WorkbenchIcon::Folder,
@@ -181,10 +210,15 @@ pub fn code_toolbar(ui: &mut Ui, cx: &mut Cx<'_, SourceFeature>) -> NetlistToolb
             side,
         )
     });
+    let manage_source = match manage_refusal {
+        Some(refusal) => manage_source.on_disabled_hover_text(refusal),
+        None => manage_source,
+    };
     if manage_source.clicked() {
         action = Some(NetlistToolbarAction::ManageTopDecks);
     }
-    if let Some(language_action) = language_tools_menu(&mut actions, messages, side, tools) {
+    let no_index = tools.no_index.clone();
+    if let Some(language_action) = language_tools_menu(&mut actions, messages, side, &tools) {
         action = Some(language_action);
     }
     // What the group actually occupied, not what it was predicted to need. The
@@ -294,27 +328,39 @@ pub fn code_toolbar(ui: &mut Ui, cx: &mut Cx<'_, SourceFeature>) -> NetlistToolb
                 cx.wb.prompt(error);
             }
         }
+        // An answer is said on the status line, and why there is none in
+        // the card at the caret.
         Some(NetlistToolbarAction::GoToDefinition) => {
-            let answer =
-                crate::workbench::documents::netlist_document::language::go_to_definition_at_cursor_in(
-                    cx.model,
-                    &mut cx.state.netlist,
-                    &mut cx.state.netlist_open_documents,
-                    cx.runs,
+            match crate::workbench::documents::netlist_document::language::go_to_definition_at_cursor_in(
+                cx.model,
+                &mut cx.state.netlist,
+                &mut cx.state.netlist_open_documents,
+                cx.runs,
+                cx.wb,
+            ) {
+                Ok(answer) => cx.wb.prompt(answer),
+                Err(refusal) => crate::workbench::code::requests::say_caret_refusal(
                     cx.wb,
-                );
-            cx.wb.prompt(answer.unwrap_or_else(|refusal| refusal));
+                    refusal,
+                    no_index.as_deref(),
+                ),
+            }
         }
         Some(NetlistToolbarAction::GoToDeclaration) => {
-            let answer =
-                crate::workbench::documents::netlist_document::language::go_to_declaration_at_cursor(
-                    cx.model,
-                    &mut cx.state.netlist,
-                    &mut cx.state.netlist_open_documents,
-                    cx.runs,
+            match crate::workbench::documents::netlist_document::language::go_to_declaration_at_cursor(
+                cx.model,
+                &mut cx.state.netlist,
+                &mut cx.state.netlist_open_documents,
+                cx.runs,
+                cx.wb,
+            ) {
+                Ok(answer) => cx.wb.prompt(answer),
+                Err(refusal) => crate::workbench::code::requests::say_caret_refusal(
                     cx.wb,
-                );
-            cx.wb.prompt(answer.unwrap_or_else(|refusal| refusal));
+                    refusal,
+                    no_index.as_deref(),
+                ),
+            }
         }
         Some(NetlistToolbarAction::FindReferences) => {
             cx.execute(crate::workbench::code::commands::SourceCommand::FindReferences.key());
@@ -339,7 +385,11 @@ pub fn code_toolbar(ui: &mut Ui, cx: &mut Cx<'_, SourceFeature>) -> NetlistToolb
                     });
                     cx.wb.prompt(message);
                 }
-                Err(error) => cx.wb.prompt(error),
+                // A directive's signature needs no index, so the row is not
+                // greyed for one: every refusal is said at the caret.
+                Err(error) => {
+                    crate::workbench::documents::netlist_document::say_at_caret(cx.wb, error);
+                }
             }
         }
         Some(NetlistToolbarAction::WorkspaceSymbols) => {
@@ -387,33 +437,38 @@ fn language_tools_menu(
     ui: &mut Ui,
     messages: crate::workbench::MessageCatalog,
     side: egui::Vec2,
-    tools: LanguageTools,
+    tools: &LanguageTools,
 ) -> Option<NetlistToolbarAction> {
     let mut action = None;
-    let response = ui.add_enabled(tools.enabled, |ui: &mut Ui| {
-        icon_button(
-            ui,
-            WorkbenchIcon::Target,
-            &messages.text(MessageId::NetlistLanguageTools),
-            false,
-            side,
-        )
-    });
-    // A row the text in front cannot have says why when it is read-only.
-    let read_only = (!tools.editable).then_some(MessageId::SourceReadOnlyDocument);
+    let response = ui
+        .add_enabled(tools.enabled, |ui: &mut Ui| {
+            icon_button(
+                ui,
+                WorkbenchIcon::Target,
+                &messages.text(MessageId::NetlistLanguageTools),
+                false,
+                side,
+            )
+        })
+        .on_disabled_hover_text(messages.text(MessageId::NetlistLanguageToolsUnavailable));
+    // A row the text in front cannot have says why when it is read-only, and
+    // a row that reads the deck's index why while the deck has none.
+    let read_only = (!tools.editable).then(|| messages.text(MessageId::SourceReadOnlyDocument));
+    let has_errors = messages.text(MessageId::NetlistFormatHasErrors);
+    let no_index = tools.no_index.as_deref();
+    let no_names = tools.no_names.as_deref();
     crate::ui::widgets::menu_popup(&response).show(|ui| {
         ui.set_min_width(180.0);
-        let mut row =
-            |ui: &mut Ui, enabled: bool, label: MessageId, chosen, why: Option<MessageId>| {
-                let mut response = ui.add_enabled(enabled, egui::Button::new(messages.text(label)));
-                if let Some(why) = why {
-                    response = response.on_disabled_hover_text(messages.text(why));
-                }
-                if response.clicked() {
-                    action = Some(chosen);
-                    ui.close();
-                }
-            };
+        let mut row = |ui: &mut Ui, enabled: bool, label: MessageId, chosen, why: Option<&str>| {
+            let mut response = ui.add_enabled(enabled, egui::Button::new(messages.text(label)));
+            if let Some(why) = why {
+                response = response.on_disabled_hover_text(why);
+            }
+            if response.clicked() {
+                action = Some(chosen);
+                ui.close();
+            }
+        };
         row(
             ui,
             true,
@@ -423,39 +478,39 @@ fn language_tools_menu(
         );
         row(
             ui,
-            true,
+            no_index.is_none(),
             MessageId::NetlistGoToDeclaration,
             NetlistToolbarAction::GoToDeclaration,
-            None,
+            no_index,
         );
         row(
             ui,
-            true,
+            no_index.is_none(),
             MessageId::NetlistGoToDefinition,
             NetlistToolbarAction::GoToDefinition,
-            None,
+            no_index,
         );
         row(
             ui,
-            tools.navigable,
+            tools.navigable && no_names.is_none(),
             MessageId::NetlistFindReferences,
             NetlistToolbarAction::FindReferences,
-            None,
+            no_names,
         );
         row(
             ui,
-            true,
+            no_index.is_none(),
             MessageId::NetlistWorkspaceSymbols,
             NetlistToolbarAction::WorkspaceSymbols,
-            None,
+            no_index,
         );
         ui.separator();
         row(
             ui,
-            tools.renamable,
+            tools.renamable && no_names.is_none(),
             MessageId::NetlistRenameSymbol,
             NetlistToolbarAction::RenameSymbol,
-            read_only,
+            read_only.as_deref().or(no_names),
         );
         rspice_ui_kit::widgets::menu_button(
             ui,
@@ -466,14 +521,16 @@ fn language_tools_menu(
                     tools.editable && tools.quick_fix_available,
                     MessageId::NetlistApplyQuickFix,
                     NetlistToolbarAction::ApplyQuickFix,
-                    read_only,
+                    read_only.as_deref(),
                 );
                 row(
                     ui,
-                    tools.editable,
+                    tools.editable && !tools.has_errors,
                     MessageId::NetlistFormatDocument,
                     NetlistToolbarAction::FormatDocument,
-                    read_only,
+                    read_only
+                        .as_deref()
+                        .or(tools.has_errors.then_some(has_errors.as_str())),
                 );
             },
         );

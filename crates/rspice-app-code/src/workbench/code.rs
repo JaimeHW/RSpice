@@ -25,9 +25,7 @@ use crate::workbench::app::dialogs::library::veriloga_import;
 use crate::workbench::app::dialogs::{
     source_document, source_language_tools, veriloga_build_settings,
 };
-use crate::workbench::app::{
-    source_document_dialog_is_available, veriloga_build_settings_available,
-};
+use crate::workbench::app::{source_document_dialog_refusal, veriloga_build_settings_available};
 use crate::workbench::chrome::title_bar::menu_entries::MenuEntry::Separator;
 use crate::workbench::chrome::title_bar::menu_entries::{MenuContext, MenuEntry};
 use crate::workbench::commands::code_context::{
@@ -425,9 +423,19 @@ impl CommandSet for SourceCommand {
                 }
             }
             // The deck in front exports, and a deck whose file is missing
-            // has nothing to export until it is found.
+            // has nothing to export until it is found. Away from the deck,
+            // the design exports, and a schematic with no part has nothing
+            // to export.
+            Self::ExportNetlist if reads.wb.workspace != Workspace::Netlist => {
+                if model.schematic.document().components.is_empty() {
+                    return CommandAvailability::refused(
+                        messages.text(MessageId::NetlistExportNoCircuit),
+                    );
+                }
+                (true, UNAVAILABLE)
+            }
             Self::ExportNetlist => (
-                reads.wb.workspace != Workspace::Netlist || !toolbar::missing_deck_in_front(reads),
+                !toolbar::missing_deck_in_front(reads),
                 "the deck's file is missing",
             ),
             Self::ImportVerilogA | Self::GenerateNetlist => (true, UNAVAILABLE),
@@ -464,29 +472,28 @@ impl CommandSet for SourceCommand {
             Self::ShowRunDeck => (runs_a_deck(reads), "Run runs the test, not a deck"),
             // A Verilog-A file's operations are its row's on the Files rail;
             // only a deck has this dialog.
-            Self::ManageSourceDocument => (
-                source_document_dialog_is_available(
-                    reads.wb.workspace,
-                    model,
-                    &reads.state.netlist,
-                    reads.platform,
-                ),
-                UNAVAILABLE,
-            ),
-            Self::GoToDefinition | Self::FindReferences => (
-                reads
-                    .wb
-                    .active_source_editor
-                    .is_some_and(|editor| editor.navigable),
-                "the document is read-only",
-            ),
-            Self::RenameSymbol => (
-                reads
-                    .wb
-                    .active_source_editor
-                    .is_some_and(|editor| editor.navigable && editor.editable),
-                "the document is read-only",
-            ),
+            Self::ManageSourceDocument => match source_document_dialog_refusal(
+                reads.wb.workspace,
+                model,
+                &reads.state.netlist,
+                reads.platform,
+                messages,
+            ) {
+                Some(refusal) => return CommandAvailability::refused(refusal),
+                None => (true, UNAVAILABLE),
+            },
+            // A deck answers through its index: greyed, saying why, while
+            // the deck has none, as the press says.
+            Self::GoToDefinition | Self::FindReferences | Self::RenameSymbol => {
+                let editor = reads.wb.active_source_editor;
+                let navigable = editor.is_some_and(|editor| {
+                    editor.navigable && (self != Self::RenameSymbol || editor.editable)
+                });
+                if navigable && let Some(reason) = deck_index_refusal(reads, self) {
+                    return CommandAvailability::refused(reason);
+                }
+                (navigable, "the document is read-only")
+            }
             Self::CompareGeneratedRevisions => (
                 netlist_page_on_screen(reads)
                     && !reads.state.netlist.generated_history.is_empty()
@@ -515,7 +522,17 @@ impl CommandSet for SourceCommand {
             Self::VerilogAOpenSymbol => (can_open_veriloga_symbol(model), UNAVAILABLE),
             // Wrap is every source editor's, read-only or not.
             Self::ToggleWordWrap => (true, UNAVAILABLE),
-            // Every source editor can be stepped through, read-only or not.
+            // Every source editor can be stepped through, read-only or not; a
+            // deck with no problem has none to step to, which the press says.
+            Self::NextProblem | Self::PreviousProblem
+                if reads.wb.active_source_editor.is_some()
+                    && netlist_page_on_screen(reads)
+                    && !deck_has_problems(reads) =>
+            {
+                return CommandAvailability::refused(
+                    messages.text(MessageId::SourceDiagnosticNone),
+                );
+            }
             Self::NextProblem
             | Self::PreviousProblem
             | Self::ShowProblemAtCaret
@@ -523,6 +540,17 @@ impl CommandSet for SourceCommand {
                 reads.wb.active_source_editor.is_some(),
                 "no document is open",
             ),
+            // A deck its check found errors in is not formatted, which the
+            // press says.
+            Self::FormatDocument
+                if editor_takes(reads.wb, self)
+                    && netlist_page_on_screen(reads)
+                    && reads.state.netlist.diagnostics.summary().current_errors > 0 =>
+            {
+                return CommandAvailability::refused(
+                    messages.text(MessageId::NetlistFormatHasErrors),
+                );
+            }
             Self::ToggleLineComment
             | Self::IndentLines
             | Self::OutdentLines
@@ -808,6 +836,37 @@ fn open_export_dialog(cx: &mut Cx<'_, SourceFeature>) {
 /// Whether the deck is the thing on screen.
 fn netlist_page_on_screen(reads: &Reads<'_, SourceFeature>) -> bool {
     reads.wb.workspace == Workspace::Netlist
+}
+
+/// Why Go to definition, Find references or Rename symbol (`command`) is
+/// greyed on the Netlist page: the deck's language features are off, or
+/// there is no index of the text shown, said in that command's words.
+/// `None` elsewhere, and while there is an index to read.
+fn deck_index_refusal(reads: &Reads<'_, SourceFeature>, command: SourceCommand) -> Option<String> {
+    if !netlist_page_on_screen(reads) {
+        return None;
+    }
+    let none = match command {
+        SourceCommand::GoToDefinition => MessageId::NetlistSignatureNoIndex,
+        _ => MessageId::NetlistFollowNoNames,
+    };
+    crate::workbench::documents::netlist_document::language::index_refusal(
+        reads.model,
+        &reads.state.netlist,
+        reads.wb.messages(),
+        none,
+    )
+}
+
+/// Whether the deck's check found a problem it still stands by, counted
+/// when the findings landed rather than on every frame.
+fn deck_has_problems(reads: &Reads<'_, SourceFeature>) -> bool {
+    let summary = reads.state.netlist.diagnostics.summary();
+    summary.current_errors
+        + summary.current_warnings
+        + summary.current_information
+        + summary.current_hints
+        > 0
 }
 
 /// Whether the Design workspace is showing a schematic or a testbench.

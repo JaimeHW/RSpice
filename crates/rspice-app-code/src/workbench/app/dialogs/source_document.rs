@@ -47,30 +47,32 @@ pub fn open_source_document_dialog_in(
     platform: &PlatformState,
     messages: MessageCatalog,
 ) -> Result<(), String> {
-    if workspace != Workspace::Netlist {
-        return Err(messages.text(MessageId::NetlistManageNeedsDeck));
-    }
-    if !platform.project_lifecycle.is_open() {
-        return Err(messages.text(MessageId::NetlistManageNeedsProject));
-    }
-    if let Some(refusal) = generated_deck_refusal(model, netlist) {
-        return Err(messages.text(refusal));
+    if let Some(refusal) =
+        source_document_dialog_refusal(workspace, model, netlist, platform, messages)
+    {
+        return Err(refusal);
     }
     code.source_document_dialog = true;
     Ok(())
 }
 
-/// Whether Deck and include folders can be opened: a deck is in front, in a
-/// project that is open.
-pub fn source_document_dialog_is_available(
+/// Why Deck and include folders cannot open, as its greyed controls say it
+/// and its press would: it is the Netlist workspace's, a project's, and a
+/// deck's. `None` when it can.
+pub fn source_document_dialog_refusal(
     workspace: Workspace,
     model: &Model,
     netlist: &NetlistDocumentState,
     platform: &PlatformState,
-) -> bool {
-    workspace == Workspace::Netlist
-        && platform.project_lifecycle.is_open()
-        && generated_deck_refusal(model, netlist).is_none()
+    messages: MessageCatalog,
+) -> Option<String> {
+    if workspace != Workspace::Netlist {
+        return Some(messages.text(MessageId::NetlistManageNeedsDeck));
+    }
+    if !platform.project_lifecycle.is_open() {
+        return Some(messages.text(MessageId::NetlistManageNeedsProject));
+    }
+    generated_deck_refusal(model, netlist).map(|refusal| messages.text(refusal))
 }
 
 /// Why the netlist page has no source document to manage: the deck on it is

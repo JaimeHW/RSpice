@@ -128,6 +128,7 @@ define_messages! {
     EditorTabMovesFocusBadge => "Tab moves focus",
     NetlistFindActiveDocument => "Find in this document",
     NetlistSearchUnavailable => "Open a deck or generate the netlist before searching.",
+    NetlistLanguageToolsUnavailable => "Open a deck or generate the netlist to use the language tools; a comparison has none.",
     NetlistTopDeck => "Deck",
     NetlistGenerationBlocked => "could not generate",
     NetlistGenerationStaleBlocked => "older than the schematic · could not generate",

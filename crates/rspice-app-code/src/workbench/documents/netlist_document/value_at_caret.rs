@@ -6,6 +6,11 @@
 //! answer the pointer does. The card opens just below the caret and stays
 //! until the caret moves, the text changes, Escape is pressed or the reader
 //! clicks; the status line says the same words, for a screen reader.
+//!
+//! The same card says why a command asked at the caret has no answer there:
+//! Show value with nothing to read, and Go to definition, Go to
+//! declaration, Find references, Rename symbol and Signature help with the
+//! caret on no name, or on one nothing in scope defines.
 
 use egui::Ui;
 
@@ -26,11 +31,31 @@ impl crate::workbench::framework::requests::Request for ShowValueAtCaret {
         crate::workbench::framework::requests::Drain::SourceEditor;
 }
 
-/// What a hover over one place of the deck says.
+/// Why a command asked at the caret has no answer there, for the deck
+/// editor on screen to say in the card at the caret as it draws.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SayAtCaret(pub String);
+
+impl crate::workbench::framework::requests::Request for SayAtCaret {
+    const DRAIN: crate::workbench::framework::requests::Drain =
+        crate::workbench::framework::requests::Drain::SourceEditor;
+}
+
+/// Say `sentence` of the caret of the deck editor on screen: in the card
+/// Show value opens there, and on the status line, for a screen reader and
+/// for a press with no editor on screen to draw the card.
+pub fn say_at_caret(workbench: &mut WorkbenchSession, sentence: String) {
+    workbench.prompt(sentence.clone());
+    workbench.outbox.push(SayAtCaret(sentence));
+}
+
+/// What a hover over one place of the deck says, or why a command asked at
+/// the caret has no answer there.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum HoverCard {
     Value(NetlistValueHover),
     Name(ProjectSymbolHover),
+    Said(String),
 }
 
 impl HoverCard {
@@ -57,6 +82,9 @@ impl HoverCard {
                 ui.label(egui::RichText::new(&hover.title).strong());
                 ui.label(&hover.detail);
             }
+            Self::Said(sentence) => {
+                ui.label(sentence);
+            }
         }
     }
 
@@ -71,6 +99,7 @@ impl HoverCard {
                 hover.detail.clone(),
             ),
             Self::Name(hover) => (hover.title.clone(), Some(hover.detail.clone())),
+            Self::Said(sentence) => (sentence.clone(), None),
         };
         let detail = detail
             .map(|detail| {
@@ -154,8 +183,10 @@ pub(super) fn take_escape(ctx: &egui::Context, editor_id: egui::Id, menu_open: b
 }
 
 /// After the editor drew: open the card Show value asked for, at the caret,
-/// or say there is nothing there; then draw the open card, inside the
-/// editor's `view`, while the caret and the text are where it was read.
+/// saying so when there is nothing there, or the card saying why another
+/// command asked at the caret has no answer; then draw the open card,
+/// inside the editor's `view`, while the caret and the text are where it
+/// was read.
 pub(super) fn show(
     ui: &Ui,
     model: &Model,
@@ -169,7 +200,12 @@ pub(super) fn show(
     let id = open_card_id(editor_id);
     let caret = anchor.caret_char_index;
     let asked = workbench.outbox.take::<ShowValueAtCaret>().is_some();
-    if asked {
+    // Said on the status line when it was asked for.
+    let said = workbench
+        .outbox
+        .take::<SayAtCaret>()
+        .map(|SayAtCaret(sentence)| HoverCard::Said(sentence));
+    let card = if asked {
         let messages = workbench.messages();
         // A caret that ends a name reads that name first: `{w|}` is about
         // `w`, not the braces around it.
@@ -179,29 +215,28 @@ pub(super) fn show(
             }
             Some(before) => hover_card_at(ctx, model, netlist, messages, &[caret, before], true),
             None => hover_card_at(ctx, model, netlist, messages, &[caret], true),
-        };
-        match card {
-            Some(card) => {
-                workbench.prompt(card.spoken());
-                ctx.data_mut(|data| {
-                    data.insert_temp(
-                        id,
-                        OpenCard {
-                            revision: netlist.revision,
-                            caret,
-                            card,
-                        },
-                    );
-                });
-                // From a menu the editor gave its focus up; the caret the
-                // card points at is the editor's to keep moving.
-                ctx.memory_mut(|memory| memory.request_focus(editor_id));
-            }
-            None => {
-                ctx.data_mut(|data| data.remove::<OpenCard>(id));
-                workbench.prompt(messages.text(MessageId::NetlistShowValueNothing));
-            }
         }
+        .unwrap_or_else(|| HoverCard::Said(messages.text(MessageId::NetlistShowValueNothing)));
+        workbench.prompt(card.spoken());
+        Some(card)
+    } else {
+        said
+    };
+    let asked = card.is_some();
+    if let Some(card) = card {
+        ctx.data_mut(|data| {
+            data.insert_temp(
+                id,
+                OpenCard {
+                    revision: netlist.revision,
+                    caret,
+                    card,
+                },
+            );
+        });
+        // From a menu the editor gave its focus up; the caret the card
+        // points at is the editor's to keep moving.
+        ctx.memory_mut(|memory| memory.request_focus(editor_id));
     }
     let Some(open) = ctx.data(|data| data.get_temp::<OpenCard>(id)) else {
         return;

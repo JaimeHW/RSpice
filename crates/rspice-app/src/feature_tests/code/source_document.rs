@@ -9,7 +9,7 @@ use crate::workbench::app::veriloga_design_tests::{
 };
 use crate::workbench::app::veriloga_flow_tests::User;
 use rspice_app_code::workbench::app::dialogs::source_document::{
-    netlist_lifecycle_facts, open_source_document_dialog_in, source_document_dialog_is_available,
+    netlist_lifecycle_facts, open_source_document_dialog_in, source_document_dialog_refusal,
 };
 use rspice_app_code::workbench::code::commands::SourceCommand;
 use rspice_app_state::workbench::workspace::Workspace;
@@ -31,12 +31,14 @@ fn open_source_document_dialog(state: &mut AppState) -> Result<(), String> {
 
 /// Whether the page that is showing has the dialog.
 fn available(state: &AppState) -> bool {
-    source_document_dialog_is_available(
+    source_document_dialog_refusal(
         state.workbench.workspace,
         &state.model,
         &state.code.netlist,
         &state.platform,
+        state.workbench.messages(),
     )
+    .is_none()
 }
 
 /// The generated netlist is read-only, so the dialog has nothing to manage

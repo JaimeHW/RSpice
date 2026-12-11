@@ -7,7 +7,7 @@
 //! The shell lends the context at the drain point that answered each
 //! request before, so nothing runs earlier or later than it did.
 
-use crate::diagnostics::{LogSeverity, LogSource};
+use crate::workbench::MessageId;
 use crate::workbench::app::dialogs::source_document;
 use crate::workbench::code::SourceFeature;
 use crate::workbench::code::commands::{
@@ -122,7 +122,8 @@ pub fn answer(cx: &mut Cx<'_, SourceFeature>, request: SourceRequest) -> Option<
             if let Err(error) = source_editing::commit_veriloga_source_replacement(
                 &mut SourceFeature::workspace_parts(cx),
             ) {
-                cx.model.record(LogSeverity::Error, LogSource::Studio, error);
+                let title = cx.wb.messages().text(MessageId::VerilogANotReplacedTitle);
+                cx.model.report_failure(title, error);
             }
         }
         SourceRequest::SourceDocument(request) => answer_source_document(cx, request),
@@ -288,18 +289,48 @@ fn answer_source_document(cx: &mut Cx<'_, SourceFeature>, request: SourceDocumen
 /// Go to definition, Find references and Rename symbol from the caret of the
 /// source editor on screen, saying why not when it cannot. Verilog-A
 /// answers through the project source index, over the source editing
-/// parts; a netlist answers through its own language service.
+/// parts; a netlist answers through its own language service, and says why
+/// not in the card at the caret, but for a deck with no index, which the
+/// greyed command said already and the status line says again.
 fn navigate_active_source(cx: &mut Cx<'_, SourceFeature>, command: SourceCommand) {
-    let result = if source_editing::design_hosts_veriloga(cx.wb.workspace, &cx.model.workspace) {
-        crate::workbench::app::dialogs::source_language_tools::navigate_source_bundle(
-            &mut SourceFeature::workspace_parts(cx),
-            command,
-        )
-    } else {
-        navigate_netlist(cx, command)
+    if source_editing::design_hosts_veriloga(cx.wb.workspace, &cx.model.workspace) {
+        if let Err(error) =
+            crate::workbench::app::dialogs::source_language_tools::navigate_source_bundle(
+                &mut SourceFeature::workspace_parts(cx),
+                command,
+            )
+        {
+            cx.wb.prompt(error);
+        }
+        return;
+    }
+    let none = match command {
+        SourceCommand::GoToDefinition => MessageId::NetlistSignatureNoIndex,
+        _ => MessageId::NetlistFollowNoNames,
     };
-    if let Err(error) = result {
-        cx.wb.prompt(error);
+    let no_index = crate::workbench::documents::netlist_document::language::index_refusal(
+        cx.model,
+        &cx.state.netlist,
+        cx.wb.messages(),
+        none,
+    );
+    if let Err(refusal) = navigate_netlist(cx, command) {
+        say_caret_refusal(cx.wb, refusal, no_index.as_deref());
+    }
+}
+
+/// Say why a command asked at the caret of the deck editor has no answer:
+/// in the card at the caret, but for `no_index`, the deck having no index,
+/// which the greyed command said already, on the status line alone.
+pub(crate) fn say_caret_refusal(
+    workbench: &mut crate::workbench::state::WorkbenchSession,
+    refusal: String,
+    no_index: Option<&str>,
+) {
+    if no_index == Some(refusal.as_str()) {
+        workbench.prompt(refusal);
+    } else {
+        crate::workbench::documents::netlist_document::say_at_caret(workbench, refusal);
     }
 }
 

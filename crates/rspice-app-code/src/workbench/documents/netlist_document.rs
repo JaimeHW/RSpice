@@ -38,7 +38,7 @@ mod value_at_caret;
 pub use navigation::{open_diagnostic_location, open_source_location};
 pub use references::open_deck_place;
 pub use session::NetlistSession;
-pub use value_at_caret::ShowValueAtCaret;
+pub use value_at_caret::{SayAtCaret, ShowValueAtCaret, say_at_caret};
 
 pub use super::netlist_tabs::{CompareSide, NetlistRoot, NetlistTab};
 pub use added_lines::{added_lines_design, added_lines_text, edit_added_lines, show_added_lines};

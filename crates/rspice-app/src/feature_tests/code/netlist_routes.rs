@@ -249,7 +249,7 @@ fn show_value_shows_at_the_caret_what_a_hover_there_shows() {
 
 /// From the palette or a menu, Show value with the caret just after a
 /// parameter's name reads that name; on a line with nothing to read, the
-/// status line says there is nothing there.
+/// card at the caret says there is nothing there, as the status line does.
 #[test]
 fn show_value_reads_the_name_the_caret_ends_and_says_when_there_is_none() {
     let (ctx, mut app) = deck_on_the_netlist_workspace(VALUE_DECK);
@@ -269,14 +269,58 @@ fn show_value_reads_the_name_the_caret_ends_and_says_when_there_is_none() {
     caret_at(&ctx, &mut app, 2);
     app.execute_command_key(SourceCommand::ShowValueAtCaret.key());
     frame(&ctx, &mut app, DESKTOP);
+    let said = "No value or name at the caret.";
+    assert_eq!(app.state.prompt_text(), Some(said));
+    let texts = painted(&frame(&ctx, &mut app, DESKTOP));
     assert_eq!(
-        app.state.prompt_text(),
-        Some("No value or name at the caret.")
+        times_painted(&texts, said),
+        2,
+        "the card at the caret says it, as the status line does: {texts:?}"
+    );
+}
+
+/// How many times a frame's texts paint `text`: the card at the caret and
+/// the status line each paint what they say once.
+fn times_painted(texts: &[String], text: &str) -> usize {
+    texts.iter().filter(|painted| *painted == text).count()
+}
+
+/// Go to definition with the caret on no name answers in the card at the
+/// caret, as Show value answers there, and on the status line; the card is
+/// not there before the command, and leaves when the caret moves.
+#[test]
+fn go_to_definition_on_no_name_answers_in_the_card_at_the_caret() {
+    const DECK: &str = "value hover\n\n.param w=2u\nR1 a 0 {w}\n.end\n";
+    let said = "Place the caret on a model, subcircuit, parameter, or function name.";
+    let (ctx, mut app) = deck_on_the_netlist_workspace(DECK);
+    let blank = DECK.find("\n\n").expect("the blank line") + 1;
+    caret_at(&ctx, &mut app, blank);
+    assert_eq!(
+        times_painted(&painted(&frame(&ctx, &mut app, DESKTOP)), said),
+        0,
+        "no card before it is asked for"
+    );
+
+    app.execute_command_key(SourceCommand::GoToDefinition.key());
+    frame(&ctx, &mut app, DESKTOP);
+    let texts = painted(&frame(&ctx, &mut app, DESKTOP));
+    assert_eq!(
+        times_painted(&texts, said),
+        2,
+        "the card at the caret says it, as the status line does: {texts:?}"
+    );
+    assert_eq!(app.state.prompt_text(), Some(said));
+
+    caret_at(&ctx, &mut app, blank + 3);
+    assert_eq!(
+        times_painted(&painted(&frame(&ctx, &mut app, DESKTOP)), said),
+        1,
+        "the card leaves when the caret moves; the status line keeps it"
     );
 }
 
 /// A browser that refuses a menu's Paste leaves the deck as it was, and
-/// the status line says how to paste from the keyboard, whose paste a
+/// one failure notice says how to paste from the keyboard, whose paste a
 /// browser always hands the page.
 #[test]
 fn a_refused_paste_says_how_to_paste_from_the_keyboard() {

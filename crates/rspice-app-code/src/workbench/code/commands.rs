@@ -720,6 +720,8 @@ impl SourceCommand {
         let opens_file = palette.with(CommandFlags::BLOCKED_BY_PROJECT_OPERATION, true);
         let imports = open.with(CommandFlags::BLOCKED_BY_PROJECT_OPERATION, true);
         let navigates = open.with(CommandFlags::COMMITS_INSPECTOR_EDIT, true);
+        // Greyed with a reason its key still says when pressed.
+        let says = palette.with(CommandFlags::STATES_ITS_REFUSAL, true);
         let (label, group, flags) = match self {
             Self::NewVerilogADevice => ("New Verilog-A device\u{2026}", "File", imports),
             Self::OpenNetlist => ("Open deck\u{2026}", "File", opens_file),
@@ -762,19 +764,19 @@ impl SourceCommand {
             Self::MoveLineDown => ("Move line down", "Edit", palette),
             Self::GoToMatchingBracket => ("Go to matching bracket", "Edit", palette),
             Self::GoToLine => ("Go to line\u{2026}", "Edit", palette),
-            Self::NextProblem => ("Next problem", "Edit", palette),
-            Self::PreviousProblem => ("Previous problem", "Edit", palette),
+            Self::NextProblem => ("Next problem", "Edit", says),
+            Self::PreviousProblem => ("Previous problem", "Edit", says),
             Self::ShowProblemAtCaret => ("Show problem at caret", "Edit", palette),
             Self::ShowValueAtCaret => ("Show value", "Netlist", palette),
-            Self::FormatDocument => ("Format document", "Edit", palette),
+            Self::FormatDocument => ("Format document", "Edit", says),
             Self::FoldSelection => ("Fold selection", "View", palette),
             Self::UnfoldAtCaret => ("Unfold at caret", "View", palette),
             Self::FoldAll => ("Fold all", "View", palette),
             Self::UnfoldAll => ("Unfold all", "View", palette),
             Self::ToggleWordWrap => ("Word wrap", "View", palette),
-            Self::GoToDefinition => ("Go to definition", "Netlist", palette),
-            Self::FindReferences => ("Find references", "Netlist", palette),
-            Self::RenameSymbol => ("Rename symbol\u{2026}", "Netlist", palette),
+            Self::GoToDefinition => ("Go to definition", "Netlist", says),
+            Self::FindReferences => ("Find references", "Netlist", says),
+            Self::RenameSymbol => ("Rename symbol\u{2026}", "Netlist", says),
             Self::CompareGeneratedRevisions => {
                 ("Compare with earlier build\u{2026}", "Netlist", palette)
             }
