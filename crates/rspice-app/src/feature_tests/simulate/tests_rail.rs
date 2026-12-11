@@ -24,23 +24,18 @@ fn simulate() -> Replay {
     Replay::of(app)
 }
 
-/// The one button whose name starts with `name`: a tool's name carries its
-/// key after it.
+/// The toolbar's button named `name`: of the buttons so named, the one
+/// highest in the window, as a page may offer the same command. A tool with
+/// a key says the key after its name.
 fn button<'a>(controls: &'a [Control], name: &str) -> &'a Control {
-    let found: Vec<&Control> = controls
+    controls
         .iter()
-        .filter(|control| control.role == Role::Button && control.label.starts_with(name))
-        .collect();
-    let [button] = found.as_slice() else {
-        panic!(
-            "expected one button named {name:?}, found {:?}",
-            found
-                .iter()
-                .map(|control| &control.label)
-                .collect::<Vec<_>>()
-        );
-    };
-    button
+        .filter(|control| {
+            control.role == Role::Button
+                && (control.label == name || control.label.starts_with(&format!("{name} (")))
+        })
+        .min_by(|left, right| left.center.y.total_cmp(&right.center.y))
+        .unwrap_or_else(|| panic!("no button named {name:?}"))
 }
 
 /// The tests in the rail's order, by name.

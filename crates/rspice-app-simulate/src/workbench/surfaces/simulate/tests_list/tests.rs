@@ -459,32 +459,32 @@ fn deleting_a_test_keeps_its_runs_and_says_so() {
 
 /// Each row says under its name what its test runs, in its order and by the
 /// Analyses page's names, then how it runs in the run chip's words: an open
-/// test from its working setup, a test put away from what it keeps. Hovering
-/// the row shows both lines whole.
+/// test from its working setup, a test put away from what it keeps.
 #[test]
 fn each_row_says_under_its_name_what_its_test_runs_and_how() {
+    use crate::simulation::plan::AnalysisKind;
     use crate::workbench::surfaces::simulate::lifecycle::insert_analysis_instance;
     use rspice_simulation_contract::run_set::RunMode;
 
     let mut driver = Driver::new();
     driver.add("bias");
     assert_eq!(driver.open(), "bias", "a new test opens");
-    assert_eq!(driver.detail("bias"), "No analyses \u{b7} Single run");
+    assert_eq!(
+        driver.detail("bias"),
+        "Transient \u{b7} Single run",
+        "a new test runs a transient"
+    );
 
-    for kind in [
-        crate::simulation::plan::AnalysisKind::Ac,
-        crate::simulation::plan::AnalysisKind::Transient,
-    ] {
-        insert_analysis_instance(&mut driver.harness.cx(), kind).expect("the analysis is added");
-    }
-    assert_eq!(driver.detail("bias"), "AC, Transient \u{b7} Single run");
+    insert_analysis_instance(&mut driver.harness.cx(), AnalysisKind::Ac)
+        .expect("the analysis is added");
+    assert_eq!(driver.detail("bias"), "Transient, AC \u{b7} Single run");
 
     let run_set = &mut driver.harness.model.sim_setup.run_set;
     run_set.mode = RunMode::MonteCarlo;
     run_set.monte_carlo.trials = 200;
     assert_eq!(
         driver.detail("bias"),
-        "AC, Transient \u{b7} Monte Carlo, 200 trials"
+        "Transient, AC \u{b7} Monte Carlo, 200 trials"
     );
 
     // Put away, the test is read from what it keeps.
@@ -492,16 +492,38 @@ fn each_row_says_under_its_name_what_its_test_runs_and_how() {
     assert_eq!(driver.open(), "ota_ac");
     assert_eq!(
         driver.detail("bias"),
-        "AC, Transient \u{b7} Monte Carlo, 200 trials"
+        "Transient, AC \u{b7} Monte Carlo, 200 trials"
     );
 
-    // The row is two lines tall, and its hover says both whole.
+    // The row is two lines tall.
     let row = driver.read_row("bias").2;
     let t = crate::ui::tokens::Tokens::get(&driver.ctx);
     assert_eq!(
         row.height(),
         crate::ui::widgets::list_row_height(&t, true),
         "{row:?}"
+    );
+
+    // A test that runs nothing says so.
+    driver.click("bias", Modifiers::default());
+    let plan = driver
+        .harness
+        .model
+        .sim_setup
+        .stable_analysis_plan_mut()
+        .expect("the open test");
+    let analyses: Vec<_> = plan
+        .instances()
+        .iter()
+        .map(|analysis| analysis.id())
+        .collect();
+    for id in analyses {
+        plan.remove(id, Vec::new())
+            .expect("the analysis is removed");
+    }
+    assert_eq!(
+        driver.detail("bias"),
+        "No analyses \u{b7} Monte Carlo, 200 trials"
     );
 }
 
