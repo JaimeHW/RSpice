@@ -13,6 +13,7 @@ use crate::ui::plot::{CursorPair, fmt_si_significant};
 use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
 use crate::workbench::app_state::session::calculator::{CalculatorPanel, FunctionForm, PlotInto};
+use crate::workbench::documents::result_document::document_edit::measurement::output_check;
 use rspice_results_ui::document_dialogs::measurement::{
     MeasurementDraft, MeasurementPreview, argument_rows,
 };
@@ -303,17 +304,23 @@ impl CalculatorPanel {
             {
                 self.evaluate(simulation, cursors);
             }
+            // What the test would refuse is said on the greyed button, and
+            // the expression stays in the field.
+            let refusal = match test {
+                None => Some("Add an analysis first: outputs belong to its test.".to_owned()),
+                Some(_) if empty => None,
+                Some(_) => output_check(self.expression.trim()).err(),
+            };
             let add = Button::new("Add to outputs")
                 .compact()
-                .enabled(!empty && test.is_some())
+                .enabled(!empty)
+                .unavailable(refusal)
                 .show(ui);
             let add = match test {
                 Some(test) => {
                     add.on_hover_text(format!("Adds the expression to the outputs of {test}"))
                 }
-                None => {
-                    add.on_disabled_hover_text("Add an analysis first: outputs belong to its test.")
-                }
+                None => add,
             };
             // Simulate takes it straight after, as one step of Undo, and the
             // status bar names the test.

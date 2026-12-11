@@ -108,7 +108,7 @@ pub fn send_to_outputs(state: &mut ResultsParts<'_>, expression: String) {
 }
 
 /// Why the test would refuse `expression` as an output, as a sentence.
-fn output_check(expression: &str) -> Result<(), String> {
+pub(crate) fn output_check(expression: &str) -> Result<(), String> {
     crate::state::SavedOutput::new(
         "measurement",
         expression,
