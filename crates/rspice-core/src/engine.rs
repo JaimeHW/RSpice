@@ -30,8 +30,8 @@
 //! - `transient` - time-domain integration, including checkpoint/resume
 //! - `distortion` - third-order Volterra distortion (`.DISTO`)
 //! - `hb` - harmonic balance
-//! - `pss`, `pss_noise`, `pstb` - periodic steady state, periodic noise, and
-//!   the Floquet stability of a retained periodic orbit
+//! - `pss`, `pss_noise`, `pstb` - periodic steady state with its Floquet
+//!   multipliers, periodic noise, and the loop gain around a periodic orbit
 //! - `stb` - loop-gain stability
 //! - `transfer` - small-signal transfer function (`.TF`)
 //! - `noise`, `monte_carlo`, `pole_zero`, `sensitivity`, `step` - the rest,
@@ -100,7 +100,6 @@ mod pss_event;
 mod pss_noise;
 mod pstb;
 use crate::analysis::transient as result;
-pub use pstb::{FloquetStabilityRequest, PeriodicStabilityResult};
 mod progress;
 mod sensitivity;
 pub use sensitivity::{

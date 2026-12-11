@@ -719,12 +719,12 @@ fn check_fixture(family: &str, circuit: &str, node: &str, failures: &mut Vec<Str
     compare_with_settled_transient(&netlist, family, node, "harmonic balance", &hb, failures);
 }
 
-/// PSTB on a fixture's shooting orbit, read at a probe loop beside it, an RL
-/// whose period maps a current deviation by exp(−T·R/L) = exp(−1): PSTB
-/// must run where shooting solves, read that multiplier, and find every
+/// The Floquet multipliers of a fixture's shooting orbit, with a second loop
+/// beside it, an RL whose period maps a current deviation by
+/// exp(−T·R/L) = exp(−1): shooting must carry that multiplier and find every
 /// multiplier inside the unit circle, the fixture's settled transient being
 /// stable. A model shooting refuses before solving is its own refusal.
-fn check_pstb(family: &str, circuit: &str, failures: &mut Vec<String>) {
+fn check_multipliers(family: &str, circuit: &str, failures: &mut Vec<String>) {
     let deck = format!(
         "* {family} periodic stability\n{circuit}VPSTB pstb 0 SIN(0 1 1meg)\n\
          RPSTB pstb qpstb 100\nLPSTB qpstb 0 100u\n.end\n"
@@ -744,47 +744,23 @@ fn check_pstb(family: &str, circuit: &str, failures: &mut Vec<String>) {
             return;
         }
         Err(error) => {
-            failures.push(format!(
-                "{family}: PSTB's shooting orbit must solve: {error}"
-            ));
+            failures.push(format!("{family}: the shooting orbit must solve: {error}"));
             return;
         }
     };
-    let card = rspice_core::engine::FloquetStabilityRequest {
-        probe_instance: "LPSTB".to_owned(),
-        max_harmonics: 4,
-        stability_threshold: 1.0 + 1e-6,
-        detect_subharmonics: true,
-    };
-    let multipliers: Vec<Complex64> = match engine().run_floquet_stability_from_pss_with_abort(
-        &netlist,
-        &card,
-        &point,
-        &rspice_core::NoAbort,
-    ) {
-        Ok(stability) => stability
-            .result
-            .multipliers
-            .iter()
-            .map(|mode| mode.value)
-            .collect(),
-        Err(error) => {
-            failures.push(format!("{family}: PSTB must run: {error}"));
-            return;
-        }
-    };
+    let multipliers: &[Complex64] = &point.analysis().result.floquet_multipliers;
     let probe = (-1.0_f64).exp();
     if !multipliers
         .iter()
         .any(|value| (value - probe).norm() <= 1.0e-3 * probe)
     {
         failures.push(format!(
-            "{family}: PSTB must read the probe loop's exp(-1): {multipliers:?}"
+            "{family}: the multipliers must hold the second loop's exp(-1): {multipliers:?}"
         ));
     }
     if let Some(unstable) = multipliers.iter().find(|value| value.norm() >= 1.0) {
         failures.push(format!(
-            "{family}: PSTB finds {unstable} outside the unit circle of a settled orbit: \
+            "{family}: shooting finds {unstable} outside the unit circle of a settled orbit: \
              {multipliers:?}"
         ));
     }
@@ -1443,8 +1419,8 @@ fn check_refusal(card: &str, instance: &str, module: &str, reason: &str) -> Opti
 
 /// Every shipped model this build compiles, walked by name: an admitted one
 /// must reach its fixture's settled transient, or shooting's orbit where no
-/// transient settles, PSTB must read a fixture's shooting orbit (see
-/// [`check_pstb`]), periodic noise must meet its references on every
+/// transient settles, its shooting orbit must carry the multipliers (see
+/// [`check_multipliers`]), periodic noise must meet its references on every
 /// fixture, or refuse its model by name (see [`check_pnoise`] and
 /// [`check_pnoise_refusal`]), a refused one must give
 /// its named reason, and one with neither a fixture nor a named refusal
@@ -1478,7 +1454,7 @@ fn every_shipped_model_reaches_its_fixture_or_names_its_refusal() {
             .find(|(_, circuit, _)| names_model(circuit, name))
         {
             check_fixture(family, circuit, node, &mut failures);
-            check_pstb(family, circuit, &mut failures);
+            check_multipliers(family, circuit, &mut failures);
             pnoise_unread.retain(|model| !model.eq_ignore_ascii_case(name));
             if let Some(&(_, reason)) = PNOISE_REFUSED_MODELS
                 .iter()
@@ -1994,31 +1970,24 @@ fn assert_carriers_agree(name: &str, deck: &str) {
     }
 }
 
-/// The PSTB multipliers of `deck`'s orbit read at inductor `probe`, largest
-/// first.
+/// The multipliers of `deck`'s orbit that do not vanish within a period,
+/// largest first.
 #[cfg(any(
     feature = "veriloga-model-r2-cmc",
     feature = "veriloga-model-diode-cmc"
 ))]
-fn pstb_multipliers(deck: &str, config: PssConfig, probe: &str) -> Vec<Complex64> {
+fn lasting_multipliers(deck: &str, config: PssConfig) -> Vec<Complex64> {
     let netlist = Netlist::parse(deck).expect("parse");
     let point = engine()
         .run_pss_operating_point_with_abort(&netlist, config, &rspice_core::NoAbort)
         .unwrap_or_else(|error| panic!("PSS must solve: {error}\n{deck}"));
-    let card = rspice_core::engine::FloquetStabilityRequest {
-        probe_instance: probe.to_owned(),
-        max_harmonics: 4,
-        stability_threshold: 1.0 + 1e-6,
-        detect_subharmonics: true,
-    };
-    let stability = engine()
-        .run_floquet_stability_from_pss_with_abort(&netlist, &card, &point, &rspice_core::NoAbort)
-        .unwrap_or_else(|error| panic!("PSTB must run: {error}\n{deck}"));
-    let mut multipliers: Vec<Complex64> = stability
+    let mut multipliers: Vec<Complex64> = point
+        .analysis()
         .result
-        .multipliers
+        .floquet_multipliers
         .iter()
-        .map(|mode| mode.value)
+        .copied()
+        .filter(|value| value.norm() > 1.0e-12)
         .collect();
     multipliers.sort_by(|a, b| b.norm().total_cmp(&a.norm()));
     assert!(
@@ -2031,13 +2000,13 @@ fn pstb_multipliers(deck: &str, config: PssConfig, probe: &str) -> Vec<Complex64
     multipliers
 }
 
-/// PSTB reads a generated compact model's charges where shooting carries
-/// them. The generated R2_CMC is the native resistor of its value, so an RL
+/// Shooting's period map reads a generated compact model's charges where it
+/// carries them. The generated R2_CMC is the native resistor of its value, so an RL
 /// through either maps a current deviation over the period by
 /// exp(−T·R/L) = exp(−1) at R = 100 Ω, L = 100 µH.
 #[cfg(feature = "veriloga-model-r2-cmc")]
 #[test]
-fn pstb_reads_a_generated_resistors_rl_as_its_native_twins() {
+fn shooting_maps_a_generated_resistors_rl_as_its_native_twins() {
     let deck = |resistor: &str| {
         format!("* pstb of an RL\nV1 in 0 SIN(0 1 1meg)\n{resistor}\nL1 a 0 100u\n.end\n")
     };
@@ -2046,8 +2015,8 @@ fn pstb_reads_a_generated_resistors_rl_as_its_native_twins() {
             .with_points_per_period(512)
             .with_tolerance(1e-9)
     };
-    let native = pstb_multipliers(&deck("R1 in a 100"), config(), "L1");
-    let generated = pstb_multipliers(&deck("XR1 in a r2_cmc r=100"), config(), "L1");
+    let native = lasting_multipliers(&deck("R1 in a 100"), config());
+    let generated = lasting_multipliers(&deck("XR1 in a r2_cmc r=100"), config());
     let expected = (-1.0_f64).exp();
     eprintln!("RL: R2_CMC {generated:?}, native {native:?}, exp(-1) = {expected}");
     assert_eq!(generated.len(), 1, "{generated:?}");
@@ -2060,8 +2029,8 @@ fn pstb_reads_a_generated_resistors_rl_as_its_native_twins() {
     }
 }
 
-/// PSTB reads the generated DIODE_CMC's junction charge where native
-/// shooting carries it. Held in reverse bias (V(b) between −1.5 and −0.5 V)
+/// Shooting's period map reads the generated DIODE_CMC's junction charge
+/// where native shooting carries it. Held in reverse bias (V(b) between −1.5 and −0.5 V)
 /// behind R1 = 10 kΩ, the junction is its depletion capacitance
 /// `CJORBOT·AB·(1 − V/VBIRBOT)^(−PBOT)`, 1 nF at zero bias with a 1 mm²
 /// bottom area, no edges and the reference temperature the circuit's; its
@@ -2074,7 +2043,7 @@ fn pstb_reads_a_generated_resistors_rl_as_its_native_twins() {
 /// a part in a thousand. The spectra agree to 2e-3.
 #[cfg(feature = "veriloga-model-diode-cmc")]
 #[test]
-fn pstb_reads_a_generated_diodes_junction_as_its_native_twins() {
+fn shooting_maps_a_generated_diodes_junction_as_its_native_twins() {
     let deck = |junction: &str| {
         format!(
             "* pstb of a reverse-biased junction\nV1 in 0 SIN(-1 0.5 1meg)\nR1 in b 10k\n\
@@ -2086,15 +2055,13 @@ fn pstb_reads_a_generated_diodes_junction_as_its_native_twins() {
             .with_points_per_period(512)
             .with_tolerance(1e-9)
     };
-    let native = pstb_multipliers(
+    let native = lasting_multipliers(
         &deck("D1 b 0 dj\n.model dj d is=1e-18 cjo=1n vj=1 m=0.5"),
         config(),
-        "L2",
     );
-    let generated = pstb_multipliers(
+    let generated = lasting_multipliers(
         &deck("D9 b 0 dcm ab=1e-6 ls=0 lg=0\n.model dcm diode_cmc trj=27"),
         config(),
-        "L2",
     );
     eprintln!("junction: DIODE_CMC {generated:?}, native {native:?}");
     assert_eq!(generated.len(), 2, "{generated:?}");

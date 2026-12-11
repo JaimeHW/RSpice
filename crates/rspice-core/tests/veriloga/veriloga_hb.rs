@@ -1869,38 +1869,30 @@ fn a_held_sub_network_only_gmin_would_place_is_refused_by_every_analysis() {
     assert_eq!(hb, op);
 }
 
-/// The PSTB spectrum of `deck`'s orbit read at inductor `probe`, the
-/// multipliers sorted by magnitude, largest first, and the orbit.
-fn pstb_spectrum(
+/// The multipliers of `deck`'s orbit that do not vanish within a period,
+/// sorted by magnitude, largest first, and the orbit.
+fn lasting_spectrum(
     deck: &str,
     config: PssConfig,
-    probe: &str,
 ) -> (Vec<Complex64>, rspice_core::engine::PssOperatingPoint) {
     let netlist = Netlist::parse(deck).expect("parse");
     let engine = Engine::new(SimulationConfig::default());
     let point = engine
         .run_pss_operating_point_with_abort(&netlist, config, &rspice_core::NoAbort)
         .unwrap_or_else(|error| panic!("PSS must solve: {error}\n{deck}"));
-    let card = rspice_core::engine::FloquetStabilityRequest {
-        probe_instance: probe.to_owned(),
-        max_harmonics: 4,
-        stability_threshold: 1.0 + 1e-6,
-        detect_subharmonics: true,
-    };
-    let stability = engine
-        .run_floquet_stability_from_pss_with_abort(&netlist, &card, &point, &rspice_core::NoAbort)
-        .unwrap_or_else(|error| panic!("PSTB must run: {error}\n{deck}"));
-    let mut multipliers: Vec<Complex64> = stability
+    let mut multipliers: Vec<Complex64> = point
+        .analysis()
         .result
-        .multipliers
+        .floquet_multipliers
         .iter()
-        .map(|mode| mode.value)
+        .copied()
+        .filter(|value| value.norm() > 1.0e-12)
         .collect();
     multipliers.sort_by(|a, b| b.norm().total_cmp(&a.norm()));
     (multipliers, point)
 }
 
-/// The probe loop every PSTB contract deck carries beside its subject: V2
+/// The second loop every multiplier contract deck carries beside its subject: V2
 /// drives L2 through R2, an RL whose period maps a current deviation by
 /// exp(−T·R2/L2) = exp(−1).
 const PROBE_LOOP: &str = "V2 p 0 SIN(0 1 1meg)\nR2 p q 100\nL2 q 0 100u\n";
@@ -1916,14 +1908,14 @@ fn assert_multipliers(name: &str, actual: &[Complex64], expected: &[f64], tolera
     }
 }
 
-/// PSTB takes a runtime Verilog-A module's integration state where its PSS
+/// Shooting takes a runtime Verilog-A module's integration state where its PSS
 /// route carries it: native shooting integrates a `ddt` charge from the node
 /// voltages the period starts at. A driven RC whose capacitor is the module
 /// `I(p, n) <+ ddt(C·V(p, n))`, C = 500 pF behind R1 = 1 kΩ, maps a voltage
 /// deviation over the period by exp(−T/RC) = exp(−2); the probe loop adds
 /// exp(−1). The native twin's capacitor gives the same spectrum.
 #[test]
-fn pstb_reads_a_veriloga_capacitors_charge_from_its_period_map() {
+fn shooting_maps_a_veriloga_capacitors_charge_over_the_period() {
     let model = write_model(
         "pstb_cap",
         "`include \"disciplines.vams\"\n\
@@ -1944,11 +1936,10 @@ fn pstb_reads_a_veriloga_capacitors_charge_from_its_period_map() {
             .with_tolerance(1e-9)
     };
     let expected = [(-1.0_f64).exp(), (-2.0_f64).exp()];
-    let (twin, twin_point) = pstb_spectrum(&deck("C1 a 0 500p"), config(), "L2");
-    let (module, point) = pstb_spectrum(
+    let (twin, twin_point) = lasting_spectrum(&deck("C1 a 0 500p"), config());
+    let (module, point) = lasting_spectrum(
         &deck(&format!(".va \"{model}\" va_pstb_cap\nXC1 a 0 va_pstb_cap")),
         config(),
-        "L2",
     );
     let _ = std::fs::remove_file(model);
     assert!(!point.shooting_state_basis()[0].starts_with("event:"));
@@ -1960,13 +1951,13 @@ fn pstb_reads_a_veriloga_capacitors_charge_from_its_period_map() {
     }
 }
 
-/// PSTB reads a runtime module's stored flux from the period map that
+/// Shooting reads a runtime module's stored flux into the period map that
 /// carries its branch current as a coordinate: a driven RL whose inductor is
 /// [`flux_inductor`], L = 100 µH behind R1 = 200 Ω, maps a current deviation
 /// over the period by exp(−T·R/L) = exp(−2); the probe loop adds exp(−1).
 /// The native twin's inductor gives the same spectrum.
 #[test]
-fn pstb_reads_a_veriloga_inductors_flux_from_its_period_map() {
+fn shooting_maps_a_veriloga_inductors_flux_over_the_period() {
     let model = flux_inductor("pstb_inductor");
     let deck = |inductor: &str| {
         format!(
@@ -1979,13 +1970,12 @@ fn pstb_reads_a_veriloga_inductors_flux_from_its_period_map() {
             .with_tolerance(1e-9)
     };
     let expected = [(-1.0_f64).exp(), (-2.0_f64).exp()];
-    let (twin, _) = pstb_spectrum(&deck("L1 a 0 100u"), config(), "L2");
-    let (module, point) = pstb_spectrum(
+    let (twin, _) = lasting_spectrum(&deck("L1 a 0 100u"), config());
+    let (module, point) = lasting_spectrum(
         &deck(&format!(
             ".va \"{model}\" va_pss_inductor\nXL1 a 0 va_pss_inductor"
         )),
         config(),
-        "L2",
     );
     let _ = std::fs::remove_file(model);
     assert!(!point.shooting_state_basis()[0].starts_with("event:"));
@@ -1996,15 +1986,15 @@ fn pstb_reads_a_veriloga_inductors_flux_from_its_period_map() {
     }
 }
 
-/// PSTB takes an `idt` integrator's state where event shooting carries it:
+/// Event shooting carries an `idt` integrator's state in its period map:
 /// `V(out) <+ idt(k·(V(in) − V(out)), 0)` closes a leaky loop
 /// y' = k·(u − y), whose period maps a deviation by exp(−k·T) = exp(−2) at
 /// k = 2/T. Native shooting does not carry `idt`, so the orbit is event
 /// shooting's, its coordinates the whole solution and the integrator's
-/// state; the spectrum is read over those the period remembers. The native
-/// twin is the RC with RC = 1/k, on native shooting.
+/// state; the multipliers of those the period does not remember vanish. The
+/// native twin is the RC with RC = 1/k, on native shooting.
 #[test]
-fn pstb_reads_an_idt_integrators_state_on_an_event_orbit() {
+fn event_shooting_maps_an_idt_integrators_state_over_the_period() {
     let model = write_model(
         "pstb_idt",
         "`include \"disciplines.vams\"\n\
@@ -2020,27 +2010,25 @@ fn pstb_reads_an_idt_integrators_state_on_an_event_orbit() {
         )
     };
     let expected = [(-1.0_f64).exp(), (-2.0_f64).exp()];
-    let (module, point) = pstb_spectrum(
+    let (module, point) = lasting_spectrum(
         &deck(&format!(
             ".va \"{model}\" va_pstb_leaky\nXI1 in out va_pstb_leaky\nRL out 0 1meg"
         )),
         PssConfig::new(F0).with_tstab(20.0e-6),
-        "L2",
     );
     let _ = std::fs::remove_file(model);
     assert!(point.shooting_state_basis()[0].starts_with("event:"));
-    let (twin, _) = pstb_spectrum(
+    let (twin, _) = lasting_spectrum(
         &deck("R1 in out 1k\nC1 out 0 500p"),
         PssConfig::new(F0)
             .with_points_per_period(512)
             .with_tolerance(1e-9),
-        "L2",
     );
     assert_multipliers("Verilog-A idt loop", &module, &expected, 1.0e-3);
     assert_multipliers("native RC twin", &twin, &expected, 1.0e-4);
 }
 
-/// PSTB of an autonomous orbit a runtime module sustains: the cubic
+/// The multipliers of an autonomous orbit a runtime module sustains: the cubic
 /// conductance `I(p, n) <+ −g1·V + g3·V³` (g1 = 2 mS, g3 = 8/3 mS/V²) across
 /// a 10 µH ∥ 1 nF tank is a van der Pol oscillator. One multiplier is the
 /// phase's, 1 within the solver's tolerance; the other follows from
@@ -2051,7 +2039,7 @@ fn pstb_reads_an_idt_integrators_state_on_an_event_orbit() {
 /// 0.5 V kick at 1 µs, after the orbit's window, starts the oscillation in
 /// the stabilization.
 #[test]
-fn pstb_reads_a_veriloga_oscillators_orbit_with_its_phase_multiplier() {
+fn shooting_maps_a_veriloga_oscillators_orbit_with_its_phase_multiplier() {
     let model = write_model(
         "pstb_vdp",
         "`include \"disciplines.vams\"\n\
@@ -2074,18 +2062,16 @@ fn pstb_reads_a_veriloga_oscillators_orbit_with_its_phase_multiplier() {
             .with_points_per_period(512)
             .with_tolerance(1e-9)
     };
-    let (module, point) = pstb_spectrum(
+    let (module, point) = lasting_spectrum(
         &deck(&format!(
             ".va \"{model}\" va_pstb_cubic\nXG1 p 0 va_pstb_cubic"
         )),
         config(),
-        "L2",
     );
     let _ = std::fs::remove_file(model);
-    let (twin, _) = pstb_spectrum(
+    let (twin, _) = lasting_spectrum(
         &deck("B1 p 0 I=-2m*V(p)+2.6666666666666667m*V(p)*V(p)*V(p)"),
         config(),
-        "L2",
     );
     let orbit = &point.analysis().result;
     let p = orbit

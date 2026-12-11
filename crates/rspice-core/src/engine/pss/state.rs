@@ -2262,30 +2262,6 @@ impl PssCircuit {
         Ok(())
     }
 
-    /// A physical winding current may be a signed sum of independent states.
-    pub(in crate::engine) fn inductor_probe_projection(
-        &self,
-        name: &str,
-    ) -> Option<(String, Vec<(usize, Value)>)> {
-        let index = self
-            .inductors
-            .names
-            .iter()
-            .position(|candidate| candidate.eq_ignore_ascii_case(name))?;
-        let offset = self.basis.charge_branches.len();
-        let projection = self.basis.descriptor.as_ref().map_or_else(
-            || self.basis.currents.projection(index),
-            |descriptor| descriptor.projection(&self.circuit, index),
-        );
-        Some((
-            self.inductors.names[index].clone(),
-            projection
-                .into_iter()
-                .map(|(state, weight)| (state + offset, weight))
-                .collect(),
-        ))
-    }
-
     /// Map an MNA solution perturbation into independent coordinates while
     /// holding expression integrals fixed. Oscillator noise separately projects
     /// their instantaneous input derivatives into the integral-rate coordinates.

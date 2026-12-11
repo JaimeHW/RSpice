@@ -1607,8 +1607,7 @@ impl PssOperatingPoint {
 
     /// Authenticate a native-shooting orbit for `analysis` to consume; an
     /// orbit event shooting solved is refused by name, with the instance that
-    /// put the circuit on the event carrier, except to PSTB, which reads only
-    /// its monodromy.
+    /// put the circuit on the event carrier.
     pub(in crate::engine) fn authenticate_for_reuse(
         &self,
         netlist: &Netlist,
@@ -1617,11 +1616,6 @@ impl PssOperatingPoint {
         analysis: AnalysisKind,
     ) -> Result<(), SimulationError> {
         if self.is_event_orbit() {
-            // The Floquet analysis reads the orbit's monodromy, which event
-            // shooting builds as native shooting does.
-            if analysis == AnalysisKind::Pstb {
-                return self.authenticate_producer(netlist, simulation_config, pss_config);
-            }
             let name = match analysis {
                 AnalysisKind::PNoise => "oscillator PNOISE",
                 AnalysisKind::Pxf => "PXF",

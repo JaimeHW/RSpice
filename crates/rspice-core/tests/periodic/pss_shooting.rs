@@ -2676,23 +2676,6 @@ fn series_inductors_share_one_current_state_and_preserve_the_voltage_division() 
                 "the initial sample must retain inductive voltage division too"
             );
         }
-        let card = rspice_core::engine::FloquetStabilityRequest {
-            probe_instance: "L2".to_owned(),
-            max_harmonics: 4,
-            stability_threshold: 1.0 + 1e-6,
-            detect_subharmonics: true,
-        };
-        let stability = Engine::default()
-            .run_floquet_stability_from_pss_with_abort(&netlist, &card, &point, &NoAbort)
-            .expect("a dependent series winding still names a physical current probe");
-        assert_eq!(stability.probe_state_index, Some(0));
-        assert_eq!(stability.probe_instance, "L2");
-        assert_eq!(stability.probe_participation, [1.0]);
-        let changed = Netlist::parse(&format!("different carrier\nV1 in 0 SIN(0 1 1meg)\nR1 in out 2k\nL1 {first} 40u\nL2 {second} 60u\n.end\n")).unwrap();
-        let error = Engine::default()
-            .run_floquet_stability_from_pss_with_abort(&changed, &card, &point, &NoAbort)
-            .unwrap_err();
-        assert!(error.to_string().contains("semantic circuit identity"));
         let (_, state) = Engine::default()
             .run_pss_with_continuation_state_abort(
                 &netlist,
@@ -2883,18 +2866,6 @@ fn prescribed_diode_voltage_is_a_constraint_not_a_spurious_shooting_state() {
         )
         .expect("a prescribed reactive voltage needs no free shooting coordinate");
     assert!(point.shooting_state().is_empty());
-    let card = rspice_core::engine::FloquetStabilityRequest {
-        probe_instance: "Lmissing".to_owned(),
-        max_harmonics: 4,
-        stability_threshold: 1.0 + 1e-6,
-        detect_subharmonics: true,
-    };
-    let error = Engine::default()
-        .run_floquet_stability_from_pss_with_abort(&netlist, &card, &point, &NoAbort)
-        .unwrap_err()
-        .to_string();
-    assert!(error.contains("no independent dynamic coordinate"));
-    assert!(!error.contains("legacy"));
     let result = &point.analysis().result;
     for (&time, &voltage) in result.time.iter().zip(&result.waveforms[0].values) {
         assert!((voltage - (-1.0 + 0.01 * (std::f64::consts::TAU * F0 * time).sin())).abs() < 1e-9);
@@ -3587,29 +3558,6 @@ fn three_way_inductor_junction_uses_two_independent_currents() {
                 );
             }
         }
-        let card = rspice_core::engine::FloquetStabilityRequest {
-            probe_instance: "L3".to_owned(),
-            max_harmonics: 4,
-            stability_threshold: 1.0 + 1e-6,
-            detect_subharmonics: true,
-        };
-        let stability = engine
-            .run_floquet_stability_from_pss_with_abort(&netlist, &card, &point, &NoAbort)
-            .unwrap();
-        assert_eq!(stability.probe_state_index, None);
-        assert_eq!(stability.probe_state_projection, [(0, 1.0), (1, -1.0)]);
-        for (mode, &participation) in stability
-            .result
-            .multipliers
-            .iter()
-            .zip(&stability.probe_participation)
-        {
-            let vector = mode.eigenvector.as_ref().unwrap();
-            let expected = (vector[0] - vector[1]).norm()
-                / 2.0_f64.sqrt()
-                / vector[0].norm().hypot(vector[1].norm());
-            assert!((participation - expected).abs() < 1e-14);
-        }
     }
 }
 
@@ -3770,8 +3718,14 @@ fn native_vbic_hb_xyce11_matches_electrical_oracle() {
 /// current deviation by λ = exp(−(500 ns·5 Ω + 500 ns·10 Ω)/10 µH) =
 /// exp(−0.75), the orbit's one remembered coordinate; every node voltage
 /// and source current is algebraic, mapped to zero, and not reported.
+/// The multipliers of a switched RL's orbit event shooting solved: S1 is
+/// closed for half of each 1 µs period, where the current decays with
+/// τ = L/(RF ∥ RON) = 2 µs, and open for the other half, with τ = L/RF =
+/// 1 µs, so a current deviation is mapped by exp(−0.25 − 0.5) = exp(−0.75).
+/// Every other coordinate of the event orbit is fixed by the period, and its
+/// multiplier vanishes.
 #[test]
-fn pstb_reads_a_switched_rl_orbit_event_shooting_solved() {
+fn event_shooting_maps_a_switched_rls_current_by_its_two_time_constants() {
     let deck = "switched rl
 vdd in 0 dc 1
 vclk clk 0 pulse(0 1 0 1n 1n 499n 1u)
@@ -3796,54 +3750,37 @@ l1 x 0 10u
             .first()
             .is_some_and(|name| name.starts_with("event:"))
     );
-    let card = rspice_core::engine::FloquetStabilityRequest {
-        probe_instance: "l1".to_owned(),
-        max_harmonics: 4,
-        stability_threshold: 1.0 + 1e-6,
-        detect_subharmonics: true,
-    };
-    let stability = engine
-        .run_floquet_stability_from_pss_with_abort(&netlist, &card, &point, &NoAbort)
-        .expect("PSTB reads the event orbit's monodromy");
     let expected = (-0.75_f64).exp();
-    let multipliers: Vec<_> = stability
-        .result
-        .multipliers
-        .iter()
-        .map(|mode| mode.value)
-        .collect();
+    let multipliers = lasting_multipliers(&point);
     eprintln!("switched RL: multipliers {multipliers:?} against exp(-0.75) = {expected}");
     assert_eq!(multipliers.len(), 1, "{multipliers:?}");
     assert!(
         (multipliers[0].re / expected - 1.0).abs() < 1.0e-3 && multipliers[0].im.abs() < 1e-9,
         "{multipliers:?} against {expected}"
     );
-    assert_eq!(stability.probe_instance.to_ascii_lowercase(), "l1");
-    assert_eq!(stability.probe_participation, [1.0]);
-    // The netlist settles the inductor probe; any other branch still gets
-    // the circuit's own diagnostic.
-    let card = rspice_core::engine::FloquetStabilityRequest {
-        probe_instance: "vdd".to_owned(),
-        ..card
-    };
-    let error = engine
-        .run_floquet_stability_from_pss_with_abort(&netlist, &card, &point, &NoAbort)
-        .expect_err("a source is not a loop probe");
-    let message = error.to_string();
-    assert!(
-        message.contains("PSTB probe 'vdd' resolved to branch ordinal")
-            && message.contains(
-                "but is not an inductor probe. PSTB supports dynamic inductor-current probes \
-                 only. Available inductor probes: "
-            ),
-        "{message}"
-    );
+}
+
+/// The multipliers of `point`'s orbit that do not vanish within a period,
+/// largest first.
+fn lasting_multipliers(
+    point: &rspice_core::engine::PssOperatingPoint,
+) -> Vec<num_complex::Complex64> {
+    let mut multipliers: Vec<_> = point
+        .analysis()
+        .result
+        .floquet_multipliers
+        .iter()
+        .copied()
+        .filter(|value| value.norm() > 1.0e-12)
+        .collect();
+    multipliers.sort_by(|a, b| b.norm().total_cmp(&a.norm()));
+    multipliers
 }
 
 /// The switched RL with its clock filtered through an RC: the switch's control
 /// is the capacitor voltage `V(c)`, a state, so each crossing's instant moves
-/// with it and its saltation couples `V(c)` into `I(l1)`. PSTB reads it
-/// against the closed form, fixed before the first comparison:
+/// with it and its saltation couples `V(c)` into `I(l1)`. The period map is
+/// read against the closed form, fixed before the first comparison:
 ///
 /// - `V(c)` follows the clock with `τ = 1 kΩ·100 pF = 100 ns`. Its periodic
 ///   orbit, exact over the 1 ns edges, crosses VT = 0.5 V rising at
@@ -3861,16 +3798,14 @@ l1 x 0 10u
 ///   decays after it carry to the period's end. Both crossings summed are
 ///   `Φ_IV`.
 /// - Over `(I(l1), V(c))` the monodromy is `[[exp(−0.75), Φ_IV], [0,
-///   exp(−10)]]`, and exp(−10)'s mode is `(Φ_IV/(exp(−10) − exp(−0.75)), 1)`,
-///   whose participation at `l1` is `|a|/√(a² + 1)`.
+///   exp(−10)]]`.
 ///
 /// The period starts at the boundary the shooting state holds, which V(c)'s
 /// value there dates. At the orbit's start, 343.75 ns into the clock's period,
-/// `Φ_IV = 7.955e-4 A/V` and the participation is 1.6843e-3. A step that
-/// ended just past each crossing carried half the saltation into the period
-/// map, 8.42e-4, and PSTB refused the orbit by name.
+/// `Φ_IV = 7.955e-4 A/V`. A step that ended just past each crossing carried
+/// half the saltation into the period map.
 #[test]
-fn pstb_reads_the_saltation_of_a_switch_a_state_controls() {
+fn event_shooting_carries_the_saltation_of_a_switch_a_state_controls() {
     let deck = "delayed switched rl
 vdd in 0 dc 1
 vclk clk 0 pulse(0 1 0 1n 1n 499n 1u)
@@ -3897,16 +3832,6 @@ l1 x 0 10u
             .first()
             .is_some_and(|name| name.starts_with("event:"))
     );
-    let card = rspice_core::engine::FloquetStabilityRequest {
-        probe_instance: "l1".to_owned(),
-        max_harmonics: 4,
-        stability_threshold: 1.0 + 1e-6,
-        detect_subharmonics: true,
-    };
-    let stability = engine
-        .run_floquet_stability_from_pss_with_abort(&netlist, &card, &point, &NoAbort)
-        .expect("PSTB reads the event orbit's monodromy");
-
     let (period, tau, edge, width) = (1.0e-6, 100.0e-9, 1.0e-9, 499.0e-9);
     let (inductance, rf) = (10.0e-6, 10.0);
     // V(c) over one clock period from `v0`: the ends of the rising edge, the
@@ -3938,14 +3863,14 @@ l1 x 0 10u
     // The monodromy is taken at the boundary the shooting state holds. S1 is
     // closed there, on the top of the clock, where V(c) = 1 − (1 − V₁)·
     // exp(−(t − 1 ns)/τ) dates it, and I(l1) must agree.
-    let coordinate = |name: &str| {
-        let index = point
+    let index = |name: &str| {
+        point
             .shooting_state_basis()
             .iter()
             .position(|candidate| candidate.eq_ignore_ascii_case(name))
-            .unwrap_or_else(|| panic!("{name} in {:?}", point.shooting_state_basis()));
-        point.shooting_state()[index]
+            .unwrap_or_else(|| panic!("{name} in {:?}", point.shooting_state_basis()))
     };
+    let coordinate = |name: &str| point.shooting_state()[index(name)];
     let start = edge + tau * ((1.0 - v1) / (1.0 - coordinate("event:V(C)"))).ln();
     assert!(
         t_on < start && start < edge + width,
@@ -3965,19 +3890,13 @@ l1 x 0 10u
         (open(i_on) - closed(i_on)) * (-tau / 0.5) * (-(t_on + period - start) / tau).exp();
     let coupling = (opening + closing) * (-(start - t_on) / tau_closed).exp();
     let (current_mode, capacitor_mode) = ((-0.75_f64).exp(), (-period / tau).exp());
-    let shape = coupling / (capacitor_mode - current_mode);
-    let participation = shape.abs() / (shape * shape + 1.0).sqrt();
+    let monodromy = &point.analysis().monodromy;
+    let carried = monodromy[index("event:I(L1)")][index("event:V(C)")];
 
-    let multipliers: Vec<_> = stability
-        .result
-        .multipliers
-        .iter()
-        .map(|mode| mode.value)
-        .collect();
+    let multipliers = lasting_multipliers(&point);
     eprintln!(
         "delayed switched RL from {start:e} s: multipliers {multipliers:?} against \
-         {current_mode} and {capacitor_mode}; participation {:?} against {participation}",
-        stability.probe_participation
+         {current_mode} and {capacitor_mode}; saltation {carried:e} A/V against {coupling:e}"
     );
     assert_eq!(multipliers.len(), 2, "{multipliers:?}");
     assert!(multipliers.iter().all(|value| value.im.abs() < 1e-9));
@@ -3989,12 +3908,13 @@ l1 x 0 10u
         (multipliers[1].re / capacitor_mode - 1.0).abs() < 1.0e-2,
         "{multipliers:?} against {capacitor_mode}"
     );
-    assert_eq!(stability.probe_participation.len(), 2);
-    assert!((stability.probe_participation[0] - 1.0).abs() < 1.0e-9);
     assert!(
-        (stability.probe_participation[1] / participation - 1.0).abs() < 1.0e-2,
-        "{:?} against {participation}",
-        stability.probe_participation
+        (carried / coupling - 1.0).abs() < 1.0e-2,
+        "{carried:e} A/V against {coupling:e}"
+    );
+    assert!(
+        monodromy[index("event:V(C)")][index("event:I(L1)")].abs() < 1.0e-9,
+        "the current does not move the capacitor"
     );
 }
 

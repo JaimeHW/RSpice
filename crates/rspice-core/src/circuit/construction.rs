@@ -480,62 +480,6 @@ impl CircuitData {
             .copied()
     }
 
-    /// Return the set of branch-bearing element names that can be used as probes.
-    pub fn branch_probe_names(&self) -> Vec<String> {
-        let mut names = Vec::with_capacity(
-            self.inductors.names.len()
-                + self.resistor_branches.names.len()
-                + self
-                    .capacitors
-                    .ic_branch_indices
-                    .iter()
-                    .filter(|branch| branch.is_some())
-                    .count()
-                + self.voltage_sources.names.len()
-                + self.ccvs.len()
-                + self.behavioral_sources.voltage_sources.len(),
-        );
-        names.extend(self.inductors.names.iter().cloned());
-        names.extend(self.resistor_branches.names.iter().cloned());
-        names.extend(
-            self.capacitors
-                .names
-                .iter()
-                .zip(&self.capacitors.ic_branch_indices)
-                .filter(|(_, branch)| branch.is_some())
-                .map(|(name, _)| name.clone()),
-        );
-        names.extend(self.voltage_sources.names.iter().cloned());
-        names.extend(self.ccvs.names.iter().cloned());
-        names.extend(
-            self.behavioral_sources
-                .voltage_sources
-                .iter()
-                .map(|source| source.name.clone()),
-        );
-        names
-    }
-
-    /// Return the canonical set of inductor probe names.
-    pub fn inductor_probe_names(&self) -> Vec<String> {
-        self.inductors.names.clone()
-    }
-
-    /// Resolve an existing branch ordinal to the owning inductor probe metadata.
-    pub fn inductor_probe_for_branch(&self, branch_ordinal: NodeId) -> Option<InductorProbeInfo> {
-        let inductor_index = self
-            .inductors
-            .branch_indices
-            .iter()
-            .position(|branch| *branch == branch_ordinal)?;
-
-        Some(InductorProbeInfo {
-            canonical_name: self.inductors.names.get(inductor_index)?.clone(),
-            branch_ordinal,
-            state_index: self.capacitors.len() + inductor_index,
-        })
-    }
-
     /// Register a CCCS element for pending control branch resolution
     /// The control_element_name will be resolved after all elements are added
     pub fn add_cccs_pending(&mut self, cccs_index: usize, control_element_name: String) {

@@ -324,104 +324,6 @@ impl PssDelayBasis {
         Ok(basis)
     }
 
-    /// The authenticated retained basis names carry the selected history grid.
-    /// It can be finer than the initial time mesh, so reconstruct its actual
-    /// knot count rather than guessing it from the configured carrier period.
-    fn from_names(
-        circuit: &CircuitData,
-        names: &[String],
-        limits: crate::ResourceLimits,
-    ) -> Result<Self, SimulationError> {
-        let mut basis = Self::default();
-        for (index, line) in circuit.tlines.iter().enumerate() {
-            if line.is_memoryless_two_port() {
-                continue;
-            }
-            let prefix = format!("W1:{}[0/", line.name);
-            let intervals = names
-                .get(basis.dimension)
-                .and_then(|name| name.strip_prefix(&prefix))
-                .and_then(|name| name.strip_suffix(']'))
-                .and_then(|count| count.split('@').next()?.parse::<usize>().ok())
-                .filter(|count| *count >= 8)
-                .ok_or_else(|| {
-                    SimulationError::Circuit(format!(
-                        "retained PSS delay-state grid does not match line '{}'",
-                        line.name
-                    ))
-                })?;
-            let mut coordinates = LineCoordinates {
-                index,
-                intervals,
-                delay: line.delay(),
-                knots: None,
-                incoming_knots: std::sync::Arc::from([]),
-            };
-            let dimension = basis
-                .dimension
-                .saturating_add(2usize.saturating_mul(intervals.saturating_add(1)));
-            crate::ResourceLimitError::ensure(
-                crate::ResourceKind::ResultValues,
-                dimension.saturating_mul(dimension).saturating_mul(4),
-                limits.max_result_values,
-            )?;
-            if names[basis.dimension]
-                .strip_prefix(&prefix)
-                .is_some_and(|field| field.contains('@'))
-            {
-                let count = intervals
-                    .checked_add(1)
-                    .and_then(|n| n.checked_mul(2))
-                    .ok_or_else(|| {
-                        SimulationError::Circuit("retained PSS delay-state size overflowed".into())
-                    })?;
-                let entries = names
-                    .get(basis.dimension..)
-                    .and_then(|tail| tail.get(..count))
-                    .ok_or_else(|| {
-                        SimulationError::Circuit(
-                            "retained PSS delay-state grid is truncated".into(),
-                        )
-                    })?;
-                let mut knots = Vec::new();
-                let mut incoming = Vec::new();
-                knots.try_reserve_exact(intervals + 1).map_err(|_| {
-                    SimulationError::Circuit("retained PSS delay-state allocation failed".into())
-                })?;
-                for pair in entries.chunks_exact(2) {
-                    let field = pair[0]
-                        .rsplit_once('@')
-                        .and_then(|(_, bits)| bits.strip_suffix(']'))
-                        .ok_or_else(|| {
-                            SimulationError::Circuit(
-                                "retained PSS delay-state clock is invalid".into(),
-                            )
-                        })?;
-                    let bits = u64::from_str_radix(field.strip_suffix(":in").unwrap_or(field), 16)
-                        .map_err(|_| {
-                            SimulationError::Circuit(
-                                "retained PSS delay-state clock is invalid".into(),
-                            )
-                        })?;
-                    let clock = Value::from_bits(bits);
-                    knots.push(clock);
-                    if field.ends_with(":in") {
-                        incoming.push(clock);
-                    }
-                }
-                coordinates.knots = Some(knots.into());
-                coordinates.incoming_knots = incoming.into();
-            }
-            basis.push(coordinates, limits)?;
-        }
-        if basis.names(circuit) != names {
-            return Err(SimulationError::Circuit(
-                "retained PSS delay-state coordinates are inconsistent".into(),
-            ));
-        }
-        Ok(basis)
-    }
-
     pub(super) fn dimension(&self) -> usize {
         self.dimension
     }
@@ -506,25 +408,6 @@ impl PssDelayBasis {
 }
 
 impl PssCircuit {
-    pub(in crate::engine) fn restore_delay_basis(
-        &mut self,
-        names: &[String],
-        limits: crate::ResourceLimits,
-    ) -> Result<(), SimulationError> {
-        let prefix = self.physical_state_dimension()
-            + self.behavioral_sources.integral_count()
-            + self.capacitors.integral_count()
-            + self.generated_integrals.dimension()
-            + self.fluxes.dimension();
-        let names = names.get(prefix..).ok_or_else(|| {
-            SimulationError::Circuit(
-                "retained PSS basis omitted physical/integral coordinates".into(),
-            )
-        })?;
-        self.delay_basis = PssDelayBasis::from_names(&self.circuit, names, limits)?;
-        Ok(())
-    }
-
     pub(in crate::engine) fn configure_delay_basis(
         &mut self,
         period: Value,
@@ -597,13 +480,7 @@ mod tests {
             .map(|k| (k as Value * 0.21).sin())
             .collect();
         circuit.set_state(&values).unwrap();
-        let names = circuit.state_basis_names();
         let mut worker = circuit.clone();
-        worker
-            .restore_delay_basis(&names, Default::default())
-            .unwrap();
-        assert_eq!(worker.state_basis_names(), names);
-        assert_eq!(worker.extract_state(), values);
         worker.delay_basis = worker
             .delay_basis
             .refined(Default::default(), &NoAbort)
@@ -619,18 +496,6 @@ mod tests {
         let refined = worker.extract_state();
         worker.set_state(&refined).unwrap();
         assert_eq!(worker.extract_state(), refined);
-        let mut malformed = names.clone();
-        malformed[0] = malformed[0].replace(
-            &format!("{:016x}", (-1.137_f64).to_bits()),
-            &format!("{:016x}", (-1.138_f64).to_bits()),
-        );
-        assert!(
-            worker
-                .restore_delay_basis(&malformed, Default::default())
-                .is_err()
-        );
-        let limits = crate::ResourceLimits::default().with(|limits| limits.max_result_values = 100);
-        assert!(worker.restore_delay_basis(&names, limits).is_err());
         assert!(matches!(
             original.refined(
                 Default::default(),
@@ -717,20 +582,6 @@ mod tests {
                 &values[2 * knot..2 * knot + 2]
             );
         }
-        let names = circuit.state_basis_names();
-        worker
-            .restore_delay_basis(&names, Default::default())
-            .unwrap();
-        assert_eq!(worker.state_basis_names(), names);
-        worker.set_state(&refined).unwrap();
-        assert_eq!(worker.extract_state(), refined);
-        let mut malformed = names;
-        *malformed.last_mut().unwrap() = "W2:T1[wrong]".into();
-        assert!(
-            worker
-                .restore_delay_basis(&malformed, Default::default())
-                .is_err()
-        );
         let limits = crate::ResourceLimits::default().with(|limits| limits.max_result_values = 100);
         assert!(circuit.delay_basis.refined(limits, &NoAbort).is_err());
         assert!(

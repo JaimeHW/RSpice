@@ -572,23 +572,6 @@ impl PssDescriptor {
         &self.solution.node_forms[circuit.num_nodes() + circuit.inductors.branch_indices[index] - 1]
     }
 
-    pub(in crate::engine::pss::state) fn projection(
-        &self,
-        circuit: &CircuitData,
-        index: usize,
-    ) -> Vec<(usize, Value)> {
-        self.winding_form(circuit, index)
-            .iter()
-            .filter_map(|&(value, weight)| {
-                if let ForestValue::CurrentState(index) = value {
-                    Some((index, weight))
-                } else {
-                    None
-                }
-            })
-            .collect()
-    }
-
     pub(in crate::engine::pss::state) fn has_prescribed_currents(
         &self,
         circuit: &CircuitData,
@@ -1178,10 +1161,6 @@ mod tests {
             crate::config::SpiceDialect::Ngspice,
         );
         assert_eq!(circuit.state_basis_names(), ["L:L1"]);
-        assert_eq!(
-            circuit.inductor_probe_projection("L1").unwrap().1,
-            [(0, 1.0)]
-        );
         for current in [-0.8, 0.4] {
             circuit.set_state(&[current]).unwrap();
             close(circuit.capacitors.v_prev[0], 2.0 * current);

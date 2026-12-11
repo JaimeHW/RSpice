@@ -993,320 +993,70 @@ fn an_authored_pxf_card_honours_cancellation() {
 
 const PSTB_FUNDAMENTAL: f64 = 1.0e6;
 
-/// A driven series-RLC with one capacitor and one inductor, so the shooting
-/// state carries both kinds of coordinate and the loop probe's index is a
-/// non-trivial offset into the basis rather than zero by luck.
+/// A driven series-RLC with a 0 V loop probe beside its inductor.
 const PSTB_RESONATOR: &str = "PSTB card runner\n\
      vin in 0 SIN(0 1 1meg)\n\
      r1 in a 50\n\
-     l1 a out 10u\n\
+     l1 a b 10u\n\
+     vprobe b out 0\n\
      c1 out 0 1n\n\
      .end\n";
 
-fn pstb_card(probe: &str) -> rspice_core::engine::FloquetStabilityRequest {
-    rspice_core::engine::FloquetStabilityRequest {
-        probe_instance: probe.to_owned(),
-        max_harmonics: 4,
-        stability_threshold: 1.0 + 1.0e-6,
-        detect_subharmonics: true,
-    }
-}
-
-fn pstb_carrier(engine: &Engine, netlist: &Netlist) -> rspice_core::engine::PssOperatingPoint {
-    engine
+#[test]
+fn an_authored_pstb_card_honours_cancellation() {
+    let netlist = Netlist::parse(PSTB_RESONATOR).expect("deck parses");
+    let engine = Engine::new(SimulationConfig::default());
+    let carrier = engine
         .run_pss_operating_point_with_abort(
-            netlist,
+            &netlist,
             rspice_core::analysis::PssConfig::new(PSTB_FUNDAMENTAL)
                 .with_harmonics(8)
                 .with_points_per_period(64)
                 .with_tstab_periods(2),
             &NoAbort,
         )
-        .expect("the driven resonator converges")
-}
-
-/// The engine entry is the carrier's monodromy put through `PstbAnalyzer` with
-/// the configuration the card states, plus the probe's participation in each
-/// mode shape. This pins that it is exactly that and nothing else, which is
-/// what the Studio's own route produces for the same deck by way of a circuit
-/// it builds itself and 260 lines of re-derivation it no longer needs.
-#[test]
-fn an_authored_pstb_card_reproduces_the_spectrum_its_configuration_asks_for() {
-    let netlist = Netlist::parse(PSTB_RESONATOR).expect("deck parses");
-    let engine = Engine::new(SimulationConfig::default());
-    let carrier = pstb_carrier(&engine, &netlist);
-    let card = pstb_card("L1");
-
-    let stability = engine
-        .run_floquet_stability_from_pss_with_abort(&netlist, &card, &carrier, &NoAbort)
-        .expect("the authored .PSTB card runs against its carrier");
-
-    let oracle = rspice_core::analysis::pstb::PstbAnalyzer::new(
-        rspice_core::analysis::pstb::PstbConfig::new()
-            .with_orbit_kind(carrier.analysis().result.floquet_orbit_kind)
-            .with_eigenvectors(true)
-            .with_stability_threshold(card.stability_threshold)
-            .with_subharmonic_detection(card.detect_subharmonics),
-    )
-    .analyze_monodromy_with_abort(
-        &carrier.analysis().monodromy,
-        carrier.analysis().period,
-        &NoAbort,
-    )
-    .expect("the same configuration describes a runnable Floquet study");
-
-    assert_eq!(stability.result.period, oracle.period);
-    assert_eq!(stability.result.stability_verdict, oracle.stability_verdict);
-    assert_eq!(stability.result.stability, oracle.stability);
-    assert_eq!(stability.result.num_unstable, oracle.num_unstable);
-    assert_eq!(
-        stability.result.max_multiplier_magnitude,
-        oracle.max_multiplier_magnitude
-    );
-    assert_eq!(
-        stability.result.min_stability_margin_db,
-        oracle.min_stability_margin_db
-    );
-    assert_eq!(stability.result.subharmonics, oracle.subharmonics);
-    assert_eq!(stability.result.multipliers.len(), oracle.multipliers.len());
-    for (mine, theirs) in stability.result.multipliers.iter().zip(&oracle.multipliers) {
-        assert_eq!(mine.value, theirs.value, "the multiplier itself");
-        assert_eq!(mine.exponent, theirs.exponent);
-        assert_eq!(mine.is_unstable, theirs.is_unstable);
-        assert_eq!(mine.is_trivial, theirs.is_trivial);
-        assert_eq!(mine.subharmonic_order, theirs.subharmonic_order);
-    }
-
-    // The participation is the probe coordinate's share of each mode shape,
-    // stated for every retained mode and never only the displayed ones.
-    assert_eq!(
-        stability.probe_participation.len(),
-        stability.result.multipliers.len()
-    );
-    for (index, multiplier) in oracle.multipliers.iter().enumerate() {
-        let vector = multiplier.eigenvector.as_ref().expect("eigenvector");
-        let mut norm = 0.0_f64;
-        for value in vector {
-            norm = norm.hypot(value.norm());
-        }
-        let expected = (vector[stability.probe_state_index.unwrap()].norm() / norm).clamp(0.0, 1.0);
-        assert_eq!(
-            stability.probe_participation[index],
-            expected,
-            "mode {} participation",
-            index + 1
-        );
-    }
-}
-
-#[test]
-fn a_direct_pstb_probe_authenticates_its_retained_circuit_and_configuration() {
-    let netlist = Netlist::parse(PSTB_RESONATOR).unwrap();
-    let engine = Engine::default();
-    let carrier = pstb_carrier(&engine, &netlist);
-    // Keep the probe name and state shape while changing its actual circuit.
-    let changed = Netlist::parse(&PSTB_RESONATOR.replace("r1 in a 50", "r1 in a 51")).unwrap();
+        .expect("the driven resonator converges");
+    let card = rspice_core::netlist::PstbCard {
+        sweep: rspice_core::netlist::PeriodicSweep {
+            variation: rspice_core::netlist::FreqVariation::Dec,
+            points: 10,
+            start_freq: 1.0e3,
+            stop_freq: 1.0e8,
+        },
+        probe: "vprobe".to_owned(),
+        pair: None,
+        compute_nyquist: false,
+        loop_gain: rspice_core::netlist::StbLoopGain::ReturnRatio,
+    };
     let error = engine
-        .run_floquet_stability_from_pss_with_abort(&changed, &pstb_card("L1"), &carrier, &NoAbort)
-        .unwrap_err();
-    assert!(
-        error.to_string().contains("semantic circuit identity"),
-        "{error}"
-    );
-    let altered = Engine::new(SimulationConfig {
-        temperature: 310.0,
-        ..Default::default()
-    });
-    let error = altered
-        .run_floquet_stability_from_pss_with_abort(&netlist, &pstb_card("L1"), &carrier, &NoAbort)
-        .unwrap_err();
-    assert!(error.to_string().contains("resolved simulation"), "{error}");
-}
-
-/// In this unconstrained LC fixture both state inventories agree. Its capacitor
-/// makes a wrong current-state offset observable.
-#[test]
-fn the_basis_derived_probe_index_is_the_circuits_own_inductor_state_index() {
-    let netlist = Netlist::parse(PSTB_RESONATOR).expect("deck parses");
-    let engine = Engine::new(SimulationConfig::default());
-    let carrier = pstb_carrier(&engine, &netlist);
-
-    let basis = carrier.shooting_state_basis();
-    assert!(
-        basis.iter().any(|name| name.starts_with("C:"))
-            && basis.iter().any(|name| name.starts_with("L:")),
-        "the fixture must exercise a non-zero capacitor offset: {basis:?}"
-    );
-
-    let circuit = engine.build_circuit(&netlist).expect("the circuit builds");
-    let branch = circuit
-        .get_branch_by_name("L1")
-        .expect("the probe is a branch-capable element");
-    let from_circuit = circuit
-        .inductor_probe_for_branch(branch)
-        .expect("the probe is an inductor");
-
-    let stability = engine
-        .run_floquet_stability_from_pss_with_abort(&netlist, &pstb_card("l1"), &carrier, &NoAbort)
-        .expect(".PSTB runs");
-
-    assert_eq!(stability.probe_state_index, Some(from_circuit.state_index));
-    assert_eq!(stability.probe_instance, from_circuit.canonical_name);
-    assert_eq!(basis[stability.probe_state_index.unwrap()], "L:L1");
-    assert!(
-        stability.probe_state_index.unwrap() < carrier.analysis().monodromy.len(),
-        "the resolved coordinate must index the retained monodromy"
-    );
-}
-
-/// A legacy identityless operating point carries no shooting-state basis, so
-/// there is nothing to resolve a probe against. Resolving anyway would name
-/// coordinate zero, which is some other circuit's capacitor, so it is a typed
-/// refusal instead.
-#[test]
-fn a_carrier_with_no_shooting_state_basis_refuses_the_probe() {
-    let netlist = Netlist::parse(PSTB_RESONATOR).expect("deck parses");
-    let engine = Engine::new(SimulationConfig::default());
-    let carrier = pstb_carrier(&engine, &netlist);
-
-    let legacy = rspice_core::engine::PssOperatingPoint::try_from_parts(
-        carrier.config().clone(),
-        carrier.analysis().clone(),
-        carrier.shooting_state().to_vec(),
-    )
-    .expect("a legacy artifact is still structurally valid");
-    assert!(legacy.shooting_state_basis().is_empty());
-
-    let message = engine
-        .run_floquet_stability_from_pss_with_abort(&netlist, &pstb_card("L1"), &legacy, &NoAbort)
-        .expect_err("an identityless carrier cannot name its own coordinates")
-        .to_string();
-    assert!(
-        message.contains("shooting-state basis"),
-        "the refusal must name what is missing: {message}"
-    );
-}
-
-#[test]
-fn a_pstb_probe_that_is_not_an_inductor_current_is_refused_by_name() {
-    let netlist = Netlist::parse(PSTB_RESONATOR).expect("deck parses");
-    let engine = Engine::new(SimulationConfig::default());
-    let carrier = pstb_carrier(&engine, &netlist);
-
-    let missing = engine
-        .run_floquet_stability_from_pss_with_abort(
+        .run_pstb_card_from_pss_with_abort(
             &netlist,
-            &pstb_card("LNOPE"),
-            &carrier,
-            &NoAbort,
-        )
-        .expect_err("a probe the deck does not author must be refused")
-        .to_string();
-    assert!(
-        missing.contains("branch") && missing.contains("L1"),
-        "the refusal must list what the deck does offer: {missing}"
-    );
-
-    let not_inductive = engine
-        .run_floquet_stability_from_pss_with_abort(&netlist, &pstb_card("VIN"), &carrier, &NoAbort)
-        .expect_err("a voltage source is branch-capable but carries no reactive state")
-        .to_string();
-    assert!(
-        not_inductive.contains("inductor") && not_inductive.contains("L1"),
-        "the refusal must name the inductor probes: {not_inductive}"
-    );
-}
-
-#[test]
-fn an_authored_pstb_card_refuses_a_carrier_it_cannot_be_read_from() {
-    let netlist = Netlist::parse(PSTB_RESONATOR).expect("deck parses");
-    let engine = Engine::new(SimulationConfig::default());
-    let carrier = pstb_carrier(&engine, &netlist);
-
-    let mut coarse = pstb_card("L1");
-    coarse.max_harmonics = 1_000;
-    let error = engine
-        .run_floquet_stability_from_pss_with_abort(&netlist, &coarse, &carrier, &NoAbort)
-        .expect_err("a carrier that cannot represent the requested harmonics is refused")
-        .to_string();
-    assert!(
-        error.contains("MAXHARM") && error.contains("capacity"),
-        "the refusal must name the precondition: {error}"
-    );
-
-    let mut impossible = pstb_card("L1");
-    impossible.stability_threshold = 0.5;
-    assert!(
-        engine
-            .run_floquet_stability_from_pss_with_abort(&netlist, &impossible, &carrier, &NoAbort)
-            .is_err(),
-        "a boundary inside the unit circle would call a stable mode unstable"
-    );
-}
-
-#[test]
-fn an_authored_pstb_card_honours_cancellation() {
-    let netlist = Netlist::parse(PSTB_RESONATOR).expect("deck parses");
-    let engine = Engine::new(SimulationConfig::default());
-    let carrier = pstb_carrier(&engine, &netlist);
-    let error = engine
-        .run_floquet_stability_from_pss_with_abort(
-            &netlist,
-            &pstb_card("L1"),
+            &card,
             &carrier,
             &rspice_core::abort_signal::ImmediateAbort,
         )
-        .expect_err("an aborted .PSTB run must not publish a partial spectrum");
+        .expect_err("an aborted .PSTB run must not publish a partial loop gain");
     assert!(matches!(
         error,
         rspice_core::engine::SimulationError::Aborted
     ));
 }
 
-/// A driven circuit without memory has a valid periodic waveform, but an empty
-/// shooting basis cannot answer an inductor-state PSTB probe. Autonomous PSS
-/// still requires a dynamic state. Retained empty bases obey the same contract.
+/// Autonomous PSS requires a dynamic state: a circuit of resistors has no
+/// period of its own to find.
 #[test]
-fn a_periodic_map_with_no_dynamic_state_cannot_reach_a_pstb_card() {
+fn an_autonomous_pss_without_a_dynamic_state_is_refused() {
     use rspice_core::analysis::PssConfig;
 
-    const NO_REACTIVE_STATE: &str = "stateless periodic deck\n\
-         vin in 0 SIN(0 1 1meg)\n\
+    let unforced_stateless = Netlist::parse(
+        "stateless deck\n\
+         vin in 0 DC 1\n\
          r1 in out 50\n\
          r2 out 0 1k\n\
-         .end\n";
-
-    let stateless = Netlist::parse(NO_REACTIVE_STATE).expect("deck parses");
-    let engine = Engine::new(SimulationConfig::default());
-
-    let driven = engine
-        .run_pss_operating_point_with_abort(
-            &stateless,
-            PssConfig::new(PSTB_FUNDAMENTAL)
-                .with_harmonics(8)
-                .with_points_per_period(64)
-                .with_tstab_periods(0),
-            &NoAbort,
-        )
-        .expect("a driven memoryless circuit retains its periodic waveform");
-    assert!(driven.shooting_state_basis().is_empty());
-    assert!(driven.analysis().monodromy.is_empty());
-    assert!(
-        engine
-            .run_floquet_stability_from_pss_with_abort(
-                &stateless,
-                &pstb_card("VIN"),
-                &driven,
-                &NoAbort
-            )
-            .is_err()
-    );
-    // A driven waveform fails the autonomous-source gate before the dynamic
-    // state contract can be tested. Keep this fixture unforced for that check.
-    let unforced_stateless =
-        Netlist::parse(&NO_REACTIVE_STATE.replace("vin in 0 SIN(0 1 1meg)", "vin in 0 DC 1"))
-            .expect("unforced stateless deck parses");
-    let error = engine
+         .end\n",
+    )
+    .expect("unforced stateless deck parses");
+    let error = Engine::new(SimulationConfig::default())
         .run_pss_operating_point_with_abort(
             &unforced_stateless,
             PssConfig::autonomous()
@@ -1322,37 +1072,6 @@ fn a_periodic_map_with_no_dynamic_state_cannot_reach_a_pstb_card() {
     assert!(
         error.contains("Autonomous PSS requires an independent charge or flux state"),
         "{error}"
-    );
-
-    // The retained half: an order-zero map forces an order-zero basis, and a
-    // probe resolved against nothing would silently name coordinate zero.
-    let netlist = Netlist::parse(PSTB_RESONATOR).expect("deck parses");
-    let carrier = pstb_carrier(&engine, &netlist);
-    let mut state_free = carrier.analysis().clone();
-    state_free.monodromy.clear();
-    state_free.floquet_multipliers.clear();
-    state_free.result.floquet_multipliers.clear();
-    state_free.result.floquet_evidence =
-        rspice_core::analysis::FloquetSpectrumEvidence::NoDynamicModes;
-    state_free.result.trivial_floquet_multiplier_index = None;
-    state_free.is_stable = state_free.result.is_stable();
-
-    let retained = rspice_core::engine::PssOperatingPoint::try_from_parts(
-        carrier.config().clone(),
-        state_free,
-        Vec::new(),
-    )
-    .expect("an empty map with an empty shooting state is structurally valid");
-    assert!(retained.analysis().monodromy.is_empty());
-    assert!(retained.shooting_state_basis().is_empty());
-
-    let message = engine
-        .run_floquet_stability_from_pss_with_abort(&netlist, &pstb_card("L1"), &retained, &NoAbort)
-        .expect_err("a carrier with no coordinates cannot answer a probe")
-        .to_string();
-    assert!(
-        message.contains("shooting-state basis"),
-        "the probe must be refused before the orbit is judged: {message}"
     );
 }
 

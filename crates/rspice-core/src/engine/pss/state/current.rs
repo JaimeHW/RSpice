@@ -450,9 +450,11 @@ impl PssCurrentBasis {
         }
     }
 
-    /// Sparse physical-current projection into the independent coordinates.
-    /// A tree branch sees exactly the cotree currents crossing its subtree.
-    pub(super) fn projection(&self, winding: usize) -> Vec<(usize, Value)> {
+    /// Sparse physical-current projection into the independent coordinates,
+    /// the tests' independent reading of the tree: a tree branch sees exactly
+    /// the cotree currents crossing its subtree.
+    #[cfg(test)]
+    fn projection(&self, winding: usize) -> Vec<(usize, Value)> {
         if let Some(state) = self
             .representatives
             .iter()

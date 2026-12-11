@@ -51,7 +51,6 @@ mod phase;
 pub mod pnoise;
 pub mod pole_zero;
 pub mod pss;
-pub mod pstb;
 pub mod pxf;
 pub mod quasi_periodic;
 pub mod s_param;
@@ -91,7 +90,6 @@ pub use pss::{
     FloquetSpectrumError, PeriodDetector, PeriodEstimate, PeriodicWaveform, PssConfig, PssResult,
     PssStabilityVerdict, ShootingNewtonSolver, ShootingState,
 };
-pub use pstb::{FloquetMultiplier, PstbAnalyzer, PstbConfig, PstbResult, StabilityType};
 pub use pxf::{PxfConfig, PxfError, PxfResult, PxfSweepType, TransferPoint};
 pub use s_param::{
     NetworkError, Port, PortError, SMatrix, SParameterPort, SParameterResult, TwoPortNoise,

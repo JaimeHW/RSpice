@@ -1031,18 +1031,6 @@ mod tests {
                 .unwrap();
             assert_eq!(circuit.extract_state(), values);
             let mut worker = circuit.clone();
-            worker
-                .restore_delay_basis(&names, Default::default())
-                .unwrap();
-            assert_eq!(worker.extract_state(), values);
-            assert_eq!(worker.state_basis_names(), names);
-            let mut malformed = names;
-            malformed[incoming + 1] = malformed[incoming + 1].replace(":in]", "]");
-            assert!(
-                worker
-                    .restore_delay_basis(&malformed, Default::default())
-                    .is_err()
-            );
             worker.delay_basis = worker
                 .delay_basis
                 .refined(Default::default(), &NoAbort)

@@ -924,14 +924,6 @@ pub struct CircuitData {
     pub(crate) device_evaluation_clock: Option<std::time::Duration>,
 }
 
-/// Stable probe metadata for inductor-backed branch measurements.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct InductorProbeInfo {
-    pub canonical_name: String,
-    pub branch_ordinal: NodeId,
-    pub state_index: usize,
-}
-
 /// Adapter to use StaticMatrix with MatrixStamper trait
 struct StaticMatrixStamper<'a> {
     matrix: &'a mut StaticMatrix,
