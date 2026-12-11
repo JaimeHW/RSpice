@@ -171,18 +171,15 @@ impl PssConfig {
                 "Period tolerance must be finite and positive",
             );
         }
-        // The engine's own bound, taken here so the form refuses what the card
-        // cannot spell rather than letting preparation refuse the deck:
-        // `.PSS TSTABPERIODS=` is a whole number of at least one
-        // (`rspice-core/src/netlist/parser/periodic_cards.rs`, the
-        // `TSTABPERIODS` arm), and `TSTAB=0` does not mean "no stabilization"
-        // — it means "take the window from the period count" instead.
-        if self.tstab_periods == 0 {
-            refused.refuse(
-                "Stabilization cycles",
-                "Stabilization cycles must be at least 1",
-            );
-        }
+        // Stabilization cycles take no bound beyond the whole number the
+        // field reads: `.PSS TSTABPERIODS=0` is a card the engine reads
+        // (`rspice-core-netlist/src/netlist/parser/periodic_cards.rs`, the
+        // `TSTABPERIODS` arm), and with `TSTAB=0` beside it the search starts
+        // from the operating point, as Spectre's default `tstab=0` does.
+        // Stabilization only chooses where the search starts, so a driven
+        // solve publishes the same orbit either way; an oscillator that has
+        // not started by then is refused by the engine, which is the only
+        // reader that can tell.
         // Each bound below is the engine's own, taken from the card arm that
         // reads the keyword and from `PssConfig::validate`. A looser one here
         // would queue a run the deck cannot spell; a tighter one would refuse
@@ -1023,6 +1020,15 @@ mod tests {
             state.damping = damping.to_owned();
             assert!(state.to_config().is_ok(), "damping={damping}");
         }
+        // No stabilization is a card the engine reads: the search then
+        // starts from the operating point.
+        let mut state = valid();
+        state.tstab_periods = "0".to_owned();
+        let card = state
+            .to_config()
+            .expect("zero stabilization cycles are admissible")
+            .to_spice();
+        assert!(card.contains(" tstabperiods=0 "), "{card}");
     }
 
     /// The retired solver-mode key opens as what it always ran as.

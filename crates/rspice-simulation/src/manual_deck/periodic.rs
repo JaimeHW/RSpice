@@ -537,15 +537,13 @@ fn parse_pss(
     let default_tstab_periods = if oscillator_mode { 20 } else { 10 };
     let tstab_periods = optional_usize(card, "tstabperiods", default_tstab_periods, params)?;
     let num_harmonics = optional_usize(card, "harms", 9, params)?;
-    // Two bounds the typed specification does not carry, because a spec built
-    // from a form cannot reach them: `harms=0` is the studio's own "retain no
-    // spectrum", which is not a thing the card can ask for, and a zero-period
-    // stabilization window is not a thing the card can ask for either.
+    // A bound the typed specification does not carry, because a spec built
+    // from a form cannot reach it: `harms=0` is the studio's own "retain no
+    // spectrum", which is not a thing the card can ask for. `tstabperiods=0`
+    // is, and it reads as the engine reads it: no stabilization before the
+    // search when `tstab` is zero too.
     if num_harmonics == 0 {
         return Err(".PSS harms must be at least 1".to_owned());
-    }
-    if tstab_periods == 0 {
-        return Err(".PSS tstabperiods must be at least 1".to_owned());
     }
     let integration_method = match card.keyed.get("method") {
         None => None,
@@ -1721,6 +1719,26 @@ endmodule
             tasks.first().map(|task| &task.spec),
             Some(AnalysisSpec::Pss { verbose: true, .. })
         ));
+    }
+
+    /// `TSTABPERIODS=0` runs here as it runs in the CLI: the engine's card
+    /// reads it, and so does this reader.
+    #[test]
+    fn a_deck_may_start_the_search_with_no_stabilization() {
+        const CIRCUIT: &str = "pss rested\nV1 in 0 SIN(0 1 1Meg)\nR1 in out 1k\nC1 out 0 1n\n";
+        let deck = format!("{CIRCUIT}.pss fund=1Meg tstabperiods=0\n.end\n");
+        let netlist = Netlist::parse(&deck).expect("the engine reads tstabperiods=0");
+        let tasks = parse_periodic_tasks(&netlist, &deck)
+            .unwrap_or_else(|errors| panic!("the deck reader refused: {}", errors.join("; ")));
+        let Some(AnalysisSpec::Pss {
+            tstab_periods,
+            tstab,
+            ..
+        }) = tasks.first().map(|task| &task.spec)
+        else {
+            panic!("the deck reader recovers the PSS");
+        };
+        assert_eq!((*tstab_periods, *tstab), (0, 0.0));
     }
 
     /// A deck may spell the autonomous period estimate either way, and not
