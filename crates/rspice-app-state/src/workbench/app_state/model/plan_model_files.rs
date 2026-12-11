@@ -22,12 +22,13 @@ pub enum PlanModelOrigin {
 }
 
 impl PlanModelOrigin {
-    /// The words a row and the Add from project list say after the
-    /// library's name.
-    pub const fn words(self) -> &'static str {
+    /// The words a row says after the library's name, if any. A copied file
+    /// says none: its status says it is in the project, as Dependencies
+    /// says it.
+    pub const fn words(self) -> Option<&'static str> {
         match self {
-            Self::Imported => "imported",
-            Self::WrittenInModels => "written in Models",
+            Self::Imported => None,
+            Self::WrittenInModels => Some("written in Models"),
         }
     }
 

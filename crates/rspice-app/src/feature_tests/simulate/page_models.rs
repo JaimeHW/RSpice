@@ -326,8 +326,9 @@ fn a_file_under_the_projects_folder_reads_relative_to_it() {
     );
 }
 
-/// A library the project holds with no file on disk reads by its name and
-/// where it came from, never by the place the project keeps it.
+/// A library the project holds with no file on disk reads by its name, and
+/// a definition written in Models says so; neither reads by the place the
+/// project keeps it.
 #[test]
 fn a_library_held_without_a_file_reads_by_its_name() {
     use std::collections::BTreeMap;
@@ -368,9 +369,9 @@ fn a_library_held_without_a_file_reads_by_its_name() {
             app.state
                 .model
                 .plan_model_origin(name)
-                .map(|origin| origin.words()),
+                .and_then(|origin| origin.words()),
         )
     };
-    assert_eq!(read(&imported), (imported.clone(), Some("imported")));
+    assert_eq!(read(&imported), (imported.clone(), None));
     assert_eq!(read(&written), (written.clone(), Some("written in Models")));
 }

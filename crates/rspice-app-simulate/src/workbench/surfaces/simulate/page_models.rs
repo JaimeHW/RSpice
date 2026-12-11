@@ -158,10 +158,11 @@ impl Row {
     }
 
     /// The row's Status: the file's status when it is a problem, else the
-    /// section it picks that the file does not declare, else the names it
-    /// shares with another file, else nothing. A ticked file that a run
-    /// cannot read stops the run; an unticked one is left out of it, and a
-    /// changed one is read as it is now, so those only warn.
+    /// section it picks that the file does not declare, else its status in
+    /// Dependencies' words, with the names it shares with another file. A
+    /// ticked file that a run cannot read stops the run; an unticked one is
+    /// left out of it, and a changed one is read as it is now, so those only
+    /// warn.
     fn status_cell(&self) -> Cell {
         let stops = |enabled: bool| {
             if enabled {
@@ -187,8 +188,12 @@ impl Row {
         }
         match &self.status {
             Some(status) => match (status.shared_label(), status.shared_words()) {
-                (Some(label), Some(words)) => Cell::text(label).secondary().hint(words),
-                _ => Cell::empty(),
+                (Some(shared), Some(words)) => {
+                    Cell::text(format!("{} \u{b7} {shared}", status.label()))
+                        .secondary()
+                        .hint(words)
+                }
+                _ => Cell::text(status.label()).secondary().hint(status.detail()),
             },
             None => Cell::empty(),
         }
@@ -204,10 +209,14 @@ impl Row {
                 .editable()
         };
         let status = self.status_cell();
-        // A library held without a file is named, with where it came from. A
-        // file is named alone, and says where it is under the pointer.
+        // A library held without a file is named, with where it came from
+        // when it was written in Models. A file is named alone, and says
+        // where it is under the pointer.
         let file = match self.origin {
-            Some(origin) => Cell::code(self.file.clone()).suffix(origin.words()),
+            Some(origin) => match origin.words() {
+                Some(words) => Cell::code(self.file.clone()).suffix(words),
+                None => Cell::code(self.file.clone()),
+            },
             None => {
                 let name = file_name(&self.file);
                 if name == self.file {

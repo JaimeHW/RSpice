@@ -601,12 +601,12 @@ fn listed(e: &Engineer) -> Vec<String> {
 }
 
 /// A library imported from bytes, with no file on disk, is listed with no
-/// other step: its row names it as imported and never by the place the
-/// project keeps its bytes, and the run reads its card. There is nothing to
-/// add from the project, so no button offers it.
+/// other step: its row says it is in the project, as Dependencies says it,
+/// and never names the place the project keeps its bytes. The run reads its
+/// card. There is nothing to add from the project, so no button offers it.
 #[test]
 fn an_imported_library_is_listed_and_runs() {
-    let mut e = Engineer::new_project("imported");
+    let mut e = Engineer::new_project("copied");
     e.setup_page("Models");
     let library = e
         .replay
@@ -620,8 +620,10 @@ fn an_imported_library_is_listed_and_runs() {
     assert_eq!(listed(&e), [library.clone()]);
     let row = row_of(&mut e, &library);
     assert!(
-        row.label.contains("imported") && !row.label.contains("rspice-browser"),
-        "the row names the library as imported: {}",
+        row.label.contains("In project")
+            && !row.label.contains("imported")
+            && !row.label.contains("rspice-browser"),
+        "the row says the library is in the project: {}",
         row.label
     );
     assert!(
