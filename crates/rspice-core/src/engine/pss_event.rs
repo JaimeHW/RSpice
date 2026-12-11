@@ -430,13 +430,18 @@ impl EventCause {
         let circuit = Engine::new(config.clone())
             .build_circuit_with_abort(netlist, &crate::abort_signal::NoAbort)
             .ok()?;
+        Self::in_circuit(&circuit)
+    }
+
+    /// [`Self::of`] for a circuit already built.
+    fn in_circuit(circuit: &CircuitData) -> Option<Self> {
         let switch = circuit
             .vswitches
             .first()
             .map(|switch| switch.name.clone())
             .or_else(|| circuit.iswitches.first().map(|switch| switch.name.clone()));
         switch.map(Self::Switch).or_else(|| {
-            crate::engine::analysis_capability::native_shooting_refused_veriloga(&circuit)
+            crate::engine::analysis_capability::native_shooting_refused_veriloga(circuit)
                 .map(Self::VerilogA)
         })
     }
@@ -535,7 +540,10 @@ pub(in crate::engine) fn admission_refusal(
         return Some(Refusal::refusal(
             OPAQUE_MODEL_STATE,
             format!(
-                "PSS event shooting cannot carry the state of {}: {}",
+                "PSS cannot find this steady state: {}, and around such a steady state PSS does \
+                 not yet carry the state of {} from one period to the next ({}). Run a transient \
+                 analysis long enough to settle instead.",
+                EventCause::why(EventCause::in_circuit(circuit).as_ref()),
                 gap.family.label(),
                 gap.detail
             ),
@@ -544,16 +552,23 @@ pub(in crate::engine) fn admission_refusal(
     if netlist.options.transient_noise.is_some() {
         return Some(Refusal::refusal(
             OPAQUE_MODEL_STATE,
-            "PSS event shooting cannot carry transient noise: its streams have no periodic state"
-                .to_string(),
+            format!(
+                "PSS cannot find this steady state with transient noise on: {}, so PSS follows \
+                 the circuit through the period in time, where the noise differs from one \
+                 period to the next. Turn transient noise off to run this PSS.",
+                EventCause::why(EventCause::in_circuit(circuit).as_ref())
+            ),
         ));
     }
     if config.is_autonomous() {
         return Some(Refusal::refusal(
             EVENT_AUTONOMOUS,
-            "PSS event shooting solves driven orbits; an oscillator whose switch or Verilog-A \
-             state native shooting cannot carry has no autonomous solve"
-                .to_string(),
+            format!(
+                "PSS cannot find this oscillator's steady state: {}, and PSS follows a circuit \
+                 like that through the period only when a source drives it at the fundamental \
+                 frequency (fund). Run a transient analysis long enough to settle instead.",
+                EventCause::why(EventCause::in_circuit(circuit).as_ref())
+            ),
         ));
     }
     unrepeated_source(circuit, config).or_else(|| opaque_veriloga_refusal(circuit))
@@ -709,8 +724,10 @@ fn opaque_veriloga_refusal(circuit: &CircuitData) -> Option<SimulationError> {
             UnsupportedCapabilityError::new(
                 OPAQUE_MODEL_STATE,
                 format!(
-                    "PSS event shooting cannot carry the state of Verilog-A instance '{}' \
-                     (module '{}'): its {operator} history is not a shooting coordinate",
+                    "PSS cannot yet find a steady state with Verilog-A instance '{}' (module \
+                     '{}') in the circuit: it uses {operator}, whose history PSS does not carry \
+                     from one period to the next. Run a transient analysis long enough to \
+                     settle instead.",
                     device.name,
                     device.model_name()
                 ),

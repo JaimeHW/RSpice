@@ -1713,7 +1713,6 @@ pub(in crate::engine) fn event_shooting_operator_refusal(
         else {
             continue;
         };
-        let why = pss_operator_reason(operator)?;
         let analysis = CapabilityAnalysis::Pss;
         let instance = device.name.to_string();
         let module = device.model_name().to_owned();
@@ -1721,9 +1720,10 @@ pub(in crate::engine) fn event_shooting_operator_refusal(
             UnsupportedCapabilityError::new(
                 PSS_VERILOGA_OPERATOR,
                 format!(
-                    "{} does not support Verilog-A instance '{instance}' (module '{module}'): \
-                     it uses {}, {why}",
-                    analysis.label(),
+                    "PSS cannot yet find a steady state with Verilog-A instance '{instance}' \
+                     (module '{module}') in the circuit: it uses {}, whose history PSS does not \
+                     carry from one period to the next. Run a transient analysis long enough to \
+                     settle instead.",
                     written_operator(device, operator)
                 ),
             )

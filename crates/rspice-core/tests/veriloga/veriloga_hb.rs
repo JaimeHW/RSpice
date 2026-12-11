@@ -1351,8 +1351,8 @@ fn a_flux_form_module_reaches_its_closed_form_by_shooting() {
 /// own token. An `idt` output is a coordinate of event shooting's period map.
 #[test]
 fn shooting_refuses_each_operator_with_state_by_name() {
-    const STATE: &str = "whose operator state is not a node voltage the shooting state fixes at \
-                         the period start";
+    const STATE: &str = "whose history PSS does not carry from one period to the next. Run a \
+                         transient analysis long enough to settle instead.";
     for (operator, body) in [
         (
             "laplace_nd",
@@ -1408,7 +1408,7 @@ fn shooting_refuses_each_operator_with_state_by_name() {
         assert_eq!(refused_module.as_deref(), Some(module), "{error}");
         let file = model.rsplit('/').next().expect("file name");
         assert!(
-            detail.contains("PSS analysis")
+            detail.starts_with("PSS cannot yet find a steady state with Verilog-A instance 'XVA'")
                 && detail.contains(&format!("`{operator}` at {file}:6"))
                 && detail.ends_with(STATE),
             "{operator}: the refusal must name the analysis, the operator, its line and why: \
