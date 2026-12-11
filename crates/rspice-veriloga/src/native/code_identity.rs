@@ -151,6 +151,41 @@ const SHIPPED_CENSUS_MODELS: usize = 60;
 /// fifty-seven at `5b480860de`. The corpus went from 104,417,156 bytes to
 /// 104,409,988.
 ///
+/// `177152c6…` is the census of `23cdcd6862`, read from nightly 48122207875
+/// and identical, module for module, in nightlies 48393589088 (`b759a266a5`)
+/// and 48658173475 (`d68dd93a61`). Nightly 47893123719 (`f486649e6e`) still
+/// measured `e7487270…` with the 104,409,988 bytes above. All sixty modules
+/// moved, at three commits. The attribution was measured with a Win64 census
+/// of the same code at every commit between, the ABI gate lifted for the run
+/// and nowhere else: its helper-call counts at `f486649e6e` and at
+/// `66d0fb2a58` reproduce the two nightlies' for all sixty modules, and helper
+/// calls do not depend on the ABI.
+/// - `524f95a871` with its follow-up `66d0fb2a58`, in which the current
+///   contributions to one branch compile to one equation, moved all sixty.
+///   They are one change for the native route: at `524f95a871` alone the
+///   census cannot compile `angelov` ("canonical equation 27 is missing
+///   leading static-condition guard"), which `66d0fb2a58` mends by keeping a
+///   merged equation's guard. Every module now carries fewer equations, so
+///   every one makes fewer helper calls: from `r2_cmc` and `r2_et_cmc`, 2
+///   each, to `ekv3_rf`, 110 (697 to 587), with the PSP and BSIM-CMG builds
+///   at 52 to 60 each. Fifty-nine images shrank; `vbic_4T_et_cf` grew 544
+///   bytes (313,600 to 314,144) while losing 12 helper calls. The 58 modules
+///   other than the two below are digest identical from `f486649e6e` to
+///   `9b4602ce6c`, the merge's parent.
+/// - `8ec41e10d0`, in which a routed model's contributions integrate their
+///   own charges in its compiled body, moved `ekv_va` (EKV 2.6), 338 to 348
+///   helper calls. `36d1a34f10` had compiled the lane charges into both routed
+///   modules (`ekv3_rf` 737 to 832, `ekv_va` 338 to 370) and this commit took
+///   that code out again: `ekv3_rf` returned digest identical to its
+///   `f486649e6e` image.
+/// - `7b516b2cf9`, in which a routed charge that passes a loop or a clamped
+///   exponential integrates through its contributions, moved `ekv3_rf`, 737
+///   to 697 helper calls.
+///
+/// `cbc781e5f9` and `9b4602ce6c` moved nothing. Over the whole range
+/// `ekv3_rf` went from 283,234 bytes to 265,366 and `ekv_va` from 119,699 to
+/// 116,914. The corpus went from 104,409,988 bytes to 104,024,273.
+///
 /// # How it is re-baselined
 ///
 /// Only with evidence that names the modules that moved and why. The census
@@ -447,7 +482,7 @@ const SHIPPED_CENSUS_MODELS: usize = 60;
 /// `hicumL2va` `flicker_Pwr`, `r3_cmc` `gc`) — and the other thirty-five were
 /// digest identical (measured 2026-09-03 on `1ba20f27c`, peers idle, 893 s).
 const SHIPPED_CENSUS_DIGEST: &str =
-    "e7487270803d91b20a2f69ab4118fef569e628ee3f8a125bcf6e501798400324";
+    "177152c681e691de465fd6eac5c458370e3bfe7fe10c1958809958d2d2c31fb9";
 
 /// One shipped module's compiled machine-code digest.
 struct ModelImageDigest {
