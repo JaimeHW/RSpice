@@ -235,6 +235,37 @@ pub fn shown_hits(find: &str, form: &mut FindState, model: &Model) -> ShownHits 
     }
 }
 
+/// Why Find next and Find previous would show no hit of `find`: the search
+/// cannot be read, or nothing matches it. Read from the hits the Navigator
+/// found for the same search over the same drawings, never found here; with
+/// none to read it says nothing, and the press answers.
+pub fn find_step_refusal(find: &str, form: &FindState, model: &Model) -> Option<String> {
+    let (read, found) = form.shown.as_ref()?;
+    if *read != HitsRead::of(find, form, model) {
+        return None;
+    }
+    match found.as_ref() {
+        Err(reason) => Some(reason.clone()),
+        Ok(found) if hits(found).next().is_none() => Some(format!("Nothing matches {find}.")),
+        Ok(_) => None,
+    }
+}
+
+/// How many hits of `found` the sheet in view draws: what Select all hits
+/// can select from here.
+pub(crate) fn hits_on_this_sheet(model: &Model, found: &[DocumentMatches]) -> usize {
+    let active = model.workspace.content.active_schematic_reference().key();
+    hits(found)
+        .filter(|(document, found)| {
+            document.key.eq_ignore_ascii_case(&active)
+                && object_is_on_active_sheet(model, found.object_id)
+        })
+        .count()
+}
+
+/// Why Select all hits selects nothing.
+pub(crate) const NO_HIT_ON_THIS_SHEET: &str = "No hit is on this sheet.";
+
 /// The cell views Find reaches, each once with the first occurrence that
 /// places it: the root of the design the canvas is in, then every cell view
 /// placed below it. The cell view in front is reached even when it was
@@ -441,7 +472,7 @@ pub(crate) fn select_all_hits(
     editor.net_highlight.clear();
     editor.selection = selection;
     wb.prompt(match (selected, elsewhere) {
-        (0, _) => "No hit is on this sheet.".to_owned(),
+        (0, _) => NO_HIT_ON_THIS_SHEET.to_owned(),
         (selected, 0) => format!(
             "Selected {selected} {}.",
             plural(selected, "object", "objects")

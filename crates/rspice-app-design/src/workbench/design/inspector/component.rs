@@ -69,7 +69,7 @@ pub fn component_panel(
     if let Some(more) = pressed.get(1) {
         let rows = routes
             .iter()
-            .map(|(label, _)| (label.as_str(), true))
+            .map(|(label, _)| (label.as_str(), None))
             .collect::<Vec<_>>();
         if let Some(index) = crate::workbench::design_system::title_menu(more, &rows) {
             action = Some(routes[index].1.clone());

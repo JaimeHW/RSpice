@@ -32,6 +32,8 @@ use super::sheet_visibility::{
 use super::snap_resolution::resolve_grid_pointer;
 use super::stretch_interaction::handle_armed_stretch_selection;
 use super::viewport::Viewport;
+use crate::workbench::slots::DesignState;
+use rspice_schematic_editor::view::design_view::DesignView;
 use rspice_schematic_editor::view::drawing::probe_flag_name;
 use rspice_schematic_editor::view::scene::{normalized_probe_expression, place_probe_flag};
 use rspice_schematic_editor::view::tool_input::{ToolInput, ToolPointerAction, ToolPointerView};
@@ -1909,8 +1911,8 @@ pub(crate) fn toggle_probe_with_feedback(
     name: &str,
     display: &str,
 ) -> bool {
-    if let Some(reason) = outside_the_simulated_design(state.model) {
-        state.prompt(format!("{display} not plotted: {reason}."));
+    if let Some(refusal) = net_plot_refusal(state.model, display) {
+        state.prompt(refusal);
         return false;
     }
     crate::state::one_undo_step(|| {
@@ -2014,9 +2016,7 @@ fn toggle_kept_net_steps(state: &mut CanvasParts<'_>, name: &str, display: &str)
         return true;
     }
     let Some(place) = net_flag_place(state, name) else {
-        state.prompt(format!(
-            "{display} not kept: the net has no wire on this sheet to carry its flag."
-        ));
+        state.prompt(format!("{display} not kept: {NO_WIRE_FOR_FLAG}."));
         return false;
     };
     let (spelling, outcome) =
@@ -2034,21 +2034,63 @@ fn toggle_kept_net_steps(state: &mut CanvasParts<'_>, name: &str, display: &str)
     true
 }
 
+/// Why Keep keeps no net that has no wire on the open sheet.
+const NO_WIRE_FOR_FLAG: &str = "the net has no wire on this sheet to carry its flag";
+
 /// Where a flag for the net `name` goes when no click placed it: the start of
 /// the net's first wire on the open sheet. `None` when it has none there.
 fn net_flag_place(state: &CanvasParts<'_>, name: &str) -> Option<Point> {
-    let nets = live_design_nets(state.model);
+    net_flag_place_in(state.model, &state.design_view(), name)
+}
+
+fn net_flag_place_in(model: &Model, view: &DesignView<'_>, name: &str) -> Option<Point> {
+    let nets = live_design_nets(model);
     let net = nets
         .iter()
         .find(|net| net.name.eq_ignore_ascii_case(name))?;
-    let document = state.model.schematic.document();
+    let document = model.schematic.document();
     net.wire_ids.iter().find_map(|id| {
         document
             .wires
             .iter()
-            .find(|wire| wire.id == *id && state.design_view().object_is_visible(wire.id))
+            .find(|wire| wire.id == *id && view.object_is_visible(wire.id))
             .and_then(|wire| wire.points.first().copied())
     })
+}
+
+/// Why Keep V(net) on every run would keep nothing for the net `name`,
+/// in the words its refusal says (`display` is the voltage, "V(out)"): the
+/// net has no wire on the open sheet to carry the flag, the open drawing is
+/// outside the design the test simulates, or there is no test to save it
+/// in. Nothing changes here: the net inspector greys the row with it.
+pub(crate) fn net_keep_refusal(
+    model: &Model,
+    design: &DesignState,
+    name: &str,
+    display: &str,
+) -> Option<String> {
+    let view = super::parts::canvas_design_view(model, design);
+    let reason = if net_flag_place_in(model, &view, name).is_none() {
+        NO_WIRE_FOR_FLAG.to_owned()
+    } else if let Some(reason) = outside_the_simulated_design(model) {
+        reason
+    } else {
+        model.sim_setup.stable_analysis_plan().err()?.to_string()
+    };
+    Some(format!("{display} not kept: {reason}."))
+}
+
+/// Why the probe tool probes nothing on the drawing in front: it is outside
+/// the design the test simulates. Nothing changes here: the tool is greyed
+/// with it.
+pub(crate) fn probe_tool_refusal(model: &Model) -> Option<String> {
+    outside_the_simulated_design(model)
+}
+
+/// Why the net inspector's Plot of the net's voltage `display` would plot
+/// nothing: the open drawing is outside the design the test simulates.
+pub(crate) fn net_plot_refusal(model: &Model, display: &str) -> Option<String> {
+    outside_the_simulated_design(model).map(|reason| format!("{display} not plotted: {reason}."))
 }
 
 /// Reveal already-retained evidence without authoring a future output. This

@@ -113,7 +113,7 @@ pub mod workbench {
             cut_schematic_selection, delete_schematic_selection, duplicate_schematic_selection,
             duplicate_schematic_selection_at, join_collinear_wires_on_active_sheet,
             paste_schematic_clipboard, paste_schematic_clipboard_at, schematic_grid_step,
-            select_all_schematic_objects,
+            schematic_paste_refusal, select_all_schematic_objects,
         };
         pub(crate) use dialogs::selection::move_selection::{
             arm_move_selection_in, armed_move_selection_authority, cancel_armed_move_selection_in,

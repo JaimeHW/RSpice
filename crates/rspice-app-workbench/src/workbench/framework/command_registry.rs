@@ -67,8 +67,10 @@ impl CommandAvailability {
 }
 
 /// `sentence` as a `&'static str`: the copy kept the first time it was asked
-/// for, and that same copy every time after.
-fn kept_sentence(sentence: &str) -> &'static str {
+/// for, and that same copy every time after. A menu row whose reason is a
+/// `&'static str` keeps a sentence built at run time this way too, under the
+/// same rule as [`CommandAvailability::refused`].
+pub fn kept_sentence(sentence: &str) -> &'static str {
     static KEPT: std::sync::OnceLock<std::sync::Mutex<HashSet<&'static str>>> =
         std::sync::OnceLock::new();
     let mut kept = KEPT

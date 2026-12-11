@@ -170,16 +170,19 @@ pub fn title_menu_button<'a>() -> Button<'a> {
     Button::new("More").menu()
 }
 
-/// The menu `button` opens: `rows`, each enabled or not. Returns the index
-/// of the row taken.
-pub fn title_menu(button: &Response, rows: &[(&str, bool)]) -> Option<usize> {
+/// The menu `button` opens: `rows`, each a label and, for a row that is
+/// greyed, the reason it is, said beside the row as a greyed menu row says
+/// it. Returns the index of the row taken.
+pub fn title_menu(button: &Response, rows: &[(&str, Option<&str>)]) -> Option<usize> {
+    use crate::widgets::MenuRowReason as _;
+
     let mut taken = None;
     crate::widgets::menu_popup(button).show(|ui| {
-        for (index, (label, enabled)) in rows.iter().enumerate() {
-            if ui
-                .add_enabled(*enabled, egui::Button::new(*label))
-                .clicked()
-            {
+        for (index, (label, refusal)) in rows.iter().enumerate() {
+            let row = ui.add_enabled(refusal.is_none(), egui::Button::new(*label));
+            if let Some(reason) = refusal {
+                row.menu_row_reason(*reason);
+            } else if row.clicked() {
                 taken = Some(index);
                 ui.close();
             }

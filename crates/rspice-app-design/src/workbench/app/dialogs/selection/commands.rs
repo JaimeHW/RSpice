@@ -245,11 +245,13 @@ pub fn paste_schematic_clipboard_at(
     if model.schematic_edit_read_only() || !design.clipboard.has_content() {
         return Ok(false);
     }
+    // A paste that would be refused is refused before the clash question
+    // asks anything.
+    if let Some(refusal) = schematic_paste_refusal(model, design.clipboard) {
+        return Err(refusal);
+    }
     let bringing = stimulus_exchange::stimuli_a_paste_brings(model, design.clipboard);
     if bringing.iter().any(Arrival::asks) {
-        if let Some(refusal) = model.stimuli_refusal() {
-            return Err(refusal.to_owned());
-        }
         design.stimulus_exchange.ask_for_paste(bringing, anchor);
         return Ok(true);
     }
@@ -259,6 +261,22 @@ pub fn paste_schematic_clipboard_at(
         .collect();
     paste_bringing(design, model, wb, anchor, bringing)?;
     Ok(true)
+}
+
+/// Why a paste of `clipboard` into the active cell view is refused before
+/// anything floats: the stimuli its sources follow cannot come into a
+/// read-only project, or it holds an instance of the cell being edited,
+/// which cannot contain itself. Nothing changes here: Paste and the
+/// canvas's Paste here are greyed with it.
+pub fn schematic_paste_refusal(model: &Model, clipboard: &ClipboardData) -> Option<String> {
+    if let Some(refusal) = model.stimuli_refusal()
+        && stimulus_exchange::stimuli_a_paste_brings(model, clipboard)
+            .iter()
+            .any(Arrival::asks)
+    {
+        return Some(refusal.to_owned());
+    }
+    bound_to_active_cell(model, clipboard).err()
 }
 
 /// Float the app's clipboard at `anchor`, bringing the stimuli its sources
@@ -309,17 +327,26 @@ pub fn select_all_schematic_objects(
     let selection = selectable_objects_on_active_sheet(filter, model);
     let count = selection.count();
     if count == 0 {
-        let held = selectable_objects_on_active_sheet(SchematicSelectionFilter::default(), model);
-        if held.count() != 0 {
-            wb.prompt(
-                "Nothing selected: Edit, Selection filter keeps out everything on this sheet.",
-            );
+        if let Some(refusal) = select_all_refusal(filter, model) {
+            wb.prompt(refusal);
         }
         return false;
     }
     replace_schematic_selection(model, selection);
     wb.prompt(format!("Selected {}.", object_count(count)));
     true
+}
+
+/// Why Select all selects nothing on a sheet that holds objects: `filter`
+/// keeps out every one of them. An empty sheet has nothing to say. Nothing
+/// changes here: Select all is greyed with it.
+pub fn select_all_refusal(filter: SchematicSelectionFilter, model: &Model) -> Option<&'static str> {
+    let keeps_out_everything = filter != SchematicSelectionFilter::default()
+        && selectable_objects_on_active_sheet(filter, model).count() == 0
+        && selectable_objects_on_active_sheet(SchematicSelectionFilter::default(), model).count()
+            != 0;
+    keeps_out_everything
+        .then_some("Nothing selected: Edit, Selection filter keeps out everything on this sheet.")
 }
 
 /// Paste `objects` at `anchor` into the active cell view as one undo step,

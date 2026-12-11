@@ -64,8 +64,9 @@ pub(crate) fn select_only(selection: &mut Selection, reference: SameReference) {
     }
 }
 
-/// Why Select same by `criterion` cannot run, if it cannot.
-pub(crate) fn select_same_refusal(
+/// Why Select same by `criterion` cannot run, if it cannot: no reference
+/// to match, or one the criterion does not apply to.
+fn select_same_reference_refusal(
     state: &DesignState,
     model: &Model,
     criterion: SameCriterion,
@@ -90,6 +91,40 @@ pub(crate) fn select_same_refusal(
     })
 }
 
+/// Why Select same by `criterion` would select nothing, as
+/// [`select_same_reference_refusal`] says it, or because the selection
+/// filter keeps out every object that is the same. Nothing changes here:
+/// Select same is greyed with it.
+pub(crate) fn select_same_refusal(
+    state: &DesignState,
+    model: &Model,
+    criterion: SameCriterion,
+) -> Option<&'static str> {
+    if let Some(refusal) = select_same_reference_refusal(state, model, criterion) {
+        return Some(refusal);
+    }
+    let filter = state.schematic_selection_filter;
+    if filter == SchematicSelectionFilter::default() {
+        return None;
+    }
+    let reference = same_reference(state, model)?;
+    let nets = if criterion == SameCriterion::Net {
+        live_design_nets(model)
+    } else {
+        std::sync::Arc::default()
+    };
+    let found = select_same(
+        model.schematic.document(),
+        reference,
+        criterion,
+        &nets,
+        |id| object_is_on_active_sheet(model, id),
+    );
+    let (taken, kept_out) = filtered(found, filter);
+    (taken.is_empty() && !kept_out.is_empty())
+        .then_some("Edit, Selection filter keeps out every object that is the same")
+}
+
 /// Select every object on the active sheet that is the same as the
 /// reference by `criterion`, in place of the selection, and say what was
 /// taken. The selection filter keeps out what it keeps out of Select all,
@@ -100,7 +135,7 @@ pub(crate) fn run_select_same(
     wb: &mut WorkbenchSession,
     criterion: SameCriterion,
 ) -> bool {
-    if let Some(refusal) = select_same_refusal(state, model, criterion) {
+    if let Some(refusal) = select_same_reference_refusal(state, model, criterion) {
         wb.prompt(format!("Nothing selected: {refusal}."));
         return false;
     }

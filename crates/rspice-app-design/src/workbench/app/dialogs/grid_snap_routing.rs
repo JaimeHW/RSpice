@@ -109,6 +109,9 @@ impl GridSnapRoutingDialogState {
 
 pub(crate) const TITLE: &str = "Grid, snap and wire routing";
 pub const PRIMARY: &str = "Apply canvas settings";
+/// Why the canvas settings cannot change while something is being drawn.
+pub const SETTINGS_BLOCKED: &str =
+    "Finish or cancel the drawing in progress before changing snap or routing.";
 const DESCRIPTION: &str = "The grid is drawn at the snap spacing and thinned as you zoom out. Snap targets are what the cursor locks onto.";
 const GRID_STYLES: [GridStyle; 3] = [GridStyle::Dots, GridStyle::Lines, GridStyle::Off];
 
@@ -122,8 +125,7 @@ pub fn open_grid_snap_routing_dialog(
         return false;
     }
     if model.schematic.canvas_settings_change_blocked() {
-        workbench
-            .prompt("Finish or cancel the drawing in progress before changing snap or routing.");
+        workbench.prompt(SETTINGS_BLOCKED);
         return false;
     }
 

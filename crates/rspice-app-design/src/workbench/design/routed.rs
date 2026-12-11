@@ -35,15 +35,17 @@ use crate::workbench::app::actions::workspace::symbol_in_place::{
     symbol_in_place_canvas_idle,
 };
 use crate::workbench::app::actions::workspace::{
-    HistoryDirection, HistoryStepParts, stimulus_step_available, take_history_step,
+    HistoryDirection, HistoryStepParts, history_step_refusal, stimulus_step_available,
+    take_history_step,
 };
 use crate::workbench::app::actions::{
     cancel_symbol_gesture, copy_selected_symbol_shape, delete_selected_symbol_item,
     duplicate_selected_symbol_shape, paste_symbol_shape, select_all_symbol_items,
 };
 use crate::workbench::app::dialogs::selection::commands::{
-    schematic_selection_has_deletable_object, schematic_selection_has_duplicable_object,
-    schematic_selection_has_live_object,
+    schematic_paste_refusal, schematic_selection_has_deletable_object,
+    schematic_selection_has_duplicable_object, schematic_selection_has_live_object,
+    select_all_refusal,
 };
 use crate::workbench::app::{
     cancel_armed_move_selection_in, cancel_armed_stretch_selection_in, cancel_floating_paste_in,
@@ -53,7 +55,7 @@ use crate::workbench::app::{
 };
 use crate::workbench::app_state::Model;
 use crate::workbench::framework::command_registry::ids;
-use crate::workbench::framework::feature::{Cx, Reads, RoutedCommand};
+use crate::workbench::framework::feature::{Cx, Reads, RoutedCommand, RoutedRefusal};
 use crate::workbench::framework::requests::FocusNavigatorSearch;
 use crate::workbench::slots::DesignState;
 use crate::workbench::state::{Drawer, WorkbenchSession, Workspace};
@@ -153,14 +155,17 @@ pub(super) const ROUTED: &[RoutedCommand<DesignFeature>] = &[
         key: ids::SELECT_ALL,
         takes: |reads| in_editor(reads) || in_stimulus_library(reads),
         enabled: |reads| {
-            !in_stimulus_library(reads)
-                || !reads
+            if in_stimulus_library(reads) {
+                !reads
                     .model
                     .workspace
                     .content
                     .stimulus_library
                     .definitions()
                     .is_empty()
+            } else {
+                select_all_refused(reads).is_none()
+            }
         },
         execute: select_all,
     },
@@ -195,6 +200,31 @@ pub(super) const ROUTED: &[RoutedCommand<DesignFeature>] = &[
         takes: |reads| cancel_step(reads.state, reads.model, reads.wb).is_some(),
         enabled: |_| true,
         execute: cancel,
+    },
+];
+
+/// Why the design feature refuses the routed commands it takes, where its
+/// refusal is known before the press: the sentence each would say.
+pub(super) const ROUTED_REFUSALS: &[RoutedRefusal<DesignFeature>] = &[
+    RoutedRefusal {
+        key: ids::PASTE,
+        refusal: paste_refusal,
+    },
+    RoutedRefusal {
+        key: ids::SELECT_ALL,
+        refusal: |reads| select_all_refused(reads).map(str::to_owned),
+    },
+    RoutedRefusal {
+        key: ids::DELETE,
+        refusal: |reads| symbol_vertex_delete_refusal(reads).map(str::to_owned),
+    },
+    RoutedRefusal {
+        key: ids::UNDO,
+        refusal: |reads| history_refusal(reads, HistoryDirection::Undo),
+    },
+    RoutedRefusal {
+        key: ids::REDO,
+        refusal: |reads| history_refusal(reads, HistoryDirection::Redo),
     },
 ];
 
@@ -422,7 +452,30 @@ fn can_paste(reads: &Reads<'_, DesignFeature>) -> bool {
     } else if symbol_editor(reads.wb.workspace, reads.model) {
         !reads.model.active_view_read_only() && !reads.state.symbol.editor.clipboard.is_empty()
     } else {
-        !reads.model.schematic_edit_read_only() && !reads.state.schematic_clipboard.is_empty()
+        !reads.model.schematic_edit_read_only()
+            && !reads.state.schematic_clipboard.is_empty()
+            && schematic_paste_refusal(reads.model, &reads.state.schematic_clipboard).is_none()
+    }
+}
+
+/// Why Paste refuses what the clipboard holds: stimuli into a read-only
+/// project, or an instance of the cell being edited into that cell. An
+/// empty clipboard and a read-only drawing keep the shell's sentences.
+fn paste_refusal(reads: &Reads<'_, DesignFeature>) -> Option<String> {
+    if in_stimulus_library(reads) {
+        reads
+            .state
+            .stimulus_clipboard
+            .as_ref()
+            .and(reads.model.stimuli_refusal())
+            .map(str::to_owned)
+    } else if symbol_editor(reads.wb.workspace, reads.model)
+        || reads.model.schematic_edit_read_only()
+        || reads.state.schematic_clipboard.is_empty()
+    {
+        None
+    } else {
+        schematic_paste_refusal(reads.model, &reads.state.schematic_clipboard)
     }
 }
 
@@ -441,12 +494,35 @@ fn can_delete(reads: &Reads<'_, DesignFeature>) -> bool {
     if in_stimulus_library(reads) {
         reads.model.stimuli_refusal().is_none() && has_chosen_stimulus(reads)
     } else if symbol_editor(reads.wb.workspace, reads.model) {
-        symbol_selection_editable(reads)
+        symbol_selection_editable(reads) && symbol_vertex_delete_refusal(reads).is_none()
     } else {
         !reads.model.schematic_edit_read_only()
             && (schematic_selection_has_deletable_object(&reads.model.schematic)
                 || super::hover_fallback(reads.state, reads.model).is_some())
     }
+}
+
+/// Why Delete in the symbol editor leaves the picked point on its line: a
+/// line keeps two points and a polygon three corners.
+fn symbol_vertex_delete_refusal(reads: &Reads<'_, DesignFeature>) -> Option<&'static str> {
+    let editor = &reads.state.symbol.editor;
+    if !symbol_editor(reads.wb.workspace, reads.model)
+        || editor.selected_vertex.is_none()
+        || reads.model.active_view_read_only()
+    {
+        return None;
+    }
+    let document = reads.model.load_active_symbol_document().ok()?;
+    rspice_schematic_editor::symbol_editor::commands::delete_vertex_refusal(editor, &document)
+}
+
+/// Why Select all on the schematic selects nothing: the selection filter
+/// keeps out everything the sheet holds.
+fn select_all_refused(reads: &Reads<'_, DesignFeature>) -> Option<&'static str> {
+    if !in_schematic(reads) {
+        return None;
+    }
+    select_all_refusal(reads.state.schematic_selection_filter, reads.model)
 }
 
 /// Whether the library has a stimulus selected for a command to act on.
@@ -680,6 +756,8 @@ fn can_undo(reads: &Reads<'_, DesignFeature>) -> bool {
         false
     } else if in_stimulus_library(reads) {
         stimulus_step_available(model, &reads.state.symbol, HistoryDirection::Undo)
+    } else if history_refusal(reads, HistoryDirection::Undo).is_some() {
+        false
     } else if model.can_undo_project_design()
         || (reads.wb.workspace == Workspace::Design && model.can_undo_simulation_setup())
     {
@@ -708,6 +786,8 @@ fn can_redo(reads: &Reads<'_, DesignFeature>) -> bool {
         false
     } else if in_stimulus_library(reads) {
         stimulus_step_available(model, &reads.state.symbol, HistoryDirection::Redo)
+    } else if history_refusal(reads, HistoryDirection::Redo).is_some() {
+        false
     } else if model.can_redo_project_design()
         || (reads.wb.workspace == Workspace::Design && model.can_redo_simulation_setup())
     {
@@ -723,6 +803,24 @@ fn can_redo(reads: &Reads<'_, DesignFeature>) -> bool {
             && !model.schematic_edit_read_only()
             && model.can_redo_active_schematic()
     }
+}
+
+/// Why Undo or Redo `direction` refuses here: the project step it would
+/// take is held back because its document or references changed. A route
+/// being drawn, a read-only project and an edit in progress keep the
+/// shell's own sentences.
+fn history_refusal(
+    reads: &Reads<'_, DesignFeature>,
+    direction: HistoryDirection,
+) -> Option<String> {
+    let model = reads.model;
+    if routing(reads)
+        || model.safe_mode.project_read_only()
+        || reads.state.schematic_edit_in_progress(model)
+    {
+        return None;
+    }
+    history_step_refusal(model, &reads.state.symbol, reads.wb.workspace, direction)
 }
 
 fn undo(cx: &mut Cx<'_, DesignFeature>) {

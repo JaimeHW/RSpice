@@ -21,10 +21,10 @@ use crate::workbench::{
     app::{
         copy_active_schematic_selection, cut_schematic_selection, delete_schematic_selection,
         duplicate_schematic_selection_at, paste_schematic_clipboard_at, replace_instance_available,
-        replace_instance_refusal, schematic_grid_step,
+        replace_instance_refusal, schematic_grid_step, schematic_paste_refusal,
     },
     design::commands::DesignCommand,
-    framework::command_registry::{WorkbenchCommand, ids},
+    framework::command_registry::{WorkbenchCommand, ids, kept_sentence},
     framework::feature::Execute,
     framework::requests::RevealSheetSection,
 };
@@ -1784,10 +1784,17 @@ pub fn action_availability(action: ContextAction, state: &CanvasFacts<'_>) -> (b
             copyable_objects_only,
             "Select at least one component, wire, bus, tap, junction, net label, probe, design note, or documentation shape",
         ),
-        ContextAction::Paste => (
-            writable && !state.design.schematic_clipboard.is_empty(),
-            "Copy or cut something to paste first",
-        ),
+        ContextAction::Paste => {
+            let clipboard = &state.design.schematic_clipboard;
+            let pastes = writable && !clipboard.is_empty();
+            match pastes
+                .then(|| schematic_paste_refusal(state.model, clipboard))
+                .flatten()
+            {
+                Some(refusal) => (false, kept_sentence(&refusal)),
+                None => (pastes, "Copy or cut something to paste first"),
+            }
+        }
         ContextAction::Duplicate => (
             writable && duplicable_objects_only,
             "Select at least one editable component, wire, bus, tap, net label, probe, design note, or documentation shape",

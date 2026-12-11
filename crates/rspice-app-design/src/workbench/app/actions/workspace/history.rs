@@ -483,15 +483,51 @@ fn take_project_history_step(
             parts.run_controller,
         ),
         Ok(None) if project_sequence(parts.model, direction).is_some() => {
-            parts.wb.prompt(format!(
-                "{} is unavailable because the latest project edit's document or references changed.",
-                direction.label()
-            ));
+            parts.wb.prompt(document_changed_sentence(direction));
         }
         Ok(None) => return false,
         Err(error) => parts.wb.prompt(error),
     }
     true
+}
+
+/// Why Undo or Redo `direction` refuses where the step it would take is
+/// the project history's and that step's document or references changed
+/// since it was recorded.
+fn document_changed_sentence(direction: HistoryDirection) -> String {
+    format!(
+        "{} is unavailable because the latest project edit's document or references changed.",
+        direction.label()
+    )
+}
+
+/// Why Undo or Redo `direction` in `workspace` would refuse: the step it
+/// would take is the project history's, and that step's document or
+/// references changed since it was recorded, so it stays and the command
+/// cannot reach past it. `None` wherever the command takes a step or has
+/// none to take, and where one gesture's steps are taken together. Nothing
+/// changes here: the Edit menu, the toolbar and the palette grey the
+/// command with it.
+pub fn history_step_refusal(
+    model: &Model,
+    symbol: &SymbolUiState,
+    workspace: Workspace,
+    direction: HistoryDirection,
+) -> Option<String> {
+    let steps_the_design = !matches!(
+        workspace,
+        Workspace::Simulate | Workspace::Verify | Workspace::Stimulus | Workspace::Results
+    );
+    if !steps_the_design
+        || !model.project_step_document_changed(direction == HistoryDirection::Undo)
+        || setup_step_comes_first(model, symbol, workspace, direction)
+    {
+        return None;
+    }
+    let project = project_sequence(model, direction);
+    let joined = project.is_some() && document_sequence(model, symbol, direction) == project;
+    (!joined && project_step_comes_first(model, symbol, direction))
+        .then(|| document_changed_sentence(direction))
 }
 
 /// Take the active document's step `direction`, the symbol editor's own or

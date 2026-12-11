@@ -57,7 +57,8 @@ use crate::workbench::app::actions::workspace::{
 use crate::workbench::app::actions::{
     activate_symbol_tool, arm_symbol_move, edit_selected_symbol_items, stimulus,
 };
-use crate::workbench::app::dialogs::grid_snap_routing::open_grid_snap_routing_dialog;
+use crate::workbench::app::dialogs::find_replace;
+use crate::workbench::app::dialogs::grid_snap_routing::{self, open_grid_snap_routing_dialog};
 use crate::workbench::app::dialogs::hierarchy::create::{
     CreateHierarchy, commit_create_hierarchy, open_create_hierarchy_dialog,
 };
@@ -87,7 +88,9 @@ use crate::workbench::app::{
     schematic_editor_request_source,
 };
 use crate::workbench::app_state::SlotFacts;
-use crate::workbench::framework::command_registry::{CommandAvailability, CommandSpec, ids};
+use crate::workbench::framework::command_registry::{
+    CommandAvailability, CommandSpec, ids, kept_sentence,
+};
 use crate::workbench::framework::dialogs::{DialogKey, Modality};
 use crate::workbench::framework::feature::{
     CommandSet, Cx, Feature, FeatureDialog, FeatureInspector, FeatureNavigator, FeatureRegistry,
@@ -125,6 +128,7 @@ impl Feature for DesignFeature {
         registry.commands::<DesignCommand>();
         registry.dialogs(DIALOGS);
         registry.routed(routed::ROUTED);
+        registry.routed_refusals(routed::ROUTED_REFUSALS);
         registry.toolbars(toolbar::TOOLBARS);
         registry.surface(FeatureSurface {
             show: surface::show_surface,
@@ -263,6 +267,11 @@ impl CommandSet for DesignCommand {
         let schematic = schematic_editor(reads);
         let selected = reads.state.selected_stimulus_definition.is_some();
         let refusal = match self {
+            Self::GridSnapRouting
+                if schematic && reads.model.schematic.canvas_settings_change_blocked() =>
+            {
+                Some(grid_snap_routing::SETTINGS_BLOCKED)
+            }
             Self::GridSnapRouting | Self::VisibilityOptions | Self::FitSchematicContent => {
                 (!schematic).then_some("open a schematic or testbench")
             }
@@ -323,6 +332,15 @@ impl CommandSet for DesignCommand {
             Self::SymbolForSubcircuit if reads.model.schematic_edit_read_only() => {
                 Some("the active schematic is read-only")
             }
+            Self::SymbolForSubcircuit
+                if !reads
+                    .model
+                    .library_manager
+                    .libraries_by_key()
+                    .any(|(_, library)| !library.read_only) =>
+            {
+                Some("no library can be written to")
+            }
             Self::SymbolForSubcircuit => (!reads
                 .model
                 .model_library_manager
@@ -346,12 +364,15 @@ impl CommandSet for DesignCommand {
             Self::FindNext | Self::FindPrevious if !schematic => {
                 Some("open a schematic or testbench")
             }
-            Self::FindNext | Self::FindPrevious => reads
-                .wb
-                .navigator_filter()
-                .trim()
-                .is_empty()
-                .then_some("type what to find in the Navigator's search box"),
+            Self::FindNext | Self::FindPrevious => {
+                let find = reads.wb.navigator_filter().trim();
+                if find.is_empty() {
+                    Some("type what to find in the Navigator's search box")
+                } else {
+                    find_replace::find_step_refusal(find, &reads.state.find_replace, reads.model)
+                        .map(|refusal| kept_sentence(&refusal))
+                }
+            }
             // A symbol edited in place is a level below its sheet: going up
             // leaves it, as Return does.
             Self::AscendHierarchy
@@ -665,6 +686,10 @@ impl CommandSet for DesignCommand {
             {
                 Some("the active schematic is read-only")
             }
+            // A drawing outside the design the test simulates has no
+            // signal of the run to probe.
+            Self::PlaceProbe => crate::schematic::view::probe_tool_refusal(reads.model)
+                .map(|refusal| kept_sentence(&refusal)),
             Self::PlaceInstance
             | Self::PlaceWire
             | Self::PlaceBus
@@ -673,7 +698,6 @@ impl CommandSet for DesignCommand {
             | Self::PlaceNoConnect
             | Self::PlaceLabel
             | Self::PlaceOffSheetConnector
-            | Self::PlaceProbe
             | Self::PlaceText
             | Self::PlaceRectangle
             | Self::PlaceLine
@@ -1396,10 +1420,14 @@ fn violation_tour_refusal(reads: &Reads<'_, DesignFeature>) -> Option<&'static s
     if checks.drc_checked_version != reads.model.schematic.topology_version() {
         return Some("check again: the drawing changed");
     }
-    result
-        .violations()
-        .is_empty()
-        .then_some("the last check found no violations")
+    if result.violations().is_empty() {
+        return Some("the last check found no violations");
+    }
+    (!result.violations().iter().any(|violation| {
+        crate::schematic::view::violations::location_anchor(reads.model, &violation.location)
+            .is_some()
+    }))
+    .then_some("no finding has a place on the canvas; Problems lists them")
 }
 
 /// Turn the annotation `layer` on, remembering the layer it replaces, or off,
@@ -1962,7 +1990,7 @@ impl DesignFeature {
                     bringing,
                 );
                 if let Err(reason) = floated {
-                    cx.wb.prompt(reason);
+                    cx.model.report_failure("Nothing pasted", reason);
                 }
             }
         }

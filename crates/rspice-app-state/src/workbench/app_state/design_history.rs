@@ -884,6 +884,27 @@ impl Model {
             })
     }
 
+    /// Whether the project history's next step that way (Undo when `undo`,
+    /// else Redo) is held back because its document or references changed
+    /// since it was recorded, as staging it finds: it stays, and Undo or Redo
+    /// cannot reach past it. A redo step a newer edit replaced is retired
+    /// before any step is taken, so it holds nothing back.
+    pub fn project_step_document_changed(&self, undo: bool) -> bool {
+        if undo {
+            self.project_design_history
+                .undo
+                .last()
+                .is_some_and(|record| !record.after_design_matches(self))
+        } else {
+            !self.project_redo_is_replaced()
+                && self
+                    .project_design_history
+                    .redo
+                    .last()
+                    .is_some_and(|record| !record.before_design_matches(self))
+        }
+    }
+
     pub fn can_redo_project_design(&self) -> bool {
         !self.project_redo_is_replaced()
             && self

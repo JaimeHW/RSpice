@@ -1193,24 +1193,29 @@ fn net_title(
             net_name,
             &format!("V({net_name})"),
         );
+    let voltage = format!("V({net_name})");
     let keeps = probes.contains(&'V') && !cx.model.schematic_edit_read_only();
-    let kept = keeps
-        && crate::schematic::view::probe_is_kept(cx.model, net_name, &format!("V({net_name})"));
-    let mut routes: Vec<(String, NetAction)> = Vec::new();
+    let kept = keeps && crate::schematic::view::probe_is_kept(cx.model, net_name, &voltage);
+    let mut routes: Vec<(String, NetAction, Option<String>)> = Vec::new();
     // Keeping a voltage saves it on every run, with a flag on the net that
-    // says so; looking at it saves nothing.
+    // says so; looking at it saves nothing. A net it would keep nothing for
+    // has the row greyed, saying why; one already kept can always stop.
     if keeps {
-        let label = if kept {
-            format!("Stop keeping V({net_name})")
+        let (label, refusal) = if kept {
+            (format!("Stop keeping {voltage}"), None)
         } else {
-            format!("Keep V({net_name}) on every run")
+            (
+                format!("Keep {voltage} on every run"),
+                crate::schematic::view::net_keep_refusal(cx.model, cx.state, net_name, &voltage),
+            )
         };
-        routes.push((label, NetAction::Keep));
+        routes.push((label, NetAction::Keep, refusal));
     }
     if has_connected {
         routes.push((
             "Select connected instances".to_owned(),
             NetAction::SelectConnected,
+            None,
         ));
     }
     // Each trace the run publishes for the net is a button, V first; the
@@ -1221,10 +1226,18 @@ fn net_title(
         .iter()
         .map(|quantity| format!("Plot {quantity}({net_name})"))
         .collect::<Vec<_>>();
+    // A trace there is nothing to plot of is greyed, saying why: a drawing
+    // outside the design the test simulates, or an event net the active run
+    // holds no history of.
     let mut buttons = probes
         .iter()
         .zip(&spoken)
         .map(|(&quantity, spoken)| {
+            let refusal = if quantity == 'V' {
+                crate::schematic::view::net_plot_refusal(cx.model, &voltage)
+            } else {
+                event_net_refusal(cx.model, net_name, quantity)
+            };
             Button::new(match quantity {
                 'V' => "Plot V",
                 'D' => "Plot D",
@@ -1234,6 +1247,7 @@ fn net_title(
             .icon(Icon::Results)
             .selected(quantity == 'V' && plotted)
             .accessible_label(spoken)
+            .unavailable(refusal)
         })
         .collect::<Vec<_>>();
     if !routes.is_empty() {
@@ -1255,10 +1269,10 @@ fn net_title(
     if let Some(more) = pressed.get(probes.len()) {
         let rows = routes
             .iter()
-            .map(|(label, _)| (label.as_str(), true))
+            .map(|(label, _, refusal)| (label.as_str(), refusal.as_deref()))
             .collect::<Vec<_>>();
         if let Some(index) = crate::workbench::design_system::title_menu(more, &rows) {
-            taken = routes.into_iter().nth(index).map(|(_, action)| action);
+            taken = routes.into_iter().nth(index).map(|(_, action, _)| action);
         }
     }
     taken
@@ -1323,11 +1337,11 @@ pub fn plot_event_net(cx: &mut Cx<'_, DesignFeature>, name: &str, quantity: char
     use rspice_results::result_presentation::{
         AnalysisPresentationKey, SourceWaveformPresentationKey,
     };
-    let display = format!("{quantity}({name})");
+    if let Some(refusal) = event_net_refusal(cx.model, name, quantity) {
+        cx.wb.prompt(refusal);
+        return;
+    }
     let Some(engine) = net_engine_name(cx.model, name) else {
-        cx.wb.prompt(format!(
-            "{display} has no name the engine can be asked for."
-        ));
         return;
     };
     let found = cx.model.simulation.active_run().and_then(|run| {
@@ -1350,9 +1364,6 @@ pub fn plot_event_net(cx: &mut Cx<'_, DesignFeature>, name: &str, quantity: char
             })
     });
     let Some((index, key, shown)) = found else {
-        cx.wb.prompt(format!(
-            "{display} has no history in the active run; a transient run records it."
-        ));
         return;
     };
     if !cx.model.simulation.select_analysis(index) {
@@ -1365,6 +1376,25 @@ pub fn plot_event_net(cx: &mut Cx<'_, DesignFeature>, name: &str, quantity: char
         selected: None,
     });
     cx.execute(ids::RESULT_WAVEFORMS);
+}
+
+/// Why Plot D or Plot E (`quantity`) of net `name` has nothing to plot: the
+/// net has no name the engine can be asked for, or the active run holds no
+/// history of it. Nothing changes here: the net's button is greyed with it.
+fn event_net_refusal(model: &Model, name: &str, quantity: char) -> Option<String> {
+    let display = format!("{quantity}({name})");
+    let Some(engine) = net_engine_name(model, name) else {
+        return Some(format!(
+            "{display} has no name the engine can be asked for."
+        ));
+    };
+    let recorded = model.simulation.active_run().is_some_and(|run| {
+        run.analyses
+            .iter()
+            .any(|analysis| recorded_event_net(analysis, quantity, &engine).is_some())
+    });
+    (!recorded)
+        .then(|| format!("{display} has no history in the active run; a transient run records it."))
 }
 
 /// The name `analysis` keeps the event trace `quantity` of node `engine`

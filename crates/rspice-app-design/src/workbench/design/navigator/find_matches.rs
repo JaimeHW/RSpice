@@ -12,8 +12,8 @@ use super::{DesignNavigatorSection, nav_row_indented_mono_response, navigator_se
 use crate::ui::tokens::Tokens;
 use crate::ui::widgets::Button;
 use crate::workbench::app::dialogs::find_replace::{
-    DocumentMatches, FindState, hits, replace_refusal, replace_ticked, replaceable,
-    replaced_summary, select_all_hits, show_hit, shown_hits,
+    DocumentMatches, FindState, NO_HIT_ON_THIS_SHEET, hits, hits_on_this_sheet, replace_refusal,
+    replace_ticked, replaceable, replaced_summary, select_all_hits, show_hit, shown_hits,
 };
 use crate::workbench::design::DesignFeature;
 use crate::workbench::design_system::{WorkbenchIcon, icon_button};
@@ -109,14 +109,22 @@ pub(super) fn find_section(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) -> bool 
             Pick::Tick(key) => cx.state.find_replace.toggle_tick(&find, key),
         }
     }
-    let response = nav_row_indented_mono_response(
-        ui,
-        WorkbenchIcon::SelectBox,
-        "Select all hits",
-        false,
-        None,
-        0,
-    );
+    // Only the sheet in view can be selected from; with no hit on it the
+    // row is greyed, saying so.
+    let on_this_sheet = hits_on_this_sheet(cx.model, found) > 0;
+    let response = ui
+        .add_enabled_ui(on_this_sheet, |ui| {
+            nav_row_indented_mono_response(
+                ui,
+                WorkbenchIcon::SelectBox,
+                "Select all hits",
+                false,
+                None,
+                0,
+            )
+        })
+        .inner
+        .on_disabled_hover_text(NO_HIT_ON_THIS_SHEET);
     if response.clicked() {
         select_all_hits(cx.model, cx.wb, found);
     }

@@ -413,6 +413,21 @@ pub fn turn_copy(items: &mut SymbolClipboard, transform: SymbolTransform) {
     }
 }
 
+/// Why Delete would leave the picked point on its line, where Delete takes
+/// out a point: a line keeps two points and a polygon three corners. `None`
+/// where Delete takes the point out, and where it deletes the selection.
+pub fn delete_vertex_refusal(
+    session: &SymbolEditorSession,
+    document: &SymbolDocument,
+) -> Option<&'static str> {
+    let (index, vertex) = session.selected_vertex?;
+    if session.effective_selection() != SymbolSelection::single_shape(index) {
+        return None;
+    }
+    let mut trimmed = document.body.get(index)?.clone();
+    handles::remove_vertex(&mut trimmed, vertex).err()
+}
+
 /// Take the picked point out of its line, as one edit, or say why it stays:
 /// a line keeps two points and a polygon three corners.
 fn delete_vertex(

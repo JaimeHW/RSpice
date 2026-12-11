@@ -140,6 +140,13 @@ impl RSpiceApp {
         {
             return CommandAvailability::Disabled("nothing is selected");
         }
+        // The part that takes the command here and refuses it says why in
+        // its own words, as its refusal would.
+        if source_editor_redirect(command, &self.state.workbench).is_none()
+            && let Some(reason) = self.routed_command_refusal(command.key())
+        {
+            return CommandAvailability::refused(reason);
+        }
         // The library's edit verbs act on the stimuli its list selects.
         if self.state.workbench.workspace
             == rspice_app_state::workbench::workspace::Workspace::Stimulus
