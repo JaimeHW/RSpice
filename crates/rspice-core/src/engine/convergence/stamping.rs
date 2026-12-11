@@ -3,10 +3,17 @@
 use super::*;
 
 impl Engine {
+    /// The GMIN a device junction loads beside a stage at nodal GMIN `gmin`:
+    /// the stage's GMIN while it stands above the deck's, and the deck's own
+    /// once the walk reaches the nodal floor. The floor conditions the matrix
+    /// and is no junction's GMIN: under `.options gmin=0` ngspice, Xyce and
+    /// QSPICE all draw exactly M*IS through a reverse MOS junction, where the
+    /// 1e-15 S floor added 1e-15 A per volt.
     #[inline]
     pub(in crate::engine) fn effective_device_junction_gmin(&self, gmin: Value) -> Value {
         let floor = self.config.convergence_config.junction_gmin_target.max(0.0);
-        if gmin.is_finite() && gmin > floor {
+        let nodal_floor = self.config.convergence_config.gmin_target.max(0.0);
+        if gmin.is_finite() && gmin > floor && gmin > nodal_floor {
             gmin
         } else {
             floor

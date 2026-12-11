@@ -768,6 +768,37 @@ fn native_mos_body_area_selection_matches_junction_equations() {
     }
 }
 
+/// Under `.options gmin=0` a reverse level-1 bulk junction loads no GMIN,
+/// not even the 1e-15 S nodal floor. At VBS=-3 V, M=2.5 and IS=1n the drain
+/// junction draws M*IS, -2.5e-9 A, in ngspice-46 and QSPICE, and Xyce 7.10's
+/// linear -2.8997625861835384e-7 A; the floor added 3e-15 A in each.
+#[test]
+fn a_reverse_mos_junction_loads_no_gmin_under_gmin_zero() {
+    use rspice_core::engine::SpiceDialect;
+    let netlist = Netlist::parse(
+        "MOS junction under gmin=0\nVD d 0 0\nVS s 0 0\nVG g 0 -1\nVB b 0 DC -3\n\
+         M1 d g s b mm L=1u W=1u M=2.5 AD=0 AS=0\n\
+         .model mm NMOS(LEVEL=1 VTO=1 KP=0 KC=0 TOX=1 IS=1n)\n\
+         .options TEMP=27 TNOM=27 GMIN=0 RELTOL=1e-9 ABSTOL=1e-14 VNTOL=1e-12\n.end\n",
+    )
+    .expect("deck parses");
+    for (dialect, oracle) in [
+        (SpiceDialect::BestAvailable, -2.5e-9),
+        (SpiceDialect::Ngspice, -2.5e-9),
+        (SpiceDialect::Xyce, -2.899_762_586_183_538_4e-7),
+    ] {
+        let current = Engine::new(SimulationConfig::default().with_spice_dialect(dialect))
+            .run_dc_op(&netlist)
+            .expect("operating point")
+            .branch_current_named("vd")
+            .expect("VD");
+        assert!(
+            (current - oracle).abs() <= 1e-18,
+            "{dialect:?}: I(VD) {current:e}, oracle {oracle:e}"
+        );
+    }
+}
+
 #[test]
 fn native_mos_multiplicity_matches_parallel_dc() {
     check_native_mos_parallel_equivalence("dc");

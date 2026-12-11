@@ -1768,10 +1768,10 @@ mod operating_point_rule_tests {
         assert_eq!(Engine::next_descending_gmin(1e-30, 0.0, 1.0), 0.0);
     }
 
-    /// Where the nodal floor is zero (an RSHUNT deck), the old walk's last
-    /// stage also dropped the device junction GMIN below the direct solve's,
-    /// so it solved a different circuit. Here that moves a reverse-biased
-    /// diode node from about -1 V to about -500 V.
+    /// Where the nodal floor is zero (an RSHUNT deck), the walk's last stage
+    /// solves the direct solve's circuit. Both junctions carry the deck's
+    /// 1e-12 S, not the 1e-9 S nodal target, so the reverse diode fed 1 nA
+    /// sits at -499.995 V across the junction GMIN and the 1e-12 S shunt.
     #[test]
     fn nonlinear_gmin_stepping_ends_on_the_direct_solves_circuit() {
         let mut config = SimulationConfig::default();
@@ -1800,7 +1800,7 @@ mod operating_point_rule_tests {
             .expect("GMIN stepping reaches the floor");
 
         assert!(
-            (-1.1..-0.9).contains(&direct[0]),
+            (direct[0] + 499.995).abs() <= 1e-6,
             "direct v(n) = {:e}",
             direct[0]
         );

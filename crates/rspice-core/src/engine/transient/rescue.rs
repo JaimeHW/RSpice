@@ -560,13 +560,11 @@ mod tests {
 
     /// The rescue's last level solves the system the direct solve stamps.
     ///
-    /// Its zero level adds no extra shunt, but the diode's junction GMIN
-    /// must still be the transient's own, `effective(gmin_target)`. With
-    /// `gmin_target` above the junction floor, a level that set
-    /// `effective(0)` solved a diode without that conductance, a candidate
-    /// off the true step by `gmin_target * v`. So the source's 1 uA must
-    /// equal the diode's stamped current, junction GMIN included, at the
-    /// junction GMIN the transient runs with.
+    /// Its zero level adds no extra shunt, and the diode's junction GMIN is
+    /// the transient's own, the deck's: a 1e-6 S nodal target is no junction
+    /// GMIN, so `effective(gmin_target)` and `effective(0)` agree. So the
+    /// source's 1 uA must equal the diode's stamped current, junction GMIN
+    /// included, at the junction GMIN the transient runs with.
     #[test]
     fn gmin_rescue_final_level_solves_the_direct_step_system() {
         let mut config = crate::engine::SimulationConfig::default();
@@ -581,10 +579,7 @@ mod tests {
         circuit.link_indices(&matrix);
         let direct =
             engine.effective_device_junction_gmin(engine.config.convergence_config.gmin_target);
-        assert!(
-            direct > engine.effective_device_junction_gmin(0.0),
-            "the case needs a transient junction GMIN above the floor"
-        );
+        assert_eq!(direct, engine.effective_device_junction_gmin(0.0));
         circuit.set_semiconductor_junction_gmin(direct);
         // The rescue starts from the last accepted point, whose bias the
         // diode already holds; a fresh one would open at its critical voltage.
@@ -637,9 +632,8 @@ mod tests {
             .unwrap()
             .expect("the rescue converges");
         // The rescue restores the transient's junction GMIN on the way out,
-        // so the diode stamps the direct solve's current here. Within the
-        // residual acceptance, RELTOL of the 1 uA; the wrong level misses
-        // by `gmin_target * v`, about 0.47 uA.
+        // so the diode stamps the direct solve's current here, within the
+        // residual acceptance, RELTOL of the 1 uA.
         let current = circuit.diodes.devices[0].stamped_conduction_current(solution[0]);
         assert!(
             (current - 1e-6).abs() < 1e-9,
