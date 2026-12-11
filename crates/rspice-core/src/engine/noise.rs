@@ -2934,7 +2934,11 @@ impl Engine {
         // The series gate resistor RG is thermal noise too: QSPICE and
         // LTspice both list it (`onoise_m1.rg`, `v(M1.rg)`, each 1.0177e-7
         // V/√Hz at the drain of an RG = 100 Ω common-source stage at 1 kHz).
-        // `vdmosnoi.c` leaves it out; a resistor is noisy in every dialect.
+        // So is the body diode's RB: QSPICE's `rs` entry for M1's diode and
+        // LTspice's `v(M1.rb)` both read 1.32002e-11 V/√Hz at 100 MHz on an
+        // RB = 50 mΩ card, where the stage's whole output is 4.10502e-10.
+        // `vdmosnoi.c` leaves both out; a resistor is noisy in every dialect.
+        // The body diode's shot noise, 2q·|I|, is QSPICE's alone.
         for vdmos in &circuit.vdmoses.devices {
             const VDMOS_OXIDE_CAPACITANCE: Value = 3.9 * 8.854214871e-12 / 1e-7;
             let op = vdmos.noise_operating_point(dc_solution);
@@ -2942,6 +2946,7 @@ impl Engine {
                 ("RD", op.drain_resistor),
                 ("RS", op.source_resistor),
                 ("RG", op.gate_resistor),
+                ("RB", op.body_diode_resistor),
             ] {
                 if let Some((node_pos, node_neg, resistance)) = resistor {
                     noise_sources.push(
@@ -2952,6 +2957,15 @@ impl Engine {
                             )),
                     );
                 }
+            }
+            if let Some((drain, junction, current)) = op.body_diode_junction
+                && current != 0.0
+            {
+                noise_sources.push(
+                    NoiseSource::shot(vdmos.name.clone(), drain, junction, current).with_identity(
+                        crate::analysis::NoiseSourceIdentity::mechanism(&vdmos.name, "D1"),
+                    ),
+                );
             }
             let (drain, source) = op.channel;
             let label = format!("{}:ID", vdmos.name);

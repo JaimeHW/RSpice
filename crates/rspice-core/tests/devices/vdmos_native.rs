@@ -3221,3 +3221,130 @@ fn a_vdmos_gate_input_impedance_carries_no_gmin_at_1khz() {
         );
     }
 }
+
+/// The output noise density at `d` and each `M1` mechanism's share
+/// (V/√Hz) at `frequency`.
+fn vdmos_noise_at(
+    deck: &str,
+    dialect: SpiceDialect,
+    frequency: f64,
+) -> (f64, std::collections::HashMap<String, f64>) {
+    let netlist = Netlist::parse(deck).expect("noise deck parses");
+    let result = Engine::new(SimulationConfig::default().with_spice_dialect(dialect))
+        .run_noise_named_with_input_source_and_abort(
+            &netlist,
+            "d",
+            None,
+            "vg",
+            &[frequency],
+            300.15,
+            &NoAbort,
+        )
+        .expect("noise deck runs")
+        .remove(0);
+    let parts = result
+        .contributions
+        .iter()
+        .filter(|c| c.identity.device.eq_ignore_ascii_case("m1"))
+        .filter_map(|c| {
+            c.identity
+                .mechanism
+                .clone()
+                .map(|m| (m, c.output_contribution.sqrt()))
+        })
+        .collect();
+    (result.output_noise_density.sqrt(), parts)
+}
+
+/// A VDMOS body diode's RB is thermal noise in QSPICE and LTspice 26.1.1
+/// (QSPICE's `rs` entry for M1's diode, LTspice's `v(M1.rb)`), and QSPICE
+/// adds the junction's shot noise (its `id` entry); ngspice-46's
+/// `vdmosnoi.c` has neither.
+/// Common-source stage of the RG benches at RG = 0, 100 MHz: QSPICE
+/// 4.105018e-10 V/√Hz (LTspice 4.10502e-10), RB's share 1.320022e-11
+/// (RSpice read 4.102895e-10 without it). An off device with 1 mA pulled out of its drain
+/// through the body diode, 1 kHz: QSPICE 4.638946e-10, shot 4.630005e-10,
+/// RB 2.878895e-11; P-channel 4.640732e-10 (RB = 60 mΩ: 3.153671e-11);
+/// at M=2 4.634477e-10 with RB/2 giving 2.035686e-11. RSpice's shot noise
+/// there reads 2.9e-5 low: its body diode takes kT/q from the SPICE3
+/// constants where QSPICE's takes CODATA 2018's (forward drop at 1 mA
+/// 0.476485920 V against QSPICE's 0.476499540 V), and the junction's
+/// resistance carries the difference.
+#[test]
+fn a_vdmos_body_diode_adds_its_rb_and_shot_noise_as_qspice_does() {
+    let stage = format!(
+        "body diode noise\n{}\nVG g 0 DC 3.3 AC 1\nVDD vdd 0 DC 10\nRL vdd d 100\n\
+         M1 d g 0 XFET530\n.end\n",
+        rg_bench_model("0")
+    );
+    let n_card = ".model XF VDMOS(Vto=3.2 Rd=40m Rs=25m Rb=50m Kp=8 Lambda=0.01 Cgdmax=1.1n \
+                  Cgdmin=50p Cgs=700p Cjo=450p Is=10p)";
+    let p_card = ".model XP VDMOS(PCHAN Vto=-3.5 Rd=0.1 Rs=40m Rb=60m Kp=6 Lambda=0.01 \
+                  Cgdmax=1.3n Cgdmin=80p Cgs=900p Cjo=600p Is=10p)";
+    let forward_n = |m: &str| {
+        format!("forward\n{n_card}\nVG g 0 DC 0 AC 1\nI1 d 0 DC 1m\nM1 d g 0 0 XF M={m}\n.end\n")
+    };
+    let forward_p =
+        format!("forward\n{p_card}\nVG g 0 DC 0 AC 1\nI1 0 d DC 1m\nM1 d g 0 0 XP\n.end\n");
+    for (label, deck, frequency, total, shot, rb) in [
+        (
+            "stage",
+            stage.clone(),
+            1.0e8,
+            4.105_018e-10,
+            None,
+            1.320_022e-11,
+        ),
+        (
+            "forward N",
+            forward_n("1"),
+            1.0e3,
+            4.638_946e-10,
+            Some(4.630_005e-10),
+            2.878_895e-11,
+        ),
+        (
+            "forward P",
+            forward_p,
+            1.0e3,
+            4.640_732e-10,
+            Some(4.630_004e-10),
+            3.153_671e-11,
+        ),
+        (
+            "forward N M=2",
+            forward_n("2"),
+            1.0e3,
+            4.634_477e-10,
+            Some(4.630_004e-10),
+            2.035_686e-11,
+        ),
+    ] {
+        let (got, parts) = vdmos_noise_at(&deck, SpiceDialect::BestAvailable, frequency);
+        let tolerance = if shot.is_some() { 4e-5 } else { 2e-6 };
+        assert!(
+            (got / total - 1.0).abs() <= tolerance,
+            "{label}: output noise {got:e} V/rtHz against QSPICE's {total:e}"
+        );
+        let got_rb = parts.get("RB").copied().unwrap_or(0.0);
+        assert!(
+            (got_rb / rb - 1.0).abs() <= 1e-5,
+            "{label}: RB noise {got_rb:e} V/rtHz against QSPICE's {rb:e}"
+        );
+        if let Some(shot) = shot {
+            let got_shot = parts.get("D1").copied().unwrap_or(0.0);
+            assert!(
+                (got_shot / shot - 1.0).abs() <= 4e-5,
+                "{label}: body diode shot noise {got_shot:e} V/rtHz against QSPICE's {shot:e}"
+            );
+        }
+    }
+    // ngspice's VDMOS has no junction shot noise; RB is a resistor, noisy in
+    // every dialect.
+    let (_, parts) = vdmos_noise_at(&forward_n("1"), SpiceDialect::Ngspice, 1.0e3);
+    assert!(
+        !parts.contains_key("D1"),
+        "no body diode shot noise in ngspice"
+    );
+    assert!(parts.contains_key("RB"), "RB noise in ngspice too");
+}

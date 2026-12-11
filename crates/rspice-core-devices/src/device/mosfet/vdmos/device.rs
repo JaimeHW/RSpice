@@ -34,6 +34,12 @@ pub struct VdmosNoiseOperatingPoint {
     /// `(gate, internal gate, RG)` of the series gate resistor, when it is a
     /// branch.
     pub gate_resistor: Option<(NodeId, NodeId, Value)>,
+    /// `(junction node, source, RB)` of the body diode's series resistor,
+    /// when it is a branch.
+    pub body_diode_resistor: Option<(NodeId, NodeId, Value)>,
+    /// `(drain, junction node, current)` of the body diode, when the
+    /// dialect loads its shot noise.
+    pub body_diode_junction: Option<(NodeId, NodeId, Value)>,
     /// The channel's internal drain and source.
     pub channel: (NodeId, NodeId),
     /// Channel transconductance at the bias, the multiplicity included.
@@ -157,6 +163,8 @@ pub struct Vdmos {
     junction_gmin: Value,
     /// The GMIN conductances the card loads at `junction_gmin`.
     gmin_loading: VdmosGminLoading,
+    /// The body diode's junction carries shot noise, as QSPICE gives it.
+    body_diode_shot_noise: bool,
     /// Nominal-temperature threshold retained for repeatable temperature updates.
     nominal_vth: Value,
     /// Nominal-temperature transconductance retained for repeatable temperature updates.
@@ -451,6 +459,7 @@ impl Vdmos {
             shunt_current: 0.0,
             junction_gmin: 0.0,
             gmin_loading: VdmosGminLoading::None,
+            body_diode_shot_noise: false,
             nominal_vth: 2.0,
             nominal_kp: 2.0,
             nominal_rd: 0.1,
@@ -720,6 +729,10 @@ impl Vdmos {
                 crate::config::SpiceDialect::Ngspice => VdmosGminLoading::Ngspice,
                 crate::config::SpiceDialect::Xyce => VdmosGminLoading::None,
             };
+            // QSPICE's `.noise` lists the body diode's shot noise (the `id`
+            // entry for M1's diode, 4.630005e-10 V/√Hz from 1 mA of forward
+            // current); LTspice 26.1.1 and ngspice-46 have none.
+            self.body_diode_shot_noise = dialect == crate::config::SpiceDialect::BestAvailable;
 
             if dialect == crate::config::SpiceDialect::BestAvailable {
                 self.vth = 0.0;
@@ -1653,6 +1666,7 @@ impl Vdmos {
         // `vdmosnoi.c` takes RD's thermal noise from the drain conductance
         // the last load left, which under quasi-saturation is bias-dependent.
         let forward = self.polarity() * vds >= 0.0;
+        let d1_node = self.d1_prime_node();
         VdmosNoiseOperatingPoint {
             drain_resistor: (self.rd > 1e-12 && drain_prime != drain_drift).then(|| {
                 (
@@ -1671,6 +1685,15 @@ impl Vdmos {
                 self.gate_prime(),
                 self.rg,
             )),
+            body_diode_resistor: (self.d1_series_resistance_enabled() && d1_node != self.source)
+                .then_some((d1_node, self.source, self.d1_rs)),
+            body_diode_junction: (self.body_diode_shot_noise && self.d1_current_enabled).then(
+                || {
+                    let junction = self.d1_junction_voltage_at(solution);
+                    let (current, _) = self.d1_current_and_conductance(junction);
+                    (self.drain, d1_node, current)
+                },
+            ),
             channel: (drain_prime, source_prime),
             transconductance,
             drain_current,
