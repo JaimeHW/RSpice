@@ -319,9 +319,12 @@ pub struct CellViewEntry {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModelEntry {
     library: String,
+    /// The part's name: a family of size bins by the family's.
     model: String,
-    model_type: String,
-    level: String,
+    /// What the part is, as the Models page says it.
+    kind: String,
+    /// The model file it is written in, by the Models page's name for it.
+    source: String,
     description: String,
 }
 
@@ -431,8 +434,7 @@ impl PaletteEntry {
                 }
             }
             Self::Model(entry) => {
-                let classification =
-                    format!("{} · {} · {}", entry.library, entry.model_type, entry.level);
+                let classification = format!("{} · {}", entry.source, entry.kind);
                 if entry.description.trim().is_empty() {
                     classification
                 } else {
@@ -471,7 +473,7 @@ impl PaletteEntry {
             ),
             Self::Model(entry) => format!(
                 "{} {} {} {} {} Models model library",
-                entry.library, entry.model, entry.model_type, entry.level, entry.description
+                entry.model, entry.kind, entry.description, entry.source, entry.library
             ),
             Self::Signal(entry) => format!(
                 "{} {} {} Signals signal waveform {}",
@@ -539,9 +541,9 @@ impl PaletteEntry {
             Self::Model(entry) => {
                 let exists = app
                     .model()
-                    .model_library_manager
-                    .get_library(&entry.library)
-                    .is_some_and(|library| library.get_model(&entry.model).is_some());
+                    .parts_index()
+                    .part_named(&entry.library, &entry.model)
+                    .is_some();
                 if !exists {
                     return Err(format!(
                         "Model '{}:{}' is no longer present in the loaded catalog",
@@ -756,18 +758,19 @@ fn library_entries(app: &impl WorkbenchHost) -> Vec<PaletteEntry> {
         }
     }
 
-    for library in app.model().model_library_manager.libraries_sorted() {
-        let mut models = library.models.values().collect::<Vec<_>>();
-        models.sort_by(|left, right| left.name.cmp(&right.name));
-        for model in models {
-            entries.push(PaletteEntry::Model(ModelEntry {
-                library: library.name.clone(),
-                model: model.name.clone(),
-                model_type: model.model_type.display_name().to_owned(),
-                level: model.level.display_name().to_owned(),
-                description: model.description.clone(),
-            }));
-        }
+    // The parts of the project's model files, as the parts index lists
+    // them; the RSpice library's bare devices are no file's.
+    for part in app.model().parts_index().parts.iter() {
+        let Some(library) = part.library.clone() else {
+            continue;
+        };
+        entries.push(PaletteEntry::Model(ModelEntry {
+            library,
+            model: part.name.clone(),
+            kind: part.kind.clone(),
+            source: part.source_name.clone(),
+            description: part.description.clone(),
+        }));
     }
     entries
 }
