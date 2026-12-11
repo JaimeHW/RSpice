@@ -18,8 +18,10 @@
 //! such as what a test runs; the lead and the report stay on the name's
 //! line, and the second line runs from the name to the row's right end.
 //! Each line is cut short with an ellipsis where it has to be, and hovering
-//! the row shows both whole. A row with nothing more to say keeps its one
-//! line.
+//! the row shows both whole. Since its hover says the name whole, a row of
+//! two lines keeps its report and cuts the name short instead: what it
+//! reports there, such as a run going, is what the reader scans the list
+//! for. A row with nothing more to say keeps its one line.
 
 use egui::{Rect, Response, Sense, Ui, Vec2, WidgetInfo, WidgetType, pos2, vec2};
 
@@ -332,8 +334,10 @@ impl<'a> ListRow<'a> {
                     meta_ink,
                 )
             });
+            // A one-line row's report gives way to its name; a two-line
+            // row's name gives way to its report.
             let meta = meta.filter(|galley| {
-                let named = if self.rename.is_some() {
+                let named = if self.rename.is_some() || self.detail.is_some() {
                     0.0
                 } else {
                     ui.painter()
