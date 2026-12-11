@@ -27,8 +27,6 @@ pub struct ComponentPaletteEntry {
     /// The symbol skin the row places, as the type's Symbol property names
     /// it; `None` for the type's own artwork.
     pub variant: Option<&'static str>,
-    /// The model card the row places in place of the type's own default.
-    pub default_model: Option<&'static str>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -88,17 +86,14 @@ const fn entry(
         label,
         keywords,
         variant: None,
-        default_model: None,
     }
 }
 
-/// A row that places `kind` with a symbol skin, and a model card when the
-/// skin names a different device.
+/// A row that places `kind` with a symbol skin.
 const fn variant(
     kind: ComponentType,
     label: &'static str,
     variant: &'static str,
-    default_model: Option<&'static str>,
     keywords: &'static [&'static str],
 ) -> ComponentPaletteEntry {
     ComponentPaletteEntry {
@@ -106,7 +101,6 @@ const fn variant(
         label,
         keywords,
         variant: Some(variant),
-        default_model,
     }
 }
 
@@ -127,14 +121,12 @@ const HIERARCHY: &[ComponentPaletteEntry] = &[
         T::Ground,
         "Earth Ground",
         "earth",
-        None,
         &["earth", "protective earth", "pe"],
     ),
     variant(
         T::Ground,
         "Chassis Ground",
         "chassis",
-        None,
         &["chassis", "frame", "enclosure"],
     ),
 ];
@@ -192,7 +184,6 @@ const PASSIVES: &[ComponentPaletteEntry] = &[
         T::Capacitor,
         "Polarized Capacitor",
         "polarized",
-        None,
         &["electrolytic", "polarised", "tantalum", "cap"],
     ),
     entry(
@@ -221,7 +212,6 @@ const SOURCES: &[ComponentPaletteEntry] = &[
         T::VoltageSource,
         "Battery",
         "battery",
-        None,
         &["cell", "dc source"],
     ),
     entry(
@@ -367,14 +357,12 @@ const SEMICONDUCTORS: &[ComponentPaletteEntry] = &[
         T::Diode,
         "Zener Diode",
         "zener",
-        None,
         &["zener", "avalanche", "voltage reference", "regulator"],
     ),
     variant(
         T::Diode,
         "Schottky Diode",
         "schottky",
-        None,
         &["schottky", "barrier diode", "rectifier"],
     ),
     // A zener, a Schottky diode and an LED place with no model: the standard
@@ -383,7 +371,6 @@ const SEMICONDUCTORS: &[ComponentPaletteEntry] = &[
         T::Diode,
         "LED",
         "led",
-        None,
         &["led", "light emitting diode", "indicator", "red"],
     ),
     entry(

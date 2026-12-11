@@ -1323,19 +1323,14 @@ fn primitive_row(
     response.clicked().then_some(arm)
 }
 
-/// The value a variant row places: its own card, or the type's default.
+/// The value a variant row places: the type's default.
 fn variant_model(entry: &ComponentPaletteEntry) -> &'static str {
-    entry.default_model.unwrap_or(entry.kind.default_value())
+    entry.kind.default_value()
 }
 
-/// A variant row's meta column: the placed default, unless the row names its
-/// own card, which its label already says.
+/// A variant row's meta column: the placed default.
 fn variant_meta(entry: &ComponentPaletteEntry) -> Option<String> {
-    entry
-        .default_model
-        .is_none()
-        .then(|| primitive_shelf_meta(entry.kind))
-        .flatten()
+    primitive_shelf_meta(entry.kind)
 }
 
 /// The palette variant row an armed card and skin came from, if any.
@@ -1352,30 +1347,6 @@ fn variant_entry(
                 && entry.variant.is_some()
                 && entry.variant == variant
                 && variant_model(entry) == model
-        })
-}
-
-/// Whether a palette variant row places this library part's card on its
-/// device.
-fn placed_by_variant_row(row: &LibraryPartRow) -> bool {
-    let LibraryPartAction::Arm(placement) = &row.action else {
-        return false;
-    };
-    let PartPlacement::NativeDevice {
-        component_type,
-        model,
-        ..
-    } = placement.as_ref()
-    else {
-        return false;
-    };
-    component_palette()
-        .iter()
-        .flat_map(|section| section.entries.iter())
-        .any(|entry| {
-            entry.kind == *component_type
-                && entry.variant.is_some()
-                && entry.default_model == Some(model.as_str())
         })
 }
 
@@ -2168,7 +2139,7 @@ pub fn shelf_hits(
                 let rank = query.rank(&ShelfTerms {
                     label: entry.label,
                     keywords: entry.keywords,
-                    part_numbers: entry.default_model.as_slice(),
+                    part_numbers: &[],
                 });
                 offer(&mut hits, rank, ShelfEntry::Variant(entry.label.to_owned()));
             }
@@ -2265,11 +2236,6 @@ pub fn shelf_hits(
         });
     }
     for row in library_parts {
-        // A card a variant row places is answered by that row, which ranks on
-        // the card's name as well, so the search lists the part once.
-        if placed_by_variant_row(row) {
-            continue;
-        }
         // Every row here is one the query found, as the Models page finds
         // it; the rank only orders it among the shelf's other rows.
         let rank = library_part_rank(query, &row.part_id, &row.device, &row.source);
