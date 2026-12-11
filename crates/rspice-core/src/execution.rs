@@ -59,7 +59,7 @@ pub use event_export::{
 };
 pub use event_projection::{
     EventPoints, EventProjectionError, EventSource, EventVcdStream, HeldEvents, VcdEventHistories,
-    digital_value_from_vcd_bit, digital_value_to_vcd_bit, event_code_to_vcd_bit,
+    WindowedEvents, digital_value_from_vcd_bit, digital_value_to_vcd_bit, event_code_to_vcd_bit,
     event_vcd_document, event_vcd_document_as_declared, event_vcd_stream, vcd_event_histories,
 };
 pub use fingerprint::{topology_fingerprint, topology_fingerprint_with_abort};
@@ -85,8 +85,10 @@ pub use projection::{
 };
 pub use result_document::{
     ANALYSIS_RESULT_DOCUMENT_SCHEMA, ANALYSIS_RESULT_DOCUMENT_VERSION, AnalysisResultDocument,
-    AnalysisResultDocumentBuilder, ResultAxis, ResultAxisKind, ResultCoordinate,
+    AnalysisResultDocumentBuilder, HeldColumns, ResultAxis, ResultAxisKind, ResultCoordinate,
     ResultDocumentError, ResultNamespaces, ResultPayload, ResultScalar, ResultSignal, ResultWindow,
+    TransientColumns, TransientDocumentStream, TransientRowPlan, TransientRows,
+    TransientStreamError,
 };
 pub use schema::{
     CoordinateSchema, SchemaUnion, SignalDescriptor, SignalKind, SignalOwner, SignalSchema,

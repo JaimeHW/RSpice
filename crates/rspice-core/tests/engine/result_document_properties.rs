@@ -218,7 +218,7 @@ fn signals(shape: &Shape) -> Vec<ResultSignal> {
             None,
             SeriesAvailability::NotProjected,
             SeriesValues::Real {
-                samples: vec![None; shape.point_count],
+                samples: Vec::new(),
             },
         )
         .expect("an unretained series carries no samples"),
@@ -227,7 +227,7 @@ fn signals(shape: &Shape) -> Vec<ResultSignal> {
             None,
             SeriesAvailability::AbsentAtCoordinate,
             SeriesValues::Real {
-                samples: vec![None; shape.point_count],
+                samples: Vec::new(),
             },
         )
         .expect("a coordinate-absent series carries no samples"),

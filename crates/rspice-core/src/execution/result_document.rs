@@ -172,9 +172,9 @@
 //!
 //! A sample that does not exist is `null`, never `0.0`. A whole series that
 //! was deliberately not retained keeps its descriptor and unit and sets
-//! `availability`; every one of its samples is then `null`. Reading a window
-//! yields a parallel `validity` mask so a numeric transfer never has to invent
-//! a placeholder meaning.
+//! `availability`, and carries no samples at all. Reading a window yields a
+//! parallel `validity` mask, every bit of such a series clear, so a numeric
+//! transfer never has to invent a placeholder meaning.
 
 mod ac_match;
 mod builders;
@@ -201,6 +201,10 @@ use std::fmt;
 
 pub use crate::result_scalar::{
     ComplexSample, ResultScalar, ResultScalarError, ScalarUnavailability, ScalarValue,
+};
+pub use builders::{
+    HeldColumns, TransientColumns, TransientDocumentStream, TransientRowPlan, TransientRows,
+    TransientStreamError,
 };
 pub use frequency_table::{FrequencyTableColumn, FrequencyTableMetadata};
 pub use hbxf::HbxfPayload;
@@ -261,7 +265,13 @@ pub const ANALYSIS_RESULT_DOCUMENT_SCHEMA: &str = "rspice-analysis-result";
 /// publishes every node and branch at every reported sideband tuple, each
 /// named for its tuple as `V(out)[sb=(1,-1)]`, beside each tuple's output
 /// frequency.
-pub const ANALYSIS_RESULT_DOCUMENT_VERSION: u32 = 26;
+///
+/// Version 27 gives a series the run did not keep (`not-projected` or
+/// `absent-at-coordinate`) no samples, where it had a `null` per point, and
+/// lets a transient's rows start after its run did: they are the rows its
+/// table formats write, so its first step size is the step that reached its
+/// first row, not zero.
+pub const ANALYSIS_RESULT_DOCUMENT_VERSION: u32 = 27;
 
 /// How often long validation and serialization loops poll the abort source.
 const ABORT_POLL_STRIDE: usize = 256;
@@ -307,35 +317,9 @@ impl AnalysisResultDocument {
             ResultPayload::Envelope(payload) => &payload.transient,
             _ => return Ok(()),
         };
-        if let Some(traces) = &payload.voltage_impulses {
-            let malformed = |detail| ResultDocumentError::Malformed {
-                location: "transient voltage impulses",
-                detail,
-            };
-            let times = self
-                .axes
-                .iter()
-                .find_map(|axis| match (&axis.kind, &axis.values) {
-                    (ResultAxisKind::Time, AxisValues::Real { values }) => Some(values.as_slice()),
-                    _ => None,
-                })
-                .ok_or_else(|| malformed("voltage impulses require a real time axis".into()))?;
-            // A projected finite waveform need not retain every impulse owner.
-            crate::transient_observation::validate_voltage_impulse_traces(
-                Some(traces),
-                times.first().copied(),
-                times.last().copied(),
-                traces.iter().map(|trace| trace.node_name.as_str()),
-            )
-            .map_err(malformed)?;
-        }
-        let Some(traces) = &payload.current_impulses else {
+        if payload.voltage_impulses.is_none() && payload.current_impulses.is_none() {
             return Ok(());
-        };
-        let malformed = |detail| ResultDocumentError::Malformed {
-            location: "transient current impulses",
-            detail,
-        };
+        }
         let times = self
             .axes
             .iter()
@@ -343,19 +327,11 @@ impl AnalysisResultDocument {
                 (ResultAxisKind::Time, AxisValues::Real { values }) => Some(values.as_slice()),
                 _ => None,
             })
-            .ok_or_else(|| malformed("current impulses require a real time axis".into()))?;
-        // Impulse owners are self-describing branch names; the analog output
-        // selection may omit their finite current series entirely.
-        crate::transient_observation::validate_current_impulse_traces(
-            Some(traces),
-            times.first().copied(),
-            times.last().copied(),
-            traces.iter().filter_map(|trace| match &trace.owner {
-                crate::CurrentImpulseOwner::Branch { branch_name } => Some(branch_name.as_str()),
-                crate::CurrentImpulseOwner::DeviceLead { .. } => None,
-            }),
-        )
-        .map_err(malformed)
+            .ok_or_else(|| ResultDocumentError::Malformed {
+                location: "transient impulses",
+                detail: "impulses require a real time axis".into(),
+            })?;
+        impulses_within(payload, times.first().copied(), times.last().copied())
     }
 
     /// Start a document for one analysis instance and result family.
@@ -554,7 +530,11 @@ impl AnalysisResultDocument {
                     Some(SignalWindow {
                         canonical_name: signal.descriptor.canonical_name().to_owned(),
                         qualifier: signal.qualifier.clone(),
-                        values: signal.values.window(start, end)?,
+                        values: if signal.availability.requires_all_missing() {
+                            signal.values.missing_window(count)
+                        } else {
+                            signal.values.window(start, end)?
+                        },
                     })
                 })
                 .collect::<Option<Vec<_>>>()
@@ -810,10 +790,16 @@ impl AnalysisResultDocument {
                 check_abort(abort)?;
             }
             signal.validate()?;
-            if signal.values.len() != self.point_count {
+            // A series the run did not keep is named with no samples.
+            let expected = if signal.availability.requires_all_missing() {
+                0
+            } else {
+                self.point_count
+            };
+            if signal.values.len() != expected {
                 return Err(ResultDocumentError::SeriesLength {
                     location: format!("signal '{}'", signal.descriptor.canonical_name()),
-                    expected: self.point_count,
+                    expected,
                     actual: signal.values.len(),
                 });
             }
@@ -1036,6 +1022,39 @@ impl AnalysisResultDocumentBuilder {
     #[must_use]
     pub fn signals(mut self, signals: impl IntoIterator<Item = ResultSignal>) -> Self {
         self.signals.extend(signals);
+        self
+    }
+
+    /// Keep the samples of only the node and branch signals `kept` selects by their canonical
+    /// names (`v(out)`, `i(v1)`), as a deck's `.SAVE` cards leave the rest out of its other
+    /// formats: each other one keeps its name and carries no samples. What the analysis itself
+    /// reports (a noise spectrum, a gain) and a device's values are kept whatever it says.
+    #[must_use]
+    pub fn retain_signals(mut self, kept: impl Fn(&str) -> bool) -> Self {
+        use crate::execution::schema::SignalOwner;
+        for signal in &mut self.signals {
+            let circuit = matches!(
+                signal.descriptor.owner(),
+                SignalOwner::Node(_) | SignalOwner::Branch(_)
+            );
+            if circuit
+                && signal.availability == SeriesAvailability::Available
+                && !kept(signal.descriptor.canonical_name())
+            {
+                signal.availability = SeriesAvailability::NotProjected;
+                signal.values = match signal.values {
+                    SeriesValues::Real { .. } => SeriesValues::Real {
+                        samples: Vec::new(),
+                    },
+                    SeriesValues::Complex { .. } => SeriesValues::Complex {
+                        samples: Vec::new(),
+                    },
+                    SeriesValues::Logic { .. } => SeriesValues::Logic {
+                        samples: Vec::new(),
+                    },
+                };
+            }
+        }
         self
     }
 
@@ -1463,6 +1482,11 @@ impl ResultSignal {
         &self.values
     }
 
+    /// Whether the run kept this series, and if not, why not.
+    pub const fn availability(&self) -> SeriesAvailability {
+        self.availability
+    }
+
     /// Whether any sample of this series is present.
     pub fn has_any_sample(&self) -> bool {
         self.values.has_any_sample()
@@ -1571,6 +1595,26 @@ impl SeriesValues {
             Self::Logic { .. } => {}
         }
         Ok(())
+    }
+
+    /// A window of `count` samples, none of them present: a series the run did
+    /// not keep, which carries no samples to read one from.
+    fn missing_window(&self, count: usize) -> SeriesWindowValues {
+        match self {
+            Self::Real { .. } => SeriesWindowValues::Real {
+                values: vec![0.0; count],
+                validity: vec![0; count],
+            },
+            Self::Complex { .. } => SeriesWindowValues::Complex {
+                real: vec![0.0; count],
+                imaginary: vec![0.0; count],
+                validity: vec![0; count],
+            },
+            Self::Logic { .. } => SeriesWindowValues::Logic {
+                samples: vec![None; count],
+                validity: vec![0; count],
+            },
+        }
     }
 
     /// The samples in `start..end`, or `None` when this series is shorter
@@ -1799,6 +1843,45 @@ pub enum SeriesWindowValues {
 //=============================================================================
 // Shared validation helpers
 //=============================================================================
+
+/// Check a transient's impulses against the span `[first, last]` its rows cover.
+fn impulses_within(
+    payload: &TransientPayload,
+    first: Option<f64>,
+    last: Option<f64>,
+) -> Result<(), ResultDocumentError> {
+    if let Some(traces) = &payload.voltage_impulses {
+        // A projected finite waveform need not retain every impulse owner.
+        crate::transient_observation::validate_voltage_impulse_traces(
+            Some(traces),
+            first,
+            last,
+            traces.iter().map(|trace| trace.node_name.as_str()),
+        )
+        .map_err(|detail| ResultDocumentError::Malformed {
+            location: "transient voltage impulses",
+            detail,
+        })?;
+    }
+    let Some(traces) = &payload.current_impulses else {
+        return Ok(());
+    };
+    // Impulse owners are self-describing branch names; the analog output
+    // selection may omit their finite current series entirely.
+    crate::transient_observation::validate_current_impulse_traces(
+        Some(traces),
+        first,
+        last,
+        traces.iter().filter_map(|trace| match &trace.owner {
+            crate::CurrentImpulseOwner::Branch { branch_name } => Some(branch_name.as_str()),
+            crate::CurrentImpulseOwner::DeviceLead { .. } => None,
+        }),
+    )
+    .map_err(|detail| ResultDocumentError::Malformed {
+        location: "transient current impulses",
+        detail,
+    })
+}
 
 fn check_abort(abort: &dyn AbortSignal) -> Result<(), ResultDocumentError> {
     if abort.is_aborted() {

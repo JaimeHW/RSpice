@@ -295,18 +295,23 @@ pub(in crate::commands) fn result_document_table(
         ),
         None => ("point".to_string(), vec![0.0]),
     };
+    // A series the run did not keep has no samples, and no column, as a table
+    // of the same run has none.
+    let kept = || {
+        document.signals().iter().filter(|signal| {
+            signal.availability()
+                == rspice_core::execution::result_document::SeriesAvailability::Available
+        })
+    };
     // Admit both components of complex quantities before allocating copies.
     // Payload columns are admitted separately before each expansion below.
-    let width = document
-        .signals()
-        .iter()
-        .fold(document.axes().len().max(1), |width, signal| {
-            width.saturating_add(if matches!(signal.values(), SeriesValues::Complex { .. }) {
-                2
-            } else {
-                1
-            })
-        });
+    let width = kept().fold(document.axes().len().max(1), |width, signal| {
+        width.saturating_add(if matches!(signal.values(), SeriesValues::Complex { .. }) {
+            2
+        } else {
+            1
+        })
+    });
     let width = document.scalars().iter().fold(width, |width, scalar| {
         width.saturating_add(
             if matches!(
@@ -338,7 +343,7 @@ pub(in crate::commands) fn result_document_table(
             });
         }
     }
-    for signal in document.signals() {
+    for signal in kept() {
         let name = qualified_name(signal);
         let data = match signal.values() {
             SeriesValues::Real { samples } => ColumnData::optional_real(samples.clone()),

@@ -420,8 +420,9 @@ pub struct TransientPayload {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub voltage_impulses: Option<Vec<crate::VoltageImpulseTrace>>,
 
-    /// Accepted integration interval for each time point. The first entry is
-    /// zero; every later entry is the exact timestep that produced its sample.
+    /// Accepted integration interval for each time point: the exact timestep
+    /// that produced its sample, zero at the run's first point. Rows that
+    /// start after the run did start with the step that reached the first.
     pub step_sizes: Vec<f64>,
     /// Typed non-solution device store waveforms, such as a compact-model
     /// internal resistance, in their canonical Xyce store spelling.
@@ -516,11 +517,11 @@ impl TransientPayload {
     fn validate(&self) -> Result<(), ResultDocumentError> {
         finite_slice("transient step size", &self.step_sizes)?;
         if let Some(first) = self.step_sizes.first()
-            && *first != 0.0
+            && *first < 0.0
         {
             return Err(ResultDocumentError::Malformed {
                 location: "transient step sizes",
-                detail: "the first accepted sample must have a zero integration interval"
+                detail: "the first accepted sample cannot have a negative integration interval"
                     .to_owned(),
             });
         }

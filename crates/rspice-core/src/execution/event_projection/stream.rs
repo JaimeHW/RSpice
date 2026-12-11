@@ -67,6 +67,138 @@ impl EventSource for HeldEvents<'_> {
     }
 }
 
+/// A run's event histories over the span `[start, stop]` its outputs cover.
+///
+/// A transient that keeps its rows from `start` on publishes its event histories from there too:
+/// each trace's value at `start`, as a point there unless the trace has one of its own, then its
+/// points up to and including `stop`. A trace whose first point comes after `start` starts there,
+/// as it did.
+#[derive(Debug, Clone, Copy)]
+pub struct WindowedEvents<S> {
+    source: S,
+    start: Value,
+    stop: Value,
+}
+
+impl<S: EventSource> WindowedEvents<S> {
+    /// `source`'s histories over `[start, stop]`.
+    pub const fn new(source: S, start: Value, stop: Value) -> Self {
+        Self {
+            source,
+            start,
+            stop,
+        }
+    }
+}
+
+impl<S: EventSource> EventSource for WindowedEvents<S> {
+    fn digital(&self, index: usize) -> EventPoints<'_, DigitalValue> {
+        Box::new(Window::new(
+            self.source.digital(index),
+            self.start,
+            self.stop,
+        ))
+    }
+
+    fn real(&self, index: usize) -> EventPoints<'_, Value> {
+        Box::new(Window::new(self.source.real(index), self.start, self.stop))
+    }
+
+    fn digital_count(&self, index: usize) -> usize {
+        self.digital(index).count()
+    }
+
+    fn real_count(&self, index: usize) -> usize {
+        self.real(index).count()
+    }
+}
+
+/// One trace's points over a window, as [`WindowedEvents`] gives them.
+struct Window<'s, T> {
+    points: EventPoints<'s, T>,
+    start: Value,
+    stop: Value,
+    /// The trace's first point in the window, given after the value held at its start.
+    next: Option<(Value, T)>,
+    started: bool,
+    done: bool,
+}
+
+impl<'s, T: Copy> Window<'s, T> {
+    const fn new(points: EventPoints<'s, T>, start: Value, stop: Value) -> Self {
+        Self {
+            points,
+            start,
+            stop,
+            next: None,
+            started: false,
+            done: false,
+        }
+    }
+
+    /// The window's first point: the value held at its start, or the trace's own first point in
+    /// it.
+    fn first(&mut self) -> Option<Result<(Value, T), EventProjectionError>> {
+        let mut held = None;
+        loop {
+            match self.points.next() {
+                None => {
+                    self.done = true;
+                    return held.map(|value| Ok((self.start, value)));
+                }
+                Some(Err(error)) => {
+                    self.done = true;
+                    return Some(Err(error));
+                }
+                Some(Ok((time, value))) if time < self.start => held = Some(value),
+                Some(Ok((time, value))) => {
+                    if time > self.stop {
+                        self.done = true;
+                        return held.map(|value| Ok((self.start, value)));
+                    }
+                    if let Some(held) = held.filter(|_| time > self.start) {
+                        self.next = Some((time, value));
+                        return Some(Ok((self.start, held)));
+                    }
+                    return Some(Ok((time, value)));
+                }
+            }
+        }
+    }
+}
+
+impl<T: Copy> Iterator for Window<'_, T> {
+    type Item = Result<(Value, T), EventProjectionError>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if !self.started {
+            self.started = true;
+            return self.first();
+        }
+        if let Some(point) = self.next.take() {
+            return Some(Ok(point));
+        }
+        if self.done {
+            return None;
+        }
+        match self.points.next() {
+            Some(Ok((time, _))) if time > self.stop => {
+                self.done = true;
+                None
+            }
+            Some(Err(error)) => {
+                self.done = true;
+                Some(Err(error))
+            }
+            None => {
+                self.done = true;
+                None
+            }
+            point => point,
+        }
+    }
+}
+
 /// How one declared signal's changes are read.
 enum SignalPlan {
     Digital {

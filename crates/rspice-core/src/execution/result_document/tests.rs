@@ -14,6 +14,7 @@ mod qpac;
 mod resource_counts;
 mod sensitivity;
 mod stability_curve;
+mod transient_rows;
 
 use super::payload::{DigitalBusSourceTag, DigitalEventBus};
 use super::*;
@@ -1662,7 +1663,7 @@ fn transient_document_keeps_unretained_series_as_explicit_absence() {
     assert_eq!(
         mid.values(),
         &SeriesValues::Real {
-            samples: vec![None, None, None]
+            samples: Vec::new()
         }
     );
     assert_eq!(mid.descriptor().unit(), &SignalUnit::Volt);
@@ -1683,6 +1684,43 @@ fn transient_document_keeps_unretained_series_as_explicit_absence() {
         state.parameters()[0].values,
         vec![Some(1.0e-3), Some(1.1e-3), Some(1.2e-3)]
     );
+}
+
+/// A deck's `.SAVE` cards keep the samples of the node and branch signals they
+/// name; every other one keeps its name with none, and what the analysis or a
+/// device reports is kept.
+#[test]
+fn retained_signals_keep_samples_and_the_rest_keep_their_names() {
+    let document = AnalysisResultDocument::from_transient(
+        instance(AnalysisKind::Tran),
+        &transient_result(),
+        None,
+        Vec::new(),
+    )
+    .expect("the result projects")
+    .retain_signals(|name| name == "v(out)")
+    .build()
+    .expect("the document is valid");
+    let kept = document
+        .signals()
+        .iter()
+        .map(|signal| {
+            (
+                signal.descriptor().canonical_name(),
+                signal.availability(),
+                signal.values().len(),
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        kept,
+        vec![
+            ("v(out)", SeriesAvailability::Available, 3),
+            ("v(mid)", SeriesAvailability::NotProjected, 0),
+            ("i(v1)", SeriesAvailability::NotProjected, 0),
+        ]
+    );
+    assert_eq!(document.device_states()[0].parameters()[0].values.len(), 3);
 }
 
 /// A transient whose save list names one value of a diode keeps that value's

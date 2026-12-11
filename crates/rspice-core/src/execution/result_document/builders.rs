@@ -84,6 +84,12 @@ use crate::solver::{InstanceUnknown, SimulationResult};
 pub(super) mod hbxf;
 pub(super) mod psp;
 pub(super) mod quasi_periodic;
+mod transient_rows;
+
+pub use transient_rows::{
+    HeldColumns, TransientColumns, TransientDocumentStream, TransientRowPlan, TransientRows,
+    TransientStreamError,
+};
 
 //=============================================================================
 // Shared helpers
@@ -948,53 +954,15 @@ impl AnalysisResultDocument {
         )?;
 
         let mut signals = Vec::with_capacity(result.voltages.len() + result.branch_currents.len());
-        // An event-only net gets no voltage descriptor at all, not an
-        // unprojected one: `NotProjected` promises that the descriptor is
-        // evidence the signal exists and this run chose not to keep it, and
-        // the voltage of an event net does not exist. The net reaches the
-        // document through its event trace, which is its carrier.
-        let event_only = result.event_only_node_mask();
-        let mut instance_currents = Vec::new();
-        for (index, (name, waveform)) in result.node_names.iter().zip(&result.voltages).enumerate()
-        {
-            if event_only.get(index).copied().unwrap_or(false) {
-                continue;
-            }
-            // A Verilog-A instance's own unknowns are listed as the
-            // operating-point builder lists them.
-            let (descriptor, listed) = match result.instance_unknowns.get(index).copied().flatten()
-            {
-                None => {
-                    let units = result.potential_units.get(index).and_then(Option::as_deref);
-                    (
-                        potential_descriptor(LOCATION, name, units, point_count)?,
-                        &mut signals,
-                    )
-                }
-                Some(InstanceUnknown::BranchCurrent) => (
-                    current_descriptor(LOCATION, name, SignalValueType::Real, point_count)?,
-                    &mut instance_currents,
-                ),
-                Some(InstanceUnknown::Private) => continue,
-            };
-            listed.push(projected_real_series(
-                LOCATION,
-                descriptor,
-                name,
-                waveform,
-                point_count,
-            )?);
-        }
-        for (name, waveform) in result.branch_names.iter().zip(&result.branch_currents) {
+        for named in transient_inventory(LOCATION, result, point_count)? {
             signals.push(projected_real_series(
                 LOCATION,
-                current_descriptor(LOCATION, name, SignalValueType::Real, point_count)?,
-                name,
-                waveform,
+                named.descriptor,
+                named.name,
+                named.waveform,
                 point_count,
             )?);
         }
-        signals.append(&mut instance_currents);
 
         let mut store_traces = Vec::with_capacity(result.store_traces.len());
         for trace in &result.store_traces {
@@ -1015,10 +983,7 @@ impl AnalysisResultDocument {
             });
         }
 
-        let mut device_columns: BTreeMap<String, Vec<DeviceParameterSeries>> = BTreeMap::new();
-        let mut device_order: Vec<String> = Vec::new();
-        let solved_branches = solved_branch_names(result.branch_names.iter().map(String::as_str));
-        for trace in &result.device_op_traces {
+        let device_states = transient_device_states(LOCATION, result, |trace| {
             if trace.values.len() != point_count {
                 return Err(source_error(
                     LOCATION,
@@ -1030,52 +995,8 @@ impl AnalysisResultDocument {
                     ),
                 ));
             }
-            let entry = device_columns
-                .entry(trace.device_name.clone())
-                .or_insert_with(|| {
-                    device_order.push(trace.device_name.clone());
-                    Vec::new()
-                });
-            entry.push(DeviceParameterSeries {
-                name: trace.parameter.clone(),
-                unit: device_parameter_unit(&trace.device_name, &trace.parameter, &solved_branches),
-                description: None,
-                availability: SeriesAvailability::Available,
-                values: finite_samples(LOCATION, &trace.parameter, &trace.values)?,
-            });
-        }
-        // The values the run computed but did not keep complete each device's
-        // inventory by name, as an unsaved node keeps its descriptor.
-        for device in &result.unsaved_device_ops {
-            let entry = device_columns
-                .entry(device.device_name.clone())
-                .or_insert_with(|| {
-                    device_order.push(device.device_name.clone());
-                    Vec::new()
-                });
-            for parameter in &device.parameters {
-                if entry
-                    .iter()
-                    .any(|kept| kept.name.eq_ignore_ascii_case(parameter))
-                {
-                    continue;
-                }
-                entry.push(DeviceParameterSeries {
-                    name: parameter.clone(),
-                    unit: device_parameter_unit(&device.device_name, parameter, &solved_branches),
-                    description: None,
-                    availability: SeriesAvailability::NotProjected,
-                    values: Vec::new(),
-                });
-            }
-        }
-        let mut device_states = Vec::with_capacity(device_order.len());
-        for name in device_order {
-            let parameters = device_columns
-                .remove(&name)
-                .ok_or_else(|| source_error(LOCATION, "device trace grouping lost a device"))?;
-            device_states.push(DeviceStateSeries::new(name, None, Vec::new(), parameters)?);
-        }
+            finite_samples(LOCATION, &trace.parameter, &trace.values)
+        })?;
 
         let mut digital_traces = Vec::with_capacity(result.digital_traces.len());
         for trace in &result.digital_traces {
@@ -1144,22 +1065,12 @@ impl AnalysisResultDocument {
             compression: compression.map(CompressionReportDocument::from),
         };
 
-        // An efficiency report travels as scalars, so every export of the document carries it.
-        let scalars = match result
-            .energy
-            .as_ref()
-            .and_then(|ledger| ledger.report.as_ref())
-        {
-            Some(report) => efficiency_scalars(report)?,
-            None => Vec::new(),
-        };
-
         Ok(
             Self::builder(analysis, ResultPayload::Tran(payload), point_count)
                 .axis(axis)
                 .signals(signals)
                 .device_states(device_states)
-                .scalars(scalars),
+                .scalars(transient_scalars(result)?),
         )
     }
 
@@ -4376,6 +4287,140 @@ fn complex_document_samples(
         .collect()
 }
 
+/// One node or branch signal a transient result names, with its waveform: empty where the run
+/// did not keep it.
+struct TransientSignal<'r> {
+    descriptor: SignalDescriptor,
+    name: &'r str,
+    waveform: &'r [Value],
+}
+
+/// The node and branch signals a transient result names, in its document's order: the node
+/// values, the branch currents, then each Verilog-A instance's own branch currents.
+fn transient_inventory<'r>(
+    location: &'static str,
+    result: &'r TransientResult,
+    point_count: usize,
+) -> Result<Vec<TransientSignal<'r>>, ResultDocumentError> {
+    let mut signals = Vec::with_capacity(result.voltages.len() + result.branch_currents.len());
+    // An event-only net gets no voltage descriptor at all, not an
+    // unprojected one: `NotProjected` promises that the descriptor is
+    // evidence the signal exists and this run chose not to keep it, and
+    // the voltage of an event net does not exist. The net reaches the
+    // document through its event trace, which is its carrier.
+    let event_only = result.event_only_node_mask();
+    let mut instance_currents = Vec::new();
+    for (index, (name, waveform)) in result.node_names.iter().zip(&result.voltages).enumerate() {
+        if event_only.get(index).copied().unwrap_or(false) {
+            continue;
+        }
+        // A Verilog-A instance's own unknowns are listed as the
+        // operating-point builder lists them.
+        let (descriptor, listed) = match result.instance_unknowns.get(index).copied().flatten() {
+            None => {
+                let units = result.potential_units.get(index).and_then(Option::as_deref);
+                (
+                    potential_descriptor(location, name, units, point_count)?,
+                    &mut signals,
+                )
+            }
+            Some(InstanceUnknown::BranchCurrent) => (
+                current_descriptor(location, name, SignalValueType::Real, point_count)?,
+                &mut instance_currents,
+            ),
+            Some(InstanceUnknown::Private) => continue,
+        };
+        listed.push(TransientSignal {
+            descriptor,
+            name,
+            waveform,
+        });
+    }
+    for (name, waveform) in result.branch_names.iter().zip(&result.branch_currents) {
+        signals.push(TransientSignal {
+            descriptor: current_descriptor(location, name, SignalValueType::Real, point_count)?,
+            name,
+            waveform,
+        });
+    }
+    signals.append(&mut instance_currents);
+    Ok(signals)
+}
+
+/// A transient's device values grouped by device, each trace's values given by `values`, then
+/// the values the run computed but did not keep, named with none.
+fn transient_device_states(
+    location: &'static str,
+    result: &TransientResult,
+    mut values: impl FnMut(
+        &crate::engine::TransientDeviceOpTrace,
+    ) -> Result<Vec<Option<f64>>, ResultDocumentError>,
+) -> Result<Vec<DeviceStateSeries>, ResultDocumentError> {
+    let mut device_columns: BTreeMap<String, Vec<DeviceParameterSeries>> = BTreeMap::new();
+    let mut device_order: Vec<String> = Vec::new();
+    let solved_branches = solved_branch_names(result.branch_names.iter().map(String::as_str));
+    for trace in &result.device_op_traces {
+        let entry = device_columns
+            .entry(trace.device_name.clone())
+            .or_insert_with(|| {
+                device_order.push(trace.device_name.clone());
+                Vec::new()
+            });
+        entry.push(DeviceParameterSeries {
+            name: trace.parameter.clone(),
+            unit: device_parameter_unit(&trace.device_name, &trace.parameter, &solved_branches),
+            description: None,
+            availability: SeriesAvailability::Available,
+            values: values(trace)?,
+        });
+    }
+    // The values the run computed but did not keep complete each device's
+    // inventory by name, as an unsaved node keeps its descriptor.
+    for device in &result.unsaved_device_ops {
+        let entry = device_columns
+            .entry(device.device_name.clone())
+            .or_insert_with(|| {
+                device_order.push(device.device_name.clone());
+                Vec::new()
+            });
+        for parameter in &device.parameters {
+            if entry
+                .iter()
+                .any(|kept| kept.name.eq_ignore_ascii_case(parameter))
+            {
+                continue;
+            }
+            entry.push(DeviceParameterSeries {
+                name: parameter.clone(),
+                unit: device_parameter_unit(&device.device_name, parameter, &solved_branches),
+                description: None,
+                availability: SeriesAvailability::NotProjected,
+                values: Vec::new(),
+            });
+        }
+    }
+    let mut device_states = Vec::with_capacity(device_order.len());
+    for name in device_order {
+        let parameters = device_columns
+            .remove(&name)
+            .ok_or_else(|| source_error(location, "device trace grouping lost a device"))?;
+        device_states.push(DeviceStateSeries::new(name, None, Vec::new(), parameters)?);
+    }
+    Ok(device_states)
+}
+
+/// A transient's efficiency report as scalars, so every export of its document carries it.
+fn transient_scalars(result: &TransientResult) -> Result<Vec<ResultScalar>, ResultDocumentError> {
+    match result
+        .energy
+        .as_ref()
+        .and_then(|ledger| ledger.report.as_ref())
+    {
+        Some(report) => efficiency_scalars(report),
+        None => Ok(Vec::new()),
+    }
+}
+
 fn projected_real_series(
     location: &'static str,
     descriptor: SignalDescriptor,
@@ -4383,13 +4428,14 @@ fn projected_real_series(
     waveform: &[Value],
     point_count: usize,
 ) -> Result<ResultSignal, ResultDocumentError> {
+    // A series the run did not keep is named with no samples.
     if waveform.is_empty() {
         return ResultSignal::new(
             descriptor,
             None,
             SeriesAvailability::NotProjected,
             SeriesValues::Real {
-                samples: vec![None; point_count],
+                samples: Vec::new(),
             },
         );
     }
