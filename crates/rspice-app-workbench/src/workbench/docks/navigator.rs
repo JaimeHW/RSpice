@@ -6,6 +6,7 @@ use egui::{Align, Key, Modifiers, Response, ScrollArea, Ui};
 
 use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
+use crate::workbench::framework::command_registry::CommandAvailability;
 use crate::workbench::framework::host::Point;
 use crate::workbench::framework::requests::{FocusNavigatorSearch, Outbox, Request};
 use crate::workbench::framework::workbench_host::WorkbenchHost;
@@ -107,11 +108,16 @@ pub fn header(ui: &mut Ui, app: &mut impl WorkbenchHost, height: f32) {
     );
     let section = app.navigator_section(app.workbench().workspace);
     let title: &str = &section.title;
-    response
-        .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, ui.is_enabled(), title));
+    let spoken = section
+        .count
+        .as_ref()
+        .map_or_else(|| title.to_owned(), |count| format!("{title}, {count}"));
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::Label, ui.is_enabled(), &spoken)
+    });
     ui.ctx().accesskit_node_builder(response.id, |node| {
         node.set_role(egui::accesskit::Role::Heading);
-        node.set_label(title);
+        node.set_label(spoken.as_str());
         node.set_level(2);
     });
     let size = if app.workbench().workspace == Workspace::Design {
@@ -119,17 +125,58 @@ pub fn header(ui: &mut Ui, app: &mut impl WorkbenchHost, height: f32) {
     } else {
         tokens::FS_0
     };
-    ui.painter().text(
-        egui::pos2(
-            rect.left() + rspice_ui_kit::panels::PANEL_INSET,
-            rect.center().y,
-        ),
+    let left = rect.left() + rspice_ui_kit::panels::PANEL_INSET;
+    let drawn = ui.painter().text(
+        egui::pos2(left, rect.center().y),
         egui::Align2::LEFT_CENTER,
         title,
         theme::sans(size, FontWeight::SemiBold),
         t.color.text,
     );
+    if let Some(count) = &section.count {
+        ui.painter().text(
+            egui::pos2(drawn.right() + HEADER_COUNT_GAP, rect.center().y),
+            egui::Align2::LEFT_CENTER,
+            count,
+            theme::mono(tokens::FS_0, FontWeight::Regular),
+            t.color.text_faint,
+        );
+    }
+    if let Some(action) = section.action {
+        // Square, as tall as a compact button, centred on what stands
+        // above the band's rule and ending on the inset.
+        let side = rspice_ui_kit::widgets::compact_height(&t.metrics);
+        let top = (rect.top() + (rect.height() - 1.0 - side) * 0.5).round();
+        let right = rect.right() - rspice_ui_kit::panels::PANEL_INSET;
+        let button =
+            egui::Rect::from_min_size(egui::pos2(right - side, top), egui::vec2(side, side));
+        let availability = app.availability(action.command);
+        let reason = match availability {
+            CommandAvailability::Disabled(reason) => Some(reason),
+            CommandAvailability::Available | CommandAvailability::Hidden => None,
+        };
+        if availability != CommandAvailability::Hidden {
+            let pressed = rspice_ui_kit::panels::bordered_icon_button(
+                ui,
+                button,
+                ui.id().with(("navigator-header-action", action.label)),
+                rspice_ui_kit::panels::PropertyRowAction {
+                    icon: action.icon,
+                    label: action.label,
+                    enabled: availability.is_available(),
+                    disabled_reason: reason,
+                },
+            )
+            .clicked();
+            if pressed {
+                app.execute(action.command);
+            }
+        }
+    }
 }
+
+/// From a navigator heading to the count after it.
+const HEADER_COUNT_GAP: f32 = 6.0;
 
 fn workspace_search(
     ui: &mut Ui,

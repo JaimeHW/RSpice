@@ -8,6 +8,7 @@ pub mod enabled_tests;
 pub mod run_host;
 #[cfg(test)]
 pub(crate) mod test_host;
+pub mod toolbar;
 
 use crate::diagnostics::{LogSeverity, LogSource};
 use crate::state::SimulationPage;
@@ -51,6 +52,7 @@ impl Feature for SimulateFeature {
 
     fn register(registry: &mut FeatureRegistry<Self>) {
         registry.commands::<SimulateCommand>();
+        registry.toolbars(toolbar::TOOLBARS);
         registry.navigator(FeatureNavigator {
             show: docks::show_navigator,
         });

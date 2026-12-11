@@ -123,6 +123,21 @@ pub struct NavigatorSection {
     /// Set when the container scrolls the section: given the panel's height,
     /// whether the section needs more, so the scroll bar stays showing.
     pub pins_scroll_bar: Option<fn(f32) -> bool>,
+    /// How many things the navigator lists, muted after the heading.
+    pub count: Option<String>,
+    /// The one command the heading offers, at its right edge.
+    pub action: Option<NavigatorAction>,
+}
+
+/// A command a navigator's heading offers as an icon button at its right
+/// edge, greyed with the command's reason while it cannot run.
+#[derive(Clone, Copy, Debug)]
+pub struct NavigatorAction {
+    /// The command a press raises.
+    pub command: CommandKey,
+    pub icon: WorkbenchIcon,
+    /// What the button's hover names it.
+    pub label: &'static str,
 }
 
 /// What a workspace's owner furnishes its activity-rail button with.

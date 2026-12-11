@@ -53,8 +53,8 @@ use rspice_app_workbench::workbench::framework::command_registry::WorkbenchComma
 use rspice_app_workbench::workbench::framework::command_registry::{Registry, ids};
 use rspice_app_workbench::workbench::framework::feature::{CloudSessionPort, ModelsPort};
 use rspice_app_workbench::workbench::framework::host::{
-    DocumentHost, Host, InspectorScope, NavigatorSection, Point, ProblemsHost, RailEntry,
-    StatusCell, ToolbarScope, ToolbarSlot,
+    DocumentHost, Host, InspectorScope, NavigatorAction, NavigatorSection, Point, ProblemsHost,
+    RailEntry, StatusCell, ToolbarScope, ToolbarSlot,
 };
 use rspice_app_workbench::workbench::framework::workbench_host::{ConsoleHost, WorkbenchHost};
 use rspice_app_workbench::workbench::layout::LayoutSpec;
@@ -469,9 +469,17 @@ impl Host for RSpiceApp {
                                 layout,
                             );
                         }
-                        // Simulate's commands are its pages' own and the
-                        // run controls': the bar holds nothing of its own.
-                        Workspace::Simulate => {}
+                        // What a test is built and checked with; Run and
+                        // the run chip stay the trailing group's.
+                        Workspace::Simulate => {
+                            features::show_toolbar::<SimulateFeature>(
+                                app,
+                                ui,
+                                rspice_app_simulate::workbench::simulate::toolbar::SIMULATE_TOOLBAR,
+                                layout,
+                            );
+                            app.after_contribution();
+                        }
                         Workspace::Stimulus => {
                             features::show_toolbar::<DesignFeature>(
                                 app,
@@ -579,6 +587,16 @@ impl Host for RSpiceApp {
                 ),
                 _ => None,
             },
+            // The tests are counted over their list, and a new one is made
+            // where they are listed.
+            count: (workspace == Workspace::Simulate)
+                .then(|| app.state.model.sim_setup.plan_order().len().to_string()),
+            action: (workspace == Workspace::Simulate).then_some(NavigatorAction {
+                command: rspice_app_simulate::workbench::simulate::commands::SimulateCommand::NewTest
+                    .key(),
+                icon: WorkbenchIcon::Add,
+                label: "New test",
+            }),
         }
     }
 
