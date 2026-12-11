@@ -42,6 +42,20 @@ macro_rules! fields {
     }};
 }
 
+impl BiasField {
+    /// The field's name as `device`'s bench names it. A p-type device is
+    /// driven on the mirror of its n-type bench, so each voltage and current
+    /// it is driven at is named as its axis is: `−VGS`, `−IB`.
+    #[must_use]
+    pub fn name_for(&self, device: CurveDevice) -> std::borrow::Cow<'static, str> {
+        if device.polarity() == Polarity::P && matches!(self.unit, "V" | "A") {
+            std::borrow::Cow::Owned(signed(Polarity::P, self.name))
+        } else {
+            std::borrow::Cow::Borrowed(self.name)
+        }
+    }
+}
+
 const fn value(name: &'static str, unit: &'static str) -> BiasField {
     BiasField {
         name,

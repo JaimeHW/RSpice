@@ -4,7 +4,7 @@
 //! presses Enter.
 
 use egui::{Rect, RichText, Sense, Ui, UiBuilder, pos2, vec2};
-use rspice_simulation::model_curves::{BiasKind, BiasValue, Biases, Fixture};
+use rspice_simulation::model_curves::{BiasKind, BiasValue, Biases, CurveDevice, Fixture};
 
 use super::BenchOf;
 use crate::ui::theme::{self, FontWeight};
@@ -166,8 +166,9 @@ fn parse_list(text: &str) -> Result<Vec<f64>, String> {
     }
 }
 
-/// Draw the strip for `fixture`'s biases, as `shown` holds them. Returns
-/// the biases the reader has just set, when they differ from `shown`.
+/// Draw the strip for `fixture`'s biases, as `shown` holds them, each named
+/// as `device`'s bench names it. Returns the biases the reader has just set,
+/// when they differ from `shown`.
 ///
 /// Each bias is its name, then each value in a well as wide as the value,
 /// its unit after it, a range's two joined by "to", in the words and wells
@@ -178,6 +179,7 @@ pub(super) fn bias_strip(
     ui: &mut Ui,
     drafts: &mut Drafts,
     bench: BenchOf,
+    device: CurveDevice,
     fixture: Fixture,
     shown: Option<&Biases>,
 ) -> Option<Biases> {
@@ -193,9 +195,9 @@ pub(super) fn bias_strip(
     let mut texts: Vec<&mut String> = Vec::new();
     if fixture.temperature_family() {
         biases.push(Bias {
-            name: "T",
+            name: "T".into(),
             unit: "\u{b0}C",
-            label: "Temperatures",
+            label: "Temperatures".into(),
             wells: 0..1,
         });
         texts.push(&mut drafts.temperatures);
@@ -208,10 +210,11 @@ pub(super) fn bias_strip(
         };
         let first = texts.len();
         texts.extend(wells.by_ref().take(count));
+        let name = field.name_for(device);
         biases.push(Bias {
-            name: field.name,
+            label: name.clone(),
+            name,
             unit: field.unit,
-            label: field.name,
             wells: first..texts.len(),
         });
     }
@@ -236,7 +239,7 @@ pub(super) fn bias_strip(
     let measured = biases
         .iter()
         .map(|bias| {
-            let name = bar_words(ui, bias.name).size().x;
+            let name = bar_words(ui, &bias.name).size().x;
             let unit = bar_words(ui, bias.unit).size().x;
             let wells = bias
                 .wells
@@ -290,7 +293,7 @@ pub(super) fn bias_strip(
             );
             width
         };
-        say(&content, x, bias.name);
+        say(&content, x, &bias.name);
         x += spot.name + NAME_GAP;
         for (part, well) in bias.wells.clone().enumerate() {
             if part > 0 {
@@ -306,7 +309,7 @@ pub(super) fn bias_strip(
                     .font(field_font.clone())
                     .vertical_align(egui::Align::Center),
             );
-            crate::ui::widgets::name_control(&content, &response, bias.label);
+            crate::ui::widgets::name_control(&content, &response, &bias.label);
             committed |= taken(&response);
             x += width + UNIT_GAP;
             x += say(&content, x, bias.unit);
@@ -348,9 +351,9 @@ pub(super) fn bias_strip(
 /// One bias of the strip: its name, its unit, the name its wells are read
 /// out by, and its wells, by their places among the strip's texts.
 struct Bias<'a> {
-    name: &'a str,
+    name: std::borrow::Cow<'static, str>,
     unit: &'a str,
-    label: &'a str,
+    label: std::borrow::Cow<'static, str>,
     wells: std::ops::Range<usize>,
 }
 

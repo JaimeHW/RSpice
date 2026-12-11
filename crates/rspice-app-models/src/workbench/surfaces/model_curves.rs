@@ -378,6 +378,7 @@ pub fn show_model_curves(ui: &mut Ui, subject: &CurveSubject, state: &mut ModelC
         ui,
         &mut state.drafts,
         bench_of,
+        subject.model.device,
         fixture,
         shown_biases.as_ref(),
     ) {
