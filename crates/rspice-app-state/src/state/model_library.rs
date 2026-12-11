@@ -32,7 +32,7 @@ pub use rspice_model_library::{
 // Metadata fixtures used by application integration tests.
 pub use manager::model_library_source_digest;
 pub use manager::{ModelLibraryManager, ProjectModelCommit, SealedModelExecutionSources};
-pub use part_index::{LibraryPart, LibraryPartKind, library_part_index};
+pub use part_index::LibraryPartKind;
 /// The extensions a model file is offered under in a file picker.
 pub use rspice_core::netlist::MODEL_SOURCE_EXTENSIONS;
 pub use rspice_model_library::DeviceModel;
