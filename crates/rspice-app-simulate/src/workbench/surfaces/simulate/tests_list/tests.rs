@@ -16,6 +16,8 @@ use crate::workbench::simulate::test_host::SimulateTestHost;
 struct Driver {
     harness: FeatureHarness<SimulateFeature>,
     ctx: egui::Context,
+    /// The check the list reads, as the navigator hands it the last one.
+    report: Option<crate::state::PreflightReport>,
 }
 
 impl Driver {
@@ -26,6 +28,7 @@ impl Driver {
         let mut driver = Self {
             harness: SimulateTestHost::harness(),
             ctx,
+            report: None,
         };
         let first = driver.open_id();
         driver.harness.model.rename_test(first, "ota_ac").unwrap();
@@ -47,10 +50,11 @@ impl Driver {
             ..Default::default()
         };
         let harness = &mut self.harness;
+        let report = self.report.as_ref();
         self.ctx.run_ui(input, |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 let mut cx = harness.cx();
-                let actions = tests_list(ui, cx.model, None, &mut cx.state.tests_list);
+                let actions = tests_list(ui, cx.model, report, &mut cx.state.tests_list);
                 apply_tests_actions(ui.ctx(), &mut cx, actions);
             });
         })
@@ -77,6 +81,83 @@ impl Driver {
             ((bounds.x0 + bounds.x1) / 2.0) as f32,
             ((bounds.y0 + bounds.y1) / 2.0) as f32,
         )
+    }
+
+    /// The row naming `name`: what it says, its second line, and where it
+    /// stands, by the accessibility tree.
+    fn read_row(&mut self, name: &str) -> (String, String, Rect) {
+        let output = self.frame(Vec::new());
+        let names = |label: &str| {
+            let label = ["Warning: ", "Error: "]
+                .iter()
+                .find_map(|severity| label.strip_prefix(severity))
+                .unwrap_or(label);
+            label == name || label.starts_with(&format!("{name}, "))
+        };
+        output
+            .platform_output
+            .accesskit_update
+            .expect("an accessibility tree")
+            .nodes
+            .into_iter()
+            .find(|(_, node)| {
+                node.role() != egui::accesskit::Role::CheckBox && node.label().is_some_and(names)
+            })
+            .map(|(_, node)| {
+                let bounds = node.bounds().expect("the row is drawn");
+                (
+                    node.label().unwrap_or_default().to_owned(),
+                    node.description().unwrap_or_default().to_owned(),
+                    Rect::from_min_max(
+                        pos2(bounds.x0 as f32, bounds.y0 as f32),
+                        pos2(bounds.x1 as f32, bounds.y1 as f32),
+                    ),
+                )
+            })
+            .unwrap_or_else(|| panic!("a row named {name}"))
+    }
+
+    /// What the row naming `name` says, its report and its problem's
+    /// severity included.
+    fn says(&mut self, name: &str) -> String {
+        self.read_row(name).0
+    }
+
+    /// The second line of the row naming `name`.
+    fn detail(&mut self, name: &str) -> String {
+        self.read_row(name).1
+    }
+
+    /// The revision of the test `id` as the list reads it.
+    fn revision_of(&self, id: SimulationPlanId) -> crate::product::ObjectRevision {
+        let setup = &self.harness.model.sim_setup;
+        match setup.stable_analysis_plan() {
+            Ok(plan) if plan.id() == id => plan.revision(),
+            _ => setup
+                .inactive_plans()
+                .iter()
+                .find(|plan| plan.id() == id)
+                .map(|plan| plan.revision())
+                .expect("the test is kept"),
+        }
+    }
+
+    /// A check of the test `id` as it stands, which found one blocker, read
+    /// by the list on the next frame.
+    fn check_finds_one(&mut self, id: SimulationPlanId) {
+        self.report = Some(crate::state::PreflightReport {
+            simulation_plan_id: Some(id),
+            simulation_plan_revision: Some(self.revision_of(id)),
+            blockers: vec![crate::state::PreflightIssue {
+                check: "Outputs".to_owned(),
+                headline: None,
+                observed: "An output names a node the design does not hold.".to_owned(),
+                required: "Name in each output a node or part the design holds".to_owned(),
+                remediation: crate::state::PreflightRemediation::SavedOutput { name: None },
+            }],
+            ..crate::state::PreflightReport::retained_for_test(0)
+        });
+        self.frame(Vec::new());
     }
 
     fn press(&mut self, at: Pos2, button: PointerButton, modifiers: Modifiers) {
@@ -374,4 +455,120 @@ fn deleting_a_test_keeps_its_runs_and_says_so() {
         driver.prompt().as_deref(),
         Some("ota_tran's 2 runs stay in Results.")
     );
+}
+
+/// Each row says under its name what its test runs, in its order and by the
+/// Analyses page's names, then how it runs in the run chip's words: an open
+/// test from its working setup, a test put away from what it keeps. Hovering
+/// the row shows both lines whole.
+#[test]
+fn each_row_says_under_its_name_what_its_test_runs_and_how() {
+    use crate::workbench::surfaces::simulate::lifecycle::insert_analysis_instance;
+    use rspice_simulation_contract::run_set::RunMode;
+
+    let mut driver = Driver::new();
+    driver.add("bias");
+    assert_eq!(driver.open(), "bias", "a new test opens");
+    assert_eq!(driver.detail("bias"), "No analyses \u{b7} Single run");
+
+    for kind in [
+        crate::simulation::plan::AnalysisKind::Ac,
+        crate::simulation::plan::AnalysisKind::Transient,
+    ] {
+        insert_analysis_instance(&mut driver.harness.cx(), kind).expect("the analysis is added");
+    }
+    assert_eq!(driver.detail("bias"), "AC, Transient \u{b7} Single run");
+
+    let run_set = &mut driver.harness.model.sim_setup.run_set;
+    run_set.mode = RunMode::MonteCarlo;
+    run_set.monte_carlo.trials = 200;
+    assert_eq!(
+        driver.detail("bias"),
+        "AC, Transient \u{b7} Monte Carlo, 200 trials"
+    );
+
+    // Put away, the test is read from what it keeps.
+    driver.click("ota_ac", Modifiers::default());
+    assert_eq!(driver.open(), "ota_ac");
+    assert_eq!(
+        driver.detail("bias"),
+        "AC, Transient \u{b7} Monte Carlo, 200 trials"
+    );
+
+    // The row is two lines tall, and its hover says both whole.
+    let row = driver.read_row("bias").2;
+    let t = crate::ui::tokens::Tokens::get(&driver.ctx);
+    assert_eq!(
+        row.height(),
+        crate::ui::widgets::list_row_height(&t, true),
+        "{row:?}"
+    );
+}
+
+/// A row's right end says the first of these that holds: its test runs,
+/// with how far the run has got; it waits to run; the last check found
+/// something in it; it has run. A test with none of them says nothing there.
+#[test]
+fn a_rows_right_end_says_running_then_queued_then_problems_then_its_last_run() {
+    let mut driver = Driver::new();
+    for name in ["running", "waiting", "found", "ran", "fresh"] {
+        driver.add(name);
+    }
+    driver.click("ota_ac", Modifiers::default());
+    let id = |driver: &Driver, name: &str| driver.id_of(name);
+    let (running, waiting, found, ran) = (
+        id(&driver, "running"),
+        id(&driver, "waiting"),
+        id(&driver, "found"),
+        id(&driver, "ran"),
+    );
+    // Every test but the fresh one has run, and the check found something
+    // in each of the first three.
+    let runs = &mut driver.harness.model.simulation.retained.runs;
+    runs.push(run_of(waiting, 2));
+    runs.push(run_of(found, 3));
+    runs.push(run_of(ran, 4));
+    runs.push(run_of(running, 5));
+    for test in [running, waiting, found] {
+        driver.check_finds_one(test);
+    }
+    driver.report = None;
+    assert_eq!(driver.says("running"), "Error: running, 1 problem");
+
+    // The running test's run goes, eight tasks of twenty-one in; the
+    // waiting one's waits behind it.
+    let simulation = &mut driver.harness.model.simulation;
+    let at = simulation
+        .retained
+        .runs
+        .iter()
+        .position(|run| run.id == 5)
+        .expect("the running test's run is kept");
+    simulation.execution.is_running = true;
+    simulation.view.active_run_idx = Some(at);
+    simulation.execution.task_progress = Some(crate::state::TaskProgress {
+        task: 8,
+        tasks: 21,
+        analysis: "dc1".to_owned(),
+        point: None,
+        left: None,
+    });
+    simulation.execution.queued_tests = vec![waiting];
+
+    assert_eq!(driver.says("running"), "running, Running \u{b7} 8/21");
+    assert_eq!(driver.says("waiting"), "waiting, Queued");
+    assert_eq!(driver.says("found"), "Error: found, 1 problem");
+    assert_eq!(driver.says("ran"), "ran, Run 4");
+    assert_eq!(driver.says("fresh"), "fresh");
+
+    // A run that reports no progress is running all the same.
+    driver.harness.model.simulation.execution.task_progress = None;
+    assert_eq!(driver.says("running"), "running, Running");
+
+    // Once the run ends and nothing waits, each says what the check found.
+    let execution = &mut driver.harness.model.simulation.execution;
+    execution.is_running = false;
+    execution.queued_tests.clear();
+    assert_eq!(driver.says("running"), "Error: running, 1 problem");
+    assert_eq!(driver.says("waiting"), "Error: waiting, 1 problem");
 }

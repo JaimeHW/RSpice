@@ -19,7 +19,9 @@
 //! it made the stale name read as authoritative.
 
 use egui::{Rect, Ui, Vec2, pos2, vec2};
-use rspice_simulation_contract::run_set::{RunMode, RunSetDimensionKind};
+use rspice_simulation_contract::run_set::{
+    MonteCarloSetup, RunMode, RunSetDimensionKind, RunSetState,
+};
 
 use super::{pvt_temperature_label, sections_label};
 use crate::product::SimulationPlanId;
@@ -411,8 +413,7 @@ fn sentence_words(sentence: &str) -> String {
 /// not keep, past its first. Read from what the setup draws; a changed
 /// deck, which only preparing the run reads, starts afresh when Run finds
 /// it, and the Console says so.
-fn resumes_at(model: &Model) -> Option<u64> {
-    let setup = &model.sim_setup.run_set.monte_carlo;
+fn resumes_at(model: &Model, setup: &MonteCarloSetup) -> Option<u64> {
     if !setup.retain_trials {
         return None;
     }
@@ -473,12 +474,29 @@ fn modes_runs(model: &Model) -> Vec<(RunMode, Result<String, String>)> {
 /// line says rather than name a sweep.
 fn mode_line(model: &Model, mode: RunMode, runs: &Result<String, String>) -> (String, bool) {
     match runs {
-        Ok(_) if mode == RunMode::SweepsAndCorners && single_run(model) => (
-            format!("Single run \u{00b7} {}", nominal_point(model)),
+        Ok(_) if mode == RunMode::SweepsAndCorners && single_run(&model.sim_setup.run_set) => (
+            format!("{SINGLE_RUN} \u{00b7} {}", nominal_point(model)),
             false,
         ),
         Ok(runs) => (format!("{} \u{00b7} {runs}", mode.label()), false),
         Err(why) => (format!("{} \u{00b7} {why}", mode.label()), true),
+    }
+}
+
+/// What the chip's line calls a corners-and-sweeps Run of one point.
+const SINGLE_RUN: &str = "Single run";
+
+/// How a test runs, as the chip's line names it but without the point a
+/// single run runs at: `Single run`, or the mode and what a run in it runs,
+/// `Monte Carlo, 200 trials`. `run_set` is the test's own. It is read from
+/// the setup alone, so a list of tests validates none of them: why Run will
+/// not run the open test in its mode is the chip's to say.
+pub(in crate::workbench) fn test_run_words(model: &Model, run_set: &RunSetState) -> String {
+    let mode = run_set.mode;
+    if mode == RunMode::SweepsAndCorners && single_run(run_set) {
+        SINGLE_RUN.to_owned()
+    } else {
+        format!("{}, {}", mode.label(), mode_size(model, run_set, mode))
     }
 }
 
@@ -491,26 +509,30 @@ fn mode_runs(model: &Model, mode: RunMode) -> Result<String, String> {
     if let Some(why) = crate::workbench::surfaces::simulate::page_runset::not_ready(model, mode) {
         return Err(why);
     }
-    let run_set = &model.sim_setup.run_set;
-    Ok(match mode {
+    Ok(mode_size(model, &model.sim_setup.run_set, mode))
+}
+
+/// What a run of `run_set` in `mode` runs, said short, as [`mode_runs`]
+/// says it where Run would run it.
+fn mode_size(model: &Model, run_set: &RunSetState, mode: RunMode) -> String {
+    match mode {
         RunMode::Optimization => counted(run_set.optimization.steps as usize, "step", "steps"),
         RunMode::MonteCarlo => {
             let setup = &run_set.monte_carlo;
-            match resumes_at(model) {
+            match resumes_at(model, setup) {
                 Some(at) => format!("resuming at trial {at} of {}", setup.trials),
                 None => counted(setup.trials as usize, "trial", "trials"),
             }
         }
-        RunMode::SweepsAndCorners if single_run(model) => "single run".to_owned(),
-        RunMode::SweepsAndCorners => counted(configured_pvt_count(model), "point", "points"),
-    })
+        RunMode::SweepsAndCorners if single_run(run_set) => "single run".to_owned(),
+        RunMode::SweepsAndCorners => counted(configured_pvt_count(run_set), "point", "points"),
+    }
 }
 
-/// Whether a corners-and-sweeps Run runs one point, on no model file's or
-/// temperature row: the nominal point.
-fn single_run(model: &Model) -> bool {
-    let run_set = &model.sim_setup.run_set;
-    configured_pvt_count(model) == 1
+/// Whether a corners-and-sweeps Run of `run_set` runs one point, on no
+/// model file's or temperature row: the nominal point.
+fn single_run(run_set: &RunSetState) -> bool {
+    configured_pvt_count(run_set) == 1
         && run_set
             .enabled_dimension_of(RunSetDimensionKind::ModelSection)
             .is_none()
@@ -1597,11 +1619,11 @@ pub(in crate::workbench) fn deck_chip(
     pressed
 }
 
-fn configured_pvt_count(model: &Model) -> usize {
+fn configured_pvt_count(run_set: &RunSetState) -> usize {
     // The run set expands every enabled analysis, so its point count is the
     // whole PVT count; no analysis draft adds points of its own. Corners &
     // sweeps' own points, whichever mode Run uses.
-    crate::workbench::surfaces::simulate::page_runset::swept(&model.sim_setup.run_set)
+    crate::workbench::surfaces::simulate::page_runset::swept(run_set)
         .point_count()
         .max(1)
 }
@@ -1837,6 +1859,44 @@ mod tests {
         );
     }
 
+    /// A test's row in the tests list words how the test runs as the chip's
+    /// line does, without the point a single run runs at: both read it from
+    /// one place.
+    #[test]
+    fn a_tests_row_words_its_run_mode_as_the_chip_does() {
+        use rspice_simulation_contract::corner_config::{CornerBaseAnalysis, CornerConfig};
+
+        let mut model =
+            Model::session_start(PdkConfig::default(), None, restore_model_library_manager);
+        let chip = |model: &Model| {
+            run_config_chip_copy(model, &modes_runs(model), &ChipState::Idle).summary
+        };
+        let row = |model: &Model| test_run_words(model, &model.sim_setup.run_set);
+        assert_eq!(chip(&model), "Single run \u{00b7} 27 \u{00b0}C");
+        assert_eq!(row(&model), "Single run");
+
+        model.sim_setup.run_set.mode = RunMode::MonteCarlo;
+        model.sim_setup.run_set.monte_carlo.trials = 200;
+        assert_eq!(chip(&model), "Monte Carlo \u{00b7} 200 trials");
+        assert_eq!(row(&model), "Monte Carlo, 200 trials");
+
+        model.sim_setup.run_set =
+            crate::simulation::controller::test_execution::pvt::from_corner_config(&CornerConfig {
+                section_sets: Vec::new(),
+                voltages: vec![1.0],
+                supply_source_names: Vec::new(),
+                temperatures: vec![-40.0, 0.0, 27.0, 85.0, 125.0],
+                full_matrix: true,
+                points: Vec::new(),
+                base_analysis: CornerBaseAnalysis::Op,
+            });
+        assert_eq!(
+            mode_size(&model, &model.sim_setup.run_set, RunMode::SweepsAndCorners),
+            "5 points"
+        );
+        assert_eq!(row(&model), "Corners & sweeps, 5 points");
+    }
+
     #[test]
     fn toolbar_pvt_summary_uses_the_global_run_set_exactly_once() {
         use crate::product::ModelSections;
@@ -1856,6 +1916,6 @@ mod tests {
                 base_analysis: CornerBaseAnalysis::Op,
             });
 
-        assert_eq!(configured_pvt_count(&model), 6);
+        assert_eq!(configured_pvt_count(&model.sim_setup.run_set), 6);
     }
 }

@@ -214,11 +214,19 @@ pub(super) fn display_order(
     order
 }
 
-/// The test's newest run: where it sits in history, and whether an
+/// The open test's newest run: where it sits in history, and whether an
 /// execution is still writing it. A run that has only just started counts,
 /// so a row says it waits rather than how the run before ended.
 fn newest_run(model: &Model) -> Option<(usize, bool)> {
-    let plan_id = model.sim_setup.stable_analysis_plan().ok()?.id();
+    newest_run_of(model, model.sim_setup.stable_analysis_plan().ok()?.id())
+}
+
+/// [`newest_run`] of the test `plan_id`, open or not: the tests list says
+/// from it which test is running.
+pub(super) fn newest_run_of(
+    model: &Model,
+    plan_id: crate::product::SimulationPlanId,
+) -> Option<(usize, bool)> {
     let simulation = &model.simulation;
     let index = simulation.retained.runs.iter().position(|run| {
         run.prepared_receipt()

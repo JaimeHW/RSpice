@@ -1,7 +1,8 @@
 //! The tests list at the top of the Simulate navigator: every test of the
 //! project in the order the reader keeps them, each with its tick for the
-//! enabled tests' run, its newest run or what keeps it from running, and
-//! its row menu and keys.
+//! enabled tests' run, what it runs and how under its name, and at its
+//! right end whether it is running or waiting to, what the last check found
+//! in it, or its newest run; and its row menu and keys.
 //!
 //! A click opens a test; Ctrl+click and Shift+click select several, which
 //! the menu, the ticks and Delete act on together. A double-click or F2
@@ -24,6 +25,9 @@ mod tests;
 
 /// The name a new test takes, numbered past the ones the project holds.
 const NEW_TEST_NAME: &str = "Test";
+
+/// What hovering a test's check box says the tick is for.
+const TICK_HINT: &str = "Ticked tests run when you choose Run enabled tests.";
 
 /// What the tests list keeps between frames.
 #[derive(Debug, Clone, Default)]
@@ -100,45 +104,118 @@ pub(crate) enum TestsAction {
 struct TestRow {
     id: SimulationPlanId,
     name: String,
+    /// What it runs and how, under its name.
+    detail: String,
     enabled: bool,
     open: bool,
     revision: Option<ObjectRevision>,
+    /// Where its run stands, while one goes or waits.
+    run: Option<RunNow>,
     /// The sequence of its newest kept run.
     last_run: Option<u64>,
+}
+
+/// Where a test's run stands while it goes or waits to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum RunNow {
+    /// Its run goes, at the task the run reports it has reached, of how
+    /// many, where it reports that.
+    Running(Option<(usize, usize)>),
+    /// Its run waits for the running one to end.
+    Queued,
+}
+
+impl RunNow {
+    /// What the row's right end says of it.
+    fn words(&self) -> String {
+        match self {
+            Self::Running(Some((task, tasks))) => format!("Running \u{b7} {task}/{tasks}"),
+            Self::Running(None) => "Running".to_owned(),
+            Self::Queued => "Queued".to_owned(),
+        }
+    }
 }
 
 /// The project's tests in the list's order.
 fn test_rows(model: &Model) -> Vec<TestRow> {
     let setup = &model.sim_setup;
-    let open = setup.stable_analysis_plan().ok().map(|plan| plan.id());
+    let stable = setup.stable_analysis_plan().ok();
+    let open = stable.map(|plan| plan.id());
+    let execution = &model.simulation.execution;
     setup
         .plan_order()
         .into_iter()
         .map(|id| {
-            let revision = if open == Some(id) {
-                setup
-                    .stable_analysis_plan()
-                    .ok()
-                    .map(|plan| plan.revision())
+            // The open test is set up by the working plan and run set, the
+            // others by what each keeps.
+            let kept = setup.inactive_plans().iter().find(|plan| plan.id() == id);
+            let (plan, run_set) = match (stable, kept) {
+                (Some(plan), _) if open == Some(id) => (Some(plan), Some(&setup.run_set)),
+                (_, Some(kept)) => (Some(kept.analysis_plan()), Some(kept.run_set())),
+                _ => (None, None),
+            };
+            // A test's run goes while an execution writes its newest run,
+            // and waits while the controller holds it behind the one that
+            // goes; the run reports how far it has got.
+            let running = super::analysis_list::newest_run_of(model, id)
+                .is_some_and(|(_, executing)| executing);
+            let run = if running {
+                Some(RunNow::Running(
+                    execution
+                        .task_progress
+                        .as_ref()
+                        .map(|progress| (progress.task, progress.tasks)),
+                ))
             } else {
-                setup
-                    .inactive_plans()
-                    .iter()
-                    .find(|plan| plan.id() == id)
-                    .map(|plan| plan.revision())
+                execution
+                    .queued_tests
+                    .contains(&id)
+                    .then_some(RunNow::Queued)
             };
             TestRow {
                 id,
                 name: setup
                     .plan_name(id)
                     .map_or_else(String::new, ToString::to_string),
+                detail: test_detail(model, plan, run_set),
                 enabled: setup.plan_enabled(id).unwrap_or(true),
                 open: open == Some(id),
-                revision,
+                revision: plan.map(|plan| plan.revision()),
+                run,
                 last_run: newest_run(model, id),
             }
         })
         .collect()
+}
+
+/// What a test runs and how, as its row says it under its name: its
+/// analyses in its order, by the names the Analyses page gives them, then
+/// how it runs, in the run chip's words.
+fn test_detail(
+    model: &Model,
+    plan: Option<&crate::simulation::plan::SimulationPlan>,
+    run_set: Option<&rspice_simulation_contract::run_set::RunSetState>,
+) -> String {
+    let analyses = plan
+        .map(|plan| {
+            plan.instances()
+                .iter()
+                .map(|instance| instance.display_name())
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    let analyses = if analyses.is_empty() {
+        "No analyses".to_owned()
+    } else {
+        analyses.join(", ")
+    };
+    match run_set {
+        Some(run_set) => format!(
+            "{analyses} \u{b7} {}",
+            crate::workbench::chrome::toolbar::run_config_chip::test_run_words(model, run_set)
+        ),
+        None => analyses,
+    }
 }
 
 /// The sequence of the newest kept run of the test `id`.
@@ -254,9 +331,14 @@ pub(crate) fn tests_list(
     let mut row_ids = Vec::with_capacity(rows.len());
     let mut focused = None;
     for (index, row) in rows.iter().enumerate() {
-        let (meta, problem) = match list.findings_for(row) {
-            Some(findings) if findings.count > 0 => (problem_count(findings.count), findings.worst),
-            _ => (
+        // The right end says the first of these that holds: the test runs,
+        // it waits to, the last check found something in it, it has run.
+        let (meta, problem) = match (&row.run, list.findings_for(row)) {
+            (Some(run), _) => (run.words(), None),
+            (None, Some(findings)) if findings.count > 0 => {
+                (problem_count(findings.count), findings.worst)
+            }
+            (None, _) => (
                 row.last_run
                     .map(|sequence| format!("Run {sequence}"))
                     .unwrap_or_default(),
@@ -264,20 +346,29 @@ pub(crate) fn tests_list(
             ),
         };
         let renaming = list.rename.as_mut().filter(|field| field.id == row.id);
+        // A name about to be typed is scrolled into the list's view: a new
+        // test's row is the list's last.
+        let naming = renaming.as_ref().is_some_and(|field| field.focus);
         let rename = renaming.map(|field| ListRename {
             text: &mut field.text,
             focus: std::mem::take(&mut field.focus),
         });
         let mut shown = ListRow::new(&row.name)
             .check(row.enabled)
+            .check_hint(TICK_HINT)
+            .detail(&row.detail)
             .open(row.open)
             .selected(list.selected.contains(&row.id))
             .problem(problem)
+            .busy(matches!(row.run, Some(RunNow::Running(_))))
             .renaming(rename);
         if !meta.is_empty() {
             shown = shown.meta(&meta);
         }
         let shown = shown.show(ui);
+        if naming {
+            shown.response.scroll_to_me(None);
+        }
         // Escape in the name being typed is the field's: it drops what was
         // typed, and no shortcut takes the key first.
         if let Some(field) = &shown.rename_field {
