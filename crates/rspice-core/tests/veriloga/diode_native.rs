@@ -117,10 +117,12 @@ fn op_branch_current(dialect: SpiceDialect, model_tail: &str, voltage: f64) -> f
 
 /// A Verilog-A junction limited by the built-in `"pnjlim"` selector converges
 /// to the operating point of the native diode beside it, 100 V through 1 ohm:
-/// the limiter shapes the Newton path, not the answer. ngspice 46 with
-/// reltol=1e-12 gives v(s2) = 0.9526511736943477 for the native half. The
-/// module spells ngspice's diode thermal voltage (CODATA 2014 k and q at
-/// 300.15 K) so the comparison isolates the limiter from `$vt`'s constants.
+/// the limiter shapes the Newton path, not the answer. In the default dialect
+/// the module's `$vt` and the native diode read the same pair, QSPICE's
+/// CODATA 2018, so both halves solve 100 - v = IS*(exp(v/Vt) - 1) at 300.15 K.
+/// Its root under ngspice-46's CODATA 2014 pair, 0.952651173694348, is
+/// ngspice 46's own v(s2) at reltol=1e-12, 0.9526511736943477; under CODATA
+/// 2018 it is 0.952651496962518.
 #[cfg(feature = "veriloga")]
 #[test]
 fn veriloga_pnjlim_diode_converges_to_the_native_diode_operating_point() {
@@ -133,7 +135,7 @@ fn veriloga_pnjlim_diode_converges_to_the_native_diode_operating_point() {
 module dl14(a, c); inout a, c; electrical a, c; parameter real is = 1e-14;
 real vd, vt, vcrit;
 analog begin
-  vt = 1.38064852e-23 * 300.15 / 1.6021766208e-19;
+  vt = $vt;
   vcrit = vt * ln(vt / (1.41421356237 * is));
   vd = $limit(V(a, c), "pnjlim", vt, vcrit);
   I(a, c) <+ is * (exp(vd / vt) - 1);
@@ -165,7 +167,7 @@ endmodule
             .unwrap_or_else(|| panic!("missing node {name}"))
     };
     assert_close("pnjlim VA diode", voltage("a"), voltage("s2"), 1e-9, 0.0);
-    assert_close("native diode", voltage("s2"), 0.9526511736943477, 1e-9, 0.0);
+    assert_close("native diode", voltage("s2"), 0.952651496962518, 1e-9, 0.0);
 }
 
 fn assert_close(label: &str, got: f64, expected: f64, rel_tol: f64, abs_tol: f64) {
