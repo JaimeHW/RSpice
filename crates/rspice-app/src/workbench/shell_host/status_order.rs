@@ -186,9 +186,8 @@ pub(super) static STATUS_ORDER: &[StatusCell<RSpiceApp>] = &[
             } = engine_press(app, &readings.availability);
             if can_retry {
                 if let Err(error) = app.simulation_controller.retry_engine_startup() {
-                    app.state.record(
-                        rspice_app_state::diagnostics::LogSeverity::Error,
-                        rspice_app_state::diagnostics::LogSource::Studio,
+                    app.state.report_failure(
+                        "Engine not restarted",
                         format!("Engine startup could not be retried: {error}"),
                     );
                 }

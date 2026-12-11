@@ -159,9 +159,10 @@ impl RSpiceApp {
                     &self.state.platform,
                 )
             {
-                self.state.prompt(format!(
-                    "The session log folder could not be opened: {error}"
-                ));
+                self.state.report_failure(
+                    "Folder not shown",
+                    format!("The session log folder could not be opened: {error}"),
+                );
             }
         }
         match choice {

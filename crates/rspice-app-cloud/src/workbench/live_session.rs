@@ -316,9 +316,8 @@ impl LiveSessionEngine {
                 // The close-to-mirror transaction outlived its session. Its
                 // close already left the no-project landing in place, and a
                 // closed project never raises the project launcher.
-                state.model.record(
-                    LogSeverity::Warning,
-                    LogSource::Studio,
+                state.model.report_warning(
+                    "Live session ended",
                     "The live session ended before the host's project arrived.",
                 );
             }
@@ -335,9 +334,10 @@ impl LiveSessionEngine {
                 .strip_prefix(SCHEMATIC_DOC_PREFIX)
                 .unwrap_or(&doc)
                 .to_owned();
-            state.workbench.prompt(format!(
-                "{holder} holds the write lease on {doc}; ask again once it is released."
-            ));
+            state.model.report_failure(
+                "Write lease not granted",
+                format!("{holder} holds the write lease on {doc}; ask again once it is released."),
+            );
         }
         true
     }
@@ -742,9 +742,8 @@ impl LiveSessionEngine {
             );
             return None;
         }
-        state.model.record(
-            LogSeverity::Warning,
-            LogSource::Studio,
+        state.model.report_warning(
+            "Live session ended",
             "The live session ended; its policy does not allow keeping a copy, so the mirrored \
              project is closing.",
         );
@@ -861,9 +860,8 @@ impl LiveSessionEngine {
                 Err(LiveProtocolError::UnsupportedVersion(version)) => {
                     if !self.incompatible_peer {
                         self.incompatible_peer = true;
-                        state.model.record(
-                            LogSeverity::Warning,
-                            LogSource::Studio,
+                        state.model.report_warning(
+                            "Changes not shared",
                             format!(
                                 "A participant runs an incompatible RSpice build \
                                  (live protocol {version}); their changes cannot be shared."

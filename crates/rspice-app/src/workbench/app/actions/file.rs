@@ -91,9 +91,8 @@ impl RSpiceApp {
                     && ModelsPort::model_editor_has_unsaved_changes(&*self.state.models)
                     && let Err(error) = self.save_open_model_candidate()
                 {
-                    self.state.record(
-                        LogSeverity::Error,
-                        LogSource::Studio,
+                    self.state.report_failure(
+                        "Model not saved",
                         format!(
                             "The pending action remains blocked because the model candidate could not be saved: {error}"
                         ),
@@ -192,15 +191,14 @@ impl RSpiceApp {
                 pending.example,
             );
         } else if event.needs_another_save() {
+            // The prompt is back, so it says why in its footer.
             self.state
                 .workbench
                 .confirmation_dialog
-                .restore_continuation_for_review(pending);
-            self.state.record(
-                LogSeverity::Warning,
-                LogSource::Studio,
-                "The project was saved, but edits made while the save was pending are not in it. Review and save them before continuing.",
-            );
+                .restore_continuation_for_review_because(
+                    pending,
+                    "The project was saved, but edits made while the save was pending are not in it. Review and save them before continuing.",
+                );
         } else {
             self.state
                 .workbench
@@ -223,9 +221,8 @@ impl RSpiceApp {
         if ModelsPort::model_editor_has_unsaved_changes(&*self.state.models)
             && let Err(error) = self.save_open_model_candidate()
         {
-            self.state.record(
-                LogSeverity::Error,
-                LogSource::Studio,
+            self.state.report_failure(
+                "Project not closed",
                 format!(
                     "The project remains open because the model candidate could not be saved: {error}"
                 ),

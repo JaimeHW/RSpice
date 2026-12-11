@@ -188,9 +188,8 @@ fn activate_license(parts: &mut LicenseParts<'_>, info: LicenseInfo) {
     let key = parts.dialog.text.trim().to_owned();
     #[cfg(not(target_arch = "wasm32"))]
     if let Err(error) = license::store_key(&key) {
-        parts.model.record(
-            LogSeverity::Warning,
-            LogSource::Studio,
+        parts.model.report_warning(
+            "License not saved",
             format!("The license is active for this session but could not be saved: {error}"),
         );
     }

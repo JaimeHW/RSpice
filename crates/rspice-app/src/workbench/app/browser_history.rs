@@ -110,10 +110,13 @@ pub(super) fn synchronize_browser_surface_navigation(state: &mut AppState) {
                 };
 
                 if let Err(error) = applied {
-                    state.prompt(format!(
-                        "Browser history could not open the requested page and returned to the \
-                         current task: {error}"
-                    ));
+                    state.model.report_warning(
+                        "Page not opened",
+                        format!(
+                            "Browser history could not open the requested page and returned to \
+                             the current task: {error}"
+                        ),
+                    );
                     if !external_race && state.workbench.current_route() != route {
                         // The browser entry is authenticated; make it
                         // authoritative, then start a bounded session rather
@@ -127,10 +130,13 @@ pub(super) fn synchronize_browser_surface_navigation(state: &mut AppState) {
                 }
             }
             Err(error) => {
-                state.prompt(format!(
-                    "A browser history entry could not be read and was replaced with the current \
-                     task: {error}"
-                ));
+                state.model.report_warning(
+                    "Page not opened",
+                    format!(
+                        "A browser history entry could not be read and was replaced with the \
+                         current task: {error}"
+                    ),
+                );
                 recover_browser_history_at_active_task(state);
                 return;
             }

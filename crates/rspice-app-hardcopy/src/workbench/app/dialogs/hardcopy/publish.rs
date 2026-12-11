@@ -217,10 +217,13 @@ pub fn open_hardcopy_workflow(parts: &mut HardcopyParts<'_>, workflow: HardcopyW
             scope.clone(),
         ) {
             Ok(prepared) => prepared,
+            // The view was there to choose; preparing it failed after the
+            // press, which is raised where the reader is looking.
             Err(error) => {
-                parts
-                    .workbench
-                    .prompt(format!("{} is unavailable: {error}.", workflow.title()));
+                parts.model.report_failure(
+                    workflow.not_done_title(),
+                    format!("{} is unavailable: {error}.", workflow.title()),
+                );
                 return;
             }
         };

@@ -1930,9 +1930,8 @@ fn finish_successful_save(
                 .project_lifecycle
                 .authority
                 .unverified_registry();
-            state.model.record(
-                LogSeverity::Warning,
-                LogSource::Studio,
+            state.model.report_warning(
+                "Edits not saved",
                 format!(
                     "The project was saved, but the current draft could not be compared with it: {error}. Current edits remain unsaved; resolve the draft error before saving or closing."
                 ),

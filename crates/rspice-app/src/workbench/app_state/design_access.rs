@@ -98,11 +98,13 @@ impl AppState {
         }
         let location = match self.model.selected_instance_generated_line() {
             Ok(location) => location,
+            // Known only once the netlist is generated, after the press.
             Err(reason) => {
                 let detail = self.generation_failure_detail();
-                self.prompt(format!(
-                    "Cannot show the instance in the netlist: {reason}.{detail}"
-                ));
+                self.report_failure(
+                    "Not shown in the netlist",
+                    format!("Cannot show the instance in the netlist: {reason}.{detail}"),
+                );
                 return;
             }
         };
@@ -140,9 +142,10 @@ impl AppState {
             Ok(location) => location,
             Err(reason) => {
                 let detail = self.generation_failure_detail();
-                self.prompt(format!(
-                    "Cannot show net {net} in the netlist: {reason}.{detail}"
-                ));
+                self.report_failure(
+                    "Not shown in the netlist",
+                    format!("Cannot show net {net} in the netlist: {reason}.{detail}"),
+                );
                 return;
             }
         };

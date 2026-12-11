@@ -64,7 +64,8 @@ pub(crate) fn open_dropped_file(ctx: &Context, app: &mut RSpiceApp) {
     if kinds.iter().all(|kind| *kind == Dropped::Other) {
         // The start screen has no page that takes a file of its own.
         if start_screen {
-            app.state.prompt(
+            app.state.report_failure(
+                "File not opened",
                 "RSpice opens .rspiceproj projects, .rsch schematics and .cir, .sp, .spice, \
                  .net and .ckt SPICE decks.",
             );
@@ -82,8 +83,10 @@ pub(crate) fn open_dropped_file(ctx: &Context, app: &mut RSpiceApp) {
     // From here the drop is the shell's, and no page reads it.
     ctx.input_mut(|input| input.raw.dropped_files.clear());
     let [file] = dropped.as_slice() else {
-        app.state
-            .prompt("Drop one project, schematic or SPICE deck at a time.");
+        app.state.report_failure(
+            "Nothing opened",
+            "Drop one project, schematic or SPICE deck at a time.",
+        );
         return;
     };
     match kinds[0] {
@@ -109,7 +112,7 @@ fn open_project(app: &mut RSpiceApp, file: &DroppedFile) {
         "The browser did not hand over the dropped project's contents.",
     );
     let Some(path) = path else {
-        app.state.prompt(unread);
+        app.state.report_failure("Project not opened", unread);
         return;
     };
     if app.found_recent_file(&path) {
@@ -128,8 +131,10 @@ fn open_schematic(app: &mut RSpiceApp, file: &DroppedFile) {
     #[cfg(not(target_arch = "wasm32"))]
     {
         let Some(path) = file.path.clone() else {
-            app.state
-                .prompt("The dropped schematic has no file on this computer to open.");
+            app.state.report_failure(
+                "Schematic not opened",
+                "The dropped schematic has no file on this computer to open.",
+            );
             return;
         };
         if app.state.platform.project_lifecycle.is_open() {
@@ -148,8 +153,10 @@ fn open_schematic(app: &mut RSpiceApp, file: &DroppedFile) {
     #[cfg(target_arch = "wasm32")]
     {
         let Some(path) = keep_dropped(file) else {
-            app.state
-                .prompt("The browser did not hand over the dropped schematic's contents.");
+            app.state.report_failure(
+                "Schematic not opened",
+                "The browser did not hand over the dropped schematic's contents.",
+            );
             return;
         };
         if app.state.platform.project_lifecycle.is_open() {

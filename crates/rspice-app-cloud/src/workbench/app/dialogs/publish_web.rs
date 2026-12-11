@@ -430,9 +430,8 @@ pub(crate) fn record_publish_receipt(
     ) {
         Ok(binding) => {
             if let Err(error) = model.workspace.content.bind_cloud_publication(binding) {
-                model.record(
-                    LogSeverity::Warning,
-                    LogSource::Studio,
+                model.report_warning(
+                    "Page not remembered",
                     format!(
                         "Published, but the project could not record which page it was \
                          published to: {error}"
@@ -441,9 +440,8 @@ pub(crate) fn record_publish_receipt(
             }
         }
         Err(error) => {
-            model.record(
-                LogSeverity::Warning,
-                LogSource::Studio,
+            model.report_warning(
+                "Page not remembered",
                 format!("Published, but the page the service returned is unusable: {error}"),
             );
         }

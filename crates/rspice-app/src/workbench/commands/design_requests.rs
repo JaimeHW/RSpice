@@ -156,7 +156,10 @@ pub(in crate::workbench) fn plot_probed_difference(
                 format!("{expression} is already in the plot.")
             });
         }
-        (Err(error), _) => state.prompt(format!("{expression} was not plotted: {error}")),
+        (Err(error), _) => state.report_failure(
+            "Not plotted",
+            format!("{expression} was not plotted: {error}"),
+        ),
     }
 }
 
@@ -218,9 +221,11 @@ pub(in crate::workbench) fn show_signal_in_its_occurrence(
         .occurrence_path()
         .same_engine_scope(&scope)
     {
-        state.prompt(format!(
-            "{drawn} could not be opened, so {from} cannot be shown there."
-        ));
+        // The descent was asked for and failed, which only the press finds.
+        state.report_failure(
+            "Not shown",
+            format!("{drawn} could not be opened, so {from} cannot be shown there."),
+        );
         return;
     }
     state.workbench.activate(Workspace::Design);

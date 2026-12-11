@@ -15,7 +15,6 @@ use rspice_app_project::workbench::tools::project_launcher::{
 use rspice_app_services::workbench::lifecycle::recovery::{
     open_diagnostics_folder, refresh_catalog_if_requested,
 };
-use rspice_app_state::diagnostics::{LogSeverity, LogSource};
 use rspice_app_state::workbench::workspace::Workspace;
 use rspice_app_workbench::workbench::framework::command_registry::ids;
 
@@ -90,13 +89,10 @@ pub(crate) fn show(ctx: &Context, app: &mut RSpiceApp) {
                     Ok(path) => app
                         .state
                         .prompt(format!("Opened diagnostic folder: {}", path.display())),
-                    Err(error) => {
-                        app.state.record(
-                            LogSeverity::Error,
-                            LogSource::Studio,
-                            format!("Diagnostic folder could not be opened: {error}"),
-                        );
-                    }
+                    Err(error) => app.state.report_failure(
+                        "Folder not shown",
+                        format!("Diagnostic folder could not be opened: {error}"),
+                    ),
                 }
             }
             // The close review, when the open project needs one, stands over

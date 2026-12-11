@@ -283,6 +283,14 @@ impl HardcopyWorkflow {
         }
     }
 
+    /// The title of the notice that says the workflow could not start.
+    pub(crate) const fn not_done_title(self) -> &'static str {
+        match self {
+            Self::Print => "Not printed",
+            Self::Export => "Not exported",
+        }
+    }
+
     pub(crate) const fn primary_label(self) -> &'static str {
         match self {
             Self::Print => "Print",

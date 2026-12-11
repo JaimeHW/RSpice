@@ -5,7 +5,6 @@
 //! edits it runs it, whichever feature asks.
 
 use super::Model;
-use crate::diagnostics::{LogSeverity, LogSource};
 use crate::state::{
     CellViewRef, PortSpec, SchematicSnapshot, SchematicState, SymbolDocument, UndoSequence, View,
     ViewType, join_undo_step, master_interface_of,
@@ -256,7 +255,7 @@ impl Model {
             failure.as_deref(),
         ) && let Some(failure) = failure
         {
-            self.record(LogSeverity::Warning, LogSource::Studio, failure);
+            self.report_warning("Sheet not updated", failure);
         }
         let Ok(receipt) = assigned else {
             return None;
@@ -419,7 +418,7 @@ impl Model {
             symbol_error.as_deref(),
         ) && let Some(error) = symbol_error
         {
-            self.record(LogSeverity::Warning, LogSource::Studio, error);
+            self.report_warning("Symbol not generated", error);
         }
         notice
     }

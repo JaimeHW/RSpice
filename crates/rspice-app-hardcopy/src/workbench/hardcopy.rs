@@ -84,10 +84,16 @@ fn copy_as_image(cx: &mut Cx<'_, HardcopyFeature>) {
             cx.wb.prompt(copied.summary());
             cx.wb.outbox.push(ClipboardImage(copied.image));
         }
-        Err(error) => cx.wb.prompt(format!(
-            "Copy as image is unavailable: {}.",
-            error.trim_end_matches('.')
-        )),
+        // What is known before the press, an empty view or a clipboard that
+        // takes no picture, greys the command; a drawing that fails after it
+        // is raised where the reader is looking.
+        Err(error) => cx.model.report_failure(
+            "Image not copied",
+            format!(
+                "Copy as image is unavailable: {}.",
+                error.trim_end_matches('.')
+            ),
+        ),
     }
 }
 

@@ -115,6 +115,9 @@ pub struct ConfirmationDialogState {
     pub pending_recent_kind: Option<crate::services::recent_files::RecentKind>,
     /// Example name captured with a pending example load.
     pub pending_example: Option<String>,
+    /// Why the prompt is asking again, said in its footer until the reader
+    /// answers it: a save that left edits out of what it wrote.
+    pub review_hint: Option<String>,
     /// Destructive action suspended until the exact save transaction reaches
     /// a verified canonical completion.
     pub(crate) awaiting_canonical_save: Option<PendingConfirmationContinuation>,
@@ -137,6 +140,7 @@ impl ConfirmationDialogState {
         self.pending_path = None;
         self.pending_recent_kind = None;
         self.pending_example = None;
+        self.review_hint = None;
     }
 
     /// Open the confirmation dialog for an exact recent-file entry.
@@ -150,6 +154,7 @@ impl ConfirmationDialogState {
         self.pending_path = Some(path);
         self.pending_recent_kind = Some(kind);
         self.pending_example = None;
+        self.review_hint = None;
     }
 
     /// Ask about the open project's changes before `example` opens as a new
@@ -205,6 +210,18 @@ impl ConfirmationDialogState {
         self.pending_path = pending.path;
         self.pending_recent_kind = pending.recent_kind;
         self.pending_example = pending.example;
+        self.review_hint = None;
+    }
+
+    /// [`Self::restore_continuation_for_review`], with `reason`, why the
+    /// prompt is back, in its footer.
+    pub fn restore_continuation_for_review_because(
+        &mut self,
+        pending: PendingConfirmationContinuation,
+        reason: impl Into<String>,
+    ) {
+        self.restore_continuation_for_review(pending);
+        self.review_hint = Some(reason.into());
     }
 
     pub fn cancel_awaiting_canonical_save(&mut self) -> bool {

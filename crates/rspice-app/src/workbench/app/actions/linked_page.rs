@@ -25,12 +25,14 @@ pub(in crate::workbench) fn show(state: &mut AppState, page: LinkedPage) {
             let library = &state.model.workspace.content.stimulus_library;
             match library.get(id).map(|stimulus| stimulus.name().to_owned()) {
                 Some(name) => state.workbench.outbox.push(OpenStimulusDefinition(name)),
+                // The link is read once, as the page opens, with nothing on
+                // screen to grey.
                 None => {
                     let refusal = state
                         .workbench
                         .messages()
                         .text(MessageId::StimulusLinkNamesNone);
-                    state.workbench.prompt(refusal);
+                    state.model.report_warning("Link not opened", refusal);
                 }
             }
         }

@@ -71,12 +71,7 @@ pub(crate) fn import_foreign_schematic_with_dialog(app: &mut RSpiceApp, tool: Fo
         return;
     };
     if let Err(error) = import_foreign_schematic_file(app, &path, tool, &mut ask_natively) {
-        app.state.record(
-            LogSeverity::Error,
-            LogSource::Studio,
-            format!("{title} failed: {error}"),
-        );
-        app.state.prompt(error);
+        app.state.report_failure("Schematic not imported", error);
     }
 }
 

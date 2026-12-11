@@ -9,7 +9,6 @@
 
 pub mod commands;
 
-use crate::diagnostics::{LogSeverity, LogSource};
 use crate::services::cloud_account::{
     CLOUD_PUBLISHING_FEATURE, CloudAccountAvailability, LIVE_COLLABORATION_FEATURE,
 };
@@ -89,11 +88,10 @@ impl CloudFeature {
                 .report_warning("Signed out of RSpice Cloud", reason);
         }
         if let Some(refusal) = account.take_local_error() {
-            cx.wb.prompt(refusal);
+            cx.model.report_failure("Not sent to RSpice Cloud", refusal);
         }
         if let Some(failure) = account.take_storage_failure() {
-            cx.model
-                .record(LogSeverity::Error, LogSource::Studio, failure);
+            cx.model.report_failure("Not kept on this device", failure);
         }
         if let Some(url) = account.take_browser_request() {
             open_sign_in_page(ctx, cx.model, url);
@@ -122,9 +120,8 @@ fn open_sign_in_page(_ctx: &egui::Context, model: &mut Model, url: String) {
         .and_then(|window| window.location().assign(&url).ok())
         .is_none()
     {
-        model.record(
-            LogSeverity::Error,
-            LogSource::Studio,
+        model.report_failure(
+            "Not signed in",
             "Sign-in failed: the browser did not open the sign-in page.",
         );
     }

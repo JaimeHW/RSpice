@@ -105,7 +105,7 @@ pub(crate) fn dispatch_file_menu_action(
                         state.workbench.messages(),
                     )
                 {
-                    state.prompt(error);
+                    state.report_failure("File not saved", error);
                 }
                 return;
             }

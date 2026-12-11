@@ -7,7 +7,7 @@ use egui::{Context, Ui};
 
 use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
-use crate::ui::widgets::{Dialog, DialogChoice, DialogSize};
+use crate::ui::widgets::{Dialog, DialogChoice, DialogHintTone, DialogSize};
 
 use crate::ui::panels::WorkbenchIcon;
 use crate::workbench::app::dialogs::confirmation_state::{
@@ -135,6 +135,10 @@ fn render_save_confirmation_dialog(app: &mut impl ConfirmationHost, ctx: &Contex
     } else {
         dialog
     };
+    let dialog = match app.workbench().confirmation_dialog.review_hint.clone() {
+        Some(hint) => dialog.hint(hint).hint_tone(DialogHintTone::Error),
+        None => dialog,
+    };
     let choice = dialog
         .ghost("Cancel")
         .show(ctx, |ui| prompt_sentence(ui, None, consequence));
@@ -146,6 +150,7 @@ fn render_save_confirmation_dialog(app: &mut impl ConfirmationHost, ctx: &Contex
         DialogChoice::None => None,
     };
     if let Some(r) = response {
+        app.workbench_mut().confirmation_dialog.review_hint = None;
         app.answer_confirmation(r);
     }
 }
