@@ -1,9 +1,9 @@
-//! LTspice runs a junction law until its conductance reaches a limit set by
-//! GMIN, and on its tangent from there. The default dialect follows it for
-//! diodes, and QSPICE's fixed 1000·M S limit for a MOSFET's bulk junctions;
-//! the ngspice and Xyce dialects keep the exponential. Every reference value
-//! below is LTspice 17.2.4 (`LTspice -b`) on the deck written here, unless a
-//! test names QSPICE.
+//! QSPICE runs a forward-biased junction law until its conductance reaches a
+//! fixed limit, and on its tangent from there: 1e6 S times AREA*M for a
+//! diode and 1000·M S for each of a MOSFET's bulk junctions. The default
+//! dialect follows it; the ngspice and Xyce dialects keep the exponential.
+//! Every reference value below is QSPICE's (`QSPICE64 -ascii`) on the deck
+//! written here, unless a test names another simulator.
 
 use rspice_core::engine::{Engine, SimulationConfig, SpiceDialect};
 use rspice_core::netlist::Netlist;
@@ -31,57 +31,58 @@ fn assert_rel_close(label: &str, got: f64, expected: f64, rel_tol: f64) {
     );
 }
 
-/// The whole diode law (the IS exponential with its IKF knee plus the ISR
-/// recombination term) runs until its conductance reaches AREA*M/GMIN and
-/// on its tangent from there: a slope of exactly 1e12 S at the default
-/// GMIN, 1e9 S at GMIN=1e-9 and 1e13 S at AREA=10 or M=10. The tangent of
-/// IS=1e-14 crosses zero current at 1.428064730 V (its knee is 1.4538 V).
-/// The plain junctions agree to the 1.4e-6 the two tools' thermal voltages
-/// differ by. With ISR or IKF, LTspice's tangent is 5e-7 to 2.4e-6 under
-/// its limit (an iterated knee); the default dialect runs the limit itself.
+/// A forward-biased diode's law (the IS exponential with its IKF knee plus
+/// the ISR recombination term) runs until its conductance reaches 1e6 S
+/// times AREA*M and on its tangent from there, whatever GMIN, IS or N: the
+/// tangent of IS=1e-14 leaves the exponential at 1.0707 V and draws
+/// 4.929e6 A at 6 V. QSPICE's own knee sits a few microvolts off the law's,
+/// a few parts in 1e9 of the current at 6 V, and 5.7e-7 with IKF, whose
+/// knee QSPICE finds on the IS conductance scaled by the IKF factor without
+/// its derivative. LTspice 17.2.4 limits at AREA*M/GMIN instead, 4.57e12 A
+/// at 6 V, which the default dialect followed.
 #[test]
-fn a_diode_stops_steepening_at_area_m_over_gmin_as_ltspice_does() {
-    // (instance, model, GMIN, LTspice current at 6 V, its slope there)
+fn a_diode_stops_steepening_at_1e6_area_m_siemens_as_qspice_does() {
+    // (instance, model, GMIN, QSPICE current at 6 V, tolerance, the slope)
     let cases = [
-        ("", "is=1e-14", 1e-12, 4.571935270e12, 1e12, 1e-6),
-        ("", "is=1e-14 n=2", 1e-12, 3.108014101e12, 1e12, 2e-6),
-        ("", "is=1e-14", 1e-9, 4.750604035e9, 1e9, 1e-6),
-        ("10", "is=1e-14", 1e-12, 4.571935270e13, 1e13, 1e-6),
-        ("m=10", "is=1e-14", 1e-12, 4.571935270e13, 1e13, 1e-6),
+        ("", "is=1e-14", 1e-12, 4_929_273.909_939_796, 1e-8, 1e6),
+        ("", "is=1e-14 n=2", 1e-12, 3_822_691.486_271_104, 1e-8, 1e6),
+        ("", "is=1e-14", 1e-9, 4_929_273.909_939_801, 1e-8, 1e6),
+        ("10", "is=1e-14", 1e-12, 49_292_739.099_397_96, 1e-8, 1e7),
+        ("m=10", "is=1e-14", 1e-12, 49_292_739.099_397_96, 1e-8, 1e7),
         (
             "",
             "is=1e-14 isr=1e-10 nr=2",
             1e-12,
-            4.571927681e12,
-            9.999983e11,
-            3e-6,
+            4_929_273.963_963_118,
+            1e-8,
+            1e6,
         ),
         (
             "",
             "is=1e-100 isr=1e-10 nr=2",
             1e-12,
-            3.594221990e12,
-            9.999976e11,
-            4e-6,
+            4_292_112.411_704_708,
+            1e-8,
+            1e6,
         ),
         (
             "10",
-            "is=1e-100 isr=1e-10 nr=2 m=0",
+            "is=1e-100 isr=1e-10 nr=2",
             1e-12,
-            3.584462497e13,
-            9.999995e12,
-            3e-6,
+            42_921_124.117_047_08,
+            1e-8,
+            1e7,
         ),
         (
             "",
             "is=1e-14 ikf=1e-3",
             1e-12,
-            3.763125442e12,
-            9.999980e11,
-            4e-6,
+            4_487_798.553_258_083,
+            1e-6,
+            1e6,
         ),
     ];
-    for (instance, model, gmin, at_6, slope, tol) in cases {
+    for (instance, model, gmin, at_6, tol, slope) in cases {
         let label = format!("d1 {instance} ({model}) gmin={gmin:e}");
         let current = diode_current(SpiceDialect::BestAvailable, 6.0, instance, model, gmin);
         assert_rel_close(&format!("{label} at 6 V"), current, at_6, tol);
@@ -90,34 +91,31 @@ fn a_diode_stops_steepening_at_area_m_over_gmin_as_ltspice_does() {
             &format!("{label} slope"),
             (current - below) / 0.005,
             slope,
-            3e-6,
+            1e-6,
         );
     }
-    let at_6 = diode_current(SpiceDialect::BestAvailable, 6.0, "", "is=1e-14", 1e-12);
-    let zero_crossing = 6.0 - at_6 / 1e12;
-    assert!(
-        (zero_crossing - 1.428064730).abs() < 1e-5,
-        "the tangent crosses zero at {zero_crossing:.9} V, LTspice 1.428064730 V"
-    );
     // ngspice and Xyce run the exponential on: 3.8e19 A at 2 V, where the
-    // tangent gives 5.7e11 A.
+    // tangent gives 9.3e5 A.
     for dialect in [SpiceDialect::Ngspice, SpiceDialect::Xyce] {
         let current = diode_current(dialect, 2.0, "", "is=1e-14", 1e-12);
         assert!(current > 1e19, "{dialect:?}: {current:e}");
     }
 }
 
-/// Reverse breakdown runs on the same limit: BV=5, IBV=1e-10 has its knee
-/// at -6.2157 V and a slope of exactly 1e12 S past it. Below the knee the
-/// default dialect's breakdown sits 0.48 mV deeper than LTspice's (1.8 %
-/// of the current at -5.165 V), which carries to the 8.2e-5 at -12 V.
+/// QSPICE limits only forward bias: BV=5, IBV=1e-10 runs its breakdown
+/// exponential through -6 V, where LTspice 17.2.4 bends it onto a 1e12 S
+/// tangent at -6.2157 V.
 #[test]
-fn diode_breakdown_stops_steepening_at_area_m_over_gmin_as_ltspice_does() {
+fn diode_breakdown_runs_its_exponential_on_as_qspice_does() {
     let model = "is=1e-14 bv=5 ibv=1e-10";
-    let current = diode_current(SpiceDialect::BestAvailable, -12.0, "", model, 1e-12);
-    assert_rel_close("BV=5 at -12 V", current, -5.810160290e12, 1e-4);
-    let above = diode_current(SpiceDialect::BestAvailable, -11.995, "", model, 1e-12);
-    assert_rel_close("BV=5 slope", (above - current) / 0.005, 1e12, 1e-6);
+    for (bias, expected) in [
+        (-5.165, -5.895_638_933_626_009e-8),
+        (-5.5, -2.485_607_740_470_996e-2),
+        (-6.0, -6_178_245.836_750_507),
+    ] {
+        let current = diode_current(SpiceDialect::BestAvailable, bias, "", model, 1e-12);
+        assert_rel_close(&format!("BV=5 at {bias} V"), current, expected, 1e-9);
+    }
 }
 
 /// The current a bare NMOS draws into its bulk at `bias` volts, with drain,

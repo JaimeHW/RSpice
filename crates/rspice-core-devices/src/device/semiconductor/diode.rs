@@ -202,6 +202,10 @@ pub struct DiodeIndices {
 /// collocation samples without using its Newton-history state.  The optional
 /// breakdown voltage is the already temperature-adjusted, IBV-matched value,
 /// not the raw value authored on the model card.
+/// The conductance at which QSPICE runs a forward-biased diode onto its
+/// tangent, per unit of AREA*M (S).
+const QSPICE_DIODE_CONDUCTANCE_LIMIT: Value = 1.0e6;
+
 #[derive(Debug, Clone, Copy)]
 #[doc(hidden)]
 pub struct ResolvedDiodeJunction {
@@ -209,8 +213,9 @@ pub struct ResolvedDiodeJunction {
     emission_voltage: Value,
     breakdown: Option<(Value, Value)>,
     idealized: Option<IdealizedDiode>,
-    /// The default dialect's AREA*M/GMIN conductance limit; infinite in the
-    /// other dialects and for the native diode, which limits its whole law.
+    /// The default dialect's forward conductance limit, 1e6 S times AREA*M;
+    /// infinite in the other dialects and for the native diode, which limits
+    /// its whole law.
     conductance_limit: Value,
     /// LTspice's breakdown knee current (IBV scaled by AREA*M), which the
     /// default dialect follows; `None` is the ngspice and Xyce law.
@@ -256,10 +261,11 @@ impl ResolvedDiodeJunction {
     /// derivative.  The three regions are Xyce/ngspice's forward
     /// exponential, cubic reverse continuation, and avalanche breakdown. The
     /// default dialect sums LTspice's two exponentials at every bias instead
-    /// and runs them on their tangent past AREA*M/GMIN.
+    /// and runs them, forward biased, on their tangent past 1e6 S times
+    /// AREA*M, as QSPICE does.
     #[doc(hidden)]
     pub fn current_and_conductance(self, voltage: Value) -> (Value, Value) {
-        if self.conductance_limit.is_finite() {
+        if self.conductance_limit.is_finite() && voltage > 0.0 {
             return tangent_past_conductance_limit(
                 |v| self.unlimited_current_and_conductance(v),
                 voltage,
@@ -371,17 +377,30 @@ pub(crate) fn tangent_past_conductance_limit(
     vd: Value,
     limit: Value,
 ) -> (Value, Value) {
-    let at_bias = law(vd);
-    if !(at_bias.1 > limit && vd.is_finite()) {
-        return at_bias;
+    past_conductance_limit(&law, |v| law(v).1, vd, limit)
+}
+
+/// Run a junction law on a line of slope `limit` past the bias where
+/// `knee_conductance` reaches `limit`, as [`tangent_past_conductance_limit`]
+/// does with the law's own conductance. Below that knee the law is
+/// untouched.
+pub(crate) fn past_conductance_limit(
+    law: impl Fn(Value) -> (Value, Value),
+    knee_conductance: impl Fn(Value) -> Value,
+    vd: Value,
+    limit: Value,
+) -> (Value, Value) {
+    let at_knee_bias = knee_conductance(vd);
+    if !(at_knee_bias > limit && vd.is_finite()) {
+        return law(vd);
     }
     let log_limit = limit.ln();
-    let excess = |v: Value| law(v).1.ln() - log_limit;
+    let excess = |v: Value| knee_conductance(v).ln() - log_limit;
     // `under` keeps the conductance below the limit and `over` above it.
     let (mut under, mut over) = (0.0, vd);
-    let (mut h_under, mut h_over) = (excess(under), at_bias.1.ln() - log_limit);
+    let (mut h_under, mut h_over) = (excess(under), at_knee_bias.ln() - log_limit);
     if !(h_under < 0.0 && h_over > 0.0) {
-        return at_bias;
+        return law(vd);
     }
     let mut knee = under;
     let mut last_moved_over = None;
@@ -399,7 +418,7 @@ pub(crate) fn tangent_past_conductance_limit(
         }
         let h = excess(v);
         if h.is_nan() {
-            return at_bias;
+            return law(vd);
         }
         knee = v;
         if h.abs() <= 1e-13 {
@@ -584,8 +603,8 @@ pub struct Diode {
     /// scaling because dionoise.c rides flicker on `m·KF·|Id/m|^AF`.
     pub multiplicity: Value,
     /// Instance AREA. The junction currents carry it in their saturation
-    /// currents; the default dialect's conductance limit (AREA*M/GMIN)
-    /// needs it on its own.
+    /// currents; the default dialect's conductance limit (1e6 S times
+    /// AREA*M) needs it on its own.
     area: Value,
     /// Previous iteration voltage (for convergence check)
     prev_vd: Value,
@@ -985,8 +1004,8 @@ impl Diode {
     /// MOSFET/JFET/BJT `set_junction_gmin` convention).
     pub fn set_junction_gmin(&mut self, gmin: Value) {
         let gmin = if gmin.is_finite() { gmin.max(0.0) } else { 0.0 };
-        // The default dialect's conductance limit is AREA*M/GMIN, so the
-        // candidate current depends on GMIN there.
+        // GMIN rides beside every junction law, so the candidate current
+        // depends on it.
         if gmin.to_bits() != self.junction_gmin.to_bits() {
             self.candidate_eval_valid = false;
         }
@@ -1621,7 +1640,7 @@ impl Diode {
     /// diodes LTspice has: the IS exponential and the IBV breakdown
     /// exponential summed at every bias, with no IBV matching (see
     /// [`ResolvedDiodeJunction::current_and_conductance`]), NBV=1, the
-    /// AREA*M/GMIN conductance limit, the IKF knee on forward current
+    /// forward conductance limit, the IKF knee on forward current
     /// alone, an IKF however small, and TBV1 as a scale on BV.
     ///
     /// LTspice has no LEVEL=3 diode (26.1.1 rejects the card with "Invalid
@@ -2449,9 +2468,13 @@ impl Diode {
 
     fn current_and_conductance_with_gmin(&self, vd: Value, gmin: Value) -> (Value, Value) {
         let limit = self.junction_conductance_limit();
-        if limit.is_finite() {
-            let (current, conductance) =
-                tangent_past_conductance_limit(|v| self.junction_law_with_gmin(v, 0.0), vd, limit);
+        if limit.is_finite() && vd > 0.0 {
+            let (current, conductance) = past_conductance_limit(
+                |v| self.junction_law_with_gmin(v, 0.0),
+                |v| self.qspice_knee_conductance(v),
+                vd,
+                limit,
+            );
             return if gmin == 0.0 {
                 (current, conductance)
             } else {
@@ -2461,24 +2484,54 @@ impl Diode {
         self.junction_law_with_gmin(vd, gmin)
     }
 
-    /// LTspice's limit on its diode's conductance, which the default dialect
-    /// follows: LTspice 17.2.4 runs the whole junction law (the IS
-    /// exponential with its IKF knee plus the ISR recombination term, and
-    /// the breakdown exponential in reverse) until its conductance reaches
-    /// AREA*M/GMIN, and on its tangent from there. Bare-diode sweeps show a
-    /// slope of exactly 1e12 S at the default GMIN, 1e9 S at GMIN=1e-9 and
-    /// 1e13 S at AREA=10 or M=10. ngspice and Xyce run the exponential on,
-    /// and so does a LEVEL=3 diode, which LTspice does not have.
+    /// QSPICE's limit on a forward-biased diode's conductance, which the
+    /// default dialect follows: QSPICE runs the forward junction law (the IS
+    /// exponential with its IKF knee plus the ISR recombination term) until
+    /// its conductance reaches 1e6 S times AREA*M, and on its tangent from
+    /// there, whatever GMIN, IS, N or the temperature. Bare-diode sweeps to
+    /// 6 V rise at exactly 1e6 S, and at 1e7 S with AREA=10 or M=10. The
+    /// breakdown exponential in reverse runs on unlimited. LTspice 17.2.4
+    /// limits at AREA*M/GMIN in both directions instead; ngspice and Xyce
+    /// run the exponential on, and so does a LEVEL=3 diode, which neither
+    /// QSPICE nor LTspice has.
     fn junction_conductance_limit(&self) -> Value {
-        if !self.follows_ltspice_junction_law()
-            || self.idealized.is_some()
-            || self.junction_gmin.is_nan()
-            || self.junction_gmin <= 0.0
-        {
+        if !self.follows_ltspice_junction_law() || self.idealized.is_some() {
             return Value::INFINITY;
         }
-        let limit = self.area * self.multiplicity / self.junction_gmin;
+        let limit = QSPICE_DIODE_CONDUCTANCE_LIMIT * self.area * self.multiplicity;
         if limit > 0.0 { limit } else { Value::INFINITY }
+    }
+
+    /// The conductance whose reaching the limit sets QSPICE's knee: the
+    /// law's own, except that the IKF factor `sqrt(IKF/(IKF+I))` scales the
+    /// IS exponential's conductance without its own derivative. Past that
+    /// knee QSPICE's IS=1e-14, IKF=1e-3 diode rises at 1e6 S from 1.53807 V,
+    /// where the law's conductance is half that, and draws 4.48780e6 A at
+    /// 6 V, which the knee of the law's own conductance (1.574 V) puts 1e4 A
+    /// lower.
+    fn qspice_knee_conductance(&self, vd: Value) -> Value {
+        let [
+            (bottom_i, bottom_g),
+            (sidewall_i, sidewall_g),
+            (_, recombination_g),
+        ] = self.current_components_before_knees(vd, 0.0);
+        let knee = self.forward_knee_current;
+        let factor = if knee > 0.0 && bottom_i > 0.0 {
+            if bottom_i > knee {
+                let ratio = knee / bottom_i;
+                (ratio / (1.0 + ratio)).sqrt()
+            } else {
+                (1.0 + bottom_i / knee).sqrt().recip()
+            }
+        } else {
+            1.0
+        };
+        let (_, sidewall_g) = Self::apply_forward_knee(
+            sidewall_i,
+            sidewall_g,
+            self.sidewall_knee_current * self.sidewall_perimeter,
+        );
+        bottom_g * factor + recombination_g + sidewall_g
     }
 
     fn junction_law_with_gmin(&self, vd: Value, gmin: Value) -> (Value, Value) {
