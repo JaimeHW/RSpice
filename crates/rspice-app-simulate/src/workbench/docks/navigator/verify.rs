@@ -373,8 +373,18 @@ fn specifications_flow(label: &str, sheet: Option<&Sheet>) -> VerificationFlowPr
         flow.sentence = counts_line(sheet);
         return flow;
     }
-    let total = sheet.rows.len();
+    // A row with no limit is tracked, not judged: it neither passes nor
+    // fails, so it is no part of what passes.
     let counts = sheet.summary.counts;
+    let total = counts.judged();
+    if total == 0 {
+        return VerificationFlowPresentation::found(
+            label,
+            format!("{} tracked", counts.tracked),
+            counts_line(sheet),
+            FlowMark::Nothing,
+        );
+    }
     let result = if counts.fail + counts.error > 0 {
         format!("{} of {total} fail", counts.fail + counts.error)
     } else if counts.not_measured > 0 {
