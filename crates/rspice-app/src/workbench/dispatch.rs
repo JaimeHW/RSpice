@@ -70,13 +70,13 @@ use rspice_app_workbench::workbench::framework::feature::{Execute, held_back};
 use rspice_app_workbench::workbench::framework::host::{Host, InspectorScope};
 use rspice_app_workbench::workbench::framework::requests::{
     self, AddMeasurementToTest, AddToOutputs, ApplyPathVariables, ApplyWaveformDefaults,
-    ArmPartPlacement, CellHousekeeping, ClearSelectedModel, CloseForLiveMirror, ExportDataset,
-    FollowSchematicGrid, ImportVerilogAFiles, LocateModelFile, MarkFailureSites, OpenInDesign,
-    OpenInVerify, OpenPropertyEditor, OpenRunSetup, OpenStimulusDefinition, OpenTestAt,
-    PrintActiveView, ProjectFileAction, PromptAfterCommands, RevealExecutedDeck, RevealModel,
-    RunPlanAnyway, SaveTraceAsStimulus, SetFamilyFilter, SheetRequest, ShowOnSchematic,
-    ShowPlacedInstance, ShowProjectDeck, ShowSchematicAnnotations, ShowSweepOutput, ShowWaveforms,
-    StateFile, VoidVerilogAEvidence,
+    ArmPartPlacement, CellHousekeeping, ClearSelectedModel, CloseForLiveMirror, EditModel,
+    ExportDataset, FollowSchematicGrid, ImportVerilogAFiles, LocateModelFile, MarkFailureSites,
+    OpenInDesign, OpenInVerify, OpenPropertyEditor, OpenRunSetup, OpenStimulusDefinition,
+    OpenTestAt, PrintActiveView, ProjectFileAction, PromptAfterCommands, RevealExecutedDeck,
+    RevealModel, RunPlanAnyway, SaveTraceAsStimulus, SetFamilyFilter, SheetRequest,
+    ShowOnSchematic, ShowPlacedInstance, ShowProjectDeck, ShowSchematicAnnotations,
+    ShowSweepOutput, ShowWaveforms, StateFile, VoidVerilogAEvidence,
 };
 
 /// The run Sweep value asked for, started in the next frame's preparation:
@@ -763,6 +763,13 @@ impl RSpiceApp {
                     &library,
                     model,
                 );
+            },
+        );
+        requests::drain(
+            self,
+            |app| &mut app.state.workbench.outbox,
+            |app, EditModel { library, model }| {
+                ModelsFeature::edit_model(&mut features::cx(app), &library, model);
             },
         );
         requests::drain(

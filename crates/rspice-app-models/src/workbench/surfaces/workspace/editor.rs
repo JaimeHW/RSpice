@@ -341,11 +341,19 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, _catalog: &Catal
     let subcircuit = edit.subcircuit;
     let mut asked = None;
     let mut back = false;
+    let to_design = cx.state.workspace.back_to_design;
     PageBar::new()
         .compact()
         .report(said, problem)
         .show(ui, |ui| {
-            back = Button::new("Parts").show(ui).clicked();
+            back = if to_design {
+                Button::new("Back")
+                    .show(ui)
+                    .on_hover_text("Back to the design")
+                    .clicked()
+            } else {
+                Button::new("Parts").show(ui).clicked()
+            };
             crumb(ui, &name, &kind_line);
             bar_actions(
                 ui,
@@ -367,8 +375,9 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, _catalog: &Catal
                 },
             );
         });
-    // Escape turns back to the parts, once nothing else on the page holds
-    // the keyboard: a first Escape in the text leaves the text.
+    // Escape turns back to the parts, or to the design the model was opened
+    // from, once nothing else on the page holds the keyboard: a first Escape
+    // in the text leaves the text.
     let workspace = &cx.state.workspace;
     if workspace.switching.is_none()
         && workspace.creating.is_none()
@@ -500,6 +509,9 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, _catalog: &Catal
     let workspace = &mut cx.state.workspace;
     if back {
         workspace.show_parts();
+        if std::mem::take(&mut workspace.back_to_design) && !workspace.editor_shown {
+            cx.wb.activate(crate::workbench::state::Workspace::Design);
+        }
     }
     let Some(edit) = workspace.editing.as_mut() else {
         return;

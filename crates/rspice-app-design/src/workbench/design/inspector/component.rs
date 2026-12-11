@@ -271,6 +271,12 @@ pub(super) enum ComponentAction {
     Descend,
     ShowInNetlist,
     OpenModelSource(ComponentModelSourceTarget),
+    /// Edit the model the instance runs in the Models workspace's editor,
+    /// whose Back returns here.
+    EditModel {
+        library: String,
+        model: String,
+    },
 }
 
 /// The routes the design can take from one instance, for the title band's
@@ -329,13 +335,26 @@ pub(super) fn component_routes(
         routes.push(("Show in netlist".to_owned(), ComponentAction::ShowInNetlist));
     }
     if let Some(target) = model_source {
+        // A card a model file holds is edited in the Models workspace.
+        let edit = match &target {
+            ComponentModelSourceTarget::Catalog { library, model } => {
+                Some(ComponentAction::EditModel {
+                    library: library.clone(),
+                    model: model.clone(),
+                })
+            }
+            ComponentModelSourceTarget::VerilogA(_) => None,
+        };
         // A module's source is its cell view, which opens as a tab, so the
         // row says so in the canvas menu's words.
         let label = match &target {
-            ComponentModelSourceTarget::Catalog { .. } => "Open model source\u{2026}",
+            ComponentModelSourceTarget::Catalog { .. } => SHOW_IN_MODELS,
             ComponentModelSourceTarget::VerilogA(_) => "Open Verilog-A view",
         };
         routes.push((label.to_owned(), ComponentAction::OpenModelSource(target)));
+        if let Some(edit) = edit {
+            routes.push((EDIT_MODEL.to_owned(), edit));
+        }
     }
     routes
 }
@@ -396,6 +415,11 @@ fn take_component_action(
                         .open_workspace_view(reference);
                     cx.wb.activate(Workspace::Design);
                 }
+            }
+        }
+        ComponentAction::EditModel { library, model } => {
+            if commit_pending_inspector_edit(cx.model, cx.wb) {
+                cx.wb.outbox.push(EditModel { library, model });
             }
         }
     }
@@ -1389,6 +1413,12 @@ fn model_binding(
 
 /// What the button beside a model's name is called.
 pub const CHOOSE_MODEL: &str = "Choose model\u{2026}";
+
+/// What the route that shows a part's model on the Models page is called.
+pub const SHOW_IN_MODELS: &str = "Show in Models";
+
+/// What the route that edits a part's model is called.
+pub const EDIT_MODEL: &str = "Edit model\u{2026}";
 
 pub use rspice_schematic_editor::property_values::{CHOOSE_A_MODEL, STANDARD_SPICE_DEFAULTS};
 

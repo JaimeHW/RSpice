@@ -184,6 +184,23 @@ impl Catalog {
         self.parts.iter().find(|part| part.key == key)
     }
 
+    /// The part of the model file `library` that `model` names, in any
+    /// case: by its own name, or, for one size bin of a family, by the
+    /// family's.
+    pub fn part_named(&self, library: &str, model: &str) -> Option<&PartRow> {
+        let of_file = || {
+            self.parts
+                .iter()
+                .filter(move |part| part.library.as_deref() == Some(library))
+        };
+        of_file()
+            .find(|part| part.name.eq_ignore_ascii_case(model))
+            .or_else(|| {
+                let family = bin_base(model)?;
+                of_file().find(|part| part.name.eq_ignore_ascii_case(family))
+            })
+    }
+
     /// The parts `scope` holds.
     pub fn in_scope(&self, scope: SourceKey) -> impl Iterator<Item = &PartRow> + '_ {
         self.parts.iter().filter(move |part| match &scope {

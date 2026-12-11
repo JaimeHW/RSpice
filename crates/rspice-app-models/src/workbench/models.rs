@@ -86,10 +86,22 @@ impl ModelsFeature {
             .get_library(library)
             .is_some()
         {
-            workspace::reveal(&mut cx.state.workspace, library, &model);
+            workspace::reveal(&mut cx.state.workspace, cx.model, library, &model);
         }
         cx.state.selected_model = Some(model);
         cx.wb.activate(Workspace::Models);
+    }
+
+    /// Edit the model `model` of the model file `library`, as a part's Edit
+    /// model… asks: the editor's Back returns to the design.
+    pub fn edit_model(cx: &mut Cx<'_, ModelsFeature>, library: &str, model: String) {
+        if workspace::edit_from_design(&mut cx.state.workspace, cx.model, library, &model) {
+            cx.state.selected_model = Some(model);
+            cx.wb.activate(Workspace::Models);
+        } else {
+            cx.wb
+                .prompt(format!("No model file of the project holds {model} now."));
+        }
     }
 
     /// Leave no model selected, as a history step that took away the

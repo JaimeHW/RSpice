@@ -747,6 +747,20 @@ impl Request for RevealModel {
     const DRAIN: Drain = Drain::AfterContribution;
 }
 
+/// Edit the model `model` of `library` in the Models workspace's editor,
+/// whose Back returns to the Design workspace. Raised by the schematic's
+/// component inspector and canvas menu, and taken straight after the call
+/// that raised it.
+#[derive(Clone, Debug)]
+pub struct EditModel {
+    pub library: String,
+    pub model: String,
+}
+
+impl Request for EditModel {
+    const DRAIN: Drain = Drain::AfterContribution;
+}
+
 /// Leave no model selected in the Models workspace's catalog: a project
 /// design history step took away, or put back without it, the library the
 /// selected model was in. Raised by the step, and taken straight after the

@@ -62,6 +62,9 @@ pub struct ModelsWorkspace {
     pub editing: Option<ModelEdit>,
     /// The page shows the model being edited rather than the parts.
     pub editor_shown: bool,
+    /// The model being edited was opened from a part in the design, so the
+    /// editor's Back returns there rather than to the parts.
+    pub back_to_design: bool,
     /// What the save prompt goes on to once it is answered: asked for while
     /// the model being edited has changes not saved.
     pub switching: Option<Switch>,
@@ -130,11 +133,37 @@ pub(crate) fn edit_part_in_hand(workspace: &mut ModelsWorkspace, copy: bool) {
 }
 
 /// Show the part `model` of the model file `library` in hand, among the
-/// file's parts.
-pub(crate) fn reveal(workspace: &mut ModelsWorkspace, library: &str, model: &str) {
+/// file's parts: for one size bin of a family, the family.
+pub(crate) fn reveal(workspace: &mut ModelsWorkspace, model: &Model, library: &str, name: &str) {
+    let catalog = held_catalog(workspace, model);
     workspace.scope = SourceKey::File(library.to_owned());
-    workspace.selected = Some(format!("{library}\u{1f}{model}"));
+    workspace.selected = Some(
+        catalog
+            .part_named(library, name)
+            .map_or_else(|| format!("{library}\u{1f}{name}"), |part| part.key.clone()),
+    );
     workspace.editor_shown = false;
+    workspace.back_to_design = false;
+}
+
+/// Edit the part `name` of the model file `library`, as a part in the design
+/// asks, with the editor's Back returning to the design. False when no file
+/// of the project holds it.
+pub(crate) fn edit_from_design(
+    workspace: &mut ModelsWorkspace,
+    model: &Model,
+    library: &str,
+    name: &str,
+) -> bool {
+    let catalog = held_catalog(workspace, model);
+    let Some(part) = catalog.part_named(library, name) else {
+        return false;
+    };
+    workspace.scope = SourceKey::File(library.to_owned());
+    workspace.selected = Some(part.key.clone());
+    editor::open_part(workspace, &catalog, part, false);
+    workspace.back_to_design = true;
+    true
 }
 
 /// Keep the model being edited, while it has changes not saved, where the
@@ -186,6 +215,7 @@ pub(crate) fn show(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>) {
     let catalog = catalog_of(cx);
     let workspace = &mut cx.state.workspace;
     workspace.editor_shown &= workspace.editing.is_some();
+    workspace.back_to_design &= workspace.editor_shown || workspace.switching.is_some();
     if workspace.editor_shown {
         editor::show(ui, cx, &catalog);
     } else {
