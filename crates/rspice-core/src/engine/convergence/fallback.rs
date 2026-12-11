@@ -103,6 +103,48 @@ impl Engine {
         }
     }
 
+    /// Seed each VDMOS's private nodes from the terminals they hang from.
+    ///
+    /// The device stamps its own series drain, source and body-diode
+    /// resistors, so the linear presolve sees those nodes connected to
+    /// nothing and leaves them at 0 V while their terminals stand at the
+    /// supply. No current flows through a resistor before Newton has
+    /// evaluated the device once, so each such node starts at its terminal's
+    /// voltage. Left at 0 V, the drain-side node of a switch held off by a
+    /// gate `.IC` walked to a 50 V supply under the held Newton's bounded
+    /// steps and ran out of iterations on the way.
+    pub(in crate::engine::convergence) fn apply_vdmos_internal_initial_guess_correction(
+        guess: &mut [Value],
+        circuit: &CircuitData,
+    ) {
+        let voltage = |guess: &[Value], node: usize| {
+            if node > 0 {
+                guess.get(node - 1).copied().unwrap_or(0.0)
+            } else {
+                0.0
+            }
+        };
+        let set_voltage = |guess: &mut [Value], node: usize, terminal: usize| {
+            let value = voltage(guess, terminal);
+            if node > 0
+                && node != terminal
+                && value.is_finite()
+                && let Some(slot) = guess.get_mut(node - 1)
+            {
+                *slot = value;
+            }
+        };
+
+        for vdmos in &circuit.vdmoses.devices {
+            for node in [vdmos.drain_int, vdmos.drain_drift].into_iter().flatten() {
+                set_voltage(guess, node, vdmos.drain);
+            }
+            for node in [vdmos.source_int, vdmos.d1_prime].into_iter().flatten() {
+                set_voltage(guess, node, vdmos.source);
+            }
+        }
+    }
+
     pub(in crate::engine::convergence) fn prefer_lower_merit_scaled_seed(
         &self,
         circuit: &mut CircuitData,

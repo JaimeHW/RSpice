@@ -3125,7 +3125,7 @@ impl Engine {
     ) -> Result<TransientOperatingPointSolution, SimulationError> {
         let size = circuit.matrix_size();
         let mut current_seeded_inductors = false;
-        let linear_guess = match self.linear_presolve_for_guess_with_linear_stamp(
+        let mut linear_guess = match self.linear_presolve_for_guess_with_linear_stamp(
             circuit,
             matrix,
             |circuit, matrix, rhs| {
@@ -3162,6 +3162,7 @@ impl Engine {
             }
             None => vec![0.0; size],
         };
+        Self::apply_vdmos_internal_initial_guess_correction(&mut linear_guess, circuit);
         // Xyce's transient operating point starts its Newton solve from the
         // zero solution with the `.IC` values written in (N_ANP_Transient.C:
         // 917-931, N_IO_InitialConditions.C:249-253), as its DC operating

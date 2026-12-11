@@ -296,6 +296,68 @@ R2 n1 0 1k
 }
 
 #[test]
+fn without_uic_dot_ic_holds_a_vdmos_gate_off_under_a_high_drain_supply() {
+    // A gate-charge bench: the gate driven only by a current source and a
+    // clamp that the `.ic` holds 10 V reverse, the drain at 50 V through a
+    // load. The VDMOS's series drain resistor puts a private node behind the
+    // drain, which the bias solution must bring up to the supply with the
+    // gate held. QSPICE and ngspice-46 run the deck from V(g)=0; QSPICE puts
+    // the gate at 3.5325 V when the drain has fallen to half the supply and
+    // at 10 V after 22.077 nC (ngspice-46: 3.5282 V, 22.075 nC).
+    let deck = "\
+Gate charge n
+.model XFET530 VDMOS(Rg=3 Vto=3.2 Rd=40m Rs=25m Rb=50m Kp=8 Lambda=0.01 Cgdmax=1.1n Cgdmin=50p Cgs=700p Cjo=450p Is=10p Vds=100 Qg=26n)
+IG 0 g PULSE(0 1m 0 52n 52n 520u 1.04m)
+VDD vdd 0 DC 50
+RL vdd d 50
+DCL g gcl DCLAMP
+VCL gcl 0 DC 10
+.model DCLAMP D(IS=1e-14)
+.ic V(g)=0
+M1 d g 0 XFET530
+.tran 26n 52u
+.end
+";
+    let netlist = Netlist::parse(deck).expect("deck parses");
+    let result = Engine::new(SimulationConfig::default())
+        .run_tran(&netlist, 52e-6, 26e-9)
+        .expect("the IC-held gate-charge transient solves");
+    let gate = result.try_voltage_waveform_named("g").expect("g waveform");
+    let drain = result.try_voltage_waveform_named("d").expect("d waveform");
+    assert!(
+        gate[0].abs() <= 1e-9,
+        "the gate starts at its .ic, got {}",
+        gate[0]
+    );
+    assert!(
+        (drain[0] - 50.0).abs() <= 1e-3,
+        "the drain starts at the supply, got {}",
+        drain[0]
+    );
+    // Where `values` first crosses `level`, interpolated: (index, fraction).
+    let crossing = |values: &[f64], level: f64| {
+        let k = (1..values.len())
+            .find(|&k| (values[k - 1] - level) * (values[k] - level) <= 0.0)
+            .expect("the waveform crosses the level");
+        (k, (level - values[k - 1]) / (values[k] - values[k - 1]))
+    };
+    let (k, f) = crossing(drain, 25.0);
+    let plateau = gate[k - 1] + f * (gate[k] - gate[k - 1]);
+    assert!(
+        (plateau - 3.5325).abs() <= 0.03,
+        "the Miller plateau sits within 30 mV of QSPICE's 3.5325 V, got {plateau}"
+    );
+    let (k, f) = crossing(gate, 10.0 - 1e-3);
+    let time = result.time[k - 1] + f * (result.time[k] - result.time[k - 1]);
+    // The drive's charge: 1 mA after a 52 ns ramp.
+    let charge = 1e-3 * (time - 26e-9);
+    assert!(
+        (charge / 22.077e-9 - 1.0).abs() <= 0.01,
+        "the gate reaches 10 V within 1% of QSPICE's 22.077 nC, got {charge:e}"
+    );
+}
+
+#[test]
 fn uic_honors_inductor_ic_branch_current() {
     let deck = "\
 * inductor IC under uic
