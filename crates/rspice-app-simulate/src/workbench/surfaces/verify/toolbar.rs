@@ -690,7 +690,7 @@ fn check_menu(ui: &Ui, button: &egui::Response, rows: &[MenuRow<'_>]) -> Option<
 /// until an action is taken or the reader clicks elsewhere. Returns the
 /// index of the action taken.
 pub(super) fn action_menu(
-    ctx: &egui::Context,
+    ui: &Ui,
     id: egui::Id,
     position: egui::Pos2,
     open: bool,
@@ -698,11 +698,13 @@ pub(super) fn action_menu(
 ) -> Option<usize> {
     let height = OVERFLOW_ROW_H;
     let mut taken = None;
+    // Over the page it opens from, so a greyed row says why under the
+    // pointer.
     crate::ui::widgets::menu_popup_at(
         id,
-        ctx.clone(),
+        ui.ctx().clone(),
         egui::PopupAnchor::Position(position),
-        egui::LayerId::new(egui::Order::Foreground, id),
+        ui.layer_id(),
     )
     .open_memory(open.then_some(egui::SetOpenCommand::Bool(true)))
     .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)

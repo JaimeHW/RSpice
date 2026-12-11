@@ -257,15 +257,18 @@ fn a_row_menu_leads_to_where_the_check_is() {
             .iter()
             .position(|row| kind(&row.check))
             .expect("the fixture holds the kind");
-        menu_for(&checks.rows[index], index)
+        menu_for(&checks.rows[index], index, None)
     };
     let soa = labels(|check| matches!(check, Check::Soa(_)));
-    assert_eq!(soa[0], ("Show in schematic", Leave::Schematic("M1".into())));
+    assert_eq!(
+        soa[0],
+        ("Show in schematic", Leave::Schematic("M1".into()), None)
+    );
     assert_eq!(soa[1].0, "Open in Results");
     let assertion = labels(|check| matches!(check, Check::Assertion(_)));
-    assert_eq!(assertion[0], ("Show in deck", Leave::Deck));
+    assert_eq!(assertion[0], ("Show in deck", Leave::Deck, None));
     let record = labels(|check| matches!(check, Check::Hdl { .. }));
-    assert_eq!(record[0], ("Show in deck", Leave::Deck));
+    assert_eq!(record[0], ("Show in deck", Leave::Deck, None));
 
     show_in_deck(&mut harness.cx()).expect("the run is there to open");
     let request = harness

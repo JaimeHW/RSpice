@@ -152,14 +152,18 @@ pub(super) fn checks_view(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
     let mut leave = response
         .double_clicked
         .map(|cell| Leave::Results(order.rows[cell.row]));
+    // Show in deck is greyed, with the reason its press gives, while the
+    // deck the run executed cannot be opened.
+    let deck_refusal = show_in_deck_refusal(cx.model, cx.wb.messages());
     let menu = |row: usize| {
-        order
-            .rows
-            .get(row)
-            .map_or_else(Vec::new, |index| menu_for(&checks.rows[*index], *index))
+        order.rows.get(row).map_or_else(Vec::new, |index| {
+            menu_for(&checks.rows[*index], *index, deck_refusal.as_deref())
+        })
     };
-    if let Some((row, choice)) = row_menu(ui, "verify.checks", response.context_menu, menu) {
-        leave = menu(row).into_iter().nth(choice).map(|(_, leave)| leave);
+    if let Some((row, choice)) =
+        row_menu_refusing(ui, "verify.checks", response.context_menu, menu)
+    {
+        leave = menu(row).into_iter().nth(choice).map(|(_, leave, _)| leave);
     }
     if let Some(leave) = leave {
         let result = match leave {
@@ -576,13 +580,50 @@ fn row_cells(checks: &Checks, row: &CheckRow, several_points: bool) -> Vec<Cell>
 }
 
 /// What a row's context menu offers, in order: the place the check is, then
-/// its evidence in Results.
-fn menu_for(row: &CheckRow, index: usize) -> Vec<(&'static str, Leave)> {
+/// its evidence in Results. Show in deck is refused for `deck_refusal` while
+/// the deck the run executed cannot be opened.
+fn menu_for<'a>(
+    row: &CheckRow,
+    index: usize,
+    deck_refusal: Option<&'a str>,
+) -> Vec<(&'static str, Leave, Option<&'a str>)> {
     let place = match &row.check {
-        Check::Soa(soa) => ("Show in schematic", Leave::Schematic(soa.device.clone())),
-        Check::Assertion(_) | Check::Hdl { .. } | Check::Finish(_) => ("Show in deck", Leave::Deck),
+        Check::Soa(soa) => (
+            "Show in schematic",
+            Leave::Schematic(soa.device.clone()),
+            None,
+        ),
+        Check::Assertion(_) | Check::Hdl { .. } | Check::Finish(_) => {
+            ("Show in deck", Leave::Deck, deck_refusal)
+        }
     };
-    vec![place, ("Open in Results", Leave::Results(index))]
+    vec![place, ("Open in Results", Leave::Results(index), None)]
+}
+
+/// Why Show in deck cannot open the deck the run executed, in the words its
+/// press says it in: there is no run, or the run's deck is no longer kept.
+fn show_in_deck_refusal(
+    model: &crate::workbench::app_state::Model,
+    messages: crate::workbench::localization::MessageCatalog,
+) -> Option<String> {
+    let Some(run) = verification_run(model) else {
+        return Some("There is no run to read.".to_owned());
+    };
+    let kept = model
+        .simulation
+        .retained
+        .executed_decks
+        .get(run.id)
+        .is_some_and(|deck| deck.point(0).is_some());
+    (!kept).then(|| {
+        messages.format(
+            crate::workbench::localization::MessageId::NetlistRunSourceUnavailable,
+            &[
+                ("id", &run.id.to_string()),
+                ("reason", crate::state::absent_deck_reason()),
+            ],
+        )
+    })
 }
 
 /// The context menu of a table row: opened at the place the reader asked for
@@ -593,6 +634,22 @@ pub(super) fn row_menu<T>(
     table: &str,
     request: Option<ContextRequest>,
     items: impl FnOnce(usize) -> Vec<(&'static str, T)>,
+) -> Option<(usize, usize)> {
+    row_menu_refusing(ui, table, request, |row| {
+        items(row)
+            .into_iter()
+            .map(|(label, item)| (label, item, None))
+            .collect()
+    })
+}
+
+/// [`row_menu`], each item greyed while it carries the reason it is refused
+/// for, which shows under the pointer.
+pub(super) fn row_menu_refusing<'a, T>(
+    ui: &Ui,
+    table: &str,
+    request: Option<ContextRequest>,
+    items: impl FnOnce(usize) -> Vec<(&'static str, T, Option<&'a str>)>,
 ) -> Option<(usize, usize)> {
     let id = ui.id().with((table, "row menu"));
     let at = id.with("at");
@@ -609,9 +666,14 @@ pub(super) fn row_menu<T>(
     }
     let actions = items(row)
         .into_iter()
-        .map(|(label, _)| ToolbarAction::new(label))
+        .map(|(label, _, refusal)| match refusal {
+            Some(reason) => ToolbarAction::new(label)
+                .enabled(false)
+                .disabled_reason(reason),
+            None => ToolbarAction::new(label),
+        })
         .collect::<Vec<_>>();
-    action_menu(ui.ctx(), id, position, request.is_some(), &actions).map(|choice| (row, choice))
+    action_menu(ui, id, position, request.is_some(), &actions).map(|choice| (row, choice))
 }
 
 /// Open the deck the run executed, at the source the engine read.
