@@ -180,6 +180,51 @@ pub fn compact_mono_input_with_unit(
     unit_well(ui, label, value, "", width, unit, true)
 }
 
+/// The line under a compact field that refused what was typed, in a popover
+/// or a table-like section rather than a form's rows: the problem's mark,
+/// then `reason`, from `left`, the field's left edge, to the room's right
+/// edge less `right_inset`, in the problem's colour at the small size. A
+/// reason longer than that wraps under itself, so all of it is read. The
+/// field itself is ringed in the same colour by its owner.
+pub fn compact_field_refusal(ui: &mut Ui, left: f32, right_inset: f32, reason: &str) {
+    use super::{PROBLEM_MARK_ADVANCE, PROBLEM_MARK_SIDE, Problem, paint_problem_mark};
+    let t = Tokens::get(ui.ctx());
+    let font = theme::sans(tokens::FS_0, FontWeight::Regular);
+    let room = ui.available_rect_before_wrap();
+    let wrap = (room.right() - right_inset - left - PROBLEM_MARK_ADVANCE).max(1.0);
+    let galley = ui
+        .painter()
+        .layout(reason.to_owned(), font.clone(), t.color.err, wrap);
+    let one_line = ui
+        .painter()
+        .layout_no_wrap("Ag".to_owned(), font, t.color.err)
+        .size()
+        .y;
+    // As much air over the words as under them, the air of a compact row.
+    let lead = tokens::FORM_ROW_GAP;
+    let (rect, response) = ui.allocate_exact_size(
+        vec2(room.width(), galley.size().y + 2.0 * lead),
+        egui::Sense::hover(),
+    );
+    let top = rect.top() + lead;
+    let mark = egui::Rect::from_center_size(
+        egui::pos2(left + PROBLEM_MARK_SIDE * 0.5, top + one_line * 0.5),
+        vec2(PROBLEM_MARK_SIDE, PROBLEM_MARK_SIDE),
+    );
+    paint_problem_mark(ui.painter(), mark, Problem::Failure);
+    ui.painter().galley(
+        egui::pos2(left + PROBLEM_MARK_ADVANCE, top),
+        galley,
+        t.color.err,
+    );
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, reason));
+    ui.ctx().accesskit_node_builder(response.id, |node| {
+        node.set_role(egui::accesskit::Role::Status);
+        node.set_label(reason);
+        node.set_live(egui::accesskit::Live::Polite);
+    });
+}
+
 /// A mono well `width` wide with `unit` inside its trailing edge, at the
 /// control height, or at a compact button's with its value centred; `hint`
 /// stands in for an empty value where there is one.

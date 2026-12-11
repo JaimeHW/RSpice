@@ -1214,6 +1214,7 @@ pub struct DataTable<'a> {
     editor: Option<CellEditor<'a>>,
     /// What the open cell's field shows faint while it is empty.
     editing_hint: Option<&'a str>,
+    editor_refusal: Option<&'a str>,
     state: Option<&'a mut TableState>,
     keys: Option<&'a [RowKey]>,
     frozen: usize,
@@ -1674,6 +1675,7 @@ impl<'a> DataTable<'a> {
             panel: PanelFit::Free,
             editor: None,
             editing_hint: None,
+            editor_refusal: None,
             state: None,
             keys: None,
             frozen: 0,
@@ -1791,6 +1793,17 @@ impl<'a> DataTable<'a> {
     /// the cell takes when nothing is typed, such as an inherited one.
     pub fn editing_hint(mut self, hint: &'a str) -> Self {
         self.editing_hint = Some(hint).filter(|hint| !hint.is_empty());
+        self
+    }
+
+    /// Why the text in the open cell was refused, when it was: the field
+    /// stays open with the text, as wide as the text and ringed in the
+    /// error's colour, and the problem mark and the sentence follow it on
+    /// the row's line to the table's right edge, in place of the row's later
+    /// cells. A sentence that does not fit is cut, and its hover says it
+    /// whole. The page passes it only while the text is the one refused.
+    pub fn editor_refusal(mut self, refusal: Option<&'a str>) -> Self {
+        self.editor_refusal = refusal.filter(|refusal| !refusal.is_empty());
         self
     }
 

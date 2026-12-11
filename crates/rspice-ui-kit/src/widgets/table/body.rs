@@ -193,6 +193,14 @@ const LEAD_MARK_RADIUS: f32 = 8.0;
 /// Side of a cell's icon, and the gap between it and the words.
 const LEAD_ICON_SIDE: f32 = 14.0;
 const LEAD_ICON_GAP: f32 = 6.0;
+
+/// What a refused text's field holds beyond its words: the field's own
+/// margins and room for the caret after the last letter.
+const REFUSED_FIELD_SLACK: f32 = 22.0;
+
+/// The narrowest a refused text's field becomes, so a short or empty text
+/// still has a field to type in.
+const REFUSED_FIELD_MIN: f32 = 56.0;
 /// The unsaved dot after a cell's words: the document tab's, its gap from
 /// the words, and the room the two take.
 const UNSAVED_RADIUS: f32 = 3.0;
@@ -367,12 +375,14 @@ fn drag_chip(ui: &Ui, cells: &[Cell]) {
 }
 
 /// Where a row's note stands: the noted cell, where its words were painted,
-/// and whether its column is the table's last.
+/// and whether its column is the table's last. For an open cell whose text
+/// was refused, `words` is its field, which the ring follows exactly.
 #[derive(Clone, Copy)]
 struct Noted {
     cell: Rect,
     words: Rect,
     last: bool,
+    field: bool,
 }
 
 impl DataTable<'_> {
@@ -387,11 +397,20 @@ impl DataTable<'_> {
         let t = Tokens::get(ui.ctx());
         let side = crate::widgets::PROBLEM_MARK_SIDE;
         let advance = crate::widgets::PROBLEM_MARK_ADVANCE;
-        let Noted { cell, words, last } = noted;
-        let ring = Rect::from_min_max(
-            pos2(words.left() - CELL_PAD * 0.5, cell.top() + 3.0),
-            pos2(words.right() + CELL_PAD * 0.5, cell.bottom() - 3.0),
-        );
+        let Noted {
+            cell,
+            words,
+            last,
+            field,
+        } = noted;
+        let ring = if field {
+            words
+        } else {
+            Rect::from_min_max(
+                pos2(words.left() - CELL_PAD * 0.5, cell.top() + 3.0),
+                pos2(words.right() + CELL_PAD * 0.5, cell.bottom() - 3.0),
+            )
+        };
         ui.painter().rect_stroke(
             ring,
             t.radius,
@@ -616,11 +635,20 @@ impl DataTable<'_> {
         let y = rect.y_range();
         // The row's note, if it has one: the column it is about, by the
         // page's order, and the sentence; and where that cell's words stand.
-        let note = self
-            .notes
-            .iter()
-            .find(|(row, _, _)| *row == index)
-            .map(|(_, column, sentence)| (*column, sentence.as_str()));
+        // An open cell whose text was refused carries the row's note in
+        // place of any other: about its own column, and running over the
+        // row's later cells, which wait until the field closes.
+        let refused = editor
+            .as_deref()
+            .zip(self.editor_refusal)
+            .map(|(open, refusal)| (self.page_column(open.column), refusal));
+        let note = refused.or_else(|| {
+            self.notes
+                .iter()
+                .find(|(row, _, _)| *row == index)
+                .map(|(_, column, sentence)| (*column, sentence.as_str()))
+        });
+        let refused_column = refused.and(editor.as_deref().map(|open| open.column));
         let mut noted: Option<Noted> = None;
         // The marks that join the row to the rows beside it, drawn after its
         // rule: each with its room and the cell's clip.
@@ -644,6 +672,9 @@ impl DataTable<'_> {
             else {
                 continue;
             };
+            if refused_column.is_some_and(|open| column_index > open) {
+                continue;
+            }
             let (cell_rect, region) = view.cell(geometry, column_index, y);
             let clip = region.intersect(ui.clip_rect());
             if let Some(wash) = cell.wash {
@@ -757,9 +788,35 @@ impl DataTable<'_> {
                     Some(lead) => format!("{lead} {}", column.head),
                     None => column.head.clone(),
                 };
+                // A refused text keeps its field, as wide as the text, and
+                // the note takes the room after it.
+                let field = match refused {
+                    Some(_) => {
+                        let font = theme::mono(tokens::FS_0, FontWeight::Regular);
+                        let text = ui
+                            .painter()
+                            .layout_no_wrap(open.text.clone(), font, t.color.text)
+                            .size()
+                            .x;
+                        let width = (text + REFUSED_FIELD_SLACK).clamp(
+                            REFUSED_FIELD_MIN.min(after_lead.width()),
+                            after_lead.width(),
+                        );
+                        after_lead.with_max_x(after_lead.min.x + width)
+                    }
+                    None => after_lead,
+                };
                 let (outcome, onward) =
-                    self.edit_cell(ui, (index, &name), column, after_lead, clip, open);
-                open_field = Some(after_lead.intersect(clip));
+                    self.edit_cell(ui, (index, &name), column, field, clip, open);
+                open_field = Some(field.intersect(clip));
+                if refused.is_some() {
+                    noted = Some(Noted {
+                        cell: cell_rect,
+                        words: field.shrink(1.0),
+                        last: true,
+                        field: true,
+                    });
+                }
                 answered.edited = outcome;
                 match onward.map(|onward| (onward, next_editable(cells, column_index, onward))) {
                     Some((_, Some(next))) => answered.edit = Some(next),
@@ -875,6 +932,7 @@ impl DataTable<'_> {
                     cell: cell_rect,
                     words: words.landed,
                     last: column_index + 1 == self.columns.len(),
+                    field: false,
                 });
             }
             if let Some(meter) = cell.meter.filter(|_| painted.is_some()) {
@@ -998,7 +1056,8 @@ impl DataTable<'_> {
             );
         }
         // A cell open for entry, or with no words, has its field or nothing
-        // to follow: its note waits until it shows its words again.
+        // to follow: its note waits until it shows its words again, unless
+        // the note is why the field's own text was refused.
         if let (Some((_, sentence)), Some(noted)) = (note, noted) {
             self.paint_note(ui, index, rect, noted, sentence);
         }
