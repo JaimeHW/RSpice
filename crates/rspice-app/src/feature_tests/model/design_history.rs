@@ -832,6 +832,7 @@ fn owned_model_definition(vth0: f64) -> ProjectModelDefinition {
             ("vth0".to_owned(), vth0),
         ]),
         string_parameters: std::collections::BTreeMap::new(),
+        source_text: None,
     }
 }
 

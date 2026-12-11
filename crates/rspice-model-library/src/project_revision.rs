@@ -59,8 +59,15 @@ struct EffectiveParameters {
 }
 
 impl ProjectModelRevisionDefinition {
+    /// The revision of `base` that `metadata` describes. A card typed by
+    /// the engineer is written as typed: `base` read back from a library
+    /// takes the typed card its metadata keeps.
     #[must_use]
-    pub fn new(base: ProjectModelDefinition, metadata: ModelDefinitionMetadata) -> Self {
+    pub fn new(mut base: ProjectModelDefinition, mut metadata: ModelDefinitionMetadata) -> Self {
+        if base.source_text.is_none() {
+            base.source_text.clone_from(&metadata.source_text);
+        }
+        metadata.source_text.clone_from(&base.source_text);
         let source_identity = metadata.source_identity.clone();
         Self {
             base,
@@ -212,6 +219,7 @@ impl ProjectModelRevisionDefinition {
                     description: String::new(),
                     numeric_parameters: section.parameters.numeric.clone(),
                     string_parameters: section.parameters.strings.clone(),
+                    source_text: None,
                 }
                 .canonical_source()
                 .map_err(ProjectModelRevisionError::BaseDefinition)?
@@ -501,6 +509,7 @@ impl ProjectModelRevisionDefinition {
                 description: String::new(),
                 numeric_parameters: section.parameters.numeric.clone(),
                 string_parameters: section.parameters.strings.clone(),
+                source_text: None,
             };
             source.push_str(
                 &definition
@@ -822,6 +831,7 @@ mod tests {
                 ("vth0".to_owned(), 0.45),
             ]),
             string_parameters: BTreeMap::from([("mode".to_owned(), "physical".to_owned())]),
+            source_text: None,
         };
         let source = source_identity();
         let metadata = ModelDefinitionMetadata {
@@ -850,6 +860,7 @@ mod tests {
             ],
             statistics: StatisticalDefinition::default(),
             temperature_laws: Vec::new(),
+            source_text: None,
         };
         let mut revision = ProjectModelRevisionDefinition::new(base, metadata);
         let digest = revision
@@ -1024,6 +1035,7 @@ mod tests {
             description: "Project-owned diode".to_owned(),
             numeric_parameters: BTreeMap::from([("is".to_owned(), 1.0e-14)]),
             string_parameters: BTreeMap::new(),
+            source_text: None,
         };
         let metadata = ModelDefinitionMetadata {
             schema_version: MODEL_DEFINITION_METADATA_SCHEMA_VERSION,
@@ -1032,6 +1044,7 @@ mod tests {
             sections: Vec::new(),
             statistics: StatisticalDefinition::default(),
             temperature_laws: Vec::new(),
+            source_text: None,
         };
         let source_id = ModelSourceId::new();
         let revision = ProjectModelRevisionDefinition::new(base, metadata)

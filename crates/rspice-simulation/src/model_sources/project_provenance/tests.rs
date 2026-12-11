@@ -77,6 +77,7 @@ fn prepared_model_receipt_definition() -> rspice_model_library::ProjectModelDefi
             ("vth0".to_owned(), 0.48),
         ]),
         string_parameters: std::collections::BTreeMap::new(),
+        source_text: None,
     }
 }
 

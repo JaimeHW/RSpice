@@ -23,6 +23,11 @@ pub struct ProjectModelDefinition {
     pub description: String,
     pub numeric_parameters: BTreeMap<String, f64>,
     pub string_parameters: BTreeMap<String, String>,
+    /// The card as the engineer typed it. When given, it is the card's
+    /// source, written as typed, once it reads back as exactly this
+    /// definition; else the card is rendered from the parameters. Its
+    /// revision keeps it in the model's metadata.
+    pub source_text: Option<String>,
 }
 
 impl ProjectModelDefinition {
@@ -99,6 +104,9 @@ impl ProjectModelDefinition {
                 .then_with(|| left.name.cmp(&right.name))
         });
         metadata.parameters = parameters;
+        // The card is written as this definition is typed, or rendered when
+        // it is not: never as an earlier revision was typed.
+        metadata.source_text.clone_from(&self.source_text);
         metadata
             .validate()
             .map_err(|error| format!("Project model metadata is invalid: {error}"))?;
@@ -132,6 +140,7 @@ impl ProjectModelDefinition {
                 .iter()
                 .map(|(name, value)| (name.clone(), value.clone()))
                 .collect(),
+            source_text: None,
         }
     }
 
@@ -229,6 +238,12 @@ impl ProjectModelDefinition {
             source.push_str(line);
             source.push('\n');
         }
+        if let Some(typed) = self.source_text.as_deref() {
+            self.reads_back_as_typed(typed)?;
+            source.push_str(typed.trim());
+            source.push('\n');
+            return Ok(source);
+        }
         source.push_str(".model ");
         source.push_str(&self.name);
         source.push(' ');
@@ -258,6 +273,43 @@ impl ProjectModelDefinition {
         }
         source.push_str(" )\n");
         Ok(source)
+    }
+}
+
+impl ProjectModelDefinition {
+    /// Refuse a typed card that does not read back as exactly this
+    /// definition: one top-level `.model` card of its name and type, with its
+    /// parameters and their values, to the bit.
+    fn reads_back_as_typed(&self, typed: &str) -> Result<(), String> {
+        let parsed = rspice_core_netlist::library::LibParser::new("/").parse_string(typed);
+        if let Some(error) = parsed.errors.first() {
+            return Err(format!("The typed card does not read: {error}"));
+        }
+        let [card] = parsed.top_level_models.as_slice() else {
+            return Err("The typed card must be one model card and nothing else".to_owned());
+        };
+        if parsed.model_count() != 1 || parsed.subcircuit_count() != 0 {
+            return Err("The typed card must be one model card and nothing else".to_owned());
+        }
+        let same_type = rspice_core_netlist::library::ModelType::from_spice_type(&self.spice_type)
+            == card.model_type;
+        let same_numbers = card.parameters.len() == self.numeric_parameters.len()
+            && self.numeric_parameters.iter().all(|(name, value)| {
+                card.parameters
+                    .get(&name.to_ascii_lowercase())
+                    .is_some_and(|typed| typed.to_bits() == value.to_bits())
+            });
+        let same_words = card.string_params.len() == self.string_parameters.len()
+            && self.string_parameters.iter().all(|(name, value)| {
+                card.string_params.get(&name.to_ascii_lowercase()) == Some(value)
+            });
+        if card.name != self.name || !same_type || !same_numbers || !same_words {
+            return Err(format!(
+                "The typed card does not read back as model '{}'",
+                self.name
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -298,6 +350,7 @@ mod tests {
                 description: String::new(),
                 numeric_parameters: BTreeMap::from([("vth0".to_owned(), value)]),
                 string_parameters: BTreeMap::new(),
+                source_text: None,
             };
             assert!(
                 definition
@@ -319,6 +372,7 @@ mod tests {
                 ("level".to_owned(), 1.0),
             ]),
             string_parameters: BTreeMap::from([("version_tag".to_owned(), "r1".to_owned())]),
+            source_text: None,
         };
         assert_eq!(
             definition.canonical_source().expect("valid source"),

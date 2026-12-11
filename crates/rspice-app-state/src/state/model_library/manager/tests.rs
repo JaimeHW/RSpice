@@ -1380,6 +1380,7 @@ fn project_definition(vth0: f64, tag: &str) -> ProjectModelDefinition {
         description: "Project-owned regression model".to_owned(),
         numeric_parameters: BTreeMap::from([("level".to_owned(), 1.0), ("vth0".to_owned(), vth0)]),
         string_parameters: BTreeMap::from([("revision_tag".to_owned(), tag.to_owned())]),
+        source_text: None,
     }
 }
 

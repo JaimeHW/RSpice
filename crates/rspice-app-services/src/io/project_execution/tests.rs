@@ -309,6 +309,7 @@ fn project_owned_model_round_trip_preserves_authority_bytes_and_revision() {
             "revision_tag".to_owned(),
             "r1".to_owned(),
         )]),
+        source_text: None,
     };
     let mut manager = ModelLibraryManager::new();
     let committed = manager
@@ -449,6 +450,7 @@ fn project_model_identity_is_bound_to_its_member_digest_and_independent_revision
             ("kp".to_owned(), 0.001),
         ]),
         string_parameters: std::collections::BTreeMap::new(),
+        source_text: None,
     };
     let mut manager = ModelLibraryManager::new();
     let base = manager

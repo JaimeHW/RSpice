@@ -178,6 +178,7 @@ fn sectioned(sections: &[&str]) -> crate::state::model_library::ModelDefinitionM
             .collect(),
         statistics: Default::default(),
         temperature_laws: Vec::new(),
+        source_text: None,
     }
 }
 

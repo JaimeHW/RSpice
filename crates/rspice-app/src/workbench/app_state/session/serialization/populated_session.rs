@@ -80,6 +80,7 @@ pub(super) fn populated_session() -> AppState {
                 description: "Project model".to_owned(),
                 numeric_parameters: std::collections::BTreeMap::new(),
                 string_parameters: std::collections::BTreeMap::new(),
+                source_text: None,
             },
         )
         .expect("a project model is created");

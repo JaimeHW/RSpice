@@ -523,6 +523,7 @@ impl Drawing {
                 .map(|(parameter, value)| ((*parameter).to_owned(), *value))
                 .collect(),
             string_parameters: Default::default(),
+            source_text: None,
         };
         let model = &mut self.state.model;
         model

@@ -1042,6 +1042,7 @@ mod tests {
                         ("kp".to_owned(), 1.25e-3),
                     ]),
                     string_parameters: std::collections::BTreeMap::new(),
+                    source_text: None,
                 },
             )
             .expect("a project model is written");

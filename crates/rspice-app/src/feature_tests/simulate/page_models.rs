@@ -175,6 +175,7 @@ fn the_projects_own_models_are_not_removed_from_the_list() {
                 description: "Pad diode".to_owned(),
                 numeric_parameters: BTreeMap::from([("is".to_owned(), 1e-15)]),
                 string_parameters: BTreeMap::new(),
+                source_text: None,
             },
         )
         .expect("the definition is written")
@@ -354,6 +355,7 @@ fn a_library_held_without_a_file_reads_by_its_name() {
                 description: "Pad diode".to_owned(),
                 numeric_parameters: BTreeMap::from([("is".to_owned(), 1e-15)]),
                 string_parameters: BTreeMap::new(),
+                source_text: None,
             },
         )
         .expect("the definition is written")

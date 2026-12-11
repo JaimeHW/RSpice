@@ -653,6 +653,7 @@ fn a_definition_written_in_models_is_listed_and_runs() {
                 description: "One diode".to_owned(),
                 numeric_parameters: BTreeMap::from([("is".to_owned(), 1e-14)]),
                 string_parameters: BTreeMap::new(),
+                source_text: None,
             },
         )
         .expect("the definition is written")

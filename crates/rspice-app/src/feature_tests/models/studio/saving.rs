@@ -1,7 +1,7 @@
 //! Save in the model editor writes the model into the project's own models
 //! through the project's history: Undo takes the save back, a run reads the
-//! model saved, and it is there when the project is opened again. Discard
-//! puts the text back as it was saved.
+//! model saved, and it is there when the project is opened again, written as
+//! it was typed. Discard puts the text back as it was saved.
 
 #![cfg(not(target_arch = "wasm32"))]
 
@@ -250,5 +250,58 @@ fn a_copy_edited_in_this_project_is_saved_there_and_discard_reverts_it() {
         edit.text.to_string().contains("0.55"),
         "and put back the text as saved: {}",
         edit.text
+    );
+}
+
+/// Save writes the card as it was typed: its names, their order and its
+/// numbers in the forms typed, never as a store renders a number. The
+/// project opened again shows it so on the Text tab, and the netlist it
+/// exports reads it so.
+#[test]
+fn a_saved_card_keeps_the_forms_it_was_typed_in() {
+    let folder = Folder::new();
+    let mut app = RSpiceApp::test_instance();
+    app.state.open_project_session();
+    app.state.model.model_library_manager.clear();
+    open_new_card(&mut app.state.models.workspace, "dtyped", "D");
+    app.state
+        .models
+        .workspace
+        .editing
+        .as_mut()
+        .expect("the new card is open")
+        .text = TextSnapshot::from(".model dtyped D(is=10f cjo=2e-14 n=1.05)".to_owned());
+    let mut studio = ModelsStudio::open(app);
+    studio.click(|label| label == "Save");
+    bind_diode(&mut studio.app.state, "dtyped");
+    let path = folder.0.join("typed.rspiceproj");
+    assert!(studio.app.state.save_project_to_path(&path));
+
+    let mut opened = RSpiceApp::test_instance();
+    assert!(opened.state.load_project_from_path(&path));
+    let mut studio = ModelsStudio::open(opened);
+    studio.click(|label| label.starts_with("Name: dtyped,"));
+    studio.click(|label| label == "Text");
+    let shown = studio
+        .painted
+        .iter()
+        .map(|(text, _)| text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        shown.contains(".model dtyped D(is=10f cjo=2e-14 n=1.05)"),
+        "the Text tab shows the card as it was typed: {shown}"
+    );
+
+    let deck = folder.0.join("export").join("typed.spice");
+    crate::feature_tests::code::netlist_export::export_spice(&mut studio.app, &deck);
+    let exported = std::fs::read_dir(deck.parent().expect("the export's folder"))
+        .expect("the export's folder lists")
+        .filter_map(|entry| std::fs::read_to_string(entry.ok()?.path()).ok())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        exported.contains("cjo=2e-14"),
+        "the exported netlist reads the card as it was typed: {exported}"
     );
 }

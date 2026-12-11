@@ -143,6 +143,7 @@ fn definition(value: f64) -> ProjectModelRevisionDefinition {
         description: String::new(),
         numeric_parameters: BTreeMap::from([("vth0".to_owned(), value)]),
         string_parameters: BTreeMap::new(),
+        source_text: None,
     };
     let metadata = base.reconcile_metadata(None).unwrap();
     ProjectModelRevisionDefinition::new(base, metadata)

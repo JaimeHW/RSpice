@@ -159,6 +159,7 @@ fn project_owned_library(index: usize) -> ModelLibrary {
         .into_iter()
         .collect(),
         string_parameters: std::collections::BTreeMap::new(),
+        source_text: None,
     };
     manager
         .create_project_model(&name, &seed)

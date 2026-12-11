@@ -347,6 +347,11 @@ pub struct ModelDefinitionMetadata {
     pub sections: Vec<ModelSectionDefinition>,
     pub statistics: StatisticalDefinition,
     pub temperature_laws: Vec<TemperatureLawDefinition>,
+    /// The base card as the engineer typed it, which its source is written
+    /// as: its names, their order and its numbers as typed. None for a card
+    /// rendered from its parameters.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_text: Option<String>,
 }
 
 impl Default for ModelDefinitionMetadata {
@@ -358,6 +363,7 @@ impl Default for ModelDefinitionMetadata {
             sections: Vec::new(),
             statistics: StatisticalDefinition::default(),
             temperature_laws: Vec::new(),
+            source_text: None,
         }
     }
 }
@@ -1608,6 +1614,7 @@ mod tests {
                     description: "Qualified threshold interpolation".to_owned(),
                 },
             ],
+            source_text: None,
         }
     }
 

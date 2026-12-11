@@ -70,7 +70,7 @@ pub fn save_edit(
 }
 
 /// What `text`, one `.model` card, defines, as the project's own models
-/// keep it.
+/// keep it: the card as it is typed, its names and numbers as written.
 fn definition_of(text: &str) -> Result<ProjectModelDefinition, String> {
     let parsed = rspice_core::library::LibParser::new(std::path::PathBuf::new()).parse_string(text);
     if let Some(error) = parsed.errors.first() {
@@ -86,7 +86,8 @@ fn definition_of(text: &str) -> Result<ProjectModelDefinition, String> {
         return Err("The text must be one model card and nothing else.".to_owned());
     };
     let device = DeviceModel::from_parsed(card, Path::new("model.lib"), None);
-    let definition = ProjectModelDefinition::from_device_model(&device);
+    let mut definition = ProjectModelDefinition::from_device_model(&device);
+    definition.source_text = super::card::part_text(text, &card.name, false).map(|card| card.text);
     definition.validate()?;
     Ok(definition)
 }
@@ -192,8 +193,8 @@ impl Target {
 }
 
 /// The edit as the save left it: the model's own now, under the library and
-/// name it was saved as. Its text stays as the engineer wrote it; the
-/// project keeps the card it defines.
+/// name it was saved as. Its text stays as the engineer wrote it, and the
+/// project keeps the card as written.
 fn saved(edit: &mut ModelEdit, library: &str, name: &str) {
     edit.key = format!("{library}\u{1f}{name}");
     edit.name = name.to_owned();
