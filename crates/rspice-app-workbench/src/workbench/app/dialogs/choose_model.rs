@@ -41,6 +41,9 @@ pub struct ChooseModelState {
     pick: Option<String>,
     /// Whether the pick has been taken from the model in use yet.
     seeded: bool,
+    /// The part last chosen and refused, by its key, and why: said in the
+    /// footer while it is still the pick.
+    refused: Option<(String, String)>,
 }
 
 /// What a model is being chosen for.
@@ -78,6 +81,13 @@ impl ChooseModelState {
     /// Close the dialog.
     pub fn close(&mut self) {
         self.open = false;
+    }
+
+    /// Open again on the model just chosen, refused for `reason`: the
+    /// footer says why, in the error's tone, until another model is picked.
+    pub fn refuse(&mut self, reason: String) {
+        self.open = true;
+        self.refused = self.pick.clone().map(|key| (key, reason));
     }
 }
 
@@ -144,7 +154,15 @@ pub fn render_choose_model(
             .map(|part| part.key.clone());
     }
     let picked = state.pick.as_deref().and_then(|key| index.part(key));
-    let (hint, tone, can_choose) = footer(&target, picked, any);
+    let refused = state
+        .refused
+        .as_ref()
+        .filter(|(key, _)| state.pick.as_ref() == Some(key))
+        .map(|(_, reason)| reason.clone());
+    let (hint, tone, can_choose) = match refused {
+        Some(reason) => (reason, DialogHintTone::Error, false),
+        None => footer(&target, picked, any),
+    };
     let mut dialog = Dialog::new(format!("Choose a model for {}", target.named), "Choose")
         .description("Choose the model the part runs with from the project's model files")
         .size(DialogSize::StimulusLink)

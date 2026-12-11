@@ -338,7 +338,9 @@ pub(in crate::workbench) fn render_selection_model_browser(
                 1 => format!("1 part now uses {chosen}."),
                 count => format!("{count} parts now use {chosen}."),
             }),
-            Err(error) => workbench.prompt(error),
+            // Found only on the choice: Choose model… opens again on the
+            // model chosen, with why in its footer.
+            Err(error) => state.picker.refuse(error),
         },
         ChooseModelResult::AddModelFile => {
             workbench
