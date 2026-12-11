@@ -164,7 +164,74 @@ fn component_accepts_family(component: ComponentType, family: ModelDeviceFamily)
         ),
         Component::LossyTransmissionLine => family == Family::LossyTransmissionLine,
         Component::CoupledTransmissionLine => family == Family::CoupledTransmissionLine,
-        _ => false,
+        // Every other device takes no model card: a source, a controlled
+        // source and an ideal element are set by their values, a block runs
+        // its own drawing or subcircuit, and a code model names its own.
+        // Each is named, so a device this build adds is a choice someone
+        // makes here rather than a refusal nobody decided.
+        Component::Transformer
+        | Component::CoupledInductor
+        | Component::VoltageSource
+        | Component::CurrentSource
+        | Component::VoltageSourceAc
+        | Component::VoltageSourcePulse
+        | Component::VoltageSourceSin
+        | Component::VoltageSourcePwl
+        | Component::VoltageSourcePwlFile
+        | Component::VoltageSourceExp
+        | Component::VoltageSourceSffm
+        | Component::VoltageSourceAm
+        | Component::VoltageSourcePat
+        | Component::VoltageSourceNoise
+        | Component::VoltageSourceRandom
+        | Component::VoltageSourcePrbs
+        | Component::VoltageSourceMultiTone
+        | Component::CurrentSourceAc
+        | Component::CurrentSourcePulse
+        | Component::CurrentSourceSin
+        | Component::CurrentSourcePwl
+        | Component::CurrentSourcePwlFile
+        | Component::CurrentSourceExp
+        | Component::CurrentSourceSffm
+        | Component::CurrentSourceAm
+        | Component::CurrentSourcePat
+        | Component::CurrentSourceNoise
+        | Component::CurrentSourceRandom
+        | Component::CurrentSourcePrbs
+        | Component::CurrentSourceMultiTone
+        | Component::Vcvs
+        | Component::Vccs
+        | Component::Ccvs
+        | Component::Cccs
+        | Component::OpAmp
+        | Component::BehavioralSource
+        | Component::TransmissionLine
+        | Component::RfPort
+        | Component::LoopProbe
+        | Component::DiffLoopProbe
+        | Component::Ground
+        | Component::Port
+        | Component::CellInstance
+        | Component::XspiceGain
+        | Component::XspiceSummer
+        | Component::XspiceMultiplier
+        | Component::XspiceDivider
+        | Component::XspiceLimiter
+        | Component::XspiceIntegrator
+        | Component::XspiceDifferentiator
+        | Component::XspiceInverter
+        | Component::XspiceBuffer
+        | Component::XspiceAndGate
+        | Component::XspiceOrGate
+        | Component::XspiceNandGate
+        | Component::XspiceNorGate
+        | Component::XspiceXorGate
+        | Component::XspiceTristate
+        | Component::XspiceDFlipFlop
+        | Component::XspiceJkFlipFlop
+        | Component::XspiceSrLatch
+        | Component::XspiceAdcBridge
+        | Component::XspiceDacBridge => false,
     }
 }
 
