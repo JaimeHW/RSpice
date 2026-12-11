@@ -19,7 +19,7 @@ use rspice_app_state::workbench::app_state::model::{ModelFileMark, ModelFileStat
 
 use super::DetailTab;
 use super::card;
-use super::catalog::{Catalog, Kept, PartForm, PartRow, SourceKey, SourceRow};
+use super::catalog::{Catalog, DeviceClass, Kept, PartForm, PartRow, SourceKey, SourceRow};
 
 pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog) {
     let selected = cx
@@ -234,7 +234,7 @@ fn part_detail(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog, p
             written_at(part)
         ),
     };
-    head(ui, &part.name, true, &line, |ui| {
+    head(ui, &part.name, part.functional.is_none(), &line, |ui| {
         let edit_label = if project_owned || waiting {
             "Edit"
         } else {
@@ -361,15 +361,25 @@ fn part_detail(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog, p
     let body = ui.available_rect_before_wrap();
     ui.painter().rect_filled(body, 0.0, t.color.bg_app);
     match cx.state.workspace.tab {
+        DetailTab::Curves if part.functional.is_some() && part.class != DeviceClass::OpAmp => {
+            rspice_ui_kit::panels::empty_state(
+                ui,
+                rspice_ui_kit::panels::WorkbenchIcon::Results,
+                "No curves for this part",
+                "Of the functional parts, only the op-amp has a bench.",
+            );
+        }
         DetailTab::Curves => {
             let kind = if part.form == PartForm::Subcircuit {
                 LibraryPartKind::Subcircuit
             } else {
                 LibraryPartKind::Model
             };
-            let library = library.unwrap_or_else(|| {
-                crate::state::model_library::ModelLibrary::new("RSpice library")
-            });
+            let library = library
+                .or_else(|| functional_file(part))
+                .unwrap_or_else(|| {
+                    crate::state::model_library::ModelLibrary::new("RSpice library")
+                });
             super::super::model_curves::show_part_curves(
                 ui,
                 &super::super::model_curves::RunReads::of(cx.model),
@@ -404,6 +414,34 @@ fn part_detail(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog, p
     if edit {
         super::editor::open_part(&mut cx.state.workspace, catalog, part, !project_owned);
     }
+}
+
+/// A functional part as a file of its own holding the text the library
+/// writes for it: the bench measures it as it measures any subcircuit.
+fn functional_file(part: &PartRow) -> Option<rspice_model_library::ModelLibrary> {
+    use rspice_model_library::{ModelLibrary, ModelSourceContent, ModelSubcircuitInterface};
+    part.functional?;
+    let found = rspice_core::netlist::functional_library()
+        .iter()
+        .find(|found| found.name == part.card)?;
+    let mut library = ModelLibrary::new("RSpice library");
+    library.subcircuits.insert(
+        found.name.clone(),
+        ModelSubcircuitInterface {
+            name: found.name.clone(),
+            ports: found.ports.clone(),
+            parameter_defaults: Default::default(),
+            description: super::catalog::pin_sentence(&found.about).map(str::to_owned),
+            file_path: None,
+            source_line: None,
+            section: None,
+        },
+    );
+    library.source_contents = vec![ModelSourceContent {
+        path: "functional.lib".into(),
+        bytes: found.text.as_bytes().to_vec(),
+    }];
+    Some(library)
 }
 
 /// A part's parameters, grouped by what they govern. A value the card sets

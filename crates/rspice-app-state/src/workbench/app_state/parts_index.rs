@@ -9,12 +9,12 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use crate::state::ComponentType;
 use crate::state::model_library::{
     DeviceModel, ModelLevel, ModelLibrary, ModelLibraryManager, ModelSourceAuthority, ModelType,
     validate_component_model_compatibility,
 };
 use crate::state::part_placement::{PartPlacement, plan_library_placement};
+use crate::state::{ComponentType, FunctionalPartDescriptor};
 
 use super::model::Model;
 
@@ -147,6 +147,21 @@ pub struct PartRow {
     pub used_by: Vec<String>,
     /// Ratings read off the card: (column, value).
     pub ratings: Vec<(&'static str, String)>,
+    /// The functional part the row is, for a part of the RSpice library
+    /// placed from the Component shelf.
+    pub functional: Option<&'static FunctionalPartDescriptor>,
+}
+
+impl PartRow {
+    /// The name a run looks the part up by: its subcircuit for a
+    /// functional part, which the table calls by its own name.
+    fn looked_up_as(&self) -> &str {
+        if self.functional.is_some() {
+            &self.card
+        } else {
+            &self.name
+        }
+    }
 }
 
 /// The rating columns the table shows for a class.
@@ -250,6 +265,7 @@ impl PartRow {
             read: true,
             used_by,
             ratings: Vec::new(),
+            functional: None,
         }
     }
 
@@ -305,11 +321,17 @@ impl PartRow {
     /// placed; `None` for a bare device of the RSpice library, which has no
     /// file. A family of size bins is placed as its first bin's device
     /// under the family's name, which a run reads as the bin the part's
-    /// size falls in.
+    /// size falls in. A functional part is placed as the Component shelf
+    /// places it.
     pub fn placement(
         &self,
         manager: &ModelLibraryManager,
     ) -> Option<Result<PartPlacement, String>> {
+        if let Some(descriptor) = self.functional {
+            return Some(Ok(PartPlacement::CellInstance(Box::new(
+                crate::state::functional_library_binding(descriptor),
+            ))));
+        }
         let library = manager.get_library(self.library.as_deref()?)?;
         // A subcircuit written inside a `.lib` section is kept under its
         // section, and placed by its own name, which the section read
@@ -487,7 +509,9 @@ pub fn build(model: &Model) -> Catalog {
         catalog.parts.extend(parts);
     }
     give_users(&mut catalog, &used, &named, model);
-    // The RSpice library: each bare device, run at SPICE's defaults.
+    // The RSpice library: the functional parts, then each bare device, run
+    // at SPICE's defaults.
+    let mut library = functional_parts(model, &first_source, &mut definitions);
     let generic = rspice_core::library::GenericDeviceFamily::ALL
         .iter()
         .map(|family| {
@@ -519,25 +543,28 @@ pub fn build(model: &Model) -> Catalog {
                 read: true,
                 used_by: used.get(&upper).cloned().unwrap_or_default(),
                 ratings: Vec::new(),
+                functional: None,
             }
         })
         .collect::<Vec<_>>();
+    library.extend(generic);
     catalog.sources.push(SourceRow {
         key: SourceKey::RSpiceLibrary,
         name: "RSpice library".to_owned(),
         order: Some(libraries.len() + 1),
-        parts: generic.len(),
+        parts: library.len(),
         kept: Kept::Library,
         path: None,
         sections: Vec::new(),
         includes: Vec::new(),
-        about: "The devices SPICE defines, each at the engine's defaults, for a part no model file defines."
+        about: "The functional parts placed from the Component shelf, and the devices SPICE \
+                defines, each at the engine's defaults, for a part no model file defines."
             .to_owned(),
-        used: generic.iter().map(|part| part.used_by.len()).sum(),
+        used: library.iter().map(|part| part.used_by.len()).sum(),
     });
-    catalog.parts.extend(generic);
+    catalog.parts.extend(library);
     for part in &mut catalog.parts {
-        let upper = part.name.to_ascii_uppercase();
+        let upper = part.looked_up_as().to_ascii_uppercase();
         part.also_in = definitions
             .get(&upper)
             .map(|sources| {
@@ -629,6 +656,106 @@ fn give_users(
             .map(|part| part.used_by.len())
             .sum();
     }
+}
+
+/// The functional parts of the RSpice library, read from the one parse of
+/// it the engine runs them from, each with the design's placements of it.
+fn functional_parts(
+    model: &Model,
+    first_source: &BTreeMap<String, String>,
+    definitions: &mut BTreeMap<String, Vec<String>>,
+) -> Vec<PartRow> {
+    rspice_core::netlist::functional_library()
+        .iter()
+        .filter_map(|part| {
+            let descriptor = crate::state::functional_parts()
+                .iter()
+                .find(|descriptor| descriptor.subcircuit.eq_ignore_ascii_case(&part.name))?;
+            let upper = part.name.to_ascii_uppercase();
+            definitions
+                .entry(upper.clone())
+                .or_default()
+                .push("RSpice library".to_owned());
+            let op_amp = functional_op_amp(part);
+            let used_by = model
+                .schematic
+                .document()
+                .components
+                .iter()
+                .filter(|component| {
+                    component
+                        .library_cell
+                        .as_ref()
+                        .and_then(|binding| binding.builtin_functional.as_ref())
+                        .is_some_and(|contract| {
+                            contract.subcircuit.eq_ignore_ascii_case(&part.name)
+                        })
+                })
+                .map(|component| component.name.clone())
+                .collect();
+            Some(PartRow {
+                key: format!("rspice\u{1f}{}", part.name),
+                name: descriptor.display_name.to_owned(),
+                card: part.name.clone(),
+                bins: 1,
+                library: None,
+                source: SourceKey::RSpiceLibrary,
+                source_name: "RSpice library".to_owned(),
+                form: PartForm::Subcircuit,
+                class: if op_amp {
+                    DeviceClass::OpAmp
+                } else {
+                    DeviceClass::Subcircuit
+                },
+                kind: format!("Functional part, {} pins", part.ports.len()),
+                description: functional_description(&part.about),
+                section: None,
+                path: None,
+                line: None,
+                text: Some(part.text.to_owned()),
+                also_in: Vec::new(),
+                runs: !first_source.contains_key(&upper),
+                read: true,
+                used_by,
+                ratings: Vec::new(),
+                functional: Some(descriptor),
+            })
+        })
+        .collect()
+}
+
+/// Whether a functional part is an op-amp, measured on the op-amp's bench.
+/// A comparator's and a transconductance amplifier's pins name an op-amp's
+/// too, but neither is one.
+fn functional_op_amp(part: &rspice_core::netlist::FunctionalLibraryPart) -> bool {
+    part.about.starts_with("Op-amp.") && is_op_amp(&part.ports, pin_sentence(&part.about))
+}
+
+/// The sentence of a functional part's heading that lists its pins in
+/// order, `Pins: IN+ IN- V+ V- OUT`, which its pins' roles are read from:
+/// the rest of the heading names pins in passing.
+pub fn pin_sentence(about: &str) -> Option<&str> {
+    let listed = &about[about.find("Pins:")?..];
+    Some(
+        listed
+            .split_once(". ")
+            .map_or(listed, |(sentence, _)| sentence)
+            .trim_end_matches('.'),
+    )
+}
+
+/// What a functional part does, from the comment heading it in the
+/// library: the first sentence after the ones naming it and its pins.
+fn functional_description(about: &str) -> String {
+    about
+        .split_inclusive(". ")
+        .map(str::trim)
+        .skip_while(|sentence| {
+            sentence.starts_with("Pins:") || sentence.split_whitespace().count() <= 3
+        })
+        .find(|sentence| !sentence.starts_with("Pins:"))
+        .unwrap_or_default()
+        .to_owned()
 }
 
 /// The name a file goes by: its file name, or the library's for one with
@@ -796,6 +923,7 @@ fn library_parts(
             read,
             used_by: Vec::new(),
             ratings: ratings(card),
+            functional: None,
         });
     }
     let mut subcircuits = library.subcircuits.values().collect::<Vec<_>>();
@@ -852,6 +980,7 @@ fn library_parts(
             read: reads(&interface.section),
             used_by: Vec::new(),
             ratings: Vec::new(),
+            functional: None,
         });
     }
     parts
@@ -1305,5 +1434,15 @@ mod tests {
             "the test does not read section dio"
         );
         assert_eq!(used_by(&catalog, "last", "slow"), ["D3"]);
+    }
+
+    #[test]
+    fn of_the_functional_parts_only_the_op_amp_is_measured_as_one() {
+        let op_amps = rspice_core::netlist::functional_library()
+            .iter()
+            .filter(|part| functional_op_amp(part))
+            .map(|part| part.name.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(op_amps, ["RSPICE_FN_OPAMP"]);
     }
 }
