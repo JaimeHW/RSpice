@@ -16,6 +16,10 @@
 pub const FUNCTIONAL_LIB: &str =
     include_str!("../../../models/spice/functional/lib/functional.lib");
 
+/// The version of the library above: the application's own. A project
+/// keeps it beside the text of each functional part it places.
+pub const LIBRARY_VERSION: &str = env!("CARGO_PKG_VERSION");
+
 /// A device family whose placement runs the standard SPICE defaults when no
 /// model is chosen: the model a device runs when nobody chose one.
 ///

@@ -155,6 +155,32 @@ pub struct BuiltinFunctionalInstance {
     pub stable_id: String,
     pub subcircuit: String,
     pub symbol_asset: String,
+    /// The part's subcircuit as the project keeps it: what every run of the
+    /// placement reads, whatever the running build's library writes. None
+    /// for a placement made before placements kept their text, which runs
+    /// the running build's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kept: Option<KeptPartText>,
+}
+
+impl BuiltinFunctionalInstance {
+    /// Whether `other` places the same part drawn the same way, whatever
+    /// text each keeps.
+    pub fn same_part(&self, other: &Self) -> bool {
+        self.stable_id == other.stable_id
+            && self.subcircuit == other.subcircuit
+            && self.symbol_asset == other.symbol_asset
+    }
+}
+
+/// A library part's text as a project keeps it, and the RSpice version whose
+/// library wrote it.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct KeptPartText {
+    /// The part's `.subckt` … `.ends` block.
+    pub text: String,
+    /// The version of RSpice whose library wrote `text`.
+    pub version: String,
 }
 
 /// One code-model port and the schematic terminal indices that implement it.

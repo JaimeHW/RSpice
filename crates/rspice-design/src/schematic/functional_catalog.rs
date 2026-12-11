@@ -12,7 +12,7 @@
 use rspice_design_model::{Point, symbol_pin::SymbolPinSide};
 
 use super::{
-    component::{BuiltinFunctionalInstance, Component, LibraryCellInstance},
+    component::{BuiltinFunctionalInstance, Component, KeptPartText, LibraryCellInstance},
     component_category::ComponentCategory,
     port::{PortDirection, PortSpec},
 };
@@ -1107,8 +1107,87 @@ fn functional_library_binding_with_inputs(
         stable_id: descriptor.stable_id.to_owned(),
         subcircuit: descriptor.subcircuit.to_owned(),
         symbol_asset,
+        kept: library_text(descriptor),
     });
     binding
+}
+
+/// The text this build's library writes for `descriptor`, as a placement
+/// keeps it: the part's subcircuit and the version that wrote it.
+pub fn library_text(descriptor: &FunctionalPartDescriptor) -> Option<KeptPartText> {
+    rspice_core_netlist::netlist::functional_part_text(descriptor.subcircuit).map(|text| {
+        KeptPartText {
+            text: text.to_owned(),
+            version: rspice_core_base::builtin_lib::LIBRARY_VERSION.to_owned(),
+        }
+    })
+}
+
+/// The text a functional placement keeps when it differs from what this
+/// build's library writes for its part; None when the two agree, or when the
+/// placement keeps none and so runs this build's.
+pub fn older_kept_text(binding: &LibraryCellInstance) -> Option<&KeptPartText> {
+    let contract = binding.builtin_functional.as_ref()?;
+    let kept = contract.kept.as_ref()?;
+    let current = rspice_core_netlist::netlist::functional_part_text(&contract.subcircuit);
+    (current != Some(kept.text.as_str())).then_some(kept)
+}
+
+/// `binding` keeping the text this build's library writes for its part, in
+/// place of the text it kept.
+pub fn with_library_text(binding: &LibraryCellInstance) -> LibraryCellInstance {
+    let mut updated = binding.clone();
+    if let Some(contract) = updated.builtin_functional.as_mut()
+        && let Some(descriptor) = functional_part(&contract.stable_id)
+    {
+        contract.kept = library_text(descriptor);
+    }
+    updated
+}
+
+/// The subcircuit a functional placement's X line names, and the block the
+/// deck must define it with. A placement that keeps this build's text names
+/// the part's own subcircuit, which the engine resolves with no definition.
+/// One that keeps older text names a subcircuit of that text's own, written
+/// into the deck, so two texts of one part in one deck never meet and each
+/// placement runs the text it keeps.
+pub fn deck_subcircuit(binding: &LibraryCellInstance) -> Option<(String, Option<String>)> {
+    let contract = binding.builtin_functional.as_ref()?;
+    let Some(kept) = older_kept_text(binding) else {
+        return Some((contract.subcircuit.clone(), None));
+    };
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(kept.text.as_bytes());
+    let suffix = digest
+        .iter()
+        .take(4)
+        .map(|byte| format!("{byte:02X}"))
+        .collect::<String>();
+    let name = format!("{}_{suffix}", contract.subcircuit);
+    let last = kept.text.lines().count().saturating_sub(1);
+    let block = kept
+        .text
+        .lines()
+        .enumerate()
+        .map(|(index, line)| {
+            let mut words = line.split_whitespace();
+            let opener = words.next().unwrap_or_default().to_ascii_lowercase();
+            let named = words
+                .next()
+                .filter(|word| word.eq_ignore_ascii_case(&contract.subcircuit));
+            match named {
+                Some(word)
+                    if (index == 0 && opener == ".subckt")
+                        || (index == last && opener == ".ends") =>
+                {
+                    line.replacen(word, &name, 1)
+                }
+                _ => line.to_owned(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    Some((name, Some(block)))
 }
 
 /// A gate's inputs down its left edge, on the grid: three fit the 40-tall
@@ -1214,7 +1293,11 @@ pub fn validate_builtin_functional_binding(
             .iter()
             .zip(&expected.parameter_order)
             .all(|(placed, current)| placed.eq_ignore_ascii_case(current));
-    if binding.builtin_functional != expected.builtin_functional
+    let same_part = match (&binding.builtin_functional, &expected.builtin_functional) {
+        (Some(placed), Some(current)) => placed.same_part(current),
+        _ => false,
+    };
+    if !same_part
         || binding.module_name != expected.module_name
         || binding.terminal_order != expected.terminal_order
         || binding.terminal_dirs != expected.terminal_dirs
@@ -1383,7 +1466,16 @@ pub fn conform_functional_inputs(component: &mut Component) -> Result<(), String
         None => range.fewest,
     };
     if functional_input_count(descriptor, binding) != Some(wanted) {
-        component.library_cell = Some(functional_library_binding_with_inputs(descriptor, wanted));
+        // The redrawn placement keeps the text the old one kept.
+        let kept = binding
+            .builtin_functional
+            .as_ref()
+            .and_then(|contract| contract.kept.clone());
+        let mut redrawn = functional_library_binding_with_inputs(descriptor, wanted);
+        if let Some(contract) = redrawn.builtin_functional.as_mut() {
+            contract.kept = kept;
+        }
+        component.library_cell = Some(redrawn);
     }
     Ok(())
 }

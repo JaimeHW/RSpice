@@ -97,7 +97,7 @@ pub use documentation_shape::{
 pub use functional_catalog::{
     FUNCTIONAL_INPUTS_SETTING, FunctionalPartDescriptor, apply_functional_preset,
     conform_functional_inputs, functional_library_binding, functional_part, functional_parts,
-    validate_builtin_functional_binding,
+    older_kept_text, validate_builtin_functional_binding, with_library_text,
 };
 pub use generated_veriloga_catalog::{
     generated_veriloga_devices, generated_veriloga_library_binding,
