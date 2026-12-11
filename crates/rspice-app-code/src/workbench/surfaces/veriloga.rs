@@ -22,7 +22,7 @@ use super::super::design_system::{PROBLEM_MARK_GAP, PROBLEM_MARK_SIDE, paint_pro
 
 use crate::state::code_diagnostics::SourceDiagnosticCollection;
 use crate::workbench::app::actions::veriloga_placement::{
-    take_offered_veriloga_placement, veriloga_placement_target,
+    take_offered_veriloga_placement, veriloga_placement_refusal, veriloga_placement_target,
 };
 use crate::workbench::app::actions::veriloga_symbol::update_active_veriloga_symbol_in;
 use crate::workbench::code::commands::VerilogAStripRequest;
@@ -661,6 +661,11 @@ fn interface_strip(
                     .flatten()
                     .map(|target| (receipt, target))
             })?;
+            // Greyed, saying why, while the device is not ready to place.
+            let refusal = receipt
+                .placement
+                .as_ref()
+                .and_then(|handoff| veriloga_placement_refusal(cx.model, handoff));
             let ports = receipt.compilation.report().abi.formal_ports.len();
             let text = if ports == 1 {
                 messages.format(
@@ -674,7 +679,12 @@ fn interface_strip(
                 )
             };
             let place = messages.format(MessageId::VerilogAPlaceIn, &[("schematic", &target.cell)]);
-            (text, t.color.text_dim, None, StripAction::Place(place))
+            (
+                text,
+                t.color.text_dim,
+                None,
+                StripAction::Place(place, refusal),
+            )
         }
     };
     let (strip, response) = ui.allocate_exact_size(
@@ -706,7 +716,10 @@ fn interface_strip(
         StripAction::UpdateSymbol => Button::new(&messages.text(MessageId::VerilogAUpdateSymbol))
             .show(&mut actions)
             .clicked(),
-        StripAction::Place(label) => Button::new(label).show(&mut actions).clicked(),
+        StripAction::Place(label, refusal) => Button::new(label)
+            .unavailable(refusal.as_deref())
+            .show(&mut actions)
+            .clicked(),
     };
     let text_right = actions.min_rect().left().min(content.right()) - 8.0;
     let icon = egui::Rect::from_center_size(
@@ -714,7 +727,7 @@ fn interface_strip(
         Vec2::splat(14.0),
     );
     let glyph = match action {
-        StripAction::Place(_) => crate::workbench::design_system::WorkbenchIcon::Instance,
+        StripAction::Place(..) => crate::workbench::design_system::WorkbenchIcon::Instance,
         StripAction::None | StripAction::UpdateSymbol => {
             crate::workbench::design_system::WorkbenchIcon::Warning
         }
@@ -740,7 +753,7 @@ fn interface_strip(
     match action {
         StripAction::None => None,
         StripAction::UpdateSymbol => Some(InterfaceAction::UpdateSymbol),
-        StripAction::Place(_) => Some(InterfaceAction::Place),
+        StripAction::Place(..) => Some(InterfaceAction::Place),
     }
 }
 
@@ -758,8 +771,9 @@ enum StripAction {
     None,
     /// Bring a hand-edited symbol up to date and take its author to it.
     UpdateSymbol,
-    /// Place the new device in the schematic named by the label.
-    Place(String),
+    /// Place the new device in the schematic named by the label, greyed for
+    /// the reason when it is not ready to place.
+    Place(String, Option<String>),
 }
 
 fn current_diagnostics(

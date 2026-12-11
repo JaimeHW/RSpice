@@ -33,192 +33,217 @@ pub fn library_cell_placement_candidates(
     libraries: &LibraryManager,
     workspace: &ProjectWorkspace,
 ) -> Vec<LibraryCellPlacementCandidate> {
-    let active = &workspace.content.active_view;
     let mut candidates = Vec::new();
     for library in libraries.libraries_sorted() {
         for cell in library.cells_sorted() {
-            let mut views = cell
-                .views_sorted()
-                .into_iter()
-                .filter(|view| {
-                    matches!(
-                        view.view_type,
-                        ViewType::Schematic
-                            | ViewType::Verilog
-                            | ViewType::VerilogA
-                            | ViewType::VerilogAms
-                            | ViewType::Spice
-                    )
-                })
-                .collect::<Vec<_>>();
-            // A cell drawn symbol first has nothing else yet: its symbol is
-            // the part, placed and wired by the pins it draws, and a run
-            // refuses it by name until the cell gains something to simulate.
-            if views.is_empty()
-                && let Some(symbol) = cell
-                    .views_sorted()
-                    .into_iter()
-                    .find(|view| view.view_type == ViewType::Symbol)
-            {
-                views.push(symbol);
-            }
-            views.sort_by(|left, right| {
-                view_preference(left.view_type)
-                    .cmp(&view_preference(right.view_type))
-                    .then_with(|| left.name.cmp(&right.name))
-            });
-            for view in views {
-                let mut binding = LibraryCellInstance::new(&library.name, &cell.name, &view.name);
-                let is_current = library.name == active.library && cell.name == active.cell;
-                let (mut ready, mut unavailable_reason) = match view.view_type {
-                    ViewType::Schematic => {
-                        let reference = CellViewRef::new(&library.name, &cell.name, &view.name);
-                        if let Some(master) =
-                            workspace.content.schematic_buffers.get(&reference.key())
-                        {
-                            binding.bind_interface(&master.document().interface_ports());
-                            (
-                                !is_current,
-                                if is_current {
-                                    "current cell".to_owned()
-                                } else {
-                                    String::new()
-                                },
-                            )
-                        } else {
-                            (false, "open master first".to_owned())
-                        }
-                    }
-                    ViewType::Verilog
-                    | ViewType::VerilogA
-                    | ViewType::VerilogAms
-                    | ViewType::Spice => {
-                        // The netlister's own rule: a Verilog-A view runs the
-                        // project bundle it owns, any other source view the
-                        // file it names. A shelf that judged a Verilog-A view
-                        // by a file path offered views no deck could bind and
-                        // refused every one the project owns.
-                        let source = source_view_source(
-                            library,
-                            cell,
-                            view,
-                            workspace.content.project.id(),
-                            &workspace.content.project_sources,
-                            libraries.catalog(),
-                        )
-                        .map(|source| source.path);
-                        let ports = metadata_ports(&view.metadata)
-                            .or_else(|| metadata_ports(&cell.metadata))
-                            .unwrap_or_default();
-                        if !ports.is_empty() {
-                            binding.bind_interface(&ports);
-                        }
-                        binding.source_path = source.as_ref().ok().cloned();
-                        binding.module_name = view
-                            .metadata
-                            .get("veriloga.module")
-                            .or_else(|| view.metadata.get("netlist.model"))
-                            .or_else(|| view.metadata.get("netlist.master"))
-                            .or_else(|| view.metadata.get("netlist.module"))
-                            .or_else(|| cell.metadata.get("veriloga.module"))
-                            .or_else(|| cell.metadata.get("netlist.model"))
-                            .or_else(|| cell.metadata.get("netlist.master"))
-                            .or_else(|| cell.metadata.get("netlist.module"))
-                            .or_else(|| cell.metadata.get("model.family"))
-                            .cloned();
-                        binding.netlist_template = metadata_owned(
-                            [&view.metadata, &cell.metadata],
-                            &["netlist.template", "netlist_template"],
-                        );
-                        binding.model_section = metadata_owned(
-                            [&view.metadata, &cell.metadata],
-                            &["netlist.section", "model.section"],
-                        );
-                        binding.reference_prefix = metadata_owned(
-                            [&view.metadata, &cell.metadata],
-                            &["reference.prefix", "reference_prefix"],
-                        );
-                        let template_error = binding
-                            .netlist_template
-                            .as_deref()
-                            .map(validate_library_netlist_template)
-                            .transpose()
-                            .err();
-                        let ready = source.is_ok()
-                            && !binding.terminal_order.is_empty()
-                            && template_error.is_none();
-                        (
-                            ready,
-                            match template_error {
-                                Some(error) => {
-                                    format!("invalid model-bound netlist template: {error}")
-                                }
-                                None if ready => String::new(),
-                                None if source.is_err() => "missing source".to_owned(),
-                                None => "no ports".to_owned(),
-                            },
-                        )
-                    }
-                    ViewType::Symbol => match SymbolDocument::load_from_view(view) {
-                        Ok(document) => {
-                            let ports = document
-                                .pins
-                                .iter()
-                                .map(|pin| PortSpec {
-                                    name: pin.name.clone(),
-                                    direction: pin.direction,
-                                })
-                                .collect::<Vec<_>>();
-                            binding.bind_interface(&ports);
-                            if ports.is_empty() {
-                                (false, "no pins".to_owned())
-                            } else {
-                                (true, String::new())
-                            }
-                        }
-                        Err(_) => (false, "unreadable symbol".to_owned()),
-                    },
-                    _ => unreachable!("candidate view was filtered"),
-                };
-                // A part written as a subcircuit instance is named with the
-                // prefix its symbol sets ("U" places U1); the deck writes
-                // the X in front. A template writes its own device letter.
-                if binding.reference_prefix.is_none() && binding.netlist_template.is_none() {
-                    binding.reference_prefix =
-                        rspice_design::symbol::placement_reference_prefix(cell);
-                }
-                let (parameters, parameter_contract_error) =
-                    match cell_parameter_contract(cell, Some(view)) {
-                        Ok(names) => (names, None),
-                        Err(error) => (Vec::new(), Some(error)),
-                    };
-                if let Some(error) = parameter_contract_error.as_deref() {
-                    ready = false;
-                    unavailable_reason = format!("invalid typed parameter contract: {error}");
-                }
-                // A snapshot, read by the unconfigured path's placed-binding
-                // authority and by the inspector's rows for a master with no
-                // typed sheet; configuration materialization binds the
-                // master's current contract by this same rule at netlist time.
-                binding.parameter_order = instance_parameter_order(cell, view)
-                    .ok()
-                    .flatten()
-                    .filter(|_| parameter_contract_error.is_none())
-                    .unwrap_or_default();
-                candidates.push(LibraryCellPlacementCandidate {
-                    library: library.name.clone(),
-                    cell: cell.name.clone(),
-                    view: view.name.clone(),
-                    binding,
-                    parameters,
-                    parameter_contract_error,
-                    ready,
-                    unavailable_reason,
-                });
+            for view in placeable_views(cell) {
+                candidates.push(view_candidate(workspace, libraries, library, cell, view));
             }
         }
     }
     candidates
+}
+
+/// The candidate [`library_cell_placement_candidates`] lists for the one
+/// view `reference` names, read alone, so a control that offers that view
+/// can say on every frame whether it is ready without reading every
+/// library. `None` when no such view is placeable.
+pub fn library_cell_placement_candidate(
+    libraries: &LibraryManager,
+    workspace: &ProjectWorkspace,
+    reference: &CellViewRef,
+) -> Option<LibraryCellPlacementCandidate> {
+    let library = libraries.get_library(&reference.library)?;
+    let cell = library.get_cell(&reference.cell)?;
+    let view = placeable_views(cell)
+        .into_iter()
+        .find(|view| view.name == reference.view)?;
+    Some(view_candidate(workspace, libraries, library, cell, view))
+}
+
+/// The views of `cell` a placement may bind, the preferred first.
+fn placeable_views(cell: &crate::state::Cell) -> Vec<&crate::state::View> {
+    let mut views = cell
+        .views_sorted()
+        .into_iter()
+        .filter(|view| {
+            matches!(
+                view.view_type,
+                ViewType::Schematic
+                    | ViewType::Verilog
+                    | ViewType::VerilogA
+                    | ViewType::VerilogAms
+                    | ViewType::Spice
+            )
+        })
+        .collect::<Vec<_>>();
+    // A cell drawn symbol first has nothing else yet: its symbol is
+    // the part, placed and wired by the pins it draws, and a run
+    // refuses it by name until the cell gains something to simulate.
+    if views.is_empty()
+        && let Some(symbol) = cell
+            .views_sorted()
+            .into_iter()
+            .find(|view| view.view_type == ViewType::Symbol)
+    {
+        views.push(symbol);
+    }
+    views.sort_by(|left, right| {
+        view_preference(left.view_type)
+            .cmp(&view_preference(right.view_type))
+            .then_with(|| left.name.cmp(&right.name))
+    });
+    views
+}
+
+/// What placing `view` of `cell` in `library` binds, and whether it is ready.
+fn view_candidate(
+    workspace: &ProjectWorkspace,
+    libraries: &LibraryManager,
+    library: &crate::state::Library,
+    cell: &crate::state::Cell,
+    view: &crate::state::View,
+) -> LibraryCellPlacementCandidate {
+    let active = &workspace.content.active_view;
+    let mut binding = LibraryCellInstance::new(&library.name, &cell.name, &view.name);
+    let is_current = library.name == active.library && cell.name == active.cell;
+    let (mut ready, mut unavailable_reason) = match view.view_type {
+        ViewType::Schematic => {
+            let reference = CellViewRef::new(&library.name, &cell.name, &view.name);
+            if let Some(master) = workspace.content.schematic_buffers.get(&reference.key()) {
+                binding.bind_interface(&master.document().interface_ports());
+                (
+                    !is_current,
+                    if is_current {
+                        "current cell".to_owned()
+                    } else {
+                        String::new()
+                    },
+                )
+            } else {
+                (false, "open master first".to_owned())
+            }
+        }
+        ViewType::Verilog | ViewType::VerilogA | ViewType::VerilogAms | ViewType::Spice => {
+            // The netlister's own rule: a Verilog-A view runs the
+            // project bundle it owns, any other source view the
+            // file it names. A shelf that judged a Verilog-A view
+            // by a file path offered views no deck could bind and
+            // refused every one the project owns.
+            let source = source_view_source(
+                library,
+                cell,
+                view,
+                workspace.content.project.id(),
+                &workspace.content.project_sources,
+                libraries.catalog(),
+            )
+            .map(|source| source.path);
+            let ports = metadata_ports(&view.metadata)
+                .or_else(|| metadata_ports(&cell.metadata))
+                .unwrap_or_default();
+            if !ports.is_empty() {
+                binding.bind_interface(&ports);
+            }
+            binding.source_path = source.as_ref().ok().cloned();
+            binding.module_name = view
+                .metadata
+                .get("veriloga.module")
+                .or_else(|| view.metadata.get("netlist.model"))
+                .or_else(|| view.metadata.get("netlist.master"))
+                .or_else(|| view.metadata.get("netlist.module"))
+                .or_else(|| cell.metadata.get("veriloga.module"))
+                .or_else(|| cell.metadata.get("netlist.model"))
+                .or_else(|| cell.metadata.get("netlist.master"))
+                .or_else(|| cell.metadata.get("netlist.module"))
+                .or_else(|| cell.metadata.get("model.family"))
+                .cloned();
+            binding.netlist_template = metadata_owned(
+                [&view.metadata, &cell.metadata],
+                &["netlist.template", "netlist_template"],
+            );
+            binding.model_section = metadata_owned(
+                [&view.metadata, &cell.metadata],
+                &["netlist.section", "model.section"],
+            );
+            binding.reference_prefix = metadata_owned(
+                [&view.metadata, &cell.metadata],
+                &["reference.prefix", "reference_prefix"],
+            );
+            let template_error = binding
+                .netlist_template
+                .as_deref()
+                .map(validate_library_netlist_template)
+                .transpose()
+                .err();
+            let ready =
+                source.is_ok() && !binding.terminal_order.is_empty() && template_error.is_none();
+            (
+                ready,
+                match template_error {
+                    Some(error) => {
+                        format!("invalid model-bound netlist template: {error}")
+                    }
+                    None if ready => String::new(),
+                    None if source.is_err() => "missing source".to_owned(),
+                    None => "no ports".to_owned(),
+                },
+            )
+        }
+        ViewType::Symbol => match SymbolDocument::load_from_view(view) {
+            Ok(document) => {
+                let ports = document
+                    .pins
+                    .iter()
+                    .map(|pin| PortSpec {
+                        name: pin.name.clone(),
+                        direction: pin.direction,
+                    })
+                    .collect::<Vec<_>>();
+                binding.bind_interface(&ports);
+                if ports.is_empty() {
+                    (false, "no pins".to_owned())
+                } else {
+                    (true, String::new())
+                }
+            }
+            Err(_) => (false, "unreadable symbol".to_owned()),
+        },
+        _ => unreachable!("candidate view was filtered"),
+    };
+    // A part written as a subcircuit instance is named with the
+    // prefix its symbol sets ("U" places U1); the deck writes
+    // the X in front. A template writes its own device letter.
+    if binding.reference_prefix.is_none() && binding.netlist_template.is_none() {
+        binding.reference_prefix = rspice_design::symbol::placement_reference_prefix(cell);
+    }
+    let (parameters, parameter_contract_error) = match cell_parameter_contract(cell, Some(view)) {
+        Ok(names) => (names, None),
+        Err(error) => (Vec::new(), Some(error)),
+    };
+    if let Some(error) = parameter_contract_error.as_deref() {
+        ready = false;
+        unavailable_reason = format!("invalid typed parameter contract: {error}");
+    }
+    // A snapshot, read by the unconfigured path's placed-binding
+    // authority and by the inspector's rows for a master with no
+    // typed sheet; configuration materialization binds the
+    // master's current contract by this same rule at netlist time.
+    binding.parameter_order = instance_parameter_order(cell, view)
+        .ok()
+        .flatten()
+        .filter(|_| parameter_contract_error.is_none())
+        .unwrap_or_default();
+    LibraryCellPlacementCandidate {
+        library: library.name.clone(),
+        cell: cell.name.clone(),
+        view: view.name.clone(),
+        binding,
+        parameters,
+        parameter_contract_error,
+        ready,
+        unavailable_reason,
+    }
 }
 
 fn metadata_owned<const N: usize>(

@@ -7,7 +7,7 @@
 use super::veriloga_interface::{compile_and_publish, press_strip_button};
 use crate::workbench::RSpiceApp;
 use crate::workbench::app::veriloga_design_tests::{
-    open_in_design, open_project_app, themed_context,
+    DESKTOP, frame_with, open_in_design, open_project_app, themed_context,
 };
 use crate::workbench::app::veriloga_interface_tests::edit_source;
 use crate::workbench::app_state::prompt_text;
@@ -189,11 +189,44 @@ fn pressing_place_arms_the_device_on_the_design_canvas_in_the_pressing_frame() {
     );
 }
 
-/// Place refused when it is taken changes nothing but the status line: the
-/// route and the page stay as they were, nothing is armed, the offer
-/// stands, and the canvas is not handed the keyboard.
+/// The strip's button `name` pressed with the pointer, as a reader presses
+/// a greyed button to hear why; whether it was greyed.
+fn press_greyed_strip_button(ctx: &egui::Context, app: &mut RSpiceApp, name: &str) -> bool {
+    use egui::accesskit::Role;
+
+    frame_with(ctx, app, DESKTOP, Vec::new());
+    let output = frame_with(ctx, app, DESKTOP, Vec::new());
+    let (disabled, bounds) = output
+        .platform_output
+        .accesskit_update
+        .iter()
+        .flat_map(|update| update.nodes.iter())
+        .find(|(_, node)| node.role() == Role::Button && node.label() == Some(name))
+        .map(|(_, node)| (node.is_disabled(), node.bounds().expect("the button is laid out")))
+        .unwrap_or_else(|| panic!("the strip offers {name}"));
+    let at = egui::pos2(
+        ((bounds.x0 + bounds.x1) / 2.0) as f32,
+        ((bounds.y0 + bounds.y1) / 2.0) as f32,
+    );
+    let button = |pressed| egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    frame_with(ctx, app, DESKTOP, vec![egui::Event::PointerMoved(at)]);
+    frame_with(ctx, app, DESKTOP, vec![button(true)]);
+    frame_with(ctx, app, DESKTOP, vec![button(false)]);
+    frame_with(ctx, app, DESKTOP, Vec::new());
+    disabled
+}
+
+/// A device that cannot be placed greys Place, and a press of it changes
+/// nothing but the status line, which says why: the route and the page
+/// stay as they were, nothing is armed, the offer stands, and the canvas is
+/// not handed the keyboard.
 #[test]
-fn a_refused_place_changes_no_route_and_gives_no_focus_only_the_prompt() {
+fn a_device_that_cannot_be_placed_greys_place_and_its_press_only_says_why() {
     let (mut app, reference, _) = device_created_from_a_schematic();
     edit_source(&mut app, TWO_PORTS);
     compile_and_publish(&mut app);
@@ -220,7 +253,10 @@ fn a_refused_place_changes_no_route_and_gives_no_focus_only_the_prompt() {
     let ctx = themed_context();
     let route = app.state.workbench.current_route();
 
-    press_strip_button(&ctx, &mut app, "Place in bench");
+    assert!(
+        press_greyed_strip_button(&ctx, &mut app, "Place in bench"),
+        "Place is greyed"
+    );
 
     assert_eq!(app.state.workbench.current_route(), route);
     assert_eq!(app.state.workbench.workspace, Workspace::Design);

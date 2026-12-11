@@ -7,8 +7,8 @@
 //! nothing at all when the design has none to offer.
 
 use crate::state::{
-    CellViewRef, LibraryCellInstance, VerilogACompileReceipt, VerilogAPlacementHandoff, ViewType,
-    library_cell_placement_candidates,
+    CellViewRef, LibraryCellInstance, LibraryCellPlacementCandidate, VerilogACompileReceipt,
+    VerilogAPlacementHandoff, ViewType, library_cell_placement_candidate,
 };
 use crate::workbench::app_state::Model;
 
@@ -65,14 +65,33 @@ pub fn take_offered_veriloga_placement(
 ) -> Result<(CellViewRef, LibraryCellInstance), String> {
     let (handoff, target) = offered_veriloga_placement(receipt.as_ref(), model)
         .ok_or_else(|| "No schematic is open to place the device in.".to_owned())?;
-    let candidate = library_cell_placement_candidates(&model.library_manager, &model.workspace)
-        .into_iter()
-        .find(|candidate| {
-            candidate.library == handoff.view.library
-                && candidate.cell == handoff.view.cell
-                && candidate.view == handoff.view.view
-        })
-        .ok_or_else(|| format!("{} is no longer a cell view.", handoff.view.display_path()))?;
+    let candidate = ready_candidate(&handoff, model)?;
+    if let Some(receipt) = receipt.as_mut() {
+        receipt.placement = None;
+    }
+    Ok((target, candidate.binding))
+}
+
+/// Why `handoff`'s device cannot be placed now, as Place in <schematic>
+/// says it, greyed: its view is no longer a cell view, or it is not ready.
+/// `None` when it can be placed.
+#[must_use]
+pub fn veriloga_placement_refusal(
+    model: &Model,
+    handoff: &VerilogAPlacementHandoff,
+) -> Option<String> {
+    ready_candidate(handoff, model).err()
+}
+
+/// The placement of `handoff`'s device, read for its view alone, when it is
+/// ready to place; else why not.
+fn ready_candidate(
+    handoff: &VerilogAPlacementHandoff,
+    model: &Model,
+) -> Result<LibraryCellPlacementCandidate, String> {
+    let candidate =
+        library_cell_placement_candidate(&model.library_manager, &model.workspace, &handoff.view)
+            .ok_or_else(|| format!("{} is no longer a cell view.", handoff.view.display_path()))?;
     if !candidate.ready {
         return Err(format!(
             "{} cannot be placed yet: {}.",
@@ -80,8 +99,5 @@ pub fn take_offered_veriloga_placement(
             candidate.unavailable_reason
         ));
     }
-    if let Some(receipt) = receipt.as_mut() {
-        receipt.placement = None;
-    }
-    Ok((target, candidate.binding))
+    Ok(candidate)
 }
