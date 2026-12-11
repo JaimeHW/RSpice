@@ -343,12 +343,15 @@ pub(super) fn component_routes(
                     model: model.clone(),
                 })
             }
-            ComponentModelSourceTarget::VerilogA(_) => None,
+            ComponentModelSourceTarget::VerilogA(_) | ComponentModelSourceTarget::Undefined(_) => {
+                None
+            }
         };
         // A module's source is its cell view, which opens as a tab, so the
         // row says so in the canvas menu's words.
         let label = match &target {
-            ComponentModelSourceTarget::Catalog { .. } => SHOW_IN_MODELS,
+            ComponentModelSourceTarget::Catalog { .. }
+            | ComponentModelSourceTarget::Undefined(_) => SHOW_IN_MODELS,
             ComponentModelSourceTarget::VerilogA(_) => "Open Verilog-A view",
         };
         routes.push((label.to_owned(), ComponentAction::OpenModelSource(target)));
@@ -409,6 +412,9 @@ fn take_component_action(
                 ComponentModelSourceTarget::Catalog { library, model } => {
                     cx.wb.outbox.push(RevealModel { library, model });
                 }
+                ComponentModelSourceTarget::Undefined(model) => {
+                    cx.wb.outbox.push(RevealUndefinedModel { model });
+                }
                 ComponentModelSourceTarget::VerilogA(reference) => {
                     cx.state
                         .navigation_parts(cx.model, cx.wb, cx.runs)
@@ -427,8 +433,13 @@ fn take_component_action(
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum ComponentModelSourceTarget {
-    Catalog { library: String, model: String },
+    Catalog {
+        library: String,
+        model: String,
+    },
     VerilogA(CellViewRef),
+    /// A name no model file defines: shown under Used in this design.
+    Undefined(String),
 }
 
 pub(super) fn component_model_source_target(
@@ -453,6 +464,20 @@ pub(super) fn component_model_source_target(
     }
     catalog_model_location(model, component)
         .map(|(library, model)| ComponentModelSourceTarget::Catalog { library, model })
+        .or_else(|| undefined_model(model, component).map(ComponentModelSourceTarget::Undefined))
+}
+
+/// The model `component` names, where no model file of the project
+/// defines it: the name the Models page lists under Used in this design.
+pub fn undefined_model(model: &Model, component: &Component) -> Option<String> {
+    let name = crate::state::explicit_component_model(component)?;
+    let name = name.trim();
+    model
+        .parts_index()
+        .undefined
+        .iter()
+        .find(|part| part.name.eq_ignore_ascii_case(name))
+        .map(|part| part.name.clone())
 }
 
 pub fn catalog_model_location(model: &Model, component: &Component) -> Option<(String, String)> {

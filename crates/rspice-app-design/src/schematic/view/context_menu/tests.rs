@@ -1522,8 +1522,8 @@ fn a_part_that_takes_a_model_offers_its_model_rows() {
     );
     assert_eq!(
         page(&state),
-        ["Choose model\u{2026}"],
-        "no file holds the model the diode names"
+        ["Choose model\u{2026}", "Show in Models"],
+        "no file defines the model the diode names: Show in Models lists the name"
     );
     state
         .model

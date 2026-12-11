@@ -517,23 +517,35 @@ const MODEL_ENTRIES: &[ContextEntry] = &[
     named_row(ContextAction::ShowInModels, "Show in Models", None),
 ];
 
-/// The Model page of the menu: Choose model… for the parts it is about,
-/// and, for one part whose model a model file holds, Edit model… and Show
-/// in Models.
+/// The Model page of the menu: Choose model… for the parts it is about;
+/// for one part whose model a model file holds, Edit model… and Show in
+/// Models; and for one whose model no model file defines, Show in Models,
+/// which lists the name under Used in this design.
 fn model_entries(state: &CanvasFacts<'_>) -> Vec<ContextEntry> {
     let choose = !model_taking_parts(state).is_empty();
     let located = choose && clicked_part_model(state).is_some();
+    let undefined = choose && !located && clicked_part_undefined_model(state).is_some();
     MODEL_ENTRIES
         .iter()
         .copied()
         .filter(|entry| match entry {
-            ContextEntry::Command(command) if command.action == ContextAction::ChooseModel => {
-                choose
-            }
-            ContextEntry::Command(_) => located,
+            ContextEntry::Command(command) => match command.action {
+                ContextAction::ChooseModel => choose,
+                ContextAction::ShowInModels => located || undefined,
+                _ => located,
+            },
             ContextEntry::Separator => false,
         })
         .collect()
+}
+
+/// The model the one part the menu is about names, where no model file
+/// defines it.
+fn clicked_part_undefined_model(state: &CanvasFacts<'_>) -> Option<String> {
+    crate::workbench::design::inspector::component::undefined_model(
+        state.model,
+        clicked_part(state)?,
+    )
 }
 
 /// The Select same page, whole: each menu keeps the rows its object has
@@ -2211,6 +2223,13 @@ pub fn execute_context_action(
                         crate::workbench::framework::requests::RevealModel { library, model },
                     );
                 }
+            } else if action == ContextAction::ShowInModels
+                && let Some(model) = clicked_part_undefined_model(&state.facts())
+            {
+                state
+                    .workbench
+                    .outbox
+                    .push(crate::workbench::framework::requests::RevealUndefinedModel { model });
             }
         }
         ContextAction::SweepValue => {

@@ -146,6 +146,22 @@ pub(crate) fn reveal(workspace: &mut ModelsWorkspace, model: &Model, library: &s
     workspace.back_to_design = false;
 }
 
+/// Show `name`, a name the design gives that no model file defines, in
+/// hand under Used in this design, with nothing filtering it away.
+pub(crate) fn reveal_undefined(workspace: &mut ModelsWorkspace, model: &Model, name: &str) {
+    let catalog = held_catalog(workspace, model);
+    workspace.scope = SourceKey::UsedInDesign;
+    workspace.filter.clear();
+    workspace.class = None;
+    workspace.selected = catalog
+        .undefined
+        .iter()
+        .find(|part| part.name.eq_ignore_ascii_case(name))
+        .map(|part| part.key.clone());
+    workspace.editor_shown = false;
+    workspace.back_to_design = false;
+}
+
 /// Edit the part `name` of the model file `library`, as a part in the design
 /// asks, with the editor's Back returning to the design. False when no file
 /// of the project holds it.

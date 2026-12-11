@@ -43,7 +43,9 @@ use crate::workbench::design_system::{
     property_row_input_captioned, property_row_input_with_hint, property_row_problem,
 };
 use crate::workbench::framework::feature::Cx;
-use crate::workbench::framework::requests::{Drain, EditModel, Request, RevealModel};
+use crate::workbench::framework::requests::{
+    Drain, EditModel, Request, RevealModel, RevealUndefinedModel,
+};
 use crate::workbench::slots::DesignState;
 use crate::workbench::state::{InlineEditField, InlineEditSession, WorkbenchSession, Workspace};
 use rspice_design::connectivity::extract_with_hierarchy as extract;

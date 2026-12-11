@@ -294,3 +294,43 @@ fn a_name_no_model_file_defines_leads_used_in_this_design() {
         studio.announcements()
     );
 }
+
+/// Show in Models on a part whose model no file defines opens Used in this
+/// design with the name in hand, whatever the page showed before.
+#[test]
+fn show_in_models_opens_a_name_no_file_defines_in_hand() {
+    let folder =
+        std::env::temp_dir().join(format!("rspice-models-studio-{}", uuid::Uuid::new_v4()));
+    let mut app = one_model_project(&folder);
+    let mut ghost = Component::new(2, ComponentType::Nmos, Point::new(200, 0));
+    ghost.name = "M2".to_owned();
+    ghost.params = "model=Ghost_N".to_owned();
+    app.state
+        .model
+        .schematic
+        .document_mut_for_test()
+        .components
+        .push(ghost);
+    app.state.models.workspace.filter = "nch".to_owned();
+    let mut studio = ModelsStudio::open(app);
+    let _ = std::fs::remove_dir_all(&folder);
+    ModelsFeature::reveal_undefined_model(&mut features::cx(&mut studio.app), "ghost_n".to_owned());
+    studio.pass(Vec::new());
+    let workspace = &studio.app.state.models.workspace;
+    assert_eq!(
+        workspace.scope,
+        rspice_app_state::workbench::app_state::parts_index::SourceKey::UsedInDesign
+    );
+    assert!(workspace.filter.is_empty(), "nothing filters the name away");
+    let in_hand = workspace
+        .selected
+        .as_deref()
+        .and_then(|key| studio.app.state.model.parts_index().part(key).cloned())
+        .expect("a part is in hand");
+    assert!(in_hand.is_undefined() && in_hand.name == "Ghost_N");
+    assert!(
+        studio.announces(|label| label == "Add model file\u{2026}"),
+        "{:#?}",
+        studio.announcements()
+    );
+}

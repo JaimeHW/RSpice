@@ -74,8 +74,8 @@ use rspice_app_workbench::workbench::framework::requests::{
     ExportDataset, FollowSchematicGrid, ImportVerilogAFiles, LocateModelFile, MarkFailureSites,
     OpenInDesign, OpenInVerify, OpenPropertyEditor, OpenRunSetup, OpenStimulusDefinition,
     OpenTestAt, PrintActiveView, ProjectFileAction, PromptAfterCommands, RevealExecutedDeck,
-    RevealModel, RunPlanAnyway, SaveTraceAsStimulus, SetFamilyFilter, SheetRequest,
-    ShowOnSchematic, ShowPlacedInstance, ShowProjectDeck, ShowSchematicAnnotations,
+    RevealModel, RevealUndefinedModel, RunPlanAnyway, SaveTraceAsStimulus, SetFamilyFilter,
+    SheetRequest, ShowOnSchematic, ShowPlacedInstance, ShowProjectDeck, ShowSchematicAnnotations,
     ShowSweepOutput, ShowWaveforms, StateFile, VoidVerilogAEvidence,
 };
 
@@ -763,6 +763,13 @@ impl RSpiceApp {
                     &library,
                     model,
                 );
+            },
+        );
+        requests::drain(
+            self,
+            |app| &mut app.state.workbench.outbox,
+            |app, RevealUndefinedModel { model }| {
+                ModelsFeature::reveal_undefined_model(&mut features::cx(app), model);
             },
         );
         requests::drain(

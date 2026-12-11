@@ -92,6 +92,14 @@ impl ModelsFeature {
         cx.wb.activate(Workspace::Models);
     }
 
+    /// Show `model`, a name the design gives that no model file defines,
+    /// under Used in this design, as a part's Show in Models asks.
+    pub fn reveal_undefined_model(cx: &mut Cx<'_, ModelsFeature>, model: String) {
+        workspace::reveal_undefined(&mut cx.state.workspace, cx.model, &model);
+        cx.state.clear_selected_model();
+        cx.wb.activate(Workspace::Models);
+    }
+
     /// Edit the model `model` of the model file `library`, as a part's Edit
     /// model… asks: the editor's Back returns to the design.
     pub fn edit_model(cx: &mut Cx<'_, ModelsFeature>, library: &str, model: String) {
