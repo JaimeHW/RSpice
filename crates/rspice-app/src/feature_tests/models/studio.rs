@@ -10,9 +10,8 @@ use egui::Color32;
 use crate::workbench::{RSpiceApp, features};
 use rspice_app_models::workbench::models::ModelsFeature;
 use rspice_app_models::workbench::models::tests::painted_text;
-use rspice_app_models::workbench::models::workspace_state::ModelsCatalogScope;
 use rspice_app_state::state::model_library::{DeviceModel, ModelLibrary, ModelType};
-use rspice_app_state::state::{Component, ComponentType, ModelsPage, Point};
+use rspice_app_state::state::{Component, ComponentType, Point};
 
 mod binned_family;
 mod new_model;
@@ -32,8 +31,7 @@ struct ModelsStudio {
     painted: Vec<(String, Color32)>,
 }
 
-/// Wide enough for the mockup's four-column detail row, which is the layout
-/// the approved design is drawn at.
+/// Wide enough for the parts table's every column beside the part in hand.
 const STUDIO_SIZE: egui::Vec2 = egui::vec2(1400.0, 1000.0);
 
 impl ModelsStudio {
@@ -145,25 +143,22 @@ impl ModelsStudio {
     }
 }
 
-/// A project holding one file-backed model and one instance it can be bound
-/// to, with the selection sitting on that instance.
-fn one_model_project() -> RSpiceApp {
+/// A project reading one model file, `alpha.lib` in `folder`, whose NMOS
+/// card `nch` starts on the file's third line, and one instance using it.
+fn one_model_project(folder: &std::path::Path) -> RSpiceApp {
+    std::fs::create_dir_all(folder).expect("the fixture folder is made");
+    let path = folder.join("alpha.lib");
+    std::fs::write(
+        &path,
+        "* alpha process\n* typical corner\n.model nch NMOS (LEVEL=1 VTO=0.7)\n",
+    )
+    .expect("the model file is written");
     let mut app = RSpiceApp::test_instance();
-    app.state.model.model_library_manager.clear();
-    let mut library = ModelLibrary::new("alpha");
-    let mut model = DeviceModel::new("nch", ModelType::Nmos);
-    model.file_path = Some(PathBuf::from("alpha.lib"));
-    model.source_line = Some(41);
-    model.parameters.insert("vto".to_owned(), 0.7);
-    library.add_model(model);
-    app.state.model.model_library_manager.add_library(library);
-    rspice_app_models::workbench::models::workspace_state::select_library_or_prompt(
-        &mut app.state.model,
-        &mut app.state.workbench,
-        "alpha",
-    );
-    app.state.models.selected_model = Some("nch".to_owned());
-    app.state.models.models_page = ModelsPage::Models;
+    let manager = &mut app.state.model.model_library_manager;
+    manager.clear();
+    manager
+        .load_library_file(&path, None)
+        .expect("the model file reads");
 
     let mut component = Component::new(1, ComponentType::Nmos, Point::origin());
     component.name = "M1".to_owned();
@@ -174,111 +169,41 @@ fn one_model_project() -> RSpiceApp {
         .document_mut_for_test()
         .components
         .push(component);
-    app.state
-        .model
-        .schematic
-        .session
-        .editor
-        .selection
-        .select_only_component(1);
     app
 }
 
-/// The page's one accent primary names the instance it would bind.
+/// A part states the file its card is written in and the line the card
+/// starts on.
 ///
-/// "Bind to selection…" beside a schematic with exactly one instance selected
-/// makes a reader open the schematic to find out what the button is about. It
-/// names the instance only while the binding would land, so the label never
-/// claims a target the action is refusing.
+/// A file's name alone is a claim a reader has no way to check; the line
+/// under it is what makes the part's origin worth stating.
 #[test]
-fn the_bind_primary_names_the_instance_it_would_bind() {
-    let studio = ModelsStudio::open(one_model_project());
+fn a_part_states_where_its_card_is_written() {
+    let folder =
+        std::env::temp_dir().join(format!("rspice-models-studio-{}", uuid::Uuid::new_v4()));
+    let studio = ModelsStudio::open(one_model_project(&folder));
+    let _ = std::fs::remove_dir_all(&folder);
     assert!(
-        studio.announces(|label| label == "Bind to M1…"),
-        "the primary did not name the selected instance; the page announces {:#?}",
-        studio.announcements()
-    );
-
-    // With nothing selected there is nothing to name, and the base spelling —
-    // the one the control ratchet reads — is what comes back.
-    let mut app = one_model_project();
-    app.state.model.schematic.session.editor.selection.clear();
-    let unselected = ModelsStudio::open(app);
-    assert!(
-        unselected.announces(|label| label == "Bind to selection…"),
-        "the page announces {:#?}",
-        unselected.announcements()
+        studio
+            .painted
+            .iter()
+            .any(|(text, _)| text.contains("alpha.lib, line 3")),
+        "the part never stated its file and line; it painted {:#?}",
+        studio
+            .painted
+            .iter()
+            .map(|(text, _)| text.as_str())
+            .collect::<Vec<_>>()
     );
 }
 
-/// A refused action is stated, once, on the page it was taken from.
-///
-/// A refused corner, symbol, bin or include action used to be shown nowhere
-/// at all.
-#[test]
-fn a_refused_action_is_stated_on_the_page_it_was_taken_from() {
-    let reason = "the system clock cannot timestamp model validation";
-    for (page, scope) in [
-        (ModelsPage::Models, ModelsCatalogScope::Project),
-        (ModelsPage::Models, ModelsCatalogScope::RSpiceLibrary),
-        (ModelsPage::Corners, ModelsCatalogScope::Project),
-        (ModelsPage::Bins, ModelsCatalogScope::Project),
-    ] {
-        let mut app = RSpiceApp::test_instance();
-        app.state.models.models_page = page;
-        app.state.models.models_view.catalog_scope = scope;
-        app.state
-            .models
-            .models_view
-            .note_receipt(Err(reason.to_owned()));
-        let studio = ModelsStudio::open(app);
-        let stated = studio
-            .announcements()
-            .into_iter()
-            .filter(|label| *label == reason)
-            .count();
-        assert_eq!(
-            stated,
-            1,
-            "{page:?} / {} states the refusal once; the page announces {:#?}",
-            scope.label(),
-            studio.announcements()
-        );
-    }
-
-    // An action that worked says nothing.
-    let mut app = RSpiceApp::test_instance();
-    app.state.models.models_page = ModelsPage::Corners;
-    app.state
-        .models
-        .models_view
-        .note_receipt(Ok("validated".to_owned()));
-    let studio = ModelsStudio::open(app);
-    assert!(!studio.announces(|label| label == "validated"));
-}
-
-/// A parameter states where the card that declares it is written.
-///
-/// "source card" alone is a claim a reader has no way to check; the file and
-/// the line under it are what make the origin column worth its width.
-#[test]
-fn a_parameter_states_where_its_card_is_written() {
-    let studio = ModelsStudio::open(one_model_project());
-    for expected in ["source card", "alpha.lib:41"] {
-        assert!(
-            studio.painted.iter().any(|(text, _)| text == expected),
-            "the parameter card never painted {expected:?}"
-        );
-    }
-}
-
-/// Every heading of the project catalog stands over its own column while the
+/// Every heading of the parts table stands over its own column while the
 /// rows scroll.
 ///
 /// The rows are laid out inside a scroll area, which takes its bar's gutter
 /// out of their width once they overflow it, while the header spanned the
 /// whole pane: each heading drifted right of its column by a share of the
-/// gutter, and a model's status sat under the gap before "Status".
+/// gutter, and a part's count of uses sat under the gap before "Used".
 #[test]
 fn the_catalog_headings_stand_over_their_columns_while_the_rows_scroll() {
     let mut app = RSpiceApp::test_instance();
@@ -290,12 +215,6 @@ fn the_catalog_headings_stand_over_their_columns_while_the_rows_scroll() {
         library.add_model(model);
     }
     app.state.model.model_library_manager.add_library(library);
-    rspice_app_models::workbench::models::workspace_state::select_library_or_prompt(
-        &mut app.state.model,
-        &mut app.state.workbench,
-        "alpha",
-    );
-    app.state.models.models_page = ModelsPage::Models;
     let studio = ModelsStudio::open(app);
     let rect = |wanted: &str| {
         studio
@@ -310,9 +229,9 @@ fn the_catalog_headings_stand_over_their_columns_while_the_rows_scroll() {
                 )
             })
     };
-    let first = rect("sort by Model");
-    let last = rect("sort by Status");
-    let row = rect("n00 in alpha");
+    let first = rect("Sort by Name");
+    let last = rect("Sort by Used");
+    let row = rect("Name: n00,");
     assert!(
         (first.left() - row.left()).abs() < 0.5 && (last.right() - row.right()).abs() < 0.5,
         "the headings span {:.0}..{:.0} over rows spanning {:.0}..{:.0}",

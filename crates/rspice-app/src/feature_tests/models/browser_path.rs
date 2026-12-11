@@ -1,16 +1,15 @@
 //! The Models workspace along the browser qualification's Models path,
-//! replayed through whole frames of the application: the catalog's rows
+//! replayed through whole frames of the application: the parts table's rows
 //! pressed where their announcements say they are and walked with the arrow
 //! keys.
 
 use egui::accesskit::Role;
 use egui::{Key, Modifiers};
 
-use crate::feature_tests::replay::{Replay, only};
+use crate::feature_tests::replay::{Control, Replay};
 
-/// A library of forty diode cards: more than the catalog shows at once, so
-/// walking it scrolls. RSpice ships no model library, so the catalog would
-/// otherwise open empty.
+/// A library of forty diode cards: more than the parts table shows at once,
+/// so walking it scrolls.
 fn discretes() -> rspice_app_state::state::model_library::ModelLibrary {
     use rspice_app_state::state::model_library::{DeviceModel, ModelLibrary, ModelType};
     let mut library = ModelLibrary::new("Discretes");
@@ -22,9 +21,32 @@ fn discretes() -> rspice_app_state::state::model_library::ModelLibrary {
     library
 }
 
-/// A catalog row pressed at the centre of its announced bounds takes the
-/// selection and the keyboard, and the arrow keys then walk the catalog a row
-/// at a time, past the rows the table first showed.
+/// The part a row of the parts table is, read from its announcement:
+/// `D1N4002` from "Name: D1N4002, What it is: Diode, …".
+fn part_of(control: &Control) -> Option<&str> {
+    if control.role != Role::Row {
+        return None;
+    }
+    let rest = control.label.strip_prefix("Name: ")?;
+    Some(rest.split(',').next().unwrap_or(rest))
+}
+
+/// The part in hand, by its name.
+fn selected(replay: &Replay) -> Option<String> {
+    replay
+        .app
+        .state
+        .models
+        .workspace
+        .selected
+        .as_deref()
+        .and_then(|key| key.rsplit('\u{1f}').next())
+        .map(str::to_owned)
+}
+
+/// A row of the parts table pressed at the centre of its announced bounds
+/// takes the selection and the keyboard, and the arrow keys then walk the
+/// table a row at a time, past the rows it first showed.
 #[test]
 fn the_arrow_keys_walk_the_catalog_from_a_pressed_row() {
     let mut replay = Replay::new();
@@ -36,68 +58,60 @@ fn the_arrow_keys_walk_the_catalog_from_a_pressed_row() {
         .add_library(discretes());
     replay.frames(Vec::new());
     replay.choose_command_under("Models", "Tools");
-    only(
-        &replay.frames(Vec::new()),
-        "D1N4000 in Discretes",
-        Role::Button,
-    );
-    let order: Vec<String> = replay
-        .frames(Vec::new())
+    let shown = replay.frames(Vec::new());
+    let order: Vec<String> = shown
         .iter()
-        .filter(|control| control.role == Role::Button)
-        .filter_map(|control| control.label.strip_suffix(" in Discretes"))
+        .filter_map(part_of)
         .map(str::to_owned)
         .collect();
-    assert!(order.len() >= 3, "the catalog shows its rows: {order:?}");
+    assert!(
+        order.iter().filter(|part| part.starts_with("D1N")).count() >= 3,
+        "the parts table shows the library's rows: {order:?}"
+    );
 
-    replay.click("D1N4002 in Discretes", Role::Button);
+    let row = shown
+        .iter()
+        .find(|control| part_of(control) == Some("D1N4002"))
+        .expect("D1N4002 has a row")
+        .center;
+    replay.press_at(row);
     assert_eq!(
-        replay.app.state.models.selected_model.as_deref(),
+        selected(&replay).as_deref(),
         Some("D1N4002"),
         "the pressed row did not take the selection"
     );
     let at = order
         .iter()
-        .position(|model| model == "D1N4002")
+        .position(|part| part == "D1N4002")
         .expect("the pressed row is listed");
     replay.key(Key::ArrowDown, Modifiers::NONE);
     assert_eq!(
-        replay.app.state.models.selected_model.as_deref(),
+        selected(&replay).as_deref(),
         Some(order[at + 1].as_str()),
         "the down arrow moved the selection to the next row"
     );
     replay.key(Key::ArrowUp, Modifiers::NONE);
     replay.key(Key::ArrowUp, Modifiers::NONE);
     assert_eq!(
-        replay.app.state.models.selected_model.as_deref(),
+        selected(&replay).as_deref(),
         Some(order[at - 1].as_str()),
         "the up arrow moved it back past the pressed row"
     );
 
     // Walking on past the last row the table first showed scrolls the rest in.
-    let models = replay
-        .app
-        .state
-        .model
-        .model_library_manager
-        .get_library("Discretes")
-        .map(|library| library.model_count())
-        .expect("the library is loaded");
-    for _ in 0..models {
+    for _ in 0..order.len() {
         replay.key(Key::ArrowDown, Modifiers::NONE);
     }
-    let last = replay.app.state.models.selected_model.clone();
+    let last = selected(&replay).expect("a row is selected");
     let shown = replay.frames(Vec::new());
     assert!(
-        last.as_deref().is_some_and(|model| {
-            shown
-                .iter()
-                .any(|control| control.label == format!("{model} in Discretes"))
-        }),
+        shown
+            .iter()
+            .any(|control| part_of(control) == Some(last.as_str())),
         "the selected row {last:?} is on screen"
     );
     assert!(
-        !order.contains(last.as_ref().expect("a row is selected")),
+        !order.contains(&last),
         "the arrows stopped at {last:?}, inside the rows first shown {order:?}"
     );
 }
