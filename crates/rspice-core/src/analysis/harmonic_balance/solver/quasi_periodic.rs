@@ -893,8 +893,13 @@ impl HbSolver {
                     .filter(|(row, _)| *row < self.num_nodes),
             );
             if jacobian {
+                let conductance = if small_signal {
+                    device.small_signal_jacobian(voltages)
+                } else {
+                    device.jacobian(voltages)
+                };
                 for (derivatives, target) in [
-                    (device.jacobian(voltages), &mut sample.conductance),
+                    (conductance, &mut sample.conductance),
                     (device.charge_jacobian(voltages), &mut sample.capacitance),
                 ] {
                     target.extend(derivatives.into_iter().filter_map(|((row, col), value)| {

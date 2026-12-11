@@ -1677,7 +1677,12 @@ impl HbSolver {
                     *voltage = waveform[t];
                 }
                 for (device_index, device) in self.nonlinear_devices.iter().enumerate() {
-                    for ((i, j), g) in device.jacobian(&node_voltages) {
+                    let entries = if small_signal {
+                        device.small_signal_jacobian(&node_voltages)
+                    } else {
+                        device.jacobian(&node_voltages)
+                    };
+                    for ((i, j), g) in entries {
                         if !g.is_finite() {
                             return Err(HbError::NonFiniteSample(format!(
                                 "periodic conductance from {:?} device #{device_index} at ({i}, {j}), time sample {t}, is non-finite",

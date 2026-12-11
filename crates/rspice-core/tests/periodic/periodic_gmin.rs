@@ -302,6 +302,63 @@ fn periodic_ac_at_rest_reads_the_gmin_stationary_ac_reads() {
     );
 }
 
+/// A JFET gate held at -0.909 V through 1 MOhm by QSPICE's gate GMIN under
+/// `.options gmin=1e-6`. QSPICE loads that GMIN/10 in DC and transient but
+/// not in AC: its AC response at 130 kHz is the bare RC divider,
+/// 0.599813365367 - 0.489936008162j V. Periodic AC about a steady state at
+/// rest is that AC response, so its linearization loads what AC loads.
+#[test]
+fn periodic_ac_at_rest_loads_the_jfet_gate_as_stationary_ac_does() {
+    const QSPICE_AC: Complex64 = Complex64::new(0.599_813_365_367_177, -0.489_936_008_161_758_6);
+    let netlist = deck(
+        "* jfet gate under gmin\nvin in 0 dc -1 ac 1 sin(-1 0.01 1meg)\nr1 in a 1meg\n\
+         j1 0 a 0 jm\nca a 0 1p\n.model jm njf vto=-2 beta=1e-4\n.options gmin=1e-6\n",
+    );
+    let engine = Engine::default();
+    let offset = 1.3e5;
+    let ac = engine.run_ac(&netlist, &[offset]).expect("AC solves");
+    let node = ac[0]
+        .node_names
+        .iter()
+        .position(|name| name.eq_ignore_ascii_case("a"))
+        .expect("node a");
+    let expected = ac[0].voltages[node];
+    assert!(
+        (expected - QSPICE_AC).norm() <= 1e-9 * QSPICE_AC.norm(),
+        "stationary AC {expected}, QSPICE {QSPICE_AC}"
+    );
+    let steady = engine
+        .run_hb(
+            &netlist,
+            HbConfig::new(F0).with_harmonics(4).with_tolerance(1e-11),
+        )
+        .expect("harmonic balance solves");
+    let response = engine
+        .run_pac_from_hb_with_abort(
+            &netlist,
+            PacConfig::new()
+                .with_fundamental(F0)
+                .with_sweep(offset, offset, 1)
+                .with_sweep_type(PacSweepType::Linear)
+                .with_sidebands(0, 0)
+                .with_input_source("vin")
+                .with_output_node("a")
+                .with_tolerances(1e-10, 1e-15),
+            &steady.operating_point,
+            &NoAbort,
+        )
+        .expect("periodic AC solves");
+    let actual = response
+        .result
+        .conversion_matrix
+        .get(0, 0, 0)
+        .expect("sideband 0");
+    assert!(
+        (actual - expected).norm() <= 1e-6 * expected.norm(),
+        "periodic AC {actual}, stationary AC {expected}"
+    );
+}
+
 /// The quasi-periodic solve stamps the same device laws: its DC lattice
 /// point is the operating point under the deck's GMIN.
 #[test]

@@ -290,9 +290,25 @@ impl NonlinearDeviceInstance {
             NonlinearDeviceType::Diode => self.jac_diode(node_voltages, diode_junction),
             NonlinearDeviceType::Nmos => self.jac_nmos(node_voltages),
             NonlinearDeviceType::Pmos => self.jac_pmos(node_voltages),
-            NonlinearDeviceType::Njfet => self.jac_njfet(node_voltages),
-            NonlinearDeviceType::Pjfet => self.jac_pjfet(node_voltages),
+            NonlinearDeviceType::Njfet => self.jac_jfet(1.0, node_voltages, true),
+            NonlinearDeviceType::Pjfet => self.jac_jfet(-1.0, node_voltages, true),
             NonlinearDeviceType::VoltageSwitch => self.jac_voltage_switch(node_voltages),
+        }
+    }
+
+    /// The linearization the periodic small-signal analyses read: the
+    /// Jacobian without the GMIN QSPICE loads from a JFET gate to its acting
+    /// source, which it loads in DC and transient but not in AC. Periodic AC
+    /// about a steady state at rest is then the stationary AC response.
+    fn small_signal_jacobian_with_diode_junction(
+        &self,
+        node_voltages: &[Value],
+        diode_junction: Option<crate::device::semiconductor::ResolvedDiodeJunction>,
+    ) -> Vec<((usize, usize), Value)> {
+        match self.device_type {
+            NonlinearDeviceType::Njfet => self.jac_jfet(1.0, node_voltages, false),
+            NonlinearDeviceType::Pjfet => self.jac_jfet(-1.0, node_voltages, false),
+            _ => self.jacobian_with_diode_junction(node_voltages, diode_junction),
         }
     }
 
@@ -1130,17 +1146,23 @@ impl NonlinearDeviceInstance {
     /// [`Self::jfet_gate_junctions`] with the GMIN the JFET loads in DC and
     /// transient: beside each gate junction (ngspice jfetload.c
     /// `cg = csat*(evgs-1) + CKTgmin*vgs`), or from the gate to whichever of
-    /// source and drain acts as the source, as QSPICE loads it. The noise
-    /// reads the junctions alone: GMIN carries no shot noise.
+    /// source and drain acts as the source, as QSPICE loads it. AC keeps the
+    /// first and drops the second, so `large_signal` false leaves it out. The
+    /// noise reads the junctions alone: GMIN carries no shot noise.
     fn jfet_stamped_gate_junctions(
         &self,
         node_voltages: &[Value],
         polarity: Value,
+        large_signal: bool,
     ) -> (Value, Value, Value, Value) {
         let (mut igs, mut ggs, mut igd, mut ggd) =
             self.jfet_gate_junctions(node_voltages, polarity);
         let gmin = self.params.junction_gmin;
-        let acting = self.params.jfet_acting_source_gmin;
+        let acting = if large_signal {
+            self.params.jfet_acting_source_gmin
+        } else {
+            0.0
+        };
         if gmin == 0.0 && acting == 0.0 {
             return (igs, ggs, igd, ggd);
         }
@@ -1167,7 +1189,7 @@ impl NonlinearDeviceInstance {
 
     fn eval_jfet(&self, polarity: Value, node_voltages: &[Value]) -> Vec<(usize, Value)> {
         let (id, _, _) = self.jfet_ids_gm_gds(node_voltages, polarity);
-        let (igs, _, igd, _) = self.jfet_stamped_gate_junctions(node_voltages, polarity);
+        let (igs, _, igd, _) = self.jfet_stamped_gate_junctions(node_voltages, polarity, true);
         let nodes = [self.terminals[0], self.terminals[1], self.terminals[2]];
         let injections = crate::device::Jfet::terminal_current_injections(
             nodes,
@@ -1178,9 +1200,15 @@ impl NonlinearDeviceInstance {
         nodes.into_iter().zip(injections).collect()
     }
 
-    fn jac_jfet(&self, polarity: Value, node_voltages: &[Value]) -> Vec<((usize, usize), Value)> {
+    fn jac_jfet(
+        &self,
+        polarity: Value,
+        node_voltages: &[Value],
+        large_signal: bool,
+    ) -> Vec<((usize, usize), Value)> {
         let (_, gm, gds) = self.jfet_ids_gm_gds(node_voltages, polarity);
-        let (_, ggs, _, ggd) = self.jfet_stamped_gate_junctions(node_voltages, polarity);
+        let (_, ggs, _, ggd) =
+            self.jfet_stamped_gate_junctions(node_voltages, polarity, large_signal);
         let nodes = [self.terminals[0], self.terminals[1], self.terminals[2]];
         let jacobian = crate::device::Jfet::terminal_jacobian(nodes, gm, gds, ggs, ggd, 0.0, 0.0);
         let mut entries = Vec::with_capacity(9);
@@ -1198,16 +1226,8 @@ impl NonlinearDeviceInstance {
         self.eval_jfet(1.0, node_voltages)
     }
 
-    fn jac_njfet(&self, node_voltages: &[Value]) -> Vec<((usize, usize), Value)> {
-        self.jac_jfet(1.0, node_voltages)
-    }
-
     fn eval_pjfet(&self, node_voltages: &[Value]) -> Vec<(usize, Value)> {
         self.eval_jfet(-1.0, node_voltages)
-    }
-
-    fn jac_pjfet(&self, node_voltages: &[Value]) -> Vec<((usize, usize), Value)> {
-        self.jac_jfet(-1.0, node_voltages)
     }
 
     fn switch_conductance_and_derivative(&self, vctrl: Value) -> (Value, Value) {
@@ -1613,6 +1633,16 @@ impl HbNonlinearDevice {
     pub(super) fn jacobian(&self, node_voltages: &[Value]) -> Vec<((usize, usize), Value)> {
         self.device
             .jacobian_with_diode_junction(node_voltages, self.resolved_diode_junction)
+    }
+
+    /// The Jacobian the periodic small-signal analyses read, which loads
+    /// what stationary AC loads.
+    pub(super) fn small_signal_jacobian(
+        &self,
+        node_voltages: &[Value],
+    ) -> Vec<((usize, usize), Value)> {
+        self.device
+            .small_signal_jacobian_with_diode_junction(node_voltages, self.resolved_diode_junction)
     }
 
     pub(super) fn charge(&self, node_voltages: &[Value]) -> Vec<(usize, Value)> {
