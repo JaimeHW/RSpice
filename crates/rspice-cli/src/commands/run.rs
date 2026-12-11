@@ -40,6 +40,7 @@ mod restart;
 mod shared;
 mod sources;
 mod stored_transient;
+mod transient_json;
 mod wave_files;
 pub(crate) use stored_transient::{Column, ColumnStop, RowCursor, plan_columns};
 mod xyce_files;

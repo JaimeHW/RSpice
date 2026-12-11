@@ -67,7 +67,7 @@ fn a_streamed_output_is_byte_identical_to_the_same_run_read_back_into_memory() {
     let measured_deck = dir.join("rc_measured.cir");
     std::fs::write(&streamed_deck, RC).unwrap();
     std::fs::write(&measured_deck, RC_MEASURED).unwrap();
-    for format in ["raw", "ascii", "csv", "tsv", "hdf5"] {
+    for format in ["raw", "ascii", "csv", "tsv", "hdf5", "json"] {
         let streamed = dir.join(format!("streamed-{format}.out"));
         let read_back = dir.join(format!("read-back-{format}.out"));
         for (deck, output) in [(&streamed_deck, &streamed), (&measured_deck, &read_back)] {
@@ -150,6 +150,128 @@ fn a_printed_table_is_written_from_the_store() {
     }
 }
 
+/// A typed document carries the rows a table of the same run carries: from the `.tran` start
+/// time on, with the step that reached each, and only the signals the deck saves, the rest named
+/// with no samples. It is written from the store, as the document of the run read back whole.
+#[test]
+fn a_typed_document_carries_the_rows_and_signals_its_table_carries() {
+    let dir = test_dir("results-store-typed");
+    let deck = "rc step
+v1 in 0 pulse(0 1 10n 1n 1n 200n 400n)
+r1 in out 1k
+c1 out 0 100p
+.save v(out)
+.tran 5n 2u 1u
+";
+    let [streamed, read_back] = streamed_and_read_back(&dir, "typed", deck, "json");
+    // A run with a measurement records its devices' currents too, unsaved; every series that
+    // carries samples, and the rest of the document, is the same.
+    let sampled = |bytes: &[u8]| {
+        let mut document: serde_json::Value = serde_json::from_slice(bytes).unwrap();
+        document["signals"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|signal| signal["availability"] == "available");
+        document
+    };
+    assert_eq!(sampled(&streamed), sampled(&read_back));
+    let [table, _] = streamed_and_read_back(&dir, "table", deck, "csv");
+    let table = String::from_utf8(table).unwrap();
+    // The header, then a row per line; the table's layout comment closes it.
+    let rows = table
+        .lines()
+        .skip(1)
+        .filter(|line| !line.starts_with('#'))
+        .map(|line| {
+            line.split(',')
+                .map(|value| value.parse::<f64>().unwrap())
+                .collect::<Vec<_>>()
+        })
+        .collect::<Vec<_>>();
+    let document: serde_json::Value = serde_json::from_slice(&streamed).unwrap();
+    let times = document["axes"][0]["values"]["values"].as_array().unwrap();
+    assert_eq!(times.len(), rows.len());
+    assert!(rows[0][0] >= 1e-6, "{}", rows[0][0]);
+    let signals = document["signals"].as_array().unwrap();
+    for (row, time) in rows.iter().zip(times) {
+        assert_eq!(time.as_f64().unwrap(), row[0]);
+    }
+    let named = |name: &str| {
+        signals
+            .iter()
+            .find(|signal| signal["descriptor"]["canonicalName"] == name)
+            .unwrap_or_else(|| panic!("{name} in {signals:?}"))
+    };
+    let out = named("v(out)")["values"]["samples"].as_array().unwrap();
+    for (row, value) in rows.iter().zip(out) {
+        assert_eq!(value.as_f64().unwrap(), row[1]);
+    }
+    assert_eq!(named("v(in)")["availability"], "not-projected");
+    assert_eq!(named("v(in)")["values"]["samples"], serde_json::json!([]));
+    let steps = document["payload"]["stepSizes"].as_array().unwrap();
+    assert_eq!(steps.len(), rows.len());
+    assert!(steps[0].as_f64().unwrap() > 0.0);
+}
+
+/// A run that keeps its rows from a start time on publishes its event histories from there
+/// too: each starts with the value it held at the start, in the typed document and the event
+/// dump alike.
+#[test]
+fn event_histories_start_where_the_rows_do() {
+    let dir = test_dir("results-store-event-window");
+    let deck = dir.join("events.cir");
+    std::fs::write(
+        &deck,
+        "* events from a start time
+v1 in 0 pulse(0 5 0 1n 1n 5n 10n)
+abridge1 [in] [d] adc
+adac [d] [out] dac
+aobs out rnode obs
+rout out 0 1k
+.model adc adc_bridge(in_low=1 in_high=4)
+.model dac dac_bridge(out_low=0 out_high=5 out_undef=2.5)
+.model obs v_to_real(gain=2)
+.tran 1n 20n 7n
+.end
+",
+    )
+    .unwrap();
+    let json = dir.join("events.json");
+    let vcd = dir.join("events.vcd");
+    for (format, output) in [("json", &json), ("vcd", &vcd)] {
+        run(&[
+            "--quiet",
+            "run",
+            deck.to_str().unwrap(),
+            "-f",
+            format,
+            "-o",
+            output.to_str().unwrap(),
+        ]);
+    }
+    let document: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&json).unwrap()).unwrap();
+    for traces in ["digitalTraces", "realTraces"] {
+        for trace in document["payload"][traces].as_array().unwrap() {
+            let times = trace["points"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|point| point["time"].as_f64().unwrap())
+                .collect::<Vec<_>>();
+            assert_eq!(times.first(), Some(&7e-9), "{trace}");
+            assert!(times.iter().all(|time| *time <= 20e-9), "{trace}");
+        }
+    }
+    let dump = std::fs::read_to_string(&vcd).unwrap();
+    let first_tick = dump
+        .split("$enddefinitions")
+        .nth(1)
+        .and_then(|changes| changes.lines().find(|line| line.starts_with('#')))
+        .unwrap();
+    assert_ne!(first_tick, "#0", "{dump}");
+}
+
 /// An `.OPTIONS OUTPUT` schedule's rows are walked from the store's as they are read: a
 /// lattice interpolated between accepted steps, or exact time points the run stopped at, byte
 /// for byte the output of the run read back whole, and fewer rows than every accepted step.
@@ -163,7 +285,7 @@ fn an_output_schedule_is_projected_from_the_store() {
         ("interval", ".options output initial_interval=25n\n"),
         ("points", ".options output outputtimepoints=100n,333n,1u\n"),
     ] {
-        for format in ["csv", "raw"] {
+        for format in ["csv", "raw", "json"] {
             let tag = format!("{tag}-{format}");
             let [streamed, read_back] =
                 streamed_and_read_back(&dir, &tag, &format!("{body}{schedule}"), format);

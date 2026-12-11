@@ -1660,6 +1660,7 @@ fn finish_transient_products(
         // A streamed run's rows stay in its store: the table is written from
         // there, its finite values already checked with the whole run's.
         let mut streamed_rows = None;
+        let mut held_rows = None;
         let output_time = match (plan, stored.as_deref_mut()) {
             (Some(_), Some(stored)) => {
                 streamed_rows = Some(stored.rows.output_view(ctx.netlist, tstart, tstop)?);
@@ -1679,17 +1680,24 @@ fn finish_transient_products(
                         .iter()
                         .map(|signal| (signal.display_name.as_str(), signal.values.as_slice())),
                 )?;
-                projection.times().to_vec()
+                let times = projection.times().to_vec();
+                held_rows = Some(projection);
+                times
             }
         };
-        // The run's event histories: in its store, for a streamed run that has not read them
-        // back, and otherwise in its traces.
-        let run_events = || match stored.as_deref() {
-            Some(stored) => stored.rows.events(result),
-            None => Ok(RunEvents::Held(rspice_core::execution::HeldEvents {
-                digital: &result.digital_traces,
-                real: &result.real_traces,
-            })),
+        // The run's event histories over the rows' window: in its store, for a streamed run that
+        // has not read them back, and otherwise in its traces.
+        let run_events = || {
+            let events = match stored.as_deref() {
+                Some(stored) => stored.rows.events(result)?,
+                None => RunEvents::Held(rspice_core::execution::HeldEvents {
+                    digital: &result.digital_traces,
+                    real: &result.real_traces,
+                }),
+            };
+            Ok::<_, CliError>(rspice_core::execution::WindowedEvents::new(
+                events, tstart, tstop,
+            ))
         };
         let document = match ctx.format {
             OutputFormat::Hdf5 => {
@@ -1724,17 +1732,28 @@ fn finish_transient_products(
                         }
                     })
                     .collect();
-                let builder = rspice_core::execution::AnalysisResultDocument::from_transient(
-                    analysis_id,
-                    result,
-                    compression_report,
-                    children,
-                )
-                .map_err(|error| super::document::document_error(ctx, analysis_id, error))?;
-                TransientOutputDocument::Typed(Box::new(super::document::finish(
+                let rows = match (&streamed_rows, plan, &held_rows) {
+                    (Some(view), Some(plan), _) => super::transient_json::Rows::Stored {
+                        count: view.points(),
+                        columns: plan.columns().len(),
+                    },
+                    (_, _, Some(projection)) => super::transient_json::Rows::Held { projection },
+                    _ => {
+                        return Err(CliError::InternalError {
+                            message: "a transient document has neither stored nor held rows"
+                                .to_owned(),
+                        });
+                    }
+                };
+                TransientOutputDocument::Typed(Box::new(super::transient_json::layout(
                     ctx,
                     analysis_id,
-                    builder,
+                    result,
+                    &mut signals,
+                    rows,
+                    compression_report,
+                    children,
+                    run_events()?,
                 )?))
             }
             OutputFormat::Vcd => {
@@ -1779,7 +1798,7 @@ fn finish_transient_products(
             }
         };
         let publication = if let TransientOutputDocument::Typed(typed) = &document {
-            super::document::typed_publication(&output_path, typed)?
+            typed.publication(&output_path)?
         } else {
             super::PublishedResult {
                 analysis_id: analysis_id.tag(),
@@ -1875,14 +1894,38 @@ fn finish_transient_products(
                     })?;
                     cursor.finish(&output_path)
                 }
-                _ => document.write_to(
-                    writer,
-                    &output_path,
-                    ctx.format,
-                    &ctx.transient_limits(),
-                    super::document::json_byte_limit(ctx),
-                    ctx.args.timeout,
-                ),
+                (TransientOutputDocument::Typed(json), Some(view), Some(plan), Some(stored)) => {
+                    // Each per-row series is one column of the store, written as it is read;
+                    // the document's size is bounded by the free space its output has.
+                    let mut columns = plan.columns().to_vec();
+                    columns.extend(stored.rows.json_slots(result).ok_or_else(|| {
+                        CliError::InternalError {
+                            message: "a transient document reads a column its store lost"
+                                .to_owned(),
+                        }
+                    })?);
+                    let column_events = plan
+                        .reads_events()
+                        .then(|| stored.rows.events(result))
+                        .transpose()?;
+                    let mut cursor = stored.rows.cursor_over(
+                        &columns,
+                        plan,
+                        &view,
+                        column_events
+                            .as_ref()
+                            .map(|events| events as &dyn rspice_core::execution::EventSource),
+                    );
+                    let written = json.write(&mut cursor, writer, &output_path, ctx.args.timeout);
+                    if written.is_err()
+                        && let Some(error) = cursor.read_failure(&output_path)
+                    {
+                        return Err(error);
+                    }
+                    written?;
+                    cursor.finish(&output_path)
+                }
+                _ => document.write_to(writer, &output_path, ctx.format, ctx.args.timeout),
             }
         };
         let fft_output_path = if result.fft_results.is_empty() {
@@ -1983,14 +2026,14 @@ pub(super) enum TransientOutputDocument<'r> {
         events: Box<EventPlots<'r>>,
     },
     /// The shared typed result document, published for `-f json`.
-    Typed(Box<rspice_core::execution::AnalysisResultDocument>),
+    Typed(Box<super::transient_json::TransientJson<'r>>),
     /// The event timelines as a Value Change Dump, published for `-f vcd`.
     ///
     /// This is the one transient artifact that carries no analog waveform:
     /// the analysis grid is what the other formats are for, and an event dump
     /// is for the times the events actually happened. Its changes are read from the run's
     /// traces as it is written.
-    Vcd(Box<rspice_core::execution::EventVcdStream<RunEvents<'r>>>),
+    Vcd(Box<rspice_core::execution::EventVcdStream<WindowedRunEvents<'r>>>),
 }
 
 /// A transient's event histories as a rawfile's event plots: a plot per node with events, then a
@@ -2000,8 +2043,11 @@ pub(super) struct EventPlots<'r> {
     digital: &'r [rspice_core::engine::DigitalTrace],
     real: &'r [rspice_core::engine::RealTrace],
     buses: &'r [rspice_core::engine::DigitalBusDeclaration],
-    events: RunEvents<'r>,
+    events: WindowedRunEvents<'r>,
 }
+
+/// A run's event histories over the window its rows cover.
+pub(super) type WindowedRunEvents<'r> = rspice_core::execution::WindowedEvents<RunEvents<'r>>;
 
 impl<'r> EventPlots<'r> {
     /// The plots of `result`'s histories, read from `events`, refusing the bus the projected
@@ -2009,7 +2055,7 @@ impl<'r> EventPlots<'r> {
     pub(super) fn new(
         path: &Path,
         result: &'r rspice_core::analysis::transient::TransientResult,
-        events: RunEvents<'r>,
+        events: WindowedRunEvents<'r>,
     ) -> Result<Self, CliError> {
         for bus in &result.digital_buses {
             rspice_core::execution::transient_bus_plot(&result.digital_traces, bus, &events)
@@ -2030,10 +2076,14 @@ impl<'r> EventPlots<'r> {
             digital: &[],
             real: &[],
             buses: &[],
-            events: RunEvents::Held(rspice_core::execution::HeldEvents {
-                digital: &[],
-                real: &[],
-            }),
+            events: rspice_core::execution::WindowedEvents::new(
+                RunEvents::Held(rspice_core::execution::HeldEvents {
+                    digital: &[],
+                    real: &[],
+                }),
+                0.0,
+                f64::INFINITY,
+            ),
         }
     }
 }
@@ -2044,8 +2094,6 @@ impl TransientOutputDocument<'_> {
         writer: &mut dyn std::io::Write,
         path: &Path,
         format: OutputFormat,
-        limits: &rspice_core::ResourceLimits,
-        byte_limit: u64,
         timeout_seconds: Option<f64>,
     ) -> Result<(), CliError> {
         match self {
@@ -2056,21 +2104,7 @@ impl TransientOutputDocument<'_> {
                 write_raw_event_plots(writer, path, format, events)
             }
             Self::Vcd(events) => crate::commands::vcd_io::write_event_stream(writer, path, events),
-            Self::Typed(document) => {
-                let json = document
-                    .to_json_with_limits_and_abort(limits, &crate::abort::ProcessAbort, byte_limit)
-                    .map_err(|error| {
-                        super::document::document_error_with_timeout(
-                            document.analysis(),
-                            error,
-                            timeout_seconds,
-                        )
-                    })?;
-                writer
-                    .write_all(json.as_bytes())
-                    .and_then(|()| writer.write_all(b"\n"))
-                    .map_err(|error| CliError::output_error(path, error))
-            }
+            Self::Typed(document) => document.write_held(writer, path, timeout_seconds),
         }
     }
 }

@@ -53,24 +53,52 @@ pub(super) fn typed_publication(
     path: &Path,
     document: &AnalysisResultDocument,
 ) -> Result<PublishedResult, CliError> {
-    let descriptors = document
-        .signals()
+    publication(
+        path,
+        document.analysis(),
+        document.result_kind(),
+        document.signals(),
+        document
+            .signals()
+            .iter()
+            .map(|signal| signal.has_any_sample())
+            .collect(),
+    )
+}
+
+/// What a transient document written from its rows publishes: its signals, each one that
+/// carries samples marked so before a row is read.
+pub(super) fn stream_publication(
+    path: &Path,
+    stream: &rspice_core::execution::TransientDocumentStream,
+) -> Result<PublishedResult, CliError> {
+    publication(
+        path,
+        stream.analysis(),
+        rspice_core::execution::AnalysisResultKind::Transient,
+        stream.signals(),
+        stream.sample_presence(),
+    )
+}
+
+fn publication(
+    path: &Path,
+    analysis: AnalysisInstanceId,
+    result_kind: rspice_core::execution::AnalysisResultKind,
+    signals: &[rspice_core::execution::ResultSignal],
+    presence: Vec<bool>,
+) -> Result<PublishedResult, CliError> {
+    let descriptors = signals
         .iter()
         .map(crate::commands::result_signal::point_descriptor)
         .collect::<Result<Vec<_>, _>>()
         .map_err(schema_error)?;
     Ok(PublishedResult {
-        analysis_id: document.analysis().tag(),
-        result_kind: Some(document.result_kind()),
+        analysis_id: analysis.tag(),
+        result_kind: Some(result_kind),
         schema: SignalSchema::new(descriptors).map_err(schema_error)?,
         artifact: path.to_path_buf(),
-        source_sample_presence: Some(
-            document
-                .signals()
-                .iter()
-                .map(|signal| signal.has_any_sample())
-                .collect(),
-        ),
+        source_sample_presence: Some(presence),
     })
 }
 
@@ -140,15 +168,25 @@ pub(super) fn publish_table_result(
 pub(super) fn finish(
     ctx: &RunContext<'_>,
     analysis_id: AnalysisInstanceId,
-    mut builder: AnalysisResultDocumentBuilder,
+    builder: AnalysisResultDocumentBuilder,
 ) -> Result<AnalysisResultDocument, CliError> {
+    let builder = identify(ctx, analysis_id, builder)?;
+    build(ctx, analysis_id, builder)
+}
+
+/// Attach the run's identity to `builder`, as [`finish`] does, leaving it to be built.
+pub(super) fn identify(
+    ctx: &RunContext<'_>,
+    analysis_id: AnalysisInstanceId,
+    mut builder: AnalysisResultDocumentBuilder,
+) -> Result<AnalysisResultDocumentBuilder, CliError> {
     if let Some(coordinate) = ctx.run_coordinate() {
         builder = builder.coordinate(ResultCoordinate::from_run_coordinate(coordinate));
     }
     if let Some(topology) = ctx.topology_fingerprint()? {
         builder = builder.topology_fingerprint(topology);
     }
-    finalize(ctx, analysis_id, builder)
+    attach(ctx, analysis_id, builder)
 }
 
 /// Attach an identity the caller resolved per coordinate, for an executor that
@@ -160,20 +198,23 @@ pub(super) fn finish_at_coordinate(
     topology: rspice_core::execution::TopologyFingerprint,
     builder: AnalysisResultDocumentBuilder,
 ) -> Result<AnalysisResultDocument, CliError> {
-    finalize(
+    let builder = attach(
         ctx,
         analysis_id,
         builder
             .coordinate(ResultCoordinate::from_run_coordinate(coordinate))
             .topology_fingerprint(topology),
-    )
+    )?;
+    build(ctx, analysis_id, builder)
 }
 
-fn finalize(
+/// Attach what the run adds to every document it publishes: the transient state a result
+/// around one is taken at, the code that ran it, and its namespaces.
+fn attach(
     ctx: &RunContext<'_>,
     analysis_id: AnalysisInstanceId,
     mut builder: AnalysisResultDocumentBuilder,
-) -> Result<AnalysisResultDocument, CliError> {
+) -> Result<AnalysisResultDocumentBuilder, CliError> {
     // A result around a transient state names the `.TRAN` analysis whose
     // trajectory holds the state as its parent, and the state's time as the
     // `state_time` scalar in seconds, and is written in its own dataset.
@@ -194,11 +235,18 @@ fn finalize(
     if let Some(backends) = rspice_core::backends::recorded() {
         builder = builder.backends(backends);
     }
+    Ok(builder.namespaces(ResultNamespaces {
+        output,
+        checkpoint: analysis_id.tag(),
+    }))
+}
+
+fn build(
+    ctx: &RunContext<'_>,
+    analysis_id: AnalysisInstanceId,
+    builder: AnalysisResultDocumentBuilder,
+) -> Result<AnalysisResultDocument, CliError> {
     builder
-        .namespaces(ResultNamespaces {
-            output,
-            checkpoint: analysis_id.tag(),
-        })
         .build_with_limits_and_abort(
             &ctx.engine.config().resource_limits,
             &crate::abort::ProcessAbort,
@@ -315,7 +363,7 @@ pub(super) fn empty_schema() -> SignalSchema {
     SignalSchema::default()
 }
 
-fn schema_error(error: rspice_core::execution::SignalSchemaError) -> CliError {
+pub(super) fn schema_error(error: rspice_core::execution::SignalSchemaError) -> CliError {
     CliError::CoreSimulationError {
         source: rspice_core::SimulationError::Circuit(format!(
             "published artifact has an invalid signal schema: {error}"

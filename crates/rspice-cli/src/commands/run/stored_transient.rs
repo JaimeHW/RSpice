@@ -622,10 +622,11 @@ impl StoredTransient {
     /// How the outputs can read this run straight from its store, or `None` when they need it in
     /// memory.
     ///
-    /// They can when the deck asserts nothing, checks no `.VEC` file's expected outputs, and
-    /// asks for a rawfile, a delimited table, HDF5, an event dump or nothing (a `.PRINT TRAN`
-    /// card's Xyce `.prn` table is laid out from the store too, and an output schedule's rows
-    /// are projected from the store's as they are read); when
+    /// They can when the deck asserts nothing and checks no `.VEC` file's expected outputs,
+    /// whatever its output (a typed document's step sizes, device traces and store traces are
+    /// columns of the store too, and it carries no lead power; a `.PRINT TRAN` card's Xyce
+    /// `.prn` table is laid out from the store too, and an output schedule's rows are projected
+    /// from the store's as they are read); when
     /// every output signal is one of the store's columns, value for value, or a column sampled
     /// from an event trace (`D(node)`, `E(node)`); and when its `.MEASURE TRAN` and `TRAN_CONT`
     /// statements, if any, read only the store's columns in forms measured in passes over the
@@ -640,21 +641,9 @@ impl StoredTransient {
         tstop: f64,
     ) -> Result<Option<StreamPlan>, CliError> {
         let netlist = ctx.netlist;
-        let format_streams = ctx.output.is_none()
-            || matches!(
-                ctx.format,
-                OutputFormat::Raw
-                    | OutputFormat::RawAscii
-                    | OutputFormat::Csv
-                    | OutputFormat::Tsv
-                    | OutputFormat::Hdf5
-                    | OutputFormat::Vcd
-            );
         let rows = self.rows.rows();
         let parameters = !self.rows.parameters.is_empty();
-        let whole = if !format_streams {
-            Some("its output format is written whole")
-        } else if parameters {
+        let whole = if parameters {
             Some("it saves instance parameters")
         } else if !netlist.assertions.is_empty() {
             Some("it has .ASSERT cards")
@@ -674,6 +663,21 @@ impl StoredTransient {
         if !self.rows.derive_lead_power(netlist, &self.shell) {
             log::debug!("the transient is read back whole: its lead power does not resolve");
             return Ok(None);
+        }
+        // A typed document also carries the step sizes and every device and store trace, each
+        // read from its own column of the store; the lead power derived from the rows is not one.
+        if ctx.output.is_some() && matches!(ctx.format, OutputFormat::Json) {
+            let why = if self.rows.lead_power.is_some() {
+                Some("its JSON carries lead power, which its store does not hold")
+            } else if self.rows.json_slots(&self.shell).is_none() {
+                Some("its JSON reads a column its store does not hold")
+            } else {
+                None
+            };
+            if let Some(why) = why {
+                log::debug!("the transient is read back whole: {why}");
+                return Ok(None);
+            }
         }
         let probe_rows = self
             .rows
@@ -1578,6 +1582,11 @@ impl Drop for DerivedColumns {
 }
 
 impl StreamPlan {
+    /// Where each output signal's values come from.
+    pub(super) fn columns(&self) -> &[Column] {
+        &self.columns
+    }
+
     /// Whether a column is sampled from an event trace, so that reading the rows reads the
     /// run's event histories too.
     pub(super) fn reads_events(&self) -> bool {
@@ -2254,18 +2263,53 @@ impl StoredRows {
         view: &'r OutputView,
         events: Option<&'r dyn EventSource>,
     ) -> RowCursor<'r> {
+        self.cursor_over(&plan.columns, plan, view, events)
+    }
+
+    /// [`Self::cursor`] over `columns`: `plan`'s own, then columns of the store beside them.
+    pub(super) fn cursor_over<'r>(
+        &'r mut self,
+        columns: &'r [Column],
+        plan: &'r StreamPlan,
+        view: &'r OutputView,
+        events: Option<&'r dyn EventSource>,
+    ) -> RowCursor<'r> {
         let mut cursor = RowCursor::over(
             &self.store.dir,
             &mut self.reader,
-            &plan.columns,
+            columns,
             events,
             plan.derived.as_ref(),
             view.first,
         );
         if let Some(schedule) = &view.schedule {
-            cursor.scheduled = Some(ScheduledRows::new(schedule, plan.columns.len() + 1));
+            cursor.scheduled = Some(ScheduledRows::new(schedule, columns.len() + 1));
         }
         cursor
+    }
+
+    /// The store columns a transient's typed document reads beside its output signals: the step
+    /// sizes, then each of `shell`'s device traces and store traces; `None` when one is not in
+    /// the store.
+    pub(super) fn json_slots(&self, shell: &TransientResult) -> Option<Vec<Column>> {
+        let slot = |wanted: &dyn Fn(SlotTarget) -> bool| {
+            self.targets
+                .iter()
+                .position(|&target| wanted(target))
+                .map(Column::Slot)
+        };
+        let mut slots = vec![slot(&|target| matches!(target, SlotTarget::StepSize))?];
+        for index in 0..shell.device_op_traces.len() {
+            slots.push(slot(
+                &|target| matches!(target, SlotTarget::DeviceOp(trace) if trace == index),
+            )?);
+        }
+        for index in 0..shell.store_traces.len() {
+            slots.push(slot(
+                &|target| matches!(target, SlotTarget::Store(trace) if trace == index),
+            )?);
+        }
+        Some(slots)
     }
 
     /// Leave the store beside `output` as `<stem>.rsr/`, replacing an earlier run's store there,
@@ -2398,6 +2442,13 @@ pub(crate) struct RowCursor<'r> {
     event_error: Option<EventProjectionError>,
     derived_error: Option<std::io::Error>,
     non_finite: bool,
+}
+
+/// A typed document reads its rows' values as a table does, a NaN for a read that failed.
+impl rspice_core::execution::TransientColumns for RowCursor<'_> {
+    fn value(&mut self, column: usize, row: usize) -> f64 {
+        RowCursor::value(self, row, column)
+    }
 }
 
 /// Why [`RowCursor::write_column`] stopped.
