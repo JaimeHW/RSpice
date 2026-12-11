@@ -30,11 +30,12 @@ fn gp_diode_charge_jumps_preserve_finite_currents_startup_and_packed_restart() {
         SpiceDialect::Xyce,
         SpiceDialect::BestAvailable,
     ] {
-        // Native diodes retain the ngspice constant pair outside Xyce mode.
-        let vt = if dialect == SpiceDialect::Xyce {
-            1.380_622_6e-23 / 1.602_191_8e-19 * 300.15
-        } else {
-            1.380_648_52e-23 / 1.602_176_620_8e-19 * 300.15
+        // Each dialect's diode reads its simulator's k/q pair: Xyce's, ngspice
+        // 46's (CODATA 2014), and QSPICE's CODATA 2018 for the default.
+        let vt = match dialect {
+            SpiceDialect::Xyce => 1.380_622_6e-23 / 1.602_191_8e-19 * 300.15,
+            SpiceDialect::Ngspice => 1.380_648_52e-23 / 1.602_176_620_8e-19 * 300.15,
+            _ => 1.380_649e-23 / 1.602_176_634e-19 * 300.15,
         };
         let current = |v: f64| 1e-16 * (v / vt).exp_m1();
         let charge = |v: f64| {

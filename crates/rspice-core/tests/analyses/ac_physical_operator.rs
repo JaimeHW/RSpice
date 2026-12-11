@@ -269,15 +269,8 @@ fn partially_tied_bjt_matches_its_independent_diode_and_charge() {
         SpiceDialect::Ngspice,
         SpiceDialect::Xyce,
     ] {
-        // Match each GP dialect's k/q to the standalone diode's pair so the
+        // A dialect's diode and Gummel-Poon BJT read the same k/q pair, so the
         // comparison isolates terminal and charge topology.
-        let diode_n = match dialect {
-            SpiceDialect::Xyce | SpiceDialect::Ngspice => 1.0,
-            SpiceDialect::BestAvailable => {
-                (rspice_core::constants::K_BOLTZMANN / rspice_core::constants::Q_ELECTRON)
-                    / (1.38064852e-23 / 1.6021766208e-19)
-            }
-        };
         let engine = Engine::new(SimulationConfig {
             spice_dialect: dialect,
             tolerance: 1e-12,
@@ -336,7 +329,7 @@ fn partially_tied_bjt_matches_its_independent_diode_and_charge() {
                     )
                 };
                 let (expected_ac, expected_tran) = solve(&format!(
-                    "D1 {diode_nodes} dm\n.model dm D(IS={isat} N={diode_n} CJO={cap} M=0)"
+                    "D1 {diode_nodes} dm\n.model dm D(IS={isat} N=1 CJO={cap} M=0)"
                 ));
                 let (actual_ac, actual_tran) = solve(&format!(
                     "Q1 {terminals} qm\n.model qm {kind}({parameters} MJE=0 MJC=0)"
