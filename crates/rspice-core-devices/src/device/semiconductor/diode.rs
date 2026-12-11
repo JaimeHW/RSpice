@@ -21,6 +21,10 @@ const MAX_EXP_ARG: Value = 100.0;
 // breakdown I/V curve itself (the linear continuation becomes the model),
 // which is observable in cold, low-Is Level=2 sweeps.
 const BREAKDOWN_EXP_ARG_MAX: Value = 100.0;
+/// QSPICE runs a diode's breakdown exponential on its tangent past an
+/// argument of 500: BV=5, IBV=1e-10 draws IBV*exp(500)*(1+x-500) from
+/// -17.93 V on, -1.136011e209 A at -20 V and -1.198926e210 A at -40 V.
+const QSPICE_BREAKDOWN_EXP_ARG_MAX: Value = 500.0;
 
 /// Oxide permittivity used by the LEVEL=3 metal/poly overlap capacitances
 /// (ngspice const.h `CONSTepsSiO2`).
@@ -325,7 +329,7 @@ impl ResolvedDiodeJunction {
             return (current, conductance);
         };
         let argument = -(breakdown_voltage + voltage) / breakdown_emission_voltage;
-        let (exponential, derivative) = Diode::limited_exp(argument, BREAKDOWN_EXP_ARG_MAX);
+        let (exponential, derivative) = Diode::limited_exp(argument, QSPICE_BREAKDOWN_EXP_ARG_MAX);
         (
             current - breakdown_current * exponential,
             conductance + (breakdown_current / breakdown_emission_voltage) * derivative,

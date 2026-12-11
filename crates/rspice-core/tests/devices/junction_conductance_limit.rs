@@ -103,8 +103,8 @@ fn a_diode_stops_steepening_at_1e6_area_m_siemens_as_qspice_does() {
 }
 
 /// QSPICE limits only forward bias: BV=5, IBV=1e-10 runs its breakdown
-/// exponential through -6 V, where LTspice 17.2.4 bends it onto a 1e12 S
-/// tangent at -6.2157 V.
+/// exponential on to an argument of 500 (-17.93 V) and on its tangent from
+/// there, where LTspice 17.2.4 bends it onto a 1e12 S tangent at -6.2157 V.
 #[test]
 fn diode_breakdown_runs_its_exponential_on_as_qspice_does() {
     let model = "is=1e-14 bv=5 ibv=1e-10";
@@ -112,6 +112,9 @@ fn diode_breakdown_runs_its_exponential_on_as_qspice_does() {
         (-5.165, -5.895_638_933_626_009e-8),
         (-5.5, -2.485_607_740_470_996e-2),
         (-6.0, -6_178_245.836_750_507),
+        (-12.0, -3.436_024_852_166_666e107),
+        (-20.0, -1.136_010_528_736_389e209),
+        (-40.0, -1.198_925_812_316_579e210),
     ] {
         let current = diode_current(SpiceDialect::BestAvailable, bias, "", model, 1e-12);
         assert_rel_close(&format!("BV=5 at {bias} V"), current, expected, 1e-9);
