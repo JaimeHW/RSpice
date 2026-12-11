@@ -1532,11 +1532,8 @@ fn event_shooting_meets_qspice_on_a_tight_tolerance_discontinuous_boost() {
 
 /// A voltage-mode buck under its own loop: a transconductance error amplifier
 /// drives the switch's control from the output, so the line moves the switch
-/// edge through the loop. QSPICE's line-to-V(out) transfer: a 50 mV sine on
-/// Vin, both signs, 1 ns maximum step, Fourier integrators after 6 ms.
-#[test]
-fn event_pac_meets_qspice_on_a_closed_loop_bucks_line_transfer() {
-    let deck = "closed-loop buck
+/// edge through the loop.
+const CLOSED_LOOP_BUCK: &str = "closed-loop buck
 Vin in 0 12
 Vramp ramp 0 PULSE(0 1 0 9.99u 10n 0 10u)
 Vref ref 0 PWL(0 0 200u 2.5)
@@ -1559,7 +1556,12 @@ Csn z 0 1n
 .model dfw D(Is=1e-6 N=1.05 Rs=10m)
 .end
 ";
-    let netlist = Netlist::parse(deck).expect("the closed loop parses");
+
+/// The closed-loop buck's line-to-V(out) transfer is QSPICE's: a 50 mV sine
+/// on Vin, both signs, 1 ns maximum step, Fourier integrators after 6 ms.
+#[test]
+fn event_pac_meets_qspice_on_a_closed_loop_bucks_line_transfer() {
+    let netlist = Netlist::parse(CLOSED_LOOP_BUCK).expect("the closed loop parses");
     let engine = Engine::new(SimulationConfig::default());
     // The reference ramps for 200 µs, so the orbit is stabilized past that.
     let point = converter_orbit(&engine, &netlist, 300.0e-6);
@@ -1875,4 +1877,398 @@ fn a_refusal_gives_times_and_frequencies_as_a_person_reads_them() {
     assert_eq!(super::spice_number(25.0e3), "25k");
     assert_eq!(super::spice_number(1.5e6), "1.5meg");
     assert_eq!(super::spice_number(333.333_333_3), "333.3333");
+}
+
+/// A PWM buck whose comparator sees Vc through a 10 kΩ, 100 pF low pass: the
+/// resistor's thermal noise reaches the switch's control and moves its
+/// turn-off.
+fn noisy_control_buck() -> String {
+    pwm_converter(
+        12.0,
+        0.45,
+        "Rn vc vn 10k\nCn vn 0 100p\nS1 in sw vn ramp swm\nD1 0 sw dfw\nL1 sw x 22u\n\
+         RL x out 20m\nC1 out y 22u\nRC y 0 20m\nRload out 0 2",
+    )
+}
+
+/// `deck`'s orbit at `frequency`, stabilized for `tstab`, linearized on
+/// PNOISE's first mesh with every device noise source read along it: by the
+/// period map's recurrence and by the theta steps.
+struct NoisyPeriod {
+    timed: super::forced::ForcedPeriod,
+    held: super::pac::LinearPeriod,
+    names: Vec<String>,
+    fundamental: Value,
+    /// Each named input's unit excitation.
+    inputs: Vec<Vec<Value>>,
+}
+
+fn noisy_period(deck: &str, frequency: Value, tstab: Value, inputs: &[&str]) -> NoisyPeriod {
+    let netlist = Netlist::parse(deck).expect("the deck parses");
+    let engine = Engine::new(SimulationConfig::default());
+    let config = PssConfig::new(frequency).with_tstab(tstab);
+    let event = engine
+        .run_event_pss(&netlist, None, &config, None, &NoAbort)
+        .expect("the orbit certifies");
+    let prepared = engine
+        .prepare_event_orbit(&netlist, None, &config, None, &NoAbort)
+        .expect("the orbit stabilizes");
+    let orbit = prepared.orbit(&netlist, &config, &NoAbort);
+    let (start, mesh) = super::pac::reproduce_boundary(
+        &orbit,
+        &prepared.image,
+        &event.state,
+        &prepared.mesh,
+        crate::identity::AnalysisKind::PNoise,
+    )
+    .expect("PNOISE reproduces the orbit");
+    let mesh = super::boundary::bisect(&mesh, start.time);
+    let defaults = SimulationConfig::default();
+    let catalog = super::pnoise::NoiseCatalog::new(defaults.spice_dialect, defaults.temperature);
+    let timed = orbit
+        .forced_period_with_noise(
+            &start,
+            &event.state,
+            &mesh,
+            &event.analysis.monodromy,
+            Some(&catalog),
+        )
+        .expect("the recurrence runs")
+        .expect("the recurrence is exact here");
+    let circuit = &start.circuit;
+    let structure = engine.build_matrix(circuit).expect("the circuit's matrix");
+    let quiet = vec![0.0; circuit.matrix_size()];
+    let held = orbit
+        .linear_period(
+            &start,
+            &event.state,
+            &mesh,
+            &structure,
+            &quiet,
+            Some(&catalog),
+        )
+        .expect("the theta steps form");
+    let inputs = inputs
+        .iter()
+        .map(|name| super::pac::input_excitation(circuit, name, "PAC").expect("the input"))
+        .collect();
+    let mut names = circuit.node_names_sorted();
+    names.extend(circuit.branch_names_sorted());
+    NoisyPeriod {
+        timed,
+        held,
+        names,
+        fundamental: std::f64::consts::TAU * frequency,
+        inputs,
+    }
+}
+
+impl NoisyPeriod {
+    fn unknown(&self, name: &str) -> usize {
+        self.names
+            .iter()
+            .position(|candidate| candidate.eq_ignore_ascii_case(name))
+            .unwrap_or_else(|| panic!("{name} is an unknown of {:?}", self.names))
+    }
+
+    /// Each device noise source as a unit excitation: one ampere into its
+    /// first node and out of its second.
+    fn sources(&self) -> Vec<Vec<Value>> {
+        let n = self.timed.dimension();
+        let mut pairs: Vec<(usize, usize)> = self
+            .timed
+            .point_noise(1)
+            .iter()
+            .map(|source| (source.pos, source.neg))
+            .collect();
+        pairs.sort_unstable();
+        pairs.dedup();
+        pairs
+            .into_iter()
+            .filter(|(pos, neg)| pos != neg)
+            .map(|(pos, neg)| {
+                let mut excitation = vec![0.0; n];
+                if let Some(row) = pos.checked_sub(1) {
+                    excitation[row] += 1.0;
+                }
+                if let Some(row) = neg.checked_sub(1) {
+                    excitation[row] -= 1.0;
+                }
+                excitation
+            })
+            .collect()
+    }
+
+    /// PAC's sideband `m` of `output` in the response to `excitation` at
+    /// `omega`, by its read and by the read's transpose.
+    fn read_both(
+        &self,
+        excitation: &[Value],
+        omega: Value,
+        m: i32,
+        output: (usize, Option<usize>),
+    ) -> (Complex64, Complex64) {
+        let reading = super::pac::Reading {
+            omega,
+            first: m,
+            count: 1,
+            entries: Some(output),
+        };
+        let forward = self
+            .timed
+            .read(excitation, &[reading], self.fundamental, &NoAbort)
+            .expect("PAC reads the period")[0][0][0];
+        let functional = self
+            .timed
+            .sideband(omega + Value::from(m) * self.fundamental, output);
+        let phases = self.timed.phases();
+        let mut backward = Complex64::new(0.0, 0.0);
+        self.timed
+            .transpose(
+                &[omega],
+                &[functional],
+                |omega| panic!("{omega} is a multiplier's frequency"),
+                |step, gradient, _| {
+                    let u = Complex64::from_polar(1.0, omega * phases[step + 1]);
+                    for (&entry, &value) in excitation.iter().zip(gradient) {
+                        backward += value * entry * u;
+                    }
+                },
+            )
+            .expect("the transpose runs");
+        (forward, backward)
+    }
+}
+
+/// PNOISE's adjoint is the exact transpose of PAC's read, its quadrature and
+/// its edge term included: on the buck's period, whose turn-off moves with
+/// Vc, a random excitation plus Vc's, read at sidebands −2..2 of V(out) and
+/// of the switch node over V(out), which jumps at each change, gives the
+/// same sideband forward and through the transposed periodic response.
+#[test]
+fn the_pnoise_adjoint_is_the_exact_transpose_of_pacs_read() {
+    let case = noisy_period(&buck(2.0), 100.0e3, 100.0e-6, &["Vc"]);
+    let n = case.timed.dimension();
+    let mut seed: u64 = 0x5851_f42d_4c95_7f2d;
+    let mut draw = || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed >> 11) as Value / (1u64 << 53) as Value * 2.0 - 1.0
+    };
+    let excitation: Vec<Value> = case.inputs[0].iter().map(|value| value + draw()).collect();
+    assert_eq!(excitation.len(), n);
+    let (out, sw) = (case.unknown("out"), case.unknown("sw"));
+    let mut worst: Value = 0.0;
+    for frequency in [1.0e3, 40.0e3] {
+        let omega = std::f64::consts::TAU * frequency;
+        for output in [(out, None), (sw, Some(out))] {
+            let pairs: Vec<(Complex64, Complex64)> = (-2..=2)
+                .map(|m| case.read_both(&excitation, omega, m, output))
+                .collect();
+            // Against the response's own size: a far sideband is a small
+            // difference of the near ones' terms.
+            let scale = pairs
+                .iter()
+                .fold(0.0, |m: Value, (forward, _)| m.max(forward.norm()));
+            for (m, (forward, backward)) in (-2..=2).zip(pairs) {
+                let miss = (forward - backward).norm() / scale;
+                eprintln!(
+                    "{frequency:e} Hz sb {m:+} {output:?}: read {forward:.15e}, transpose \
+                     {backward:.15e} ({miss:.2e})"
+                );
+                worst = worst.max(miss);
+            }
+        }
+    }
+    assert!(
+        worst <= 1.0e-12,
+        "the transpose misses the read by {worst:e}"
+    );
+}
+
+/// Every device noise source's transfer to V(out), as PNOISE forms it, is
+/// PAC's from that source, on the buck, boost and discontinuous boost (with
+/// Vc, which moves their turn-off), the closed-loop buck (whose divider and
+/// amplifier noise moves its switch through the loop) and the buck whose
+/// comparator control carries a resistor's noise.
+#[test]
+fn every_noise_sources_transfer_through_a_converter_is_pacs() {
+    let cases = [
+        ("buck CCM", buck(2.0), 100.0e-6, &["Vc"][..]),
+        ("boost CCM", boost(12.0), 100.0e-6, &["Vc"][..]),
+        ("boost DCM", boost(120.0), 100.0e-6, &["Vc"][..]),
+        (
+            "closed-loop buck",
+            CLOSED_LOOP_BUCK.to_owned(),
+            300.0e-6,
+            &[][..],
+        ),
+        (
+            "noisy-control buck",
+            noisy_control_buck(),
+            100.0e-6,
+            &[][..],
+        ),
+    ];
+    for (label, deck, tstab, inputs) in cases {
+        let case = noisy_period(&deck, 100.0e3, tstab, inputs);
+        let out = case.unknown("out");
+        let excitations: Vec<Vec<Value>> = case
+            .sources()
+            .into_iter()
+            .chain(case.inputs.iter().cloned())
+            .collect();
+        let mut worst: Value = 0.0;
+        for excitation in &excitations {
+            let pairs: Vec<(Complex64, Complex64)> = [1.0e3, 40.0e3]
+                .into_iter()
+                .flat_map(|frequency| {
+                    let omega = std::f64::consts::TAU * frequency;
+                    (-1..=1).map(move |m| (omega, m))
+                })
+                .map(|(omega, m)| case.read_both(excitation, omega, m, (out, None)))
+                .collect();
+            // Against the source's own transfer: a far sideband is a small
+            // difference of the near ones' terms.
+            let scale = pairs
+                .iter()
+                .fold(0.0, |m: Value, (forward, _)| m.max(forward.norm()));
+            for (forward, backward) in pairs {
+                worst = worst.max((forward - backward).norm() / scale);
+            }
+        }
+        eprintln!(
+            "{label}: {} sources and inputs, PNOISE's transfers miss PAC's by at most {worst:.2e}",
+            excitations.len()
+        );
+        assert!(worst <= 1.0e-6, "{label}: {worst:e}");
+    }
+}
+
+/// Where no noise moves a switch's instant and every noise source drives
+/// a node that holds a charge, PNOISE on the period map's recurrence keeps
+/// the answer the theta steps gave, on the same mesh, within 0.01 dB: the
+/// held-switch RC (no change) and the switched-capacitor twin (clocked
+/// changes), averaged and sampled.
+#[test]
+fn pnoise_where_no_edge_moves_keeps_the_theta_steps_answer() {
+    use super::pnoise::{NoisePeriod, NoiseProbe, Observation};
+    let held_rc = "held switch rc\n\
+         vdrv in 0 dc 0 sin(0 0.1 1meg)\n\
+         vctl ctl 0 dc 1.8\n\
+         s1 in out ctl 0 swc\n\
+         c1 out 0 1n\n\
+         .model swc sw vt=0.9 vh=0.1 ron=1k roff=1e12\n\
+         .end\n";
+    let cases = [
+        (
+            "held RC",
+            held_rc.to_owned(),
+            1.0e6,
+            1.0e-6,
+            [1.0e3, 1.0e5, 4.0e5],
+            0.25e-6,
+        ),
+        (
+            "switched capacitor",
+            SC_PULSE.to_owned(),
+            1.0e6,
+            10.0e-6,
+            [1.0e2, 1.0e5, 4.99e5],
+            0.99e-6,
+        ),
+    ];
+    for (label, deck, frequency, tstab, offsets, sample) in cases {
+        let case = noisy_period(&deck, frequency, tstab, &[]);
+        let out = case.unknown("out");
+        let fundamental = case.fundamental;
+        let (timed, held) = (NoisePeriod::Timed(case.timed), NoisePeriod::Held(case.held));
+        for observation in [Observation::Sideband(0), Observation::Sample(sample)] {
+            let probes: Vec<NoiseProbe> = offsets
+                .iter()
+                .map(|&offset| NoiseProbe {
+                    omega: std::f64::consts::TAU * offset,
+                    observation: observation.clone(),
+                    output: (out, None),
+                })
+                .collect();
+            let noise = |period: &NoisePeriod| -> Vec<Value> {
+                period
+                    .noise(&probes, fundamental, None, &NoAbort)
+                    .expect("PNOISE reads the period")
+                    .iter()
+                    .map(super::pnoise::OffsetNoise::total)
+                    .collect()
+            };
+            for ((offset, a), b) in offsets.iter().zip(noise(&timed)).zip(noise(&held)) {
+                let decibels = 10.0 * (a / b).log10();
+                eprintln!(
+                    "{label} {observation:?} at {offset:e} Hz: recurrence {a:.6e}, theta steps \
+                     {b:.6e} ({decibels:+.5} dB)"
+                );
+                assert!(
+                    decibels.abs() <= 0.01,
+                    "{label} at {offset:e} Hz: {decibels:+} dB"
+                );
+            }
+        }
+    }
+}
+
+/// A buck's output noise at 1 kHz, far below its switching, is its
+/// resistors' thermal noise through the averaged circuit. The switch and
+/// the diode each hold the switch node through about 20 mΩ, so RL's 4kT·RL
+/// reaches the output through the divider of the load (2 Ω beside C1 and
+/// its 20 mΩ) against the source side (RL, the 20 mΩ, L1), and the load's
+/// 4kT/R sees the two sides in parallel. RL runs from L1's end, which holds
+/// no charge, to the output, which does; on the theta steps neither settles
+/// on a mesh four bisections fine.
+#[test]
+fn a_bucks_output_noise_is_its_resistors_thermal_noise_through_the_averaged_circuit() {
+    let netlist = Netlist::parse(&buck(2.0)).expect("the buck parses");
+    let engine = Engine::new(SimulationConfig::default());
+    let point = converter_orbit(&engine, &netlist, 100.0e-6);
+    let frequency = 1.0e3;
+    let request = crate::engine::PeriodicNoiseRequest {
+        sampling: None,
+        offsets: &[frequency],
+        output_node: "out",
+        output_ref: None,
+        input_source: None,
+        max_sideband: 7,
+        sidebands: crate::engine::PeriodicNoiseSidebands::default(),
+    };
+    let result = engine
+        .run_pnoise_from_pss_request_with_abort(&netlist, &request, &point, &NoAbort)
+        .expect("PNOISE runs on the buck's orbit");
+    let omega = std::f64::consts::TAU * frequency;
+    let source = Complex64::new(0.02 + 0.02, omega * 22.0e-6);
+    let capacitor = Complex64::new(0.02, -1.0 / (omega * 22.0e-6));
+    let load = 2.0 * capacitor / (2.0 + capacitor);
+    let expected = [
+        (
+            "RL",
+            4.0 * BOLTZMANN_KELVIN * 0.02 * (load / (load + source)).norm_sqr(),
+        ),
+        (
+            "RLOAD",
+            4.0 * BOLTZMANN_KELVIN / 2.0 * (source * load / (source + load)).norm_sqr(),
+        ),
+    ];
+    for (name, expected) in expected {
+        let share = result
+            .contributors
+            .iter()
+            .find(|(contributor, _)| contributor == name)
+            .map(|(_, shares)| shares[0])
+            .unwrap_or_else(|| panic!("{name} contributes"));
+        eprintln!(
+            "{name} at 1 kHz: {share:.6e} V²/Hz against the averaged circuit's {expected:.6e}"
+        );
+        assert!(
+            (share / expected - 1.0).abs() <= 1.0e-2,
+            "{name}: {share:e} against {expected:e}"
+        );
+    }
 }

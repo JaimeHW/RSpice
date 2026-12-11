@@ -110,7 +110,7 @@ pub(super) struct Operator {
     switches: Vec<u64>,
     /// Every device noise source at this point, when the period collects
     /// them.
-    noise: Vec<PointNoise>,
+    pub(super) noise: Vec<PointNoise>,
 }
 
 /// One step of the linearized period.

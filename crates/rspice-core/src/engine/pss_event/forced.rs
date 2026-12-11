@@ -28,15 +28,26 @@
 //!
 //! **Calling it.** [`ForcedPeriod::read`] takes any excitation vector, so one
 //! period serves several inputs: a periodic loop gain's two forced solves at
-//! a probe are two calls. The transposed run is
-//! [`super::variational::Recurrence::retreat`] step by step from
-//! [`super::variational::Recurrence::end_adjoints`], closed by
-//! `Monodromy::solve(.., transposed = true)`; its `forcing` gradient at each
-//! step is the response to a source injected there.
+//! a probe are two calls.
+//!
+//! **The transpose.** [`ForcedPeriod::transpose`] runs the same arithmetic
+//! backwards for a block of linear functionals of the periodic response,
+//! each given by its weights on every point's `δx` and every switch change's
+//! `δτ` ([`Functional`]; [`ForcedPeriod::sideband`] is the read's own): from
+//! the period's end, [`super::variational::Recurrence::retreat`] step by
+//! step with each point's and each change's weight injected where the
+//! forward read takes it, to the start's gradient `μ`; the periodicity's
+//! transpose `(e^{jωT}I − Φᵀ)·ν = μ`; and a second backward run from `ν`.
+//! The gradient that run offers at each step is the functional's response
+//! to a source injected at the step's end, so for any excitation `b` the
+//! read is `Σ_k g_kᵀ·b·e^{jωt_k}`; beside it is the gradient with respect to
+//! the charges' rate there, which a current the rate does not carry on (one
+//! injected into that step's balance alone) subtracts.
 
 use super::monodromy::Monodromy;
 use super::newton::Orbit;
 use super::pac::{Reading, singular_refusal};
+use super::pnoise::{NoiseCatalog, PointNoise};
 use super::variational::{Recurrence, Variations, Work};
 use crate::abort_signal::AbortSignal;
 use crate::engine::SimulationError;
@@ -63,6 +74,42 @@ pub(super) struct ForcedPeriod {
     /// Every accepted point's solution.
     solutions: Vec<Vec<Value>>,
     monodromy: Monodromy,
+    /// Every accepted point's device noise sources, when collected.
+    noise: Vec<Vec<PointNoise>>,
+}
+
+/// A linear functional of the periodic response: its weights on `δx` at
+/// every accepted point, as `(unknown, weight)` pairs, and on the `δτ` of
+/// every switch change, step by step in the recurrence's order of changes.
+#[derive(Clone, Debug, Default)]
+pub(super) struct Functional {
+    pub(super) points: Vec<Vec<(usize, Complex64)>>,
+    pub(super) delays: Vec<Vec<Complex64>>,
+}
+
+impl Functional {
+    /// A functional with no weight, shaped for `period`.
+    pub(super) fn empty(period: &ForcedPeriod) -> Self {
+        Self {
+            points: vec![Vec::new(); period.phases.len()],
+            delays: (0..period.recurrence.len())
+                .map(|index| vec![Complex64::new(0.0, 0.0); period.recurrence.changes(index)])
+                .collect(),
+        }
+    }
+
+    /// Weight `weight` on `δx_point` at `output`, less its reference's.
+    pub(super) fn add_point(
+        &mut self,
+        point: usize,
+        (output, reference): (usize, Option<usize>),
+        weight: Complex64,
+    ) {
+        self.points[point].push((output, weight));
+        if let Some(reference) = reference {
+            self.points[point].push((reference, -weight));
+        }
+    }
 }
 
 impl Orbit<'_> {
@@ -76,7 +123,20 @@ impl Orbit<'_> {
         mesh: &[Value],
         retained: &[Vec<Value>],
     ) -> Result<Option<ForcedPeriod>, SimulationError> {
-        let Some(linearized) = self.linearize(image, z, mesh)? else {
+        self.forced_period_with_noise(image, z, mesh, retained, None)
+    }
+
+    /// [`Orbit::forced_period`], with every device noise source read at
+    /// every accepted point when `noise` asks for them.
+    pub(super) fn forced_period_with_noise(
+        &self,
+        image: &CapturedTransientState,
+        z: &[Value],
+        mesh: &[Value],
+        retained: &[Vec<Value>],
+        noise: Option<&NoiseCatalog>,
+    ) -> Result<Option<ForcedPeriod>, SimulationError> {
+        let Some(linearized) = self.linearize_with_noise(image, z, mesh, noise)? else {
             return Ok(None);
         };
         let period = self.config.period();
@@ -106,6 +166,7 @@ impl Orbit<'_> {
             phases,
             solutions: linearized.solutions,
             monodromy: Monodromy::reduce(flat, n),
+            noise: linearized.noise,
         }))
     }
 
@@ -306,6 +367,152 @@ impl ForcedPeriod {
             }
         }
         Ok(spectra)
+    }
+
+    /// How many unknowns a variation has.
+    pub(super) fn dimension(&self) -> usize {
+        self.recurrence.dimension()
+    }
+
+    pub(super) fn period(&self) -> Value {
+        self.period
+    }
+
+    /// Every accepted point's absolute time from the start of the period
+    /// that holds the boundary.
+    pub(super) fn phases(&self) -> &[Value] {
+        &self.phases
+    }
+
+    /// The device noise sources at accepted point `point`.
+    pub(super) fn point_noise(&self, point: usize) -> &[PointNoise] {
+        &self.noise[point]
+    }
+
+    /// The charge a unit current added to each step's balance carries into
+    /// the period ([`Recurrence::step_charges`]).
+    pub(super) fn step_charges(&self) -> Vec<Value> {
+        self.recurrence.step_charges()
+    }
+
+    /// Which rows of step `index` hold a charge at either of its ends.
+    pub(super) fn dynamic_rows(&self, index: usize) -> Vec<bool> {
+        self.recurrence.dynamic_rows(index)
+    }
+
+    /// How much of step `index`'s balance its start's currents hold.
+    pub(super) fn start_share(&self, index: usize) -> Value {
+        let h = self.phases[index + 1] - self.phases[index];
+        self.recurrence.start_share(index, h)
+    }
+
+    /// `i₁`, how much of step `index`'s start rate its balance carries.
+    pub(super) fn carried_rate(&self, index: usize) -> Value {
+        self.recurrence.carried_rate(index)
+    }
+
+    /// Whether step `index` leaves a switch's landing.
+    pub(super) fn leaves_landing(&self, index: usize) -> bool {
+        self.recurrence.changes(index) != 0
+    }
+
+    /// The read's sideband at `frequency` (`Ω_m = ω + mω₀`) of `output` less
+    /// its reference, as a functional: the weights [`ForcedPeriod::read`]
+    /// sums with, its quadrature on each point and its edge term on each
+    /// switch change, over `T`.
+    pub(super) fn sideband(&self, frequency: Value, output: (usize, Option<usize>)) -> Functional {
+        let last = self.phases.len() - 1;
+        let mut functional = Functional::empty(self);
+        let entries: Vec<usize> = std::iter::once(output.0).chain(output.1).collect();
+        for index in 0..self.recurrence.len() {
+            let (t0, t1) = (self.phases[index], self.phases[index + 1]);
+            let (start_share, end_share) = self.rule(index);
+            let (w0, w1) = (start_share * (t1 - t0), end_share * (t1 - t0));
+            let weight =
+                |phase: Value| Complex64::from_polar(1.0 / self.period, -frequency * phase);
+            functional.add_point(index, output, weight(t0) * w0);
+            functional.add_point(index + 1, output, weight(t1) * w1);
+            for change in 0..self.recurrence.changes(index) {
+                let moved = self.edge(index, change, frequency, &entries, last);
+                let referred = moved.get(1).copied().unwrap_or(Complex64::new(0.0, 0.0));
+                functional.delays[index][change] = (moved[0] - referred) / self.period;
+            }
+        }
+        functional
+    }
+
+    /// The transposed periodic response for a block of functionals, the
+    /// `p`th of the response to inputs whose period-to-period factor is
+    /// `e^{jω_pT}`, `ω_p = omegas[p]`: offers each step's index to `visit`
+    /// with every functional's gradients (`n` values apiece) with respect to
+    /// a source injected at the step's end and to the charges' rate there. A
+    /// frequency whose rotation is a multiplier of the orbit is refused by
+    /// `singular`.
+    pub(super) fn transpose(
+        &self,
+        omegas: &[Value],
+        functionals: &[Functional],
+        singular: impl Fn(Value) -> SimulationError,
+        mut visit: impl FnMut(usize, &[Complex64], &[Complex64]),
+    ) -> Result<(), SimulationError> {
+        let n = self.recurrence.dimension();
+        let steps = self.recurrence.len();
+        let count = 2 * functionals.len();
+        let inject_points = |point: usize, x: &mut [Value]| {
+            for (p, functional) in functionals.iter().enumerate() {
+                for &(row, weight) in &functional.points[point] {
+                    x[2 * p * n + row] += weight.re;
+                    x[(2 * p + 1) * n + row] += weight.im;
+                }
+            }
+        };
+        let inject_delays = |index: usize, delays: &mut [Value]| {
+            for (p, functional) in functionals.iter().enumerate() {
+                for (change, weight) in functional.delays[index].iter().enumerate() {
+                    delays[change * count + 2 * p] += weight.re;
+                    delays[change * count + 2 * p + 1] += weight.im;
+                }
+            }
+        };
+        let mut work = Work::default();
+        let mut forcing = Vec::with_capacity(n * count);
+        let inputs = functionals.len();
+        let mut sweep = |end: Vec<Value>,
+                         visit: &mut dyn FnMut(usize, &[Complex64], &[Complex64])|
+         -> Result<Vec<Complex64>, SimulationError> {
+            let mut adjoints = self.recurrence.end_adjoints(end, count);
+            inject_points(steps, &mut adjoints.x);
+            if let Some(index) = steps.checked_sub(1) {
+                inject_delays(index, &mut adjoints.delays);
+            }
+            for index in (0..steps).rev() {
+                let rate = complex_columns(adjoints.rate(), n, inputs);
+                self.recurrence
+                    .retreat(index, &mut adjoints, &mut forcing, &mut work)?;
+                visit(index, &complex_columns(&forcing, n, inputs), &rate);
+                inject_points(index, &mut adjoints.x);
+                if let Some(previous) = index.checked_sub(1) {
+                    inject_delays(previous, &mut adjoints.delays);
+                }
+            }
+            let gradient = self.recurrence.start_gradient(&adjoints);
+            Ok(complex_columns(&gradient, n, inputs))
+        };
+        let starts = sweep(vec![0.0; n * count], &mut |_, _, _| {})?;
+        let mut end = vec![0.0; n * count];
+        for (p, (&omega, start)) in omegas.iter().zip(starts.chunks_exact(n)).enumerate() {
+            let rotation = Complex64::from_polar(1.0, omega * self.period);
+            let closed = self
+                .monodromy
+                .solve(rotation, start.to_vec(), true)
+                .ok_or_else(|| singular(omega))?;
+            for (row, value) in closed.iter().enumerate() {
+                end[2 * p * n + row] = value.re;
+                end[(2 * p + 1) * n + row] = value.im;
+            }
+        }
+        sweep(end, &mut visit)?;
+        Ok(())
     }
 
     /// The quadrature rule of step `index`: the shares of its start's and

@@ -1,39 +1,60 @@
 //! Periodic noise around an event orbit, in the time domain.
 //!
-//! PNOISE reads the linearized period PAC builds (see [`super::pac`]) through
-//! its transpose.
+//! PNOISE reads the linearized period PAC builds through its transpose: the
+//! period map's recurrence ([`super::forced`]) where PAC runs on it, else
+//! PAC's theta steps ([`super::pac`]).
 //!
-//! - **The adjoint.** For an output `y = Σₘ cₘᵀ·x(tₘ)` of the periodic
-//!   response to an input whose period-to-period factor is `e^{jωT}`, the
-//!   transposed recurrence run back from the end of the period,
-//!   `λₖ = Aₖ⁻ᵀ·(Bₖ₊₁ᵀ·λₖ₊₁ + cₖ₊₁)`, gives `∂y/∂sₖ = λₖ`: how much of `y`
-//!   a current injected over step `k` makes. Its closure is the transpose
-//!   of PAC's: `(e^{jωT}I − Mᵀ)·ν = B₀ᵀ·λ₀`, with `ν` the term the period's
-//!   last step receives from the next period's first, and `λ₀` that of a
-//!   first sweep with `ν = 0`.
+//! - **The adjoint.** An output `y` of the periodic response to an input
+//!   whose period-to-period factor is `e^{jωT}` is a linear functional of
+//!   the response, and the transposed periodic response gives `g_k = ∂y/∂f_k`,
+//!   how much of `y` a current injected at accepted point `k` makes.
+//!   On the recurrence ([`super::forced::ForcedPeriod::transpose`]) that
+//!   includes the switches' timing: noise that reaches a switch's control
+//!   moves its instant, `δτ = −∇c·δx/(∇c·w)`, which is how a comparator's
+//!   noise becomes the converter's timing jitter. On the theta steps the
+//!   recurrence `λₖ = Aₖ⁻ᵀ·(Bₖ₊₁ᵀ·λₖ₊₁ + cₖ₊₁)` gives `∂y/∂sₖ = λₖ` for a
+//!   current injected over step `k`, closed by `(e^{jωT}I − Mᵀ)·ν = B₀ᵀ·λ₀`;
+//!   those steps hold every switch to its instant, so a switch whose control
+//!   carries noise where it changes is refused there.
 //! - **The sources.** Every device noise source is read at every accepted
 //!   point at the orbit's own bias, so a switch's thermal noise follows its
-//!   state through the period. Over step `k` a white source injects its
-//!   average current, of variance `S/(2h)`; a source's share of the output is
-//!   `T·Σₖ |λₖᵀ·e|²·Sₖ/hₖ`, with `Sₖ` weighted as the step weights its
-//!   conductance (trapezoidal, or the step's end where a switch changes).
-//!   By Parseval over the sidebands this is the noise every sideband
-//!   `ω + mω₀` folds onto `ω`, all of them and not a window of them.
-//! - **The output.** Sampled at a phase, `cₘ` reads the output at the sample
+//!   state through the period. A source's share of the output is
+//!   `T·∫S(t)·|G(t)|² dt` over the period, `G(t)` how much of `y` a charge
+//!   the source moves between its terminals at `t` makes. On the theta
+//!   steps, over step `k` a source injects its average current, the step's
+//!   input, of gradient `λₖ`: `G = λₖ/hₖ`. On the recurrence a row that
+//!   holds a charge takes the step's average current `s` as the charge
+//!   `h·s` its balance receives: a current `h·s/c_k` added to the balance
+//!   and not carried on by the charges' rate, where `c_k` is the charge a
+//!   unit of it carries into the period
+//!   ([`super::variational::Recurrence::step_charges`]; `h/2` on the
+//!   trapezoid, `h` on a backward difference), so `G = (g_k − r_k)/c_k`,
+//!   the source's gradient less the rate's. An algebraic row balances its
+//!   currents at the points alone, and point `j`'s value stands for the time
+//!   either side of it that the steps give it, the end of the step before
+//!   and the start (`i₁`) of the step after: `G = g_j/w_j` over that time,
+//!   `w_j = c_{j−1} + i₁·c_j`. Each step splits where its start's share of
+//!   its balance ends (a half on the trapezoid, none on a backward
+//!   difference and where a switch changes), the density read at the point
+//!   each part belongs to. Point `0`'s time is the period's end a period
+//!   later, `g_0 = e^{jωT}·g_N`. By Parseval over the sidebands this is the
+//!   noise every sideband `ω + mω₀` folds onto `ω`, all of them and not a
+//!   window of them.
+//! - **The output.** Sampled at a phase, `y` reads the output at the sample
 //!   (interpolated between the points around it), and the result is the
-//!   one-sided spectrum of the sample sequence on `[0, f₀/2]`. Otherwise `cₘ`
-//!   is the trapezoidal weight of `(1/T)∫x(t)·e^{−j(ω+kω₀)t}dt` for the output
-//!   sideband `k`, and the result is the time-averaged spectrum at
-//!   `ω + kω₀`.
+//!   one-sided spectrum of the sample sequence on `[0, f₀/2]`. Otherwise `y`
+//!   is PAC's read of `(1/T)∫x(t)·e^{−j(ω+kω₀)t}dt` for the output sideband
+//!   `k`, its edge term included, and the result is the time-averaged
+//!   spectrum at `ω + kω₀`.
 //! - **Scope.** Thermal, shot and white sources, whose density does not
 //!   depend on frequency. A source whose density does, a correlated pair, a
-//!   source on a device's private noise nodes, a switch whose control
-//!   carries noise where it changes (its crossing would move, and that
-//!   impulse is not formed), and edge or delay sampling are refused by name.
+//!   source on a device's private noise nodes, and edge or delay sampling
+//!   are refused by name.
 //! - **Certification.** The sweep's endpoints and middle are recomputed on
 //!   the bisected mesh and must agree within the run's relative voltage
 //!   tolerance, applied to the noise amplitude.
 
+use super::forced::{ForcedPeriod, Functional};
 use super::pac::{
     LinearPeriod, RESPONSES_PER_BLOCK, SMALL_SIGNAL_MESH_UNCERTIFIED, input_excitation,
     output_selection, probe_frequencies, reproduce_boundary, small_signal_refusal,
@@ -50,21 +71,36 @@ use crate::identity::AnalysisKind;
 use crate::{CircuitData, Complex64, Netlist, Value};
 use std::f64::consts::TAU;
 
-/// A switch's control is taken to carry no noise when its noise power at the
-/// change is below this fraction of the output's.
-const QUIET_CONTROL: Value = 1.0e-12;
+/// On the theta steps, which hold every switch to its instant, a switch's
+/// control is taken to carry no noise when its noise power at the change is
+/// below this fraction of the output's.
+const HELD_CONTROL: Value = 1.0e-12;
 
 fn refusal(token: &'static str, detail: String, instance: Option<&str>) -> SimulationError {
     small_signal_refusal(AnalysisKind::PNoise, token, detail, instance)
+}
+
+/// The refusal of an offset whose rotation over the period is a multiplier
+/// of the orbit.
+fn singular_refusal(omega: Value) -> SimulationError {
+    refusal(
+        EVENT_CARRIER,
+        format!(
+            "PNOISE on the event orbit is singular at {:.6e} Hz: e^(jωT) is a Floquet \
+             multiplier of the orbit",
+            omega / TAU
+        ),
+        None,
+    )
 }
 
 /// One device noise source at one accepted point: the one-based unknowns its
 /// current enters and leaves (zero is ground) and its one-sided density.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct PointNoise {
-    pos: usize,
-    neg: usize,
-    density: Value,
+    pub(super) pos: usize,
+    pub(super) neg: usize,
+    pub(super) density: Value,
 }
 
 /// What reads the device noise sources at every accepted point, and the
@@ -76,7 +112,7 @@ pub(super) struct NoiseCatalog {
 }
 
 impl NoiseCatalog {
-    fn new(dialect: SpiceDialect, temperature: Value) -> Self {
+    pub(super) fn new(dialect: SpiceDialect, temperature: Value) -> Self {
         Self {
             dialect,
             temperature,
@@ -169,7 +205,7 @@ impl NoiseCatalog {
 
 /// The analysis's output.
 #[derive(Clone, Copy, Debug)]
-enum Observation {
+pub(super) enum Observation {
     /// The output at this absolute time, seconds into the period.
     Sample(Value),
     /// The output's sideband `k` of the time-averaged spectrum.
@@ -183,24 +219,256 @@ type BackwardSweep<'a> = (&'a [Complex64], (usize, Option<usize>));
 /// One noise reading: the offset, what is observed, and the output it is
 /// observed at with its reference.
 #[derive(Clone, Copy)]
-struct NoiseProbe {
-    omega: Value,
-    observation: Observation,
-    output: (usize, Option<usize>),
+pub(super) struct NoiseProbe {
+    pub(super) omega: Value,
+    pub(super) observation: Observation,
+    pub(super) output: (usize, Option<usize>),
 }
 
 /// One offset's noise at the output.
-struct OffsetNoise {
+pub(super) struct OffsetNoise {
     /// Each source's share, in catalog order.
-    shares: Vec<Value>,
+    pub(super) shares: Vec<Value>,
     /// The output's response to a unit input at the input sideband, when one
     /// is named.
-    gain: Option<Complex64>,
+    pub(super) gain: Option<Complex64>,
 }
 
 impl OffsetNoise {
-    fn total(&self) -> Value {
+    pub(super) fn total(&self) -> Value {
         self.shares.iter().sum()
+    }
+}
+
+/// The linearized period PNOISE reads.
+pub(super) enum NoisePeriod {
+    /// The period map's recurrence, which moves each switch's instant with
+    /// the noise.
+    Timed(ForcedPeriod),
+    /// Theta steps, which hold each switch to the instant the orbit changes
+    /// it.
+    Held(LinearPeriod),
+}
+
+impl NoisePeriod {
+    pub(super) fn noise(
+        &self,
+        probes: &[NoiseProbe],
+        fundamental: Value,
+        input: Option<(i32, &[Value])>,
+        abort: &dyn AbortSignal,
+    ) -> Result<Vec<OffsetNoise>, SimulationError> {
+        match self {
+            Self::Timed(period) => period.noise(probes, fundamental, input, abort),
+            Self::Held(period) => period.noise(probes, fundamental, input.map(|(m, _)| m), abort),
+        }
+    }
+}
+
+impl ForcedPeriod {
+    /// What `observation` reads of `output`, as a functional of the response
+    /// to an input whose period-to-period factor is `e^{jωT}`.
+    fn observed(
+        &self,
+        omega: Value,
+        fundamental: Value,
+        observation: Observation,
+        output: (usize, Option<usize>),
+    ) -> Functional {
+        match observation {
+            Observation::Sideband(k) => self.sideband(omega + Value::from(k) * fundamental, output),
+            Observation::Sample(time) => {
+                let phases = self.phases();
+                let points = phases.len();
+                let start = phases[0];
+                let time = start + (time - start).rem_euclid(self.period());
+                let index = phases
+                    .partition_point(|phase| *phase <= time)
+                    .clamp(1, points - 1);
+                let (t0, t1) = (phases[index - 1], phases[index]);
+                // The step that leaves a switch's landing holds its end's
+                // value, as the read takes it.
+                let share = if t1 > t0 && !self.leaves_landing(index - 1) {
+                    ((time - t0) / (t1 - t0)).clamp(0.0, 1.0)
+                } else {
+                    1.0
+                };
+                let mut functional = Functional::empty(self);
+                functional.add_point(index - 1, output, Complex64::new(1.0 - share, 0.0));
+                functional.add_point(index, output, Complex64::new(share, 0.0));
+                functional
+            }
+        }
+    }
+
+    /// The noise each probe sees, a block of probes at a time, and the input's
+    /// gain into it when `input` names the input sideband and the input's
+    /// excitation.
+    fn noise(
+        &self,
+        probes: &[NoiseProbe],
+        fundamental: Value,
+        input: Option<(i32, &[Value])>,
+        abort: &dyn AbortSignal,
+    ) -> Result<Vec<OffsetNoise>, SimulationError> {
+        let sources = (0..self.phases().len())
+            .map(|point| self.point_noise(point).len())
+            .max()
+            .unwrap_or(0);
+        let mut noises = Vec::with_capacity(probes.len());
+        for block in probes.chunks(RESPONSES_PER_BLOCK) {
+            if abort.is_aborted() {
+                return Err(SimulationError::Aborted);
+            }
+            let functionals: Vec<Functional> = block
+                .iter()
+                .map(|probe| {
+                    self.observed(probe.omega, fundamental, probe.observation, probe.output)
+                })
+                .collect();
+            let mut shares = vec![vec![0.0; sources]; block.len()];
+            let mut gains = vec![Complex64::new(0.0, 0.0); block.len()];
+            self.fold(
+                block,
+                &functionals,
+                fundamental,
+                input,
+                &mut shares,
+                &mut gains,
+            )?;
+            noises.extend(
+                shares
+                    .into_iter()
+                    .zip(gains)
+                    .map(|(shares, gain)| OffsetNoise {
+                        shares,
+                        gain: input.map(|_| gain),
+                    }),
+            );
+        }
+        Ok(noises)
+    }
+
+    /// Every source's share of each probe in `block`, whose functionals are
+    /// `functionals`, added to `shares`, and the input's gain into it to
+    /// `gains` when `input` names the input sideband and its excitation.
+    fn fold(
+        &self,
+        block: &[NoiseProbe],
+        functionals: &[Functional],
+        fundamental: Value,
+        input: Option<(i32, &[Value])>,
+        shares: &mut [Vec<Value>],
+        gains: &mut [Complex64],
+    ) -> Result<(), SimulationError> {
+        let omegas: Vec<Value> = block.iter().map(|probe| probe.omega).collect();
+        let n = self.dimension();
+        let phases = self.phases();
+        let period = self.period();
+        let charges = self.step_charges();
+        let steps = charges.len();
+        let dynamic: Vec<Vec<bool>> = (0..steps).map(|k| self.dynamic_rows(k)).collect();
+        let zero = Complex64::new(0.0, 0.0);
+        // `w_j`, the charge point `j`'s value carries at an algebraic row: as
+        // the end of the step before it and the start of the step after.
+        let weight = |j: usize, row: usize| -> Value {
+            let before = (j + steps - 1) % steps;
+            let after = j % steps;
+            let mut w = 0.0;
+            if !dynamic[before][row] {
+                w += charges[before];
+            }
+            if !dynamic[after][row] {
+                w += self.carried_rate(after) * charges[after];
+            }
+            w
+        };
+        // Step `k`'s part next to point `point`, `time` long: `G` is the
+        // step's `d = (g − r)/c` at a row that holds a charge, the point's
+        // `a/w` at an algebraic row.
+        let add_part = |shares: &mut [Vec<Value>],
+                        k: usize,
+                        point: usize,
+                        time: Value,
+                        d: &[Complex64],
+                        a: &[Complex64]| {
+            if time <= 0.0 {
+                return;
+            }
+            for (request, shares) in shares.iter_mut().enumerate() {
+                let range = request * n..(request + 1) * n;
+                let (d, a) = (&d[range.clone()], &a[range]);
+                let at = |node: usize| {
+                    node.checked_sub(1).map_or(zero, |row| {
+                        if dynamic[k][row] {
+                            d[row]
+                        } else {
+                            let w = weight(point, row);
+                            if w > 0.0 { a[row] / w } else { zero }
+                        }
+                    })
+                };
+                for (share, source) in shares.iter_mut().zip(self.point_noise(point)) {
+                    if source.density != 0.0 {
+                        *share += period
+                            * time
+                            * source.density
+                            * (at(source.pos) - at(source.neg)).norm_sqr();
+                    }
+                }
+            }
+        };
+        // The sweep visits steps from the period's end; step `k`'s start
+        // waits for point `k`'s gradient, which the next visit brings.
+        let mut later: Option<(usize, Vec<Complex64>)> = None;
+        let mut last: Option<Vec<Complex64>> = None;
+        let visit = |k: usize, gradients: &[Complex64], rates: &[Complex64]| {
+            let h = phases[k + 1] - phases[k];
+            let start = self.start_share(k);
+            let c = charges[k];
+            let d: Vec<Complex64> = gradients
+                .iter()
+                .zip(rates)
+                .map(|(g, r)| if c > 0.0 { (g - r) / c } else { zero })
+                .collect();
+            add_part(shares, k, k + 1, (1.0 - start) * h, &d, gradients);
+            match later.take() {
+                Some((next, d_next)) => {
+                    let h_next = phases[next + 1] - phases[next];
+                    let start_next = self.start_share(next);
+                    add_part(shares, next, next, start_next * h_next, &d_next, gradients);
+                }
+                None => last = Some(gradients.to_vec()),
+            }
+            later = Some((k, d));
+            if let Some((m, excitation)) = input {
+                for (request, probe) in block.iter().enumerate() {
+                    let gradient = &gradients[request * n..(request + 1) * n];
+                    let frequency = probe.omega + Value::from(m) * fundamental;
+                    let u = Complex64::from_polar(1.0, frequency * phases[k + 1]);
+                    for (&entry, &value) in excitation.iter().zip(gradient) {
+                        if entry != 0.0 {
+                            gains[request] += value * entry * u;
+                        }
+                    }
+                }
+            }
+        };
+        self.transpose(&omegas, functionals, singular_refusal, visit)?;
+        // Point 0 is the period's end a period earlier: `g_0 = e^{jωT}·g_N`.
+        if let (Some((first, d)), Some(end)) = (later, last) {
+            let mut a = end;
+            for (request, omega) in omegas.iter().enumerate() {
+                let rotation = Complex64::from_polar(1.0, omega * period);
+                for value in &mut a[request * n..(request + 1) * n] {
+                    *value *= rotation;
+                }
+            }
+            let h = phases[first + 1] - phases[first];
+            let start = self.start_share(first);
+            add_part(shares, first, 0, start * h, &d, &a);
+        }
+        Ok(())
     }
 }
 
@@ -328,17 +596,7 @@ impl LinearPeriod {
                 let solved = self
                     .monodromy
                     .solve(rotation, first.to_vec(), true)
-                    .ok_or_else(|| {
-                        refusal(
-                            EVENT_CARRIER,
-                            format!(
-                                "PNOISE on the event orbit is singular at {:.6e} Hz: e^(jωT) is \
-                                 a Floquet multiplier of the orbit",
-                                probe.omega / TAU
-                            ),
-                            None,
-                        )
-                    })?;
+                    .ok_or_else(|| singular_refusal(probe.omega))?;
                 closure.extend(solved);
             }
             let mut shares = vec![vec![0.0; sources]; block.len()];
@@ -399,9 +657,9 @@ impl LinearPeriod {
     }
 
     /// Refuse an orbit with a switch whose control carries noise where it
-    /// changes: its crossing moves with that noise, and the impulse that adds
-    /// is not formed.
-    fn refuse_noisy_crossings(
+    /// changes: its crossing moves with that noise, which the theta steps do
+    /// not follow.
+    fn refuse_moving_switches(
         &self,
         circuit: &CircuitData,
         omega: Value,
@@ -454,7 +712,7 @@ impl LinearPeriod {
         let noises = self.noise(&probes, fundamental, None, abort)?;
         for (&(name, time, _), noise) in crossings.iter().zip(&noises) {
             let noise = noise.total();
-            if noise > QUIET_CONTROL * output_noise {
+            if noise > HELD_CONTROL * output_noise {
                 return Err(refusal(
                     EVENT_CARRIER,
                     format!(
@@ -605,8 +863,9 @@ impl Engine {
         )?;
         let reltol = prepared.mesh_tolerance.0;
         let catalog = NoiseCatalog::new(self.config.spice_dialect, self.config.temperature);
+        let retained = &operating_point.analysis().monodromy;
         let totals =
-            |period: &LinearPeriod, offsets: &[Value]| -> Result<Vec<Value>, SimulationError> {
+            |period: &NoisePeriod, offsets: &[Value]| -> Result<Vec<Value>, SimulationError> {
                 let probes: Vec<NoiseProbe> = offsets
                     .iter()
                     .map(|&offset| NoiseProbe {
@@ -621,59 +880,79 @@ impl Engine {
                     .map(OffsetNoise::total)
                     .collect())
             };
-        let probes = probe_frequencies(offsets);
-        let mut coarse_mesh = boundary::bisect(&mesh, start.time);
-        let coarse = orbit.linear_period(
-            &start,
-            z,
-            &coarse_mesh,
-            &structure,
-            &excitation,
-            Some(&catalog),
-        )?;
-        let mut coarse_totals = totals(&coarse, &probes)?;
-        let mut refinements = 1;
-        let fine = loop {
-            refinements += 1;
-            let fine_mesh = boundary::bisect(&coarse_mesh, start.time);
-            let fine = orbit.linear_period(
-                &start,
-                z,
-                &fine_mesh,
-                &structure,
-                &excitation,
-                Some(&catalog),
-            )?;
-            let fine_totals = totals(&fine, &probes)?;
-            let mut worst = (0.0, probes[0]);
-            for ((&offset, a), b) in probes.iter().zip(&coarse_totals).zip(&fine_totals) {
-                let (a, b) = (a.sqrt(), b.sqrt());
-                let value = (a - b).abs() / (reltol * b).max(Value::MIN_POSITIVE);
-                if value > worst.0 {
-                    worst = (value, offset);
+        // The period on `mesh`: the map's recurrence, which carries the
+        // switches' timing, when `timed` and it is the map's derivative
+        // there; else the theta steps.
+        let period_on =
+            |mesh: &[Value], timed: bool| -> Result<Option<NoisePeriod>, SimulationError> {
+                if timed {
+                    return Ok(orbit
+                        .forced_period_with_noise(&start, z, mesh, retained, Some(&catalog))?
+                        .map(NoisePeriod::Timed));
                 }
+                orbit
+                    .linear_period(&start, z, mesh, &structure, &excitation, Some(&catalog))
+                    .map(|period| Some(NoisePeriod::Held(period)))
+            };
+        let probes = probe_frequencies(offsets);
+        // The noise on the bisected mesh, until two meshes agree; with the
+        // first offset's total there.
+        let certified = |timed: bool| -> Result<Option<(NoisePeriod, Value)>, SimulationError> {
+            let mut coarse_mesh = boundary::bisect(&mesh, start.time);
+            let Some(coarse) = period_on(&coarse_mesh, timed)? else {
+                return Ok(None);
+            };
+            let mut coarse_totals = totals(&coarse, &probes)?;
+            let mut refinements = 1;
+            loop {
+                refinements += 1;
+                let fine_mesh = boundary::bisect(&coarse_mesh, start.time);
+                let Some(fine) = period_on(&fine_mesh, timed)? else {
+                    return Ok(None);
+                };
+                let fine_totals = totals(&fine, &probes)?;
+                let mut worst = (0.0, probes[0]);
+                for ((&offset, a), b) in probes.iter().zip(&coarse_totals).zip(&fine_totals) {
+                    let (a, b) = (a.sqrt(), b.sqrt());
+                    let value = (a - b).abs() / (reltol * b).max(Value::MIN_POSITIVE);
+                    if value > worst.0 {
+                        worst = (value, offset);
+                    }
+                }
+                if worst.0 <= 1.0 {
+                    return Ok(Some((fine, fine_totals[0])));
+                }
+                if refinements > MESH_REFINEMENTS {
+                    return Err(refusal(
+                        SMALL_SIGNAL_MESH_UNCERTIFIED,
+                        format!(
+                            "PNOISE on the event orbit cannot certify its mesh: after \
+                             {refinements} bisections its noise at {:.6e} Hz still moves by \
+                             {:.3e} times its tolerance",
+                            worst.1, worst.0
+                        ),
+                        None,
+                    ));
+                }
+                coarse_totals = fine_totals;
+                coarse_mesh = fine_mesh;
             }
-            if worst.0 <= 1.0 {
-                break (fine, fine_totals[0]);
-            }
-            if refinements > MESH_REFINEMENTS {
-                return Err(refusal(
-                    SMALL_SIGNAL_MESH_UNCERTIFIED,
-                    format!(
-                        "PNOISE on the event orbit cannot certify its mesh: after {refinements} \
-                         bisections its noise at {:.6e} Hz still moves by {:.3e} times its \
-                         tolerance",
-                        worst.1, worst.0
-                    ),
-                    None,
-                ));
-            }
-            coarse_totals = fine_totals;
-            coarse_mesh = fine_mesh;
         };
-        // The first probe is the first offset.
-        let (fine, first_total) = fine;
-        fine.refuse_noisy_crossings(circuit, TAU * offsets[0], fundamental, first_total, abort)?;
+        let (fine, first_total) = match certified(orbit.admits_variational(&start))? {
+            Some(fine) => fine,
+            None => certified(false)?.expect("the theta steps form on every mesh"),
+        };
+        // Theta steps hold every switch to its instant: noise that moves one
+        // is refused there. The first probe is the first offset.
+        if let NoisePeriod::Held(held) = &fine {
+            held.refuse_moving_switches(
+                circuit,
+                TAU * offsets[0],
+                fundamental,
+                first_total,
+                abort,
+            )?;
+        }
         let labels = catalog.labels();
         let mut contributors: Vec<(String, Vec<Value>)> = Vec::new();
         let mut slot_of = Vec::with_capacity(labels.len());
@@ -697,7 +976,12 @@ impl Engine {
                 output,
             })
             .collect();
-        let noises = fine.noise(&probes, fundamental, input, abort)?;
+        let noises = fine.noise(
+            &probes,
+            fundamental,
+            input.map(|m| (m, excitation.as_slice())),
+            abort,
+        )?;
         for (&offset, noise) in offsets.iter().zip(noises) {
             let total = noise.total();
             if !total.is_finite() {

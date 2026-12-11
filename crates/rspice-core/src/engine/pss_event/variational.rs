@@ -77,6 +77,7 @@ use std::cell::RefCell;
 
 use super::newton::Orbit;
 use super::pac::Linearizer;
+use super::pnoise::{NoiseCatalog, PointNoise};
 use crate::circuit::SourceTimeSide;
 use crate::engine::SimulationError;
 use crate::engine::transient::state_capture::{
@@ -118,6 +119,8 @@ struct Point {
     solution: Vec<Value>,
     step: Option<AcceptedStep>,
     switches: Vec<SwitchSample>,
+    /// Every device noise source here, when the traversal collects them.
+    noise: Vec<PointNoise>,
 }
 
 /// A switch change at the start of a step, whose instant `τ` the step into
@@ -257,12 +260,24 @@ impl Orbit<'_> {
         z: &[Value],
         mesh: &[Value],
     ) -> Result<Option<Linearized>, SimulationError> {
+        self.linearize_with_noise(image, z, mesh, None)
+    }
+
+    /// [`Orbit::linearize`], with every device noise source read at every
+    /// accepted point when `noise` asks for them.
+    pub(super) fn linearize_with_noise(
+        &self,
+        image: &CapturedTransientState,
+        z: &[Value],
+        mesh: &[Value],
+        noise: Option<&NoiseCatalog>,
+    ) -> Result<Option<Linearized>, SimulationError> {
         if !self.admits_variational(image) {
             return Ok(None);
         }
         let start = self.basis.write(image, z)?;
         let structure = self.engine.build_matrix(&start.circuit)?;
-        let Some(points) = self.linearized_points(&start, mesh, &structure)? else {
+        let Some(points) = self.linearized_points(&start, mesh, &structure, noise)? else {
             return Ok(None);
         };
         let sites = SwitchSite::sites(&start.circuit);
@@ -274,6 +289,10 @@ impl Orbit<'_> {
         let positions: Vec<(usize, usize)> = structure.stored_positions().collect();
         let mut points = points;
         let c0 = std::mem::take(&mut points[0].c);
+        let noise = points
+            .iter_mut()
+            .map(|point| std::mem::take(&mut point.noise))
+            .collect();
         let (times, solutions) = points
             .into_iter()
             .map(|point| (point.time, point.solution))
@@ -287,20 +306,25 @@ impl Orbit<'_> {
             },
             times,
             solutions,
+            noise,
         }))
     }
 
-    /// One traversal from `start`, linearized at every accepted point, or
-    /// `None` when its stamps are not `G + jωC`.
+    /// One traversal from `start`, linearized at every accepted point, with
+    /// the device noise sources there when `noise` asks for them, or `None`
+    /// when its stamps are not `G + jωC`.
     fn linearized_points(
         &self,
         start: &CapturedTransientState,
         mesh: &[Value],
         structure: &StaticMatrix,
+        noise: Option<&NoiseCatalog>,
     ) -> Result<Option<Vec<Point>>, SimulationError> {
         let sites = SwitchSite::sites(&start.circuit);
-        let mut linearizer = Linearizer::new(&start.circuit, structure, None);
-        let first = linearizer.operator(start.time, &start.circuit, &start.solution, 1.0, false)?;
+        let with_noise = noise.is_some();
+        let mut linearizer = Linearizer::new(&start.circuit, structure, noise);
+        let first =
+            linearizer.operator(start.time, &start.circuit, &start.solution, 1.0, with_noise)?;
         let doubled =
             linearizer.operator(start.time, &start.circuit, &start.solution, 2.0, false)?;
         let scale = first
@@ -324,6 +348,7 @@ impl Orbit<'_> {
             c: first.c,
             solution: start.solution.clone(),
             step: None,
+            noise: first.noise,
         };
         let linearizer = RefCell::new(linearizer);
         let points = RefCell::new(vec![first]);
@@ -331,7 +356,7 @@ impl Orbit<'_> {
             |time: Value, circuit: &CircuitData, solution: &[Value], step: Option<AcceptedStep>| {
                 let operator = linearizer
                     .borrow_mut()
-                    .operator(time, circuit, solution, 1.0, false)?;
+                    .operator(time, circuit, solution, 1.0, with_noise)?;
                 let point = Point {
                     time,
                     switches: sample_switches(circuit, &sites, solution),
@@ -339,6 +364,7 @@ impl Orbit<'_> {
                     c: operator.c,
                     solution: solution.to_vec(),
                     step,
+                    noise: operator.noise,
                 };
                 let mut points = points.borrow_mut();
                 // The segment offers its start, and an instant it accepts twice
@@ -636,6 +662,8 @@ pub(super) struct Linearized {
     pub(super) times: Vec<Value>,
     /// Every accepted point's solution.
     pub(super) solutions: Vec<Vec<Value>>,
+    /// Every accepted point's device noise sources, when collected.
+    pub(super) noise: Vec<Vec<PointNoise>>,
 }
 
 /// The recurrence of one traversal's accepted steps. It carries blocks of
@@ -688,15 +716,23 @@ pub(super) struct Variations {
 
 /// A block of `count` adjoints at an accepted point: each the gradient of a
 /// linear functional of the period's variations with respect to the parts
-/// of [`Variations`] there. PNOISE's transposed run is to carry them.
-#[cfg_attr(not(test), allow(dead_code))]
+/// of [`Variations`] there. PNOISE's transposed run carries them.
 pub(super) struct Adjoints {
     pub(super) count: usize,
     /// With respect to `δx`.
     pub(super) x: Vec<Value>,
     earlier: Vec<Value>,
     rate: Vec<Value>,
-    delays: Vec<Value>,
+    /// With respect to the `δτ` of the switch changes at the start of the
+    /// step that reached the point, laid out as [`Variations::delays`].
+    pub(super) delays: Vec<Value>,
+}
+
+impl Adjoints {
+    /// The gradient of each functional with respect to `δQ̇` here.
+    pub(super) fn rate(&self) -> &[Value] {
+        &self.rate
+    }
 }
 
 /// Scratch space a sweep reuses from step to step.
@@ -706,9 +742,7 @@ pub(super) struct Work {
     total: Vec<Value>,
     delays: Vec<Value>,
     /// The transposed step's own.
-    #[cfg_attr(not(test), allow(dead_code))]
     charge: Vec<Value>,
-    #[cfg_attr(not(test), allow(dead_code))]
     product: Vec<Value>,
 }
 
@@ -735,7 +769,6 @@ impl Recurrence {
     }
 
     /// `C_k`, the charges' operator at point `point`.
-    #[cfg_attr(not(test), allow(dead_code))]
     fn charges(&self, point: usize) -> &[Value] {
         match point.checked_sub(1) {
             Some(step) => &self.steps[step].c,
@@ -914,9 +947,62 @@ impl Recurrence {
         Ok(phi)
     }
 
+    /// The charge a unit current added to each step's balance carries into
+    /// the period, on the steps' own companions, when the charges' rate does
+    /// not carry it on: with `C = 1` and `G = 0` it moves the step's charge
+    /// by `h/g`, and the steps after hold or grow that as their coefficients
+    /// do (the trapezoid holds `h/2`; backward Euler gives `h`, and so does
+    /// the second-order backward difference once its history settles). The
+    /// charge a period ends with is what the next one starts from, so a
+    /// step's share is the derivative of the period's final charge.
+    pub(super) fn step_charges(&self) -> Vec<Value> {
+        let steps = self.steps.len();
+        // A step to `t_{k+1}` holds `q_{k+1} = (v₁·q_k + v₂·q_{k−1})/g` of
+        // the charge before it; `reach[k]` is `∂q_N/∂q_k`.
+        let mut reach = vec![0.0; steps + 2];
+        reach[steps] = 1.0;
+        for k in (0..steps).rev() {
+            let (g, v1, _, _) = self.steps[k].weights;
+            let earlier = self
+                .steps
+                .get(k + 1)
+                .map_or(0.0, |next| next.weights.2 / next.weights.0);
+            reach[k] = v1 / g * reach[k + 1] + earlier * reach[k + 2];
+        }
+        self.steps
+            .iter()
+            .enumerate()
+            .map(|(k, step)| reach[k + 1] / step.weights.0)
+            .collect()
+    }
+
+    /// Which rows of step `index` hold a charge at either of its ends; the
+    /// others are algebraic there.
+    pub(super) fn dynamic_rows(&self, index: usize) -> Vec<bool> {
+        let mut dynamic = vec![false; self.n];
+        for charges in [self.charges(index), self.charges(index + 1)] {
+            for (&(row, _), value) in self.positions.iter().zip(charges) {
+                dynamic[row] |= *value != 0.0;
+            }
+        }
+        dynamic
+    }
+
+    /// How much of step `index`'s balance, of length `h`, its start's
+    /// currents hold: `i₁/g`, a half on the trapezoid, none on a backward
+    /// difference, whose balance is its end's alone.
+    pub(super) fn start_share(&self, index: usize, h: Value) -> Value {
+        let (g, _, _, i1) = self.steps[index].weights;
+        i1 / (g * h)
+    }
+
+    /// `i₁`, how much of step `index`'s start rate its balance carries.
+    pub(super) fn carried_rate(&self, index: usize) -> Value {
+        self.steps[index].weights.3
+    }
+
     /// The adjoints at the period's end of the functionals `ȳ·δx_N`, one per
     /// `n` values of `x`.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(super) fn end_adjoints(&self, x: Vec<Value>, count: usize) -> Adjoints {
         let n = self.n;
         let changes = self.steps.last().map_or(0, |step| step.saltations.len());
@@ -931,7 +1017,6 @@ impl Recurrence {
 
     /// The gradient of each functional with respect to `δx_0`, from its
     /// adjoints at the period's start.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(super) fn start_gradient(&self, adjoints: &Adjoints) -> Vec<Value> {
         let n = self.n;
         let mut gradient = adjoints.x.clone();
@@ -949,7 +1034,6 @@ impl Recurrence {
     /// transpose of [`Recurrence::advance`]. `forcing` receives each
     /// functional's gradient with respect to the forcing at the step's end,
     /// `n` values apiece.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(super) fn retreat(
         &self,
         index: usize,
@@ -1074,7 +1158,6 @@ fn multiply(positions: &[(usize, usize)], values: &[Value], x: &[Value], y: &mut
 }
 
 /// `y += Mᵀ·x` for the operator `M` on `positions`.
-#[cfg_attr(not(test), allow(dead_code))]
 fn multiply_transposed(
     positions: &[(usize, usize)],
     values: &[Value],
