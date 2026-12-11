@@ -45,8 +45,10 @@ use crate::{Complex64, Value};
 
 /// How closely a probe through this mesh's recurrence must meet the
 /// retained monodromy for the retained one to be this mesh's: the arithmetic
-/// is the same, so only roundoff separates them.
-const SAME_MAP: Value = 1.0e-9;
+/// is the same, so only roundoff separates them. On the buck, boost and
+/// discontinuous boost converters the probe misses the certified mesh's map
+/// by 1e-14 to 7e-14, and the nearest other mesh's by 5e-10.
+pub(super) const SAME_MAP: Value = 1.0e-12;
 
 /// Inputs swept together: their columns share each step's factored solve.
 const INPUTS_PER_BLOCK: usize = 16;
@@ -89,8 +91,9 @@ impl Orbit<'_> {
         let origin = (t0 / period).floor() * period;
         let phases = linearized.times.iter().map(|time| time - origin).collect();
         let recurrence = linearized.recurrence;
-        let phi = if self.retained_is_this_maps(&recurrence, z, retained)? {
-            log::debug!("event PAC: the retained monodromy is this mesh's");
+        let miss = self.retained_miss(&recurrence, z, retained)?;
+        log::debug!("event PAC: the retained monodromy misses this mesh's by {miss:?}");
+        let phi = if miss.is_some_and(|miss| miss <= SAME_MAP) {
             retained.to_vec()
         } else {
             recurrence.monodromy()?
@@ -106,18 +109,19 @@ impl Orbit<'_> {
         }))
     }
 
-    /// Whether `retained` is `recurrence`'s own monodromy: one seeded
-    /// direction through the recurrence meets the retained map's image of it
-    /// to roundoff.
-    pub(super) fn retained_is_this_maps(
+    /// How far `retained` is from `recurrence`'s own monodromy, relative to
+    /// the larger image: one seeded direction through the recurrence against
+    /// the retained map's image of it. `None` when the retained map is not
+    /// this recurrence's size.
+    pub(super) fn retained_miss(
         &self,
         recurrence: &Recurrence,
         z: &[Value],
         retained: &[Vec<Value>],
-    ) -> Result<bool, SimulationError> {
+    ) -> Result<Option<Value>, SimulationError> {
         let n = recurrence.dimension();
         if retained.len() != n || retained.iter().any(|row| row.len() != n) {
-            return Ok(false);
+            return Ok(None);
         }
         let mut seed: u64 = 0x2545_f491_4f6c_dd1d;
         let direction: Vec<Value> = (0..n)
@@ -146,7 +150,7 @@ impl Orbit<'_> {
             .iter()
             .zip(&variations.x)
             .fold(0.0, |m: Value, (a, b)| m.max((a - b).abs()));
-        Ok(miss <= SAME_MAP * scale)
+        Ok(Some(miss / scale))
     }
 }
 

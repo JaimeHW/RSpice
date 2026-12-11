@@ -1779,13 +1779,12 @@ c2 x 0 300p
         let phi = linearized.recurrence.monodromy().expect("Φ");
         let (worst, at) = worst_relative(&phi, retained);
         eprintln!("{label} mesh: |Φ − Φ_retained| = {worst:e} of the largest entry at {at:?}");
-        assert_eq!(
-            orbit
-                .retained_is_this_maps(&linearized.recurrence, &event.state, retained)
-                .expect("the probe runs"),
-            same,
-            "{label} mesh"
-        );
+        let miss = orbit
+            .retained_miss(&linearized.recurrence, &event.state, retained)
+            .expect("the probe runs")
+            .expect("the retained map is this recurrence's size");
+        eprintln!("{label} mesh: the probe misses by {miss:e}");
+        assert_eq!(miss <= super::forced::SAME_MAP, same, "{label} mesh");
         if same {
             assert!(worst <= 1.0e-12, "{worst:e} at {at:?}");
         }
