@@ -155,6 +155,9 @@ pub(crate) fn compared(state: ResultsReads<'_>) -> bool {
 /// Draw the difference of each signal that parts from the baseline, every
 /// compared signal when none does, on the result's strip.
 pub(in super::super) fn plot_difference(state: &mut ResultsParts<'_>) -> Result<(), String> {
+    if let Some(refusal) = plot_difference_refusal(state.results_reads()) {
+        return Err(refusal);
+    }
     let finished = state.results.last_comparison.clone().ok_or(NO_COMPARISON)?;
     let texts: Vec<String> = finished
         .differing()
@@ -162,13 +165,21 @@ pub(in super::super) fn plot_difference(state: &mut ResultsParts<'_>) -> Result<
         .filter(|signal| nameable(signal))
         .map(difference_text)
         .collect();
-    if texts.is_empty() {
-        return Err("None of the compared signals can be named in an expression.".to_owned());
-    }
     for text in texts {
         super::super::super::waves::add_strip_expression(state, finished.analysis, text);
     }
     Ok(())
+}
+
+/// Why Plot difference draws nothing, known before it is pressed: no
+/// comparison has answered, or none of its signals can be named in an
+/// expression.
+pub(crate) fn plot_difference_refusal(state: ResultsReads<'_>) -> Option<String> {
+    let Some(finished) = state.results.last_comparison.as_ref() else {
+        return Some(NO_COMPARISON.to_owned());
+    };
+    (!finished.differing().into_iter().any(nameable))
+        .then(|| "None of the compared signals can be named in an expression.".to_owned())
 }
 
 /// What the comparison that last answered marks on a pane of its result's

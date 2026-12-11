@@ -143,8 +143,10 @@ pub fn show(ctx: &Context, state: &mut ResultsParts<'_>) -> Option<DialogRequest
     }
     let Some(dialog) = state.result_document_dialog.clone() else {
         trace_pick::arm(state, false);
+        state.results.dialog_failure = None;
         return None;
     };
+    let asked = dialog.clone();
     let (dialog, choice) = match dialog {
         ResultDocumentDialog::AddPane(mut draft) => {
             let choices = add_pane_choices(state.results_reads(), &mut draft);
@@ -173,12 +175,20 @@ pub fn show(ctx: &Context, state: &mut ResultsParts<'_>) -> Option<DialogRequest
         }
         ResultDocumentDialog::Properties(mut draft) => {
             let scope = properties::scope(state.results_reads());
-            let choice =
-                rspice_results_ui::document_dialogs::properties::show(ctx, &mut draft, &scope);
+            let choice = rspice_results_ui::document_dialogs::properties::show(
+                ctx,
+                &mut draft,
+                &scope,
+                state.results.dialog_failure.as_deref(),
+            );
             (ResultDocumentDialog::Properties(draft), choice)
         }
         ResultDocumentDialog::Rename(mut draft) => {
-            let choice = rspice_results_ui::document_dialogs::rename::show(ctx, &mut draft);
+            let choice = rspice_results_ui::document_dialogs::rename::show(
+                ctx,
+                &mut draft,
+                state.results.dialog_failure.as_deref(),
+            );
             (ResultDocumentDialog::Rename(draft), choice)
         }
         ResultDocumentDialog::Open(mut draft) => {
@@ -195,6 +205,10 @@ pub fn show(ctx: &Context, state: &mut ResultsParts<'_>) -> Option<DialogRequest
     );
     let comparison_shown =
         matches!(&dialog, ResultDocumentDialog::Compare(draft) if draft.outcome.is_some());
+    // Why the form was last refused holds until the reader changes it.
+    if dialog != asked {
+        state.results.dialog_failure = None;
+    }
     *state.result_document_dialog = Some(dialog);
     match choice {
         DialogChoice::Primary => commit_open_dialog(state),
@@ -210,7 +224,7 @@ pub fn show(ctx: &Context, state: &mut ResultsParts<'_>) -> Option<DialogRequest
         }
         DialogChoice::Secondary if comparison_shown => match compare::plot_difference(state) {
             Ok(()) => *state.result_document_dialog = None,
-            Err(refusal) => state.prompt(refusal),
+            Err(refusal) => state.report_failure("Difference not plotted", refusal),
         },
         DialogChoice::Ghost | DialogChoice::Cancelled => {
             *state.result_document_dialog = None;
@@ -221,8 +235,19 @@ pub fn show(ctx: &Context, state: &mut ResultsParts<'_>) -> Option<DialogRequest
 }
 
 /// Commit the open form's draft. The form closes when its edit lands, or
-/// moves on to what it shows next.
+/// moves on to what it shows next. A refused rename, a comparison that
+/// cannot start or properties not kept leave the form open saying why;
+/// any other form's refusal is said on the status bar.
 pub fn commit_open_dialog(state: &mut ResultsParts<'_>) {
+    state.results.dialog_failure = None;
+    let says_why = matches!(
+        state.result_document_dialog,
+        Some(
+            ResultDocumentDialog::Rename(_)
+                | ResultDocumentDialog::Properties(_)
+                | ResultDocumentDialog::Compare(_)
+        )
+    );
     let result = match state.result_document_dialog.clone() {
         Some(ResultDocumentDialog::AddPane(draft)) => add_pane(state, &draft).map(|()| None),
         Some(ResultDocumentDialog::Compare(draft)) => compare::commit(state, draft),
@@ -239,6 +264,7 @@ pub fn commit_open_dialog(state: &mut ResultsParts<'_>) {
     };
     match result {
         Ok(next) => *state.result_document_dialog = next,
+        Err(error) if says_why => state.results.dialog_failure = Some(error),
         Err(error) => state.prompt(error),
     }
 }

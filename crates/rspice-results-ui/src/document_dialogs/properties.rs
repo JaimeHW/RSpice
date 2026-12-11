@@ -18,10 +18,17 @@ pub struct PropertiesDraft {
 }
 
 /// `scope` names what the properties apply to: the open document, or the
-/// quick view, whose digits are the user's own default.
-pub fn show(ctx: &Context, draft: &mut PropertiesDraft, scope: &str) -> DialogChoice {
+/// quick view, whose digits are the user's own default. `failure` is why
+/// they were last refused, said in the form while it stays open.
+pub fn show(
+    ctx: &Context,
+    draft: &mut PropertiesDraft,
+    scope: &str,
+    failure: Option<&str>,
+) -> DialogChoice {
     CommandForm::new("Plot properties", "Apply")
         .describe("Set the significant digits values are shown with and how phase is drawn.")
+        .status(failure.map_or(Ok(None), Err))
         .show(ctx, |rows| {
             rows.value("Applies to", scope);
             let digits = (MIN_DIGITS..=MAX_DIGITS).collect::<Vec<_>>();

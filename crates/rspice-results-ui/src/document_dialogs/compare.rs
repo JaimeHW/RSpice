@@ -6,7 +6,9 @@ use rspice_results::waveform_comparison::ComparisonAlignmentDraft;
 use rspice_ui_kit::{
     theme::{self, FontWeight},
     tokens::{self, Tokens},
-    widgets::{CommandForm, Dialog, DialogChoice, DialogSize, Problem, problem_line},
+    widgets::{
+        CommandForm, Dialog, DialogChoice, DialogHintTone, DialogSize, Problem, problem_line,
+    },
 };
 use rspice_vocabulary::product::DatasetId;
 
@@ -55,6 +57,11 @@ pub struct CompareChoices {
     pub signals: Vec<String>,
     /// Why Compare is refused, when it is.
     pub refusal: Option<String>,
+    /// Why the comparison last asked failed, said in the form until it is
+    /// asked again.
+    pub failure: Option<String>,
+    /// Why the outcome's Plot difference is refused, when it is.
+    pub plot_refusal: Option<String>,
     /// How many of its signals a running comparison has compared, of how
     /// many; `None` when none is running.
     pub running: Option<(usize, usize)>,
@@ -138,12 +145,16 @@ pub struct CompareOutcome {
 /// `Ghost` asks for the comparison as a text report.
 pub fn show(ctx: &Context, draft: &mut CompareDraft, choices: &CompareChoices) -> DialogChoice {
     if let Some(outcome) = &draft.outcome {
-        return Dialog::new("Comparison result", "Done")
+        let mut dialog = Dialog::new("Comparison result", "Done")
             .size(DialogSize::CommandForm)
             .description("The per-signal outcome of comparing the result with its baseline.")
             .ghost("Save report\u{2026}")
             .secondary("Plot difference")
-            .show(ctx, |ui| outcome_body(ui, &choices.candidate, outcome));
+            .secondary_enabled(choices.plot_refusal.is_none());
+        if let Some(refusal) = &choices.plot_refusal {
+            dialog = dialog.hint(refusal).hint_tone(DialogHintTone::Error);
+        }
+        return dialog.show(ctx, |ui| outcome_body(ui, &choices.candidate, outcome));
     }
     let refusal = choices.refusal.as_deref();
     let progress = choices
@@ -159,7 +170,9 @@ pub fn show(ctx: &Context, draft: &mut CompareDraft, choices: &CompareChoices) -
         .cancel_label(if running { "Stop" } else { "Cancel" })
         .status(match (&progress, refusal) {
             (Some(progress), _) => Ok(Some(progress.as_str())),
-            (None, refusal) => refusal.map_or(Ok(None), Err),
+            (None, refusal) => refusal
+                .or(choices.failure.as_deref())
+                .map_or(Ok(None), Err),
         })
         .show(ctx, |rows| {
             rows.value("Result", &choices.candidate);

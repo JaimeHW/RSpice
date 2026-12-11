@@ -306,6 +306,8 @@ pub fn choices(state: ResultsReads<'_>, draft: &mut CompareDraft) -> CompareChoi
                 baselines: Vec::new(),
                 signals: Vec::new(),
                 refusal: Some(refusal),
+                failure: None,
+                plot_refusal: None,
                 running: None,
             };
         }
@@ -338,6 +340,8 @@ pub fn choices(state: ResultsReads<'_>, draft: &mut CompareDraft) -> CompareChoi
             .collect(),
         signals,
         refusal,
+        failure: state.results.dialog_failure.clone(),
+        plot_refusal: difference::plot_difference_refusal(state),
         running: None,
     }
 }
@@ -537,9 +541,18 @@ pub fn settle_comparison(state: &mut ResultsParts<'_>) {
     }
 }
 
+/// A comparison that failed says why in its form, which stays open, or,
+/// when the form has closed, in a failure notice.
 fn answered(state: &mut ResultsParts<'_>, request: &Request, answer: worker::Answer) {
     if let Err(error) = answer.and_then(|found| finish(state, request, *found)) {
-        state.prompt(error);
+        if matches!(
+            state.result_document_dialog,
+            Some(ResultDocumentDialog::Compare(_))
+        ) {
+            state.results.dialog_failure = Some(error);
+        } else {
+            state.report_failure("Comparison not made", error);
+        }
     }
 }
 

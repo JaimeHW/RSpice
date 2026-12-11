@@ -2154,6 +2154,12 @@ pub struct ResultsState {
     /// The comparison running on its worker, while its form is open.
     /// Transient.
     compare_run: Option<std::sync::Arc<document_edit::compare::Running>>,
+    /// Why the open result-document form was last refused, said in the
+    /// form until the reader changes it or it closes. Transient.
+    pub(crate) dialog_failure: Option<String>,
+    /// The marker draft whose Apply was refused, and why, said in the
+    /// marker form while it shows that draft. Transient.
+    pub(crate) marker_failure: Option<(rspice_results_ui::session::MarkerEditDraft, String)>,
     /// The cursor jump searching a stored trace, until it answers. Transient.
     cursor_jump: Option<waves::PendingJump>,
     /// The comparison that last answered, until another does. Transient.

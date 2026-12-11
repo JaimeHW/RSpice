@@ -168,12 +168,14 @@ fn entry(value: f64, digits: usize) -> TypedEntry {
 }
 
 /// Paint the draft and return a source-bound outcome for the host to commit.
+/// `failure` is why the draft shown was last refused, said in the form.
 pub fn show(
     ctx: &egui::Context,
     dialog: MarkerDialog,
     models: &[StripModel],
     presentation: ReadoutPolicy,
     quantity_policy: QuantityPresentationPolicy,
+    failure: Option<&str>,
 ) -> MarkerDialogResponse {
     let MarkerDialog {
         mut draft,
@@ -281,7 +283,7 @@ pub fn show(
         .first_field(label_id)
         .primary_enabled(resolved.is_ok())
         .status(match &resolved {
-            Ok(_) => Ok(None),
+            Ok(_) => failure.map_or(Ok(None), Err),
             Err(why) => Err(why.as_str()),
         })
         .show(ctx, |rows: &mut FormRows<'_>| {

@@ -20,24 +20,37 @@ pub(in super::super) fn show(ctx: &egui::Context, state: &mut ResultsParts<'_>) 
         presentation.complex_number_display(),
         &Tokens::get(ctx),
     );
+    // Why the draft shown was refused, while it is the draft refused.
+    let failure = state
+        .results
+        .marker_failure
+        .as_ref()
+        .filter(|(refused, _)| state.results.session.marker_edit.as_ref() == Some(refused))
+        .map(|(_, why)| why.clone());
     match marker_dialog::show(
         ctx,
         dialog,
         &models,
         presentation.readout(),
         quantity_policy,
+        failure.as_deref(),
     ) {
         MarkerDialogResponse::Apply(draft) => {
             if let Err(error) =
                 super::super::commit_marker_edit(state, draft.selector, &draft.note, draft.kind)
             {
-                state.prompt(format!("Could not apply the marker edit: {error}"));
+                // The form stays open over the draft, saying why.
+                state.results.marker_failure = Some((draft.clone(), error));
                 state.results.session.marker_edit = Some(draft);
                 return;
             }
+            state.results.marker_failure = None;
             state.results.session.marker_edit = None;
         }
-        MarkerDialogResponse::Cancel => state.results.session.marker_edit = None,
+        MarkerDialogResponse::Cancel => {
+            state.results.marker_failure = None;
+            state.results.session.marker_edit = None;
+        }
         MarkerDialogResponse::Editing(draft) => state.results.session.marker_edit = Some(draft),
     }
 }

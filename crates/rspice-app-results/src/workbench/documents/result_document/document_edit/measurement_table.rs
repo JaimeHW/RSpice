@@ -394,6 +394,14 @@ struct CellDraft {
     column: usize,
     text: String,
     focus: bool,
+    /// The words the view refused, and why: said beside the cell while it
+    /// still holds them.
+    refused: Option<(String, String)>,
+}
+
+/// Where the table keeps the cell open for entry.
+fn cell_draft_id() -> egui::Id {
+    egui::Id::new("rspice.results.measurements").with("draft")
 }
 
 /// What the reader asked of the page this frame.
@@ -492,14 +500,25 @@ pub fn measurements_page(ui: &mut Ui, state: &mut ResultsParts<'_>) -> bool {
         }
         return true;
     }
-    if let Some(asked) = table(ui, &page)
+    if let Some((asked, typed)) = table(ui, &page)
         && let Some(view) = page.view
     {
         let edits = edits_for(state.results_reads(), view, asked);
         if !edits.is_empty()
             && let Err(error) = transact(state, view, edits)
         {
-            state.prompt(format!("Could not change the measurement: {error}"));
+            match typed {
+                // The words typed stay in their cell, with why beside it.
+                Some(typed) => {
+                    let refused = CellDraft {
+                        focus: true,
+                        refused: Some((typed.text.clone(), error)),
+                        ..typed
+                    };
+                    ui.data_mut(|data| data.insert_temp(cell_draft_id(), refused));
+                }
+                None => state.report_failure("Measurement not changed", error),
+            }
         }
     }
     true
@@ -605,7 +624,9 @@ const NAME: usize = 0;
 const EXPRESSION: usize = 1;
 const WINDOW: usize = 2;
 
-fn table(ui: &mut Ui, page: &Page) -> Option<Asked> {
+/// What the reader asked of the table, with the cell they typed it in when
+/// they typed it and pressed Enter.
+fn table(ui: &mut Ui, page: &Page) -> Option<(Asked, Option<CellDraft>)> {
     // A measurement is named by what it reads until the reader names it,
     // as ADE's outputs are, so only a name of its own fills the column.
     let named = |row: &Row| -> Option<String> {
@@ -720,12 +741,21 @@ fn table(ui: &mut Ui, page: &Page) -> Option<Asked> {
 
     let id = "rspice.results.measurements";
     let state_id = egui::Id::new(id);
-    let draft_id = state_id.with("draft");
+    let draft_id = cell_draft_id();
     let window_menu = state_id.with("window menu");
     let mut table_state = ui
         .data(|data| data.get_temp::<TableState>(state_id))
         .unwrap_or_default();
     let mut draft = ui.data(|data| data.get_temp::<CellDraft>(draft_id));
+    // Why the cell's words were refused, while it still holds them.
+    let notes: Vec<(usize, usize, String)> = draft
+        .as_ref()
+        .and_then(|draft| {
+            let (words, why) = draft.refused.as_ref()?;
+            (*words == draft.text).then(|| (draft.row, draft.column, why.clone()))
+        })
+        .into_iter()
+        .collect();
     let editor = draft.as_mut().map(|draft| CellEditor {
         row: draft.row,
         column: draft.column,
@@ -736,6 +766,7 @@ fn table(ui: &mut Ui, page: &Page) -> Option<Asked> {
         .state(&mut table_state)
         .groups(&groups)
         .editing(editor)
+        .row_notes(&notes)
         .show(ui, |row| rows[row].clone());
     ui.data_mut(|data| data.insert_temp(state_id, table_state));
 
@@ -745,6 +776,7 @@ fn table(ui: &mut Ui, page: &Page) -> Option<Asked> {
     // layer would never say why a greyed row is greyed.
     let layer = ui.layer_id();
     let mut asked = None;
+    let mut typed = None;
     if let Some((row, column)) = response.edit
         && let Some(held) = page.rows.get(row)
         && let Some((expression, _)) = &held.definition
@@ -756,6 +788,7 @@ fn table(ui: &mut Ui, page: &Page) -> Option<Asked> {
                     column,
                     text: held.name.clone(),
                     focus: true,
+                    refused: None,
                 })
             }
             EXPRESSION => {
@@ -764,6 +797,7 @@ fn table(ui: &mut Ui, page: &Page) -> Option<Asked> {
                     column,
                     text: expression.clone(),
                     focus: true,
+                    refused: None,
                 });
             }
             WINDOW => {
@@ -776,7 +810,7 @@ fn table(ui: &mut Ui, page: &Page) -> Option<Asked> {
     }
     match response.edited {
         Some(EditOutcome::Cancel) => draft = None,
-        Some(EditOutcome::Commit | EditOutcome::Left) => {
+        Some(outcome @ (EditOutcome::Commit | EditOutcome::Left)) => {
             if let Some(open) = draft.take()
                 && let Some(row) = page.rows.get(open.row)
                 && let (Some(id), Some((expression, _))) = (row.kept, &row.definition)
@@ -789,6 +823,11 @@ fn table(ui: &mut Ui, page: &Page) -> Option<Asked> {
                     }
                     _ => None,
                 };
+                // Words refused after Enter stay in their cell; a cell left
+                // for another place is not taken back.
+                if matches!(outcome, EditOutcome::Commit) {
+                    typed = Some(open);
+                }
             }
         }
         None => {}
@@ -854,6 +893,7 @@ fn table(ui: &mut Ui, page: &Page) -> Option<Asked> {
                                 column,
                                 text: text.to_owned(),
                                 focus: true,
+                                refused: None,
                             },
                         );
                     });
@@ -908,7 +948,10 @@ fn table(ui: &mut Ui, page: &Page) -> Option<Asked> {
             }
         });
     }
-    asked
+    asked.map(|asked| match asked {
+        Asked::Rename(..) | Asked::Expression(..) => (asked, typed),
+        _ => (asked, None),
+    })
 }
 
 /// Each row as the page draws it: its name, a reading per run and where
