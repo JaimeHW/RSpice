@@ -171,6 +171,65 @@ fn a_placement_runs_the_text_it_keeps_after_the_library_changes() {
     assert!((new - 0.5).abs() < 1e-3, "{new}");
 }
 
+/// A placement keeps running its text when this build's part has other pins
+/// and parameters: its card connects the pins and sets the parameters that
+/// text declares, beside a placement of this build's part.
+#[test]
+fn a_placement_runs_the_text_it_keeps_when_the_part_changed_its_pins_and_parameters() {
+    use rspice_design::schematic::port::PortSpec;
+    let mut bench = Bench::default();
+    supplies(&mut bench, "15", "-15");
+    bench.primitive(ComponentType::VoltageSource, "VIN", "0.5", &["in", "0"]);
+    bench.part(
+        "rspice.functional.opamp",
+        "X2",
+        "",
+        &["in", "new", "vp", "vn", "new"],
+    );
+    // The op-amp X1 was placed with ran from V+ to ground, with no V- pin,
+    // and called its offset OFFSET.
+    let op_amp = functional_part("rspice.functional.opamp").expect("catalog part");
+    let mut binding = functional_library_binding(op_amp);
+    let ports = op_amp
+        .pins
+        .iter()
+        .filter(|pin| pin.name != "V-")
+        .map(|pin| PortSpec {
+            name: pin.name.to_owned(),
+            direction: pin.direction,
+        })
+        .collect::<Vec<_>>();
+    binding.bind_interface(&ports);
+    for name in &mut binding.parameter_order {
+        if name == "VOS" {
+            *name = "OFFSET".to_owned();
+        }
+    }
+    let kept = binding
+        .builtin_functional
+        .as_mut()
+        .and_then(|contract| contract.kept.as_mut())
+        .expect("a placement keeps its text");
+    assert!(kept.text.contains(" VN OUT\n") && kept.text.contains("VOS=0 "));
+    kept.text = kept
+        .text
+        .replacen(" VN OUT\n", " OUT\n", 1)
+        .replace(" VN ", " 0 ")
+        .replacen("VOS=0 ", "OFFSET=0 ", 1)
+        .replace("{VOS}", "{OFFSET}");
+    kept.version = "0.0.9".to_owned();
+    let mut component = Component::new(bench.next_id, ComponentType::CellInstance, bench.origin())
+        .with_library_cell(binding);
+    component.name = "X1".to_owned();
+    component.params = "OFFSET=100m".to_owned();
+    bench.place(component, &["in", "old", "vp", "old"]);
+    let [old, new] = bench.operating_points(&["old", "new"])[..] else {
+        unreachable!()
+    };
+    assert!((old - 0.6).abs() < 1e-3, "{old}");
+    assert!((new - 0.5).abs() < 1e-3, "{new}");
+}
+
 #[test]
 fn a_placed_open_collector_comparator_releases_its_output_to_the_pull_up() {
     // The selector's label reaches the subcircuit as its value: an open

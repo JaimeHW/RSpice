@@ -1051,8 +1051,7 @@ impl<'a> NetlistGenerator<'a> {
         instance_name: &str,
     ) -> Option<String> {
         use rspice_design::schematic::functional_catalog::{
-            functional_card_nodes, functional_instance_parameters,
-            validate_builtin_functional_binding,
+            functional_card_nodes, functional_card_parameters, validate_builtin_functional_binding,
         };
         let descriptor = match validate_builtin_functional_binding(binding) {
             Ok(descriptor) => descriptor,
@@ -1074,7 +1073,7 @@ impl<'a> NetlistGenerator<'a> {
                 return None;
             }
         };
-        let params = match functional_instance_parameters(descriptor, &component.params) {
+        let params = match functional_card_parameters(descriptor, binding, &component.params) {
             Ok(params) => params,
             Err(error) => {
                 self.errors.push(format!(

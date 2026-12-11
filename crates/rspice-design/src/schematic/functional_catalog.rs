@@ -5,9 +5,11 @@
 //! lives in the functional library the engine resolves by name; this table
 //! owns the rest of the part: its pins, artwork, the words a reader finds it
 //! by, its shelf group and its parameter sheet. Placement freezes the part's
-//! identity, pins and parameter names on the instance, and every later read
-//! revalidates them here, so a placement whose part has since changed shape
-//! fails closed instead of binding the wrong pins or parameters.
+//! identity, pins, parameter names and text on the instance, and every later
+//! read revalidates them here. A placement whose part has since changed shape
+//! runs the text it keeps, through the pins and parameters that text
+//! declares; one that keeps no text fails closed instead of binding the wrong
+//! pins or parameters.
 
 use rspice_design_model::{Point, symbol_pin::SymbolPinSide};
 
@@ -1133,16 +1135,161 @@ pub fn older_kept_text(binding: &LibraryCellInstance) -> Option<&KeptPartText> {
     (current != Some(kept.text.as_str())).then_some(kept)
 }
 
-/// `binding` keeping the text this build's library writes for its part, in
-/// place of the text it kept.
-pub fn with_library_text(binding: &LibraryCellInstance) -> LibraryCellInstance {
-    let mut updated = binding.clone();
-    if let Some(contract) = updated.builtin_functional.as_mut()
-        && let Some(descriptor) = functional_part(&contract.stable_id)
-    {
-        contract.kept = library_text(descriptor);
+/// The pins and parameters a part's text declares on its `.subckt` line and
+/// the `+` lines that continue it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DeclaredInterface {
+    /// Its ports, in connection order.
+    pub pins: Vec<String>,
+    /// The name of each `NAME=value` default, in the order it is written.
+    pub parameters: Vec<String>,
+}
+
+/// What `text`, a `.subckt` … `.ends` block, declares on its first line and
+/// the `+` lines that continue it: the ports after the subcircuit's name, up
+/// to `PARAMS:` or the first `NAME=value`, then the name of each default.
+pub fn declared_interface(text: &str) -> DeclaredInterface {
+    let mut header = String::new();
+    for (index, line) in text.lines().enumerate() {
+        let line = line.trim_start();
+        let continued = line.strip_prefix('+');
+        if index > 0 && continued.is_none() {
+            break;
+        }
+        // A `;` starts a comment that runs to the end of its line.
+        header.push(' ');
+        header.push_str(
+            continued
+                .unwrap_or(line)
+                .split(';')
+                .next()
+                .unwrap_or_default(),
+        );
     }
-    updated
+    // `NAME = value` reads as `NAME=value` does.
+    let spaced = header.replace('=', " = ");
+    let words = spaced.split_whitespace().collect::<Vec<_>>();
+    let mut interface = DeclaredInterface::default();
+    let mut in_parameters = false;
+    // A value follows its equals sign, and one written as an expression may
+    // run over several words: how deep inside braces it is, and whether
+    // inside quotes.
+    let (mut value_next, mut depth, mut quoted) = (false, 0_i32, false);
+    for (index, &word) in words.iter().enumerate().skip(2) {
+        if value_next || depth > 0 || quoted {
+            value_next = false;
+            for character in word.chars() {
+                match character {
+                    '{' => depth += 1,
+                    '}' => depth -= 1,
+                    '\'' => quoted = !quoted,
+                    _ => {}
+                }
+            }
+            continue;
+        }
+        if word == "=" {
+            value_next = true;
+            continue;
+        }
+        let name = word
+            .get(..7)
+            .filter(|prefix| prefix.eq_ignore_ascii_case("params:"))
+            .map_or(word, |_| &word[7..]);
+        if name.len() != word.len() {
+            in_parameters = true;
+        }
+        if words.get(index + 1) == Some(&"=") {
+            in_parameters = true;
+            interface.parameters.push(name.to_owned());
+        } else if !in_parameters && !name.is_empty() {
+            interface.pins.push(name.to_owned());
+        }
+    }
+    interface
+}
+
+/// How the pins of a placement's kept text differ from those this build's
+/// library writes for its part.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PinChange {
+    /// The pins the library's text has and the kept text does not.
+    pub added: Vec<String>,
+    /// The pins the kept text has and the library's text does not.
+    pub removed: Vec<String>,
+}
+
+/// How the pins `library` declares differ from those `kept` declares; None
+/// when both declare the same pins in the same order. Two texts with the
+/// same pins in another order differ, with nothing added or removed.
+pub fn pin_change(kept: &str, library: &str) -> Option<PinChange> {
+    let kept = declared_interface(kept).pins;
+    let library = declared_interface(library).pins;
+    let same = kept.len() == library.len()
+        && kept
+            .iter()
+            .zip(&library)
+            .all(|(kept, library)| kept.eq_ignore_ascii_case(library));
+    let lacks = |pins: &[String], pin: &String| !pins.iter().any(|it| it.eq_ignore_ascii_case(pin));
+    (!same).then(|| PinChange {
+        added: library
+            .iter()
+            .filter(|pin| lacks(&kept, pin))
+            .cloned()
+            .collect(),
+        removed: kept
+            .iter()
+            .filter(|pin| lacks(&library, pin))
+            .cloned()
+            .collect(),
+    })
+}
+
+/// `component` running the text this build's library writes for its part:
+/// placed again as this build places the part, drawing as many inputs as it
+/// drew, with the values of the parameters the part no longer has taken off.
+/// A placement that keeps no older text is returned as it is. Refused when
+/// this build's part has other pins than the text the placement keeps: that
+/// part is placed anew and rewired, never rebound in place.
+pub fn updated_to_library(component: &Component) -> Result<Component, String> {
+    let binding = component
+        .library_cell
+        .as_ref()
+        .ok_or_else(|| format!("{} is not a functional part.", component.name))?;
+    let descriptor = validate_builtin_functional_binding(binding)?;
+    let Some(kept) = older_kept_text(binding) else {
+        return Ok(component.clone());
+    };
+    let library = library_text(descriptor).ok_or_else(|| {
+        format!(
+            "This build's library has no {} to update {} to.",
+            descriptor.display_name, component.name
+        )
+    })?;
+    if pin_change(&kept.text, &library.text).is_some() {
+        return Err(format!(
+            "The {part} in this build has other pins than {name} has. To use the new {part}, replace {name} with it.",
+            part = descriptor.display_name,
+            name = component.name
+        ));
+    }
+    let inputs = descriptor.inputs.map_or(0, |range| {
+        functional_input_count(descriptor, binding)
+            .unwrap_or(range.fewest)
+            .clamp(range.fewest, range.most)
+    });
+    let mut updated = component.clone();
+    updated.library_cell = Some(functional_library_binding_with_inputs(descriptor, inputs));
+    for name in declared_interface(&kept.text).parameters {
+        if !descriptor
+            .parameters
+            .iter()
+            .any(|parameter| parameter.name.eq_ignore_ascii_case(&name))
+        {
+            updated.params = crate::parameters::set_parameter_value(&updated.params, &name, "")?;
+        }
+    }
+    Ok(updated)
 }
 
 /// The subcircuit a functional placement's X line names, and the block the
@@ -1269,6 +1416,21 @@ pub fn validate_builtin_functional_binding(
             contract.stable_id
         )
     })?;
+    // A placement keeping older text runs that text through the pins and
+    // parameters it was placed with, whatever this build's part now has, so
+    // only which part it places must still hold.
+    if older_kept_text(binding).is_some() {
+        return if contract.subcircuit == descriptor.subcircuit
+            && binding.module_name.as_deref() == Some(descriptor.subcircuit)
+        {
+            Ok(descriptor)
+        } else {
+            Err(format!(
+                "this {} was placed from an earlier revision of the part; replace it from the Component shelf",
+                descriptor.display_name
+            ))
+        };
+    }
     let expected = match (
         descriptor.inputs,
         functional_input_count(descriptor, binding),
@@ -1318,6 +1480,47 @@ pub fn functional_instance_parameters(
     descriptor: &FunctionalPartDescriptor,
     raw: &str,
 ) -> Result<String, String> {
+    let declared = descriptor
+        .parameters
+        .iter()
+        .map(|parameter| parameter.name)
+        .collect::<Vec<_>>();
+    instance_parameters(descriptor, &declared, raw, |key| {
+        format!("{} has no parameter '{key}'", descriptor.display_name)
+    })
+}
+
+/// The parameter text the card of a placement of `binding` carries, as
+/// [`functional_instance_parameters`] writes it. A placement keeping older
+/// text writes the parameters that text declares, whatever this build's part
+/// now has, and refuses a value for one it does not declare.
+pub fn functional_card_parameters(
+    descriptor: &FunctionalPartDescriptor,
+    binding: &LibraryCellInstance,
+    raw: &str,
+) -> Result<String, String> {
+    let Some(kept) = older_kept_text(binding) else {
+        return functional_instance_parameters(descriptor, raw);
+    };
+    let declared = declared_interface(&kept.text).parameters;
+    let declared = declared.iter().map(String::as_str).collect::<Vec<_>>();
+    instance_parameters(descriptor, &declared, raw, |key| {
+        format!(
+            "the {} text it keeps, from RSpice {}, has no parameter '{key}'",
+            descriptor.display_name, kept.version
+        )
+    })
+}
+
+/// The parameters of `declared` that `raw` sets, in that order, each
+/// selector's label replaced by the value the subcircuit reads; `undeclared`
+/// says why a value for any other parameter is refused.
+fn instance_parameters(
+    descriptor: &FunctionalPartDescriptor,
+    declared: &[&str],
+    raw: &str,
+    undeclared: impl FnOnce(&str) -> String,
+) -> Result<String, String> {
     if raw.trim().is_empty() {
         return Ok(String::new());
     }
@@ -1327,13 +1530,18 @@ pub fn functional_instance_parameters(
     let parsed = super::replacement::parse_replacement_parameters_strict(raw)
         .map_err(|error| error.to_string())?;
     let mut written = Vec::new();
-    for parameter in descriptor.parameters {
+    for &name in declared {
         let Some((_, value)) = parsed
             .iter()
-            .find(|(key, _)| key.eq_ignore_ascii_case(parameter.name))
+            .find(|(key, _)| key.eq_ignore_ascii_case(name))
         else {
             continue;
         };
+        let parameter = descriptor
+            .parameters
+            .iter()
+            .find(|parameter| parameter.name.eq_ignore_ascii_case(name));
+        let label = parameter.map_or(name, |parameter| parameter.label);
         let value = value.trim();
         if value.is_empty()
             || value.len() > 512
@@ -1341,37 +1549,37 @@ pub fn functional_instance_parameters(
                 .chars()
                 .any(|character| matches!(character, ';' | '$' | '#' | '\\'))
         {
-            return Err(format!("{} has an empty or unsafe value", parameter.label));
+            return Err(format!("{label} has an empty or unsafe value"));
         }
-        let value = if parameter.choices.is_empty() {
-            value
-        } else {
-            // A setting whose label has a space is stored quoted.
-            let setting = ['"', '\'']
-                .into_iter()
-                .find_map(|quote| value.strip_prefix(quote)?.strip_suffix(quote))
-                .unwrap_or(value);
-            parameter
-                .choices
-                .iter()
-                .find(|choice| {
-                    choice.label.eq_ignore_ascii_case(setting) || choice.value == setting
-                })
-                .map(|choice| choice.value)
-                .ok_or_else(|| {
-                    format!(
-                        "{} is '{value}'; it takes {}",
-                        parameter.label,
-                        parameter
-                            .choices
-                            .iter()
-                            .map(|choice| choice.label)
-                            .collect::<Vec<_>>()
-                            .join(" or ")
-                    )
-                })?
+        let value = match parameter.filter(|parameter| !parameter.choices.is_empty()) {
+            None => value,
+            Some(parameter) => {
+                // A setting whose label has a space is stored quoted.
+                let setting = ['"', '\'']
+                    .into_iter()
+                    .find_map(|quote| value.strip_prefix(quote)?.strip_suffix(quote))
+                    .unwrap_or(value);
+                parameter
+                    .choices
+                    .iter()
+                    .find(|choice| {
+                        choice.label.eq_ignore_ascii_case(setting) || choice.value == setting
+                    })
+                    .map(|choice| choice.value)
+                    .ok_or_else(|| {
+                        format!(
+                            "{label} is '{value}'; it takes {}",
+                            parameter
+                                .choices
+                                .iter()
+                                .map(|choice| choice.label)
+                                .collect::<Vec<_>>()
+                                .join(" or ")
+                        )
+                    })?
+            }
         };
-        written.push(format!("{}={value}", parameter.name));
+        written.push(format!("{name}={value}"));
     }
     if let Some(preset) = descriptor.preset
         && let Some((_, value)) = parsed
@@ -1399,20 +1607,13 @@ pub fn functional_instance_parameters(
         input_count(descriptor, range, value)?;
     }
     if let Some((key, _)) = parsed.iter().find(|(key, _)| {
-        !descriptor
-            .parameters
-            .iter()
-            .any(|parameter| parameter.name.eq_ignore_ascii_case(key))
+        !declared.iter().any(|name| name.eq_ignore_ascii_case(key))
             && descriptor
                 .preset
                 .is_none_or(|preset| !preset.name.eq_ignore_ascii_case(key))
             && (descriptor.inputs.is_none() || !key.eq_ignore_ascii_case(FUNCTIONAL_INPUTS_SETTING))
     }) {
-        return Err(format!(
-            "{} has no parameter '{}'",
-            descriptor.display_name,
-            key.to_ascii_uppercase()
-        ));
+        return Err(undeclared(&key.to_ascii_uppercase()));
     }
     Ok(written
         .into_iter()
@@ -1466,6 +1667,18 @@ pub fn conform_functional_inputs(component: &mut Component) -> Result<(), String
         None => range.fewest,
     };
     if functional_input_count(descriptor, binding) != Some(wanted) {
+        // A redraw takes this build's pins, which must be those of the text
+        // the placement keeps.
+        if let Some(kept) = older_kept_text(binding)
+            && library_text(descriptor)
+                .is_none_or(|library| pin_change(&kept.text, &library.text).is_some())
+        {
+            return Err(format!(
+                "this {part} keeps older text with other pins than this build's, so it cannot \
+                 draw another number of inputs; place a new {part}",
+                part = descriptor.display_name
+            ));
+        }
         // The redrawn placement keeps the text the old one kept.
         let kept = binding
             .builtin_functional
@@ -1481,8 +1694,11 @@ pub fn conform_functional_inputs(component: &mut Component) -> Result<(), String
 }
 
 /// The nodes of a placement's card, in subcircuit port order, from the nodes
-/// its drawn pins land on: an input the placement leaves off is tied to
-/// ground, which the gate ignores.
+/// its drawn pins land on. A placement draws its part's pins in the order of
+/// the ports of the text it was placed with, a gate's inputs first: an input
+/// it leaves off is tied to ground, which the gate ignores. A placement
+/// keeping older text connects the ports that text declares, whatever this
+/// build's part now has.
 pub fn functional_card_nodes(
     descriptor: &FunctionalPartDescriptor,
     binding: &LibraryCellInstance,
@@ -1496,27 +1712,36 @@ pub fn functional_card_nodes(
             nodes.len()
         ));
     }
-    descriptor
-        .pins
+    let ports = older_kept_text(binding).map_or(descriptor.pins.len(), |kept| {
+        declared_interface(&kept.text).pins.len()
+    });
+    // The pins after a gate's inputs: its output.
+    let trailing = descriptor
+        .inputs
+        .map_or(0, |range| descriptor.pins.len() - range.most);
+    let (inputs, drawn) = match (
+        ports.checked_sub(trailing),
+        nodes.len().checked_sub(trailing),
+    ) {
+        (Some(inputs), Some(drawn))
+            if drawn <= inputs && (descriptor.inputs.is_some() || drawn == inputs) =>
+        {
+            (inputs, drawn)
+        }
+        _ => {
+            return Err(format!(
+                "{} draws {} pins for a subcircuit of {ports} ports",
+                descriptor.display_name,
+                nodes.len()
+            ));
+        }
+    };
+    Ok(nodes[..drawn]
         .iter()
-        .enumerate()
-        .map(|(index, pin)| {
-            match binding
-                .terminal_order
-                .iter()
-                .position(|placed| placed == pin.name)
-            {
-                Some(placed) => Ok(nodes[placed].clone()),
-                None if descriptor.inputs.is_some_and(|range| index < range.most) => {
-                    Ok("0".to_owned())
-                }
-                None => Err(format!(
-                    "{} has no {} pin",
-                    descriptor.display_name, pin.name
-                )),
-            }
-        })
-        .collect()
+        .cloned()
+        .chain(std::iter::repeat_n("0".to_owned(), inputs - drawn))
+        .chain(nodes[drawn..].iter().cloned())
+        .collect())
 }
 
 /// The setting of `preset` that `value` names, quoted or not.
@@ -1697,6 +1922,182 @@ mod tests {
             renamed.parameter_order.pop();
             assert!(validate_builtin_functional_binding(&renamed).is_err());
         }
+    }
+
+    /// Every part's text declares the ports the engine's parse of the library
+    /// reads and the parameters its sheet offers, so a kept text is read the
+    /// way the library's own is.
+    #[test]
+    fn a_parts_text_declares_the_ports_the_engine_reads_and_its_sheets_parameters() {
+        let upper = |names: &[String]| {
+            names
+                .iter()
+                .map(|name| name.to_ascii_uppercase())
+                .collect::<Vec<_>>()
+        };
+        for descriptor in functional_parts() {
+            let part = rspice_core_netlist::netlist::functional_library()
+                .iter()
+                .find(|part| part.name.eq_ignore_ascii_case(descriptor.subcircuit))
+                .expect("every part is in the library");
+            let declared = declared_interface(part.text);
+            assert_eq!(upper(&declared.pins), upper(&part.ports), "{}", part.name);
+            let offered = descriptor
+                .parameters
+                .iter()
+                .map(|parameter| parameter.name.to_ascii_uppercase())
+                .collect::<std::collections::BTreeSet<_>>();
+            let read = upper(&declared.parameters)
+                .into_iter()
+                .collect::<std::collections::BTreeSet<_>>();
+            assert_eq!(read, offered, "{}", part.name);
+        }
+
+        let amp = ".subckt AMP IN OUT PARAMS: GAIN = {2 * K} K='a b'\n+ ROUT=50 ; output\n\
+                   E1 OUT 0 IN 0 {GAIN}\n.ends AMP\n";
+        let declared = declared_interface(amp);
+        assert_eq!(declared.pins, ["IN", "OUT"]);
+        assert_eq!(declared.parameters, ["GAIN", "K", "ROUT"]);
+        assert_eq!(pin_change(amp, amp), None);
+        let enabled = amp.replacen("IN OUT", "IN EN OUT", 1);
+        assert_eq!(
+            pin_change(amp, &enabled),
+            Some(PinChange {
+                added: vec!["EN".to_owned()],
+                removed: Vec::new(),
+            })
+        );
+        assert_eq!(
+            pin_change(&enabled, amp),
+            Some(PinChange {
+                added: Vec::new(),
+                removed: vec!["EN".to_owned()],
+            })
+        );
+        let swapped = amp.replacen("IN OUT", "out in", 1);
+        assert_eq!(
+            pin_change(amp, &swapped),
+            Some(PinChange {
+                added: Vec::new(),
+                removed: Vec::new(),
+            })
+        );
+        assert_eq!(pin_change(amp, &amp.replacen("IN OUT", "in out", 1)), None);
+    }
+
+    /// The op-amp `X1`, placed when the op-amp had no V- pin and called its
+    /// quiescent current ISUP.
+    fn older_op_amp(op_amp: &FunctionalPartDescriptor) -> Component {
+        let mut binding = functional_library_binding(op_amp);
+        let ports = op_amp
+            .pins
+            .iter()
+            .filter(|pin| pin.name != "V-")
+            .map(|pin| PortSpec {
+                name: pin.name.to_owned(),
+                direction: pin.direction,
+            })
+            .collect::<Vec<_>>();
+        binding.bind_interface(&ports);
+        for name in &mut binding.parameter_order {
+            if name == "IQ" {
+                *name = "ISUP".to_owned();
+            }
+        }
+        let kept = binding
+            .builtin_functional
+            .as_mut()
+            .and_then(|contract| contract.kept.as_mut())
+            .expect("a placement keeps its text");
+        kept.text = kept
+            .text
+            .replacen(" VN OUT", " OUT", 1)
+            .replace("IQ=1m", "ISUP=1m");
+        kept.version = "0.0.9".to_owned();
+        let mut component = Component::new(
+            1,
+            super::super::component_type::ComponentType::CellInstance,
+            Point::origin(),
+        )
+        .with_library_cell(binding);
+        component.name = "X1".to_owned();
+        component
+    }
+
+    /// A placement keeping older text runs that text, so it still binds when
+    /// this build's part has other pins and parameters, and its card connects
+    /// the pins and writes the parameters that text declares. The same
+    /// binding keeping this build's text is a stale placement.
+    #[test]
+    fn a_placement_keeping_older_text_runs_the_pins_and_parameters_it_declares() {
+        let op_amp = functional_part("rspice.functional.opamp").expect("the op-amp ships");
+        let component = older_op_amp(op_amp);
+        let binding = component.library_cell.as_ref().expect("bound");
+        assert_eq!(
+            validate_builtin_functional_binding(binding).map(|part| part.stable_id),
+            Ok(op_amp.stable_id)
+        );
+        let nodes = ["a", "b", "vcc", "out"].map(str::to_owned);
+        assert_eq!(
+            functional_card_nodes(op_amp, binding, &nodes),
+            Ok(nodes.to_vec())
+        );
+        assert_eq!(
+            functional_card_parameters(op_amp, binding, "isup=2m AVOL=1e5"),
+            Ok(" AVOL=1e5 ISUP=2m".to_owned())
+        );
+        let refusal = functional_card_parameters(op_amp, binding, "IQ=2m")
+            .expect_err("the older text has no IQ");
+        assert!(
+            refusal.contains("0.0.9") && refusal.contains("'IQ'"),
+            "{refusal}"
+        );
+
+        let mut current = binding.clone();
+        if let Some(contract) = current.builtin_functional.as_mut() {
+            contract.kept = library_text(op_amp);
+        }
+        assert!(validate_builtin_functional_binding(&current).is_err());
+    }
+
+    /// Updating a placement gives it this build's text and binds it as this
+    /// build places the part, taking off the values of parameters the part no
+    /// longer has. A placement whose kept text has other pins is refused.
+    #[test]
+    fn updating_a_placement_takes_the_librarys_parameters_but_never_its_pins() {
+        let op_amp = functional_part("rspice.functional.opamp").expect("the op-amp ships");
+        let mut component = older_op_amp(op_amp);
+        component.params = "AVOL=1e5 ISUP=2m".to_owned();
+        let refusal = updated_to_library(&component).expect_err("the pins differ");
+        assert!(refusal.contains("other pins than X1"), "{refusal}");
+
+        // The same op-amp with the build's pins, but still ISUP.
+        let binding = component.library_cell.as_mut().expect("bound");
+        let parameter_order = binding.parameter_order.clone();
+        let kept = binding
+            .builtin_functional
+            .as_ref()
+            .and_then(|contract| contract.kept.clone())
+            .expect("kept");
+        *binding = functional_library_binding(op_amp);
+        binding.parameter_order = parameter_order;
+        if let Some(contract) = binding.builtin_functional.as_mut() {
+            contract.kept = Some(KeptPartText {
+                text: kept.text.replacen(" VP OUT", " VP VN OUT", 1),
+                ..kept
+            });
+        }
+        let updated = updated_to_library(&component).expect("the pins agree");
+        assert_eq!(
+            updated.library_cell.as_ref(),
+            Some(&functional_library_binding(op_amp))
+        );
+        assert_eq!(updated.params, "AVOL=1e5");
+        assert_eq!(
+            updated_to_library(&updated).as_ref(),
+            Ok(&updated),
+            "a placement keeping this build's text is already up to date"
+        );
     }
 
     #[test]

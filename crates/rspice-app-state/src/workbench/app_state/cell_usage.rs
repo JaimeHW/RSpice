@@ -283,24 +283,27 @@ impl Model {
     }
 
     /// Give every placement of the functional part `subcircuit` that keeps
-    /// older text the text this build's library writes, as one step of the
-    /// project's history, whichever cell views they are drawn in. Returns
-    /// how many placements changed.
+    /// older text the text this build's library writes, bound as this build
+    /// places the part, as one step of the project's history, whichever cell
+    /// views they are drawn in. Returns how many placements changed. Refused,
+    /// changing nothing, when any of them keeps text with other pins than
+    /// this build's part: that placement is placed anew and rewired.
     pub fn update_functional_part(&mut self, subcircuit: &str) -> Result<usize, String> {
+        use rspice_design::schematic::functional_catalog::{older_kept_text, updated_to_library};
         let mut edits: Vec<(CellViewRef, Vec<(Component, Component)>)> = Vec::new();
         for usage in self.cell_instances("rspice", subcircuit, Some("functional")) {
-            let Some(component) = self.component_drawn_in(&usage.schematic, usage.component_id)
+            let Some(component) = self
+                .component_drawn_in(&usage.schematic, usage.component_id)
+                .filter(|component| {
+                    component
+                        .library_cell
+                        .as_ref()
+                        .is_some_and(|binding| older_kept_text(binding).is_some())
+                })
             else {
                 continue;
             };
-            let Some(binding) = component.library_cell.as_ref().filter(|binding| {
-                rspice_design::schematic::functional_catalog::older_kept_text(binding).is_some()
-            }) else {
-                continue;
-            };
-            let mut updated = component.clone();
-            updated.library_cell =
-                Some(rspice_design::schematic::functional_catalog::with_library_text(binding));
+            let updated = updated_to_library(component)?;
             let pair = (component.clone(), updated);
             match edits
                 .iter_mut()
