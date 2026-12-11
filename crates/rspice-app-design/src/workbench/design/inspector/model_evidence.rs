@@ -1,5 +1,6 @@
 //! The model an instance runs, as the component inspector states it.
 
+use rspice_app_state::workbench::app_state::parts_index::{Catalog, PartRow, SourceKey};
 use rspice_ui_kit::panels::Problem;
 
 use crate::state::model_library::DefinitionKind;
@@ -194,8 +195,10 @@ pub fn component_model_evidence(model: &Model, component: &Component) -> Compone
                 .find_map(|candidate| library.bindable_model(candidate))
             {
                 let evidence = bindable_model_evidence(library, &model);
-                // A section the model does not define is refused when the
-                // deck is written; the row says so now.
+                // A run reads the sections the test chooses for each file,
+                // never one a part records, so this record changes nothing a
+                // run reads. The row still says when it names a section the
+                // model's file does not define.
                 if evidence.problem.is_none()
                     && let Some(section) = binding
                         .model_section
@@ -258,17 +261,17 @@ pub fn component_model_evidence(model: &Model, component: &Component) -> Compone
         let generic = component
             .generic_family()
             .is_some_and(|family| family.model_name().eq_ignore_ascii_case(&model_name));
-        let not_found = |model_name: String| {
-            if generic {
-                return ComponentModelEvidence::resolved(model_name);
-            }
-            let text = format!("Model {model_name} not found in the loaded libraries");
-            ComponentModelEvidence::failed(model_name, Problem::Failure, text)
-        };
         let named = crate::state::parse_params_string(&component.params)
             .get("model_library")
             .map(|library| library.trim().to_owned())
             .filter(|library| !library.is_empty());
+        let not_found = |model_name: String| {
+            if generic {
+                return ComponentModelEvidence::resolved(model_name);
+            }
+            let text = unfound_model_text(model, &model_name, named.as_deref());
+            ComponentModelEvidence::failed(model_name, Problem::Failure, text)
+        };
         let lookup = model.model_library_manager.find_definition(
             &model.sim_setup.model_file_choices,
             &model.sim_setup.run_set.sections_named(),
@@ -279,7 +282,24 @@ pub fn component_model_evidence(model: &Model, component: &Component) -> Compone
         return match model.model_library_manager.library_found(&lookup) {
             Some(library) => library
                 .bindable_model(&model_name)
-                .map(|bindable| bindable_model_evidence(library, &bindable))
+                .map(|bindable| {
+                    let evidence = bindable_model_evidence(library, &bindable);
+                    match named.as_deref() {
+                        Some(named)
+                            if evidence.problem.is_none()
+                                && !named.eq_ignore_ascii_case(&library.name) =>
+                        {
+                            let text =
+                                read_elsewhere_text(model, &model_name, named, &library.name);
+                            ComponentModelEvidence::failed(
+                                bindable.name().to_owned(),
+                                Problem::Warning,
+                                text,
+                            )
+                        }
+                        _ => evidence,
+                    }
+                })
                 .unwrap_or_else(|| not_found(model_name)),
             None => not_found(model_name),
         };
@@ -302,6 +322,90 @@ pub fn component_model_evidence(model: &Model, component: &Component) -> Compone
     ComponentModelEvidence {
         model: None,
         problem: None,
+    }
+}
+
+/// The parts index's copies of `name` in the project's model files, in
+/// lookup order.
+fn copies<'a>(catalog: &'a Catalog, name: &str) -> Vec<&'a PartRow> {
+    catalog
+        .parts
+        .iter()
+        .filter(|part| {
+            matches!(part.source, SourceKey::File(_)) && part.name.eq_ignore_ascii_case(name)
+        })
+        .collect()
+}
+
+/// The file `library` is, as the Models page names it.
+fn file_named(catalog: &Catalog, library: &str) -> String {
+    catalog
+        .sources
+        .iter()
+        .find(|source| matches!(&source.key, SourceKey::File(file) if file == library))
+        .map_or_else(|| library.to_owned(), |source| source.name.clone())
+}
+
+/// Why a run finds no copy of `name` in what the test reads, in the words
+/// Choose model… uses: the section or the file that holds it is not read,
+/// or no model file of the project defines it. The copy in `named`, the
+/// file the part names, is the one spoken of when it has one.
+fn unfound_model_text(model: &Model, name: &str, named: Option<&str>) -> String {
+    let catalog = model.parts_index();
+    let copies = copies(&catalog, name);
+    let part = copies
+        .iter()
+        .find(|part| {
+            named.is_some_and(|named| {
+                part.library
+                    .as_deref()
+                    .is_some_and(|library| library.eq_ignore_ascii_case(named))
+            })
+        })
+        .or_else(|| copies.first());
+    let Some(part) = part else {
+        return format!("No model file of the project defines {name}, so a run cannot find it.");
+    };
+    let library = part.library.as_deref().unwrap_or_default();
+    if !crate::state::model_library::reads_model_file(&model.sim_setup.model_file_choices, library)
+    {
+        return format!(
+            "The test does not read {}, which holds {}, so a run will not find it until that \
+             file is chosen on Simulate.",
+            part.source_name, part.name
+        );
+    }
+    match part.section.as_deref() {
+        Some(section) => format!(
+            "The test does not read section {section}, which holds {}, so a run will not find \
+             it until that section is chosen on Simulate.",
+            part.name
+        ),
+        None => format!("No section the test reads defines {name}, so a run cannot find it."),
+    }
+}
+
+/// Why a run reads the copy of `name` in `found` though the part names the
+/// file `named`: that file holds it only in a section the test does not
+/// read, or not at all.
+fn read_elsewhere_text(model: &Model, name: &str, named: &str, found: &str) -> String {
+    let catalog = model.parts_index();
+    let found = file_named(&catalog, found);
+    let held = copies(&catalog, name).into_iter().find(|part| {
+        part.library
+            .as_deref()
+            .is_some_and(|library| library.eq_ignore_ascii_case(named))
+    });
+    match held.and_then(|part| part.section.as_deref().map(|section| (part, section))) {
+        Some((part, section)) => format!(
+            "The test does not read section {section} of {}, which holds {}, so a run reads the \
+             copy in {found}.",
+            part.source_name, part.name
+        ),
+        None => format!(
+            "{} does not define {name}, so a run reads the copy in {found}.",
+            file_named(&catalog, named)
+        ),
     }
 }
 

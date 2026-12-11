@@ -27,7 +27,113 @@ fn missing_explicit_model_is_reported_as_unresolved_review_evidence() {
     assert_eq!(evidence.model.as_deref(), Some("vendor_npn"));
     let (problem, text) = evidence.problem.expect("a missing model is a problem");
     assert_eq!(problem, Problem::Failure);
-    assert_eq!(text, "Model vendor_npn not found in the loaded libraries");
+    assert_eq!(
+        text,
+        "No model file of the project defines vendor_npn, so a run cannot find it."
+    );
+}
+
+/// The fixture: model files loaded from `files`, each (file, text), and the
+/// sections the test reads of each, (library, sections).
+fn files(files: &[(&str, &str)], reads: &[(&str, &[&str])]) -> DesignTestHost {
+    let mut state = DesignTestHost::default();
+    state.model.model_library_manager.clear();
+    for (file, text) in files {
+        state
+            .model
+            .model_library_manager
+            .load_library_bytes(file, text.as_bytes().to_vec(), None)
+            .expect("the fixture source parses");
+    }
+    for (library, sections) in reads {
+        state.model.sim_setup.model_file_choices.push(
+            crate::state::model_library::ModelFileChoice {
+                file: (*library).to_owned(),
+                enabled: true,
+                sections: sections.iter().map(|&section| section.to_owned()).collect(),
+            },
+        );
+    }
+    state
+}
+
+fn diode_problem(state: &DesignTestHost, params: &str, name: &str) -> Option<(Problem, String)> {
+    let mut diode = Component::new(8, ComponentType::Diode, crate::state::Point::origin())
+        .with_name_value("D1", name);
+    diode.params = params.to_owned();
+    component_model_evidence(&state.model, &diode).problem
+}
+
+/// A model the test reads no copy of says why, in the words Choose model…
+/// uses: the section or the file that holds it is not read, or no model
+/// file of the project defines it.
+#[test]
+fn a_model_a_run_cannot_find_says_why() {
+    let kit = ".lib dio\n.model np D(Is=1n)\n.endl dio\n.lib tt\n.model tn D(Is=2n)\n.endl tt\n";
+    let mut state = files(&[("kit.lib", kit)], &[("kit", &["tt"])]);
+    assert_eq!(diode_problem(&state, "", "tn"), None, "section tt is read");
+    assert_eq!(
+        diode_problem(&state, "", "np"),
+        Some((
+            Problem::Failure,
+            "The test does not read section dio, which holds np, so a run will not find it \
+             until that section is chosen on Simulate."
+                .to_owned()
+        ))
+    );
+    assert_eq!(
+        diode_problem(&state, "", "ghost"),
+        Some((
+            Problem::Failure,
+            "No model file of the project defines ghost, so a run cannot find it.".to_owned()
+        ))
+    );
+
+    state.model.sim_setup.model_file_choices[0].enabled = false;
+    assert_eq!(
+        diode_problem(&state, "", "tn"),
+        Some((
+            Problem::Failure,
+            "The test does not read kit.lib, which holds tn, so a run will not find it until \
+             that file is chosen on Simulate."
+                .to_owned()
+        ))
+    );
+}
+
+/// A part that names a file a run cannot take the model from says which
+/// copy a run reads instead: a run reads the named file's copy only when the
+/// test reads it.
+#[test]
+fn a_part_naming_a_file_that_does_not_give_its_model_says_which_copy_runs() {
+    let state = files(
+        &[
+            ("early.lib", ".model fast D(Is=1n)\n"),
+            (
+                "late.lib",
+                ".lib dio\n.model fast D(Is=2n)\n.endl dio\n.lib tt\n.model slow D(Is=3n)\n.endl tt\n",
+            ),
+            ("other.lib", ".model spare D(Is=4n)\n"),
+        ],
+        &[("late", &["tt"])],
+    );
+    assert_eq!(diode_problem(&state, "model_library=early", "fast"), None);
+    assert_eq!(
+        diode_problem(&state, "model_library=late", "fast"),
+        Some((
+            Problem::Warning,
+            "The test does not read section dio of late.lib, which holds fast, so a run reads \
+             the copy in early.lib."
+                .to_owned()
+        ))
+    );
+    assert_eq!(
+        diode_problem(&state, "model_library=other", "fast"),
+        Some((
+            Problem::Warning,
+            "other.lib does not define fast, so a run reads the copy in early.lib.".to_owned()
+        ))
+    );
 }
 
 /// A bare diode or transistor runs the standard SPICE defaults: there is no
