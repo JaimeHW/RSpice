@@ -510,7 +510,7 @@ pub(super) fn commit_edit(
     cx: &mut Cx<'_, SimulateFeature>,
     edit: impl FnOnce(&mut RunSetEdit<'_>) -> Result<String, String>,
 ) -> Result<(), String> {
-    commit_edit_refused_by(cx, edit, |cx, reason| record_plan_refusal(cx, reason))
+    commit_edit_refused_by(cx, edit, record_plan_refusal)
 }
 
 /// [`commit_edit`], with a refusal said by `refuse` in place of the status
@@ -585,6 +585,39 @@ pub(super) fn commit_edit_refused_by(
             Err(reason)
         }
     }
+}
+
+/// Why applying `actions` to the run set would leave an analysis running at
+/// none of the points it is scoped to, tried on a copy before the press, so
+/// the control that makes the edit is greyed with it. `None` at once while
+/// no analysis is scoped to points, and when the run set itself refuses an
+/// action: the press still says that.
+pub(super) fn leaves_an_analysis_nowhere(
+    model: &Model,
+    actions: impl IntoIterator<Item = RunSetAction>,
+) -> Option<String> {
+    if !super::participation::any_scoped_to_points(model) {
+        return None;
+    }
+    leaves_an_analysis_nowhere_against(model, &run_set_targets(model), actions)
+}
+
+/// [`leaves_an_analysis_nowhere`] against `targets`, worked out once for a
+/// control that tries several edits.
+pub(super) fn leaves_an_analysis_nowhere_against(
+    model: &Model,
+    targets: &run_set::RunSetTargets,
+    actions: impl IntoIterator<Item = RunSetAction>,
+) -> Option<String> {
+    let mut space = RunSetEdit {
+        state: model.sim_setup.run_set.clone(),
+        targets,
+    };
+    for action in actions {
+        space.apply(action).ok()?;
+    }
+    super::participation::reconcile_selections_in(model, &model.sim_setup.run_set, &space.state)
+        .err()
 }
 
 /// Apply one action to the plan's run set, as one step of Undo, or say why

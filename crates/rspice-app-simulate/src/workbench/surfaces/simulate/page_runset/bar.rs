@@ -15,14 +15,16 @@ use crate::state::SimulationPage;
 use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens;
 use crate::ui::widgets::{
-    ActionPlace, Button, MenuRowReason, PAGE_BAR_GAP, bar_actions, bar_button, bar_menu,
-    menu_button, menu_radio_rows, pressed_while_disabled, refuse_press,
+    ActionPlace, Button, MenuRow, MenuRowReason, PAGE_BAR_GAP, bar_actions, bar_button, bar_menu,
+    menu_button, pressed_while_disabled, refuse_press,
 };
 use crate::workbench::framework::feature::Cx;
 use crate::workbench::simulate::SimulateFeature;
 
 use super::axes::{add_corner, duplicate_axis, duplicate_corner, move_axis, select_axis};
-use super::{commit_edit, commit_one, exchange, monte_carlo, optimization};
+use super::{
+    commit_edit, commit_one, exchange, leaves_an_analysis_nowhere, monte_carlo, optimization,
+};
 
 /// What was pressed in Simulate's bar for this page.
 #[derive(Debug, Clone, Default)]
@@ -200,11 +202,34 @@ fn sweep_action(
                 .position(|(_, held)| *held == mode)
                 .unwrap_or(0);
             bar_menu(ui, place, COMBINATIONS[chosen].0, None, |ui| {
-                let names = COMBINATIONS.map(|(name, _)| name);
-                if let Some(index) = menu_radio_rows(ui, &names, chosen, false) {
-                    presses.combination =
-                        Some(COMBINATIONS[index].1).filter(|picked| *picked != mode);
-                    ui.close();
+                // A combination greyed where it would leave an analysis
+                // running nowhere, saying why beside it.
+                let composition = &cx.model.sim_setup.run_set.composition;
+                for (index, (name, held)) in COMBINATIONS.iter().enumerate() {
+                    let refusal = (*held != mode)
+                        .then(|| {
+                            leaves_an_analysis_nowhere(
+                                cx.model,
+                                [RunSetAction::SetComposition(composition.with_mode(*held))],
+                            )
+                        })
+                        .flatten();
+                    let row = MenuRow::radio(name, index == chosen)
+                        .enabled(refusal.is_none())
+                        .show(ui);
+                    match refusal {
+                        Some(why) => {
+                            if pressed_while_disabled(ui, &row) {
+                                refuse_press(ui.ctx(), &why);
+                            }
+                            row.menu_row_reason(why.as_str());
+                        }
+                        None if row.clicked() => {
+                            presses.combination = Some(*held).filter(|picked| *picked != mode);
+                            ui.close();
+                        }
+                        None => {}
+                    }
                 }
             });
         }
@@ -439,7 +464,11 @@ fn corner_menu(
             presses.duplicate_corner = Some(corner.clone());
         }
         ui.separator();
-        if menu_command(ui, "Delete", None) {
+        let refusal = leaves_an_analysis_nowhere(
+            cx.model,
+            [RunSetAction::RemoveCorner { id: corner.clone() }],
+        );
+        if menu_command(ui, "Delete", refusal.as_deref()) {
             presses.delete_corner = Some(corner.clone());
         }
         if presses.rename_corner.is_some()

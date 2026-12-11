@@ -470,11 +470,12 @@ fn corner_name(point: &RunSetPoint<'_>) -> Option<String> {
 /// One row's cells: its box and number, its corner where the table has that
 /// column (empty for a swept point), its value on each axis, and the trials
 /// it runs, muted, where the table says them.
-fn row_cells(row: &PointRow, corners: bool, ticked: bool) -> Vec<Cell> {
+fn row_cells(row: &PointRow, corners: bool, ticked: bool, refusal: Option<String>) -> Vec<Cell> {
     let number = u32::try_from(row.number).unwrap_or(u32::MAX);
     let mut cells = vec![
         Cell::number(row.number.to_string())
             .check(ticked)
+            .check_refused(refusal.filter(|_| ticked))
             .sort_by(SortKey::Number(f64::from(number))),
     ];
     if corners {
@@ -502,7 +503,7 @@ fn column_widths(ui: &Ui, table: &PointTable) -> Vec<f32> {
     let last = table
         .rows
         .last()
-        .map(|row| row_cells(row, false, false).swap_remove(0))
+        .map(|row| row_cells(row, false, false, None).swap_remove(0))
         .unwrap_or_else(|| Cell::number("").check(false));
     widths.push(fitted_standard_width(ui, "Point", [&last]));
     if corners {
@@ -565,6 +566,9 @@ pub struct PointTableView<'a> {
     pub revision: Option<u64>,
     /// Copy the selected rows this frame, as Ctrl+C does.
     pub copy: bool,
+    /// Why a ticked box cannot be cleared, by its point's key: the box is
+    /// greyed, saying why on hover.
+    pub refusals: Option<&'a std::collections::HashMap<String, String>>,
 }
 
 /// What the reader did to a point table this frame.
@@ -620,7 +624,11 @@ pub fn point_table(
     let spare = table.spare() && !table.has_trials();
     let response = drawn.show(ui, |index| {
         row_of(index).map_or_else(Vec::new, |row| {
-            let mut cells = row_cells(row, corners, ticked(&row.key));
+            let refusal = view
+                .refusals
+                .and_then(|refusals| refusals.get(&row.key))
+                .cloned();
+            let mut cells = row_cells(row, corners, ticked(&row.key), refusal);
             if spare {
                 cells.push(Cell::empty());
             }
@@ -679,6 +687,7 @@ pub fn tick_table(
             sortable: false,
             revision: None,
             copy: false,
+            refusals: None,
         },
     );
     ui.data_mut(|data| data.insert_temp(state_id, state));

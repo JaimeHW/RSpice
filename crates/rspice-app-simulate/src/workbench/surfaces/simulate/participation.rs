@@ -583,9 +583,51 @@ pub fn reconcile_selections(
     model: &Model,
     before: &run_set::RunSetState,
 ) -> Result<Vec<PendingPrune>, String> {
+    reconcile_selections_in(model, before, &model.sim_setup.run_set)
+}
+
+/// Whether an enabled analysis runs only at points it was scoped to: only
+/// then can an edit of the run set leave one running nowhere.
+pub(super) fn any_scoped_to_points(model: &Model) -> bool {
+    model
+        .sim_setup
+        .enabled_analysis_instances()
+        .any(|instance| matches!(instance.run_at(), AnalysisRunAt::SelectedPoints(_)))
+}
+
+/// The points the run set makes that are the last an enabled analysis is
+/// scoped to: clearing one's box would leave that analysis running nowhere.
+pub(super) fn last_scoped_points(model: &Model) -> HashSet<String> {
+    if !any_scoped_to_points(model) {
+        return HashSet::new();
+    }
+    let Some(points) = run_set::resolve_space(&model.sim_setup.run_set) else {
+        return HashSet::new();
+    };
+    let declared: HashSet<String> = points.iter().map(RunSetPoint::space_key).collect();
+    let mut last = HashSet::new();
+    for instance in model.sim_setup.enabled_analysis_instances() {
+        let AnalysisRunAt::SelectedPoints(keys) = instance.run_at() else {
+            continue;
+        };
+        let mut kept = keys.iter().filter(|key| declared.contains(*key));
+        if let (Some(only), None) = (kept.next(), kept.next()) {
+            last.insert(only.clone());
+        }
+    }
+    last
+}
+
+/// [`reconcile_selections`] against `after`, an edited copy of the run set
+/// not yet committed: what a control asks before its press.
+pub(super) fn reconcile_selections_in(
+    model: &Model,
+    before: &run_set::RunSetState,
+    after: &run_set::RunSetState,
+) -> Result<Vec<PendingPrune>, String> {
     // A selection names points of the declared space, which a Monte Carlo
     // run draws its trials at, never the trials themselves.
-    let Some(points) = run_set::resolve_space(&model.sim_setup.run_set) else {
+    let Some(points) = run_set::resolve_space(after) else {
         // A space that does not expand exactly names no points, so there is
         // nothing to judge a selection against. The Run Set page already
         // refuses such a declaration on its own terms.

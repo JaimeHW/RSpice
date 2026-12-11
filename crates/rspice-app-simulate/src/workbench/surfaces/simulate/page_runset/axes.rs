@@ -23,13 +23,17 @@ use crate::ui::widgets::table::{
     CELL_PAD, Cell, CellEditor, Column, DataTable, EditOutcome, HeadEditor, RowKey, Selection,
     TABLE_EDGE_INSET, TableState, TextRun, fitted_standard_width,
 };
-use crate::ui::widgets::{CanvasEntry, CanvasEntryChoice, Problem, problem_line};
+use crate::ui::widgets::{CanvasEntry, CanvasEntryChoice, MenuRowReason, Problem, problem_line};
+use crate::workbench::app_state::Model;
 use crate::workbench::framework::feature::Cx;
 use crate::workbench::simulate::SimulateFeature;
 use crate::workbench::surfaces::axis_values::{self, ValuesDraft};
 
 use super::super::workflows::unique_copy_name;
-use super::{RunSetEdit, commit_edit, commit_one, run_set_targets};
+use super::{
+    RunSetEdit, commit_edit, commit_one, leaves_an_analysis_nowhere,
+    leaves_an_analysis_nowhere_against, run_set_targets,
+};
 
 const TABLE_ID: &str = "workbench.simulate.run_set.axes";
 /// The mark column's width: the mark and the air around it.
@@ -165,6 +169,41 @@ struct Problems<'v> {
     corners: HashMap<&'v str, &'v str>,
     unpaired: Vec<(&'v str, &'v str)>,
     design: Option<ContentDigest>,
+    /// Why flipping an axis's box, or a corner's, would leave an analysis
+    /// running nowhere, by its id.
+    axis_flips: HashMap<String, String>,
+    corner_flips: HashMap<String, String>,
+}
+
+impl Problems<'_> {
+    /// Each axis's and each corner's box tried flipped on a copy of the run
+    /// set, when an analysis is scoped to points.
+    fn with_flips(mut self, model: &Model) -> Self {
+        if !super::super::participation::any_scoped_to_points(model) {
+            return self;
+        }
+        let state = &model.sim_setup.run_set;
+        let targets = run_set_targets(model);
+        for axis in &state.dimensions {
+            let flip = RunSetAction::SetEnabled {
+                id: axis.id.clone(),
+                enabled: !axis.enabled,
+            };
+            if let Some(why) = leaves_an_analysis_nowhere_against(model, &targets, [flip]) {
+                self.axis_flips.insert(axis.id.clone(), why);
+            }
+        }
+        for corner in &state.corners {
+            let flip = RunSetAction::SetCornerEnabled {
+                id: corner.id.clone(),
+                enabled: !corner.enabled,
+            };
+            if let Some(why) = leaves_an_analysis_nowhere_against(model, &targets, [flip]) {
+                self.corner_flips.insert(corner.id.clone(), why);
+            }
+        }
+        self
+    }
 }
 
 impl<'v> Problems<'v> {
@@ -419,14 +458,17 @@ fn row_cells(state: &RunSetState, row: Row, problems: &Problems<'_>) -> Vec<Cell
                     .sample
                     .as_ref()
                     .filter(|sample| sample.circuit_changed(problems.design));
+                let flip = problems.corner_flips.get(&corner.id).cloned();
                 match (problems.corners.get(corner.id.as_str()), changed) {
                     (Some(why), _) if !unread => Cell::problem("", Problem::Failure)
                         .check(corner.enabled)
+                        .check_refused(flip)
                         .hint(*why),
                     (_, Some(sample)) => Cell::problem("", Problem::Warning)
                         .check(corner.enabled)
+                        .check_refused(flip)
                         .hint(circuit_changed(sample)),
-                    _ => Cell::empty().check(corner.enabled),
+                    _ => Cell::empty().check(corner.enabled).check_refused(flip),
                 }
             }));
             cells
@@ -454,7 +496,9 @@ fn row_cells(state: &RunSetState, row: Row, problems: &Problems<'_>) -> Vec<Cell
             };
             let values = Cell::code(values_words(dimension.written())).editable();
             let mut cells = vec![
-                Cell::empty().check(dimension.enabled),
+                Cell::empty()
+                    .check(dimension.enabled)
+                    .check_refused(problems.axis_flips.get(&dimension.id).cloned()),
                 mark,
                 dim(Cell::text(dimension.name.clone()).editable()),
                 dim(kind_cell(dimension)),
@@ -600,7 +644,8 @@ pub(super) fn show(
     let problems = Problems {
         design,
         ..Problems::of(validation)
-    };
+    }
+    .with_flips(cx.model);
     let rows = rows(state);
     let page = &mut cx.state.run_set.axes;
 
@@ -1596,6 +1641,26 @@ fn menu(ui: &Ui, cx: &mut Cx<'_, SimulateFeature>) {
             .map(|index| (index, state.dimensions.len())),
         Menu::Corner { .. } => None,
     };
+    // Delete greyed where it would leave an analysis running nowhere: on
+    // the rows the menu's row reaches, or on its corner.
+    let delete_refusal = match &menu {
+        Menu::Axis { axis, .. } => {
+            let reached = row_of_axis(state, axis).map_or_else(
+                || vec![axis.clone()],
+                |row| together(&cx.state.run_set.axes.table, state, row),
+            );
+            leaves_an_analysis_nowhere(
+                cx.model,
+                reached
+                    .into_iter()
+                    .map(|id| RunSetAction::RemoveDimension { id }),
+            )
+        }
+        Menu::Corner { corner, .. } => leaves_an_analysis_nowhere(
+            cx.model,
+            [RunSetAction::RemoveCorner { id: corner.clone() }],
+        ),
+    };
     let menu_id = egui::Id::new((TABLE_ID, "menu"));
     let mut open = true;
     let mut chosen = None;
@@ -1633,11 +1698,16 @@ fn menu(ui: &Ui, cx: &mut Cx<'_, SimulateFeature>) {
                 chosen = Some(Choice::Paste);
             }
             ui.separator();
-            if ui
-                .add(egui::Button::new("Delete").shortcut_text("Del"))
-                .clicked()
-            {
-                chosen = Some(Choice::Delete);
+            let delete = ui.add_enabled(
+                delete_refusal.is_none(),
+                egui::Button::new("Delete").shortcut_text("Del"),
+            );
+            match &delete_refusal {
+                Some(why) => {
+                    delete.menu_row_reason(why.as_str());
+                }
+                None if delete.clicked() => chosen = Some(Choice::Delete),
+                None => {}
             }
         }
         Menu::Corner { .. } => {
@@ -1648,8 +1718,13 @@ fn menu(ui: &Ui, cx: &mut Cx<'_, SimulateFeature>) {
                 chosen = Some(Choice::Duplicate);
             }
             ui.separator();
-            if ui.button("Delete").clicked() {
-                chosen = Some(Choice::Delete);
+            let delete = ui.add_enabled(delete_refusal.is_none(), egui::Button::new("Delete"));
+            match &delete_refusal {
+                Some(why) => {
+                    delete.menu_row_reason(why.as_str());
+                }
+                None if delete.clicked() => chosen = Some(Choice::Delete),
+                None => {}
             }
         }
     });

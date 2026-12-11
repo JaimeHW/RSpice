@@ -15,7 +15,10 @@ use crate::workbench::framework::feature::Cx;
 use crate::workbench::simulate::SimulateFeature;
 
 use super::super::run_points::{PointTableView, point_table};
-use super::{RunSetFrame, commit_edit, family_query, family_target, open_point_in_family};
+use super::{
+    RunSetFrame, commit_edit, family_query, family_target, leaves_an_analysis_nowhere_against,
+    open_point_in_family, run_set_targets,
+};
 
 const TABLE_ID: &str = "workbench.simulate.run_set.points";
 
@@ -59,6 +62,21 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, frame: &RunSet
         (generation, &page.filter).hash(&mut hasher);
         hasher.finish()
     };
+    // A box whose clearing would leave an analysis running nowhere is
+    // greyed with why.
+    let last = super::super::participation::last_scoped_points(cx.model);
+    let targets = (!last.is_empty()).then(|| run_set_targets(cx.model));
+    let refusals = last
+        .into_iter()
+        .filter_map(|key| {
+            let why = leaves_an_analysis_nowhere_against(
+                cx.model,
+                targets.as_ref()?,
+                [RunSetAction::ExcludePoint { key: key.clone() }],
+            )?;
+            Some((key, why))
+        })
+        .collect::<std::collections::HashMap<_, _>>();
     let excluded = &cx.model.sim_setup.run_set.composition.excluded_points;
     let response = point_table(
         ui,
@@ -72,6 +90,7 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, frame: &RunSet
             sortable: true,
             revision: Some(revision),
             copy: std::mem::take(&mut page.copy),
+            refusals: Some(&refusals),
         },
     );
     if let Some((row, at)) = response.menu
