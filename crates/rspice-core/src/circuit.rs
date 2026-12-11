@@ -42,7 +42,8 @@ mod converter_insertion;
 pub(crate) use converter_insertion::BUILTIN_RULE_SET;
 pub(crate) use converter_insertion::record_text;
 pub use converter_insertion::{
-    ConverterInsertion, ConverterKind, ConverterParameter, ConverterSource, ConverterSupply,
+    ConverterCause, ConverterGroup, ConverterInsertion, ConverterKind, ConverterParameter,
+    ConverterSource, ConverterSupply, converter_report_text,
 };
 #[cfg(feature = "veriloga")]
 pub(crate) use converter_insertion::{PortDiscipline, PortSensitivity};

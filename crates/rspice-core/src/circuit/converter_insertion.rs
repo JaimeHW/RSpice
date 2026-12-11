@@ -575,9 +575,287 @@ pub(crate) fn record_text(group: &[ConverterInsertion]) -> String {
     }
 }
 
+/// The converters one build inserted that share a conversion, a module, the
+/// rule that chose it and the levels it converts at: one line of the run's
+/// converter report, as Cadence's interface-element report states its
+/// connect modules, with the ports that caused them underneath.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[non_exhaustive]
+pub struct ConverterGroup {
+    /// What they convert: `digital-to-analog`, `analog-to-digital`, ...
+    pub conversion: &'static str,
+    /// The module that converts.
+    pub module: String,
+    /// What chose it: a connect rule and its block, the built-in rule set,
+    /// ngspice's auto-bridge or a template.
+    pub rule: String,
+    /// The levels it converts at, `0 to 1.8 V, 1 ns rise, 1 ns fall`, or the
+    /// supply where it states no levels of its own; empty for real-valued
+    /// traffic, which carries a number rather than a level.
+    pub levels: String,
+    /// Whether the built-in rule set chose it because no connect rule of the
+    /// design's own reaches the boundary.
+    pub built_in_default: bool,
+    /// One entry per port that caused a converter, never one per net.
+    pub causes: Vec<ConverterCause>,
+}
+
+/// A port that caused converters, and every instance where it did.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[non_exhaustive]
+pub struct ConverterCause {
+    /// The discrete port, as its instance names it, or the boundary net
+    /// where no port is known.
+    pub port: String,
+    /// The instance paths, in the order the build inserted their converters.
+    pub instances: Vec<String>,
+}
+
+impl ConverterGroup {
+    /// How many converters the group is.
+    pub fn count(&self) -> usize {
+        self.causes.iter().map(|cause| cause.instances.len()).sum()
+    }
+
+    /// The group's report line: `2 digital-to-analog converters, d2a (connect
+    /// rule in r: 0 to 1.8 V, 1 ns rise, 1 ns fall)`.
+    pub fn headline(&self) -> String {
+        let count = self.count();
+        let mut text = format!(
+            "{count} {} converter{}, {} ({}",
+            self.conversion,
+            if count == 1 { "" } else { "s" },
+            self.module,
+            self.rule
+        );
+        if !self.levels.is_empty() {
+            text.push_str(": ");
+            text.push_str(&self.levels);
+        }
+        text.push(')');
+        text
+    }
+
+    /// The warning a group the built-in rule set chose deserves: its levels
+    /// are the rule set's, whatever supplies the design runs from.
+    pub fn default_warning(&self) -> Option<String> {
+        if !self.built_in_default {
+            return None;
+        }
+        let count = self.count();
+        let (converters, reaches) = if count == 1 {
+            ("converter uses", "reaches it")
+        } else {
+            ("converters use", "reaches them")
+        };
+        let levels = if self.levels.is_empty() {
+            String::new()
+        } else {
+            format!(" at {}", self.levels)
+        };
+        Some(format!(
+            "{count} {} {converters} the built-in default `{}`{levels}, because no connect rule \
+             of the design's own {reaches} (rule set {BUILTIN_RULE_SET}). Default levels give \
+             wrong answers without an error where the design runs from other supplies, so state \
+             them: add `.connectrules <name>` with `+ connect {} #(.vsup(<volts>));` to the deck, \
+             or a `connectrules` block to the design",
+            self.conversion, self.module, self.module
+        ))
+    }
+}
+
+/// The report of `groups`: each group's line, and under it one line per port
+/// that caused it, with the instances where it did.
+pub fn converter_report_text(groups: &[ConverterGroup]) -> String {
+    let total: usize = groups.iter().map(ConverterGroup::count).sum();
+    let mut text = format!(
+        "Inserted {total} converter{} on mixed-signal boundaries:",
+        if total == 1 { "" } else { "s" }
+    );
+    for group in groups {
+        text.push_str("\n  ");
+        text.push_str(&group.headline());
+        for cause in &group.causes {
+            text.push_str(&format!(
+                "\n    {} at {}",
+                cause.port,
+                cause.instances.join(", ")
+            ));
+        }
+    }
+    text
+}
+
+/// The converters `records` inserted, gathered into groups in the order each
+/// group's first converter was inserted.
+pub(crate) fn converter_groups(records: &[ConverterInsertion]) -> Vec<ConverterGroup> {
+    let mut groups: Vec<ConverterGroup> = Vec::new();
+    for record in records {
+        let conversion = record.conversion();
+        let rule = match &record.rules {
+            ConverterSource::ConnectRule { block, .. } => format!("connect rule in {block}"),
+            ConverterSource::RuleSet(name) => format!("built-in default, rule set {name}"),
+            rules => rules.to_string(),
+        };
+        let levels = record.levels();
+        let built_in_default = matches!(record.rules, ConverterSource::RuleSet(_));
+        let (instance, port) = match record.port.as_deref() {
+            Some(port) => match port.rsplit_once('.') {
+                Some((instance, port)) => (instance.to_owned(), port.to_owned()),
+                None => ("-".to_owned(), port.to_owned()),
+            },
+            None => (record.boundary.clone(), record.boundary.clone()),
+        };
+        let group = match groups.iter_mut().find(|group| {
+            group.conversion == conversion
+                && group.module == record.module
+                && group.rule == rule
+                && group.levels == levels
+        }) {
+            Some(group) => group,
+            None => {
+                groups.push(ConverterGroup {
+                    conversion,
+                    module: record.module.clone(),
+                    rule,
+                    levels,
+                    built_in_default,
+                    causes: Vec::new(),
+                });
+                groups.last_mut().expect("just pushed")
+            }
+        };
+        match group.causes.iter_mut().find(|cause| cause.port == port) {
+            Some(cause) => cause.instances.push(instance),
+            None => group.causes.push(ConverterCause {
+                port,
+                instances: vec![instance],
+            }),
+        }
+    }
+    groups
+}
+
+impl ConverterInsertion {
+    fn parameter(&self, name: &str) -> Option<f64> {
+        self.parameters
+            .iter()
+            .find(|parameter| parameter.name == name)
+            .map(|parameter| parameter.value)
+    }
+
+    /// The levels it converts at, as its insertion record states them: the
+    /// logic levels it drives and the edges between them, the thresholds it
+    /// reads at, or failing those the supply.
+    fn levels(&self) -> String {
+        let Some(supply) = &self.supply else {
+            return String::new();
+        };
+        let mut items = Vec::new();
+        let drives = matches!(self.direction, PortDirection::Out | PortDirection::InOut);
+        let reads = matches!(self.direction, PortDirection::In | PortDirection::InOut);
+        if drives && let Some(high) = self.parameter("vhi") {
+            let low = self.parameter("vlo").unwrap_or(0.0);
+            items.push(format!("{} to {}", si(low, ""), si(high, "V")));
+            for (name, edge) in [("trise", "rise"), ("tfall", "fall")] {
+                if let Some(time) = self.parameter(name) {
+                    items.push(format!("{} {edge}", si(time, "s")));
+                }
+            }
+        }
+        if reads && let (Some(low), Some(high)) = (self.parameter("vtlo"), self.parameter("vthi")) {
+            items.push(if low == high {
+                format!("threshold {}", si(high, "V"))
+            } else {
+                format!("thresholds {} and {}", si(low, "V"), si(high, "V"))
+            });
+        }
+        if items.is_empty() {
+            items.push(format!("supply {supply:#}"));
+        }
+        items.join(", ")
+    }
+}
+
+impl CircuitData {
+    /// The converters the build inserted, gathered by conversion, module,
+    /// rule and levels, with the ports that caused each group.
+    pub fn converter_report(&self) -> Vec<ConverterGroup> {
+        converter_groups(&self.converter_insertions)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The report gives one line per kind of boundary, naming its count, its
+    /// module, the rule that chose it and the levels it converts at, with one
+    /// entry per port that caused it beneath, never one per net. Only the
+    /// group the built-in rule set chose is warned about.
+    #[test]
+    fn the_report_names_each_boundary_its_count_and_its_rule() {
+        let record = |port: &str, direction, kind, module: &str, rules: ConverterSource| {
+            let mut record = ConverterInsertion::new(
+                port.replace('.', "_"),
+                Some(port.into()),
+                direction,
+                kind,
+                module.into(),
+                format!("__auto_{port}"),
+                rules.clone(),
+            );
+            record.supply = Some(ConverterSupply::new(1.8, None, rules.clone()));
+            record.parameters = [("vlo", 0.0, "V"), ("vhi", 1.8, "V"), ("trise", 5e-10, "s")]
+                .into_iter()
+                .chain([("vthi", 0.9, "V"), ("vtlo", 0.9, "V")])
+                .map(|(name, value, unit)| {
+                    ConverterParameter::new(name, value, unit, None, rules.clone(), false)
+                })
+                .collect();
+            record
+        };
+        let default = || ConverterSource::RuleSet(BUILTIN_RULE_SET.into());
+        let rule = || ConverterSource::ConnectRule {
+            block: "io_rules".into(),
+            earlier_signature: false,
+        };
+        let d2a = |port| {
+            record(
+                port,
+                PortDirection::Out,
+                ConverterKind::D2a,
+                "d2a",
+                default(),
+            )
+        };
+        let records = [
+            d2a("x1.d"),
+            d2a("x2.d"),
+            d2a("x2.e"),
+            record("x1.q", PortDirection::In, ConverterKind::A2d, "a2d", rule()),
+        ];
+        let groups = converter_groups(&records);
+        assert_eq!(
+            converter_report_text(&groups),
+            "Inserted 4 converters on mixed-signal boundaries:\n  \
+             3 digital-to-analog converters, d2a (built-in default, rule set rspice_builtin: \
+             0 to 1.8 V, 500 ps rise)\n    \
+             d at x1, x2\n    \
+             e at x2\n  \
+             1 analog-to-digital converter, a2d (connect rule in io_rules: threshold 900 mV)\n    \
+             q at x1"
+        );
+        let warning = groups[0]
+            .default_warning()
+            .expect("the default is warned about");
+        assert!(
+            warning.starts_with("3 digital-to-analog converters use the built-in default `d2a`")
+                && warning.contains("connect d2a #(.vsup(<volts>))"),
+            "{warning}"
+        );
+        assert_eq!(groups[1].default_warning(), None);
+    }
 
     /// The built-in converter's record is the multi-line statement of every
     /// value and its source, after the boundary, port and module.

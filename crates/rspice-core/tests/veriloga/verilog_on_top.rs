@@ -456,3 +456,233 @@ fn edges(result: &TransientResult, node: &str) -> Vec<(f64, DigitalState)> {
     }
     edges
 }
+
+/// A `reg` of the design driving a child whose input is `electrical`: the
+/// child buffers the node its input is on onto the design's port.
+const REG_INTO_ANALOG: &str = "`include \"disciplines.vams\"\n\
+                               `timescale 1ns/1ps\n\
+                               module buf_a(a, y);\n\
+                               \x20 input a; output y;\n\
+                               \x20 electrical a, y;\n\
+                               \x20 analog V(y) <+ V(a);\n\
+                               endmodule\n\
+                               module t(out);\n\
+                               \x20 output out;\n\
+                               \x20 electrical out;\n\
+                               \x20 reg d;\n\
+                               \x20 initial begin d = 1'b0; #20 d = 1'b1; #20 d = 1'b0; end\n\
+                               \x20 buf_a u(d, out);\n\
+                               endmodule\n";
+
+/// The shipped `d2a` signature, selected with levels and edges of the
+/// design's own.
+fn d2a_rules(statement: &str) -> String {
+    D2A_RULES.replace("  connect d2a;", &format!("  connect d2a {statement};"))
+}
+
+fn reg_into_analog_deck(source: &SourceFile, options: &str) -> Netlist {
+    parse(&format!(
+        "* reg into an electrical input\n\
+         .hdl \"{}\" module=t\n\
+         {options}\
+         .param vcc=1.8\n\
+         xt out t\n\
+         rload out 0 1meg\n\
+         .tran 0.1n 60n\n\
+         .end\n",
+        source.path()
+    ))
+}
+
+/// The voltage of `node` at `time`, interpolated between the time points
+/// either side of it.
+fn voltage_at(result: &TransientResult, node: &str, time: f64) -> f64 {
+    let index = result
+        .node_names
+        .iter()
+        .position(|name| name.eq_ignore_ascii_case(node))
+        .unwrap_or_else(|| panic!("node {node} missing from {:?}", result.node_names));
+    let after = result
+        .time
+        .iter()
+        .position(|at| *at >= time)
+        .unwrap_or_else(|| panic!("the run ends before {time}"));
+    let voltages = &result.voltages[index];
+    if after == 0 {
+        return voltages[0];
+    }
+    let (t0, t1) = (result.time[after - 1], result.time[after]);
+    let (v0, v1) = (voltages[after - 1], voltages[after]);
+    v0 + (v1 - v0) * (time - t0) / (t1 - t0)
+}
+
+/// A `reg` inside the design meets a child's `electrical` input, and section
+/// 7.8 puts a connect module where they meet, as it does at the deck: the
+/// analog side sees the `reg`'s edges at the levels and the edge time the
+/// design's connect rule states, 0 to 1.8 V in 2 ns. This was refused, "this
+/// compiler inserts connect modules only where a deck node joins discrete and
+/// analog ports, not inside a design".
+#[test]
+fn a_reg_driving_a_childs_electrical_input_converts_inside_the_design() {
+    let source = SourceFile::new(&format!(
+        "{REG_INTO_ANALOG}{}",
+        d2a_rules("#(.vsup(1.8), .trise(2n), .tfall(2n))")
+    ));
+    let deck = reg_into_analog_deck(&source, ".options connectrules=r\n");
+    let result = Engine::default()
+        .run_tran(&deck, 60.0e-9, 0.1e-9)
+        .unwrap_or_else(|error| panic!("the transient solves: {error}"));
+    // The `reg` rises at 20 ns and falls at 40 ns; each edge is a 2 ns ramp
+    // between the rule's 0 and 1.8 V.
+    for (time, expected) in [
+        (10.0e-9, 0.0),
+        (20.0e-9, 0.0),
+        (20.5e-9, 0.45),
+        (21.0e-9, 0.9),
+        (22.0e-9, 1.8),
+        (30.0e-9, 1.8),
+        (40.0e-9, 1.8),
+        (41.0e-9, 0.9),
+        (42.0e-9, 0.0),
+        (50.0e-9, 0.0),
+    ] {
+        let out = voltage_at(&result, "out", time);
+        println!("ATTRIBUTE v(out) at {:.1} ns = {out:.6} V", time * 1e9);
+        assert!(
+            (out - expected).abs() < 2.0e-2,
+            "v(out) at {time} s is {expected} V, got {out}"
+        );
+    }
+
+    let circuit = Engine::default()
+        .build_circuit(&deck)
+        .unwrap_or_else(|error| panic!("the deck builds: {error}"));
+    let report = circuit.converter_report();
+    println!(
+        "ATTRIBUTE {}",
+        rspice_core::circuit::converter_report_text(&report)
+    );
+    let [group] = report.as_slice() else {
+        panic!("{report:?}")
+    };
+    assert_eq!(
+        group.headline(),
+        "1 digital-to-analog converter, d2a (connect rule in r: 0 to 1.8 V, 2 ns rise, 2 ns fall)"
+    );
+    assert_eq!(group.default_warning(), None);
+    let [cause] = group.causes.as_slice() else {
+        panic!("{:?}", group.causes)
+    };
+    assert_eq!(
+        (cause.port.as_str(), cause.instances.as_slice()),
+        ("d", &["xt".to_owned()][..])
+    );
+}
+
+/// With no connect rule of the design's own, the built-in rule set chooses
+/// the converter, and the run says so: the report names the boundary, its
+/// count and the rule, and a warning names the default and how to state
+/// levels instead.
+#[test]
+fn a_boundary_only_the_built_in_rule_set_converts_is_reported_with_a_warning() {
+    let source = SourceFile::new(REG_INTO_ANALOG);
+    let deck = reg_into_analog_deck(&source, "");
+    let circuit = Engine::default()
+        .build_circuit(&deck)
+        .unwrap_or_else(|error| panic!("the deck builds: {error}"));
+    let report = circuit.converter_report();
+    let text = rspice_core::circuit::converter_report_text(&report);
+    println!("ATTRIBUTE {text}");
+    let [group] = report.as_slice() else {
+        panic!("{report:?}")
+    };
+    assert_eq!(group.count(), 1);
+    assert!(group.built_in_default, "{group:?}");
+    assert!(
+        text.contains(
+            "1 digital-to-analog converter, d2a (built-in default, rule set rspice_builtin"
+        ) && text.contains("d at xt"),
+        "{text}"
+    );
+    let warning = group
+        .default_warning()
+        .expect("the default is warned about");
+    println!("ATTRIBUTE {warning}");
+    assert!(
+        warning.contains("the built-in default `d2a`") && warning.contains(".connectrules"),
+        "{warning}"
+    );
+}
+
+/// A child's discrete output on a net the design's analog block probes is
+/// converted where they meet, and the block sees the output at the deck's
+/// supply: 2 * 1.8 = 3.6 V.
+#[test]
+fn a_childs_discrete_output_drives_its_parents_analog_block() {
+    let source = SourceFile::new(
+        "`include \"disciplines.vams\"\n\
+         module drv(o);\n\
+         \x20 output o; reg o;\n\
+         \x20 initial o = 1'b1;\n\
+         endmodule\n\
+         module t(out);\n\
+         \x20 output out;\n\
+         \x20 electrical out, m;\n\
+         \x20 drv u(m);\n\
+         \x20 analog V(out) <+ 2.0 * V(m);\n\
+         endmodule\n",
+    );
+    let deck = parse(&format!(
+        "* discrete output into an analog block\n\
+         .hdl \"{}\" module=t\n\
+         .param vcc=1.8\n\
+         xt out t\n\
+         rload out 0 1k\n\
+         .op\n\
+         .end\n",
+        source.path()
+    ));
+    let out = operating_point(&deck, "out");
+    println!("ATTRIBUTE v(out)={out:.9}");
+    assert!((out - 3.6).abs() < 1.0e-6, "v(out) is 2 * 1.8 V, got {out}");
+}
+
+/// A wire of the design on a child's `inout` `electrical` port is converted
+/// both ways where they meet. The `reg` behind the wire drives a 1 through
+/// the converter's 20 ohm into the child's 1k: 1.8 * 1000 / 1020 V.
+#[test]
+fn a_wire_on_a_childs_inout_electrical_port_converts_both_ways() {
+    let source = SourceFile::new(
+        "`include \"disciplines.vams\"\n\
+         module load(a, y);\n\
+         \x20 inout a; output y;\n\
+         \x20 electrical a, y;\n\
+         \x20 analog begin I(a) <+ V(a) / 1k; V(y) <+ V(a); end\n\
+         endmodule\n\
+         module t(out);\n\
+         \x20 output out;\n\
+         \x20 electrical out;\n\
+         \x20 reg d; wire w;\n\
+         \x20 initial d = 1'b1;\n\
+         \x20 assign w = d;\n\
+         \x20 load u(w, out);\n\
+         endmodule\n",
+    );
+    let deck = parse(&format!(
+        "* wire on an inout electrical port\n\
+         .hdl \"{}\" module=t\n\
+         .param vcc=1.8\n\
+         xt out t\n\
+         rload out 0 1meg\n\
+         .op\n\
+         .end\n",
+        source.path()
+    ));
+    let out = operating_point(&deck, "out");
+    let expected = 1.8 * 1000.0 / 1020.0;
+    println!("ATTRIBUTE v(out)={out:.9} expected={expected:.9}");
+    assert!(
+        (out - expected).abs() < 1.0e-3,
+        "v(out) is 1.8 * 1000 / 1020 = {expected}, got {out}"
+    );
+}
