@@ -431,6 +431,9 @@ pub(super) fn report_pss(
     ))?;
     crate::console::line(format_args!("  Period: {period:.6e} s"))?;
     crate::console::line(format_args!("  Nodes: {}", result.num_nodes()))?;
+    if let Some(stability) = pss_stability_sentence(result) {
+        crate::console::line(format_args!("  {stability}"))?;
+    }
 
     if ctx.verbose && result.num_nodes() > 0 {
         crate::console::line(format_args!("\n  Harmonic content (node 1):"))?;
@@ -442,6 +445,59 @@ pub(super) fn report_pss(
         }
     }
     Ok(())
+}
+
+/// Whether the steady state holds, in one sentence: the verdict the PSS
+/// drew from its multipliers, and the slowest one's rate per period. `None`
+/// when the orbit has no state to disturb or no verdict could be drawn.
+fn pss_stability_sentence(result: &rspice_core::analysis::PssResult) -> Option<String> {
+    let slowest = result
+        .floquet_multipliers
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| Some(*index) != result.trivial_floquet_multiplier_index)
+        .map(|(_, multiplier)| multiplier.norm())
+        .max_by(f64::total_cmp)?;
+    stability_sentence(result.stability_verdict(), slowest)
+}
+
+/// The sentence for `verdict` when the slowest mode's magnitude per period
+/// is `slowest`.
+fn stability_sentence(
+    verdict: rspice_core::analysis::PssStabilityVerdict,
+    slowest: f64,
+) -> Option<String> {
+    use rspice_core::analysis::PssStabilityVerdict;
+    let rate = if slowest >= 1.0e-3 {
+        format!("{slowest:.4}")
+    } else {
+        format!("{slowest:.2e}")
+    };
+    // Periods for the mode to change by e: |Î»|^n = e^(Â±1).
+    let periods = (1.0 / slowest.ln()).abs();
+    let time = if periods < 1.0 {
+        "less than one period".to_string()
+    } else {
+        format!("about {periods:.0} periods")
+    };
+    match verdict {
+        PssStabilityVerdict::Stable if slowest == 0.0 => Some(
+            "The steady state is stable: any disturbance dies out within one period.".to_string(),
+        ),
+        PssStabilityVerdict::Stable => Some(format!(
+            "The steady state is stable: its slowest mode decays by {rate} per period \
+             ({time} to fall by e)."
+        )),
+        PssStabilityVerdict::Unstable => Some(format!(
+            "The steady state is unstable: a mode grows by {rate} per period ({time} to \
+             grow by e), so the circuit will not stay on this waveform."
+        )),
+        PssStabilityVerdict::Marginal => Some(format!(
+            "The steady state is on the edge of stability: its slowest mode changes by {rate} \
+             per period, too close to 1 to call it stable or unstable."
+        )),
+        PssStabilityVerdict::Indeterminate => None,
+    }
 }
 
 /// Write one period of the converged steady-state waveforms (time domain),
@@ -1675,4 +1731,41 @@ fn export_dc_match(
         ))?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::stability_sentence;
+    use rspice_core::analysis::PssStabilityVerdict;
+
+    /// The discontinuous boost's slowest mode, 0.9914 per period, takes
+    /// -1/ln(0.9914) = 115.8 periods to fall by e.
+    #[test]
+    fn the_stability_sentence_states_the_slowest_modes_rate_and_time() {
+        assert_eq!(
+            stability_sentence(PssStabilityVerdict::Stable, 0.9914).as_deref(),
+            Some(
+                "The steady state is stable: its slowest mode decays by 0.9914 per period \
+                 (about 116 periods to fall by e)."
+            )
+        );
+        assert_eq!(
+            stability_sentence(PssStabilityVerdict::Stable, 2.0e-5).as_deref(),
+            Some(
+                "The steady state is stable: its slowest mode decays by 2.00e-5 per period \
+                 (less than one period to fall by e)."
+            )
+        );
+        assert_eq!(
+            stability_sentence(PssStabilityVerdict::Unstable, 1.25).as_deref(),
+            Some(
+                "The steady state is unstable: a mode grows by 1.2500 per period (about 4 \
+                 periods to grow by e), so the circuit will not stay on this waveform."
+            )
+        );
+        assert_eq!(
+            stability_sentence(PssStabilityVerdict::Indeterminate, 0.5),
+            None
+        );
+    }
 }

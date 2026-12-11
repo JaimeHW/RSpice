@@ -1451,6 +1451,21 @@ fn event_pac_meets_qspice_through_a_discontinuous_boosts_moving_edge() {
     let netlist = Netlist::parse(&boost(120.0)).expect("the boost parses");
     let engine = Engine::new(SimulationConfig::default());
     let point = converter_orbit(&engine, &netlist, 100.0e-6);
+    // Every PSS result carries its multipliers, the retained monodromy's own
+    // eigenvalues: the slowest mode decays by 0.9914 per period.
+    let analysis = point.analysis();
+    let slowest = analysis
+        .result
+        .floquet_multipliers
+        .iter()
+        .map(|multiplier| multiplier.norm())
+        .fold(0.0, Value::max);
+    eprintln!("discontinuous boost's slowest multiplier {slowest:.6}");
+    assert_eq!(slowest, dominant_multiplier(&analysis.monodromy).norm());
+    assert!(
+        (slowest - 0.9914).abs() <= 5.0e-4,
+        "slowest multiplier {slowest}"
+    );
     let control = converter_pac(&engine, &netlist, &point, "Vc");
     assert_transfers("boost DCM control", control, BOOST_DCM_CONTROL, (0.08, 0.2));
     let line = converter_pac(&engine, &netlist, &point, "Vin");
