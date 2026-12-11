@@ -4,13 +4,15 @@
 //! The pins are the subcircuit's formals, in its own order and under its own
 //! names, as Virtuoso takes a terminal order from the subcircuit and never
 //! from the symbol generator; the form only names the cell and its library.
-//! A model card has no such form: the shelf places it on its family's own
-//! device.
+//! A foundry transistor's `d g s b` is drawn as the four-terminal MOSFET,
+//! its width, length and fingers shown on the placed part. A model card has
+//! no such form: the shelf places it on its family's own device.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use egui::Context;
+use rspice_design::symbol_generation::Channel;
 use rspice_design_model::port::PinRole;
 
 use crate::diagnostics::{LogSeverity, LogSource};
@@ -345,10 +347,20 @@ fn role_pin(role: PinRole, index: usize) -> (SymbolElectricalType, PortDirection
     }
 }
 
+/// The parameters a foundry transistor's form shows without opening its
+/// advanced fields: its width, length and fingers, which GF180 and SKY130
+/// call `nf` and IHP calls `ng`.
+const TRANSISTOR_SIZE_PARAMETERS: [&str; 4] = ["w", "l", "nf", "ng"];
+
 /// One `PARAMS:` default of subcircuit `subcircuit` as an instance
 /// parameter of the symbol: a number, an expression in braces, or a quoted
 /// string.
-fn parameter_field(subcircuit: &str, key: &str, raw: &str) -> SymbolParameterField {
+fn parameter_field(
+    subcircuit: &str,
+    key: &str,
+    raw: &str,
+    visibility: SymbolParameterVisibility,
+) -> SymbolParameterField {
     let trimmed = raw.trim();
     let (property_type, default) = if crate::quantity::parse_engineering_value(trimmed).is_ok() {
         (
@@ -394,7 +406,7 @@ fn parameter_field(subcircuit: &str, key: &str, raw: &str) -> SymbolParameterFie
         unit: None,
         constraints: SymbolParameterConstraints::default(),
         inheritance: ParameterInheritance::InstanceOverride,
-        visibility: SymbolParameterVisibility::Advanced,
+        visibility,
         required: false,
         aliases: Vec::new(),
     }
@@ -465,7 +477,13 @@ pub(crate) fn subcircuit_definition(
         |definition| definition.identity.binding_id,
     );
 
-    let template = if rspice_design::symbol_generation::is_amplifier_pin_set(&roles) {
+    let transistor = rspice_design::symbol_generation::is_transistor_pin_set(&roles);
+    let template = if transistor {
+        match rspice_design::pin_roles::transistor_channel(&choice.name) {
+            Channel::N => SymbolGraphicTemplate::NChannelMosfet,
+            Channel::P => SymbolGraphicTemplate::PChannelMosfet,
+        }
+    } else if rspice_design::symbol_generation::is_amplifier_pin_set(&roles) {
         SymbolGraphicTemplate::OperationalAmplifier5Pin
     } else {
         SymbolGraphicTemplate::RectangularIc
@@ -486,10 +504,24 @@ pub(crate) fn subcircuit_definition(
         .with_implementation_view(SymbolImplementationView::Spice)
         .with_module_name(&choice.name);
     reference.section.clone_from(&choice.section);
+    // `m` is the instance's own multiplicity, which every placed instance
+    // carries and writes on its `X` line, so it is no field of the form.
     let fields = choice
         .parameters
         .iter()
-        .map(|(key, raw)| parameter_field(&choice.name, key, raw))
+        .filter(|(key, _)| !key.eq_ignore_ascii_case("m"))
+        .map(|(key, raw)| {
+            let size = transistor
+                && TRANSISTOR_SIZE_PARAMETERS
+                    .iter()
+                    .any(|size| key.eq_ignore_ascii_case(size));
+            let visibility = if size {
+                SymbolParameterVisibility::Visible
+            } else {
+                SymbolParameterVisibility::Advanced
+            };
+            parameter_field(&choice.name, key, raw, visibility)
+        })
         .collect::<Vec<_>>();
     let parameter_order = fields.iter().map(|field| field.key.clone()).collect();
     let parameter_form = SymbolParameterForm {

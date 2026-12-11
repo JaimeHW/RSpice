@@ -16,9 +16,10 @@ use rspice_app_state::state::model_library::{
     DeviceModel, ModelLibrary, ModelLibraryManager, ModelSubcircuitInterface, ModelType,
 };
 use rspice_app_state::state::{
-    CellViewRef, ComponentType, LibraryCellInstance, NetLabel, Point, SymbolPinSide, Tool, Wire,
-    WireConnection,
+    CellViewRef, ComponentType, LibraryCellInstance, NetLabel, Point, SymbolGraphicTemplate,
+    SymbolParameterVisibility, SymbolPinSide, Tool, Wire, WireConnection,
 };
+use rspice_design::schematic::component::InstanceMultiplicity;
 use rspice_app_state::workbench::workspace::Workspace;
 
 /// The vendor model file both subcircuits are read from, written once per
@@ -37,7 +38,10 @@ fn vendor_file() -> &'static Path {
              .ends OPA_CORE\n\
              .subckt AMP 1 2 99 50 45\n\
              R1 1 2 1k\n\
-             .ends AMP\n",
+             .ends AMP\n\
+             .subckt pmos_3p3_sab d g s b w=1u l=0.28u nf=1 m=1 sa=0\n\
+             M0 d g s b pch w={w} l={l}\n\
+             .ends pmos_3p3_sab\n",
         )
         .expect("the vendor file is written");
         path
@@ -285,6 +289,132 @@ fn an_amplifier_marks_its_inputs_and_letters_no_pin_name() {
         "{:?}",
         document.pins
     );
+}
+
+/// A foundry transistor's subcircuit, `d g s b` with its sizes on its
+/// `.subckt` line, is drawn as the four-terminal MOSFET of the channel its
+/// name states, its pins where the built-in transistors put them. Its width,
+/// length and fingers are the form's shown fields; `m` is no field, being
+/// the instance's own multiplicity, which its `X` line ends with.
+#[test]
+fn a_foundry_transistor_is_drawn_as_a_mosfet_and_its_line_carries_its_multiplicity() {
+    let mut replay = vendor_project();
+    let mut pdk = ModelLibrary::new("vendor_pdk");
+    pdk.subcircuits.insert(
+        "pmos_3p3_sab".to_owned(),
+        subckt(
+            "pmos_3p3_sab",
+            &["d", "g", "s", "b"],
+            &[
+                ("w", "1u"),
+                ("l", "0.28u"),
+                ("nf", "1"),
+                ("m", "1"),
+                ("sa", "0"),
+            ],
+        ),
+    );
+    replay.app.state.model.model_library_manager.add_library(pdk);
+    replay.app.state.models.selected_model = Some("pmos_3p3_sab".to_owned());
+    replay
+        .app
+        .execute_command_key(DesignCommand::SymbolForSubcircuit.key());
+    replay.frames(Vec::new());
+    replay.click(PLACE, Role::Button);
+    assert!(
+        !replay.app.state.design.subcircuit_symbol.open,
+        "{:?}",
+        replay.app.state.design.subcircuit_symbol.validation_error
+    );
+    let binding = replay
+        .app
+        .state
+        .model
+        .schematic
+        .session
+        .editor
+        .pending_library_cell
+        .as_ref()
+        .expect("the transistor is on the cursor")
+        .binding
+        .clone();
+    let symbol = CellViewRef::new(&binding.library, &binding.cell, "symbol");
+    let view = replay
+        .app
+        .state
+        .model
+        .library_manager
+        .get_library(&binding.library)
+        .and_then(|library| library.get_cell(&binding.cell))
+        .and_then(|cell| cell.get_view("symbol"))
+        .expect("the symbol view");
+    let definition = rspice_design::model_bound_symbol::load_model_bound_symbol(view)
+        .expect("the definition reads")
+        .expect("the symbol has a definition");
+    assert_eq!(
+        definition.graphic_template,
+        SymbolGraphicTemplate::PChannelMosfet
+    );
+    let fields = definition
+        .parameter_form
+        .sections
+        .iter()
+        .flat_map(|section| &section.fields)
+        .map(|field| (field.key.as_str(), field.visibility))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        fields,
+        [
+            ("l", SymbolParameterVisibility::Visible),
+            ("nf", SymbolParameterVisibility::Visible),
+            ("sa", SymbolParameterVisibility::Advanced),
+            ("w", SymbolParameterVisibility::Visible),
+        ]
+    );
+
+    let document = replay
+        .app
+        .state
+        .model
+        .load_symbol_document(&symbol)
+        .expect("the symbol");
+    let at = |name: &str| {
+        document
+            .pin(name)
+            .and_then(|pin| pin.position)
+            .map(|position| position - document.origin)
+    };
+    assert_eq!(at("d"), Some(Point::new(20, -40)), "the drain on top");
+    assert_eq!(at("g"), Some(Point::new(-20, 0)), "the gate on the left");
+    assert_eq!(at("s"), Some(Point::new(20, 40)), "the source below");
+    assert_eq!(at("b"), Some(Point::new(20, 0)), "the bulk on the right");
+    assert!(document.pins.iter().all(|pin| pin.name_hidden));
+
+    let line = place_wired(&mut replay);
+    assert!(line.starts_with("X1 N_d N_g N_s N_b pmos_3p3_sab"), "{line}");
+    assert!(!line.contains(" m="), "{line}");
+    let state = &mut replay.app.state;
+    let placed = state
+        .model
+        .schematic
+        .document_mut_for_test()
+        .components
+        .iter_mut()
+        .find(|component| component.name == "X1")
+        .expect("the placed transistor");
+    placed.multiplicity = Some(InstanceMultiplicity::new(4.0).expect("a multiplicity"));
+    state.sync_active_schematic_to_workspace();
+    let deck = rspice_app_code::workbench::menu_bar::netlist_export::build_menu_netlist_in(
+        &replay.app.state.model,
+        replay.app.state.workbench.messages(),
+    )
+    .map(|generated| generated.source)
+    .expect("the drawing netlists");
+    let line = deck
+        .lines()
+        .find(|line| line.trim_start().starts_with("X1 "))
+        .unwrap_or_else(|| panic!("no X1 line in\n{deck}"));
+    assert!(line.trim_end().ends_with(" m=4"), "{line}");
 }
 
 /// Run again on a subcircuit that has its cell, the form says so in one

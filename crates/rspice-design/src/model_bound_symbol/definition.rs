@@ -6,9 +6,10 @@ pub fn materialize_symbol_document(definition: &ModelBoundSymbolDefinition) -> S
     /// Each templated pin's lead, from its terminal to the body edge.
     const LEAD: i32 = crate::symbol::SYMBOL_PIN_LENGTH;
     if definition.imported_graphic.is_none()
-        && let Some(amplifier) = amplifier_document(definition)
+        && let Some(drawn) =
+            amplifier_document(definition).or_else(|| transistor_document(definition))
     {
-        return amplifier;
+        return drawn;
     }
     let half_width = 40;
     let half_height = 40.max(((definition.pins.len() as i32 + 1) / 2) * 10);
@@ -121,6 +122,33 @@ fn amplifier_document(definition: &ModelBoundSymbolDefinition) -> Option<SymbolD
     }
     let ports = pins.iter().map(|pin| pin.port_spec()).collect::<Vec<_>>();
     let mut document = SymbolDocument::generated_from_interface(&ports, &roles);
+    for pin in pins {
+        if let Some(drawn) = document.pin_mut(&pin.name) {
+            drawn.electrical_type = Some(pin.electrical_type);
+        }
+    }
+    Some(document)
+}
+
+/// A MOSFET template's symbol: the four-terminal MOSFET of the template's
+/// channel, each pin where its role puts it and typed as the definition
+/// states. `None` unless every pin's role is known and they are a
+/// transistor's drain, gate, source and bulk.
+fn transistor_document(definition: &ModelBoundSymbolDefinition) -> Option<SymbolDocument> {
+    let channel = match definition.graphic_template {
+        SymbolGraphicTemplate::NChannelMosfet => crate::symbol_generation::Channel::N,
+        SymbolGraphicTemplate::PChannelMosfet => crate::symbol_generation::Channel::P,
+        _ => return None,
+    };
+    let mut pins = definition.pins.iter().collect::<Vec<_>>();
+    pins.sort_by_key(|pin| pin.order);
+    let roles = pins
+        .iter()
+        .map(|pin| pin.role)
+        .collect::<Option<Vec<_>>>()?;
+    let ports = pins.iter().map(|pin| pin.port_spec()).collect::<Vec<_>>();
+    let generated = crate::symbol_generation::generate_transistor(&ports, &roles, channel)?;
+    let mut document = SymbolDocument::from_generated(generated);
     for pin in pins {
         if let Some(drawn) = document.pin_mut(&pin.name) {
             drawn.electrical_type = Some(pin.electrical_type);

@@ -161,6 +161,11 @@ pub enum SymbolGraphicTemplate {
     OperationalAmplifier5Pin,
     RectangularIc,
     RfNPort,
+    /// The four-terminal N-channel MOSFET, for a foundry transistor's
+    /// `d g s b` subcircuit.
+    NChannelMosfet,
+    /// The four-terminal P-channel MOSFET.
+    PChannelMosfet,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
