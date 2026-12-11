@@ -11,11 +11,18 @@
 //! found where it is drawn.
 
 use std::collections::HashMap;
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 
 use rspice_core::engine::{ModelBinCardInspection, ModelBinCoverageGap, ModelBinDecisions};
+use rspice_design::projection::ConfigurationExecutionProjection;
 use rspice_vocabulary::hierarchy_path::{InstancePath, ProbeTarget};
 
 use crate::simulation::controller::SimulationController;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::simulation::controller::prepared_run::InspectedDesignDeck;
 use crate::state::{CellViewRef, Component, ViewType};
 use rspice_app_state::workbench::app_state::model::Model;
 
@@ -43,15 +50,28 @@ impl DesignBins {
     /// reason, when the deck does not build or the engine refuses its cards.
     pub fn of(model: &Model) -> Result<Self, String> {
         let (source, decisions) = decided(model)?;
-        let spelled = spelled_cards(&source);
+        Ok(Self::read_back(
+            &source,
+            decisions,
+            model.plan_execution_projection().ok().as_ref(),
+        ))
+    }
+
+    /// `decisions`, made over the deck `source`, read back to the drawings
+    /// of `projection` that draw each element.
+    fn read_back(
+        source: &str,
+        decisions: ModelBinDecisions,
+        projection: Option<&ConfigurationExecutionProjection>,
+    ) -> Self {
+        let spelled = spelled_cards(source);
         let spell = |name: &str| {
             spelled
                 .get(&name.to_ascii_lowercase())
                 .cloned()
                 .unwrap_or_else(|| name.to_owned())
         };
-        let projection = model.plan_execution_projection().ok();
-        let place = |element: &str| drawn_place(projection.as_ref(), element);
+        let place = |element: &str| drawn_place(projection, element);
         let cards: HashMap<String, &ModelBinCardInspection> = decisions
             .inspection
             .cards
@@ -89,7 +109,7 @@ impl DesignBins {
                 .or_default()
                 .push((path, InstanceBin::Outside(gap)));
         }
-        Ok(Self { drawn })
+        Self { drawn }
     }
 
     /// What `component`, drawn in `cell_view`, runs as at each of its
@@ -117,6 +137,144 @@ impl DesignBins {
     }
 }
 
+/// What [`DesignBins::of`] reads of a model, taken from it so the bins can be
+/// worked out on another thread: the design deck, netlisted, with what
+/// binding it to the model files reads, and the configured design its
+/// elements are read back to.
+#[cfg(not(target_arch = "wasm32"))]
+pub struct DesignBinsRequest {
+    deck: InspectedDesignDeck,
+    projection: Option<ConfigurationExecutionProjection>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl DesignBinsRequest {
+    /// What working out the bins of `model` reads. The reason, when the
+    /// design does not netlist.
+    pub fn of(model: &Model) -> Result<Self, String> {
+        Ok(Self {
+            deck: InspectedDesignDeck::of(model).map_err(|error| error.to_string())?,
+            projection: model.plan_execution_projection().ok(),
+        })
+    }
+
+    /// [`DesignBins::of`] the model this was taken from, as it stood. `None`
+    /// once `abort` is set: nothing reads the answer any more.
+    fn answer_unless(self, abort: &AtomicBool) -> Option<Result<DesignBins, String>> {
+        let source = match self.deck.build() {
+            Ok(source) => source,
+            Err(error) => return Some(Err(error.to_string())),
+        };
+        if abort.load(Ordering::Relaxed) {
+            return None;
+        }
+        Some(
+            decide(&source).map(|decisions| {
+                DesignBins::read_back(&source, decisions, self.projection.as_ref())
+            }),
+        )
+    }
+}
+
+/// [`DesignBins`] worked out on the pool of task threads every run of the
+/// process shares, so a view that states a transistor's bin keeps its frame
+/// while the design deck is built and every transistor resolved. Dropping
+/// the job lets its answer go.
+#[cfg(not(target_arch = "wasm32"))]
+pub struct DesignBinsJob {
+    abort: Arc<AtomicBool>,
+    /// The answer once it is ready, and the signal that it is.
+    answer: Arc<(Mutex<Answered>, Condvar)>,
+}
+
+/// What a [`DesignBinsJob`] has answered.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Default)]
+struct Answered {
+    /// The answer, until it is taken.
+    answer: Option<Result<DesignBins, String>>,
+    /// Whether the job has answered, taken or not.
+    done: bool,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl DesignBinsJob {
+    /// Start working out what `request` asks. `wake` is called once, from
+    /// the working thread, when the answer is ready: a view asks for its
+    /// next frame.
+    pub fn start(request: DesignBinsRequest, wake: impl Fn() + Send + Sync + 'static) -> Self {
+        let job = Self {
+            abort: Arc::new(AtomicBool::new(false)),
+            answer: Arc::new((Mutex::new(Answered::default()), Condvar::new())),
+        };
+        let abort = Arc::clone(&job.abort);
+        let answer = Arc::clone(&job.answer);
+        let work = move || {
+            if abort.load(Ordering::Relaxed) {
+                return;
+            }
+            if let Some(outcome) = request.answer_unless(&abort) {
+                answered(&answer, outcome);
+                wake();
+            }
+        };
+        if let Err(error) = rspice_simulation::runner::spawn_on_shared_pool(work) {
+            answered(&job.answer, Err(error.to_string()));
+        }
+        job
+    }
+
+    /// The answer, once it is ready; `None` while the job works. The answer
+    /// is handed over once.
+    pub fn take(&self) -> Option<Result<DesignBins, String>> {
+        self.answer
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .answer
+            .take()
+    }
+
+    /// Block until the job has answered.
+    pub fn wait(&self) {
+        let (slot, ready) = &*self.answer;
+        let _answered = ready
+            .wait_while(
+                slot.lock().unwrap_or_else(PoisonError::into_inner),
+                |answered| !answered.done,
+            )
+            .unwrap_or_else(PoisonError::into_inner);
+    }
+}
+
+/// Hand `outcome` to the job whose answer `slot` holds.
+#[cfg(not(target_arch = "wasm32"))]
+fn answered(slot: &(Mutex<Answered>, Condvar), outcome: Result<DesignBins, String>) {
+    let (answer, ready) = slot;
+    *answer.lock().unwrap_or_else(PoisonError::into_inner) = Answered {
+        answer: Some(outcome),
+        done: true,
+    };
+    ready.notify_all();
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Drop for DesignBinsJob {
+    fn drop(&mut self) {
+        self.abort.store(true, Ordering::Relaxed);
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl std::fmt::Debug for DesignBinsJob {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("DesignBinsJob")
+            .field("aborted", &self.abort.load(Ordering::Relaxed))
+            .finish_non_exhaustive()
+    }
+}
+
 /// The engine's bin decisions over the inspected design deck of `model`, the
 /// run's own deck: what each transistor runs as, and each one no bin of its
 /// family holds, in the engine's names. The reason, when the deck does not
@@ -129,11 +287,16 @@ pub fn design_bin_decisions(model: &Model) -> Result<ModelBinDecisions, String> 
 fn decided(model: &Model) -> Result<(String, ModelBinDecisions), String> {
     let source = SimulationController::prepare_design_netlist_for_inspection(model)
         .map_err(|error| error.to_string())?;
-    let netlist = rspice_core::Netlist::parse(&source).map_err(|error| error.to_string())?;
-    let decisions = rspice_core::Engine::new(rspice_core::SimulationConfig::default())
-        .inspect_model_bin_decisions(&netlist)
-        .map_err(|error| error.to_string())?;
+    let decisions = decide(&source)?;
     Ok((source, decisions))
+}
+
+/// The engine's bin decisions over the design deck `source`.
+fn decide(source: &str) -> Result<ModelBinDecisions, String> {
+    let netlist = rspice_core::Netlist::parse(source).map_err(|error| error.to_string())?;
+    rspice_core::Engine::new(rspice_core::SimulationConfig::default())
+        .inspect_model_bin_decisions(&netlist)
+        .map_err(|error| error.to_string())
 }
 
 /// Every `.model` card of `deck` by its name folded to lower case, as the
@@ -154,7 +317,7 @@ fn spelled_cards(deck: &str) -> HashMap<String, String> {
 /// key of the cell view that draws it, and its name there, folded to lower
 /// case. `None` for an element no schematic draws.
 fn drawn_place(
-    projection: Option<&rspice_design::projection::ConfigurationExecutionProjection>,
+    projection: Option<&ConfigurationExecutionProjection>,
     element: &str,
 ) -> Option<(InstancePath, String, String)> {
     let projection = projection?;
