@@ -25,7 +25,6 @@ pub(crate) mod export_table;
 pub mod health;
 pub mod info;
 pub(crate) mod input;
-pub mod models;
 pub(crate) mod preflight;
 pub(crate) mod publish;
 mod report_identity;
@@ -43,7 +42,6 @@ pub use compile_va::execute as compile_va;
 pub use convert::execute as convert;
 pub use health::execute as health;
 pub use info::execute as info;
-pub use models::models;
 pub use run::execute as run;
 
 /// `-` as a netlist argument selects stdin.

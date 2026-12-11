@@ -25,7 +25,6 @@ cargo install --path crates/rspice-cli   # puts rspice on PATH
 | `study` | `check`, `plan` or `run` a typed JSON study with explicit task dependencies |
 | `check` | Validate syntax, analysis requests, output symbols, topology and device construction without simulating |
 | `info` | Summarize a netlist without simulating it |
-| `models` | List the shipped SPICE model packs and look up parts in them |
 | `compare` | Compare a result against a golden reference |
 | `convert` | Convert a result between file formats |
 | `compile-va` | Compile a Verilog-A model and report its interface |
@@ -811,25 +810,6 @@ UTF-8 byte range in `error.diagnostics`. `run` and `check` report the same
 compiler findings. The `[resources]` source, dependency and include-depth
 budgets apply, and Ctrl-C cancels compilation.
 
-## Model packs (`models`)
-
-`rspice models` lists the SPICE model packs shipped beside the binary, or the
-tree `--models-dir DIR` or `RSPICE_MODELS_DIR` names: a directory holding
-`PACKS.tsv` and `CATALOG.tsv`. A device with no chosen model runs the
-standard SPICE defaults, so simulation does not need this tree; only this
-command does.
-
-| Option | Effect |
-| :--- | :--- |
-| `--part NAME` | Every pack that defines this exact part name, ignoring case |
-| `--device CLASS` | Every definition of a canonical device class, such as `diode` or `jfet-n` |
-| `--search TEXT` | Definitions whose name contains the text, ignoring case |
-| `--shippable-only` | Only redistributable packs and unrestricted definitions, applied before results are limited |
-
-`--part` excludes `--device` and `--search`, and `--device` excludes
-`--search`. `--device` and `--search` print at most 200 rows. A malformed index
-or catalog record stops the query with its file and line.
-
 ## Health and capabilities
 
 `rspice health` is a deployment probe. The default `--mode readiness` validates
@@ -1004,7 +984,6 @@ Environment variable overrides:
 | `RSPICE_OUTPUT_FORMAT` | Default output format |
 | `RSPICE_INCLUDE_PATH` | Include search paths, platform path separator (`;` on Windows, `:` elsewhere) |
 | `RSPICE_LIBRARY_PATH` | Model library paths, platform path separator |
-| `RSPICE_MODELS_DIR` | Model tree `rspice models` reads |
 | `RSPICE_MAX_<RESOURCE>` | Override any `[resources]` key in uppercase, for example `RSPICE_MAX_BATCH_RUNS` or `RSPICE_MAX_NETLIST_BYTES` |
 | `RSPICE_SHIPPED_LIMITS` | `1` starts the resource limits from the engine's shipped ones rather than this machine's memory, as `--shipped-limits` does |
 

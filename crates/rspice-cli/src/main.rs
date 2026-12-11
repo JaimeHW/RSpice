@@ -7,7 +7,6 @@
 //!   rspice study check|plan <study>   Validate a study or show its run order
 //!   rspice study run <study> -o <out> Execute a study and publish its results
 //!   rspice info <netlist.sp>          Summarize a netlist without simulating
-//!   rspice models [--part <name>]     List model packs or look up a part
 //!   rspice check <netlist.sp>         Validate syntax, topology, and outputs
 //!   rspice compile-va <model.va>      Compile a Verilog-A model
 //!   rspice convert <in> <out>         Convert between result formats
@@ -258,7 +257,6 @@ fn main() -> ExitCode {
             Commands::Capabilities(args) => commands::capabilities::execute(args, cli.quiet),
             Commands::Study(args) => commands::study::execute(args, &config, cli.quiet),
             Commands::Info(args) => commands::info(args, &config, cli.quiet),
-            Commands::Models(args) => commands::models(args, cli.quiet),
             Commands::CompileVa(args) => {
                 commands::compile_va(args, &config, cli.verbose, cli.quiet)
             }

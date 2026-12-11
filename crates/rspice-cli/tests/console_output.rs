@@ -67,26 +67,6 @@ fn health_and_completion_reports_propagate_broken_pipes() {
 }
 
 #[test]
-fn model_catalog_reports_propagate_broken_pipes() {
-    let directory = common::test_dir("models_pipe");
-    std::fs::write(
-        directory.join("PACKS.tsv"),
-        "ok\tbasic\tok\tpermissive\tMIT\t1\t\t1\t0\t1\t0\t1\t100\tdiode\tOK\n",
-    )
-    .unwrap();
-    std::fs::write(
-        directory.join("CATALOG.tsv"),
-        "PART\tmodel\tdiode\tok\tparts.sp\t1\t0\ttop\n",
-    )
-    .unwrap();
-    for query in [vec![], vec!["--part", "PART"], vec!["--search", "PART"]] {
-        let mut args = vec!["models", "--models-dir", "."];
-        args.extend(query);
-        assert_io_error(&closed_stdout(&directory, &args));
-    }
-}
-
-#[test]
 fn simulation_output_failures_preserve_existing_artifacts() {
     let directory = common::test_dir("simulation_pipe");
     std::fs::write(
