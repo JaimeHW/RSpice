@@ -149,6 +149,45 @@ fn no_listed_code_model_answers_to_a_functional_parts_name() {
     }
 }
 
+/// A list of ten thousand rows draws the rows in view and the first and
+/// last, and the scroll area still holds the whole list's height: a kit's
+/// parts are listed without a cap and without drawing every one.
+#[test]
+fn a_long_list_draws_only_the_rows_in_view() {
+    let ctx = egui::Context::default();
+    let mut drawn = Vec::new();
+    let mut height = 0.0;
+    for _ in 0..2 {
+        drawn.clear();
+        let _ = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(300.0, 240.0),
+                )),
+                ..egui::RawInput::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    let output = egui::ScrollArea::vertical().show(ui, |ui| {
+                        virtual_rows::<()>(ui, "rows", 10_000, |ui, index| {
+                            drawn.push(index);
+                            let (_, response) = ui
+                                .allocate_exact_size(egui::vec2(100.0, 24.0), egui::Sense::click());
+                            (response, None)
+                        })
+                    });
+                    height = output.content_size.y;
+                });
+            },
+        );
+    }
+    assert!(drawn.len() < 20, "drawn: {drawn:?}");
+    assert_eq!((drawn.first(), drawn.last()), (Some(&0), Some(&9_999)));
+    assert_eq!(height, 240_000.0);
+}
+
 #[test]
 fn shelf_search_matches_labels_case_insensitively() {
     assert!(matches_query("nmos", &["NMOS", "Semiconductors"]));

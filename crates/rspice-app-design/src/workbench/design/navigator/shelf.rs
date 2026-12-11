@@ -19,7 +19,9 @@ pub mod search;
 
 use hover::built_in_hover;
 pub use library_parts::{LibraryPartAction, LibraryPartRow, library_part_rows};
-use library_parts::{apply_library_part_row, library_part_rank, library_parts_section};
+use library_parts::{
+    apply_library_part_row, library_part_hits, library_parts_section, shelf_library_parts,
+};
 
 use std::collections::BTreeMap;
 
@@ -251,6 +253,78 @@ pub(super) fn primitive_shelf_glyph(kind: ComponentType) -> ShelfGlyph {
         kind => ShelfGlyph::Text(kind.spice_prefix()),
     }
 }
+/// Draw a list of `count` rows of one height, painting only the rows in
+/// view, and return what a row's click asked for.
+///
+/// A row is drawn by `row`, which hands back the row's response and its
+/// request. The first and last rows are always drawn, and so are the rows
+/// on either side of the one the keyboard is on, so the rail's Home, End and
+/// arrows reach past the view. Every row keeps one id wherever the view is,
+/// and so does everything drawn after the list.
+pub(super) fn virtual_rows<R>(
+    ui: &mut Ui,
+    salt: &str,
+    count: usize,
+    mut row: impl FnMut(&mut Ui, usize) -> (Response, Option<R>),
+) -> Option<R> {
+    if count == 0 {
+        return None;
+    }
+    let id = ui.make_persistent_id(salt);
+    let focus = ui.memory(|memory| memory.focused());
+    let held = ui
+        .data(|data| data.get_temp::<(usize, egui::Id)>(id))
+        .filter(|(index, row_id)| *index < count && Some(*row_id) == focus)
+        .map(|(index, _)| index);
+    let mut requested = None;
+    let mut focused = None;
+    ui.scope_builder(egui::UiBuilder::new().id(id), |ui| {
+        let mut draw = |ui: &mut Ui, index: usize| {
+            let (response, request) = ui
+                .scope_builder(egui::UiBuilder::new().id(id.with(index)), |ui| {
+                    row(ui, index)
+                })
+                .inner;
+            if response.has_focus() {
+                focused = Some((index, response.id));
+            }
+            if request.is_some() {
+                requested = request;
+            }
+        };
+        let top = ui.cursor().top();
+        draw(ui, 0);
+        let step = (ui.cursor().top() - top).max(1.0);
+        let clip = ui.clip_rect();
+        let row_at = |y: f32| ((y - top) / step).floor().max(0.0) as usize;
+        let mut drawn = (row_at(clip.top()).saturating_sub(1)
+            ..(row_at(clip.bottom()) + 2).min(count))
+            .collect::<Vec<_>>();
+        if let Some(index) = held {
+            drawn.extend([index.saturating_sub(1), index, index + 1]);
+        }
+        drawn.push(count - 1);
+        drawn.retain(|index| (1..count).contains(index));
+        drawn.sort_unstable();
+        drawn.dedup();
+        let mut next = 1;
+        for index in drawn {
+            if index > next {
+                ui.add_space((index - next) as f32 * step);
+            }
+            draw(ui, index);
+            next = index + 1;
+        }
+    });
+    ui.data_mut(|data| match focused {
+        Some(focused) => {
+            data.insert_temp(id, focused);
+        }
+        None => data.remove::<(usize, egui::Id)>(id),
+    });
+    requested
+}
+
 fn nav_row_indented(
     ui: &mut Ui,
     icon: WorkbenchIcon,
@@ -279,10 +353,12 @@ pub(super) fn component_shelf(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
     let symbols = cx.handles.symbols;
     rail::open(ui.ctx());
     let query = ShelfQuery::new(&cx.state.placement_query);
-    let library_parts = library_part_rows(cx.model, &cx.state.placement_query);
+    let parts = shelf_library_parts(ui.ctx(), cx.model, &cx.state.placement_query);
+    let library_parts = &parts.rows;
     let cells = cell_candidates(cx.model);
     if !query.is_empty() {
-        let hits = shelf_hits(cx.model, &query, &library_parts, &cells);
+        let (before, after) = other_hits(cx.model, &query, &cells);
+        let hits = in_rank_order([&before, &parts.hits, &after]);
         let clicked = ScrollArea::vertical()
             .id_salt("workbench.design.component_shelf")
             .auto_shrink([false, true])
@@ -295,7 +371,7 @@ pub(super) fn component_shelf(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
         // Enter in the field places the best answer, as a click on it would.
         let submitted = keys
             .submitted
-            .then(|| top_hit(&hits))
+            .then(|| hits.iter().find(|hit| hit.refusal.is_none()))
             .flatten()
             .map(|hit| hit.arm.clone());
         if let Some(arm) = clicked.or(submitted) {
@@ -313,12 +389,12 @@ pub(super) fn component_shelf(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
         .id_salt("workbench.design.component_shelf")
         .auto_shrink([false, true])
         .show(ui, |ui| {
-            let pinned = pinned_band(ui, cx.model, cx.commands, &library_parts, &cells, symbols);
-            band = recent_band(ui, cx.model, &library_parts, &cells, symbols).or(pinned);
+            let pinned = pinned_band(ui, cx.model, cx.commands, library_parts, &cells, symbols);
+            band = recent_band(ui, cx.model, library_parts, &cells, symbols).or(pinned);
             catalog = component_catalog(ui, cx.model, symbols);
             stimulus = stimulus_library_section(ui, cx.model);
             generated = generated_veriloga_catalog(ui, cx.model);
-            requested_part = library_parts_section(ui, cx.model, &library_parts);
+            requested_part = library_parts_section(ui, cx.model, library_parts);
             cell = project_library(ui, cx.model, &cells);
             // Every fold position on the shelf is persisted under its own
             // group row, so the traversal moves all of them itself and has
@@ -2118,10 +2194,39 @@ pub fn shelf_hits(
     library_parts: &[LibraryPartRow],
     cells: &[CellCandidate],
 ) -> Vec<ShelfHit> {
+    let (mut hits, cells) = other_hits(model, query, cells);
+    hits.extend(library_part_hits(query, library_parts));
+    hits.extend(cells);
+    hits.sort_by_key(|hit| hit.rank);
+    hits
+}
+
+/// Hits of several lists, each best first, merged best first; within a
+/// rank, a list's hits come before the next list's.
+fn in_rank_order<const N: usize>(lists: [&[ShelfHit]; N]) -> Vec<&ShelfHit> {
+    let mut merged = Vec::with_capacity(lists.iter().map(|list| list.len()).sum());
+    let mut at = [0; N];
+    while let Some(list) = (0..N)
+        .filter(|&list| at[list] < lists[list].len())
+        .min_by_key(|&list| (lists[list][at[list]].rank, list))
+    {
+        merged.push(&lists[list][at[list]]);
+        at[list] += 1;
+    }
+    merged
+}
+
+/// Every hit but the library parts', best first: the rows before them in
+/// catalog order, and the project cells after them.
+fn other_hits(
+    model: &Model,
+    query: &ShelfQuery,
+    cells: &[CellCandidate],
+) -> (Vec<ShelfHit>, Vec<ShelfHit>) {
     let mut hits = Vec::new();
     let offer = |hits: &mut Vec<ShelfHit>, rank: Option<MatchRank>, entry: ShelfEntry| {
         if let Some(rank) = rank
-            && let Some(row) = resolve_shelf_entry(model, library_parts, cells, &entry)
+            && let Some(row) = resolve_shelf_entry(model, &[], cells, &entry)
         {
             let refusal = match row.arm {
                 ShelfArm::Supply(supply) => supply_refusal(model, supply),
@@ -2235,27 +2340,7 @@ pub fn shelf_hits(
             refusal,
         });
     }
-    for row in library_parts {
-        // Every row here is one the query found, as the Models page finds
-        // it; the rank only orders it among the shelf's other rows.
-        let rank = library_part_rank(query, &row.part_id, &row.device, &row.source);
-        match &row.action {
-            // Still listed, so a search for it says why it cannot be placed
-            // instead of claiming it does not exist.
-            LibraryPartAction::Refused(reason) => hits.push(ShelfHit {
-                rank,
-                glyph: ShelfGlyph::Icon(WorkbenchIcon::Models),
-                label: row.part_id.clone(),
-                meta: Some(row.meta.clone()),
-                selected: false,
-                arm: ShelfArm::Part(Box::new(row.clone())),
-                pin: None,
-                drag: None,
-                refusal: Some(reason.clone()),
-            }),
-            _ => offer(&mut hits, Some(rank), row.entry()),
-        }
-    }
+    let mut after = Vec::new();
     for candidate in cells {
         let rank = query.rank(&ShelfTerms {
             label: &candidate.cell,
@@ -2268,9 +2353,9 @@ pub fn shelf_hits(
                 cell: candidate.cell.clone(),
                 view: candidate.view.clone(),
             };
-            offer(&mut hits, rank, entry);
+            offer(&mut after, rank, entry);
         } else if let Some(rank) = rank {
-            hits.push(ShelfHit {
+            after.push(ShelfHit {
                 rank,
                 glyph: ShelfGlyph::Icon(WorkbenchIcon::Models),
                 label: candidate.cell.clone(),
@@ -2284,7 +2369,8 @@ pub fn shelf_hits(
         }
     }
     hits.sort_by_key(|hit| hit.rank);
-    hits
+    after.sort_by_key(|hit| hit.rank);
+    (hits, after)
 }
 
 /// The answers to a standing query, best first, on the shelf's row contract.
@@ -2294,7 +2380,7 @@ pub fn shelf_hits(
 fn shelf_results(
     ui: &mut Ui,
     model: &mut Model,
-    hits: &[ShelfHit],
+    hits: &[&ShelfHit],
     symbols: Option<&SymbolLibrary>,
 ) -> Option<ShelfArm> {
     if hits.is_empty() {
@@ -2304,8 +2390,10 @@ fn shelf_results(
     shelf_section_header(ui, "Matches", Some(&hits.len().to_string()));
     let top = hits.iter().position(|hit| hit.refusal.is_none());
     let hover = Tokens::get(ui.ctx()).color.bg_hover;
-    let mut armed = None;
-    for (index, hit) in hits.iter().enumerate() {
+    // A search can answer with every part of a kit: only the rows in view
+    // are drawn.
+    virtual_rows(ui, "component-shelf-matches", hits.len(), |ui, index| {
+        let hit = hits[index];
         let placeable = hit.refusal.is_none();
         let response = ui
             .add_enabled_ui(placeable, |ui| {
@@ -2325,20 +2413,18 @@ fn shelf_results(
                 response
             })
             .inner;
+        let drawn = response.clone();
         if let Some(reason) = &hit.refusal {
             response.on_disabled_hover_text(reason.as_str());
-            continue;
+            return (drawn, None);
         }
         let response = built_in_hover(response, &hit.arm, symbols);
         if let Some(payload) = hit.drag.clone() {
             carry_to_canvas(&response, payload);
         }
-        if response.clicked() {
-            armed = Some(hit.arm.clone());
-        }
         if let Some(entry) = &hit.pin {
             shelf_pin_context_menu(&response, model, entry);
         }
-    }
-    armed
+        (drawn, response.clicked().then(|| hit.arm.clone()))
+    })
 }

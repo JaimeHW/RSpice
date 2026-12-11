@@ -3,7 +3,9 @@
 
 use super::*;
 
-use rspice_app_state::workbench::app_state::parts_index::{PartForm, PartRow, SourceKey};
+use std::sync::Arc;
+
+use rspice_app_state::workbench::app_state::parts_index::{Catalog, PartForm, PartRow, SourceKey};
 
 /// Complete one click on a library-part row.
 pub(super) fn apply_library_part_row(
@@ -73,8 +75,10 @@ pub enum LibraryPartAction {
 /// model files, so this section is the only door such a part has onto the
 /// canvas. The RSpice library's bare devices are the shelf's own rows.
 pub fn library_part_rows(model: &Model, filter: &str) -> Vec<LibraryPartRow> {
-    let index = model.parts_index();
-    let manager = &model.model_library_manager;
+    rows_of(&model.parts_index(), &model.model_library_manager, filter)
+}
+
+fn rows_of(index: &Catalog, manager: &ModelLibraryManager, filter: &str) -> Vec<LibraryPartRow> {
     index
         .parts
         .iter()
@@ -83,16 +87,96 @@ pub fn library_part_rows(model: &Model, filter: &str) -> Vec<LibraryPartRow> {
         .collect()
 }
 
+/// The shelf's library-part rows for one filter, and the rows as answers to
+/// it, kept until the parts index or the filter changes. A kit runs to tens
+/// of thousands of parts, and rebuilt on every frame the rows alone would
+/// cost more than the frame.
+pub(super) struct LibraryParts {
+    index: Arc<Catalog>,
+    filter: String,
+    pub(super) rows: Vec<LibraryPartRow>,
+    /// The rows as answers to the filter, best first; none while browsing.
+    pub(super) hits: Vec<ShelfHit>,
+}
+
+/// The shelf's library parts for `filter`, from the last frame's where
+/// nothing they read has changed.
+pub(super) fn shelf_library_parts(
+    ctx: &egui::Context,
+    model: &Model,
+    filter: &str,
+) -> Arc<LibraryParts> {
+    let id = egui::Id::new("workbench.design.component_shelf.library_parts");
+    let index = model.parts_index();
+    if let Some(held) = ctx.data(|data| data.get_temp::<Arc<LibraryParts>>(id))
+        && Arc::ptr_eq(&held.index, &index)
+        && held.filter == filter
+    {
+        return held;
+    }
+    let rows = rows_of(&index, &model.model_library_manager, filter);
+    let query = ShelfQuery::new(filter);
+    let hits = if query.is_empty() {
+        Vec::new()
+    } else {
+        library_part_hits(&query, &rows)
+    };
+    let made = Arc::new(LibraryParts {
+        index,
+        filter: filter.to_owned(),
+        rows,
+        hits,
+    });
+    ctx.data_mut(|data| data.insert_temp(id, Arc::clone(&made)));
+    made
+}
+
+/// The rows as answers to `query`, best first, in lookup order within a
+/// rank. Every row is one the query found, as the Models page finds it; the
+/// rank only orders it among the shelf's other rows.
+pub(super) fn library_part_hits(query: &ShelfQuery, rows: &[LibraryPartRow]) -> Vec<ShelfHit> {
+    let mut hits = rows
+        .iter()
+        .map(|row| {
+            let rank = library_part_rank(query, &row.part_id, &row.device, &row.source);
+            let arm = ShelfArm::Part(Box::new(row.clone()));
+            match &row.action {
+                // Still listed, so a search for it says why it cannot be
+                // placed instead of claiming it does not exist.
+                LibraryPartAction::Refused(reason) => ShelfHit {
+                    rank,
+                    glyph: ShelfGlyph::Icon(WorkbenchIcon::Models),
+                    label: row.part_id.clone(),
+                    meta: Some(row.meta.clone()),
+                    selected: false,
+                    arm,
+                    pin: None,
+                    drag: None,
+                    refusal: Some(reason.clone()),
+                },
+                LibraryPartAction::Arm(_) => ShelfHit {
+                    rank,
+                    glyph: ShelfGlyph::Icon(WorkbenchIcon::Models),
+                    label: row.part_id.clone(),
+                    meta: Some(row.meta.clone()),
+                    selected: false,
+                    drag: shelf_drag_payload(&arm),
+                    arm,
+                    pin: Some(row.entry()),
+                    refusal: None,
+                },
+            }
+        })
+        .collect::<Vec<_>>();
+    hits.sort_by_key(|hit| hit.rank);
+    hits
+}
+
 /// How one library part ranks against a query among the shelf's other rows.
 /// Its name and file are part numbers and its device class supplies the
 /// words; a part the query finds only in what it says of itself ranks after
 /// every row its name or words find.
-pub(super) fn library_part_rank(
-    query: &ShelfQuery,
-    part_id: &str,
-    device: &str,
-    source: &str,
-) -> MatchRank {
+fn library_part_rank(query: &ShelfQuery, part_id: &str, device: &str, source: &str) -> MatchRank {
     query
         .rank(&ShelfTerms {
             label: "",
@@ -161,47 +245,54 @@ pub(super) fn library_parts_section(
         return None;
     }
 
-    let mut requested = None;
-    for row in rows {
-        let placeable = !matches!(row.action, LibraryPartAction::Refused(_));
-        let offered = ui
-            .add_enabled_ui(placeable, |ui| {
-                let response = nav_row_indented_response(
-                    ui,
-                    WorkbenchIcon::Models,
-                    &row.part_id,
-                    false,
-                    Some(&row.meta),
-                    2,
-                );
-                match &row.action {
-                    // The row stays searchable and stays readable; only the
-                    // action is refused, and the refusal says why.
-                    LibraryPartAction::Refused(reason) => {
-                        response.on_disabled_hover_text(reason.as_str());
-                        None
+    // A kit runs to tens of thousands of parts: only the rows in view are
+    // drawn.
+    virtual_rows(
+        ui,
+        "component-shelf-library-part-rows",
+        rows.len(),
+        |ui, index| {
+            let row = &rows[index];
+            let placeable = !matches!(row.action, LibraryPartAction::Refused(_));
+            let (drawn, offered) = ui
+                .add_enabled_ui(placeable, |ui| {
+                    let response = nav_row_indented_response(
+                        ui,
+                        WorkbenchIcon::Models,
+                        &row.part_id,
+                        false,
+                        Some(&row.meta),
+                        2,
+                    );
+                    let drawn = response.clone();
+                    match &row.action {
+                        // The row stays searchable and stays readable; only the
+                        // action is refused, and the refusal says why.
+                        LibraryPartAction::Refused(reason) => {
+                            response.on_disabled_hover_text(reason.as_str());
+                            (drawn, None)
+                        }
+                        LibraryPartAction::Arm(placement) => {
+                            response
+                                .dnd_set_drag_payload(SchematicShelfDragPayload::part(placement));
+                            let offered = response.on_hover_text(format!(
+                                "Click to arm {} or drag it onto the sheet",
+                                row.part_id
+                            ));
+                            (drawn, Some(offered))
+                        }
                     }
-                    LibraryPartAction::Arm(placement) => {
-                        response.dnd_set_drag_payload(SchematicShelfDragPayload::part(placement));
-                        Some(response.on_hover_text(format!(
-                            "Click to arm {} or drag it onto the sheet",
-                            row.part_id
-                        )))
-                    }
-                }
-            })
-            .inner;
-        // A refused part has no placement to pin, so it carries no pin menu
-        // either: the rail must not fill with doors that lead nowhere.
-        let Some(response) = offered else {
-            continue;
-        };
-        if response.clicked() {
-            requested = Some(row.clone());
-        }
-        shelf_pin_context_menu(&response, model, &row.entry());
-    }
-    requested
+                })
+                .inner;
+            // A refused part has no placement to pin, so it carries no pin menu
+            // either: the rail must not fill with doors that lead nowhere.
+            let Some(response) = offered else {
+                return (drawn, None);
+            };
+            shelf_pin_context_menu(&response, model, &row.entry());
+            (drawn, response.clicked().then(|| row.clone()))
+        },
+    )
 }
 
 /// Arms the cursor with a definition the project already holds.
