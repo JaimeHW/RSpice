@@ -369,6 +369,18 @@ pub fn paint_trace_swatch(
     }
 }
 
+/// A legend swatch for a curve drawn as markers alone, with no line between
+/// them: one `marker` at the swatch's centre, on `background`.
+pub fn paint_marker_swatch(
+    painter: &egui::Painter,
+    rect: Rect,
+    color: Color32,
+    marker: TraceMarkerShape,
+    background: Color32,
+) {
+    paint_trace_marker(painter, rect.center(), marker, color, background);
+}
+
 /// How much of its colour a measured band's fill carries. Low enough that the
 /// grid and anything ruled across the band stay readable through it, dark
 /// enough that it reads as one filled range rather than as two unrelated

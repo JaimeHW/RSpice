@@ -1326,6 +1326,25 @@ fn curve_swatch(
     (swatch, response)
 }
 
+/// A legend entry's swatch for a curve drawn as markers alone: one
+/// `marker` in `color` on the row's ground. Pressed, it hides or shows the
+/// curve.
+fn marker_swatch(
+    ui: &mut Ui,
+    color: egui::Color32,
+    marker: rspice_ui_kit::plot::TraceMarkerShape,
+) -> (egui::Rect, egui::Response) {
+    let (swatch, response) = ui.allocate_exact_size(LEGEND_SWATCH, egui::Sense::click());
+    rspice_ui_kit::plot::paint_marker_swatch(
+        ui.painter(),
+        swatch,
+        color,
+        marker,
+        Tokens::get(ui.ctx()).color.bg_panel,
+    );
+    (swatch, response)
+}
+
 /// A curve a legend row names that no run's strip holds, such as one a
 /// model's bench draws: its name, its ink and how it is drawn, so its swatch
 /// is the curve.
@@ -1339,6 +1358,9 @@ pub struct LegendCurve<'a> {
     /// Whether the plot draws it. A hidden curve keeps its entry, dimmed,
     /// where the reader shows it again.
     pub visible: bool,
+    /// Whether the plot draws it as its markers alone, with no line between
+    /// them: its swatch is then one marker.
+    pub markers_only: bool,
 }
 
 /// How much of its ink a hidden curve's swatch keeps.
@@ -1477,7 +1499,10 @@ fn curve_entry(ui: &mut Ui, curve: &LegendCurve<'_>) -> bool {
     } else {
         curve.color.gamma_multiply(HIDDEN_INK)
     };
-    let (swatch, toggle) = curve_swatch(ui, ink, curve.look);
+    let (swatch, toggle) = match curve.look.marker {
+        Some(marker) if curve.markers_only => marker_swatch(ui, ink, marker),
+        _ => curve_swatch(ui, ink, curve.look),
+    };
     toggle.widget_info(|| {
         egui::WidgetInfo::selected(
             egui::WidgetType::Button,

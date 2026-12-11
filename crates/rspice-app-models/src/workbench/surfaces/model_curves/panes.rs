@@ -259,6 +259,7 @@ fn show_pane(
             // A family's members stand closer together than the families.
             member: at > 0 && drawn[at - 1].curve.label.series == this.curve.label.series,
             visible: !hidden.contains(&this.label),
+            markers_only: false,
         })
         .collect::<Vec<_>>();
     entries.extend(
@@ -274,6 +275,8 @@ fn show_pane(
                 },
                 member: false,
                 visible: true,
+                // The datasheet's points are drawn as rings alone.
+                markers_only: true,
             }),
     );
     if let Some(pressed) = curve_legend_row(ui, place.tag, &entries)

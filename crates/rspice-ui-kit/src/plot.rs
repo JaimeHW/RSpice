@@ -53,7 +53,9 @@ pub use render::{
     plot_rect, request_one_axis_zoom, set_interaction_mode, show, square_outer_rect,
     y_label_column, y_tick_font,
 };
-pub use render::{TraceLook, TraceMarkerShape, paint_min_max_band, paint_trace_swatch};
+pub use render::{
+    TraceLook, TraceMarkerShape, paint_marker_swatch, paint_min_max_band, paint_trace_swatch,
+};
 pub use scale::{LabelColumn, MAX_AXIS_TICKS, XScale, anchor_label, even_labels, linear_ticks};
 pub use spec::{
     Axis, Band, CursorTabs, Curves, DrawMode, FIT_HEADROOM, LimitLine, Marker, MarkerShape,
