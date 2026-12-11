@@ -19,7 +19,7 @@
 //! ```
 //! This computes noise at output node referenced to input source Vin.
 
-pub use crate::constants::NoisePhysicalConstants;
+pub use crate::constants::PhysicalConstants;
 pub(crate) mod correlated;
 use crate::constants::{K_BOLTZMANN, Q_ELECTRON};
 use crate::{Complex64, Value};
@@ -316,7 +316,7 @@ pub struct CorrelatedNoisePair {
     /// Thermal-noise temperature offset in kelvin.
     pub temperature_offset: Value,
     /// Physical constants selected by the simulator compatibility policy.
-    pub physical_constants: NoisePhysicalConstants,
+    pub physical_constants: PhysicalConstants,
     model: CorrelatedNoisePairModel,
 }
 
@@ -350,7 +350,7 @@ impl CorrelatedNoisePair {
             first,
             second,
             temperature_offset: 0.0,
-            physical_constants: NoisePhysicalConstants::MODERN,
+            physical_constants: PhysicalConstants::CODATA_2018,
             model: CorrelatedNoisePairModel::Bsim4Tnoi2 {
                 gamma_gd0,
                 ctnoi,
@@ -361,7 +361,7 @@ impl CorrelatedNoisePair {
     }
 
     /// Select the physical constants used to evaluate this source.
-    pub fn with_physical_constants(mut self, constants: NoisePhysicalConstants) -> Self {
+    pub fn with_physical_constants(mut self, constants: PhysicalConstants) -> Self {
         self.physical_constants = constants;
         self
     }
@@ -617,7 +617,7 @@ pub struct NoiseSource {
     /// this per-instance offset (nevalsrc.c THERMNOISE).
     pub temperature_offset: Value,
     /// Physical constants selected by the simulator compatibility policy.
-    pub physical_constants: NoisePhysicalConstants,
+    pub physical_constants: PhysicalConstants,
     /// Tabulated PSD for [`NoiseSourceType::Table`]: sorted (f, p) points
     /// and the log-log interpolation flag, scaled by `parameter`
     pub table: Option<NoiseTable>,
@@ -722,7 +722,7 @@ impl NoiseSource {
 
     /// Select the physical constants used to evaluate primitive thermal and
     /// shot noise. Explicit PSD sources are unaffected.
-    pub fn with_physical_constants(mut self, constants: NoisePhysicalConstants) -> Self {
+    pub fn with_physical_constants(mut self, constants: PhysicalConstants) -> Self {
         self.physical_constants = constants;
         self
     }
@@ -746,7 +746,7 @@ impl NoiseSource {
             current: 0.0,
             corner_freq: 1.0,
             temperature_offset: 0.0,
-            physical_constants: NoisePhysicalConstants::MODERN,
+            physical_constants: PhysicalConstants::CODATA_2018,
             table: None,
             bsim4_flicker: None,
             bsim3_flicker: None,
@@ -768,7 +768,7 @@ impl NoiseSource {
             current: 0.0,
             corner_freq: 1.0,
             temperature_offset: 0.0,
-            physical_constants: NoisePhysicalConstants::MODERN,
+            physical_constants: PhysicalConstants::CODATA_2018,
             table: None,
             bsim4_flicker: None,
             bsim3_flicker: None,
@@ -810,7 +810,7 @@ impl NoiseSource {
             current,
             corner_freq: 1.0,
             temperature_offset: 0.0,
-            physical_constants: NoisePhysicalConstants::MODERN,
+            physical_constants: PhysicalConstants::CODATA_2018,
             table: None,
             bsim4_flicker: None,
             bsim3_flicker: None,
@@ -833,7 +833,7 @@ impl NoiseSource {
             current: 0.0,
             corner_freq: 1.0,
             temperature_offset: 0.0,
-            physical_constants: NoisePhysicalConstants::MODERN,
+            physical_constants: PhysicalConstants::CODATA_2018,
             table: None,
             bsim4_flicker: None,
             bsim3_flicker: None,
@@ -889,7 +889,7 @@ impl NoiseSource {
             current: 0.0,
             corner_freq: 1.0,
             temperature_offset: 0.0,
-            physical_constants: NoisePhysicalConstants::MODERN,
+            physical_constants: PhysicalConstants::CODATA_2018,
             table: Some(std::sync::Arc::new((points, log_interp))),
             bsim4_flicker: None,
             bsim3_flicker: None,
@@ -916,7 +916,7 @@ impl NoiseSource {
             current: model.cd,
             corner_freq: 1.0,
             temperature_offset: 0.0,
-            physical_constants: NoisePhysicalConstants::MODERN,
+            physical_constants: PhysicalConstants::CODATA_2018,
             table: None,
             bsim4_flicker: Some(std::sync::Arc::new(model)),
             bsim3_flicker: None,
@@ -943,7 +943,7 @@ impl NoiseSource {
             current: model.cd,
             corner_freq: 1.0,
             temperature_offset: 0.0,
-            physical_constants: NoisePhysicalConstants::MODERN,
+            physical_constants: PhysicalConstants::CODATA_2018,
             table: None,
             bsim4_flicker: None,
             bsim3_flicker: Some(std::sync::Arc::new(model)),
@@ -977,7 +977,7 @@ impl NoiseSource {
             current,
             corner_freq,
             temperature_offset: 0.0,
-            physical_constants: NoisePhysicalConstants::MODERN,
+            physical_constants: PhysicalConstants::CODATA_2018,
             table: None,
             bsim4_flicker: None,
             bsim3_flicker: None,

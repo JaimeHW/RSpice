@@ -578,9 +578,7 @@ fn qpnoise_stream_propagates_consumer_errors_and_preflights_combined_workspaces(
 
 #[test]
 fn qpnoise_compact_sources_follow_independent_phases_temperature_and_ground() {
-    use crate::analysis::{
-        noise::NoisePhysicalConstants, quasi_periodic::QuasiPeriodicNoiseSpectrum,
-    };
+    use crate::analysis::{noise::PhysicalConstants, quasi_periodic::QuasiPeriodicNoiseSpectrum};
     let grid = grid(1);
     let mut solver = HbSolver::new(HbConfig::new(17.0).with_harmonics(1), 2);
     solver.add_named_nonlinear_device_with_noise_temperature_offset(
@@ -598,7 +596,7 @@ fn qpnoise_compact_sources_follow_independent_phases_temperature_and_ground() {
     orbit[2][grid.dc_index()] = Complex64::new(1e6, 0.0); // ground must not read this branch
     cosine(&grid, &mut orbit[1], &[1, 0], 0.2, 0.0);
     cosine(&grid, &mut orbit[1], &[0, 1], 0.08, 0.0);
-    let constants = NoisePhysicalConstants::XYCE_7_10;
+    let constants = PhysicalConstants::XYCE_7_10;
     let sources = solver
         .quasi_periodic_device_noise_sources_with_abort(
             grid.clone(),

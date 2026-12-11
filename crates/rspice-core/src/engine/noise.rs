@@ -497,21 +497,11 @@ impl Engine {
         correlated_sources: &mut [CorrelatedNoisePair],
         dialect: crate::engine::SpiceDialect,
     ) {
-        let constants = match dialect {
-            crate::engine::SpiceDialect::Xyce => {
-                crate::analysis::noise::NoisePhysicalConstants::XYCE_7_10
-            }
-            crate::engine::SpiceDialect::Ngspice => {
-                crate::analysis::noise::NoisePhysicalConstants::NGSPICE_46
-            }
-            crate::engine::SpiceDialect::BestAvailable => {
-                crate::analysis::noise::NoisePhysicalConstants::MODERN
-            }
-        };
+        let constants = crate::analysis::noise::PhysicalConstants::for_dialect(dialect);
         for source in sources {
             // Compact models may embed their own constants. Apply the
             // dialect default only to sources that use the generic default.
-            if source.physical_constants == crate::analysis::noise::NoisePhysicalConstants::MODERN {
+            if source.physical_constants == crate::analysis::noise::PhysicalConstants::CODATA_2018 {
                 source.physical_constants = constants;
             }
         }
@@ -4786,7 +4776,7 @@ R2 out 0 1k
             crate::analysis::NoiseSource::shot("Q1:IB".to_string(), 1, 0, current),
             crate::analysis::NoiseSource::thermal("R1".to_string(), 1, 0, resistance),
             crate::analysis::NoiseSource::shot("Q2:IBE".to_string(), 1, 0, current)
-                .with_physical_constants(crate::analysis::noise::NoisePhysicalConstants::VBIC_1_3),
+                .with_physical_constants(crate::analysis::noise::PhysicalConstants::VBIC_1_3),
         ];
         let modern_shot = sources[0].spectral_density(1.0, temperature);
         assert_eq!(modern_shot, 2.0 * crate::constants::Q_ELECTRON * current);
@@ -4798,11 +4788,12 @@ R2 out 0 1k
         );
         assert_eq!(
             sources[0].spectral_density(1.0, temperature),
-            2.0 * crate::constants::XYCE_Q_ELECTRON * current
+            2.0 * crate::constants::PhysicalConstants::XYCE_7_10.electron_charge * current
         );
         assert_eq!(
             sources[1].spectral_density(1.0, temperature),
-            4.0 * crate::constants::XYCE_K_BOLTZMANN * temperature / resistance
+            4.0 * crate::constants::PhysicalConstants::XYCE_7_10.boltzmann * temperature
+                / resistance
         );
         assert_eq!(
             sources[2].spectral_density(1.0, temperature),
@@ -7102,7 +7093,10 @@ R2 OUT 0 1k
                     // output-PSD ratio cancels the circuit transfer impedance.
                     // The ngspice dialect gives the resistor ngspice's Boltzmann.
                     let actual = flicker / resistor
-                        * (4.0 * crate::constants::NGSPICE_K_BOLTZMANN * 300.15 / 1000.0);
+                        * (4.0
+                            * crate::constants::PhysicalConstants::NGSPICE_46.boltzmann
+                            * 300.15
+                            / 1000.0);
                     let cox = 3.453e-13 / (0.03 * 1e-4);
                     let expected =
                         kf * current.powf(1.3) / (result.frequency * 0.5e-6 * 1e-6 * cox * cox);

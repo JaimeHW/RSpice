@@ -178,7 +178,10 @@ impl Jfet {
         &self,
         temperature: Value,
     ) -> XyceJfet1TemperatureTerms {
-        use crate::constants::{TEMP_REFERENCE, XYCE_K_BOLTZMANN, XYCE_Q_ELECTRON};
+        use crate::constants::{PhysicalConstants, TEMP_REFERENCE};
+
+        const XYCE_K_BOLTZMANN: Value = PhysicalConstants::XYCE_7_10.boltzmann;
+        const XYCE_Q_ELECTRON: Value = PhysicalConstants::XYCE_7_10.electron_charge;
 
         const SILICON_BANDGAP_REFERENCE: Value = 1.115_087_7;
         const SILICON_BANDGAP_ZERO_KELVIN: Value = 1.16;
@@ -1540,8 +1543,8 @@ mod xyce_jfet1_tests {
         let cold_device =
             temperature_oracle_device().with_instance_params(&[("TEMP".to_string(), -40.0)]);
         let cold_terms = cold_device.xyce_jfet1_temperature_terms(298.15);
-        let expected_vt =
-            233.15 * crate::constants::XYCE_K_BOLTZMANN / crate::constants::XYCE_Q_ELECTRON;
+        let expected_vt = 233.15 * crate::constants::PhysicalConstants::XYCE_7_10.boltzmann
+            / crate::constants::PhysicalConstants::XYCE_7_10.electron_charge;
         assert_close(
             cold_terms.thermal_voltage,
             expected_vt,

@@ -55,7 +55,7 @@ const T: Value = crate::constants::TEMP_REFERENCE;
 
 /// Boltzmann's constant as the native dialect's noise physics uses it.
 fn boltzmann() -> Value {
-    crate::analysis::noise::NoisePhysicalConstants::MODERN.boltzmann
+    crate::analysis::noise::PhysicalConstants::CODATA_2018.boltzmann
 }
 
 fn engine() -> Engine {
@@ -919,7 +919,7 @@ fn a_force_accepted_point_refreshes_the_injected_densities() {
         })
         .expect("the diode exports shot noise");
     let thermal_voltage = crate::constants::K_BOLTZMANN * T / crate::constants::Q_ELECTRON;
-    let charge = crate::analysis::noise::NoisePhysicalConstants::MODERN.electron_charge;
+    let charge = crate::analysis::noise::PhysicalConstants::CODATA_2018.electron_charge;
     for &index in &quality.force_accepted_indices {
         let time = result.time[index];
         let refresh = refreshes

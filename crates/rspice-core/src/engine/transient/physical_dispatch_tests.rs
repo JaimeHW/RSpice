@@ -465,7 +465,8 @@ fn physical_dispatch_gp_terminal_impulses_match_independent_linear_junction_char
             0.3 * polarity,
         );
         let (baseline, checkpoints) = run_with_checkpoint(&text, 2e-9, 0.13e-9, None, &[1e-9]);
-        let vt = crate::constants::XYCE_K_BOLTZMANN * 300.15 / crate::constants::XYCE_Q_ELECTRON;
+        let vt = crate::constants::PhysicalConstants::XYCE_7_10.boltzmann * 300.15
+            / crate::constants::PhysicalConstants::XYCE_7_10.electron_charge;
         let qbe = polarity * (1e-13 + 1e-21 * ((0.3 / vt).exp() - (0.2 / vt).exp()));
         let qbc = polarity * 2e-13;
         // Xyce's level-1 BJT joins the substrate junction to the intrinsic
@@ -571,7 +572,8 @@ fn physical_dispatch_gp_base_resistance_routes_only_external_bc_charge_to_the_le
 
 #[test]
 fn physical_dispatch_gp_startup_impulse_uses_selected_initial_charge() {
-    let vt = crate::constants::XYCE_K_BOLTZMANN * 300.15 / crate::constants::XYCE_Q_ELECTRON;
+    let vt = crate::constants::PhysicalConstants::XYCE_7_10.boltzmann * 300.15
+        / crate::constants::PhysicalConstants::XYCE_7_10.electron_charge;
     let qbe = 3e-13 + 1e-21 * ((0.3 / vt).exp() - 1.0);
     for mode in ["", "UIC"] {
         let text = format!(
@@ -728,7 +730,8 @@ fn physical_dispatch_collector_matches_analytic_delayed_exponential() {
         .iter()
         .position(|name| name.eq_ignore_ascii_case("Vc"))
         .unwrap();
-    let vt = crate::constants::XYCE_K_BOLTZMANN * 300.15 / crate::constants::XYCE_Q_ELECTRON;
+    let vt = crate::constants::PhysicalConstants::XYCE_7_10.boltzmann * 300.15
+        / crate::constants::PhysicalConstants::XYCE_7_10.electron_charge;
     let delay = 0.25e-9 * (90.0 * std::f64::consts::PI / 180.0);
     let current = |time: Value| {
         let base = 0.7 + 1e-6 * (std::f64::consts::TAU * 1e9 * time.max(0.0)).sin();

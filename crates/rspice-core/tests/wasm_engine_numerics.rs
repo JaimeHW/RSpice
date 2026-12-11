@@ -1938,7 +1938,7 @@ fn legacy_bsim_flicker_law_in_wasm() {
                     // LEVEL=5 runs in the ngspice dialect, which gives the
                     // resistor ngspice's Boltzmann.
                     let boltzmann = if level == 5 {
-                        rspice_core::constants::NGSPICE_K_BOLTZMANN
+                        rspice_core::constants::PhysicalConstants::NGSPICE_46.boltzmann
                     } else {
                         1.380649e-23
                     };

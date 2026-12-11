@@ -17,9 +17,9 @@ const VBIC13_TEST_VBE: f64 = -2.4;
 
 fn gp_thermal_voltage(dialect: SpiceDialect, temperature: f64) -> f64 {
     let constants = match dialect {
-        SpiceDialect::Ngspice => rspice_core::constants::NoisePhysicalConstants::NGSPICE_46,
-        SpiceDialect::Xyce => rspice_core::constants::NoisePhysicalConstants::XYCE_7_10,
-        _ => rspice_core::constants::NoisePhysicalConstants::MODERN,
+        SpiceDialect::Ngspice => rspice_core::constants::PhysicalConstants::NGSPICE_46,
+        SpiceDialect::Xyce => rspice_core::constants::PhysicalConstants::XYCE_7_10,
+        _ => rspice_core::constants::PhysicalConstants::CODATA_2018,
     };
     constants.boltzmann * temperature / constants.electron_charge
 }

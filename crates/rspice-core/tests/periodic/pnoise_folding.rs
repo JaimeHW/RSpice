@@ -149,7 +149,10 @@ fn pnoise_rshunt_is_one_physical_source_per_electrical_node_and_uses_dialect_con
     for (dialect, boltzmann) in [
         (SpiceDialect::BestAvailable, 1.380649e-23),
         (SpiceDialect::Ngspice, 1.38064852e-23),
-        (SpiceDialect::Xyce, rspice_core::constants::XYCE_K_BOLTZMANN),
+        (
+            SpiceDialect::Xyce,
+            rspice_core::constants::PhysicalConstants::XYCE_7_10.boltzmann,
+        ),
     ] {
         let result = Engine::new(SimulationConfig::default().with_spice_dialect(dialect))
             .run_pnoise(&netlist, 1.0e6, &[0.0], "out", None, None, 0)

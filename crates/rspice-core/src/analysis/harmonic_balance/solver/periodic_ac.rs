@@ -2266,7 +2266,7 @@ impl HbSolver {
         &mut self,
         state: &HbSolverState,
         temperature: Value,
-        physical_constants: crate::analysis::noise::NoisePhysicalConstants,
+        physical_constants: crate::analysis::noise::PhysicalConstants,
     ) -> Result<Vec<PeriodicNoiseSource>, HbError> {
         let k_b = physical_constants.boltzmann;
         let q_e = physical_constants.electron_charge;
@@ -2853,7 +2853,7 @@ mod matrix_free_tests {
                 .find(|source| source.name.contains("channel thermal"))
                 .expect("the MOS source stays aligned after an earlier diode")
         };
-        let constants = crate::analysis::noise::NoisePhysicalConstants::MODERN;
+        let constants = crate::analysis::noise::PhysicalConstants::CODATA_2018;
         let offset = channel_source(
             offset_solver
                 .device_noise_sources(&state, 300.15, constants)
@@ -2936,7 +2936,7 @@ mod matrix_free_tests {
 
     #[test]
     fn nonlinear_noise_catalog_retains_authored_junction_sources_and_omits_exact_zero() {
-        let constants = crate::analysis::noise::NoisePhysicalConstants::MODERN;
+        let constants = crate::analysis::noise::PhysicalConstants::CODATA_2018;
         let config = HbConfig::new(1.0e6).with_harmonics(1);
         let mut solver = HbSolver::new(config.clone(), 4);
         let vt = 0.02585;
@@ -2977,7 +2977,7 @@ mod matrix_free_tests {
             .device_noise_sources(
                 &state,
                 300.15,
-                crate::analysis::noise::NoisePhysicalConstants::XYCE_7_10,
+                crate::analysis::noise::PhysicalConstants::XYCE_7_10,
             )
             .expect("the dialect-specific charge constant remains accepted");
         let xyce_source = xyce_sources
@@ -2985,7 +2985,7 @@ mod matrix_free_tests {
             .find(|source| source.name == "Mauthored source-bulk shot")
             .expect("the Xyce source-bulk contributor remains present");
         let xyce_expected = 2.0
-            * crate::analysis::noise::NoisePhysicalConstants::XYCE_7_10.electron_charge
+            * crate::analysis::noise::PhysicalConstants::XYCE_7_10.electron_charge
             * source_is
             * expected_current_factor;
         let xyce_actual = physical_density(xyce_source);
@@ -3046,7 +3046,7 @@ mod matrix_free_tests {
             .device_noise_sources(
                 &HbSolverState::new(2, 1),
                 300.15,
-                crate::analysis::noise::NoisePhysicalConstants::MODERN,
+                crate::analysis::noise::PhysicalConstants::CODATA_2018,
             )
             .expect_err("misaligned contributor identity must fail before sampling");
         assert!(error.to_string().contains("metadata is misaligned"));

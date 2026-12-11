@@ -409,8 +409,8 @@ mod tests {
         // seventh-digit difference from the SI pair into one part in 1e5 of
         // gm, five times this test's tolerance. The device's own value is
         // asserted below rather than assumed.
-        let vt =
-            crate::constants::NGSPICE_K_BOLTZMANN * 300.15 / crate::constants::NGSPICE_Q_ELECTRON;
+        let vt = crate::constants::PhysicalConstants::NGSPICE_46.boltzmann * 300.15
+            / crate::constants::PhysicalConstants::NGSPICE_46.electron_charge;
         let current = 1e-16 * (0.7 / vt).exp_m1();
         let gm = (current + 1e-16) / vt;
         for phase in [0.0_f64, 21.0, 90.0] {

@@ -2317,22 +2317,17 @@ impl Bjt {
         // Best-available mode uses current SI constants. The distinction is observable
         // in exponential junction models and is therefore part of dialect
         // compatibility rather than a unit-conversion approximation.
-        let (k_boltzmann, q_electron) = if self.charge_model == BjtChargeModel::Vbic {
-            (1.380662e-23, 1.602189e-19)
+        use crate::constants::PhysicalConstants;
+        let constants = if self.charge_model == BjtChargeModel::Vbic {
+            PhysicalConstants::VBIC_1_3
         } else if self.xyce_compatibility {
-            (
-                crate::constants::XYCE_K_BOLTZMANN,
-                crate::constants::XYCE_Q_ELECTRON,
-            )
+            PhysicalConstants::XYCE_7_10
         } else if self.ngspice_compatibility {
-            (
-                crate::constants::NGSPICE_K_BOLTZMANN,
-                crate::constants::NGSPICE_Q_ELECTRON,
-            )
+            PhysicalConstants::NGSPICE_46
         } else {
-            (crate::constants::K_BOLTZMANN, crate::constants::Q_ELECTRON)
+            PhysicalConstants::CODATA_2018
         };
-        k_boltzmann * temp_k.max(1.0) / q_electron
+        constants.boltzmann * temp_k.max(1.0) / constants.electron_charge
     }
 
     #[inline]

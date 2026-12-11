@@ -245,7 +245,7 @@ fn the_mosfet_and_bipolar_mechanisms_are_the_model_s_own() {
 
 #[test]
 fn classic_mos_signed_noise_reaches_output_and_port_analyses() {
-    use rspice_core::analysis::{NoiseContributionProbe, noise::NoisePhysicalConstants};
+    use rspice_core::analysis::{NoiseContributionProbe, noise::PhysicalConstants};
     use rspice_core::engine::SpiceDialect;
     for dialect in [
         SpiceDialect::BestAvailable,
@@ -253,9 +253,9 @@ fn classic_mos_signed_noise_reaches_output_and_port_analyses() {
         SpiceDialect::Xyce,
     ] {
         let constants = match dialect {
-            SpiceDialect::Xyce => NoisePhysicalConstants::XYCE_7_10,
-            SpiceDialect::Ngspice => NoisePhysicalConstants::NGSPICE_46,
-            _ => NoisePhysicalConstants::MODERN,
+            SpiceDialect::Xyce => PhysicalConstants::XYCE_7_10,
+            SpiceDialect::Ngspice => PhysicalConstants::NGSPICE_46,
+            _ => PhysicalConstants::CODATA_2018,
         };
         let engine = Engine::new(SimulationConfig::default().with_spice_dialect(dialect));
         for (kind, p) in [("NMOS", 1.0), ("PMOS", -1.0)] {
@@ -397,7 +397,7 @@ fn extreme_mos_flicker_power_reaches_output_and_port_analyses() {
 
 #[test]
 fn mos1_nlev3_channel_noise_matches_charge_in_triode_and_saturation() {
-    use rspice_core::analysis::noise::NoisePhysicalConstants;
+    use rspice_core::analysis::noise::PhysicalConstants;
     use rspice_core::engine::SpiceDialect;
     for dialect in [
         SpiceDialect::BestAvailable,
@@ -409,9 +409,9 @@ fn mos1_nlev3_channel_noise_matches_charge_in_triode_and_saturation() {
         config.convergence_config.junction_gmin_target = 0.0;
         let engine = Engine::new(config);
         let kb = match dialect {
-            SpiceDialect::Xyce => NoisePhysicalConstants::XYCE_7_10.boltzmann,
-            SpiceDialect::Ngspice => NoisePhysicalConstants::NGSPICE_46.boltzmann,
-            _ => NoisePhysicalConstants::MODERN.boltzmann,
+            SpiceDialect::Xyce => PhysicalConstants::XYCE_7_10.boltzmann,
+            SpiceDialect::Ngspice => PhysicalConstants::NGSPICE_46.boltzmann,
+            _ => PhysicalConstants::CODATA_2018.boltzmann,
         };
         for (kind, p) in [("NMOS", 1.0), ("PMOS", -1.0)] {
             for inverse in [false, true] {

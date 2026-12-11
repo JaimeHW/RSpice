@@ -152,83 +152,100 @@ pub const SOURCE_MAX_STEPS: usize = 20;
 /// every junction by ~0.3mV and skewing regenerative switching thresholds.
 pub const TEMP_REFERENCE: Value = 300.15;
 
-/// Boltzmann constant (J/K)
+/// Boltzmann constant (J/K): the exact SI value, CODATA 2018.
 pub const K_BOLTZMANN: Value = 1.380649e-23;
 
-/// Elementary charge (C)
+/// Elementary charge (C): the exact SI value, CODATA 2018.
 pub const Q_ELECTRON: Value = 1.602176634e-19;
 
 /// Thermal voltage at reference temperature (kT/q)
 pub const VT_REFERENCE: Value = TEMP_REFERENCE * THERMAL_VOLTAGE_PER_K;
 
-/// Boltzmann constant as Xyce 7.10 rounds it (J/K).
+/// Boltzmann's constant and the elementary charge as one simulator carries
+/// them, and the thermal voltage per kelvin they make.
 ///
-/// Xyce's device package still carries the SPICE3 values from
-/// `N_DEV_Const.h`. The difference from the CODATA pair above is fifth-digit,
-/// but it is exponentiated by every junction model, so a deck run in Xyce
-/// compatibility mode must use these or it will not reproduce Xyce's numbers.
-/// Which pair applies is a dialect decision, not a precision one.
-pub const XYCE_K_BOLTZMANN: Value = 1.3806226e-23;
-
-/// Elementary charge as Xyce 7.10 rounds it (C). See [`XYCE_K_BOLTZMANN`].
-pub const XYCE_Q_ELECTRON: Value = 1.6021918e-19;
-
-/// Boltzmann constant as ngspice 46's `const.h` carries it (J/K).
+/// Every simulator froze its own pair. Each one's was measured from the
+/// forward drop of a diode (IS=1e-14, N=1) at 1 mA with TNOM equal to TEMP at
+/// −40, 27 and 127 °C, which gives k/q and confirms 273.15, and from the
+/// thermal noise of a 1 kΩ resistor, which gives k:
 ///
-/// ngspice froze the CODATA 2014 pair, which its native Gummel-Poon
-/// temperature equations and `nevalsrc.c` both read. The difference from the
-/// exact SI pair above is seventh-digit in `kT/q`, and every junction
-/// exponentiates it: at 0.7 V it moves a transconductance by one part in
-/// 1e5. Which pair applies is a dialect decision, so it is named once here
-/// and read by every equation that must reproduce ngspice's numbers.
-#[doc(hidden)]
-pub const NGSPICE_K_BOLTZMANN: Value = 1.38064852e-23;
-
-/// Elementary charge as ngspice 46's `const.h` carries it (C). See
-/// [`NGSPICE_K_BOLTZMANN`].
-#[doc(hidden)]
-pub const NGSPICE_Q_ELECTRON: Value = 1.6021766208e-19;
-
-/// Physical constants used while evaluating primitive noise sources.
+/// | simulator      | k/q (V/K)        | k (J/K)        | pair        |
+/// |----------------|------------------|----------------|-------------|
+/// | QSPICE         | 8.6173332619e-5  | 1.380649e-23   | CODATA 2018 |
+/// | LTspice 26.1.1 | 8.6173423010e-5  | 1.3806503e-23  | CODATA 1998 |
+/// | ngspice-46     | 8.6173303370e-5  | 1.38064852e-23 | CODATA 2014 |
+/// | Xyce 7.10      | 8.6170869178e-5  | 1.3806226e-23  | SPICE3      |
 ///
-/// Compatibility simulators historically embedded rounded constants in their
-/// device support libraries. Keeping the pair on each source lets one circuit
-/// reproduce that simulator's published behavior without changing the modern
-/// constants used by native RSpice analyses.
+/// The pairs part in the fifth digit of kT/q and every junction
+/// exponentiates it: a diode's 0.655 V drop at 27 °C moves by 0.2 µV between
+/// QSPICE and ngspice and by 19 µV between QSPICE and Xyce. Which pair a
+/// device reads is therefore a dialect decision, made once by
+/// [`PhysicalConstants::for_dialect`]. A compact model that defines its own
+/// constants (BSIM's `KboQ`, VBIC's pair, a Verilog-A `constants.vams`) keeps
+/// them in every dialect, as every simulator that runs it does.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct NoisePhysicalConstants {
+pub struct PhysicalConstants {
+    /// Boltzmann's constant (J/K).
     pub boltzmann: Value,
+    /// The elementary charge (C).
     pub electron_charge: Value,
+    /// k/q (V/K).
+    pub thermal_voltage_per_kelvin: Value,
 }
 
-impl NoisePhysicalConstants {
-    pub const MODERN: Self = Self {
+impl PhysicalConstants {
+    /// The exact SI pair, CODATA 2018, as QSPICE carries it. Its k/q is the
+    /// ratio rounded once, [`THERMAL_VOLTAGE_PER_K`], the value `$vt` reads.
+    pub const CODATA_2018: Self = Self {
         boltzmann: K_BOLTZMANN,
         electron_charge: Q_ELECTRON,
+        thermal_voltage_per_kelvin: THERMAL_VOLTAGE_PER_K,
     };
 
-    /// Constants used by ngspice 46's const.h and nevalsrc.c.
-    pub const NGSPICE_46: Self = Self {
-        boltzmann: NGSPICE_K_BOLTZMANN,
-        electron_charge: NGSPICE_Q_ELECTRON,
-    };
+    /// The CODATA 2014 pair of ngspice-46's `const.h` (`CONSTboltz`,
+    /// `CHARGE`), which its device temperature equations and `nevalsrc.c`
+    /// read.
+    pub const NGSPICE_46: Self = Self::pair(1.38064852e-23, 1.6021766208e-19);
 
-    pub const XYCE_7_10: Self = Self {
-        boltzmann: XYCE_K_BOLTZMANN,
-        electron_charge: XYCE_Q_ELECTRON,
-    };
+    /// The SPICE3 pair of Xyce 7.10's `N_DEV_Const.h` (`CONSTboltz`,
+    /// `CONSTQ`).
+    pub const XYCE_7_10: Self = Self::pair(1.3806226e-23, 1.6021918e-19);
 
-    /// Constants embedded in vbic_1p3.va, distinct from Xyce's device library.
+    /// The pair `vbic_1p3.va` defines for itself, which ngspice's
+    /// `vbictemp.c` and Xyce's generated VBIC 1.3 read alike.
     #[doc(hidden)]
-    pub const VBIC_1_3: Self = Self {
-        boltzmann: 1.380662e-23,
-        electron_charge: 1.602189e-19,
-    };
+    pub const VBIC_1_3: Self = Self::pair(1.380662e-23, 1.602189e-19);
+
+    const fn pair(boltzmann: Value, electron_charge: Value) -> Self {
+        Self {
+            boltzmann,
+            electron_charge,
+            thermal_voltage_per_kelvin: boltzmann / electron_charge,
+        }
+    }
+
+    /// The pair a device reads under `dialect`: QSPICE's for the
+    /// best-available dialect, ngspice's and Xyce's for theirs.
+    #[must_use]
+    pub const fn for_dialect(dialect: crate::config::SpiceDialect) -> Self {
+        match dialect {
+            crate::config::SpiceDialect::BestAvailable => Self::CODATA_2018,
+            crate::config::SpiceDialect::Ngspice => Self::NGSPICE_46,
+            crate::config::SpiceDialect::Xyce => Self::XYCE_7_10,
+        }
+    }
+
+    /// The thermal voltage kT/q at `kelvin`.
+    #[inline]
+    #[must_use]
+    pub fn thermal_voltage(self, kelvin: Value) -> Value {
+        kelvin * self.thermal_voltage_per_kelvin
+    }
 }
 
-impl Default for NoisePhysicalConstants {
+impl Default for PhysicalConstants {
     fn default() -> Self {
-        Self::MODERN
+        Self::CODATA_2018
     }
 }
 
@@ -274,4 +291,41 @@ pub const EPSILON: Value = 1e-30;
 #[inline]
 pub fn thermal_voltage(temp_kelvin: Value) -> Value {
     temp_kelvin * THERMAL_VOLTAGE_PER_K
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::SpiceDialect;
+
+    /// Each dialect reads its oracle's pair, and each pair's k/q is the one
+    /// that oracle's diode drop gives (IS=1e-14, N=1, 1 mA, TNOM=TEMP at
+    /// -40, 27 and 127 C), to the ten digits the drop resolves.
+    #[test]
+    fn each_dialect_reads_the_pair_its_oracle_measures() {
+        assert_eq!(
+            PhysicalConstants::for_dialect(SpiceDialect::BestAvailable),
+            PhysicalConstants::CODATA_2018
+        );
+        assert_eq!(
+            PhysicalConstants::for_dialect(SpiceDialect::Ngspice),
+            PhysicalConstants::NGSPICE_46
+        );
+        assert_eq!(
+            PhysicalConstants::for_dialect(SpiceDialect::Xyce),
+            PhysicalConstants::XYCE_7_10
+        );
+        for (constants, measured) in [
+            (PhysicalConstants::CODATA_2018, 8.6173332619e-5),
+            (PhysicalConstants::NGSPICE_46, 8.6173303370e-5),
+            (PhysicalConstants::XYCE_7_10, 8.6170869178e-5),
+        ] {
+            let k_over_q = constants.thermal_voltage_per_kelvin;
+            assert!((k_over_q / measured - 1.0).abs() < 2e-11, "{k_over_q:e}");
+        }
+        assert_eq!(
+            PhysicalConstants::CODATA_2018.thermal_voltage(TEMP_REFERENCE),
+            VT_REFERENCE
+        );
+    }
 }

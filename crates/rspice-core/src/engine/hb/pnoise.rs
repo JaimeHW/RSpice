@@ -112,18 +112,8 @@ enum PnoiseOperatingPoint<'a> {
 
 pub(super) fn pnoise_physical_constants(
     dialect: crate::engine::SpiceDialect,
-) -> crate::analysis::noise::NoisePhysicalConstants {
-    match dialect {
-        crate::engine::SpiceDialect::Xyce => {
-            crate::analysis::noise::NoisePhysicalConstants::XYCE_7_10
-        }
-        crate::engine::SpiceDialect::Ngspice => {
-            crate::analysis::noise::NoisePhysicalConstants::NGSPICE_46
-        }
-        crate::engine::SpiceDialect::BestAvailable => {
-            crate::analysis::noise::NoisePhysicalConstants::MODERN
-        }
-    }
+) -> crate::analysis::noise::PhysicalConstants {
+    crate::analysis::noise::PhysicalConstants::for_dialect(dialect)
 }
 
 fn validate_resistor_noise_metadata(circuit: &CircuitData) -> Result<(), SimulationError> {
@@ -1275,21 +1265,6 @@ mod publication_tests {
                 "unexpected {label} alignment diagnostic: {message}"
             );
         }
-    }
-
-    #[test]
-    fn driven_pnoise_selects_the_complete_dialect_constant_pair() {
-        let modern = pnoise_physical_constants(crate::engine::SpiceDialect::BestAvailable);
-        assert_eq!(modern.boltzmann, crate::constants::K_BOLTZMANN);
-        assert_eq!(modern.electron_charge, crate::constants::Q_ELECTRON);
-
-        let ngspice = pnoise_physical_constants(crate::engine::SpiceDialect::Ngspice);
-        assert_eq!(ngspice.boltzmann, 1.38064852e-23);
-        assert_eq!(ngspice.electron_charge, 1.6021766208e-19);
-
-        let xyce = pnoise_physical_constants(crate::engine::SpiceDialect::Xyce);
-        assert_eq!(xyce.boltzmann, crate::constants::XYCE_K_BOLTZMANN);
-        assert_eq!(xyce.electron_charge, crate::constants::XYCE_Q_ELECTRON);
     }
 
     #[test]

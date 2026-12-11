@@ -30,7 +30,7 @@ impl HbSolver {
         grid: Arc<QuasiPeriodicGrid>,
         orbit: &[Vec<Complex64>],
         temperature: Value,
-        constants: crate::analysis::noise::NoisePhysicalConstants,
+        constants: crate::analysis::noise::PhysicalConstants,
         limits: &ResourceLimits,
         abort: &dyn AbortSignal,
     ) -> Result<Vec<QuasiPeriodicNoiseSource>, Error> {

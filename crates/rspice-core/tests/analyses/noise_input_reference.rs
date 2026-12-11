@@ -1,6 +1,6 @@
 //! Independent unit-source noise referral; ordinary AC observations remain intact.
 use rspice_core::NoAbort;
-use rspice_core::analysis::noise::{NoiseInputQuantity, NoisePhysicalConstants, NoiseResult};
+use rspice_core::analysis::noise::{NoiseInputQuantity, NoiseResult, PhysicalConstants};
 use rspice_core::{Engine, Netlist, SimulationConfig, SpiceDialect};
 
 fn relative(actual: f64, expected: f64) {
@@ -57,7 +57,7 @@ fn unit_voltage_referral_ignores_authored_amplitudes_phases_and_other_drives() {
         (SpiceDialect::BestAvailable, 1.380649e-23),
         (
             SpiceDialect::Ngspice,
-            NoisePhysicalConstants::NGSPICE_46.boltzmann,
+            PhysicalConstants::NGSPICE_46.boltzmann,
         ),
     ] {
         for (amplitude, phase, other) in [(0.0, 0.0, 0.0), (2.0, -40.0, 7e-4), (2e-6, 170.0, 3e-4)]
@@ -86,7 +86,7 @@ fn unit_current_referral_uses_both_terminals_and_preserves_ampere_density() {
         (SpiceDialect::BestAvailable, 1.380649e-23),
         (
             SpiceDialect::Ngspice,
-            NoisePhysicalConstants::NGSPICE_46.boltzmann,
+            PhysicalConstants::NGSPICE_46.boltzmann,
         ),
     ] {
         for terminals in ["ref out", "out ref"] {
