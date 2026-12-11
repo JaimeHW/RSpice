@@ -166,6 +166,14 @@ pub(super) fn design_facts(ui: &mut Ui, model: &Model, name: &str) {
 fn model_facts(ui: &mut Ui, model: &Model, row: &DependencyRow) {
     property_row(ui, "Name", &row.library.name);
     status_rows(ui, "Status", &row.status);
+    // A name another source defines too is part of the status every place
+    // gives the file, though it stops nothing.
+    if let Some(shared) = model
+        .model_file_status(&row.library.name)
+        .and_then(|status| status.shared_words())
+    {
+        detail_text(ui, &shared);
+    }
     source_row(ui, "Source", &row.source);
     if row.version != UNSET {
         property_row(ui, "Version", &row.version);

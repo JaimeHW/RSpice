@@ -2,11 +2,11 @@
 //! dependency, read by every place that names one.
 //!
 //! A design library is read from the project file, so it is in the project
-//! for as long as the catalogue holds it. A model library is built in, or it
-//! executes from source files whose bytes the project pinned when they were
-//! attached; whether those still hold is the retained drift report's answer,
-//! which is decided on events and never on a frame. None of these reads the
-//! disk or hashes a byte.
+//! for as long as the catalogue holds it. A model library is one of the
+//! project's model files, and its status is the one Simulate's Models card
+//! and the Models page give it too, from what its file held on disk when it
+//! was last looked at, which is decided on events and never on a frame. None
+//! of these reads the disk or hashes a byte.
 //! The project's include search paths, its decks and the files their include
 //! lines name are files of the host: they are read when the project changes
 //! or the reader asks to read them again, never on a frame.
@@ -17,14 +17,13 @@
 
 mod files;
 
-use std::collections::BTreeSet;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::state::model_library::{ModelLibrary, ModelSourceAuthority};
 use crate::workbench::app_state::Model;
-use crate::workbench::app_state::model::{LibraryMode, ModelSourceDriftScope};
+use crate::workbench::app_state::model::{LibraryMode, ModelFileMark, ModelSourceDriftScope};
 use crate::workbench::surfaces::project::derived::derived;
 use crate::workbench::surfaces::project::overview::Tone;
 
@@ -157,10 +156,7 @@ pub fn library_status(model: &Model, library: &DependencyLibrary) -> LibraryStat
                     detail: status.detail(),
                 })
         }
-        DependencyKind::Model => model
-            .model_library_manager
-            .get_library(&library.name)
-            .map_or_else(not_in_project, |found| model_library_status(model, found)),
+        DependencyKind::Model => model_library_status(model, &library.name),
         // A file's status is read from the disk with its row; by name alone
         // nothing can be said of it.
         DependencyKind::IncludePath | DependencyKind::Deck | DependencyKind::Include => {
@@ -383,86 +379,20 @@ pub fn view_exception(
     )
 }
 
-fn model_library_status(model: &Model, library: &ModelLibrary) -> LibraryStatus {
-    let authority = library.source_authority;
-    let files = library.source_closure.len();
-    if library.root_path.is_none() || files == 0 {
-        return LibraryStatus {
-            mark: Tone::Error,
-            label: "No model files",
-            detail: Some("No model file has been read for this library".to_owned()),
-        };
-    }
-    if authority.uses_retained_bytes() {
-        let kept: BTreeSet<_> = library
-            .source_contents
-            .iter()
-            .map(|content| &content.path)
-            .collect();
-        let missing = library
-            .source_closure
-            .iter()
-            .filter(|pin| !kept.contains(&pin.path))
-            .count();
-        if missing > 0 {
-            return LibraryStatus {
-                mark: Tone::Error,
-                label: "Incomplete",
-                detail: Some(format!(
-                    "{missing} of {} not kept in the project",
-                    model_files(files)
-                )),
-            };
-        }
-    }
-    let findings = model.source_drift_findings(&library.name);
-    let more = |count: usize| match count {
-        0 | 1 => String::new(),
-        count => format!(" \u{00b7} and {} more", count - 1),
-    };
-    let unread: Vec<_> = findings
-        .iter()
-        .filter(|finding| finding.on_disk.is_none())
-        .collect();
-    if let Some(first) = unread.first() {
-        return LibraryStatus {
-            mark: Tone::Error,
-            label: "Not found",
-            detail: Some(format!(
-                "{} cannot be read{}",
-                file_name(&first.path),
-                more(unread.len())
-            )),
-        };
-    }
-    if let Some(first) = findings.first() {
-        return LibraryStatus {
-            mark: Tone::Warn,
-            label: "Changed",
-            detail: Some(format!(
-                "{} \u{00b7} attached {} \u{00b7} now {}{}",
-                file_name(&first.path),
-                first.pinned,
-                first.on_disk.as_deref().unwrap_or(UNSET),
-                more(findings.len())
-            )),
-        };
-    }
-    let label = if matches!(authority, ModelSourceAuthority::External) {
-        "Found"
-    } else {
-        "In project"
-    };
-    LibraryStatus::neutral(label, Some(model_files(files)))
-}
-
-/// The file a finding is about, by name: the library's source row beside it
-/// gives the whole path.
-fn file_name(path: &Path) -> String {
-    path.file_name().map_or_else(
-        || shown_path(path),
-        |name| name.to_string_lossy().into_owned(),
-    )
+/// A model file's status: the one Simulate's Models card and the Models
+/// page say, in the same words.
+fn model_library_status(model: &Model, library: &str) -> LibraryStatus {
+    model
+        .model_file_status(library)
+        .map_or_else(not_in_project, |status| LibraryStatus {
+            mark: match status.mark() {
+                ModelFileMark::None => Tone::Neutral,
+                ModelFileMark::Caution => Tone::Warn,
+                ModelFileMark::Error => Tone::Error,
+            },
+            label: status.label(),
+            detail: Some(status.detail()),
+        })
 }
 
 /// The source a library the project file holds is listed with: words, not
@@ -533,10 +463,6 @@ pub(crate) fn lexical(path: &Path) -> PathBuf {
         }
     }
     steps
-}
-
-fn model_files(count: usize) -> String {
-    format!("{count} model file{}", if count == 1 { "" } else { "s" })
 }
 
 /// What a dependency provides, counted from the catalogue that holds it
@@ -612,6 +538,9 @@ pub struct DependencyStatusKey {
     /// library's folder.
     design: [u64; 3],
     models: [u64; 2],
+    /// The open test, whose ticks and sections say which names a model
+    /// file shares with another.
+    test: u64,
     drift: (Option<ModelSourceDriftScope>, u64),
     files: files::FilesKey,
 }
@@ -636,6 +565,7 @@ pub fn dependency_status_key(ctx: &egui::Context, model: &Model) -> DependencySt
             model.library_files.stamp(),
         ],
         models: model.model_library_manager.content_stamp(),
+        test: model.sim_setup.setup.content_stamp(),
         drift: (model.source_drift.scanned, findings.finish()),
         files: files::files_key(ctx, model),
     }
