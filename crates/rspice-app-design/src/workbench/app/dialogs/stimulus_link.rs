@@ -631,7 +631,6 @@ fn own_fields(source: &Component) -> Vec<String> {
         ("cpar", "capacitance"),
         ("isnoisy", "noise switch"),
         ("model_library", "model"),
-        ("model_corner", "corner"),
     ]
     .into_iter()
     .filter_map(|(key, word)| {

@@ -1696,9 +1696,7 @@ pub const OTHER_PARAMETERS: &str = "Other parameters";
 /// which the netlist never writes: the Model row states the library beside
 /// the model, and the model picker changes it, so it is not a row of its own.
 fn is_binding_record(key: &str) -> bool {
-    ["model_library", "model_corner"]
-        .iter()
-        .any(|record| key.eq_ignore_ascii_case(record))
+    key.eq_ignore_ascii_case("model_library")
 }
 
 /// How a parameter row is edited: as the component editor edits the same

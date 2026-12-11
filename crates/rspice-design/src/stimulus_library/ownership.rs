@@ -5,7 +5,7 @@
 //! shape, and a file type's stored data. The source owns what it *is*: its
 //! name, terminals and position (fields of the component, never parameters),
 //! its series resistance, parallel resistance and capacitance, the noise
-//! switch on those parasitic resistors, its model library and corner, and its
+//! switch on those parasitic resistors, its model library, and its
 //! multiplier (a typed field of the component).
 //!
 //! This is the one place the split is written. The netlister, the drive
@@ -34,14 +34,7 @@ pub enum Owner {
 ///
 /// A current source has no series resistance: wrapping one in series would
 /// change the node topology, so the netlister refuses `rs` on it.
-const SOURCE_FIELDS: [&str; 6] = [
-    "rs",
-    "rp",
-    "cpar",
-    "isnoisy",
-    "model_library",
-    "model_corner",
-];
+const SOURCE_FIELDS: [&str; 5] = ["rs", "rp", "cpar", "isnoisy", "model_library"];
 
 /// Driven fields every type carries beside its shape: the small-signal drive
 /// and the two distortion tones.
@@ -213,8 +206,7 @@ mod tests {
             split("v2=5 ac=1 acphase=90 rs=50 rp=1Meg cpar=1p isnoisy=false distof1_mag=0.1");
         assert_eq!(driven, "v2=5 ac=1 acphase=90 distof1_mag=0.1");
         assert_eq!(own, "rs=50 rp=1Meg cpar=1p isnoisy=false");
-        assert_eq!(owner("model_library"), Owner::Source);
-        assert_eq!(owner("MODEL_CORNER"), Owner::Source);
+        assert_eq!(owner("MODEL_LIBRARY"), Owner::Source);
         assert_eq!(owner("dc"), Owner::Stimulus);
     }
 

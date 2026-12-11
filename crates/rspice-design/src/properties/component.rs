@@ -318,7 +318,6 @@ pub fn apply_properties_with_sheet(
         if key == "name"
             || key == primary_prop
             || key == "symbol"
-            || key == "model_corner"
             || (component.kind == ComponentType::CellInstance
                 && key == InstanceMultiplicity::PARAMETER_NAME)
         {

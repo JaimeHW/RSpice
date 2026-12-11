@@ -75,8 +75,7 @@ impl<'a> NetlistGenerator<'a> {
     pub(super) fn format_params(&self, params: &str) -> String {
         let original = params.trim();
         let mut runtime_params = rspice_design::parameters::parse_params_string(original);
-        let removed_editor_metadata = runtime_params.remove("model_library").is_some()
-            | runtime_params.remove("model_corner").is_some();
+        let removed_editor_metadata = runtime_params.remove("model_library").is_some();
         let canonical;
         let trimmed = if removed_editor_metadata {
             canonical = rspice_design::parameters::format_params_string(&runtime_params);
@@ -784,7 +783,6 @@ impl<'a> NetlistGenerator<'a> {
             .map(|m| m.trim().to_string())
             .filter(|m| !m.is_empty());
         params_map.remove("model_library");
-        params_map.remove("model_corner");
         let params_without_model = rspice_design::parameters::format_params_string(&params_map);
 
         let explicit_model = explicit_from_params.or_else(|| {
@@ -976,7 +974,7 @@ mod tests {
             NetlistGenerator::new(&schematic, crate::netlist_gen::NetlistSourceData::fixture());
         let mut source = Component::new(1, ComponentType::VoltageSourceAc, Point::origin())
             .with_name_value("V1", "2");
-        source.params = "acphase=90 model_library=vendor model_corner=fast".to_owned();
+        source.params = "acphase=90 model_library=vendor".to_owned();
 
         assert_eq!(generator.format_source_value(&source), "DC 0 AC 2 90");
         assert_eq!(generator.format_params(&source.params), " acphase=90");

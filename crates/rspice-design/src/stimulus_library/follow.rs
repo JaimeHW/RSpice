@@ -449,7 +449,7 @@ mod tests {
         let mut component = source(
             ComponentType::VoltageSourcePulse,
             "",
-            "v2=5 ac=1 rs=50 rp=1Meg cpar=1p isnoisy=false model_library=lib model_corner=tt",
+            "v2=5 ac=1 rs=50 rp=1Meg cpar=1p isnoisy=false model_library=lib",
         );
         let step = stimulus(
             "vin_step",
@@ -464,7 +464,7 @@ mod tests {
         assert_eq!(component.value, "");
         assert_eq!(
             component.params,
-            "rs=50 rp=1Meg cpar=1p isnoisy=false model_library=lib model_corner=tt"
+            "rs=50 rp=1Meg cpar=1p isnoisy=false model_library=lib"
         );
 
         let library = library(vec![step]);
@@ -473,7 +473,7 @@ mod tests {
         assert_eq!(driven.value, "0");
         assert_eq!(
             driven.params,
-            "va=2 freq=1k rs=50 rp=1Meg cpar=1p isnoisy=false model_library=lib model_corner=tt"
+            "va=2 freq=1k rs=50 rp=1Meg cpar=1p isnoisy=false model_library=lib"
         );
     }
 

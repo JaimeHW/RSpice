@@ -212,8 +212,7 @@ mod tests {
         let (library, definition) = library_with_sin();
         let mut source = Component::new(7, ComponentType::VoltageSourcePulse, Point::origin())
             .with_name_value("V7", "0");
-        source.params =
-            "v2=5 tr=1n rs=50 rp=1meg cpar=2p model_library=vendor model_corner=fast".to_owned();
+        source.params = "v2=5 tr=1n rs=50 rp=1meg cpar=2p model_library=vendor".to_owned();
 
         let follower = SchematicState::prepare_stimulus_use(&source, &definition)
             .expect("a voltage stimulus drives a voltage source")
@@ -227,7 +226,6 @@ mod tests {
             ("rp", "1meg"),
             ("cpar", "2p"),
             ("model_library", "vendor"),
-            ("model_corner", "fast"),
             ("va", "3m"),
             ("freq", "1k"),
         ] {
