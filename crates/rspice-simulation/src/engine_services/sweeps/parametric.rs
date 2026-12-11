@@ -10,6 +10,7 @@ use rspice_core::abort_signal::AbortSignal;
 use rspice_core::engine::Engine;
 use rspice_core::netlist::{AnalysisCommand, StepCommand, StepSweep, StepTarget};
 use rspice_simulation_contract::config::FrequencySweep;
+use rspice_simulation_contract::options::format_si_value;
 use std::path::Path;
 
 /// Run parametric analysis by executing the first design-parameter `.STEP`
@@ -80,14 +81,19 @@ pub fn run_parametric_analysis_with_base_and_source_path_and_abort(
     }
 
     let engine = Engine::new(engine_config);
-    let stepped = engine
-        .step_netlists_for_command_with_abort(&netlist, step_cmd, &values, abort)
-        .map_err(|error| ServiceRunError::from_core("Parametric analysis error", error))?;
+    let stepped =
+        engine.step_netlists_for_command_with_abort(&netlist, step_cmd, &values, abort)?;
     let mut results = Vec::with_capacity(stepped.len());
-    for (value, mut stepped_netlist) in stepped {
+    for (index, (value, mut stepped_netlist)) in stepped.into_iter().enumerate() {
         ensure_not_aborted(abort)?;
         let (names, values) = run_base_analysis(&engine, &mut stepped_netlist, base_mode, abort)
-            .map_err(|error| ServiceRunError::from_core("Parametric base analysis error", error))?;
+            .map_err(|error| {
+                let point = point_name(step_cmd, index, value);
+                ServiceRunError::from_core(
+                    &format!("it could not solve the circuit at {point}"),
+                    error,
+                )
+            })?;
         results.push((value, names, values));
     }
 
@@ -112,15 +118,13 @@ pub fn run_parametric_analysis_with_base_and_source_path_and_abort(
         ));
     }
     let names = results[0].1.clone();
-    validate_terminal_quantities(&names, &results[0].2, "reference parametric point")
-        .map_err(|error| ServiceRunError::from_core("Parametric result error", error))?;
+    validate_terminal_quantities(&names, &results[0].2, "reference parametric point")?;
     for (point_index, (_, point_names, point_values)) in results.iter().enumerate().skip(1) {
         validate_terminal_quantities(
             point_names,
             point_values,
             &format!("parametric point {}", point_index + 1),
-        )
-        .map_err(|error| ServiceRunError::from_core("Parametric result error", error))?;
+        )?;
         if point_names.len() != names.len()
             || point_names
                 .iter()
@@ -157,6 +161,21 @@ pub fn run_parametric_analysis_with_base_and_source_path_and_abort(
 /// its slot holds the placeholder row the assembly closed with `v = 0`, so
 /// carrying it would put a corner distribution under a net that has no
 /// voltage.
+/// The point `index` of `step_cmd`, at `value`, as a person names it:
+/// `RLOAD = 1k`, `M1.W = 2u`, or a row of a `.DATA` table.
+fn point_name(step_cmd: &StepCommand, index: usize, value: rspice_core::Value) -> String {
+    if let StepSweep::Data { table_name } = &step_cmd.sweep {
+        return format!("row {} of .DATA {table_name}", index + 1);
+    }
+    let value = format_si_value(value);
+    match (step_cmd.target, step_cmd.param_name.as_deref()) {
+        (StepTarget::Device | StepTarget::Model, Some(param)) => {
+            format!("{}.{param} = {value}", step_cmd.name)
+        }
+        _ => format!("{} = {value}", step_cmd.name),
+    }
+}
+
 fn describe_step_target(step_cmd: &StepCommand) -> String {
     if let StepSweep::Data { table_name } = &step_cmd.sweep {
         return format!("DATA {table_name}");
