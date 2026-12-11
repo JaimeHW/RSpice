@@ -75,8 +75,8 @@ impl ModelLibraryManager {
     /// here, so no deck the inspection can accept exists whose bytes are not
     /// the ones this key already names. Hashing them again would repeat the
     /// pass the guarded work performs, which is the cost this key exists to
-    /// avoid; each retained path and byte length is folded in so a closure that
-    /// is merely re-pinned still moves the key.
+    /// avoid; each retained path and byte length is folded in so a closure
+    /// read again with other bytes still moves the key.
     ///
     /// Deliberately absent: `selected_library`, `filter_text`, and
     /// `filter_type` (browser presentation); the model-validation receipt (a

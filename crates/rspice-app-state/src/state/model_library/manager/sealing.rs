@@ -4,7 +4,7 @@
 //! edges, so what a run executes is fixed at seal time and cannot be changed
 //! by editing a file afterwards. Digests are computed, never accepted: a
 //! source whose content no longer matches its stored digest fails the seal
-//! rather than being silently re-pinned to the new bytes.
+//! rather than being silently taken at its new bytes.
 
 use super::*;
 
