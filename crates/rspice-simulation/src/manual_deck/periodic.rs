@@ -198,7 +198,7 @@ pub(super) fn parse_periodic_tasks(
         .count();
     if dependents_needing_shooting > 0 && pss_cards.is_empty() {
         return Err(vec![
-            ".PAC, .PNOISE, .PXF, and .PSTB require one .PSS directive in the same manual deck so the exact periodic operating point can be bound."
+            ".PAC, .PNOISE and .PXF require one .PSS directive in the same manual deck so the exact periodic operating point can be bound."
                 .to_owned(),
         ]
         .into());

@@ -72,9 +72,7 @@ pub(super) fn availability(state: ResultsReads<'_>) -> ViewerAvailability {
     if data(state).is_some() {
         ViewerAvailability::available("Floquet multipliers are available on the unit circle")
     } else {
-        ViewerAvailability::unavailable(
-            "Requires a PSTB analysis, or a PSS analysis with its stability computed",
-        )
+        ViewerAvailability::unavailable("Requires a PSS analysis")
     }
 }
 

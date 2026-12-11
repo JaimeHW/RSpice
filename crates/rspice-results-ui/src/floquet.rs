@@ -510,10 +510,7 @@ fn mode_table(
 pub fn right_panel(ui: &mut Ui, data: Option<&FloquetData>, digits: usize) {
     section_header(ui, "Stability", None);
     let Some(data) = data else {
-        crate::presentation::panel_note(
-            ui,
-            "Multipliers appear once a PSTB run, or a PSS run with its stability computed, finishes.",
-        );
+        crate::presentation::panel_note(ui, "Multipliers appear once a PSS run finishes.");
         return;
     };
     let rows: Vec<(&str, String, bool)> = vec![

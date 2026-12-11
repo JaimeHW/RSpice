@@ -446,7 +446,7 @@
         "group": "Statistical & tabular",
         "art": "table",
         "title": "Tabular datasheet",
-        "domain": "OP · TEMP · PSS · PSTB · measurements · specifications",
+        "domain": "OP · TEMP · PSS · measurements · specifications",
         "x": "Declared dimensions",
         "y": "Typed values"
       },
@@ -760,7 +760,7 @@
         "group": "Specialized",
         "art": "pz",
         "title": "Floquet multipliers",
-        "domain": "PSTB · PSS · unit circle",
+        "domain": "PSS · unit circle",
         "x": "Real part",
         "y": "Imaginary part"
       },
