@@ -1,7 +1,8 @@
 //! The one model being edited, on the page in place of the parts: its text
-//! over its parameters on the left, kept in step both ways, and its curves
-//! on the right, drawn from the text as it stands. A pane is drawn only for
-//! what there is: a subcircuit that takes no parameters is its text alone.
+//! and its parameters on tabs of the left column, kept in step both ways, and
+//! its curves on the right, drawn from the text as it stands whichever tab is
+//! open. A pane is drawn only for what there is: a subcircuit that takes no
+//! parameters is its text alone.
 
 use std::path::PathBuf;
 
@@ -13,9 +14,11 @@ use crate::state::model_library::LibraryPartKind;
 use crate::ui::palette::Palette;
 use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
-use crate::ui::widgets::table::{CellEditor, EditOutcome, LineHeights, TableState};
-use crate::ui::widgets::{ActionPlace, Button, PageBar, Problem, bar_actions, bar_button};
-use crate::workbench::design_system::section_header;
+use crate::ui::widgets::table::{CellEditor, EditOutcome, TableState};
+use crate::ui::widgets::{
+    ActionPlace, Button, DockStrip, PageBar, Problem, StripTab, bar_actions, bar_button,
+};
+use crate::workbench::design_system::section_header_words;
 use crate::workbench::framework::feature::Cx;
 use crate::workbench::models::ModelsFeature;
 use rspice_app_workbench::workbench::text_editor::editor_font;
@@ -31,10 +34,6 @@ use super::{ModelsWorkspace, Switch};
 /// The key a model written from nothing is held under: the catalog has no
 /// row for it until it is saved.
 const NEW_KEY: &str = "new\u{1f}";
-
-/// A subcircuit with this many parameters or fewer states them on one fact
-/// row over its text, not in a table of their own.
-const FACT_ROW_PARAMETERS: usize = 3;
 
 /// The model being edited.
 #[derive(Debug, Clone)]
@@ -66,6 +65,16 @@ pub struct ModelEdit {
     /// The value being typed into the parameter table: its row and text.
     pub editing: Option<(usize, String, bool)>,
     pub table: TableState,
+    /// The tab the left column has open.
+    tab: EditTab,
+}
+
+/// A tab of the editor's left column.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum EditTab {
+    #[default]
+    Text,
+    Parameters,
 }
 
 impl ModelEdit {
@@ -137,6 +146,7 @@ fn edit_of(catalog: &Catalog, part: &PartRow, copy: bool) -> ModelEdit {
         redo: Vec::new(),
         editing: None,
         table: TableState::default(),
+        tab: EditTab::Text,
     }
 }
 
@@ -159,6 +169,7 @@ fn new_card(name: &str, spice_type: &str) -> ModelEdit {
         redo: Vec::new(),
         editing: None,
         table: TableState::default(),
+        tab: EditTab::Text,
     }
 }
 
@@ -230,19 +241,6 @@ enum EditorAction {
     Discard,
     Save,
     Copy,
-}
-
-/// What the left column holds under the text, as the model's parameters
-/// need.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Lower {
-    /// Nothing: a subcircuit that takes no parameters, or one whose few
-    /// stand on the fact row over the text.
-    Nothing,
-    /// A table as tall as its rows: a subcircuit's parameters.
-    Fitted,
-    /// A table to the page's foot: every parameter a device reads.
-    ToTheFoot,
 }
 
 pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, _catalog: &Catalog) {
@@ -355,13 +353,6 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, _catalog: &Catal
             egui::Stroke::new(1.0, t.color.border),
         );
     }
-    let lower = if !subcircuit {
-        Lower::ToTheFoot
-    } else if rows.len() > FACT_ROW_PARAMETERS {
-        Lower::Fitted
-    } else {
-        Lower::Nothing
-    };
     let messages = cx.wb.messages();
     let mut left_ui = ui.new_child(UiBuilder::new().max_rect(left).id_salt("model-editor-left"));
     left_ui.set_clip_rect(left.intersect(ui.clip_rect()));
@@ -369,169 +360,39 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, _catalog: &Catal
     let Some(edit) = cx.state.workspace.editing.as_mut() else {
         return;
     };
-    if subcircuit && lower == Lower::Nothing && !rows.is_empty() {
-        parameter_line(&mut left_ui, &rows);
-    }
-    let file = edit.file_shown().map(str::to_owned);
-    section_header(&mut left_ui, "Text", file.as_deref());
-    let text_size = editor_font::text_size(left_ui.ctx());
-    let line_height = editor_font::line_height(text_size);
-    let lines = text.lines().count().max(1) as f32;
-    let room = left_ui.available_height();
-    let heights = LineHeights::standard(&t);
-    let fitted = rspice_ui_kit::panels::PANEL_SECTION_H
-        + heights.head
-        + rows.len() as f32 * heights.row
-        + 1.0;
-    let text_height = match lower {
-        // The text as tall as its lines and one more, the line the reader
-        // writes next, up to two fifths of the page; the table under it runs
-        // to the page's foot.
-        Lower::ToTheFoot => {
-            ((lines + 1.0) * line_height + 16.0).min((room * 0.42).max(2.0 * line_height + 16.0))
-        }
-        Lower::Fitted => (room - fitted.min(room * 0.5)).max(4.0 * line_height),
-        Lower::Nothing => room,
-    };
-    let marks = read
-        .problems
-        .iter()
-        .map(|problem| SourceMark {
-            line: problem.line,
-            columns: problem.columns.clone(),
-            severity: rspice_vocabulary::diagnostics::DiagnosticSeverity::Error,
-        })
-        .collect::<Vec<_>>();
-    let problem_lines = read
-        .problems
-        .iter()
-        .map(|problem| problem.line)
-        .collect::<Vec<_>>();
-    let edited = std::collections::HashSet::new();
-    let font = theme::mono(text_size, FontWeight::Regular);
-    let c = t.color;
-    let accessible = format!("Text of {}", edit.name);
-    let style = VirtualEditorStyle {
-        accessible_label: &accessible,
-        messages,
-        font: font.clone(),
-        line_height,
-        gutter_width: editor_font::gutter_width(text_size),
-        code_left_padding: 8.0,
-        background: c.bg_inset,
-        hover_background: c.bg_hover,
-        active_background: c.accent.gamma_multiply(0.075),
-        selection_background: c.accent.gamma_multiply(0.28),
-        text: c.text,
-        text_dim: c.text_dim,
-        text_faint: c.text_faint,
-        border: c.border,
-        accent: c.accent,
-        error: c.err,
-        warning: c.warn,
-        edited_lines: &edited,
-        cross_probe_line: None,
-        marks: &marks,
-        marks_outdated: false,
-        occurrences: &[],
-    };
-    let text_rect = Rect::from_min_size(
-        left_ui.next_widget_position(),
-        vec2(left.width(), text_height),
-    );
-    let mut snapshot = edit.text.clone();
-    let read_only = edit.read_only;
-    // The text takes its box and the page goes on under it: the editor's
-    // scroll area keeps a least height of its own, which under a short card
-    // left empty ground between the box and the table.
-    let mut text_ui = left_ui.new_child(UiBuilder::new().max_rect(text_rect));
-    text_ui.set_clip_rect(text_rect.intersect(left_ui.clip_rect()));
-    text_ui.set_min_size(text_rect.size());
-    let output = show_virtual_text_editor(
-        &mut text_ui,
-        egui::Id::new(("workbench.models.editor.text", &edit.key)),
-        &mut snapshot,
-        !read_only,
-        EditorSyntax::Spice,
-        None,
-        &style,
-        |ui: &Ui,
-         row: &rspice_app_workbench::workbench::text_editor::virtual_text_editor::LayoutRow<'_>,
-         font: FontId| {
-            let line = row.line();
-            let _ = ui;
-            row.shown_part(&line, card_job(&line, font, &c))
-        },
-        |line| problem_lines.contains(&line).then_some(Problem::Failure),
-        |_| None,
-    );
-    left_ui.advance_cursor_after_rect(text_rect);
-    if output.changed {
-        let before = edit.text.to_string();
-        edit.undo.push(before);
-        edit.redo.clear();
-        edit.text = snapshot;
-    }
-    if lower != Lower::Nothing {
-        left_ui.painter().hline(
-            left.x_range(),
-            text_rect.bottom() + 0.5,
-            egui::Stroke::new(1.0, t.color.border),
-        );
-        left_ui.add_space(1.0);
+    // The text and the parameters each take the column's height, on tabs
+    // as the view page's are; the curves beside them follow an edit made on
+    // either. A problem in the text marks its tab, so it shows while the
+    // parameters are open. A model that takes no parameters has its text
+    // alone, under no tabs.
+    if rows.is_empty() {
+        edit.tab = EditTab::Text;
+    } else {
         let set = rows.iter().filter(|row| row.written.is_some()).count();
-        let meta = if subcircuit {
-            format!("{} parameters", rows.len())
-        } else {
-            format!("{set} set \u{b7} {} at their defaults", rows.len() - set)
-        };
-        section_header(&mut left_ui, "Parameters", Some(&meta));
-        let editor = match edit.editing.as_mut() {
-            Some((row, typed, focus)) if !edit.read_only => {
-                let opened = CellEditor {
-                    row: *row,
-                    column: 1,
-                    text: typed,
-                    focus: *focus,
-                };
-                *focus = false;
-                Some(opened)
-            }
-            _ => None,
-        };
-        let response = super::detail::parameter_table(
-            &mut left_ui,
-            &rows,
-            &mut edit.table,
-            editor,
-            subcircuit,
-        );
-        if let Some((row, 1)) = response.edit
-            && !edit.read_only
-            && let Some(parameter) = rows.get(row)
-        {
-            let typed = parameter
-                .value
-                .clone()
-                .or_else(|| parameter.default.clone())
-                .unwrap_or_default();
-            edit.editing = Some((row, typed, true));
+        let problem = (!read.problems.is_empty()).then_some(Problem::Failure);
+        let tabs = [
+            StripTab::new("Text").problem(problem),
+            StripTab::new("Parameters").count(set),
+        ];
+        let pages = [EditTab::Text, EditTab::Parameters];
+        let current = pages.iter().position(|tab| *tab == edit.tab).unwrap_or(0);
+        let asked = DockStrip::new("workbench.models.editor.tabs", "Model pages", &tabs)
+            .current(current, true)
+            .show(&mut left_ui)
+            .tab;
+        if let Some(tab) = asked.and_then(|tab| pages.get(tab)) {
+            edit.tab = *tab;
         }
-        match response.edited {
-            Some(EditOutcome::Commit | EditOutcome::Left) => {
-                if let Some((row, typed, _)) = edit.editing.take()
-                    && let Some(parameter) = rows.get(row)
-                {
-                    let text = edit.text.to_string();
-                    let changed = set_parameter(&text, parameter, typed.trim());
-                    if changed != text {
-                        edit.replace(changed);
-                    }
-                }
+    }
+    match edit.tab {
+        EditTab::Text => {
+            if let Some(file) = edit.file_shown() {
+                let file = file.to_owned();
+                section_header_words(&mut left_ui, "", Some(&file));
             }
-            Some(EditOutcome::Cancel) => edit.editing = None,
-            None => {}
+            text_page(&mut left_ui, edit, &read, messages);
         }
+        EditTab::Parameters => parameters_page(&mut left_ui, edit, &rows, subcircuit),
     }
     // The curves, from the text as it stands.
     let now = edit.text.to_string();
@@ -601,6 +462,137 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, _catalog: &Catal
     }
 }
 
+/// The Text tab: the model's text, editable unless the model is read-only,
+/// to the column's foot, its problems marked on their lines.
+fn text_page(
+    ui: &mut Ui,
+    edit: &mut ModelEdit,
+    read: &card::ReadCard,
+    messages: rspice_app_workbench::workbench::localization::MessageCatalog,
+) {
+    let t = Tokens::get(ui.ctx());
+    let text_size = editor_font::text_size(ui.ctx());
+    let line_height = editor_font::line_height(text_size);
+    let marks = read
+        .problems
+        .iter()
+        .map(|problem| SourceMark {
+            line: problem.line,
+            columns: problem.columns.clone(),
+            severity: rspice_vocabulary::diagnostics::DiagnosticSeverity::Error,
+        })
+        .collect::<Vec<_>>();
+    let problem_lines = read
+        .problems
+        .iter()
+        .map(|problem| problem.line)
+        .collect::<Vec<_>>();
+    let edited = std::collections::HashSet::new();
+    let font = theme::mono(text_size, FontWeight::Regular);
+    let c = t.color;
+    let accessible = format!("Text of {}", edit.name);
+    let style = VirtualEditorStyle {
+        accessible_label: &accessible,
+        messages,
+        font: font.clone(),
+        line_height,
+        gutter_width: editor_font::gutter_width(text_size),
+        code_left_padding: 8.0,
+        background: c.bg_inset,
+        hover_background: c.bg_hover,
+        active_background: c.accent.gamma_multiply(0.075),
+        selection_background: c.accent.gamma_multiply(0.28),
+        text: c.text,
+        text_dim: c.text_dim,
+        text_faint: c.text_faint,
+        border: c.border,
+        accent: c.accent,
+        error: c.err,
+        warning: c.warn,
+        edited_lines: &edited,
+        cross_probe_line: None,
+        marks: &marks,
+        marks_outdated: false,
+        occurrences: &[],
+    };
+    // The text fills the page to the column's foot.
+    let page = ui.available_rect_before_wrap();
+    let mut page_ui = ui.new_child(UiBuilder::new().max_rect(page));
+    page_ui.set_clip_rect(page.intersect(ui.clip_rect()));
+    page_ui.set_min_size(page.size());
+    let mut snapshot = edit.text.clone();
+    let output = show_virtual_text_editor(
+        &mut page_ui,
+        egui::Id::new(("workbench.models.editor.text", &edit.key)),
+        &mut snapshot,
+        !edit.read_only,
+        EditorSyntax::Spice,
+        None,
+        &style,
+        |ui: &Ui,
+         row: &rspice_app_workbench::workbench::text_editor::virtual_text_editor::LayoutRow<'_>,
+         font: FontId| {
+            let line = row.line();
+            let _ = ui;
+            row.shown_part(&line, card_job(&line, font, &c))
+        },
+        |line| problem_lines.contains(&line).then_some(Problem::Failure),
+        |_| None,
+    );
+    ui.advance_cursor_after_rect(page);
+    if output.changed {
+        let before = edit.text.to_string();
+        edit.undo.push(before);
+        edit.redo.clear();
+        edit.text = snapshot;
+    }
+}
+
+/// The Parameters tab: the model's parameters in their table to the
+/// column's foot, a value typed into it written into the text.
+fn parameters_page(ui: &mut Ui, edit: &mut ModelEdit, rows: &[ParameterRow], subcircuit: bool) {
+    let editor = match edit.editing.as_mut() {
+        Some((row, typed, focus)) if !edit.read_only => {
+            let opened = CellEditor {
+                row: *row,
+                column: 1,
+                text: typed,
+                focus: *focus,
+            };
+            *focus = false;
+            Some(opened)
+        }
+        _ => None,
+    };
+    let response = super::detail::parameter_table(ui, rows, &mut edit.table, editor, subcircuit);
+    if let Some((row, 1)) = response.edit
+        && !edit.read_only
+        && let Some(parameter) = rows.get(row)
+    {
+        let typed = parameter
+            .value
+            .clone()
+            .or_else(|| parameter.default.clone())
+            .unwrap_or_default();
+        edit.editing = Some((row, typed, true));
+    }
+    match response.edited {
+        Some(EditOutcome::Commit | EditOutcome::Left) => {
+            if let Some((row, typed, _)) = edit.editing.take()
+                && let Some(parameter) = rows.get(row)
+            {
+                let text = edit.text.to_string();
+                let changed = set_parameter(&text, parameter, typed.trim());
+                if changed != text {
+                    edit.replace(changed);
+                }
+            }
+        }
+        Some(EditOutcome::Cancel) => edit.editing = None,
+        None => {}
+    }
+}
+
 /// The bar's path after Parts: the model's name, then what it is.
 fn crumb(ui: &mut Ui, name: &str, kind: &str) {
     let t = Tokens::get(ui.ctx());
@@ -638,79 +630,6 @@ fn crumb(ui: &mut Ui, name: &str, kind: &str) {
         t.color.text_dim,
     );
     ui.add(egui::Label::new(job).selectable(false));
-}
-
-/// A subcircuit's few parameters on one fact row over its text: each name,
-/// and the value it is given.
-fn parameter_line(ui: &mut Ui, rows: &[ParameterRow]) {
-    let t = Tokens::get(ui.ctx());
-    let pad = rspice_ui_kit::panels::PANEL_INSET;
-    let mut job = LayoutJob::default();
-    let mut put = |text: &str, font: FontId, color| {
-        job.append(
-            text,
-            0.0,
-            TextFormat {
-                font_id: font,
-                color,
-                valign: egui::Align::Center,
-                ..Default::default()
-            },
-        );
-    };
-    for (index, row) in rows.iter().enumerate() {
-        if index > 0 {
-            put(
-                "     ",
-                theme::mono(tokens::FS_1, FontWeight::Regular),
-                t.color.text_faint,
-            );
-        }
-        put(
-            &row.name,
-            theme::mono(tokens::FS_1, FontWeight::Regular),
-            t.color.text_dim,
-        );
-        put(
-            " = ",
-            theme::mono(tokens::FS_1, FontWeight::Regular),
-            t.color.text_faint,
-        );
-        put(
-            row.value.as_deref().unwrap_or("\u{2014}"),
-            theme::mono(tokens::FS_1, FontWeight::SemiBold),
-            t.color.text,
-        );
-    }
-    let height = rspice_ui_kit::widgets::compact_page_bar_height(ui);
-    let (rect, _) =
-        ui.allocate_exact_size(vec2(ui.available_width(), height), egui::Sense::hover());
-    ui.painter().rect_filled(rect, 0.0, t.color.bg_panel);
-    ui.painter().hline(
-        rect.x_range(),
-        rect.bottom() - 0.5,
-        egui::Stroke::new(1.0, t.color.border),
-    );
-    let label = ui.painter().layout_no_wrap(
-        "Parameters".to_owned(),
-        theme::sans(tokens::FS_1, FontWeight::Regular),
-        t.color.text_dim,
-    );
-    let label_width = label.size().x;
-    ui.painter().galley(
-        pos2(rect.left() + pad, rect.center().y - label.size().y * 0.5),
-        label,
-        t.color.text_dim,
-    );
-    let galley = ui.painter().layout_job(job);
-    ui.painter().galley(
-        pos2(
-            rect.left() + pad + label_width + 16.0,
-            rect.center().y - galley.size().y * 0.5,
-        ),
-        galley,
-        t.color.text,
-    );
 }
 
 /// What the model is, after its name on the bar.
