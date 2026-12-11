@@ -1457,6 +1457,79 @@ fn event_pac_meets_qspice_through_a_discontinuous_boosts_moving_edge() {
     assert_transfers("boost DCM line", line, BOOST_DCM_LINE, (0.01, 0.05));
 }
 
+/// QSPICE's steady states: the mean of V(out) over the last period of a
+/// long transient at 1 ns maximum step, with the deck's own options. The
+/// buck into 50 Ω (discontinuous) after 60 ms; 9.0224964 V after 30 ms.
+const BUCK_DCM_MEAN_OUT: Value = 9.0223817;
+/// The boost into 120 Ω (discontinuous) with reltol=1e-5, vntol=1e-8 and
+/// abstol=1e-14, after 50 ms; 12.5427524 V after 30 ms.
+const TIGHT_BOOST_DCM_MEAN_OUT: Value = 12.5427788;
+
+/// `deck`'s orbit at 100 kHz after `tstab`, whose mean V(out) meets QSPICE's
+/// `reference` within 0.05%.
+fn assert_mean_out(label: &str, deck: &str, tstab: Value, reference: Value) {
+    let netlist = Netlist::parse(deck).expect("the converter parses");
+    let event = Engine::new(SimulationConfig::default())
+        .run_event_pss(
+            &netlist,
+            None,
+            &PssConfig::new(100.0e3).with_tstab(tstab),
+            None,
+            &NoAbort,
+        )
+        .unwrap_or_else(|error| panic!("{label}: the orbit certifies: {error}"));
+    let got = mean(&event.analysis.result, "out");
+    let off = got / reference - 1.0;
+    eprintln!(
+        "{label}: mean V(out) {got:.7} V against QSPICE {reference:.7} V ({:+.4}%), {} \
+         corrections, certified {:?}",
+        100.0 * off,
+        event.analysis.iterations,
+        event.certification
+    );
+    assert!(
+        off.abs() <= 5.0e-4,
+        "{label}: {:+.4}% from QSPICE",
+        100.0 * off
+    );
+}
+
+/// The buck into 50 Ω, in discontinuous conduction with its RC snubber
+/// ringing the switch node after the diode stops. Its period map is curved
+/// over a finite difference's step: one forward difference missed the exact
+/// recurrence by 2.3e-3 and refused the orbit, where a central one, with the
+/// curvature extrapolated away, meets it.
+#[test]
+fn event_shooting_meets_qspice_on_a_discontinuous_buck_with_a_snubber() {
+    assert_mean_out("snubbed DCM buck", &buck(50.0), 200.0e-6, BUCK_DCM_MEAN_OUT);
+}
+
+/// The same buck with its sawtooth delayed by 1 µs: the orbit is the same,
+/// shifted, and its mean the same.
+#[test]
+fn event_shooting_meets_qspice_on_a_discontinuous_buck_whose_ramp_is_delayed() {
+    let deck = buck(50.0).replace("PULSE(0 1 0 9.99u", "PULSE(0 1 1u 9.99u");
+    assert_mean_out(
+        "snubbed DCM buck, ramp 1 µs late",
+        &deck,
+        200.0e-6,
+        BUCK_DCM_MEAN_OUT,
+    );
+}
+
+/// The boost into 120 Ω under tight tolerances. Its orbit's deviation from
+/// each bisection falls fourfold (142, 35.7, 8.9 and 2.3 tolerances on the
+/// switch node), a mesh converging at second order that a count of three
+/// bisections refused.
+#[test]
+fn event_shooting_meets_qspice_on_a_tight_tolerance_discontinuous_boost() {
+    let deck = boost(120.0).replace(
+        ".end\n",
+        ".options reltol=1e-5 vntol=1e-8 abstol=1e-14\n.end\n",
+    );
+    assert_mean_out("tight DCM boost", &deck, 200.0e-6, TIGHT_BOOST_DCM_MEAN_OUT);
+}
+
 /// A voltage-mode buck under its own loop: a transconductance error amplifier
 /// drives the switch's control from the output, so the line moves the switch
 /// edge through the loop. QSPICE's line-to-V(out) transfer: a 50 mV sine on
