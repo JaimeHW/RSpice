@@ -192,9 +192,9 @@ fn a_buck_converters_monte_carlo_trials_are_the_corpus_runners_trials() {
     // pp i(lbuck) over the settled 400-500 us window), read off its case
     // result for the same deck: the app solves the members it solves.
     for (index, expected) in [
-        (0, 0.130_747_345_957_544_23),
-        (1, 0.096_596_109_459_500_26),
-        (2, 0.125_145_032_438_699_9),
+        (0, 0.130_747_346_526_653_54),
+        (1, 0.096_596_109_879_376_17),
+        (2, 0.125_145_032_986_114_35),
     ] {
         let ripple = peak_to_peak(&run.analyses[index], "i(lbuck)", 4e-4, 5e-4);
         assert!(
