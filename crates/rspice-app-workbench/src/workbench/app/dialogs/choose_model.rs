@@ -55,6 +55,19 @@ struct Target {
     /// The model the parts name now, where they agree, with the file it
     /// was bound from where it was bound from one.
     current: Option<(String, Option<String>)>,
+    /// The parts' drawn sizes, where they were given.
+    sizes: Vec<PartSize>,
+}
+
+/// One part's drawn size, in metres, which selects the bin of a binned
+/// family. A size that cannot be read as a number, such as an expression of
+/// design variables, is `None` and selects no bin.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PartSize {
+    /// The part, by its name.
+    pub part: String,
+    pub length: Option<f64>,
+    pub width: Option<f64>,
 }
 
 impl ChooseModelState {
@@ -73,9 +86,18 @@ impl ChooseModelState {
                 named: named.to_owned(),
                 kind,
                 current: model.map(|model| (model, library)),
+                sizes: Vec::new(),
             }),
             ..Self::default()
         };
+    }
+
+    /// Give the drawn sizes of the parts it was opened for, so the footer
+    /// can say when the picked family has no size bin for one of them.
+    pub fn sized(&mut self, sizes: Vec<PartSize>) {
+        if let Some(target) = &mut self.target {
+            target.sizes = sizes;
+        }
     }
 
     /// Close the dialog.
@@ -161,7 +183,7 @@ pub fn render_choose_model(
         .map(|(_, reason)| reason.clone());
     let (hint, tone, can_choose) = match refused {
         Some(reason) => (reason, DialogHintTone::Error, false),
-        None => footer(&target, picked, any),
+        None => footer(&target, picked, any, manager),
     };
     let mut dialog = Dialog::new(format!("Choose a model for {}", target.named), "Choose")
         .description("Choose the model the part runs with from the project's model files")
@@ -263,7 +285,12 @@ pub fn render_choose_model(
 
 /// The footer's sentence: what Choose would do, or why there is nothing to
 /// choose; how it is marked; and whether Choose is live.
-fn footer(target: &Target, picked: Option<&PartRow>, any: bool) -> (String, DialogHintTone, bool) {
+fn footer(
+    target: &Target,
+    picked: Option<&PartRow>,
+    any: bool,
+    manager: &ModelLibraryManager,
+) -> (String, DialogHintTone, bool) {
     let named = &target.named;
     let Some(part) = picked else {
         // With nothing listed, the table's place says why and how to go on.
@@ -287,24 +314,74 @@ fn footer(target: &Target, picked: Option<&PartRow>, any: bool) -> (String, Dial
         Some((current, _)) => format!("Replaces {current} with {name} from {from} on {named}."),
         None => format!("Gives {named} the model {name} from {from}."),
     };
+    let mut warnings = Vec::new();
     if !part.runs {
-        return (
-            format!("{hint} A file read earlier also defines {name}, and a run reads that copy."),
-            DialogHintTone::Warn,
-            true,
-        );
+        warnings.push(format!(
+            "A file read earlier also defines {name}, and a run reads that copy."
+        ));
+    } else if let (false, Some(section)) = (part.read, part.section.as_deref()) {
+        warnings.push(format!(
+            "The test does not read section {section}, which holds it, so a run will not find \
+             it until that section is chosen on Simulate."
+        ));
     }
-    if let (false, Some(section)) = (part.read, part.section.as_deref()) {
-        return (
-            format!(
-                "{hint} The test does not read section {section}, which holds it, so a run \
-                 will not find it until that section is chosen on Simulate."
-            ),
-            DialogHintTone::Warn,
-            true,
-        );
+    // The binding is right whatever the size; it is the size that has to
+    // change, so Choose stays live.
+    warnings.extend(unbinned(target, part, manager));
+    if warnings.is_empty() {
+        return (hint, DialogHintTone::Neutral, true);
     }
-    (hint, DialogHintTone::Neutral, true)
+    warnings.insert(0, hint);
+    (warnings.join(" "), DialogHintTone::Warn, true)
+}
+
+/// What the footer says when the picked part is a family of size bins and
+/// no bin covers a part's drawn size: a run refuses such a part.
+fn unbinned(target: &Target, part: &PartRow, manager: &ModelLibraryManager) -> Option<String> {
+    let library = manager.get_library(part.library.as_deref()?)?;
+    let family = library.bin_family(&part.name)?;
+    let outside = target
+        .sizes
+        .iter()
+        .filter(|size| {
+            size.length.is_some()
+                && size.width.is_some()
+                && family.selected(size.length, size.width).is_none()
+        })
+        .collect::<Vec<_>>();
+    let name = &part.name;
+    let size = |size: &PartSize| {
+        format!(
+            "W={}, L={}",
+            crate::quantity::format_engineering_value(size.width.unwrap_or_default()),
+            crate::quantity::format_engineering_value(size.length.unwrap_or_default())
+        )
+    };
+    match outside.as_slice() {
+        [] => None,
+        [one] if target.sizes.len() == 1 => Some(format!(
+            "No size bin of {name} covers {}, so a run will refuse {}.",
+            size(one),
+            one.part
+        )),
+        [one] => Some(format!(
+            "No size bin of {name} covers {}, the size of {}, so a run will refuse it.",
+            size(one),
+            one.part
+        )),
+        several => {
+            let parts = several
+                .iter()
+                .map(|size| size.part.as_str())
+                .collect::<Vec<_>>();
+            let (last, rest) = parts.split_last()?;
+            Some(format!(
+                "No size bin of {name} covers the sizes of {} and {last}, so a run will refuse \
+                 them.",
+                rest.join(", ")
+            ))
+        }
+    }
 }
 
 /// The table's place when it has no rows: why, and the way on.

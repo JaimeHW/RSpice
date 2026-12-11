@@ -211,6 +211,23 @@ fn open_choose_model(
         .or_else(|| reference.map(str::to_owned))
         .unwrap_or_else(|| rspice_schematic_editor::primitive_name(kind).to_owned());
     choose_model.open_for(&reference, kind, text("model"), text("model_library"));
+    // The drawn size as the draft holds it, which selects the bin of a
+    // binned family.
+    let dimension = |name: &str| {
+        let value = draft.get_value(name)?;
+        value.as_number().or_else(|| {
+            crate::workbench::app::dialogs::selection::shared_properties::drawn_size(
+                &value.display_string(),
+            )
+        })
+    };
+    choose_model.sized(vec![
+        rspice_app_workbench::workbench::app::dialogs::choose_model::PartSize {
+            part: reference,
+            length: dimension("l"),
+            width: dimension("w"),
+        },
+    ]);
 }
 
 /// The engine's own evaluation of this source, over the plan's transient.

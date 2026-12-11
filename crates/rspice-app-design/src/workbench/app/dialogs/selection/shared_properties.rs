@@ -309,6 +309,31 @@ pub(crate) fn open_choose_model_for(
     });
     let ids = parts.iter().map(|part| part.id).collect::<Vec<_>>();
     state.open_for(model, &ids, first.kind, &named, current);
+    state.picker.sized(
+        parts
+            .iter()
+            .map(|part| {
+                let params = crate::state::parse_params_string(&part.params);
+                let dimension = |name: &str| params.get(name).and_then(|text| drawn_size(text));
+                rspice_app_workbench::workbench::app::dialogs::choose_model::PartSize {
+                    part: part.name.clone(),
+                    length: dimension("l"),
+                    width: dimension("w"),
+                }
+            })
+            .collect(),
+    );
+}
+
+/// A drawn size written as a number, `1u` or `{500n}`, in metres. An
+/// expression of design variables is not evaluated here, and is `None`.
+pub(crate) fn drawn_size(text: &str) -> Option<f64> {
+    let text = text.trim();
+    let literal = text
+        .strip_prefix('{')
+        .and_then(|text| text.strip_suffix('}'))
+        .unwrap_or(text);
+    crate::quantity::parse_engineering_value(literal.trim()).ok()
 }
 
 /// Draw Choose model…, and give every part it was opened for the model
