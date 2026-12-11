@@ -726,8 +726,6 @@ fn model_source_and_section_bindings_round_trip_without_substitution() {
             .section_bindings
             .push(CornerSectionBinding::new(CornerSectionDomain::Aging, "FF"));
         corner.required_domains.push(CornerSectionDomain::Aging);
-        corner.minimum_temperature_c = Some(-40.0);
-        corner.maximum_temperature_c = Some(150.0);
     }
     let expected = manager
         .seal_execution_sources()
@@ -770,8 +768,6 @@ fn model_source_and_section_bindings_round_trip_without_substitution() {
             .required_domains
             .contains(&CornerSectionDomain::Aging)
     );
-    assert_eq!(restored_corner.minimum_temperature_c, Some(-40.0));
-    assert_eq!(restored_corner.maximum_temperature_c, Some(150.0));
     assert_eq!(
         restored_manager
             .get_library("foundry")

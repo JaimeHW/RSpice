@@ -99,12 +99,6 @@ pub struct ProcessCorner {
     /// closed when any required domain has no binding.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub required_domains: Vec<CornerSectionDomain>,
-    /// Optional qualified operating range. This is separate from the nominal
-    /// point and from the run-set temperature axis.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub minimum_temperature_c: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub maximum_temperature_c: Option<f64>,
 }
 
 impl Default for ProcessCorner {
@@ -120,8 +114,6 @@ impl Default for ProcessCorner {
             is_default: true,
             section_bindings: Vec::new(),
             required_domains: Vec::new(),
-            minimum_temperature_c: None,
-            maximum_temperature_c: None,
         }
     }
 }
@@ -276,33 +268,6 @@ impl ProcessCorner {
                 errors.push(format!("{label} corner axis contains a control character"));
             }
         }
-        match (self.minimum_temperature_c, self.maximum_temperature_c) {
-            (None, None) => {}
-            (Some(minimum), Some(maximum)) => {
-                if !minimum.is_finite() || !maximum.is_finite() {
-                    errors.push("qualified temperature bounds must be finite".to_owned());
-                } else {
-                    if minimum < -273.15 {
-                        errors.push(
-                            "minimum qualified temperature cannot be below absolute zero"
-                                .to_owned(),
-                        );
-                    }
-                    if minimum > maximum {
-                        errors.push("minimum qualified temperature exceeds the maximum".to_owned());
-                    }
-                    if self.temperature < minimum || self.temperature > maximum {
-                        errors.push(
-                            "nominal temperature lies outside the qualified range".to_owned(),
-                        );
-                    }
-                }
-            }
-            _ => errors.push(
-                "qualified temperature range must provide both minimum and maximum".to_owned(),
-            ),
-        }
-
         // A device group may read several sections of its file, as a corner's
         // value on a model file's row is a set of its sections.
         let bindings = self.effective_section_bindings();
@@ -386,8 +351,6 @@ mod tests {
             "mos_hot",
         )];
         corner.vdd_factor = 0.0;
-        corner.minimum_temperature_c = Some(150.0);
-        corner.maximum_temperature_c = Some(85.0);
 
         let errors = corner.validate_contract().expect_err("contract is invalid");
         assert!(
@@ -396,11 +359,6 @@ mod tests {
                 .any(|error| error.contains("Aging section is required"))
         );
         assert!(errors.iter().any(|error| error.contains("supply factor")));
-        assert!(
-            errors
-                .iter()
-                .any(|error| error.contains("minimum qualified temperature"))
-        );
     }
 
     #[test]
