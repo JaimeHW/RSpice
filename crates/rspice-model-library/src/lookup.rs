@@ -13,7 +13,7 @@
 
 use crate::model_bin_family;
 use crate::{ModelCatalog, ModelFileChoice, ModelLibrary, reads_model_file, sections_read};
-use rspice_core_base::builtin_lib::{FUNCTIONAL_LIB, GenericDeviceFamily};
+use rspice_core_base::builtin_lib::GenericDeviceFamily;
 use std::collections::BTreeSet;
 use std::sync::OnceLock;
 
@@ -142,24 +142,21 @@ impl SourceDefinitions {
     }
 
     /// The RSpice library: the generic card each bare part runs, and the
-    /// subcircuits of the functional parts.
+    /// subcircuits of the functional parts, from the one parse the engine
+    /// runs them from.
     #[must_use]
     pub fn rspice_library() -> Self {
         static LIBRARY: OnceLock<SourceDefinitions> = OnceLock::new();
         LIBRARY
             .get_or_init(|| {
-                // The source map reads the first line as a title, as a deck's is.
-                let text = format!("RSpice functional parts\n{FUNCTIONAL_LIB}");
-                let map = rspice_core_netlist::netlist::source_map_for_editor(&text);
                 Self::new(
                     ModelSource::RSpiceLibrary,
                     GenericDeviceFamily::ALL
                         .iter()
                         .map(|family| family.model_name()),
-                    map.subckt_defs
+                    rspice_core_netlist::netlist::functional_library()
                         .iter()
-                        .filter(|definition| definition.scope.is_none())
-                        .map(|definition| definition.name.clone()),
+                        .map(|part| part.name.as_str()),
                 )
             })
             .clone()

@@ -237,7 +237,8 @@ use crate::abort_signal::{AbortSignal, NoAbort};
 /// `builtin_lib` owns the source text and nothing else: parsing it is this
 /// layer's work, so the leaf that carries the bytes never has to reach up
 /// into the parser to interpret them. Parsed once, on the first deck that
-/// names a subcircuit it does not define itself.
+/// names a subcircuit it does not define itself or the first page that lists
+/// the parts.
 pub(crate) fn builtin_subcircuit(name: &str) -> Option<&'static SubcircuitDef> {
     static BY_NAME: std::sync::OnceLock<std::collections::HashMap<String, &'static SubcircuitDef>> =
         std::sync::OnceLock::new();
@@ -259,8 +260,46 @@ pub(crate) fn builtin_models() -> &'static [ModelDef] {
     &builtin_libraries().1
 }
 
-type BuiltinLibraries = (Vec<SubcircuitDef>, Vec<ModelDef>);
+/// One part of the functional library compiled into this build, as the one
+/// parse of that library read it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FunctionalLibraryPart {
+    /// The subcircuit's name, as the library writes it.
+    pub name: String,
+    /// Its ports, in connection order.
+    pub ports: Vec<String>,
+    /// Its `.subckt` … `.ends` block, as the library writes it: the text a
+    /// project keeps when the part is placed.
+    pub text: &'static str,
+    /// What the comment above the block says of the part, after the line
+    /// that names it and its pins.
+    pub about: String,
+}
 
+/// Every part of the functional library compiled into this build, in the
+/// library's order. Read from the same parse the engine runs the parts from.
+pub fn functional_library() -> &'static [FunctionalLibraryPart] {
+    &builtin_libraries().2
+}
+
+/// The `.subckt` … `.ends` block this build's functional library writes for
+/// `name`, ignoring case.
+pub fn functional_part_text(name: &str) -> Option<&'static str> {
+    functional_library()
+        .iter()
+        .find(|part| part.name.eq_ignore_ascii_case(name))
+        .map(|part| part.text)
+}
+
+type BuiltinLibraries = (
+    Vec<SubcircuitDef>,
+    Vec<ModelDef>,
+    Vec<FunctionalLibraryPart>,
+);
+
+/// The embedded library, parsed once per process: the subcircuits the engine
+/// runs, the cards they hold, and each part's text for the pages that list
+/// the parts and the projects that keep them.
 fn builtin_libraries() -> &'static BuiltinLibraries {
     static LIBRARIES: std::sync::OnceLock<BuiltinLibraries> = std::sync::OnceLock::new();
     LIBRARIES.get_or_init(|| {
@@ -268,6 +307,17 @@ fn builtin_libraries() -> &'static BuiltinLibraries {
         for (library, source) in [("functional", crate::builtin_lib::FUNCTIONAL_LIB)] {
             match parse_netlist(source) {
                 Ok(netlist) => {
+                    libraries
+                        .2
+                        .extend(netlist.subcircuits.iter().filter_map(|subcircuit| {
+                            let (text, about) = subcircuit_block(source, &subcircuit.name)?;
+                            Some(FunctionalLibraryPart {
+                                name: subcircuit.name.clone(),
+                                ports: subcircuit.ports.clone(),
+                                text,
+                                about,
+                            })
+                        }));
                     libraries.0.extend(netlist.subcircuits);
                     libraries.1.extend(
                         netlist
@@ -283,6 +333,65 @@ fn builtin_libraries() -> &'static BuiltinLibraries {
         }
         libraries
     })
+}
+
+/// The `.subckt NAME` … `.ends` block of `name` in `source`, and the comment
+/// that heads it: the one straight above it, or, for a block written straight
+/// after another, the one heading that run of blocks.
+fn subcircuit_block(source: &'static str, name: &str) -> Option<(&'static str, String)> {
+    let first_words = |line: &str| {
+        let mut words = line.split_whitespace();
+        (
+            words.next().unwrap_or_default().to_ascii_lowercase(),
+            words.next().unwrap_or_default().to_owned(),
+        )
+    };
+    let mut offset = 0;
+    let mut comment: Vec<&str> = Vec::new();
+    // The next comment line starts a comment of its own.
+    let mut fresh = true;
+    let mut target = None;
+    let mut other = false;
+    for line in source.split_inclusive('\n') {
+        let at = offset;
+        offset += line.len();
+        let code = line.trim_end_matches(['\r', '\n']);
+        let (word, second) = first_words(code);
+        if let Some(begin) = target {
+            if word == ".ends" {
+                let about = comment
+                    .iter()
+                    .filter(|line| !line.is_empty())
+                    .copied()
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                return Some((&source[begin..at + code.len()], about));
+            }
+        } else if other {
+            if word == ".ends" {
+                other = false;
+                fresh = true;
+            }
+        } else if word == ".subckt" {
+            if second.eq_ignore_ascii_case(name) {
+                target = Some(at);
+            } else {
+                other = true;
+            }
+        } else if code.trim_start().starts_with('*') {
+            if fresh {
+                comment.clear();
+                fresh = false;
+            }
+            comment.push(code.trim_start().trim_start_matches('*').trim());
+        } else {
+            if code.trim().is_empty() {
+                comment.clear();
+            }
+            fresh = true;
+        }
+    }
+    None
 }
 
 /// Instance masters the build-time generated Verilog-A catalog claims, keyed
@@ -4443,6 +4552,35 @@ fn decode_utf16_be(bytes: &[u8]) -> Result<String, std::io::Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The one parse lists every functional part with the block the library
+    /// writes for it and the comment that heads it, a part written straight
+    /// after another under that run's comment.
+    #[test]
+    fn the_functional_library_lists_each_part_with_its_text() {
+        let parts = functional_library();
+        assert_eq!(parts.len(), 25);
+        for part in parts {
+            let first = part.text.lines().next().unwrap_or_default();
+            let last = part.text.lines().last().unwrap_or_default();
+            assert!(first.to_ascii_lowercase().starts_with(".subckt"), "{first}");
+            assert!(first.contains(&part.name), "{first}");
+            assert!(last.to_ascii_lowercase().starts_with(".ends"), "{last}");
+            assert!(builtin_subcircuit(&part.name.to_ascii_uppercase()).is_some());
+        }
+        let op_amp = functional_part_text("rspice_fn_opamp").expect("the op-amp");
+        assert!(op_amp.contains("AVOL=200k"));
+        let buffer = parts
+            .iter()
+            .find(|part| part.name == "RSPICE_FN_BUF")
+            .expect("the buffer");
+        assert!(
+            buffer.about.starts_with("Analog-threshold logic."),
+            "{}",
+            buffer.about
+        );
+        assert_eq!(buffer.ports, ["A", "Y"]);
+    }
 
     #[test]
     fn utf16le_without_a_byte_order_mark_decodes_as_text() {
