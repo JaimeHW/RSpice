@@ -382,18 +382,10 @@ fn a_gf180mcu_parts_curves_read_what_a_run_reads_and_draw_what_the_run_draws() {
         }
     }
     let (error, index) = worst;
-    eprintln!(
-        "nmos_3p3 transfer at VDS={drain} V, {temperature} \u{b0}C: {points} points; at VGS={} V \
-         the curve's ID is {:e} A and the run's {:e} A; the worst point is {error:e} apart \
-         (VGS={} V)",
-        curve.x[points - 1],
-        curve.y[points - 1],
-        -drain_current[points - 1],
-        curve.x[index],
-    );
     assert!(
         error < 1.0e-6,
-        "at VGS={} V the curve's ID is {:e} A and the deck's {:e} A",
+        "at VDS={drain} V and {temperature} \u{b0}C, VGS={} V, the curve's ID is {:e} A and the \
+         deck's {:e} A",
         curve.x[index],
         curve.y[index],
         -drain_current[index]
