@@ -1134,9 +1134,9 @@ impl RSpiceApp {
         use rspice_app_services::workbench::app_state::session::{autosave, browser_session};
         // The model being edited with changes not saved is autosaved with the
         // project, as the editor left it this frame.
-        rspice_app_models::workbench::models::ModelsFeature::keep_unsaved_model_edit(
-            &mut crate::workbench::features::cx(self),
-        );
+        self.state
+            .models
+            .keep_unsaved_model_edit(&mut self.state.model);
         autosave::project_autosave_tick(&mut self.state, ctx);
         autosave::take_recovered_work(&mut self.state.model, &mut self.state.platform);
         crate::workbench::app_state::services_access::settle_restart_offer(&mut self.state);

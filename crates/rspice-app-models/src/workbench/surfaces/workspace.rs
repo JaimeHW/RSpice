@@ -25,6 +25,7 @@ use std::sync::Arc;
 use egui::Ui;
 
 use crate::ui::widgets::table::TableState;
+use crate::workbench::app_state::Model;
 use crate::workbench::framework::feature::Cx;
 use crate::workbench::models::ModelsFeature;
 
@@ -138,25 +139,28 @@ pub(crate) fn reveal(workspace: &mut ModelsWorkspace, library: &str, model: &str
 /// Keep the model being edited, while it has changes not saved, where the
 /// project's autosave reads it: a crash loses none of it. A model edit a
 /// recovered autosave brought back is opened first, as it was left.
-pub(crate) fn keep_unsaved_model_edit(cx: &mut Cx<'_, ModelsFeature>) {
-    if let Some(recovered) = cx.model.recovered_model_edit.take() {
-        let catalog = catalog_of(cx);
-        editor::recover(&mut cx.state.workspace, &catalog, recovered);
+pub(crate) fn keep_unsaved_model_edit(workspace: &mut ModelsWorkspace, model: &mut Model) {
+    if let Some(recovered) = model.recovered_model_edit.take() {
+        let catalog = held_catalog(workspace, model);
+        editor::recover(workspace, &catalog, recovered);
     }
-    editor::keep_unsaved(
-        cx.state.workspace.editing.as_ref(),
-        &mut cx.model.unsaved_model_edit,
-    );
+    editor::keep_unsaved(workspace.editing.as_ref(), &mut model.unsaved_model_edit);
 }
 
 /// The catalog as the project stands, read again only when it changed.
 fn catalog_of(cx: &mut Cx<'_, ModelsFeature>) -> Arc<Catalog> {
-    let revision = catalog::revision(cx.model);
-    let held = &mut cx.state.workspace.catalog;
+    held_catalog(&mut cx.state.workspace, cx.model)
+}
+
+/// The catalog `workspace` holds of `model`, read again only when the
+/// project changed.
+fn held_catalog(workspace: &mut ModelsWorkspace, model: &Model) -> Arc<Catalog> {
+    let revision = catalog::revision(model);
+    let held = &mut workspace.catalog;
     match held {
         Some((made, catalog)) if *made == revision => Arc::clone(catalog),
         _ => {
-            let catalog = Arc::new(catalog::build(cx.model));
+            let catalog = Arc::new(catalog::build(model));
             *held = Some((revision, Arc::clone(&catalog)));
             catalog
         }

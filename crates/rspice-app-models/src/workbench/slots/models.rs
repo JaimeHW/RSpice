@@ -29,6 +29,13 @@ impl ModelsState {
             .is_some_and(crate::workbench::surfaces::workspace::ModelEdit::unsaved)
     }
 
+    /// Keep the model being edited, while it has changes not saved, where
+    /// the project's autosave reads it in `model`, opening first a model
+    /// edit a recovered autosave brought back.
+    pub fn keep_unsaved_model_edit(&mut self, model: &mut crate::workbench::app_state::Model) {
+        crate::workbench::surfaces::workspace::keep_unsaved_model_edit(&mut self.workspace, model);
+    }
+
     /// Leave no model selected, as a history step that took away the
     /// selected model's library asks.
     pub fn clear_selected_model(&mut self) {
