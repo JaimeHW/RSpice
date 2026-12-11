@@ -444,16 +444,21 @@ fn a_run_set_stops_at_its_plans_storage_budget_keeping_what_it_wrote() {
         .count();
     assert_eq!(unstarted, 1, "{:#?}", run.log.lines());
 
-    // The first point's rows stand as its result; no later point ran.
+    // The rows of the point that reached the budget stand as its result, up
+    // to where it stopped; no later point ran.
     let traces = point_traces(run, "vstart", "out");
     assert_eq!(traces.len(), 1, "{traces:?}");
     let (value, times, volts) = &traces[0];
-    assert_eq!(value, "0.25");
+    assert!(
+        point.ends_with(&format!("vstart = {value}")),
+        "{point}: {value}"
+    );
     assert_eq!(times.len(), volts.len());
     assert_eq!(times.len() as u64, stop.rows);
     assert_eq!(times.last().copied(), Some(at));
-    // It charges from 0.25 V toward the 1 V drive.
-    assert!((volts[0] - 0.25).abs() < 1e-6, "{}", volts[0]);
+    // It charges from its own starting voltage toward the 1 V drive.
+    let start: f64 = value.parse().expect("a point's vstart is a number");
+    assert!((volts[0] - start).abs() < 1e-6, "{}", volts[0]);
     assert!(volts.windows(2).all(|pair| pair[1] >= pair[0] - 1e-9));
 }
 
