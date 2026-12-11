@@ -384,3 +384,33 @@ fn the_path_chip_of_a_one_sheet_drawing_names_no_sheet() {
     assert!(user.find("schematic").is_some(), "the chip names the view");
     assert!(chip(&user, "Input stage").is_none());
 }
+
+/// A name another sheet has is refused where it was typed: Enter leaves the
+/// field open, holding the name, with why under it, and what is typed next
+/// goes on from that name.
+#[test]
+fn a_sheet_name_already_taken_stays_in_its_field_with_why() {
+    let mut user = drawing(&["Input stage", "Output stage"]);
+    user.click("1 Input stage");
+    user.frame(key(egui::Key::F2, egui::Modifiers::NONE));
+    user.settle();
+    retype(&mut user, "Output stage", egui::Key::Enter);
+
+    assert_eq!(sheet_names(&user), ["Input stage", "Output stage"]);
+    assert!(
+        user.find("1 Input stage").is_none(),
+        "the name stays in its field"
+    );
+    assert!(
+        user.find("Another sheet is already named \u{201c}Output stage\u{201d}.")
+            .is_some(),
+        "why stands under the field: {:?}",
+        user.named
+    );
+
+    user.frame(key(egui::Key::End, egui::Modifiers::NONE));
+    user.frame(vec![egui::Event::Text(" 2".to_owned())]);
+    user.frame(key(egui::Key::Enter, egui::Modifiers::NONE));
+    user.settle();
+    assert_eq!(sheet_names(&user), ["Output stage 2", "Output stage"]);
+}

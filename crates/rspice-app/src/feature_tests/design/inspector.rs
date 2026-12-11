@@ -1039,3 +1039,76 @@ fn each_inspector_pass_says_afresh_whether_the_sheet_takes_its_place() {
         "the shell takes the answer as it draws the sheet's section"
     );
 }
+
+/// On a cell the test does not simulate, a net's Plot V is greyed, and a
+/// press on it says why and plots nothing.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn plot_v_is_greyed_with_why_on_a_cell_the_test_does_not_simulate() {
+    use crate::workbench::app::veriloga_flow_tests::User;
+    use rspice_app_design::workbench::design::navigator::tests::add_master;
+    use rspice_app_state::state::{NetLabel, SchematicState, Wire};
+    use rspice_design::connectivity::summary::{DesignNet, NetClass, NetDomain};
+
+    let mut app = RSpiceApp::test_instance();
+    app.state.open_project_session();
+    app.state.workbench.activate(Workspace::Design);
+    let root = app.state.model.workspace.content.active_view.clone();
+    let mut amp = SchematicState::default();
+    let drawing = amp.document_mut_for_test();
+    drawing
+        .wires
+        .push(Wire::new(91, vec![Point::new(0, 20), Point::new(80, 20)]));
+    drawing
+        .net_labels
+        .push(NetLabel::new(92, Point::new(70, 20), "OUT"));
+    add_master(&mut app.state.model, &root.library, "amp", amp);
+    app.state
+        .open_workspace_view(CellViewRef::new(&root.library, "amp", "schematic"));
+
+    let nets = vec![DesignNet {
+        name: "OUT".to_owned(),
+        authored_name: true,
+        class: NetClass::Signal,
+        terminals: Vec::new(),
+        port: None,
+        wire_ids: vec![91],
+        domain: NetDomain::Electrical,
+    }];
+    let nodes = accesskit_nodes(|ui| net_panel(ui, &mut app.design_cx(), "OUT", &nets));
+    let plot = nodes
+        .iter()
+        .find(|(_, node)| node.label() == Some("Plot V(OUT)"))
+        .map(|(_, node)| node)
+        .expect("the net offers Plot V");
+    assert!(plot.is_disabled(), "Plot V is greyed");
+
+    app.state
+        .model
+        .schematic
+        .session
+        .editor
+        .selection
+        .select_wire(91);
+    let mut user = User::new(app);
+    user.settle();
+    user.click_role("Plot V(OUT)", egui::accesskit::Role::Button);
+    let said = user
+        .app
+        .state
+        .workbench
+        .prompt
+        .as_ref()
+        .map(|line| line.text.clone());
+    assert_eq!(
+        said,
+        Some(format!(
+            "V(OUT) not plotted: the test simulates {}, which does not use amp.",
+            root.cell
+        ))
+    );
+    assert!(
+        user.app.state.model.schematic.document().probes.is_empty(),
+        "nothing is probed"
+    );
+}

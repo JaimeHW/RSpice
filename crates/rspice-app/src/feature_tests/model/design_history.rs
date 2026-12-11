@@ -111,7 +111,13 @@ fn undo_and_redo_restore_the_occurrence_each_document_was_edited_at() {
 }
 
 fn state_with_hierarchy_record() -> (AppState, CellViewRef, CellViewRef) {
-    let mut state = AppState::default();
+    hierarchy_record_in(AppState::default())
+}
+
+/// `state` with a Create hierarchy step on the project's history: a
+/// resistor added to the parent, and a child holding a capacitor opened as
+/// its own tab in front.
+fn hierarchy_record_in(mut state: AppState) -> (AppState, CellViewRef, CellViewRef) {
     let parent_ref = state.model.workspace.content.active_view.clone();
     let before_parent = state.model.schematic.clone();
     let mut after_parent = before_parent.clone();
@@ -992,5 +998,28 @@ fn symbol_definition_history_fails_closed_after_external_cell_edit() {
             .expect("cell retained")
             .description,
         "external edit"
+    );
+}
+
+/// Edit > Undo greys with why when the project edit it would take back was
+/// made on a drawing that has changed since, rather than offering a step
+/// that would refuse.
+#[test]
+fn undo_is_greyed_with_why_when_the_project_edits_drawing_changed() {
+    use crate::workbench::RSpiceApp;
+    use rspice_app_state::workbench::workspace::Workspace;
+    use rspice_app_workbench::workbench::framework::command_registry::{CommandAvailability, ids};
+
+    let mut app = RSpiceApp::test_instance();
+    let (state, _, _) = hierarchy_record_in(std::mem::take(&mut app.state));
+    app.state = state;
+    app.state.workbench.activate(Workspace::Design);
+    app.state.model.schematic.document_mut_for_test().components[0].value = "changed".to_owned();
+
+    assert_eq!(
+        app.command_availability(ids::UNDO),
+        CommandAvailability::Disabled(
+            "Undo is unavailable because the latest project edit's document or references changed."
+        )
     );
 }
