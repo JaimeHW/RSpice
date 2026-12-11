@@ -1498,6 +1498,52 @@ fn xyce_level18_vdmos_d1cjo_temperature_displacement_matches_xyce_gold() {
     });
 }
 
+/// The current each source of a LEVEL=18 deck draws at its Xyce-dialect
+/// operating point.
+fn xyce_level18_currents<const N: usize>(deck: &str, branches: [&str; N]) -> [f64; N] {
+    let netlist = Netlist::parse(deck).expect("deck parses");
+    let result = Engine::new(SimulationConfig::default().with_spice_dialect(SpiceDialect::Xyce))
+        .run_dc_op(&netlist)
+        .unwrap_or_else(|error| panic!("operating point: {error:?}\n{deck}"));
+    branches.map(|branch| {
+        result
+            .branch_current_named(branch)
+            .unwrap_or_else(|| panic!("missing {branch} in {:?}", result.branch_names))
+    })
+}
+
+/// A LEVEL=18 card with nothing but a threshold, a mobility and an oxide
+/// at the given drain, gate and bulk biases and instance and model extras.
+fn xyce_level18_bare_deck(
+    vd: f64,
+    vg: f64,
+    vb: Option<f64>,
+    instance: &str,
+    model: &str,
+) -> String {
+    let (bulk, source) = match vb {
+        Some(vb) => ("b", format!("VB b 0 DC {vb}\n")),
+        None => ("0", String::new()),
+    };
+    format!(
+        "level 18 junctions\n.model XG NMOS LEVEL=18 VTO=4.0 LAMBDA=0 UO=700 TOX=100nm {model}\n\
+         VD d 0 DC {vd}\nVG g 0 DC {vg}\n{source}M1 d g 0 {bulk} XG W=0.25 L=3u {instance}\n.op\n.end\n"
+    )
+}
+
+/// Xyce's RD and RS default to zero on a LEVEL=18 card: at VG=4.5 V and
+/// VD=10 V the device draws Xyce 7.10's 0.88322517738 A, where the
+/// constructor's 0.1 and 0.01 ohm left it at 0.84372 A.
+#[test]
+fn xyce_level18_series_resistances_default_to_zero_as_xyce_does() {
+    let [current] = xyce_level18_currents(&xyce_level18_bare_deck(10.0, 4.5, None, "", ""), ["vd"]);
+    let expected = -8.832_251_773_816_486e-1;
+    assert!(
+        (current / expected - 1.0).abs() < 1e-8,
+        "{current:.12e} vs Xyce {expected:.12e}"
+    );
+}
+
 #[test]
 fn xyce_level18_vdmos_d1is_dc_current_matches_xyce_gold() {
     // Custom Xyce 7.10 LEVEL=18 oracle. The channel and bulk diodes are off;

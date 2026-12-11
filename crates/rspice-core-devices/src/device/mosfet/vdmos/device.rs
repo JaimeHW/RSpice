@@ -697,8 +697,13 @@ impl Vdmos {
             self.cgs0 = 0.0;
             self.cgd0 = 0.0;
             self.cds = 0.0;
-            // Xyce's RG defaults to 0: no gate resistor, no internal gate.
+            // Xyce's RG, RD and RS default to 0: no gate resistor and no
+            // internal gate, drain or source. The constructor's 0.1 ohm RD
+            // and 0.01 ohm RS stayed in before, and at VG=4.5 V, VD=10 V the
+            // device drew 0.8437 A, 4.5% under Xyce's 0.8832 A.
             self.rg = 0.0;
+            self.rd = 0.0;
+            self.rs = 0.0;
         } else {
             // A `.model ... VDMOS` card takes its dialect's documented defaults
             // for omitted parameters rather than the convenience values used
