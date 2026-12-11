@@ -1442,8 +1442,8 @@ fn model_binding(
     }
     // A transistor that names no model runs its family's defaults, which no
     // bin divides.
-    if !runs_module && evidence.model.is_some() {
-        super::model_bin::bin_rows(ui, cx, component);
+    if !runs_module && let Some(model) = evidence.model.as_deref() {
+        super::model_bin::bin_rows(ui, cx, component, model);
     }
 }
 

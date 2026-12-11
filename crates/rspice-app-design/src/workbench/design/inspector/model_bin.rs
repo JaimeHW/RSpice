@@ -7,10 +7,17 @@
 //! transistor on a sheet below the root is stated where it is drawn. A
 //! transistor no bin holds is refused by the run check, and its row leads to
 //! that finding.
+//!
+//! The deck is bound and every transistor resolved on the task threads the
+//! runs share, never in the frame: over a foundry library or a design of
+//! thousands of transistors that takes far longer than one. The rows state
+//! the last answer until the next arrives.
 
 use std::sync::Arc;
 
 use rspice_app_runs::workbench::model_bins::{DesignBins, InstanceBin};
+#[cfg(not(target_arch = "wasm32"))]
+use rspice_app_runs::workbench::model_bins::{DesignBinsJob, DesignBinsRequest};
 use rspice_core::engine::{ModelBinAxisRange, ModelBinCardInspection, ModelBinCoverageGap};
 
 use super::*;
@@ -72,45 +79,122 @@ pub fn component_bin(
     })
 }
 
-/// The design's bins, inspected again only when what the design deck reads
-/// has changed: building the deck and resolving every transistor costs far
-/// more than a frame.
-fn design_bins(ui: &Ui, model: &Model) -> Arc<Result<DesignBins, String>> {
-    #[derive(Clone)]
-    struct Kept {
-        inputs: crate::product::ContentDigest,
-        bins: Arc<Result<DesignBins, String>>,
-    }
+/// What the inspector keeps of the design's bins between frames.
+#[derive(Clone, Default)]
+struct KeptBins {
+    /// What the design deck read when the newest answer was asked for.
+    inputs: Option<crate::product::ContentDigest>,
+    /// The newest answer.
+    bins: Option<Arc<Result<DesignBins, String>>>,
+    /// The answer under way, for `inputs`.
+    #[cfg(not(target_arch = "wasm32"))]
+    job: Option<Arc<DesignBinsJob>>,
+}
+
+/// Where the inspector keeps them.
+fn kept_bins_id() -> egui::Id {
+    egui::Id::new("design-inspector-model-bins")
+}
+
+/// The design's bins, worked out again only when what the design deck reads
+/// has changed, and off the frame: building the deck over a foundry library
+/// and resolving every transistor of a large design costs far more than a
+/// frame. The last answer stands until the next arrives; `None` until the
+/// first does.
+fn design_bins(ui: &Ui, model: &Model) -> Option<Arc<Result<DesignBins, String>>> {
     let inputs = crate::simulation::controller::prepared_run::design_inspection_input_digest(model);
-    let id = egui::Id::new("design-inspector-model-bins");
-    if let Some(kept) = ui.ctx().data(|data| data.get_temp::<Kept>(id))
-        && kept.inputs == inputs
-    {
-        return kept.bins;
+    let id = kept_bins_id();
+    let mut kept = ui
+        .ctx()
+        .data(|data| data.get_temp::<KeptBins>(id))
+        .unwrap_or_default();
+    if kept.inputs != Some(inputs) {
+        kept.inputs = Some(inputs);
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            // The job asked for before is let go: its answer is stale.
+            kept.job = match DesignBinsRequest::of(model) {
+                Ok(request) => {
+                    let ctx = ui.ctx().clone();
+                    Some(Arc::new(DesignBinsJob::start(request, move || {
+                        ctx.request_repaint();
+                    })))
+                }
+                Err(reason) => {
+                    kept.bins = Some(Arc::new(Err(reason)));
+                    None
+                }
+            };
+        }
+        // The browser has no task threads to work on.
+        #[cfg(target_arch = "wasm32")]
+        {
+            kept.bins = Some(Arc::new(DesignBins::of(model)));
+        }
+    } else {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(answer) = kept.job.as_ref().and_then(|job| job.take()) {
+            kept.bins = Some(Arc::new(answer));
+            kept.job = None;
+        }
     }
-    let bins = Arc::new(DesignBins::of(model));
-    ui.ctx().data_mut(|data| {
-        data.insert_temp(
-            id,
-            Kept {
-                inputs,
-                bins: Arc::clone(&bins),
-            },
-        );
-    });
+    let bins = kept.bins.clone();
+    ui.ctx().data_mut(|data| data.insert_temp(id, kept));
     bins
 }
+
+/// Wait until the bins the inspector in `ctx` is working out are ready, so
+/// its next frame states them.
+#[cfg(all(not(target_arch = "wasm32"), any(test, feature = "test-support")))]
+pub fn wait_for_design_bins(ctx: &egui::Context) {
+    let job = ctx
+        .data(|data| data.get_temp::<KeptBins>(kept_bins_id()))
+        .and_then(|kept| kept.job);
+    if let Some(job) = job {
+        job.wait();
+    }
+}
+
+/// Whether a model file of the project states `name` as a binned family.
+fn names_a_binned_family(model: &Model, name: &str) -> bool {
+    model
+        .model_library_manager
+        .catalog()
+        .libraries()
+        .any(|library| library.bin_family(name).is_some())
+}
+
+/// What the Bin row says until the design's bins are first worked out.
+pub const WORKING_OUT_THE_BIN: &str = "Working out the bin\u{2026}";
 
 /// The rows that say which bin a transistor runs as, under its Model row:
 /// the bin's card and the lengths, widths and fin counts it holds. A
 /// transistor no bin holds says so, with a link to the run check's finding
 /// about it. A transistor whose model is not binned has no rows, and neither
 /// does one whose design deck does not build, which the run check reports.
-pub(super) fn bin_rows(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>, component: &Component) {
+/// Until the design's bins are first worked out, a transistor bound to a
+/// binned family `model` says its bin is being worked out.
+pub(super) fn bin_rows(
+    ui: &mut Ui,
+    cx: &mut Cx<'_, DesignFeature>,
+    component: &Component,
+    model: &str,
+) {
     if component.kind.spice_prefix() != "M" {
         return;
     }
-    let bins = design_bins(ui, cx.model);
+    let Some(bins) = design_bins(ui, cx.model) else {
+        if names_a_binned_family(cx.model, model) {
+            let faint = crate::ui::tokens::Tokens::get(ui.ctx()).color.text_faint;
+            crate::workbench::design_system::property_row_toned(
+                ui,
+                "Bin",
+                WORKING_OUT_THE_BIN,
+                faint,
+            );
+        }
+        return;
+    };
     let Ok(bins) = bins.as_ref() else {
         return;
     };

@@ -5,9 +5,10 @@ use super::engine::{add_operating_point, binned_library, enable_only, step_secti
 use super::*;
 
 use rspice_app_design::workbench::design::inspector::component::component_panel;
-use rspice_app_design::workbench::design::inspector::model_bin::SHOW_IN_PROBLEMS;
+use rspice_app_design::workbench::design::inspector::model_bin::{
+    SHOW_IN_PROBLEMS, WORKING_OUT_THE_BIN, wait_for_design_bins,
+};
 use rspice_app_design::workbench::design::inspector::sheet_connectivity;
-use rspice_app_design::workbench::design::inspector::tests::painted_panel;
 use rspice_app_state::state::{CellViewRef, ComponentType};
 use rspice_simulation_contract::run_set::RunSetDimensionKind;
 
@@ -84,10 +85,16 @@ fn inverter_on(models: Vec<u8>) -> RSpiceApp {
     app
 }
 
-/// What the inspector paints for the open drawing's component `id`.
+/// What the inspector paints for the open drawing's component `id`, once
+/// the design's bins are worked out.
 fn inspected(app: &mut RSpiceApp, id: u64) -> String {
-    let sheet = sheet_connectivity(&app.state.model);
-    painted_panel(|ui| component_panel(ui, &mut app.design_cx(), id, &sheet))
+    let ctx = themed();
+    panel_frame(&ctx, app, id, Vec::new());
+    wait_for_design_bins(&ctx);
+    panel_frame(&ctx, app, id, Vec::new())
+        .into_iter()
+        .map(|(text, _)| text + "\n")
+        .collect()
 }
 
 /// The value painted after the row label `label`.
@@ -125,12 +132,35 @@ fn the_inspector_names_the_bin_each_transistor_runs() {
     assert_eq!(row(&painted, "Bin"), Some("pch.4"), "{painted}");
 }
 
+/// The bins are worked out off the frame: until the first answer arrives,
+/// a transistor bound to a binned family says its bin is being worked out.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn the_bin_row_says_the_bin_is_being_worked_out_until_it_is() {
+    let mut app = inverter_on(binned_library(None));
+    let pull_down = drawn(&app, "MN");
+    let ctx = themed();
+    let first = panel_frame(&ctx, &mut app, pull_down, Vec::new());
+    assert_eq!(row_in(&first, "Bin").as_deref(), Some(WORKING_OUT_THE_BIN));
+    assert_eq!(row_in(&first, "Bin length"), None);
+
+    wait_for_design_bins(&ctx);
+    let answered = panel_frame(&ctx, &mut app, pull_down, Vec::new());
+    assert_eq!(row_in(&answered, "Bin").as_deref(), Some("nch.3"));
+}
+
 /// A transistor whose model is not binned has no bin rows.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn a_transistor_whose_model_is_not_binned_has_no_bin_row() {
     let mut app = inverter();
     let pull_down = drawn(&app, "MN");
+    let first = panel_frame(&themed(), &mut app, pull_down, Vec::new());
+    assert_eq!(
+        row_in(&first, "Bin"),
+        None,
+        "nothing is said of bins while they are worked out"
+    );
     let painted = inspected(&mut app, pull_down);
     assert!(painted.contains("MN"), "{painted}");
     assert_eq!(row(&painted, "Bin"), None, "{painted}");
@@ -341,7 +371,8 @@ fn row_in(painted: &[(String, egui::Rect)], label: &str) -> Option<String> {
 }
 
 /// The bin row follows an edit of the transistor's length made the way the
-/// inspector makes it, in a window that keeps what it drew before.
+/// inspector makes it, in a window that keeps what it drew before: the last
+/// answer stands until the edited design's arrives.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn the_bin_row_follows_an_edit_of_the_length() {
@@ -355,6 +386,7 @@ fn the_bin_row_follows_an_edit_of_the_length() {
     let pull_down = drawn(&app, "MN");
     let ctx = themed();
     panel_frame(&ctx, &mut app, pull_down, Vec::new());
+    wait_for_design_bins(&ctx);
     let before = panel_frame(&ctx, &mut app, pull_down, Vec::new());
     assert_eq!(row_in(&before, "Bin").as_deref(), Some("nch.3"));
 
@@ -363,6 +395,9 @@ fn the_bin_row_follows_an_edit_of_the_length() {
     update_edit(&mut app.design_cx(), "0.1u".to_owned());
     assert!(app.state.commit_inline_component_edit().unwrap());
 
+    let edited = panel_frame(&ctx, &mut app, pull_down, Vec::new());
+    assert_eq!(row_in(&edited, "Bin").as_deref(), Some("nch.3"));
+    wait_for_design_bins(&ctx);
     let after = panel_frame(&ctx, &mut app, pull_down, Vec::new());
     assert_eq!(row_in(&after, "Bin").as_deref(), Some("Outside every bin"));
 }
@@ -372,6 +407,7 @@ fn the_bin_row_follows_an_edit_of_the_length() {
 fn press_text(app: &mut RSpiceApp, id: u64, text: &str) {
     let ctx = themed();
     panel_frame(&ctx, app, id, Vec::new());
+    wait_for_design_bins(&ctx);
     let at = panel_frame(&ctx, app, id, Vec::new())
         .into_iter()
         .find(|(painted, _)| painted == text)
