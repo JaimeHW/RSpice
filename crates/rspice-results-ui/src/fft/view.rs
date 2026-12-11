@@ -353,11 +353,12 @@ pub fn show(
 
     let (frequency_scale, frequency_offset, frequency_unit) =
         quantity_policy.frequency_axis_transform();
-    let (x_lo, x_hi) = view.x.unwrap_or(if fft.log_frequency {
+    let fitted_x = if fft.log_frequency {
         (first_bin, x1)
     } else {
         (0.0, x1)
-    });
+    };
+    let (x_lo, x_hi) = view.x.unwrap_or(fitted_x);
     let (x_axis, x_scale) = if fft.log_frequency {
         (
             Axis::log_decades(x_lo.max(first_bin), x_hi, "Hz"),
@@ -367,7 +368,9 @@ pub fn show(
         (Axis::linear(x_lo, x_hi, "Hz"), XScale::Linear)
     };
     let x_axis = x_axis.with_display_transform(frequency_scale, frequency_offset, frequency_unit);
-    let mut spec = PlotSpec::new(x_axis.clone(), x_scale, y).accessible_name("FFT magnitude plot");
+    let mut spec = PlotSpec::new(x_axis.clone(), x_scale, y)
+        .accessible_name("FFT magnitude plot")
+        .with_x_bounds(fitted_x);
     spec.traces.push(
         Trace::new(&model.frequency, &model.level, c.traces[0])
             .thin()
@@ -432,7 +435,8 @@ pub fn show(
             .inner;
         crate::chrome::pinned_readout::follow(ui, &response, spec.x_scale, pin, &readout);
         let mut phase_spec = PlotSpec::new(x_axis, x_scale, phase_axis(-180.0, 180.0))
-            .accessible_name("FFT phase plot");
+            .accessible_name("FFT phase plot")
+            .with_x_bounds(fitted_x);
         phase_spec.traces.push(
             Trace::new(&model.frequency, &model.phase, c.traces[1])
                 .thin()

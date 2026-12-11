@@ -437,10 +437,21 @@ pub(crate) fn zoom_active_pane(
         model.analysis_key,
         pane.slot,
     );
+    // X keeps to the run's ends, and a zoom out that takes in all of it is
+    // the fit.
     let x = shared_x_view(&state.results.session, model.analysis_key)
         .or(model.x_range)
         .and_then(|range| scaled_range(range, factor, model.x_scale == XScale::Log10))
-        .and_then(|range| floored_span(range, model.x_scale));
+        .and_then(|range| floored_span(range, model.x_scale))
+        .map(|range| match model.x_range {
+            Some(domain) => crate::ui::plot::bounded_x(
+                range,
+                domain,
+                model.x_scale,
+                crate::ui::plot::XBound::Slide,
+            ),
+            None => Some(range),
+        });
     let y = match current.y {
         Some(range) => Some(range),
         None => displayed_pane_auto_y(state, model, &pane, ordinal, t),
@@ -457,7 +468,7 @@ pub(crate) fn zoom_active_pane(
         )
     });
     if let Some(x) = x {
-        set_shared_x_view(&mut state.results.session, model.analysis_key, Some(x));
+        set_shared_x_view(&mut state.results.session, model.analysis_key, x);
     }
     if let Some(y) = y {
         state

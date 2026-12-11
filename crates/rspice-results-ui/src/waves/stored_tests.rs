@@ -191,6 +191,7 @@ fn a_stored_trace_is_read_once_and_kept_however_many_frames_draw_it() {
                             &pane,
                             PanePlot {
                                 x_range: (x0, x1),
+                                x_bounds: None,
                                 auto_y,
                                 y_view: None,
                                 log_y: false,
@@ -387,6 +388,7 @@ fn a_stored_run_builds_fits_draws_and_reads_its_cursors_without_reading_a_column
                     &pane,
                     PanePlot {
                         x_range: (0.0, x[ROWS - 1]),
+                        x_bounds: None,
                         auto_y,
                         y_view: None,
                         log_y: false,

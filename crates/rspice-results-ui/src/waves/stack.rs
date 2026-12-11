@@ -1414,7 +1414,9 @@ fn show_shared_x_axis(ui: &mut Ui, host: &mut impl StackHost, height: f32, frame
                 set_shared_x_view(host.session_mut(), model.analysis_key, None);
             }
             navigation::SharedXViewChange::Range(range) => {
-                set_shared_x_view(host.session_mut(), model.analysis_key, Some(range));
+                // A window that takes in the whole run is the fit.
+                let range = plot::bounded_x(range, full_domain, model.x_scale, plot::XBound::Slide);
+                set_shared_x_view(host.session_mut(), model.analysis_key, range);
             }
             navigation::SharedXViewChange::Follow => {
                 start_following(host.session_mut(), model);
@@ -2649,6 +2651,7 @@ fn show_unit_pane(
     };
     let input = pane_view::PanePlot {
         x_range: (x0, x1),
+        x_bounds: Some(x_domain),
         auto_y: (auto_y0, auto_y1),
         y_view: pane_view.y,
         log_y,
@@ -2827,7 +2830,9 @@ fn show_unit_pane(
                 .y = None;
         }
     } else if response.view.any() {
-        if let Some(x) = response.view.x {
+        if response.view.x_fitted {
+            set_shared_x_view(host.session_mut(), model.analysis_key, None);
+        } else if let Some(x) = response.view.x {
             set_shared_x_view(host.session_mut(), model.analysis_key, Some(x));
         }
         let view = host.session_mut().analysis_plot_view_pane_mut(

@@ -816,6 +816,9 @@ pub(crate) fn labelled_y_axis(
 /// Display inputs resolved by the host for one unit-scoped pane.
 pub struct PanePlot<'a> {
     pub x_range: (f64, f64),
+    /// The strip's X domain, what every strip sharing its X plots: the
+    /// plot's X bounds, where a pan or a zoom out stops.
+    pub x_bounds: Option<(f64, f64)>,
     pub auto_y: (f64, f64),
     pub y_view: Option<(f64, f64)>,
     pub log_y: bool,
@@ -1196,6 +1199,7 @@ pub fn show_plot<'a>(
     }
     spec.limit_lines = input.specification_limits;
     spec.minor_grid = input.minor_grid;
+    spec.x_bounds = input.x_bounds;
     spec.y_ink = input.y_ink;
     spec.horizontal_cursors = input.horizontal_cursors;
     spec.horizontal_cursor_interactive = input.horizontal_cursor_interactive;

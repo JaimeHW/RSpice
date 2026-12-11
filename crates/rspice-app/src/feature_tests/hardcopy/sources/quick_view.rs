@@ -906,6 +906,7 @@ fn a_pinned_window_is_part_of_the_page_the_reader_captured() {
             x: Some((0.4, 0.6)),
             y: None,
             reset: false,
+            x_fitted: false,
         });
 
     assert_eq!(
@@ -939,6 +940,7 @@ fn a_pinned_window_is_part_of_the_page_the_reader_captured() {
             x: Some((0.4, 0.6)),
             y: None,
             reset: false,
+            x_fitted: false,
         });
 
     assert_eq!(
@@ -1023,6 +1025,7 @@ fn a_pane_ordinate_does_not_bound_a_page_that_merges_every_pane() {
             x: None,
             y: Some((4.0, 5.0)),
             reset: false,
+            x_fitted: false,
         });
 
     let ordinates = printed(&state, "I(R1)");

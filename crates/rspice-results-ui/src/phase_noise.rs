@@ -338,7 +338,8 @@ pub fn show(
         well_hint(ui, "The phase-noise trace has no finite levels");
         return requested;
     };
-    let (x0, x1) = view.x.unwrap_or((x0, x1));
+    let fitted_x = (x0, x1);
+    let (x0, x1) = view.x.unwrap_or(fitted_x);
     let (y0, y1) = view
         .y
         .unwrap_or_else(|| plot::padded_fit((level_min, level_max)));
@@ -356,6 +357,7 @@ pub fn show(
         })
         .collect();
     let mut spec = PlotSpec::new(x_axis, XScale::Log10, y_axis)
+        .with_x_bounds(fitted_x)
         .accessible_name("Phase-noise plot")
         .accessible_detail("Phase-noise traces shown as L(f) in dBc/Hz.");
     if let Some(band) = sweep.and_then(|sweep| settings.band_within(sweep)) {

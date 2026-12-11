@@ -353,14 +353,14 @@ fn draw_plot(
     // A sweep across decades is read on a logarithmic axis, as a decade
     // `.STEP` is declared.
     let log = x_lo > 0.0 && x_hi / x_lo >= 100.0;
-    let x_axis = match view.plot_view.x {
-        Some((lo, hi)) if log => Axis::log_decades(lo, hi, &axis.unit),
-        Some((lo, hi)) => Axis::linear_with(lo, hi, &axis.unit, 7),
-        None if log => Axis::log_decades(x_lo, x_hi, &axis.unit),
-        None => {
-            let (lo, hi) = plot::padded_fit((x_lo, x_hi));
-            Axis::linear_with(lo, hi, &axis.unit, 7)
-        }
+    let fitted_x = if log {
+        (x_lo, x_hi)
+    } else {
+        plot::padded_fit((x_lo, x_hi))
+    };
+    let x_axis = match view.plot_view.x.unwrap_or(fitted_x) {
+        (lo, hi) if log => Axis::log_decades(lo, hi, &axis.unit),
+        (lo, hi) => Axis::linear_with(lo, hi, &axis.unit, 7),
     }
     .with_label(&axis.name);
     let (y0, y1) = view
@@ -374,6 +374,7 @@ fn draw_plot(
         y_axis,
     )
     .with_significant_digits(digits)
+    .with_x_bounds(fitted_x)
     .accessible_name("Sweep")
     .accessible_detail(
         "Each point's value against the swept quantity, a curve per value of the others.",

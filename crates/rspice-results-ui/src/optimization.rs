@@ -328,7 +328,8 @@ pub fn show(
     } else {
         auto_x0.abs().mul_add(0.025, 1.0)
     };
-    let (x0, x1) = plot_view.x.unwrap_or((auto_x0 - x_pad, auto_x1 + x_pad));
+    let fitted_x = (auto_x0 - x_pad, auto_x1 + x_pad);
+    let (x0, x1) = plot_view.x.unwrap_or(fitted_x);
     // The strips share one iteration axis, written once under the last of
     // them, as a Waves stack writes time once under its strips.
     let count = histories.len();
@@ -344,6 +345,7 @@ pub fn show(
             iterations: view.iterations,
             values,
             x: (x0, x1),
+            x_bounds: fitted_x,
             y: if index == 0 {
                 plot_view.y.unwrap_or_else(|| plot::padded_fit(range))
             } else {
@@ -483,6 +485,9 @@ struct HistoryStrip<'a> {
     iterations: &'a [f64],
     values: &'a [f64],
     x: (f64, f64),
+    /// The iterations the strip shows fitted, where a pan or a zoom out
+    /// stops.
+    x_bounds: (f64, f64),
     y: (f64, f64),
     best_index: usize,
     selected: Option<usize>,
@@ -518,7 +523,8 @@ fn history_spec<'s>(ui: &Ui, strip: &HistoryStrip<'s>, accessible_name: &'s str)
         Axis::linear_with(strip.y.0, strip.y.1, strip.unit, 5).with_label(strip.name),
     )
     .accessible_name(accessible_name)
-    .accessible_detail("Exact value at each evaluated candidate.");
+    .accessible_detail("Exact value at each evaluated candidate.")
+    .with_x_bounds(strip.x_bounds);
     if strip.values.len() == strip.iterations.len() {
         spec.traces.push(
             Trace::new(strip.iterations, strip.values, strip.color).cache_key(strip.cache_key),

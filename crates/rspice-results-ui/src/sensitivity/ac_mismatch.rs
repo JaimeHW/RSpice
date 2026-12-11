@@ -312,7 +312,8 @@ pub fn show(
         y_axis,
     )
     .accessible_name("AC mismatch spread plot")
-    .accessible_detail(&detail);
+    .accessible_detail(&detail)
+    .with_x_bounds(fitted_x);
     spec.significant_digits = digits;
     spec.traces
         .push(Trace::new(frequencies, sigma, colors.traces[0]));

@@ -371,6 +371,7 @@ fn every_curve_a_strip_draws_reads_out_on_hover() {
             &pane,
             super::super::pane::PanePlot {
                 x_range: (x0, x1),
+                x_bounds: None,
                 auto_y: (0.0, 12.0),
                 y_view: None,
                 log_y: false,

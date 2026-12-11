@@ -247,10 +247,11 @@ fn show_strip(
         .iter()
         .flat_map(|curve| curve.x.last().copied())
         .fold(0.0_f64, f64::max);
-    let (x0, x1) = view.x.unwrap_or(match form {
+    let fitted_x = match form {
         SignalForm::Value => (0.0, x_max.max(f64::MIN_POSITIVE)),
         _ => (0.0, if x_max > 0.0 { x_max * 1.08 } else { 1.0 }),
-    });
+    };
+    let (x0, x1) = view.x.unwrap_or(fitted_x);
     let logarithmic =
         form == SignalForm::Magnitude && settings.scale != CoefficientScale::Magnitude;
     let (y0, y1) = view.y.unwrap_or(match form {
@@ -281,6 +282,7 @@ fn show_strip(
         SignalForm::Value => "Waveform rebuilt from the coefficient spectrum",
         _ => "Coefficient spectrum levels",
     });
+    spec.x_bounds = Some(fitted_x);
     if form != SignalForm::Value {
         // The lines are discrete, drawn as a spectrum analyser draws them:
         // a stem to each line, from the strip's floor on a decibel scale and

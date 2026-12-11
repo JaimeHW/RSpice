@@ -54,12 +54,15 @@ pub struct ViewChange {
     pub y: Option<(f64, f64)>,
     /// Double-click: restore the automatic (fit-to-data) view.
     pub reset: bool,
+    /// The gesture took X out to the whole of the spec's X bounds: X goes
+    /// back to its automatic fit, so the plot no longer counts as zoomed.
+    pub x_fitted: bool,
 }
 
 impl ViewChange {
     /// Whether the gesture produced any change this frame.
     pub fn any(&self) -> bool {
-        self.reset || self.x.is_some() || self.y.is_some()
+        self.reset || self.x_fitted || self.x.is_some() || self.y.is_some()
     }
 }
 
@@ -87,6 +90,9 @@ pub struct PlotResponse {
     /// double-click fits; with the plot focused the arrows pan and plus and
     /// minus zoom.
     pub view: ViewChange,
+    /// The spec's X bounds, the ends of the plot's data, which a zoom
+    /// computed from `axes` keeps to as the plot's own gestures do.
+    pub x_bounds: Option<(f64, f64)>,
     /// The X and Y intervals this frame actually drew, whether they came
     /// from a pinned viewport or from fitting the data. A surface offering
     /// explicit axis limits has to seed itself from what the reader can
@@ -1296,6 +1302,7 @@ pub fn show(
         view: ViewChange::default(),
         axes: ((spec.x.min, spec.x.max), (spec.y.min, spec.y.max)),
         scales: (spec.x_scale, spec.y_scale),
+        x_bounds: spec.x_bounds,
         units: (data_space_unit(&spec.x), data_space_unit(&spec.y)),
         x_label_rect: None,
         y_caption: None,
@@ -2202,6 +2209,76 @@ pub fn floored_span(range: (f64, f64), scale: XScale) -> Option<(f64, f64)> {
     }
 }
 
+/// How a gesture's new X window keeps to a plot's X bounds, the ends of its
+/// data.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum XBound {
+    /// A pan or a zoom: a window that runs past an end slides back inside,
+    /// keeping its width, so a pan stops at the first or last sample; one
+    /// as wide as the bounds or wider is the whole of them.
+    Slide,
+    /// A box zoom: the window is cut at the ends.
+    Cut,
+}
+
+/// What a gesture's X `window` becomes within `bounds`, the first and last
+/// X of a plot's data, drawn on `scale`: on a logarithmic axis the window
+/// is kept in decades. `None` once it takes in the whole of the bounds,
+/// when the view goes back to its automatic fit. A window or bounds the
+/// scale cannot place, and a cut that would leave nothing, are kept as they
+/// were asked for.
+#[must_use]
+pub fn bounded_x(
+    window: (f64, f64),
+    bounds: (f64, f64),
+    scale: XScale,
+    bound: XBound,
+) -> Option<(f64, f64)> {
+    let (low, high) = (bounds.0.min(bounds.1), bounds.0.max(bounds.1));
+    let fraction = |value: f64| scale.normalize(value, low, high);
+    let (start, end) = (
+        fraction(window.0.min(window.1)),
+        fraction(window.0.max(window.1)),
+    );
+    if !(start.is_finite() && end.is_finite() && high > low)
+        || (scale == XScale::Log10 && low <= 0.0)
+    {
+        return Some(window);
+    }
+    let (start, end) = match bound {
+        XBound::Cut => (start.max(0.0), end.min(1.0)),
+        XBound::Slide if end - start >= 1.0 => (0.0, 1.0),
+        XBound::Slide if start < 0.0 => (0.0, end - start),
+        XBound::Slide if end > 1.0 => (1.0 - (end - start), 1.0),
+        XBound::Slide => (start, end),
+    };
+    if start <= 0.0 && end >= 1.0 {
+        return None;
+    }
+    if end <= start {
+        return Some(window);
+    }
+    Some((
+        scale.denormalize(start, low, high),
+        scale.denormalize(end, low, high),
+    ))
+}
+
+/// Report `range`, a gesture's new X window, on `view`, kept to the spec's
+/// X bounds as `bound` keeps it: a window that takes in the whole of them
+/// lets X go back to its automatic fit.
+fn report_x(view: &mut ViewChange, spec: &PlotSpec<'_>, range: Option<(f64, f64)>, bound: XBound) {
+    let Some(range) = range else {
+        return;
+    };
+    let bounded = match spec.x_bounds {
+        Some(bounds) => bounded_x(range, bounds, spec.x_scale, bound),
+        None => Some(range),
+    };
+    view.x = bounded;
+    view.x_fitted = bounded.is_none();
+}
+
 /// How near a cursor line, in points, a press takes hold of it.
 const CURSOR_GRAB: f32 = 5.0;
 
@@ -2443,7 +2520,12 @@ fn handle_navigation(
         {
             let pinch = WheelInput::read(ui).pinch;
             if pinch != 1.0 {
-                out.view.x = store_x(Window::SAME.zoom(fx_of(pointer.x).clamp(0.0, 1.0), pinch));
+                report_x(
+                    &mut out.view,
+                    spec,
+                    store_x(Window::SAME.zoom(fx_of(pointer.x).clamp(0.0, 1.0), pinch)),
+                    XBound::Slide,
+                );
                 if spec.pinch_zooms_both_axes {
                     out.view.y =
                         store_y(Window::SAME.zoom(fy_of(pointer.y).clamp(0.0, 1.0), pinch));
@@ -2505,7 +2587,12 @@ fn handle_navigation(
             };
             if let Some(band) = band {
                 match axis {
-                    ZoomAxes::X => out.view.x = floored_span(band, spec.x_scale),
+                    ZoomAxes::X => report_x(
+                        &mut out.view,
+                        spec,
+                        floored_span(band, spec.x_scale),
+                        XBound::Cut,
+                    ),
                     ZoomAxes::Y | ZoomAxes::Both => {
                         out.view.y = floored_span(band, spec.y_scale);
                     }
@@ -2569,7 +2656,7 @@ fn handle_navigation(
             return;
         }
         if x != Window::SAME {
-            out.view.x = store_x(x);
+            report_x(&mut out.view, spec, store_x(x), XBound::Slide);
         }
         if y != Window::SAME {
             out.view.y = store_y(y);
@@ -2633,7 +2720,7 @@ fn handle_navigation(
                     if axes.x() {
                         let window =
                             Window(fx_of(band.left()).max(0.0), fx_of(band.right()).min(1.0));
-                        out.view.x = store_x(window);
+                        report_x(&mut out.view, spec, store_x(window), XBound::Cut);
                     }
                     if axes.y() {
                         let window =
@@ -2687,7 +2774,12 @@ fn handle_navigation(
         if delta != egui::Vec2::ZERO {
             let dfx = -f64::from(delta.x) / f64::from(plot_rect.width());
             if dfx != 0.0 && travelled.x.abs() > PAN_DEAD_ZONE && !in_gutter {
-                out.view.x = store_x(Window::SAME.pan(dfx));
+                report_x(
+                    &mut out.view,
+                    spec,
+                    store_x(Window::SAME.pan(dfx)),
+                    XBound::Slide,
+                );
             }
             let dfy = f64::from(delta.y) / f64::from(plot_rect.height());
             if dfy != 0.0 && travelled.y.abs() > PAN_DEAD_ZONE {
@@ -2751,7 +2843,7 @@ fn handle_navigation(
         ui.input_mut(|input| input.smooth_scroll_delta = egui::Vec2::ZERO);
     }
     if x != Window::SAME {
-        out.view.x = store_x(x);
+        report_x(&mut out.view, spec, store_x(x), XBound::Slide);
     }
     if y != Window::SAME {
         out.view.y = store_y(y);
@@ -2973,6 +3065,43 @@ mod tests {
     use super::*;
     use crate::plot::format::tick_label;
     use crate::plot::{Axis, Marker, Trace, XScale};
+
+    /// A pan stops at the first or last sample with its width kept, a zoom
+    /// out stops at the whole span and lets X go back to its fit, a box is
+    /// cut at the ends, and a decade axis keeps its decades.
+    #[test]
+    fn x_bounds_stop_a_window_at_the_ends_of_the_data() {
+        let close = |got: Option<(f64, f64)>, want: (f64, f64)| {
+            let (got, want) = (got.expect("a window"), want);
+            assert!(
+                (got.0 - want.0).abs() <= 1e-12 * want.1.abs().max(1.0)
+                    && (got.1 - want.1).abs() <= 1e-12 * want.1.abs().max(1.0),
+                "{got:?} is not {want:?}"
+            );
+        };
+        let run = (0.0, 3.0e-3);
+        let slide = |window| bounded_x(window, run, XScale::Linear, XBound::Slide);
+        close(slide((-1.0e-3, 0.5e-3)), (0.0, 1.5e-3));
+        close(slide((2.5e-3, 4.0e-3)), (1.5e-3, 3.0e-3));
+        close(slide((1.0e-3, 2.0e-3)), (1.0e-3, 2.0e-3));
+        assert_eq!(slide((-1.0e-3, 7.0e-3)), None, "a zoom out past the run");
+        assert_eq!(slide(run), None, "the whole run is the fit");
+        let cut = |window| bounded_x(window, run, XScale::Linear, XBound::Cut);
+        close(cut((2.0e-3, 5.0e-3)), (2.0e-3, 3.0e-3));
+        assert_eq!(cut((-1.0e-3, 4.0e-3)), None, "a box over the whole run");
+
+        // Ten hertz to a megahertz: a window of three decades panned two
+        // below the first sample stops there, still three decades wide.
+        let sweep = (10.0, 1.0e6);
+        let slide = |window| bounded_x(window, sweep, XScale::Log10, XBound::Slide);
+        close(slide((0.1, 100.0)), (10.0, 1.0e4));
+        close(slide((1.0e5, 1.0e8)), (1.0e3, 1.0e6));
+        assert_eq!(slide((1.0, 1.0e7)), None, "a zoom out past the sweep");
+        close(
+            bounded_x((1.0e3, 1.0e7), sweep, XScale::Log10, XBound::Cut),
+            (1.0e3, 1.0e6),
+        );
+    }
 
     /// One unit spans the same points on both axes of a wide plane and of a
     /// tall one, each range keeps its centre, and the unit square asked for

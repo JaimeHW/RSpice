@@ -707,6 +707,12 @@ pub struct PlotSpec<'a> {
     /// chart read on its own grid (Smith, Nyquist, pole-zero, scatter),
     /// rather than X alone, as on a waveform read against time.
     pub pinch_zooms_both_axes: bool,
+    /// The ends of the plot's data along X, what it shows fitted, on a plot
+    /// read against a sampled X: a pan stops at them and a zoom out at the
+    /// whole of them, where X goes back to its fit; see
+    /// [`super::bounded_x`]. Y has none: headroom over a trace is worth
+    /// having. A plane or a parametric curve has none either.
+    pub x_bounds: Option<(f64, f64)>,
     /// The significant digits a value the plot prints itself (a horizontal
     /// cursor's level, the difference between two) is stated in.
     pub significant_digits: usize,
@@ -755,8 +761,17 @@ impl<'a> PlotSpec<'a> {
             y_without_unit: None,
             y_caption_note: None,
             pinch_zooms_both_axes: false,
+            x_bounds: None,
             significant_digits: 4,
         }
+    }
+
+    /// Keep the plot's X navigation within `bounds`, the ends of its data:
+    /// see [`Self::x_bounds`].
+    #[must_use]
+    pub fn with_x_bounds(mut self, bounds: (f64, f64)) -> Self {
+        self.x_bounds = Some(bounds);
+        self
     }
 
     /// Draw no left or bottom axis line: the chart carries its own grid.

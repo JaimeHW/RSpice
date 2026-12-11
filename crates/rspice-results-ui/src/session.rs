@@ -18,7 +18,9 @@ use rspice_results::{
     },
     visualization_document::{AnnotationId, MarkerId, PaneId},
 };
-use rspice_ui_kit::plot::{CursorId, CursorPair, DecimationCache, XScale, floored_span};
+use rspice_ui_kit::plot::{
+    CursorId, CursorPair, DecimationCache, XBound, XScale, bounded_x, floored_span,
+};
 use rspice_vocabulary::product::{DatasetId, ResultDocumentId};
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap, HashSet};
@@ -28,12 +30,14 @@ pub type AxisExtent = (f64, f64);
 /// The X and Y intervals one plot last drew.
 pub type DrawnAxes = (AxisExtent, AxisExtent);
 
-/// What one plot of a single-canvas sheet drew last: its X and Y intervals
-/// and the scale each was drawn on.
+/// What one plot of a single-canvas sheet drew last: its X and Y intervals,
+/// the scale each was drawn on, and the ends of its data along X, which a
+/// zoom keeps to.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DrawnPlot {
     pub axes: DrawnAxes,
     pub scales: (XScale, XScale),
+    pub x_bounds: Option<(f64, f64)>,
 }
 
 impl DrawnPlot {
@@ -42,6 +46,7 @@ impl DrawnPlot {
         Self {
             axes: response.axes,
             scales: response.scales,
+            x_bounds: response.x_bounds,
         }
     }
 }
@@ -2004,8 +2009,10 @@ impl ResultViewerState {
 
     /// Scale `viewer`'s plots by `factor` about the centre of what each drew
     /// last, a half to magnify 2x and two to widen 2x, each axis in the scale
-    /// it was drawn on, so a decade axis keeps its geometric centre. A plot
-    /// that has not drawn is left as it is.
+    /// it was drawn on, so a decade axis keeps its geometric centre. X keeps
+    /// to the ends of a plot's data, and goes back to its fit once a zoom out
+    /// takes in the whole of them. A plot that has not drawn is left as it
+    /// is.
     pub fn zoom_drawn_plots(&mut self, viewer: ResultViewer, factor: f64) {
         let context = self.persistent_pane_context;
         let drawn: Vec<(PlotPresentationKey, DrawnPlot)> = self
@@ -2019,10 +2026,13 @@ impl ResultViewerState {
                 crate::presentation::scaled_range(range, factor, scale == XScale::Log10)
                     .and_then(|range| floored_span(range, scale))
             };
-            let x = zoomed(drawn.axes.0, drawn.scales.0);
+            let x = zoomed(drawn.axes.0, drawn.scales.0).map(|x| match drawn.x_bounds {
+                Some(bounds) => bounded_x(x, bounds, drawn.scales.0, XBound::Slide),
+                None => Some(x),
+            });
             let y = zoomed(drawn.axes.1, drawn.scales.1);
             let view = self.plot_view_pane_mut_for(viewer, plot, 0);
-            if x.is_some() {
+            if let Some(x) = x {
                 view.x = x;
             }
             if y.is_some() {

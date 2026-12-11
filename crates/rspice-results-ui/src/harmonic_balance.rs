@@ -251,6 +251,7 @@ fn show_recorded(
             .unwrap_or_else(|| Axis::linear_with(y0, y1, "", 7).with_label("magnitude")),
     )
     .accessible_name("Complex coefficient spectrum")
+    .with_x_bounds((auto_x0, auto_x1))
     .accessible_detail(
         "Exact magnitude coefficients. Solver tone configuration, harmonic order, convergence iterations, fundamental, and THD are shown only when the run kept them.",
     );

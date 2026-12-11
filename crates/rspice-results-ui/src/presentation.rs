@@ -31,6 +31,9 @@ impl PlotView {
             *self = Self::default();
             return;
         }
+        if change.x_fitted {
+            self.x = None;
+        }
         if let Some(x) = change.x {
             self.x = Some(x);
         }
@@ -284,6 +287,7 @@ pub fn equal_scale_view_change(
         x: Some((x_center - x_half, x_center + x_half)),
         y: Some((y_center - y_half, y_center + y_half)),
         reset: false,
+        x_fitted: false,
     }
 }
 
