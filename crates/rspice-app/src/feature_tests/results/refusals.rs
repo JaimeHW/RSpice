@@ -2,7 +2,8 @@
 //! application frames: an export format the result cannot be written in
 //! greys Export with why, a style a strip no view keeps cannot take greys
 //! its controls with why, a key refused at the pointer says why beside it,
-//! and a failure met again on every frame raises one notice.
+//! a name the Measurements table already has is refused in its cell, and a
+//! failure met again on every frame raises one notice.
 
 use std::collections::HashMap;
 
@@ -128,6 +129,61 @@ impl Desk {
             }
         }
         panic!("no place of the window stands over the strip of {unit}");
+    }
+
+    /// Press and release `key` with `modifiers`, and return the frame after
+    /// the release.
+    fn key(&mut self, key: Key, modifiers: Modifiers) -> egui::FullOutput {
+        let event = |pressed| Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed,
+            repeat: false,
+            modifiers,
+        };
+        self.frame(vec![event(true)]);
+        self.frame(vec![event(false)]);
+        self.frame(Vec::new())
+    }
+
+    /// Open the Name cell of the Measurements row that reads `expression`,
+    /// type `name` over what it holds and press Enter; the frame after.
+    fn name_in_cell(&mut self, expression: &str, name: &str) -> egui::FullOutput {
+        let nodes = nodes(&self.frame(Vec::new()));
+        let expression_cell = format!("Edit Expression: {expression}");
+        let row = nodes
+            .values()
+            .find(|node| node.label() == Some(expression_cell.as_str()))
+            .and_then(Node::bounds)
+            .unwrap_or_else(|| panic!("the row that reads {expression}"));
+        let y = (row.y0 + row.y1) / 2.0;
+        let cell = nodes
+            .values()
+            .filter(|node| {
+                node.label()
+                    .is_some_and(|label| label.starts_with("Edit Name: "))
+            })
+            .filter_map(Node::bounds)
+            .find(|cell| cell.y0 <= y && y <= cell.y1)
+            .unwrap_or_else(|| panic!("the Name cell of the row that reads {expression}"));
+        let at = egui::pos2(((cell.x0 + cell.x1) / 2.0) as f32, y as f32);
+        let button = |pressed| Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        self.frame(vec![Event::PointerMoved(at), button(true)]);
+        self.frame(vec![button(false)]);
+        self.frame(Vec::new());
+        let primary = Modifiers {
+            ctrl: true,
+            command: true,
+            ..Modifiers::NONE
+        };
+        self.key(Key::A, primary);
+        self.frame(vec![Event::Text(name.to_owned())]);
+        self.key(Key::Enter, Modifiers::NONE)
     }
 
     /// The failure notices raised so far, by title.
@@ -334,6 +390,69 @@ fn a_refused_key_at_the_pointer_says_why_beside_it() {
         "no marker is placed"
     );
     assert!(desk.failures().is_empty(), "a refusal is not a failure");
+}
+
+/// A name another measurement of the Measurements table already has is
+/// refused in its cell before the view is asked: the words typed stay,
+/// with why beside them, and the measurement keeps the name it had.
+#[test]
+fn a_measurement_name_the_table_already_has_is_refused_in_its_cell() {
+    use rspice_app_results::workbench::documents::result_document::document_edit::{
+        commit_open_dialog, open_measurement,
+    };
+    use rspice_app_workbench::workbench::state::workbench_session::ConsolePage;
+    use rspice_results_ui::document_dialogs::ResultDocumentDialog;
+
+    let mut desk = Desk::new();
+    for expression in ["max(V(out))", "min(V(out))"] {
+        open_measurement(&mut desk.app.state.results_parts());
+        let Some(ResultDocumentDialog::Measurement(draft)) =
+            desk.app.state.results.result_document_dialog.as_mut()
+        else {
+            panic!("Add measurement opens its form");
+        };
+        draft.expression = expression.to_owned();
+        commit_open_dialog(&mut desk.app.state.results_parts());
+        assert!(
+            desk.app.state.results.result_document_dialog.is_none(),
+            "{expression} is kept with the view"
+        );
+    }
+    let workbench = &mut desk.app.state.workbench;
+    workbench.open_console();
+    workbench.console_page = ConsolePage::Measurements;
+    for _ in 0..3 {
+        desk.frame(Vec::new());
+    }
+    let names = |output: &egui::FullOutput| -> Vec<String> {
+        let mut names: Vec<String> = nodes(output)
+            .values()
+            .filter_map(|node| node.label()?.strip_prefix("Edit Name: ").map(str::to_owned))
+            .collect();
+        names.sort();
+        names
+    };
+
+    // The first is named; the second may not be named so too.
+    let named = desk.name_in_cell("max(V(out))", "peak");
+    assert_eq!(names(&named), ["", "peak"], "max(V(out)) is named peak");
+    desk.name_in_cell("min(V(out))", "PEAK");
+    let refused = desk.frame(Vec::new());
+    let why = "Another measurement in this table is already named 'peak'.";
+    assert!(
+        painted(&refused).iter().any(|text| text == why),
+        "the cell says why: {:?}",
+        painted(&refused)
+    );
+    assert!(
+        painted(&refused).iter().any(|text| text == "PEAK"),
+        "the cell keeps the words typed"
+    );
+    assert!(desk.failures().is_empty(), "a refusal is not a failure");
+
+    // Escape leaves the second as it was.
+    let after = desk.key(Key::Escape, Modifiers::NONE);
+    assert_eq!(names(&after), ["", "peak"], "min(V(out)) keeps no name");
 }
 
 /// A change the view refuses again on every frame, a strip of more units

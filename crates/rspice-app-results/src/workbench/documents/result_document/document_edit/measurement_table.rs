@@ -394,8 +394,8 @@ struct CellDraft {
     column: usize,
     text: String,
     focus: bool,
-    /// The words the view refused, and why: said beside the cell while it
-    /// still holds them.
+    /// The words refused, by the cell's own check or by the view, and why:
+    /// said beside the cell while it still holds them.
     refused: Option<(String, String)>,
 }
 
@@ -508,8 +508,9 @@ pub fn measurements_page(ui: &mut Ui, state: &mut ResultsParts<'_>) -> bool {
             && let Err(error) = transact(state, view, edits)
         {
             match typed {
-                // The words typed stay in their cell, with why beside it;
-                // the store's own account of why is the Console's.
+                // What the cell could check was checked before the view was
+                // asked: what is left is the store's, and its account of why
+                // is the Console's. The words typed stay in their cell.
                 Some(typed) => {
                     state.record(
                         crate::diagnostics::LogSeverity::Error,
@@ -535,8 +536,58 @@ pub fn measurements_page(ui: &mut Ui, state: &mut ResultsParts<'_>) -> bool {
     true
 }
 
-/// What a cell says when the table did not keep what was typed in it.
-const CELL_NOT_KEPT: &str = "The table could not keep this; the Console says why.";
+/// What a cell says when the view did not keep what was typed in it for a
+/// reason the cell could not foresee.
+const CELL_NOT_KEPT: &str = "Results could not keep this change.";
+
+/// Why what was typed in a kept measurement's `column` on `row` is refused
+/// before the view is asked to keep it, as a sentence said beside the cell:
+/// a blank, words the view cannot keep, a name another measurement of the
+/// table already has, or an expression with a mistake in it. `None` when
+/// the view is asked.
+fn typed_refusal(page: &Page, row: usize, column: usize, text: &str) -> Option<String> {
+    use rspice_results::visualization_document::{
+        MAX_SOURCE_TEXT_BYTES, MAX_VISUALIZATION_LABEL_BYTES,
+    };
+    let (what, limit) = match column {
+        NAME => ("name", MAX_VISUALIZATION_LABEL_BYTES),
+        EXPRESSION => ("expression", MAX_SOURCE_TEXT_BYTES),
+        _ => return None,
+    };
+    if text.is_empty() {
+        return Some(format!("A measurement's {what} cannot be blank."));
+    }
+    if text.chars().any(char::is_control) {
+        return Some(format!(
+            "A measurement's {what} cannot hold a tab or another control character."
+        ));
+    }
+    if text.len() > limit {
+        return Some(format!("This {what} is too long to keep."));
+    }
+    if column == NAME {
+        // Names are compared as SPICE compares them, whatever their case.
+        return page
+            .rows
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| *index != row)
+            .find_map(|(_, other)| named(other).filter(|name| name.eq_ignore_ascii_case(text)))
+            .map(|name| format!("Another measurement in this table is already named '{name}'."));
+    }
+    crate::analysis::calculator::parser::try_parse(text)
+        .err()
+        .map(|error| format!("The expression has a mistake: {error}."))
+}
+
+/// The name a row was given, as the Name column shows it: a measurement is
+/// named by what it reads until the reader names it, as ADE's outputs are.
+fn named(row: &Row) -> Option<String> {
+    match &row.definition {
+        Some((expression, _)) if row.name == *expression => None,
+        _ => Some(row.name.clone()),
+    }
+}
 
 /// The view's edits for what the reader asked.
 fn edits_for(state: ResultsReads<'_>, view: ResultDocumentId, asked: Asked) -> Vec<DocumentEdit> {
@@ -641,14 +692,7 @@ const WINDOW: usize = 2;
 /// What the reader asked of the table, with the cell they typed it in when
 /// they typed it and pressed Enter.
 fn table(ui: &mut Ui, page: &Page) -> Option<(Asked, Option<CellDraft>)> {
-    // A measurement is named by what it reads until the reader names it,
-    // as ADE's outputs are, so only a name of its own fills the column.
-    let named = |row: &Row| -> Option<String> {
-        match &row.definition {
-            Some((expression, _)) if row.name == *expression => None,
-            _ => Some(row.name.clone()),
-        }
-    };
+    // Only a name of its own fills the Name column.
     let name_width = page
         .rows
         .iter()
@@ -761,15 +805,12 @@ fn table(ui: &mut Ui, page: &Page) -> Option<(Asked, Option<CellDraft>)> {
         .data(|data| data.get_temp::<TableState>(state_id))
         .unwrap_or_default();
     let mut draft = ui.data(|data| data.get_temp::<CellDraft>(draft_id));
-    // Why the cell's words were refused, while it still holds them.
-    let notes: Vec<(usize, usize, String)> = draft
-        .as_ref()
-        .and_then(|draft| {
-            let (words, why) = draft.refused.as_ref()?;
-            (*words == draft.text).then(|| (draft.row, draft.column, why.clone()))
-        })
-        .into_iter()
-        .collect();
+    // Why the open cell's words were refused, while it still holds them.
+    let refusal: Option<String> = draft.as_ref().and_then(|draft| {
+        let (words, why) = draft.refused.as_ref()?;
+        (*words == draft.text).then(|| why.clone())
+    });
+    let open = draft.is_some();
     let editor = draft.as_mut().map(|draft| CellEditor {
         row: draft.row,
         column: draft.column,
@@ -780,9 +821,17 @@ fn table(ui: &mut Ui, page: &Page) -> Option<(Asked, Option<CellDraft>)> {
         .state(&mut table_state)
         .groups(&groups)
         .editing(editor)
-        .row_notes(&notes)
+        .editor_refusal(refusal.as_deref())
         .show(ui, |row| rows[row].clone());
     ui.data_mut(|data| data.insert_temp(state_id, table_state));
+    // Escape in an open cell is the cell's: it drops what was typed, and no
+    // shortcut takes the key first.
+    if open
+        && let Some(cell) = ui.memory(|memory| memory.focused())
+        && let Some(cell) = ui.ctx().read_response(cell)
+    {
+        rspice_app_workbench::workbench::app_state::session::shortcuts::report_escape_owner(&cell);
+    }
 
     let ctx = ui.ctx().clone();
     // The menu opens from the layer it is asked on: egui hides every
@@ -830,17 +879,35 @@ fn table(ui: &mut Ui, page: &Page) -> Option<(Asked, Option<CellDraft>)> {
                 && let (Some(id), Some((expression, _))) = (row.kept, &row.definition)
             {
                 let text = open.text.trim().to_owned();
-                asked = match open.column {
-                    NAME if !text.is_empty() && text != row.name => Some(Asked::Rename(id, text)),
-                    EXPRESSION if !text.is_empty() && text != *expression => {
-                        Some(Asked::Expression(id, text))
-                    }
-                    _ => None,
+                let unchanged = match open.column {
+                    NAME => text == row.name,
+                    EXPRESSION => text == *expression,
+                    _ => true,
                 };
-                // Words refused after Enter stay in their cell; a cell left
-                // for another place is not taken back.
-                if matches!(outcome, EditOutcome::Commit) {
-                    typed = Some(open);
+                match typed_refusal(page, open.row, open.column, &text) {
+                    _ if unchanged => {}
+                    // Words refused before the view is asked stay in their
+                    // cell with why beside it; a cell left for another place
+                    // keeps them too, without taking the keyboard back.
+                    Some(why) => {
+                        draft = Some(CellDraft {
+                            focus: matches!(outcome, EditOutcome::Commit),
+                            refused: Some((open.text.clone(), why)),
+                            ..open
+                        });
+                    }
+                    None => {
+                        asked = match open.column {
+                            NAME => Some(Asked::Rename(id, text)),
+                            _ => Some(Asked::Expression(id, text)),
+                        };
+                        // Words the view refuses after Enter stay in their
+                        // cell; a cell left for another place is not taken
+                        // back.
+                        if matches!(outcome, EditOutcome::Commit) {
+                            typed = Some(open);
+                        }
+                    }
                 }
             }
         }
