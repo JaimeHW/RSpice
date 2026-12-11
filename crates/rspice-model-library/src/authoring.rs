@@ -105,8 +105,9 @@ impl ProjectModelDefinition {
         });
         metadata.parameters = parameters;
         // The card is written as this definition is typed, or rendered when
-        // it is not: never as an earlier revision was typed.
-        metadata.source_text.clone_from(&self.source_text);
+        // it is not or the typed card does not read back as it: never as an
+        // earlier revision was typed.
+        metadata.source_text = self.typed_source().map(str::to_owned);
         metadata
             .validate()
             .map_err(|error| format!("Project model metadata is invalid: {error}"))?;
@@ -238,8 +239,7 @@ impl ProjectModelDefinition {
             source.push_str(line);
             source.push('\n');
         }
-        if let Some(typed) = self.source_text.as_deref() {
-            self.reads_back_as_typed(typed)?;
+        if let Some(typed) = self.typed_source() {
             source.push_str(typed.trim());
             source.push('\n');
             return Ok(source);
@@ -257,7 +257,7 @@ impl ProjectModelDefinition {
             source.push(' ');
             source.push_str(&name.to_ascii_uppercase());
             source.push('=');
-            source.push_str(&value.to_string());
+            source.push_str(&card_number(*value));
         }
         for (name, value) in &self.string_parameters {
             source.push(' ');
@@ -276,7 +276,28 @@ impl ProjectModelDefinition {
     }
 }
 
+/// A parameter value as a card writes it: plain where that reads at a
+/// glance, else in exponent form (3e-14, not 0.00000000000003), and always
+/// the shortest text that reads back as the same number.
+fn card_number(value: f64) -> String {
+    let magnitude = value.abs();
+    if value == 0.0 || (1e-3..1e15).contains(&magnitude) {
+        value.to_string()
+    } else {
+        format!("{value:e}")
+    }
+}
+
 impl ProjectModelDefinition {
+    /// The card as typed, when it reads back as exactly this definition: a
+    /// card that does not (its parameters read some other way, or edited
+    /// since) is rendered from the parameters, never refused.
+    fn typed_source(&self) -> Option<&str> {
+        self.source_text
+            .as_deref()
+            .filter(|typed| self.reads_back_as_typed(typed).is_ok())
+    }
+
     /// Refuse a typed card that does not read back as exactly this
     /// definition: one top-level `.model` card of its name and type, with its
     /// parameters and their values, to the bit.
@@ -394,6 +415,54 @@ mod tests {
                 .validate()
                 .expect_err("collision")
                 .contains("more than once")
+        );
+    }
+    #[test]
+    fn a_typed_card_is_written_as_typed_and_one_that_reads_otherwise_is_rendered() {
+        let mut definition = ProjectModelDefinition {
+            name: "dsnub".to_owned(),
+            spice_type: "D".to_owned(),
+            description: String::new(),
+            numeric_parameters: BTreeMap::from([("cjo".to_owned(), 2e-14)]),
+            string_parameters: BTreeMap::new(),
+            source_text: Some(".model dsnub D(cjo=2e-14)".to_owned()),
+        };
+        assert_eq!(
+            definition.canonical_source().expect("typed source"),
+            ".model dsnub D(cjo=2e-14)\n"
+        );
+        assert!(
+            definition
+                .reconcile_metadata(None)
+                .expect("metadata")
+                .source_text
+                .is_some()
+        );
+
+        // Edited since it was typed: rendered, and the stale text is not kept.
+        definition
+            .numeric_parameters
+            .insert("cjo".to_owned(), 3e-14);
+        assert_eq!(
+            definition.canonical_source().expect("rendered source"),
+            ".model dsnub D ( CJO=3e-14 )\n"
+        );
+        for (value, text) in [
+            (0.48, "0.48"),
+            (1.0, "1"),
+            (1e-3, "0.001"),
+            (2.5e-4, "2.5e-4"),
+            (1e15, "1e15"),
+        ] {
+            assert_eq!(card_number(value), text);
+            assert_eq!(text.parse::<f64>().expect("reads back"), value);
+        }
+        assert_eq!(
+            definition
+                .reconcile_metadata(None)
+                .expect("metadata")
+                .source_text,
+            None
         );
     }
 }
