@@ -584,6 +584,7 @@ impl CommandSet for SourceCommand {
             Self::CompareGeneratedRevisions => {
                 let netlist = &mut cx.state.netlist;
                 netlist.comparison_dialog.open = true;
+                netlist.comparison_dialog.error = None;
                 netlist.comparison_dialog.selected_history_index =
                     netlist.generated_history.len().saturating_sub(1);
             }

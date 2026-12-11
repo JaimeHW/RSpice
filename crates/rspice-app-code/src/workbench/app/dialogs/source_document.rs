@@ -255,6 +255,16 @@ fn render_netlist_source_document_dialog(
     .overlay_scrollbar()
     .primary_on_enter(false)
     .initial_focus(DialogInitialFocus::BodyControl);
+    // Why the include folders last refused to change, beside them, the
+    // folders kept as they were typed, until a change is kept or the dialog
+    // closes.
+    let refusal_id = egui::Id::new("code.source_document.include_folders_refusal");
+    let dialog = match ctx.data(|data| data.get_temp::<String>(refusal_id)) {
+        Some(refusal) => dialog
+            .hint(refusal)
+            .hint_tone(crate::ui::widgets::DialogHintTone::Error),
+        None => dialog,
+    };
 
     let mut search_paths = None;
     let choice = dialog.show_with_initial_body_focus(ctx, |ui| {
@@ -262,6 +272,11 @@ fn render_netlist_source_document_dialog(
         None
     });
     if let Some(paths) = search_paths {
+        // A folder the field added goes back into it when the chain refuses
+        // it, so what was typed is not lost.
+        let added = (paths.len() > model.workspace.content.project.include_search_paths().len())
+            .then(|| paths.last().cloned())
+            .flatten();
         if let Err(error) = model
             .workspace
             .content
@@ -269,8 +284,14 @@ fn render_netlist_source_document_dialog(
             .set_include_search_paths(paths)
             .map_err(|error| error.to_string())
         {
-            wb.prompt(error);
+            if let Some(added) = added
+                && code.include_search_draft.is_empty()
+            {
+                code.include_search_draft = added.display().to_string();
+            }
+            ctx.data_mut(|data| data.insert_temp(refusal_id, error));
         } else {
+            ctx.data_mut(|data| data.remove::<String>(refusal_id));
             model.workspace.content.project_metadata_dirty = true;
             // The chain decides which file every relative include
             // resolves to, so the deck's diagnostics are no longer
@@ -282,6 +303,7 @@ fn render_netlist_source_document_dialog(
         choice,
         DialogChoice::Primary | DialogChoice::Ghost | DialogChoice::Cancelled
     ) {
+        ctx.data_mut(|data| data.remove::<String>(refusal_id));
         close_netlist_lifecycle(code);
     }
 }

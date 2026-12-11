@@ -811,6 +811,8 @@ pub struct NetlistFindState {
 pub struct NetlistComparisonDialogState {
     pub open: bool,
     pub selected_history_index: usize,
+    /// Why the last Compare refused, said in the dialog until the next.
+    pub error: Option<String>,
 }
 
 #[derive(Debug, Clone)]
