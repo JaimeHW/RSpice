@@ -6609,11 +6609,11 @@ impl Engine {
         // set rather than only a trace of families happened to be referenced
         // by placed devices. It also prevents a malformed dormant card from
         // becoming a latent production failure when a geometry later reaches
-        // that family.
+        // that family. The bounds read here are the ones every instance's
+        // choice then reads.
+        let bounds = netlist.bin_bounds(engine.config.temperature);
         for (declaration_order, model) in netlist.models.iter().enumerate() {
-            let Some(geometry) =
-                ModelBinCardGeometry::resolve(netlist, model, engine.config.temperature)?
-            else {
+            let Some(geometry) = bounds.get(declaration_order)? else {
                 continue;
             };
             inspection.cards.push(ModelBinCardInspection {
@@ -6656,9 +6656,7 @@ impl Engine {
             else {
                 continue;
             };
-            let Some(_) =
-                ModelBinCardGeometry::resolve(netlist, resolved.model, engine.config.temperature)?
-            else {
+            let Some(_) = bounds.get(resolved.declaration_order)? else {
                 continue;
             };
             inspection.instances.push(ModelBinInstanceInspection {

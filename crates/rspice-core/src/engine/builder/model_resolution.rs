@@ -1,4 +1,7 @@
 use super::*;
+use std::cell::{OnceCell, RefCell};
+use std::rc::Rc;
+
 use crate::netlist::expr::{
     ModelEvaluationContext, ModelNominalTemperature, set_model_temperature_scalars,
 };
@@ -15,11 +18,17 @@ pub use crate::netlist::model_bin::{
 pub(super) struct ModelResolution<'a> {
     netlist: &'a Netlist,
     abort: &'a dyn AbortSignal,
+    /// The netlist's geometry-bin cards, read once for every instance.
+    bins: ModelBinIndex,
 }
 
 impl<'a> ModelResolution<'a> {
     pub(super) fn new(netlist: &'a Netlist, abort: &'a dyn AbortSignal) -> Self {
-        Self { netlist, abort }
+        Self {
+            netlist,
+            abort,
+            bins: ModelBinIndex::default(),
+        }
     }
 }
 
@@ -588,22 +597,15 @@ pub(super) fn resolve_supported_model_params_upper_map(
 }
 
 /// What geometry-bin selection needs from the builder: a card's bounds
-/// evaluated in the deck's parameter scope, and an instance's authored
-/// geometry tested against them. The bin types and the containment rule are
-/// plain data in `netlist::model_bin`, below the engine.
+/// evaluated in the deck's parameter scope. The bin types, the containment
+/// rule and the shared-edge rule are plain data in `netlist::model_bin`,
+/// below the engine.
 pub(super) trait ResolveBinGeometry: Sized {
     fn resolve(
         netlist: &ModelResolution<'_>,
         model_def: &crate::netlist::ModelDef,
         temperature_kelvin: f64,
     ) -> Result<Option<Self>, SimulationError>;
-
-    fn matches(self, instance_params: &[(String, f64)]) -> bool;
-
-    /// Whether the instance sits strictly below this card's upper bound on
-    /// every bounded axis: the half-open `min <= x < max` of HSPICE and
-    /// Spectre, which decides a geometry on the edge two cards share.
-    fn holds_below_upper_edges(self, instance_params: &[(String, f64)]) -> bool;
 }
 
 impl ResolveBinGeometry for ModelBinCardGeometry {
@@ -660,29 +662,165 @@ impl ResolveBinGeometry for ModelBinCardGeometry {
         validate_model_bin_range(model_def, "NFIN", geometry.nfin)?;
         Ok(Some(geometry))
     }
+}
 
-    fn matches(self, instance_params: &[(String, f64)]) -> bool {
-        self.contains(
-            instance_param(instance_params, &["L", "LENGTH"]),
-            instance_param(instance_params, &["W", "WIDTH"]),
-            instance_param(instance_params, &["NFIN"]),
-        )
+/// What choosing an instance's bin reads of a netlist's cards, worked out
+/// once per resolution rather than once per instance.
+///
+/// A card's bounds are read in a parameter scope built for that card: a copy
+/// of the deck's parameters with the card's own values and expressions
+/// resolved over it. A foundry card carries a few hundred values and a kit
+/// defines a few hundred parameters, and every instance used to read the
+/// bounds of every card of its family, twice in the inspector, so a thousand
+/// GF180 transistors took about a second to bin. The cards and their bounds
+/// do not change while a resolution lives.
+#[derive(Default)]
+struct ModelBinIndex {
+    /// The first card of each name, by the name in ASCII upper case: the card
+    /// [`find_model_def`] finds.
+    exact: OnceCell<HashMap<String, usize>>,
+    /// The cards each family name reaches, every card named `<family>.` and
+    /// more, in declaration order, by the family name in ASCII upper case.
+    families: RefCell<HashMap<String, Rc<[usize]>>>,
+    /// The cards' bin bounds at each temperature they have been read at, by
+    /// the temperature's bits.
+    bounds: RefCell<Vec<(u64, KeptBinBounds)>>,
+}
+
+/// One card's bin bounds as [`ResolveBinGeometry::resolve`] reads them, or
+/// the reason it refuses the card.
+type CardBinBounds = Result<Option<ModelBinCardGeometry>, String>;
+
+/// Every card's bin bounds at one temperature, by declaration order, each
+/// kept once it has been read.
+type KeptBinBounds = Rc<[OnceCell<CardBinBounds>]>;
+
+/// The bin bounds of a resolution's cards at one temperature, each read the
+/// first time an instance asks for it.
+pub(super) struct BinBounds<'r, 'a> {
+    resolution: &'r ModelResolution<'a>,
+    temperature_kelvin: f64,
+    cards: KeptBinBounds,
+}
+
+impl BinBounds<'_, '_> {
+    /// The bounds of the card at `declaration_order`, as
+    /// [`ResolveBinGeometry::resolve`] reads them.
+    ///
+    /// A reading that draws from the deck's statistical stream is not kept:
+    /// the next instance reads the card again and draws again, as every
+    /// instance always has, so each device after it draws what it drew
+    /// before bounds were kept. A Stop is no answer about the card, so it is
+    /// not kept either.
+    pub(super) fn get(
+        &self,
+        declaration_order: usize,
+    ) -> Result<Option<ModelBinCardGeometry>, SimulationError> {
+        let kept = &self.cards[declaration_order];
+        if let Some(bounds) = kept.get() {
+            return bounds.clone().map_err(SimulationError::Circuit);
+        }
+        let netlist = self.resolution;
+        let draws = netlist.params.statistical_draw_count();
+        let bounds = ModelBinCardGeometry::resolve(
+            netlist,
+            &netlist.models[declaration_order],
+            self.temperature_kelvin,
+        );
+        if netlist.params.statistical_draw_count() != draws {
+            return bounds;
+        }
+        match bounds {
+            Ok(geometry) => {
+                let _ = kept.set(Ok(geometry));
+                Ok(geometry)
+            }
+            Err(SimulationError::Circuit(reason)) => {
+                let _ = kept.set(Err(reason.clone()));
+                Err(SimulationError::Circuit(reason))
+            }
+            Err(error) => Err(error),
+        }
+    }
+}
+
+impl<'a> ModelResolution<'a> {
+    /// The declaration order of the first card named `name`, in any case:
+    /// the card [`find_model_def`] finds.
+    fn exact_card(&self, name: &str) -> Option<usize> {
+        self.bins
+            .exact
+            .get_or_init(|| {
+                let mut exact = HashMap::with_capacity(self.netlist.models.len());
+                for (declaration_order, model) in self.netlist.models.iter().enumerate() {
+                    exact
+                        .entry(model.name.to_ascii_uppercase())
+                        .or_insert(declaration_order);
+                }
+                exact
+            })
+            .get(&name.to_ascii_uppercase())
+            .copied()
     }
 
-    fn holds_below_upper_edges(self, instance_params: &[(String, f64)]) -> bool {
-        let below = |value: Option<f64>, max: Option<f64>| {
-            value
-                .zip(max)
-                .is_none_or(|(value, max)| !bin_bound_equal(value, max))
+    /// The declaration order of every card the family name `family` reaches:
+    /// each card named `<family>.` and more, in any case.
+    fn bin_family_cards(&self, family: &str) -> Rc<[usize]> {
+        let key = family.to_ascii_uppercase();
+        if let Some(cards) = self.bins.families.borrow().get(&key) {
+            return Rc::clone(cards);
+        }
+        let prefix = format!("{key}.");
+        let cards: Rc<[usize]> = self
+            .netlist
+            .models
+            .iter()
+            .enumerate()
+            .filter(|(_, model)| {
+                model.name.len() > prefix.len()
+                    && model.name.as_bytes()[..prefix.len()].eq_ignore_ascii_case(prefix.as_bytes())
+            })
+            .map(|(declaration_order, _)| declaration_order)
+            .collect();
+        self.bins
+            .families
+            .borrow_mut()
+            .insert(key, Rc::clone(&cards));
+        cards
+    }
+
+    /// The bin bounds of this resolution's cards at `temperature_kelvin`.
+    pub(super) fn bin_bounds(&self, temperature_kelvin: f64) -> BinBounds<'_, 'a> {
+        let key = temperature_kelvin.to_bits();
+        let mut tables = self.bins.bounds.borrow_mut();
+        let cards = match tables.iter().find(|(temperature, _)| *temperature == key) {
+            Some((_, cards)) => Rc::clone(cards),
+            None => {
+                let cards: KeptBinBounds = self
+                    .netlist
+                    .models
+                    .iter()
+                    .map(|_| OnceCell::new())
+                    .collect();
+                tables.push((key, Rc::clone(&cards)));
+                cards
+            }
         };
-        below(
-            instance_param(instance_params, &["L", "LENGTH"]),
-            self.length.max,
-        ) && below(
-            instance_param(instance_params, &["W", "WIDTH"]),
-            self.width.max,
-        ) && below(instance_param(instance_params, &["NFIN"]), self.nfin.max)
+        BinBounds {
+            resolution: self,
+            temperature_kelvin,
+            cards,
+        }
     }
+}
+
+/// An instance's size on the bin axes: its L, W and NFIN as it gives them.
+fn instance_bin_size(instance_params: &[(String, f64)]) -> (Option<f64>, Option<f64>, Option<f64>) {
+    (
+        instance_param(instance_params, &["L", "LENGTH"]),
+        instance_param(instance_params, &["W", "WIDTH"]),
+        instance_param(instance_params, &["NFIN"]),
+    )
 }
 
 fn model_parameter_is_declared(model_def: &crate::netlist::ModelDef, name: &str) -> bool {
@@ -834,6 +972,8 @@ pub(super) fn model_bin_family_name(model_name: &str) -> &str {
 #[derive(Debug, Clone, Copy)]
 pub(super) struct ResolvedModelBinMatch<'a> {
     pub model: &'a crate::netlist::ModelDef,
+    /// Where the card sits in the resolution's models.
+    pub declaration_order: usize,
     pub selection: ModelBinSelectionKind,
     pub match_count: usize,
 }
@@ -845,15 +985,14 @@ pub(super) fn resolve_binned_model_def<'a>(
     instance_params: &[(String, f64)],
     temperature_kelvin: f64,
 ) -> Result<Option<ResolvedModelBinMatch<'a>>, SimulationError> {
-    if let Some(exact) = find_model_def(netlist, model_name) {
+    if let Some(exact) = netlist.exact_card(model_name) {
         return Ok(Some(ResolvedModelBinMatch {
-            model: exact,
+            model: &netlist.models[exact],
+            declaration_order: exact,
             selection: ModelBinSelectionKind::ExactCard,
             match_count: 1,
         }));
     }
-
-    let prefix = format!("{model_name}.");
 
     // Inclusive bounds legitimately produce two matches when adjacent bins
     // touch on an edge; the card the geometry sits at the lower edge of wins
@@ -863,50 +1002,49 @@ pub(super) fn resolve_binned_model_def<'a>(
     // A positive-area overlap is materially different: more than one model is
     // valid throughout a finite region, so selecting one silently would make
     // the simulated device depend on source order instead of geometry.
+    let bounds = netlist.bin_bounds(temperature_kelvin);
+    // The instance's size, read once a card of the family turns out to bin.
+    let mut size = None;
     let mut matches = Vec::new();
-    let mut saw_binned_candidate = false;
-    for model_def in &netlist.models {
-        if model_def.name.len() <= prefix.len()
-            || !model_def.name[..prefix.len()].eq_ignore_ascii_case(&prefix)
-        {
-            continue;
-        }
-        let Some(geometry) = ModelBinCardGeometry::resolve(netlist, model_def, temperature_kelvin)?
-        else {
+    for &declaration_order in netlist.bin_family_cards(model_name).iter() {
+        let Some(geometry) = bounds.get(declaration_order)? else {
             continue;
         };
-        saw_binned_candidate = true;
-        if geometry.matches(instance_params) {
-            matches.push((model_def, geometry));
+        let (length, width, nfin) = *size.get_or_insert_with(|| instance_bin_size(instance_params));
+        if geometry.contains(length, width, nfin) {
+            matches.push((declaration_order, geometry));
         }
     }
 
-    let preferred = matches
-        .iter()
-        .find(|(_, geometry)| geometry.holds_below_upper_edges(instance_params))
-        .or(matches.first())
-        .copied();
+    let preferred = size.and_then(|(length, width, nfin)| {
+        matches
+            .iter()
+            .find(|(_, geometry)| geometry.holds_below_upper_edges(length, width, nfin))
+            .or(matches.first())
+            .copied()
+    });
     let Some((winner, _)) = preferred else {
-        if saw_binned_candidate {
+        if size.is_some() {
             return Err(SimulationError::Circuit(format!(
                 "MOSFET '{element_name}' geometry is uncovered by model family '{model_name}'; no declared bin card matches every required L, W, and NFIN bound",
             )));
         }
         return Ok(None);
     };
-    for (left_index, (left_model, left_geometry)) in matches.iter().enumerate() {
-        for (right_model, right_geometry) in matches.iter().skip(left_index + 1) {
+    for (left_index, (left_card, left_geometry)) in matches.iter().enumerate() {
+        for (right_card, right_geometry) in matches.iter().skip(left_index + 1) {
             if left_geometry.overlaps_with_positive_area(*right_geometry) {
                 return Err(SimulationError::Circuit(format!(
                     "MOSFET '{element_name}' model family '{model_name}' is ambiguous for its declared geometry: matching cards '{}' and '{}' overlap across a positive-area bin region; correct the model-bin bounds before simulation",
-                    left_model.name, right_model.name
+                    netlist.models[*left_card].name, netlist.models[*right_card].name
                 )));
             }
         }
     }
 
     Ok(Some(ResolvedModelBinMatch {
-        model: winner,
+        model: &netlist.models[winner],
+        declaration_order: winner,
         selection: if matches.len() == 1 {
             ModelBinSelectionKind::FamilyMatch
         } else {
@@ -929,25 +1067,18 @@ pub(super) fn model_bin_coverage_gap(
     instance_params: &[(String, f64)],
     temperature_kelvin: f64,
 ) -> Result<Option<ModelBinCoverageGap>, SimulationError> {
-    if find_model_def(netlist, model_name).is_some() {
+    if netlist.exact_card(model_name).is_some() {
         return Ok(None);
     }
-    let prefix = format!("{model_name}.");
-    let length = instance_param(instance_params, &["L", "LENGTH"]);
-    let width = instance_param(instance_params, &["W", "WIDTH"]);
-    let nfin = instance_param(instance_params, &["NFIN"]);
+    let (length, width, nfin) = instance_bin_size(instance_params);
+    let bounds = netlist.bin_bounds(temperature_kelvin);
     let mut nearest: Option<(f64, ModelBinCardInspection)> = None;
-    for (declaration_order, model_def) in netlist.models.iter().enumerate() {
-        if model_def.name.len() <= prefix.len()
-            || !model_def.name[..prefix.len()].eq_ignore_ascii_case(&prefix)
-        {
-            continue;
-        }
-        let Some(geometry) = ModelBinCardGeometry::resolve(netlist, model_def, temperature_kelvin)?
-        else {
+    for &declaration_order in netlist.bin_family_cards(model_name).iter() {
+        let model_def = &netlist.models[declaration_order];
+        let Some(geometry) = bounds.get(declaration_order)? else {
             continue;
         };
-        if geometry.matches(instance_params) {
+        if geometry.contains(length, width, nfin) {
             return Ok(None);
         }
         let distance = relative_excess(length, geometry.length)
@@ -1075,5 +1206,147 @@ D1 a 0 dup
             .map(|(_, value)| *value)
             .expect("the card states IS");
         assert!((saturation - 1e-14).abs() < 1e-28, "{saturation}");
+    }
+
+    /// One resolution keeps each card's bin bounds for every instance after
+    /// the first; it must choose every size as bounds read afresh do. The
+    /// bin each size runs is pinned too: inside a window, that window's card;
+    /// on an edge two windows share, the window it starts; on the table's
+    /// upper edges, the last window; off the table, no bin. The cards are
+    /// declared last window first, so the edge rule decides, not the order.
+    #[test]
+    fn kept_bin_bounds_choose_every_size_of_a_grid_as_bounds_read_afresh_do() {
+        const LENGTHS: [f64; 4] = [0.28e-6, 0.5e-6, 1.2e-6, 10e-6];
+        const WIDTHS: [f64; 4] = [0.22e-6, 0.5e-6, 1.2e-6, 100e-6];
+        let mut deck = String::from("binned grid\n");
+        for row in (0..3).rev() {
+            for column in (0..3).rev() {
+                deck.push_str(&format!(
+                    ".model NCH.{} NMOS LEVEL=1 LMIN={:e} LMAX={:e} WMIN={:e} WMAX={:e}\n",
+                    row * 3 + column,
+                    LENGTHS[row],
+                    LENGTHS[row + 1],
+                    WIDTHS[column],
+                    WIDTHS[column + 1]
+                ));
+            }
+        }
+        deck.push_str(".end\n");
+        let netlist = crate::netlist::Netlist::parse(&deck).expect("the grid parses");
+
+        // Off the table, its lower edge inside and outside the 1 nm slack,
+        // each window's interior and each edge with either side of it, and
+        // its upper edge the same way.
+        let sizes = |edges: [f64; 4]| {
+            let mut sizes = vec![edges[0] / 2.0, edges[0] - 0.5e-9, edges[0] - 2e-9];
+            for window in edges.windows(2) {
+                let (low, high) = (window[0], window[1]);
+                sizes.extend([low, low + 2e-9, (low + high) / 2.0, high - 2e-9]);
+            }
+            sizes.extend([edges[3], edges[3] + 0.5e-9, edges[3] + 2e-9, edges[3] * 2.0]);
+            sizes
+        };
+        // The window of `edges` a size runs in.
+        let window = |edges: [f64; 4], size: f64| {
+            let on = |edge: f64| (size - edge).abs() < 1e-9;
+            if (size < edges[0] && !on(edges[0])) || (size > edges[3] && !on(edges[3])) {
+                return None;
+            }
+            (0..3)
+                .find(|&window| size < edges[window + 1] && !on(edges[window + 1]))
+                .or(Some(2))
+        };
+
+        let temperature = crate::constants::celsius_to_kelvin(27.0);
+        let kept = ModelResolution::new(&netlist, &NoAbort);
+        let mut chosen = 0;
+        for length in sizes(LENGTHS) {
+            for width in sizes(WIDTHS) {
+                let params = vec![("L".to_owned(), length), ("W".to_owned(), width)];
+                let choose = |resolution: &ModelResolution<'_>| {
+                    resolve_binned_model_def(resolution, "M1", "nch", &params, temperature)
+                        .map(|choice| {
+                            choice.map(|choice| {
+                                (
+                                    choice.model.name.clone(),
+                                    choice.declaration_order,
+                                    choice.selection,
+                                    choice.match_count,
+                                )
+                            })
+                        })
+                        .map_err(|error| error.to_string())
+                };
+                let from_kept = choose(&kept);
+                assert_eq!(
+                    from_kept,
+                    choose(&ModelResolution::new(&netlist, &NoAbort)),
+                    "L={length:e} W={width:e}"
+                );
+                let expected = window(LENGTHS, length)
+                    .zip(window(WIDTHS, width))
+                    .map(|(row, column)| format!("NCH.{}", row * 3 + column));
+                match (expected, from_kept) {
+                    (Some(card), Ok(Some((name, _, _, _)))) => {
+                        assert_eq!(name, card, "L={length:e} W={width:e}");
+                        chosen += 1;
+                    }
+                    (None, Err(reason)) => assert!(
+                        reason.contains("uncovered"),
+                        "L={length:e} W={width:e}: {reason}"
+                    ),
+                    (expected, choice) => {
+                        panic!("L={length:e} W={width:e}: expected {expected:?}, chose {choice:?}")
+                    }
+                }
+            }
+        }
+        // Fifteen of the nineteen sizes on each axis are on the table.
+        assert_eq!(chosen, 15 * 15);
+    }
+
+    /// A card whose bounds draw from the deck's statistical stream is read
+    /// again for every instance, as it always was, so a device built after
+    /// it draws what it drew before bounds were kept.
+    ///
+    /// The parser draws a deck's statistical functions as it reads the deck,
+    /// so no deck it reads today leaves a bound that draws; the card here is
+    /// given one by hand, an upper length bound naming a parameter whose
+    /// expression draws.
+    #[test]
+    fn bin_bounds_that_draw_are_read_again_for_every_instance() {
+        let mut netlist = crate::netlist::Netlist::parse(
+            "drawn bin bounds
+.model NCH.0 NMOS LEVEL=1 LMIN=0.28u LMAX=0.5u WMIN=0.5u WMAX=2u
+.end
+",
+        )
+        .expect("the deck parses");
+        let card = &mut netlist.models[0];
+        card.params
+            .retain(|(name, _)| !name.eq_ignore_ascii_case("LMAX"));
+        card.expr_params.push(("LMAX".to_owned(), "lhi".to_owned()));
+        netlist
+            .params
+            .define_parameter_expression("lhi", "5e-7 + 0 * agauss(0, 1, 1)", None);
+        let temperature = crate::constants::celsius_to_kelvin(27.0);
+        let params = vec![("L".to_owned(), 0.3e-6), ("W".to_owned(), 1e-6)];
+        let resolution = ModelResolution::new(&netlist, &NoAbort);
+        let choose = || {
+            resolve_binned_model_def(&resolution, "M1", "nch", &params, temperature)
+                .expect("the size is binned")
+                .expect("the family bins")
+                .model
+                .name
+                .clone()
+        };
+        netlist.params.restart_statistical_stream();
+        let start = netlist.params.statistical_draw_count();
+        assert_eq!(choose(), "NCH.0");
+        let one = netlist.params.statistical_draw_count() - start;
+        assert!(one > 0, "the bound draws");
+        assert_eq!(choose(), "NCH.0");
+        assert_eq!(choose(), "NCH.0");
+        assert_eq!(netlist.params.statistical_draw_count() - start, 3 * one);
     }
 }
