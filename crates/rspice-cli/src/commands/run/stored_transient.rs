@@ -70,6 +70,57 @@ pub(super) struct StoredRows {
     /// The deck's lead power, derived for the rows each fill moves into the shell, with the
     /// number of device traces the shell has before the derived ones.
     lead_power: Option<(TransientLeadPower, usize)>,
+    /// The card that makes the run's outputs hold it in memory whole, when one does.
+    held_whole_by: Option<WholeCause>,
+}
+
+/// A deck card whose output reads a transient's whole waveform at once.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WholeCause {
+    InstanceParameters,
+    Assertions,
+    VectorChecks,
+}
+
+/// The refusal of a run whose `rows` rows of `columns` values each, held in memory whole as
+/// `cause` (or its outputs) needs them, need more than the `installed` bytes this computer has.
+fn whole_refusal(
+    rows: u64,
+    columns: u64,
+    cause: Option<WholeCause>,
+    installed: u64,
+) -> Option<String> {
+    use rspice_simulation::execution::run_memory::memory_words;
+    let needed = rows
+        .saturating_mul(columns)
+        .saturating_mul(std::mem::size_of::<f64>() as u64);
+    if needed <= installed {
+        return None;
+    }
+    let cause = match cause {
+        Some(WholeCause::InstanceParameters) => {
+            "This transient saves instance parameters, so its whole waveform must be held in \
+             memory at once."
+        }
+        Some(WholeCause::Assertions) => {
+            "This transient's .ASSERT cards check its whole waveform, which must be held in \
+             memory at once."
+        }
+        Some(WholeCause::VectorChecks) => {
+            "This transient's .VEC cards check its whole waveform, which must be held in memory \
+             at once."
+        }
+        None => {
+            "This transient's outputs and measurements read its whole waveform, which must be \
+             held in memory at once."
+        }
+    };
+    Some(format!(
+        "{cause} That needs about {} of memory, more than the {} this computer has. Run it on a \
+         computer with more memory.",
+        memory_words(needed),
+        memory_words(installed)
+    ))
 }
 
 /// A store directory, under a private name while its run is open.
@@ -385,6 +436,7 @@ pub(super) fn run_with<T: StoreRunEnd>(
             stopped,
             events_held: false,
             lead_power: None,
+            held_whole_by: None,
         },
     };
     Ok((stored, end))
@@ -578,6 +630,19 @@ impl StoredTransient {
     /// Read every row back into the result and complete the outputs that read whole waveforms
     /// (`.FFT`, lead power), after which it equals the in-memory run's.
     pub(super) fn read_back(&mut self, ctx: &RunContext<'_>, tstop: f64) -> Result<(), CliError> {
+        // Every row's time and slots, as the columns they fill, against the memory installed.
+        if let Some(machine) = rspice_simulation::execution::run_memory::machine_memory()
+            && let Some(refusal) = whole_refusal(
+                self.rows.rows(),
+                u64::try_from(self.rows.targets.len())
+                    .unwrap_or(u64::MAX)
+                    .saturating_add(1),
+                self.rows.held_whole_by,
+                machine.installed_bytes,
+            )
+        {
+            return Err(CliError::simulation_error_in(refusal, "Transient"));
+        }
         self.hold_events()?;
         // The run's own lead power follows the traces it adopts below, as the whole run's does.
         if let Some((_, base)) = self.rows.lead_power.take() {
@@ -643,6 +708,15 @@ impl StoredTransient {
         let netlist = ctx.netlist;
         let rows = self.rows.rows();
         let parameters = !self.rows.parameters.is_empty();
+        self.rows.held_whole_by = if parameters {
+            Some(WholeCause::InstanceParameters)
+        } else if !netlist.assertions.is_empty() {
+            Some(WholeCause::Assertions)
+        } else if !netlist.vector_files.is_empty() {
+            Some(WholeCause::VectorChecks)
+        } else {
+            None
+        };
         let whole = if parameters {
             Some("it saves instance parameters")
         } else if !netlist.assertions.is_empty() {

@@ -648,3 +648,25 @@ fn a_killed_runs_private_store_is_swept_by_the_next_run() {
     drop(held);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A run read back into memory whole is refused only when its rows need more than the memory
+/// installed, naming the card that needs them so and both amounts.
+#[test]
+fn a_whole_read_back_is_refused_only_above_installed_memory() {
+    use super::{WholeCause, whole_refusal};
+    const GB: u64 = 1 << 30;
+    // 4,012,226 rows of 33 values: about 1010 MB.
+    assert_eq!(whole_refusal(4_012_226, 33, None, 2 * GB), None);
+    assert_eq!(
+        whole_refusal(4_012_226, 33, Some(WholeCause::Assertions), GB / 2).as_deref(),
+        Some(
+            "This transient's .ASSERT cards check its whole waveform, which must be held in \
+             memory at once. That needs about 1010 MB of memory, more than the 512 MB this \
+             computer has. Run it on a computer with more memory."
+        )
+    );
+    assert!(
+        whole_refusal(u64::MAX, 2, Some(WholeCause::InstanceParameters), 64 * GB)
+            .is_some_and(|refusal| refusal.starts_with("This transient saves instance parameters"))
+    );
+}
