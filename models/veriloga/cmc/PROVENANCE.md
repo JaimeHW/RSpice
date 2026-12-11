@@ -104,4 +104,5 @@ License: stated per release, in that release's own license file.
   is `bsimcmg_va`, as is 112.1.0's; the compile profile names this one
   `bsimcmg111`. Xyce 7.10 registers it as M LEVEL=111.
 
-None of these releases carries a non-commercial or no-derivatives restriction.
+None of these releases carries a non-commercial or no-derivatives restriction;
+`tools/ci/check_model_licenses.py` enforces that across the whole `models/` tree.
