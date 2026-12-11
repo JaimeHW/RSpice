@@ -1009,7 +1009,7 @@ pub(super) fn analysis_list(
         ui.data_mut(|data| data.insert_temp(menu_refusals_slot(), refusals));
     }
     cx.state.analysis_list = list;
-    if let Some(action) = row_menu(ui.ctx(), &rows, &chosen, asked, can_paste) {
+    if let Some(action) = row_menu(ui, &rows, &chosen, asked, can_paste) {
         actions.push(action);
     }
     for action in actions {
@@ -1080,12 +1080,13 @@ fn menu_refusals_slot() -> egui::Id {
 /// The row menu: Rename, Duplicate, Enable or Disable, Copy, Paste, Delete,
 /// on the selected rows.
 fn row_menu(
-    ctx: &egui::Context,
+    ui: &Ui,
     rows: &[ListRow],
     chosen: &[AnalysisInstanceId],
     asked: Option<egui::Pos2>,
     can_paste: bool,
 ) -> Option<ListAction> {
+    let ctx = ui.ctx();
     let id = egui::Id::new(MENU);
     let at = id.with("at");
     if let Some(asked) = asked {
@@ -1107,7 +1108,7 @@ fn row_menu(
         id,
         ctx.clone(),
         egui::PopupAnchor::Position(position),
-        egui::LayerId::new(egui::Order::Foreground, id),
+        ui.layer_id(),
     )
     .layout(egui::Layout::top_down_justified(egui::Align::Min))
     .open_memory(asked.is_some().then_some(egui::SetOpenCommand::Bool(true)))

@@ -1668,7 +1668,7 @@ fn menu(ui: &Ui, cx: &mut Cx<'_, SimulateFeature>) {
         menu_id,
         ui.ctx().clone(),
         egui::PopupAnchor::Position(at),
-        egui::LayerId::new(egui::Order::Foreground, menu_id),
+        ui.layer_id(),
     )
     .open_bool(&mut open)
     .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)

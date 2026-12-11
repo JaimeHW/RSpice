@@ -366,7 +366,7 @@ pub(super) fn row_menu(
         menu_id,
         ui.ctx().clone(),
         egui::PopupAnchor::Position(at),
-        egui::LayerId::new(egui::Order::Foreground, menu_id),
+        ui.layer_id(),
     )
     .open_bool(&mut open)
     .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
@@ -512,7 +512,7 @@ fn stimulus_list(
         id,
         ui.ctx().clone(),
         egui::PopupAnchor::Position(at),
-        egui::LayerId::new(egui::Order::Foreground, id),
+        ui.layer_id(),
     )
     .open_bool(&mut open)
     .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)

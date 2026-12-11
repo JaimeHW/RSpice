@@ -850,7 +850,7 @@ fn row_menu(ui: &Ui, cx: &mut Cx<'_, SimulateFeature>, plan_id: SimulationPlanId
         menu_id,
         ui.ctx().clone(),
         egui::PopupAnchor::Position(position),
-        egui::LayerId::new(egui::Order::Foreground, menu_id),
+        ui.layer_id(),
     )
     .open_bool(&mut open)
     .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
@@ -977,7 +977,7 @@ fn analyses_menu(ui: &Ui, cx: &mut Cx<'_, SimulateFeature>, plan_id: SimulationP
         menu_id,
         ui.ctx().clone(),
         egui::PopupAnchor::ParentRect(cell),
-        egui::LayerId::new(egui::Order::Foreground, menu_id),
+        ui.layer_id(),
     )
     .align(egui::RectAlign::BOTTOM_START)
     .gap(0.0)

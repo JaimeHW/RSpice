@@ -740,7 +740,7 @@ fn row_menu(
         id,
         ui.ctx().clone(),
         egui::PopupAnchor::Position(position),
-        egui::LayerId::new(egui::Order::Foreground, id),
+        ui.layer_id(),
     )
     .layout(egui::Layout::top_down_justified(egui::Align::Min))
     .open_memory(asked.is_some().then_some(egui::SetOpenCommand::Bool(true)))
@@ -881,7 +881,7 @@ fn section_menu(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, acts: &[Act]) {
         id,
         ui.ctx().clone(),
         egui::PopupAnchor::Position(position),
-        egui::LayerId::new(egui::Order::Foreground, id),
+        ui.layer_id(),
     )
     .layout(egui::Layout::top_down_justified(egui::Align::Min))
     .open_memory(asked.is_some().then_some(egui::SetOpenCommand::Bool(true)))
