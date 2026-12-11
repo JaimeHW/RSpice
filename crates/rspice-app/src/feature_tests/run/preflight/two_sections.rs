@@ -55,12 +55,12 @@ fn two_sections_that_write_one_card_two_ways_are_one_models_row() {
         1,
         "one row for the two sections: {refused:?}"
     );
+    // The file is named alone, as the Models card names it.
+    let path = state.model.plan_model_file(&name);
+    let file = path.rsplit(['/', '\\']).next().unwrap_or(&path);
     assert_eq!(
         refused[0].observed,
-        format!(
-            "TT and SS in {} both define nch and 1 more card. Choose one of them.",
-            state.model.plan_model_file(&name)
-        )
+        format!("TT and SS in {file} both define nch and 1 more card. Choose one of them.")
     );
     assert_eq!(
         refused[0].remediation,

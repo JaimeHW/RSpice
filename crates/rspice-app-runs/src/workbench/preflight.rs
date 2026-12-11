@@ -1319,13 +1319,15 @@ fn redefined_cards(model: &Model, blockers: &mut Vec<PreflightIssue>) -> bool {
                         1 => " and 1 more card".to_owned(),
                         more => format!(" and {more} more cards"),
                     };
+                    // The file named alone, as the Models card names it.
+                    let path = model.plan_model_file(&library.name);
+                    let file = path.rsplit(['/', '\\']).next().unwrap_or(&path);
                     blockers.push(PreflightIssue {
                         check: "Models".to_owned(),
                         headline: None,
                         observed: format!(
-                            "{first} and {second} in {} both define {card}{more}. \
-                             Choose one of them.",
-                            model.plan_model_file(&library.name)
+                            "{first} and {second} in {file} both define {card}{more}. \
+                             Choose one of them."
                         ),
                         required: "Read sections of a model file that define each card once"
                             .to_owned(),
