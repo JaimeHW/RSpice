@@ -220,12 +220,6 @@ const KNOWN_CAPACITANCE_DEVIATIONS: &[KnownCapacitanceDeviation] = &[
         unverified_significant: 3,
         why: "coverage gaps only; same kink as bsimsoi__18c250bc",
     },
-    KnownCapacitanceDeviation {
-        model: "hisimhv_va",
-        relative_error: CAPACITANCE_TOLERANCE,
-        unverified_significant: 3,
-        why: "coverage gaps only",
-    },
 ];
 
 fn known_capacitance(model: &str) -> Option<&'static KnownCapacitanceDeviation> {
