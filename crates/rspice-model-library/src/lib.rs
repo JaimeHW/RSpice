@@ -19,6 +19,7 @@ mod model;
 mod model_files;
 mod project_revision;
 mod projection;
+mod section_overlap;
 pub mod source_bundle;
 pub mod source_paths;
 pub mod symbol;
