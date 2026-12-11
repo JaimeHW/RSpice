@@ -186,10 +186,25 @@ fn an_export_format_the_result_cannot_be_written_in_greys_export_with_why() {
         output = desk.frame(Vec::new());
     }
     let nodes = nodes(&output);
+    // The form's own Export button, not the one on the Waves bar.
+    let form = nodes
+        .values()
+        .find(|node| node.role() == Role::Dialog && node.label() == Some("Export result dataset"))
+        .and_then(Node::bounds)
+        .expect("the export form");
     let export = nodes
         .values()
-        .find(|node| node.role() == Role::Button && node.label() == Some("Export\u{2026}"))
-        .expect("the Export button");
+        .find(|node| {
+            node.role() == Role::Button
+                && node.label() == Some("Export\u{2026}")
+                && node.bounds().is_some_and(|button| {
+                    form.x0 <= button.x0
+                        && button.x1 <= form.x1
+                        && form.y0 <= button.y0
+                        && button.y1 <= form.y1
+                })
+        })
+        .expect("the form's Export button");
     assert!(export.is_disabled(), "Export takes no press");
     let words = painted(&output);
     assert!(
