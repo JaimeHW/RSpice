@@ -129,6 +129,8 @@ struct Saltation {
     gradient: Vec<(usize, Value)>,
     /// `∇c·w`.
     rate: Value,
+    /// `w = ∂x_τ/∂τ`.
+    slope: Vec<Value>,
     /// `C_τ·w`.
     charge: Vec<Value>,
     /// `g/h_A·C_τ·w − (Q̇_τ + i₁·Q̇_{k−1})/h_A`.
@@ -149,6 +151,8 @@ struct Step {
     c: Vec<Value>,
     /// `g/h`, `v₁/h`, `v₂/h` and `i₁`.
     weights: (Value, Value, Value, Value),
+    /// How far the step's end moves when its start does.
+    follows: Value,
     /// The switch changes at the step's start.
     saltations: Vec<Saltation>,
 }
@@ -238,6 +242,21 @@ impl Orbit<'_> {
         z: &[Value],
         mesh: &[Value],
     ) -> Result<Option<Vec<Vec<Value>>>, SimulationError> {
+        match self.linearize(image, z, mesh)? {
+            Some(linearized) => Ok(Some(linearized.recurrence.monodromy()?)),
+            None => Ok(None),
+        }
+    }
+
+    /// The variational recurrence of one traversal from `image` with `z`
+    /// written over `mesh`, with the traversal's accepted points beside it,
+    /// or `None` where it is not the map's exact derivative.
+    pub(super) fn linearize(
+        &self,
+        image: &CapturedTransientState,
+        z: &[Value],
+        mesh: &[Value],
+    ) -> Result<Option<Linearized>, SimulationError> {
         if !self.admits_variational(image) {
             return Ok(None);
         }
@@ -253,7 +272,22 @@ impl Orbit<'_> {
             return Ok(None);
         };
         let positions: Vec<(usize, usize)> = structure.stored_positions().collect();
-        Ok(Some(propagate(n, &positions, &points[0].c, &steps)?))
+        let mut points = points;
+        let c0 = std::mem::take(&mut points[0].c);
+        let (times, solutions) = points
+            .into_iter()
+            .map(|point| (point.time, point.solution))
+            .unzip();
+        Ok(Some(Linearized {
+            recurrence: Recurrence {
+                n,
+                positions,
+                c0,
+                steps,
+            },
+            times,
+            solutions,
+        }))
     }
 
     /// One traversal from `start`, linearized at every accepted point, or
@@ -488,6 +522,7 @@ impl Orbit<'_> {
                 saltations.push(Saltation {
                     gradient,
                     rate,
+                    slope: w,
                     charge,
                     history,
                     rhs,
@@ -499,6 +534,7 @@ impl Orbit<'_> {
                 a: RefCell::new(a),
                 c: after.c.clone(),
                 weights,
+                follows: step.follows,
                 saltations,
             });
         }
@@ -592,6 +628,442 @@ fn source_rate(circuit: &CircuitData, time: Value, spacing: Value, n: usize) -> 
         .collect()
 }
 
+/// One traversal's variational recurrence, with the traversal's accepted
+/// points beside it.
+pub(super) struct Linearized {
+    pub(super) recurrence: Recurrence,
+    /// Every accepted point's time.
+    pub(super) times: Vec<Value>,
+    /// Every accepted point's solution.
+    pub(super) solutions: Vec<Vec<Value>>,
+}
+
+/// The recurrence of one traversal's accepted steps. It carries blocks of
+/// variations forward, each step optionally forced at its end, and adjoints
+/// back through the transposed steps; `Φ`, a forced periodic response and
+/// its adjoint are all its arithmetic.
+///
+/// The variations at an accepted point are `δx` (at a switch's landing, the
+/// variation at a fixed end), the charges' `δQ` and their derivative `δQ̇`,
+/// the previous point's `δQ` that the next step's history reads, and the
+/// step into the point's switch instants' `δτ`. With `δτ_s = ℓ_s·δx_k`,
+/// `ℓ_s = −∇c_s/(∇c_s·w_s)`, for each switch change at the start of the step
+/// to `t_{k+1}`:
+///
+/// - `q = C_k·δx_k + Σ charge_s·δτ_s` and `r = δQ̇_k + Σ history_s·δτ_s`;
+/// - `rhs = v₁·q + v₂·δQ_{k−1} + i₁·r + Σ rhs_s·δτ_s + Σ next_rhs_p·δτ_p`,
+///   `p` the previous step's changes;
+/// - `A_{k+1}·δx_{k+1} = rhs + f_{k+1}`, with `f` the forcing at the step's
+///   end, which the charges' derivative does not see;
+/// - `δQ_k ← q` and `δQ̇_{k+1} = g/h·C_{k+1}·δx_{k+1} − rhs + Σ end_rate_s·δτ_s`.
+///
+/// Each switch change is the rank-one term `u_s·ℓ_sᵀ` of its step, so the
+/// transposed step ([`Recurrence::retreat`]) is the same arithmetic in
+/// reverse. A period starts as a segment leaves its image, `δQ_{−1} = δQ_0 =
+/// C_0·δx_0` and `δQ̇_0 = 0`, so the period's map is `δx_0 → δx_N`.
+pub(super) struct Recurrence {
+    n: usize,
+    positions: Vec<(usize, usize)>,
+    /// `C_0`.
+    c0: Vec<Value>,
+    steps: Vec<Step>,
+}
+
+/// A block of `count` variations at an accepted point, `n` values apiece.
+pub(super) struct Variations {
+    pub(super) count: usize,
+    /// `δx`.
+    pub(super) x: Vec<Value>,
+    /// `C_k·δx_k`, the charge the next step starts from before its changes.
+    charge: Vec<Value>,
+    /// `δQ_{k−1}`.
+    earlier: Vec<Value>,
+    /// `δQ̇_k`.
+    rate: Vec<Value>,
+    /// The `δτ` of the switch changes at the start of the step that reached
+    /// the point, change-major: change `s` of variation `j` at
+    /// `s·count + j`.
+    pub(super) delays: Vec<Value>,
+}
+
+/// A block of `count` adjoints at an accepted point: each the gradient of a
+/// linear functional of the period's variations with respect to the parts
+/// of [`Variations`] there. PNOISE's transposed run is to carry them.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(super) struct Adjoints {
+    pub(super) count: usize,
+    /// With respect to `δx`.
+    pub(super) x: Vec<Value>,
+    earlier: Vec<Value>,
+    rate: Vec<Value>,
+    delays: Vec<Value>,
+}
+
+/// Scratch space a sweep reuses from step to step.
+#[derive(Default)]
+pub(super) struct Work {
+    rhs: Vec<Value>,
+    total: Vec<Value>,
+    delays: Vec<Value>,
+    /// The transposed step's own.
+    #[cfg_attr(not(test), allow(dead_code))]
+    charge: Vec<Value>,
+    #[cfg_attr(not(test), allow(dead_code))]
+    product: Vec<Value>,
+}
+
+impl Recurrence {
+    pub(super) fn dimension(&self) -> usize {
+        self.n
+    }
+
+    /// How many steps the traversal took.
+    pub(super) fn len(&self) -> usize {
+        self.steps.len()
+    }
+
+    /// How many switch changes step `index` starts with.
+    pub(super) fn changes(&self, index: usize) -> usize {
+        self.steps[index].saltations.len()
+    }
+
+    /// Change `change` at step `index`'s start: `w = ∂x_τ/∂τ`, and how far
+    /// the step's end follows the instant.
+    pub(super) fn change(&self, index: usize, change: usize) -> (&[Value], Value) {
+        let step = &self.steps[index];
+        (&step.saltations[change].slope, step.follows)
+    }
+
+    /// `C_k`, the charges' operator at point `point`.
+    #[cfg_attr(not(test), allow(dead_code))]
+    fn charges(&self, point: usize) -> &[Value] {
+        match point.checked_sub(1) {
+            Some(step) => &self.steps[step].c,
+            None => &self.c0,
+        }
+    }
+
+    /// The variations a period starts from, `δx_0` for each of `count`.
+    pub(super) fn start(&self, x: Vec<Value>, count: usize) -> Variations {
+        let n = self.n;
+        let mut charge = vec![0.0; n * count];
+        for (x, charge) in x.chunks_exact(n).zip(charge.chunks_exact_mut(n)) {
+            multiply(&self.positions, &self.c0, x, charge);
+        }
+        Variations {
+            count,
+            x,
+            earlier: charge.clone(),
+            charge,
+            rate: vec![0.0; n * count],
+            delays: Vec::new(),
+        }
+    }
+
+    /// Carry `variations` over step `index`, with `forcing`, `n` values per
+    /// variation, added to the step's right-hand side at its end.
+    pub(super) fn advance(
+        &self,
+        index: usize,
+        variations: &mut Variations,
+        forcing: Option<&[Value]>,
+        work: &mut Work,
+    ) -> Result<(), SimulationError> {
+        let n = self.n;
+        let count = variations.count;
+        let step = &self.steps[index];
+        let (g, v1, v2, i1) = step.weights;
+        let Variations {
+            x,
+            charge,
+            earlier,
+            rate,
+            delays: carried,
+            ..
+        } = variations;
+        // A switch's instant at the step's start moves the charges and
+        // their derivative there, and the step's own length.
+        let delays = &mut work.delays;
+        delays.clear();
+        for saltation in &step.saltations {
+            for j in 0..count {
+                let moved: Value = saltation
+                    .gradient
+                    .iter()
+                    .map(|&(row, weight)| weight * x[j * n + row])
+                    .sum();
+                let delay = -moved / saltation.rate;
+                delays.push(delay);
+                let range = j * n..(j + 1) * n;
+                for ((q, qdot), (shift, history)) in charge[range.clone()]
+                    .iter_mut()
+                    .zip(&mut rate[range])
+                    .zip(saltation.charge.iter().zip(&saltation.history))
+                {
+                    *q += shift * delay;
+                    *qdot += history * delay;
+                }
+            }
+        }
+        let rhs = &mut work.rhs;
+        rhs.clear();
+        rhs.extend(
+            charge
+                .iter()
+                .zip(earlier.iter())
+                .zip(rate.iter())
+                .map(|((q1, q2), qdot)| v1 * q1 + v2 * q2 + i1 * qdot),
+        );
+        for (saltation, delays) in step.saltations.iter().zip(delays.chunks(count)) {
+            for (j, delay) in delays.iter().enumerate() {
+                for (b, shift) in rhs[j * n..(j + 1) * n].iter_mut().zip(&saltation.rhs) {
+                    *b += shift * delay;
+                }
+            }
+        }
+        // An instant at the previous step's start moved its end, which is
+        // this step's start.
+        let previous = index
+            .checked_sub(1)
+            .map_or(&[][..], |p| &self.steps[p].saltations[..]);
+        for (saltation, delays) in previous.iter().zip(carried.chunks(count)) {
+            for (j, delay) in delays.iter().enumerate() {
+                for (b, shift) in rhs[j * n..(j + 1) * n].iter_mut().zip(&saltation.next_rhs) {
+                    *b += shift * delay;
+                }
+            }
+        }
+        let solve = |rhs: &[Value], out: &mut Vec<Value>| {
+            step.a
+                .borrow_mut()
+                .solve_many_into_with_factorization(
+                    rhs,
+                    count,
+                    out,
+                    FactorizationRequest::Automatic,
+                )
+                .map_err(|error| {
+                    SimulationError::Circuit(format!(
+                        "the period map's recurrence does not solve at its step {index}: {error}"
+                    ))
+                })
+        };
+        match forcing {
+            Some(forcing) => {
+                let total = &mut work.total;
+                total.clear();
+                total.extend(rhs.iter().zip(forcing).map(|(b, f)| b + f));
+                solve(total, x)?;
+            }
+            None => solve(rhs, x)?,
+        }
+        std::mem::swap(earlier, charge);
+        charge.fill(0.0);
+        for j in 0..count {
+            let range = j * n..(j + 1) * n;
+            multiply(
+                &self.positions,
+                &step.c,
+                &x[range.clone()],
+                &mut charge[range.clone()],
+            );
+            for ((qdot, q), b) in rate[range.clone()]
+                .iter_mut()
+                .zip(&charge[range.clone()])
+                .zip(&rhs[range.clone()])
+            {
+                *qdot = g * q - b;
+            }
+            for (saltation, delays) in step.saltations.iter().zip(delays.chunks(count)) {
+                for (qdot, shift) in rate[range.clone()].iter_mut().zip(&saltation.end_rate) {
+                    *qdot += shift * delays[j];
+                }
+            }
+        }
+        std::mem::swap(carried, delays);
+        Ok(())
+    }
+
+    /// `Φ`, row-major, through the steps a block of columns at a time. A
+    /// coordinate no charge reads maps to zero.
+    pub(super) fn monodromy(&self) -> Result<Vec<Vec<Value>>, SimulationError> {
+        let n = self.n;
+        let mut read = vec![false; n];
+        for (&(_, col), value) in self.positions.iter().zip(&self.c0) {
+            read[col] |= *value != 0.0;
+        }
+        let columns: Vec<usize> = (0..n).filter(|&col| read[col]).collect();
+        let mut phi = vec![vec![0.0; n]; n];
+        let mut work = Work::default();
+        for chunk in columns.chunks(COLUMNS_PER_BLOCK) {
+            let count = chunk.len();
+            let mut x = vec![0.0; n * count];
+            for (j, &col) in chunk.iter().enumerate() {
+                x[j * n + col] = 1.0;
+            }
+            let mut variations = self.start(x, count);
+            for index in 0..self.steps.len() {
+                self.advance(index, &mut variations, None, &mut work)?;
+            }
+            for (j, &col) in chunk.iter().enumerate() {
+                for (row, values) in phi.iter_mut().enumerate() {
+                    values[col] = variations.x[j * n + row];
+                }
+            }
+        }
+        Ok(phi)
+    }
+
+    /// The adjoints at the period's end of the functionals `ȳ·δx_N`, one per
+    /// `n` values of `x`.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(super) fn end_adjoints(&self, x: Vec<Value>, count: usize) -> Adjoints {
+        let n = self.n;
+        let changes = self.steps.last().map_or(0, |step| step.saltations.len());
+        Adjoints {
+            count,
+            x,
+            earlier: vec![0.0; n * count],
+            rate: vec![0.0; n * count],
+            delays: vec![0.0; changes * count],
+        }
+    }
+
+    /// The gradient of each functional with respect to `δx_0`, from its
+    /// adjoints at the period's start.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(super) fn start_gradient(&self, adjoints: &Adjoints) -> Vec<Value> {
+        let n = self.n;
+        let mut gradient = adjoints.x.clone();
+        for (earlier, gradient) in adjoints
+            .earlier
+            .chunks_exact(n)
+            .zip(gradient.chunks_exact_mut(n))
+        {
+            multiply_transposed(&self.positions, &self.c0, earlier, gradient);
+        }
+        gradient
+    }
+
+    /// Carry `adjoints` from step `index`'s end back to its start, the
+    /// transpose of [`Recurrence::advance`]. `forcing` receives each
+    /// functional's gradient with respect to the forcing at the step's end,
+    /// `n` values apiece.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(super) fn retreat(
+        &self,
+        index: usize,
+        adjoints: &mut Adjoints,
+        forcing: &mut Vec<Value>,
+        work: &mut Work,
+    ) -> Result<(), SimulationError> {
+        let n = self.n;
+        let count = adjoints.count;
+        let step = &self.steps[index];
+        let (g, v1, v2, i1) = step.weights;
+        let changes = step.saltations.len();
+        let Adjoints {
+            x,
+            earlier,
+            rate,
+            delays,
+            ..
+        } = adjoints;
+        let dot = |a: &[Value], b: &[Value]| -> Value { a.iter().zip(b).map(|(a, b)| a * b).sum() };
+        // `δτ` of this step's changes.
+        let mut delay = std::mem::take(delays);
+        delay.resize(changes * count, 0.0);
+        // `δQ̇_{k+1} = g/h·C_{k+1}·δx_{k+1} − rhs + Σ end_rate_s·δτ_s`.
+        let total = &mut work.total;
+        total.clone_from(x);
+        for j in 0..count {
+            let range = j * n..(j + 1) * n;
+            let product = &mut work.product;
+            product.clear();
+            product.resize(n, 0.0);
+            multiply_transposed(&self.positions, &step.c, &rate[range.clone()], product);
+            for (value, added) in total[range.clone()].iter_mut().zip(product.iter()) {
+                *value += g * added;
+            }
+            for (s, saltation) in step.saltations.iter().enumerate() {
+                if !saltation.end_rate.is_empty() {
+                    delay[s * count + j] += dot(&saltation.end_rate, &rate[range.clone()]);
+                }
+            }
+        }
+        let rhs = &mut work.rhs;
+        rhs.clear();
+        rhs.extend(rate.iter().map(|value| -value));
+        // `δQ_k ← q`.
+        let charge = &mut work.charge;
+        std::mem::swap(charge, earlier);
+        // `A_{k+1}·δx_{k+1} = rhs + f`.
+        step.a
+            .borrow_mut()
+            .solve_many_transpose_into_with_factorization(
+                total,
+                count,
+                forcing,
+                FactorizationRequest::Automatic,
+            )
+            .map_err(|error| {
+                SimulationError::Circuit(format!(
+                    "the period map's transposed recurrence does not solve at its step \
+                     {index}: {error}"
+                ))
+            })?;
+        for (b, f) in rhs.iter_mut().zip(forcing.iter()) {
+            *b += f;
+        }
+        // `rhs = v₁·q + v₂·δQ_{k−1} + i₁·r + Σ rhs_s·δτ_s + Σ next_rhs_p·δτ_p`.
+        for (q, b) in charge.iter_mut().zip(rhs.iter()) {
+            *q += v1 * b;
+        }
+        earlier.clear();
+        earlier.extend(rhs.iter().map(|b| v2 * b));
+        rate.clear();
+        rate.extend(rhs.iter().map(|b| i1 * b));
+        let previous = index
+            .checked_sub(1)
+            .map_or(&[][..], |p| &self.steps[p].saltations[..]);
+        delays.clear();
+        delays.resize(previous.len() * count, 0.0);
+        for j in 0..count {
+            let range = j * n..(j + 1) * n;
+            for (s, saltation) in step.saltations.iter().enumerate() {
+                delay[s * count + j] += dot(&saltation.rhs, &rhs[range.clone()]);
+            }
+            for (p, saltation) in previous.iter().enumerate() {
+                if !saltation.next_rhs.is_empty() {
+                    delays[p * count + j] = dot(&saltation.next_rhs, &rhs[range.clone()]);
+                }
+            }
+            // `r = δQ̇_k + Σ history_s·δτ_s` and
+            // `q = C_k·δx_k + Σ charge_s·δτ_s`.
+            for (s, saltation) in step.saltations.iter().enumerate() {
+                delay[s * count + j] += dot(&saltation.history, &rate[range.clone()])
+                    + dot(&saltation.charge, &charge[range.clone()]);
+            }
+        }
+        x.clear();
+        x.resize(n * count, 0.0);
+        let charges = self.charges(index);
+        for (charge, x) in charge.chunks_exact(n).zip(x.chunks_exact_mut(n)) {
+            multiply_transposed(&self.positions, charges, charge, x);
+        }
+        // `δτ_s = ℓ_s·δx_k`.
+        for (s, saltation) in step.saltations.iter().enumerate() {
+            for j in 0..count {
+                let delay = delay[s * count + j];
+                for &(row, weight) in &saltation.gradient {
+                    x[j * n + row] -= weight / saltation.rate * delay;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
 /// `y += M·x` for the operator `M` on `positions`.
 fn multiply(positions: &[(usize, usize)], values: &[Value], x: &[Value], y: &mut [Value]) {
     for (&(row, col), &value) in positions.iter().zip(values) {
@@ -601,136 +1073,17 @@ fn multiply(positions: &[(usize, usize)], values: &[Value], x: &[Value], y: &mut
     }
 }
 
-/// Every column of `Φ` through the steps, a block at a time.
-fn propagate(
-    n: usize,
+/// `y += Mᵀ·x` for the operator `M` on `positions`.
+#[cfg_attr(not(test), allow(dead_code))]
+fn multiply_transposed(
     positions: &[(usize, usize)],
-    c0: &[Value],
-    steps: &[Step],
-) -> Result<Vec<Vec<Value>>, SimulationError> {
-    let mut read = vec![false; n];
-    for (&(_, col), value) in positions.iter().zip(c0) {
-        read[col] |= *value != 0.0;
-    }
-    let columns: Vec<usize> = (0..n).filter(|&col| read[col]).collect();
-    let mut phi = vec![vec![0.0; n]; n];
-    let mut charge = Vec::new();
-    let mut earlier = Vec::new();
-    let mut rate = Vec::new();
-    let mut rhs = Vec::new();
-    let mut solved = Vec::new();
-    let mut delays = Vec::new();
-    let mut carried = Vec::new();
-    for chunk in columns.chunks(COLUMNS_PER_BLOCK) {
-        let count = chunk.len();
-        carried.clear();
-        charge.clear();
-        charge.resize(n * count, 0.0);
-        for (j, &col) in chunk.iter().enumerate() {
-            let mut unit = vec![0.0; n];
-            unit[col] = 1.0;
-            multiply(positions, c0, &unit, &mut charge[j * n..(j + 1) * n]);
-        }
-        earlier.clone_from(&charge);
-        rate.clear();
-        rate.resize(n * count, 0.0);
-        solved.clear();
-        solved.resize(n * count, 0.0);
-        for (index, step) in steps.iter().enumerate() {
-            let (g, v1, v2, i1) = step.weights;
-            // A switch's instant at the step's start moves the charges and
-            // their derivative there, and the step's own length.
-            delays.clear();
-            for saltation in &step.saltations {
-                for j in 0..count {
-                    let moved: Value = saltation
-                        .gradient
-                        .iter()
-                        .map(|&(row, weight)| weight * solved[j * n + row])
-                        .sum();
-                    let delay = -moved / saltation.rate;
-                    delays.push(delay);
-                    let range = j * n..(j + 1) * n;
-                    for ((q, qdot), (shift, history)) in charge[range.clone()]
-                        .iter_mut()
-                        .zip(&mut rate[range])
-                        .zip(saltation.charge.iter().zip(&saltation.history))
-                    {
-                        *q += shift * delay;
-                        *qdot += history * delay;
-                    }
-                }
-            }
-            rhs.clear();
-            rhs.extend(
-                charge
-                    .iter()
-                    .zip(&earlier)
-                    .zip(&rate)
-                    .map(|((q1, q2), qdot)| v1 * q1 + v2 * q2 + i1 * qdot),
-            );
-            for (saltation, delays) in step.saltations.iter().zip(delays.chunks(count)) {
-                for (j, delay) in delays.iter().enumerate() {
-                    for (b, shift) in rhs[j * n..(j + 1) * n].iter_mut().zip(&saltation.rhs) {
-                        *b += shift * delay;
-                    }
-                }
-            }
-            // An instant at the previous step's start moved its end, which
-            // is this step's start.
-            let previous = index
-                .checked_sub(1)
-                .map_or(&[][..], |p| &steps[p].saltations[..]);
-            for (saltation, delays) in previous.iter().zip(carried.chunks(count)) {
-                for (j, delay) in delays.iter().enumerate() {
-                    for (b, shift) in rhs[j * n..(j + 1) * n].iter_mut().zip(&saltation.next_rhs) {
-                        *b += shift * delay;
-                    }
-                }
-            }
-            step.a
-                .borrow_mut()
-                .solve_many_into_with_factorization(
-                    &rhs,
-                    count,
-                    &mut solved,
-                    FactorizationRequest::Automatic,
-                )
-                .map_err(|error| {
-                    SimulationError::Circuit(format!(
-                        "the period map's recurrence does not solve at its step {index}: {error}"
-                    ))
-                })?;
-            std::mem::swap(&mut earlier, &mut charge);
-            charge.fill(0.0);
-            for j in 0..count {
-                let range = j * n..(j + 1) * n;
-                multiply(
-                    positions,
-                    &step.c,
-                    &solved[range.clone()],
-                    &mut charge[range.clone()],
-                );
-                for ((qdot, q), b) in rate[range.clone()]
-                    .iter_mut()
-                    .zip(&charge[range.clone()])
-                    .zip(&rhs[range.clone()])
-                {
-                    *qdot = g * q - b;
-                }
-                for (saltation, delays) in step.saltations.iter().zip(delays.chunks(count)) {
-                    for (qdot, shift) in rate[range.clone()].iter_mut().zip(&saltation.end_rate) {
-                        *qdot += shift * delays[j];
-                    }
-                }
-            }
-            std::mem::swap(&mut carried, &mut delays);
-        }
-        for (j, &col) in chunk.iter().enumerate() {
-            for (row, values) in phi.iter_mut().enumerate() {
-                values[col] = solved[j * n + row];
-            }
+    values: &[Value],
+    x: &[Value],
+    y: &mut [Value],
+) {
+    for (&(row, col), &value) in positions.iter().zip(values) {
+        if value != 0.0 {
+            y[col] += value * x[row];
         }
     }
-    Ok(phi)
 }

@@ -8,16 +8,22 @@
 //!   solve's own stabilization and boundary reproduce, and one period is
 //!   traversed; it must close within the transient tolerances the orbit was
 //!   certified against.
-//! - **The linearized period.** At every accepted point of that period the
-//!   circuit's small-signal operator `Y(jω) = G + jωC` is read at `ω = 1`, on
-//!   one scratch circuit that takes the run's device state at each point.
-//!   One step of the period is
+//! - **The linearized period.** Where the period map's variational
+//!   recurrence is its exact derivative ([`super::variational`]), PAC runs on
+//!   it ([`super::forced`]): each step is the transient's own companion step,
+//!   driven by the input at its end, and a switch whose control the input
+//!   reaches changes at an instant that moves with it. Elsewhere (the Xyce
+//!   dialect, a device whose state a segment does not take from its start)
+//!   the circuit's small-signal operator `Y(jω) = G + jωC` is read at every
+//!   accepted point at `ω = 1`, on one scratch circuit that takes the run's
+//!   device state at each point, and one step of the period is
 //!   `(C_k/h + θG_k)·x_k = (C_{k−1}/h − (1−θ)G_{k−1})·x_{k−1} + b·(θu_k + (1−θ)u_{k−1})`,
 //!   with `θ = ½` (trapezoidal), and `θ = 1` on an algebraic row and on the
 //!   step a switch changes in, as the transient restarts its integration
 //!   there. `G`, `C`, `A` and `B` live on the circuit matrix's stored
 //!   positions, and each step's `A` is factored once by the sparse solver the
-//!   transient uses.
+//!   transient uses. Those steps hold every switch to its instant, so an
+//!   input that reaches a switch's control is refused there.
 //! - **The periodic response.** For `u(t) = e^{jωt}` the response satisfies
 //!   `x(t₀ + T) = e^{jωT}·x(t₀)`. A sweep from rest gives `r(ω)`, the
 //!   recurrence's monodromy `M` gives `x(t₀) = (e^{jωT}I − M)⁻¹·r(ω)`, and a
@@ -27,10 +33,8 @@
 //!   `Y_m = (1/T)∫x(t)·e^{−j(ω+mω₀)t}dt` over absolute time, by the
 //!   trapezoidal rule on the mesh; an input at sideband `m'` is the same
 //!   solve at `ω + m'ω₀`.
-//! - **Scope.** A switch whose threshold crossing moves with the small signal
-//!   would add an impulse at its change; that term is not formed, and such
-//!   an orbit is refused by name, as is one with runtime Verilog-A or a
-//!   small-signal stamp that is not linear in frequency.
+//! - **Scope.** An orbit with runtime Verilog-A, or a small-signal stamp that
+//!   is not linear in frequency, is refused by name.
 //! - **Certification.** The sweep's endpoints and its largest response are
 //!   recomputed on the bisected mesh and must agree within the analysis's
 //!   relative tolerance and the run's voltage tolerance.
@@ -38,6 +42,7 @@
 use std::cell::RefCell;
 
 use super::basis::CoordinateUnit;
+use super::forced::ForcedPeriod;
 use super::monodromy::Monodromy;
 use super::newton::Orbit;
 use super::pnoise::{NoiseCatalog, PointNoise};
@@ -147,16 +152,51 @@ pub(super) const RESPONSES_PER_BLOCK: usize = 16;
 
 /// What one input's response is read for.
 #[derive(Clone, Copy)]
-struct Reading {
+pub(super) struct Reading {
     /// The input's angular frequency `ω`.
-    omega: Value,
+    pub(super) omega: Value,
     /// The first sideband `m` read, at `ω + m·ω₀`.
-    first: i32,
+    pub(super) first: i32,
     /// How many consecutive sidebands are read.
-    count: usize,
+    pub(super) count: usize,
     /// Every unknown when `None`; else an output and its reference, read as
     /// their difference.
-    entries: Option<(usize, Option<usize>)>,
+    pub(super) entries: Option<(usize, Option<usize>)>,
+}
+
+/// The linearized period a PAC reads.
+enum SmallSignalPeriod {
+    /// The period map's recurrence, which moves each switch's instant with
+    /// the input.
+    Timed(ForcedPeriod),
+    /// Theta steps, which hold each switch to the instant the orbit changes
+    /// it.
+    Held(LinearPeriod),
+}
+
+impl SmallSignalPeriod {
+    fn read(
+        &self,
+        excitation: &[Value],
+        readings: &[Reading],
+        fundamental: Value,
+        abort: &dyn AbortSignal,
+    ) -> Result<Vec<Vec<Vec<Complex64>>>, SimulationError> {
+        match self {
+            Self::Timed(period) => period.read(excitation, readings, fundamental, abort),
+            Self::Held(period) => period.read(readings, fundamental, abort),
+        }
+    }
+}
+
+/// The refusal of a frequency whose rotation over the period is a
+/// multiplier of the orbit.
+pub(super) fn singular_refusal(omega: Value) -> SimulationError {
+    carrier_refusal(format!(
+        "PAC on the event orbit is singular at {:.6e} Hz: e^(jωT) is a Floquet \
+         multiplier of the orbit",
+        omega / std::f64::consts::TAU
+    ))
 }
 
 impl Engine {
@@ -253,45 +293,74 @@ impl Engine {
             .into_iter()
             .map(every_unknown)
             .collect();
-        let mut coarse_mesh = boundary::bisect(&mesh, start.time);
-        let coarse = orbit.linear_period(&start, z, &coarse_mesh, &structure, &excitation, None)?;
-        let mut coarse_spectra = coarse.read(&probes, fundamental, abort)?;
-        let mut refinements = 1;
-        let fine = loop {
-            refinements += 1;
-            let fine_mesh = boundary::bisect(&coarse_mesh, start.time);
-            let fine = orbit.linear_period(&start, z, &fine_mesh, &structure, &excitation, None)?;
-            let fine_spectra = fine.read(&probes, fundamental, abort)?;
-            let worst = coarse_spectra
-                .iter()
-                .zip(&fine_spectra)
-                .map(|(a, b)| deviation(a, b, num_nodes, reltol, abstol))
-                .fold((0.0, 0), |worst, (value, node)| {
-                    if value > worst.0 {
-                        (value, node)
-                    } else {
-                        worst
-                    }
-                });
-            if worst.0 <= 1.0 {
-                break fine;
+        let retained = &operating_point.analysis().monodromy;
+        // The period on `mesh`: the map's recurrence, which carries the
+        // switches' timing, when `timed` and it is the map's derivative
+        // there; else the theta steps.
+        let period_on = |mesh: &[Value], timed: bool| -> Result<Option<SmallSignalPeriod>, SimulationError> {
+            if timed {
+                return Ok(orbit
+                    .forced_period(&start, z, mesh, retained)?
+                    .map(SmallSignalPeriod::Timed));
             }
-            if refinements > MESH_REFINEMENTS {
-                return Err(refusal(
-                    SMALL_SIGNAL_MESH_UNCERTIFIED,
-                    format!(
-                        "PAC on the event orbit cannot certify its mesh: after {refinements} \
-                         bisections the response at V({}) still moves by {:.3e} times its \
-                         tolerance",
-                        node_names.get(worst.1).map_or("?", String::as_str),
-                        worst.0
-                    ),
-                ));
-            }
-            coarse_spectra = fine_spectra;
-            coarse_mesh = fine_mesh;
+            orbit
+                .linear_period(&start, z, mesh, &structure, &excitation, None)
+                .map(|period| Some(SmallSignalPeriod::Held(period)))
         };
-        fine.refuse_moving_crossings(circuit, &frequencies)?;
+        // The response on the bisected mesh, until two meshes agree.
+        let certified = |timed: bool| -> Result<Option<SmallSignalPeriod>, SimulationError> {
+            let mut coarse_mesh = boundary::bisect(&mesh, start.time);
+            let Some(coarse) = period_on(&coarse_mesh, timed)? else {
+                return Ok(None);
+            };
+            let mut coarse_spectra = coarse.read(&excitation, &probes, fundamental, abort)?;
+            let mut refinements = 1;
+            loop {
+                refinements += 1;
+                let fine_mesh = boundary::bisect(&coarse_mesh, start.time);
+                let Some(fine) = period_on(&fine_mesh, timed)? else {
+                    return Ok(None);
+                };
+                let fine_spectra = fine.read(&excitation, &probes, fundamental, abort)?;
+                let worst = coarse_spectra
+                    .iter()
+                    .zip(&fine_spectra)
+                    .map(|(a, b)| deviation(a, b, num_nodes, reltol, abstol))
+                    .fold((0.0, 0), |worst, (value, node)| {
+                        if value > worst.0 {
+                            (value, node)
+                        } else {
+                            worst
+                        }
+                    });
+                if worst.0 <= 1.0 {
+                    return Ok(Some(fine));
+                }
+                if refinements > MESH_REFINEMENTS {
+                    return Err(refusal(
+                        SMALL_SIGNAL_MESH_UNCERTIFIED,
+                        format!(
+                            "PAC on the event orbit cannot certify its mesh: after {refinements} \
+                             bisections the response at V({}) still moves by {:.3e} times its \
+                             tolerance",
+                            node_names.get(worst.1).map_or("?", String::as_str),
+                            worst.0
+                        ),
+                    ));
+                }
+                coarse_spectra = fine_spectra;
+                coarse_mesh = fine_mesh;
+            }
+        };
+        let fine = match certified(orbit.admits_variational(&start))? {
+            Some(fine) => fine,
+            None => certified(false)?.expect("the theta steps form on every mesh"),
+        };
+        // Theta steps hold every switch to its instant: an input that moves
+        // one is refused there.
+        if let SmallSignalPeriod::Held(held) = &fine {
+            held.refuse_moving_crossings(circuit, &frequencies)?;
+        }
         let mut result = if output.is_some() {
             PacResult::new(
                 config.fundamental_freq,
@@ -344,7 +413,9 @@ impl Engine {
                 std::iter::once(own).chain(shifted)
             })
             .collect();
-        let mut read = fine.read(&readings, fundamental, abort)?.into_iter();
+        let mut read = fine
+            .read(&excitation, &readings, fundamental, abort)?
+            .into_iter();
         for index in 0..frequencies.len() {
             let spectra = read.next().expect("every frequency is read");
             for (k, values) in (config.sideband_min..=config.sideband_max).zip(&spectra) {
@@ -1009,13 +1080,7 @@ impl LinearPeriod {
             let x0 = self
                 .monodromy
                 .solve(rotation, r.to_vec(), false)
-                .ok_or_else(|| {
-                    carrier_refusal(format!(
-                        "PAC on the event orbit is singular at {:.6e} Hz: e^(jωT) is a Floquet \
-                         multiplier of the orbit",
-                        omega / std::f64::consts::TAU
-                    ))
-                })?;
+                .ok_or_else(|| singular_refusal(omega))?;
             starts.extend(x0);
         }
         Ok(starts)

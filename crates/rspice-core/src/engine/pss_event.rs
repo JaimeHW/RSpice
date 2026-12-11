@@ -23,6 +23,8 @@
 //! - [`certify`]: the mesh, linearization and event-margin checks an orbit
 //!   passes before it is published.
 //! - [`pac`]: PAC, and PXF through it, on the orbit in the time domain.
+//! - [`forced`]: the orbit's periodic response to a small-signal input on
+//!   the period map's recurrence, which moves each switch's instant with it.
 //! - [`pnoise`]: PNOISE on the orbit, by the transposed recurrence.
 //! - [`monodromy`]: the linearized period's map, reduced once for every
 //!   frequency's periodicity solve.
@@ -32,6 +34,7 @@
 mod basis;
 mod boundary;
 mod certify;
+mod forced;
 mod monodromy;
 mod newton;
 mod pac;
