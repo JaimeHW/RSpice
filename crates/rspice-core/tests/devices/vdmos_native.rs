@@ -3099,3 +3099,47 @@ fn rg_adds_its_thermal_noise_as_qspice_and_ltspice_do() {
         }
     }
 }
+
+/// Xyce 7.10 divides a LEVEL=18 card's RD and RS branches by the instance M
+/// (`drainCond = numberParallel/RD`, `sourceCond = numberParallel/RS`) and
+/// widens the channel by M, while its UCCM current law keeps the card's
+/// per-device RS and RD and the drift resistance stays per device, so M=2
+/// is not twice M=1. I(VID) at VG = ±8 V with RD = 1 Ω and RS = 0.5 Ω.
+#[test]
+fn xyce_level18_multiplicity_divides_rd_and_rs() {
+    for (channel, m, vd, expected) in [
+        ("n", "1", 2.5, 7.674_764_55e-1),
+        ("n", "1", 5.0, 1.448_548_37),
+        ("n", "2", 2.5, 1.028_307_07),
+        ("n", "2", 5.0, 1.946_063_84),
+        ("n", "3", 5.0, 2.197_868_70),
+        ("p", "1", -5.0, -1.304_312_97),
+        ("p", "2", -2.5, -9.844_591_19e-1),
+        ("p", "2", -5.0, -1.810_688_12),
+    ] {
+        let (vg, model) = if channel == "n" {
+            (
+                8.0,
+                "NMOS LEVEL=18 VTO=4.0 RD=1 RS=0.5 LAMBDA=0 UO=700 TOX=100nm",
+            )
+        } else {
+            (
+                -8.0,
+                "PMOS LEVEL=18 VTO=-4.0 RD=1 RS=0.5 LAMBDA=0 UO=300 TOX=100nm",
+            )
+        };
+        let deck = format!(
+            "LEVEL=18 M\nVD 1 0 DC {vd}\nVG 3 0 DC {vg}\nVID 1 2 DC 0\n\
+             M1 2 3 0 0 XF W=0.25 L=3u M={m}\n.MODEL XF {model}\n.op\n.end\n"
+        );
+        let got = Engine::new(SimulationConfig::default().with_spice_dialect(SpiceDialect::Xyce))
+            .run_dc_op(&Netlist::parse(&deck).expect("LEVEL=18 deck parses"))
+            .expect("LEVEL=18 deck runs")
+            .branch_current_named("vid")
+            .expect("VID current");
+        assert!(
+            (got / expected - 1.0).abs() <= 1.0e-6,
+            "{channel} M={m} VD={vd}: I(VID) {got:.9e} A against Xyce's {expected:.9e}"
+        );
+    }
+}

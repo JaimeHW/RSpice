@@ -180,6 +180,10 @@ pub struct Vdmos {
     pub vq: Value,
     /// Use Xyce's VDMOS LEVEL=18 UCCM current equations.
     pub xyce_level18: bool,
+    /// The card's RS and RD as Xyce's UCCM current law folds them into the
+    /// channel: per device, where the RS and RD branches take M in parallel.
+    xyce_uccm_rs: Value,
+    xyce_uccm_rd: Value,
     /// Effective device width used by the Xyce/UCCM model (m), including instance M.
     pub xyce_width: Value,
     /// Effective channel length used by the Xyce/UCCM model (m).
@@ -450,6 +454,8 @@ impl Vdmos {
             rq: 0.0,
             vq: 5.0,
             xyce_level18: false,
+            xyce_uccm_rs: 0.0,
+            xyce_uccm_rd: 0.0,
             xyce_width: 1.0,
             xyce_length: 1.0,
             xyce_surface_mobility: 280.0e-4,
@@ -1064,6 +1070,8 @@ impl Vdmos {
         }
 
         self.ngspice_qs_given = params.contains_key("RQ") && params.contains_key("VQ");
+        self.xyce_uccm_rs = self.rs;
+        self.xyce_uccm_rd = self.rd;
         self.capture_nominal_temperature_values();
         self
     }
@@ -1197,14 +1205,17 @@ impl Vdmos {
                 // parallel too: ngspice divides RD, RQ, RS, RG and the body
                 // diode's RB by M (`vdmostemp.c`, `vdmosset.c`).
                 self.drain_source_shunt *= multiplier;
-                self.rd /= multiplier;
                 self.rq /= multiplier;
-                self.rs /= multiplier;
                 self.d1_rs /= multiplier;
             }
-            // M parallel gates put their RG in parallel in every simulator:
-            // QSPICE and LTspice show RG/M at M=2, ngspice and Xyce divide
-            // it by M (`gateCond = numberParallel/RG`).
+            // M parallel devices put RD, RS and RG in parallel in every
+            // simulator: QSPICE and LTspice show RG/M at M=2, ngspice divides
+            // all three by M, and Xyce LEVEL=18 too (`drainCond =
+            // numberParallel/RD`, `sourceCond`, `gateCond` alike). Xyce
+            // leaves its body diode, drift resistance and RDS shunt per
+            // device.
+            self.rd /= multiplier;
+            self.rs /= multiplier;
             self.rg /= multiplier;
             self.is *= multiplier;
             self.source_area = source_area * multiplier;
@@ -1784,7 +1795,7 @@ impl Vdmos {
 
         let gchi0 = CONST_Q * width / length;
         let gchi = gchi0 * mobility * ns;
-        let rt = (self.rs + self.rd).max(0.0);
+        let rt = (self.xyce_uccm_rs + self.xyce_uccm_rd).max(0.0);
         let gch_denom = 1.0 + gchi * rt;
         if gch_denom <= 0.0 {
             return zero;
@@ -1796,7 +1807,7 @@ impl Vdmos {
 
         let vl = self.xyce_max_drift_velocity.max(1.0e-12) * length / surface_mobility;
         let vl2 = vl * vl;
-        let source_resistance = self.rs.max(0.0);
+        let source_resistance = self.xyce_uccm_rs.max(0.0);
         let d = (1.0 + 2.0 * gchi * source_resistance + vgte * vgte / vl2).sqrt();
         let h = 1.0 + gchi * source_resistance + d;
         let isat = gchi * vgte / h;
@@ -2025,7 +2036,7 @@ impl Vdmos {
 
         let gchi0 = CONST_Q * width / length;
         let gchi = gchi0 * mobility * ns;
-        let rt = (self.rs + self.rd).max(0.0);
+        let rt = (self.xyce_uccm_rs + self.xyce_uccm_rd).max(0.0);
         let gch_denom = 1.0 + gchi * rt;
         if gch_denom <= 0.0 {
             return (0.0, VdmosRegion::Cutoff);
@@ -2037,8 +2048,9 @@ impl Vdmos {
 
         let vl = self.xyce_max_drift_velocity.max(1.0e-12) * length / surface_mobility;
         let vl2 = vl * vl;
-        let d = (1.0 + 2.0 * gchi * self.rs.max(0.0) + vgte * vgte / vl2).sqrt();
-        let h = 1.0 + gchi * self.rs.max(0.0) + d;
+        let source_resistance = self.xyce_uccm_rs.max(0.0);
+        let d = (1.0 + 2.0 * gchi * source_resistance + vgte * vgte / vl2).sqrt();
+        let h = 1.0 + gchi * source_resistance + d;
         let isat = gchi * vgte / h;
         let vsate = isat / gch;
         if vsate <= 1.0e-30 {
@@ -2382,14 +2394,15 @@ impl Vdmos {
 
         let gchi0 = CONST_Q * width / length;
         let gchi = gchi0 * mobility * ns;
-        let rt = (self.rs + self.rd).max(0.0);
+        let rt = (self.xyce_uccm_rs + self.xyce_uccm_rd).max(0.0);
         let gch = gchi / (1.0 + gchi * rt);
         if gch <= 1.0e-30 {
             return 0.0;
         }
         let vl = self.xyce_max_drift_velocity.max(1.0e-12) * length / surface_mobility;
-        let d = (1.0 + 2.0 * gchi * self.rs.max(0.0) + vgte * vgte / (vl * vl)).sqrt();
-        let isat = gchi * vgte / (1.0 + gchi * self.rs.max(0.0) + d);
+        let source_resistance = self.xyce_uccm_rs.max(0.0);
+        let d = (1.0 + 2.0 * gchi * source_resistance + vgte * vgte / (vl * vl)).sqrt();
+        let isat = gchi * vgte / (1.0 + gchi * source_resistance + d);
         (isat / gch).max(0.0)
     }
 
@@ -4310,19 +4323,27 @@ mod tests {
     }
 
     #[test]
-    fn m_parallel_gates_divide_rg_on_every_card() {
+    fn m_parallel_devices_divide_rd_rs_and_rg_on_every_card() {
         // QSPICE and LTspice show RG/2 at M=2 (3 Ω card: 1.510547 Ω real input
         // impedance at 1 MHz against 3.021094 Ω at M=1); ngspice and Xyce
-        // divide the gate conductance's RG by M.
+        // divide RD, RS and RG by M.
         for level in [None, Some(18.0)] {
-            let mut params = HashMap::from([("RG".to_string(), 3.0)]);
+            let mut params = HashMap::from([
+                ("RD".to_string(), 1.0),
+                ("RS".to_string(), 0.5),
+                ("RG".to_string(), 3.0),
+            ]);
             if let Some(level) = level {
                 params.insert("LEVEL".to_string(), level);
             }
             let vdmos = Vdmos::new_nvdmos("m1".to_string(), 1, 2, 3)
                 .with_params(&params, SpiceDialect::BestAvailable)
                 .with_instance_params(&params, &[("M".to_string(), 2.0)]);
-            assert_eq!(vdmos.rg, 1.5, "LEVEL {level:?}");
+            assert_eq!(
+                (vdmos.rd, vdmos.rs, vdmos.rg),
+                (0.5, 0.25, 1.5),
+                "LEVEL {level:?}"
+            );
         }
     }
 }
