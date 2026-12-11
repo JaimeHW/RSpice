@@ -1038,7 +1038,7 @@ impl LinearPeriod {
                 return Err(refusal(
                     EVENT_CARRIER,
                     format!(
-                        "PNOISE cannot follow switch '{name}': noise reaches its control, so the \
+                        "PNOISE cannot follow switch {name}: noise reaches its control, so the \
                          noise moves the instant the switch changes state ({} into the period). \
                          PNOISE moves a switch's instants only in the native SPICE dialect, with \
                          devices that keep all their state in node voltages and branch currents. \

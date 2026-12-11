@@ -1688,6 +1688,16 @@ pub(in crate::engine) fn native_shooting_refuses_runtime_veriloga(circuit: &Circ
         || event_written_state_refusal(circuit, CapabilityAnalysis::Pss).is_some()
 }
 
+/// The runtime Verilog-A instance native shooting refuses first, for
+/// [`native_shooting_refuses_runtime_veriloga`]'s reasons, where its refusal
+/// names one.
+pub(in crate::engine) fn native_shooting_refused_veriloga(circuit: &CircuitData) -> Option<String> {
+    pss_veriloga_refusal(circuit, CapabilityAnalysis::Pss)
+        .or_else(|| retained_state_refusal(circuit, CapabilityAnalysis::Pss))
+        .or_else(|| event_written_state_refusal(circuit, CapabilityAnalysis::Pss))
+        .and_then(|refusal| refusal.instance)
+}
+
 /// Native shooting's refusal of a runtime Verilog-A operator whose history
 /// event shooting does not carry either (`idtmod`, a `laplace_*` or `zi_*`
 /// filter, `absdelay`), naming the operator where the module wrote it.

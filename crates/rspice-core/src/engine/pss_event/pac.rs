@@ -1267,7 +1267,7 @@ impl LinearPeriod {
                         AnalysisKind::Pac,
                         EVENT_CARRIER,
                         format!(
-                            "PAC cannot follow switch '{name}': the input reaches its control, \
+                            "PAC cannot follow switch {name}: the input reaches its control, \
                              so the input moves the instant the switch changes state ({} into \
                              the period). PAC moves a switch's instants only in the native SPICE \
                              dialect, with devices that keep all their state in node voltages \

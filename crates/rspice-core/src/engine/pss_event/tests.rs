@@ -2706,3 +2706,81 @@ l1 x 0 10u
         "{refusal:?}"
     );
 }
+
+/// A switch between two ports, which PSS solves by following the switch
+/// through the period.
+const SWITCHED_PORTS: &str = "switched ports
+Vlo lo 0 PULSE(0 1 0 10n 10n 490n 1u)
+S1 a b lo 0 swm
+R1 p1 a 50
+R2 b p2 50
+Cb b 0 10p
+PP1 p1 0 PORT=1 Z0=50 DC 0
+PP2 p2 0 PORT=2 Z0=50 DC 0
+.model swm SW(Ron=1 Roff=1Meg Vt=0.5 Vh=0.01)
+.PSS FUND=1Meg
+.PSP LIN 4 10k 100k PORTS=(2,1) MAXSIDEBAND=2
+.PXF LIN 4 100k 400k OUT=V(p2) SOURCES=ALL MAXSIDEBAND=2 FROM=PSS
+.end
+";
+
+/// PSP and a PXF from every source linearize only a steady state native
+/// shooting solved: around one in which a switch changes state each is
+/// refused in sentences that name the switch, say why, and say what runs.
+#[test]
+fn an_analysis_native_shooting_alone_feeds_says_why_and_what_runs() {
+    use crate::netlist::AnalysisCommand;
+    let netlist = Netlist::parse(SWITCHED_PORTS).expect("the deck parses");
+    let engine = Engine::new(SimulationConfig::default());
+    let point = engine
+        .run_pss_operating_point_with_abort(&netlist, PssConfig::new(1.0e6), &NoAbort)
+        .expect("the switched ports' orbit certifies");
+    assert!(point.is_event_orbit());
+    let detail = |error: crate::SimulationError| {
+        let crate::SimulationError::UnsupportedCapability(refusal) = error else {
+            panic!("a capability refusal: {error}");
+        };
+        assert_eq!(refusal.capability, super::EVENT_CARRIER);
+        assert_eq!(refusal.instance.as_deref(), Some("S1"), "{refusal:?}");
+        refusal.detail
+    };
+    let psp = netlist
+        .analyses
+        .iter()
+        .find_map(|command| match command {
+            AnalysisCommand::Psp(card) => Some(card.as_ref().clone()),
+            _ => None,
+        })
+        .expect("the deck carries a .PSP");
+    let psp = detail(
+        engine
+            .run_psp_card_from_pss_with_abort(&netlist, &psp, &point, &NoAbort)
+            .expect_err("PSP is refused"),
+    );
+    assert_eq!(
+        psp,
+        "PSP cannot run around this steady state: switch S1 changes state inside the period, \
+         and PSP can only linearize a steady state in which no switch changes state. PAC, PXF \
+         from one input, PNOISE, STB and PSTB do run around it."
+    );
+    let every = netlist
+        .analyses
+        .iter()
+        .find_map(|command| match command {
+            AnalysisCommand::Hbxf(card) => Some(card.as_ref().clone()),
+            _ => None,
+        })
+        .expect("the deck carries an every-source .PXF");
+    let every = detail(
+        engine
+            .run_hbxf_card_from_pss_with_abort(&netlist, &every, &point, &NoAbort)
+            .expect_err("a PXF from every source is refused"),
+    );
+    assert_eq!(
+        every,
+        "PXF cannot take every source at once (SOURCES=) around this steady state: switch S1 \
+         changes state inside the period, and a PXF from every source can only linearize a \
+         steady state in which no switch changes state. Run one PXF per source instead, naming \
+         the source with INPUT= in place of SOURCES=."
+    );
+}

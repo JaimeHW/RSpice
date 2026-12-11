@@ -412,29 +412,97 @@ fn plain_name(name: &str) -> String {
     }
 }
 
-/// The instance that put `netlist` on the event carrier: its first switch, or
-/// its first runtime Verilog-A instance. Read only to name a refusal.
-pub(in crate::engine) fn event_instance(
+/// What put a circuit on the event carrier, named as a refusal says it.
+enum EventCause {
+    /// A voltage- or current-controlled switch, which changes state inside
+    /// the period.
+    Switch(String),
+    /// A runtime Verilog-A instance whose state native shooting does not
+    /// carry.
+    VerilogA(String),
+}
+
+impl EventCause {
+    /// The cause in `netlist`: its first switch, or the first runtime
+    /// Verilog-A instance native shooting refuses. Read only to name a
+    /// refusal.
+    fn of(netlist: &Netlist, config: &crate::engine::SimulationConfig) -> Option<Self> {
+        let circuit = Engine::new(config.clone())
+            .build_circuit_with_abort(netlist, &crate::abort_signal::NoAbort)
+            .ok()?;
+        let switch = circuit
+            .vswitches
+            .first()
+            .map(|switch| switch.name.clone())
+            .or_else(|| circuit.iswitches.first().map(|switch| switch.name.clone()));
+        switch.map(Self::Switch).or_else(|| {
+            crate::engine::analysis_capability::native_shooting_refused_veriloga(&circuit)
+                .map(Self::VerilogA)
+        })
+    }
+
+    fn instance(&self) -> &str {
+        match self {
+            Self::Switch(name) | Self::VerilogA(name) => name,
+        }
+    }
+
+    /// Why `cause` puts the steady state beyond native shooting, as a
+    /// clause.
+    fn why(cause: Option<&Self>) -> String {
+        match cause {
+            Some(Self::Switch(name)) => format!("switch {name} changes state inside the period"),
+            Some(Self::VerilogA(name)) => {
+                format!("Verilog-A instance '{name}' keeps a state of its own between time points")
+            }
+            None => "the circuit changes state inside the period".to_owned(),
+        }
+    }
+}
+
+/// The refusal of `analysis`, which linearizes only a steady state native
+/// shooting solved, around the one event shooting solved for `netlist`: what
+/// cannot run, which instance changes state inside the period, and what runs
+/// instead.
+pub(in crate::engine) fn native_carrier_refusal(
     netlist: &Netlist,
     config: &crate::engine::SimulationConfig,
-) -> Option<String> {
-    let circuit = Engine::new(config.clone())
-        .build_circuit_with_abort(netlist, &crate::abort_signal::NoAbort)
-        .ok()?;
-    let switch = circuit
-        .vswitches
-        .first()
-        .map(|switch| switch.name.clone())
-        .or_else(|| circuit.iswitches.first().map(|switch| switch.name.clone()));
-    #[cfg(feature = "veriloga")]
-    let switch = switch.or_else(|| {
-        circuit
-            .veriloga_devices()
-            .iter()
-            .next()
-            .map(|device| device.name.to_string())
-    });
-    switch
+    analysis: AnalysisKind,
+) -> SimulationError {
+    let cause = EventCause::of(netlist, config);
+    let why = EventCause::why(cause.as_ref());
+    let needs = match &cause {
+        Some(EventCause::Switch(_)) => "a steady state in which no switch changes state",
+        Some(EventCause::VerilogA(_)) => "a steady state in which no device keeps such a state",
+        None => "a steady state in which nothing changes state",
+    };
+    const RUNS: &str = " PAC, PXF from one input, PNOISE, STB and PSTB do run around it.";
+    let (refused, linearizer, instead) = match analysis {
+        AnalysisKind::Psp => ("PSP cannot run", "PSP", RUNS),
+        AnalysisKind::Hbxf => (
+            "PXF cannot take every source at once (SOURCES=)",
+            "a PXF from every source",
+            " Run one PXF per source instead, naming the source with INPUT= in place of \
+             SOURCES=.",
+        ),
+        AnalysisKind::PNoise => ("Oscillator PNOISE cannot run", "oscillator PNOISE", ""),
+        AnalysisKind::Pxf => ("PXF cannot run", "PXF", ""),
+        AnalysisKind::Stb => ("STB cannot run", "STB", ""),
+        _ => ("PAC cannot run", "PAC", ""),
+    };
+    let refusal = UnsupportedCapabilityError::new(
+        EVENT_CARRIER,
+        format!(
+            "{refused} around this steady state: {why}, and {linearizer} can only linearize \
+             {needs}.{instead}"
+        ),
+    )
+    .for_analysis_kind(analysis);
+    match &cause {
+        Some(cause) => refusal.for_instance(cause.instance()),
+        None => refusal,
+    }
+    .into()
 }
 
 /// Whether native shooting refuses this circuit only for state event

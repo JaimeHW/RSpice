@@ -1616,29 +1616,11 @@ impl PssOperatingPoint {
         analysis: AnalysisKind,
     ) -> Result<(), SimulationError> {
         if self.is_event_orbit() {
-            let name = match analysis {
-                AnalysisKind::PNoise => "oscillator PNOISE",
-                AnalysisKind::Pxf => "PXF",
-                AnalysisKind::Hbxf => "every-source PXF",
-                AnalysisKind::Psp => "PSP",
-                _ => "PAC",
-            };
-            let refusal = UnsupportedCapabilityError::new(
-                super::pss_event::EVENT_CARRIER,
-                format!(
-                    "the periodic steady state was solved by event shooting; PAC, PXF, driven \
-                     PNOISE, STB and PSTB run on its orbit, and {name} linearizes only an \
-                     orbit native shooting solved"
-                ),
-            )
-            .for_analysis_kind(analysis);
-            return Err(
-                match super::pss_event::event_instance(netlist, simulation_config) {
-                    Some(instance) => refusal.for_instance(instance),
-                    None => refusal,
-                }
-                .into(),
-            );
+            return Err(super::pss_event::native_carrier_refusal(
+                netlist,
+                simulation_config,
+                analysis,
+            ));
         }
         self.authenticate_producer(netlist, simulation_config, pss_config)
     }
