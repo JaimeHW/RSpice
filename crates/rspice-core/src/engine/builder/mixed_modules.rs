@@ -346,6 +346,46 @@ pub(super) fn try_build_mixed_signal_instance(
                     error.to_string(),
                 )
             })?;
+        // A port inside the design converts at the nets its supply attributes
+        // name there, which the design resolved to circuit nets. A root port's
+        // own attributes, registered above, name the same signal first.
+        let mut attributed = |net: &Option<rspice_veriloga::canonical_ir::HirExternalNet>| {
+            let Some(net) = net else {
+                return Ok(None);
+            };
+            let node = super::hdl_spice_leaves::hoisted_node(circuit, element, artifact, net)
+                .ok_or_else(|| {
+                    refuse(
+                        &element.name,
+                        subckt_name,
+                        ElaborationErrorKind::Internal,
+                        format!(
+                            "powers discrete port '{}' from a port its design does not have",
+                            port.signal
+                        ),
+                    )
+                })?;
+            Ok::<_, SimulationError>(Some(match node {
+                0 => "0".to_owned(),
+                node => circuit.node_name_by_id(node).unwrap_or_default().to_owned(),
+            }))
+        };
+        let supply = attributed(&port.supply_sensitivity)?;
+        let ground = attributed(&port.ground_sensitivity)?;
+        if (supply.is_some() || ground.is_some())
+            && !circuit.port_sensitivities.iter().any(|registered| {
+                registered.instance == element.name && registered.port == port.signal
+            })
+        {
+            circuit
+                .port_sensitivities
+                .push(crate::circuit::PortSensitivity {
+                    instance: element.name.clone(),
+                    port: port.signal.to_string(),
+                    supply,
+                    ground,
+                });
+        }
     }
 
     for bus in layout.buses {

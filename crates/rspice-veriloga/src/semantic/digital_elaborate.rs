@@ -444,6 +444,13 @@ pub(super) struct HoistedConnection {
     ///
     /// [`HirHoistedPort::discipline`]: crate::canonical_ir::HirHoistedPort::discipline
     pub discipline: Option<SmolStr>,
+    /// The port's occurrence path below the root, whose scope declares the
+    /// nets its supply attributes name.
+    pub child: SmolStr,
+    /// The nets the port's `supplySensitivity` and `groundSensitivity`
+    /// attributes name, as its module names them.
+    pub supply: Option<SmolStr>,
+    pub ground: Option<SmolStr>,
     pub span: Span,
 }
 
@@ -928,6 +935,9 @@ impl DigitalElaborator<'_> {
                     real: declared.width == 0,
                     direction: port.direction,
                     discipline: self.hoisted_discipline(child, &port.name),
+                    child: path.into(),
+                    supply: port.supply_sensitivity.clone(),
+                    ground: port.ground_sensitivity.clone(),
                     span: identifier.span,
                 });
                 form = None;

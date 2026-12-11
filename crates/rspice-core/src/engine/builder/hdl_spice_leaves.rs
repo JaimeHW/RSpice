@@ -176,7 +176,11 @@ pub(super) fn design_nets(
         .external_leaves
         .iter()
         .flat_map(|leaf| leaf.connections.iter())
-        .chain(artifact.hir.hoisted_ports.iter().map(|port| &port.net))
+        .chain(artifact.hir.hoisted_ports.iter().flat_map(|port| {
+            std::iter::once(&port.net)
+                .chain(port.supply_sensitivity.as_ref())
+                .chain(port.ground_sensitivity.as_ref())
+        }))
         .filter_map(|net| match net {
             HirExternalNet::Net(name) => Some(super::canonical_observable_name(&format!(
                 "{}.{name}",

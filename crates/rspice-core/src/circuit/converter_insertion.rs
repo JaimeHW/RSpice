@@ -171,7 +171,7 @@ pub struct ConverterParameter {
     pub value: f64,
     /// `V`, `s` or `Ω`.
     pub unit: String,
-    /// The default's rule, as the declaration writes it (`vsup/2`).
+    /// The default's rule, as the declaration writes it (`fthi * vsup`).
     pub rule: Option<String>,
     pub source: ConverterSource,
     /// A default level that follows a live supply as a fraction of it.
@@ -770,8 +770,12 @@ impl ConverterInsertion {
                 format!("thresholds {} and {}", si(low, "V"), si(high, "V"))
             });
         }
-        if items.is_empty() {
-            items.push(format!("supply {supply:#}"));
+        // A supply bound live is named, since the levels follow it; a static
+        // one is in the levels already, unless there are none to show it.
+        match &supply.net {
+            Some(net) => items.push(format!("live supply {net}")),
+            None if items.is_empty() => items.push(format!("supply {}", si(supply.level, "V"))),
+            None => {}
         }
         items.join(", ")
     }

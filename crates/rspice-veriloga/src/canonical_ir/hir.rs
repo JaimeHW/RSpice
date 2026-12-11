@@ -1217,6 +1217,15 @@ pub struct HirHoistedPort {
     /// the port is the one that names it.
     #[serde(default)]
     pub discipline: Option<SmolStr>,
+    /// The supply net the port's `supplySensitivity` attribute names, in the
+    /// scope of the module that declares the port: Cadence's supply-sensitive
+    /// form, whose converter takes its levels from that net. `None` without
+    /// the attribute.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supply_sensitivity: Option<HirExternalNet>,
+    /// The net the port's `groundSensitivity` attribute names.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ground_sensitivity: Option<HirExternalNet>,
 }
 
 /// One SPICE leaf of the design: an instance of a deck cell, or of an Annex E

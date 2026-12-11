@@ -124,6 +124,12 @@ pub(crate) fn elaborate_executable_module<'a>(
              walk never reached it"
         )));
     }
+    if let Some(occurrence) = elaborator.sensitivities.keys().next() {
+        return Err(internal_error(format!(
+            "occurrence '{occurrence}' declares a hoisted port's supply attributes, and the \
+             hierarchy walk never reached it"
+        )));
+    }
     elaborator.hoist_discrete_boundaries();
     Ok(Cow::Owned(elaborator.finish()?))
 }
@@ -358,6 +364,9 @@ struct HierarchyElaborator<'a> {
     /// The design's discrete nets that continuous ports of their children
     /// join, by elaborated signal: the other side of `hoisted`.
     discrete_boundaries: BTreeMap<SmolStr, external::DiscreteBoundary>,
+    /// The hoisted ports whose supply attributes still need resolving, by the
+    /// path of the occurrence that declares them.
+    sensitivities: HashMap<SmolStr, Vec<super::digital_elaborate::HoistedConnection>>,
 }
 
 impl<'a> HierarchyElaborator<'a> {
@@ -403,6 +412,7 @@ impl<'a> HierarchyElaborator<'a> {
             specializations: HashMap::new(),
             hoisted: HashMap::new(),
             discrete_boundaries: BTreeMap::new(),
+            sensitivities: HashMap::new(),
         }
     }
 

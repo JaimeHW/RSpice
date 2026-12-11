@@ -57,13 +57,51 @@ impl HierarchyElaborator<'_> {
                     connection.span,
                 ));
             }
+            let attributed = connection.supply.is_some() || connection.ground.is_some();
             self.hoist(HirHoistedPort {
-                signal: connection.signal,
+                signal: connection.signal.clone(),
                 bit: (!connection.real).then_some(0),
                 direction: connection.direction,
                 net,
-                discipline: connection.discipline,
+                discipline: connection.discipline.clone(),
+                supply_sensitivity: None,
+                ground_sensitivity: None,
             });
+            // The port's supply attributes name nets of its own module, whose
+            // scope the walk reaches next.
+            if attributed {
+                self.sensitivities
+                    .entry(connection.child.clone())
+                    .or_default()
+                    .push(connection);
+            }
+        }
+        for connection in self.sensitivities.remove(relative).unwrap_or_default() {
+            let resolve = |attribute: &str, name: &Option<SmolStr>| {
+                name.as_ref()
+                    .map(|name| {
+                        self.sensitivity_net(
+                            source,
+                            scope,
+                            relative,
+                            (attribute, &connection.signal),
+                            name,
+                            connection.span,
+                        )
+                    })
+                    .transpose()
+            };
+            let supply = resolve("supplySensitivity", &connection.supply)?;
+            let ground = resolve("groundSensitivity", &connection.ground)?;
+            if let Some(port) = self
+                .flattened
+                .hoisted_ports
+                .iter_mut()
+                .find(|port| port.signal == connection.signal)
+            {
+                port.supply_sensitivity = supply;
+                port.ground_sensitivity = ground;
+            }
         }
         for leaf in &source.external_leaves {
             let instance = qualify(relative, &leaf.name);
@@ -229,6 +267,8 @@ impl HierarchyElaborator<'_> {
             direction: PortDirection::Output,
             net: net.clone(),
             discipline,
+            supply_sensitivity: None,
+            ground_sensitivity: None,
         });
         Ok(net)
     }
@@ -266,6 +306,11 @@ pub(super) struct DiscreteBoundary {
     read: bool,
     /// A continuous `output` or `inout` drives the net from the node.
     driven: bool,
+    /// The nets the supply attributes of the net name, when the net is a port
+    /// of a module below the root: its converter's supply and ground. A root
+    /// port's attributes reach the host with the port itself.
+    supply: Option<HirExternalNet>,
+    ground: Option<HirExternalNet>,
 }
 
 impl HierarchyElaborator<'_> {
@@ -389,6 +434,42 @@ impl HierarchyElaborator<'_> {
             is_state: false,
             index,
         });
+        // A port of a module below the root that carries supply attributes
+        // converts at the nets they name, in the scope that declares it.
+        let attributes = self
+            .analyzed
+            .modules
+            .get(&parent_source.name)
+            .and_then(|module| {
+                module
+                    .ports
+                    .iter()
+                    .find(|declared| declared.name == net.name)
+            })
+            .filter(|_| !parent.is_empty())
+            .map(|declared| {
+                (
+                    declared.supply_sensitivity.clone(),
+                    declared.ground_sensitivity.clone(),
+                )
+            })
+            .unwrap_or_default();
+        let resolve = |attribute: &str, name: &Option<SmolStr>| {
+            name.as_ref()
+                .map(|name| {
+                    self.sensitivity_net(
+                        parent_source,
+                        parent_scope,
+                        parent,
+                        (attribute, &signal),
+                        name,
+                        net.span,
+                    )
+                })
+                .transpose()
+        };
+        let supply = resolve("supplySensitivity", &attributes.0)?;
+        let ground = resolve("groundSensitivity", &attributes.1)?;
         self.discrete_boundaries.insert(
             signal,
             DiscreteBoundary {
@@ -397,9 +478,49 @@ impl HierarchyElaborator<'_> {
                 discipline,
                 read,
                 driven,
+                supply,
+                ground,
             },
         );
         Ok(binding(node))
+    }
+
+    /// The net the `attribute` (`supplySensitivity` or `groundSensitivity`)
+    /// of the discrete port whose signal is `signal` names: `name`, resolved in
+    /// the scope of the module that declares the port, the occurrence
+    /// `relative` below the root. A supply is a continuous net of that module
+    /// other than ground.
+    fn sensitivity_net(
+        &self,
+        source: &Module,
+        scope: &ScopeMap,
+        relative: &str,
+        (attribute, signal): (&str, &str),
+        name: &SmolStr,
+        span: Span,
+    ) -> CompileResult<HirExternalNet> {
+        let refuse = |why: &str| -> crate::error::CompileError {
+            SemanticError::new(
+                SemanticErrorKind::InvalidExpression(format!(
+                    "the {attribute} attribute of discrete port `{signal}` names `{name}`, \
+                     which {why}; name the net that powers the port"
+                )),
+                span,
+            )
+            .into()
+        };
+        if scope.discrete_nets.contains(name) {
+            return Err(refuse(
+                "is a discrete net, and a supply is a continuous one",
+            ));
+        }
+        let net = self
+            .continuous_net(source, scope, relative, attribute, name, span)
+            .map_err(|_| refuse("is not a continuous net of its module"))?;
+        if net == HirExternalNet::Ground && attribute == "supplySensitivity" {
+            return Err(refuse("is ground"));
+        }
+        Ok(net)
     }
 
     /// The elaborated signal of discrete net `local` of the occurrence
@@ -452,6 +573,8 @@ impl HierarchyElaborator<'_> {
                 direction,
                 net: HirExternalNet::Net(boundary.node),
                 discipline: boundary.discipline,
+                supply_sensitivity: boundary.supply,
+                ground_sensitivity: boundary.ground,
             });
         }
     }

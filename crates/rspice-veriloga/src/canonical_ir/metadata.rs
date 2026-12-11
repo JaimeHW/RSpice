@@ -300,7 +300,11 @@ use smol_str::SmolStr;
 /// an [`AnalogDigitalEvent`](super::digital::AnalogDigitalEvent)
 /// (`HirDiscreteEdge::edge`), which adds a change of the signal's value
 /// (`@(d)`). An earlier artifact compiled a bare `@(d)` as `cross(d)`.
-pub const CANONICAL_IR_SCHEMA_VERSION: u32 = 199;
+/// Version 200 carries the nets a hoisted discrete port's `supplySensitivity`
+/// and `groundSensitivity` attributes name (`HirHoistedPort::supply_sensitivity`),
+/// so a port inside a design converts at its own supply. An earlier artifact
+/// converted it at the deck's.
+pub const CANONICAL_IR_SCHEMA_VERSION: u32 = 200;
 
 /// Collision-resistant identity of one exact preprocessed source closure.
 pub fn source_identity(source_text: &str) -> String {

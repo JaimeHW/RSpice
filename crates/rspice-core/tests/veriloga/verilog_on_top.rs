@@ -686,3 +686,96 @@ fn a_wire_on_a_childs_inout_electrical_port_converts_both_ways() {
         "v(out) is 1.8 * 1000 / 1020 = {expected}, got {out}"
     );
 }
+
+/// Two domains of one design, each `reg` held at 1 behind a port whose
+/// `supplySensitivity` attribute names the supply port of its own module:
+/// one wired to a 1.8 V rail, the other to a 3.3 V rail.
+const TWO_DOMAINS: &str = "`include \"disciplines.vams\"\n\
+                           module hold(vdd, q);\n\
+                           \x20 inout vdd; electrical vdd;\n\
+                           \x20 (* supplySensitivity = \"vdd\" *) output q;\n\
+                           \x20 reg q;\n\
+                           \x20 initial q = 1'b1;\n\
+                           endmodule\n\
+                           module t(out18, out33, vdd18, vdd33);\n\
+                           \x20 output out18, out33; inout vdd18, vdd33;\n\
+                           \x20 electrical out18, out33, vdd18, vdd33, m18, m33;\n\
+                           \x20 hold h18(vdd18, m18);\n\
+                           \x20 hold h33(vdd33, m33);\n\
+                           \x20 analog begin\n\
+                           \x20   V(out18) <+ V(m18);\n\
+                           \x20   V(out33) <+ V(m33);\n\
+                           \x20 end\n\
+                           endmodule\n";
+
+/// A connect module whose levels follow its supply port: Cadence's
+/// supply-sensitive form.
+const D2A_SUPPLIED: &str = "connectmodule d2a_sup(d, a, vsup);\n\
+                            \x20   input d; logic d;\n\
+                            \x20   output a; electrical a;\n\
+                            \x20   inout vsup; electrical vsup;\n\
+                            \x20   analog I(a) <+ (V(a) - (d ? V(vsup) : 0.0)) / 20.0;\n\
+                            endmodule\n\
+                            connectrules sup;\n\
+                            \x20 connect d2a_sup;\n\
+                            endconnectrules\n";
+
+/// A 1.8 V and a 3.3 V domain in one design each convert at their own
+/// supply, the one the port's `supplySensitivity` attribute names in its
+/// module, and not at the deck's 5 V: the analog block reads each held 1
+/// at its rail. This holds for the built-in converter, which binds its
+/// supply live to the net, and for a connect module with a supply port,
+/// which was refused inside a design ("this compiler binds a supply port
+/// only where a deck node joins discrete and analog ports"). The report
+/// names the supply each group converts at.
+#[test]
+fn each_supply_domain_inside_a_design_converts_at_its_own_supply() {
+    for (label, rules, options) in [
+        ("built-in converter", "", ""),
+        (
+            "connect module with a supply port",
+            D2A_SUPPLIED,
+            ".options connectrules=sup\n",
+        ),
+    ] {
+        let source = SourceFile::new(&format!("{TWO_DOMAINS}{rules}"));
+        let deck = parse(&format!(
+            "* {label}\n\
+             .hdl \"{}\" module=t\n\
+             {options}\
+             .param vcc=5\n\
+             xt out18 out33 v18 v33 t\n\
+             v18 v18 0 1.8\n\
+             v33 v33 0 3.3\n\
+             rl18 out18 0 1meg\n\
+             rl33 out33 0 1meg\n\
+             .op\n\
+             .end\n",
+            source.path()
+        ));
+        for (node, expected) in [("out18", 1.8), ("out33", 3.3)] {
+            let out = operating_point(&deck, node);
+            println!("ATTRIBUTE {label}: v({node})={out:.9} expected={expected}");
+            assert!(
+                (out - expected).abs() < 1.0e-6,
+                "{label}: v({node}) is {expected} V, got {out}"
+            );
+        }
+        let circuit = Engine::default()
+            .build_circuit(&deck)
+            .unwrap_or_else(|error| panic!("{label}: the deck builds: {error}"));
+        let report = circuit.converter_report();
+        let text = rspice_core::circuit::converter_report_text(&report);
+        println!("ATTRIBUTE {label}: {text}");
+        let headlines: Vec<String> = report.iter().map(|group| group.headline()).collect();
+        assert_eq!(headlines.len(), 2, "{label}: one group per supply: {text}");
+        for supply in ["live supply v18", "live supply v33"] {
+            assert!(
+                headlines
+                    .iter()
+                    .any(|headline| headline.to_ascii_lowercase().contains(supply)),
+                "{label}: a group names {supply}: {text}"
+            );
+        }
+    }
+}

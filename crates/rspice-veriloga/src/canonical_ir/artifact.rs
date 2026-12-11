@@ -992,6 +992,15 @@ fn hir_summary(hir: &HirModel) -> String {
             port.discipline.as_deref()
         )
         .expect("write to string");
+        for (attribute, net) in [
+            ("supply", &port.supply_sensitivity),
+            ("ground", &port.ground_sensitivity),
+        ] {
+            if let Some(net) = net {
+                writeln!(out, "hoisted_port_{attribute} net={}", external_net(net))
+                    .expect("write to string");
+            }
+        }
     }
     if let Some(discipline) = &hir.default_discipline {
         writeln!(out, "default_discipline={}", enc_str(discipline)).expect("write to string");
