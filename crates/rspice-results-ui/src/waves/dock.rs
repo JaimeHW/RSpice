@@ -31,7 +31,14 @@ pub struct ReadoutInput<'a> {
     pub quantity_policy: QuantityPresentationPolicy,
     /// How the host shows each row's name.
     pub display_name: super::DisplayName<'a>,
+    /// The strips no view keeps, whose readings cannot be kept as
+    /// measurements of one.
+    pub unkept_strips: &'a [AnalysisPresentationKey],
 }
+
+/// Why a reading of a strip no view keeps is not kept as a measurement.
+pub const UNKEPT_READING_REFUSAL: &str =
+    "No view keeps this strip, so its readings cannot be kept in the Measurements table.";
 
 /// Source-bound marker requests. The host applies removal before opening an edit.
 #[derive(Default)]
@@ -371,6 +378,10 @@ pub fn right_panel(
             significant_digits,
             quantity_policy,
             display_name: source.display_name,
+            keep_refusal: models
+                .get(measured)
+                .is_some_and(|model| source.unkept_strips.contains(&model.analysis_key))
+                .then_some(UNKEPT_READING_REFUSAL),
         },
     )?;
     Some(KeptReading {

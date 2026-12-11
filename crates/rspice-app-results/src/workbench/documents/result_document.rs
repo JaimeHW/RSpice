@@ -76,7 +76,7 @@ pub use optimization::apply_best_to_design;
 pub(crate) use optimization::export_csv as export_optimization_csv;
 pub(crate) use plot_page::plots_nothing;
 pub use plot_page::{plot_page_status, show_on_plot_page, show_plot_page};
-pub use trace_style::{rename_trace, set_trace_style};
+pub use trace_style::{TraceKept, rename_trace, set_trace_style, trace_look_refusal};
 pub(crate) use view_history::{
     zoom_next, zoom_next_available, zoom_previous, zoom_previous_available,
 };
@@ -1178,30 +1178,8 @@ pub fn set_trace_color(
     signal: &str,
     color: Option<crate::results::visualization_document::TraceColor>,
 ) -> Result<(), String> {
-    let context = state
-        .results
-        .session
-        .pane_for(analysis)
-        .ok_or_else(|| format!("No view keeps this strip, so '{signal}' keeps its colour."))?;
-    let document = state
-        .model
-        .workspace
-        .content
-        .visualization_document(context.document_id)
-        .ok_or_else(|| "The view is no longer in the project.".to_owned())?;
-    let held: Vec<_> = document
-        .traces()
-        .iter()
-        .filter(|trace| {
-            trace.pane_id == context.pane_id
-                && trace.source_signal().unwrap_or(&trace.label) == signal
-        })
-        .collect();
-    if held.is_empty() {
-        return Err(format!(
-            "'{signal}' is not a trace this view keeps, so its colour was not changed."
-        ));
-    }
+    let (document, revision, held) =
+        trace_style::held_traces(state, analysis, signal, TraceKept::Colour)?;
     let edits: Vec<_> = held
         .iter()
         .filter(|trace| trace.color != color)
@@ -1213,9 +1191,7 @@ pub fn set_trace_color(
         )
         .collect();
     if !edits.is_empty() {
-        let revision = document.revision();
-        view_edits::apply(state, context.document_id, revision, edits)
-            .map_err(|error| error.to_string())?;
+        view_edits::apply(state, document, revision, edits).map_err(|error| error.to_string())?;
     }
     state
         .results

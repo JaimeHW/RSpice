@@ -315,6 +315,15 @@ fn show_unit_pane_header(
             }
         }
 
+        fn trace_style_refusal(&self, trace: &StripTrace) -> Option<String> {
+            super::super::trace_look_refusal(
+                self.state.results_reads(),
+                self.model.analysis_key,
+                &trace.source_waveform_name,
+                super::super::TraceKept::Style,
+            )
+        }
+
         fn trace_command(&mut self, trace: &StripTrace, command: pane_header::TraceCommand) {
             use crate::workbench::results::commands::ResultsCommand;
             if let pane_header::TraceCommand::Style(style) = command {
@@ -352,7 +361,7 @@ fn show_unit_pane_header(
                         &signal,
                         own.with_changes(trace.style, style),
                     ) {
-                        self.state.prompt(error);
+                        self.state.report_failure("Trace style not changed", error);
                     }
                 }
                 return;

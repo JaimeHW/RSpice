@@ -58,6 +58,9 @@ pub struct MeasurementWording<'a> {
     pub significant_digits: usize,
     pub quantity_policy: QuantityPresentationPolicy,
     pub display_name: DisplayName<'a>,
+    /// Why no reading of this strip can be kept, which greys each row's
+    /// Keep and is said beside it.
+    pub keep_refusal: Option<&'a str>,
 }
 
 /// Paint retained-sample measurements for the selected strip and cursor
@@ -157,12 +160,12 @@ pub fn measurement_panel(
                         let value = Cell::quantity(row.value);
                         values.push(value.clone());
                         vec![
-                            if row.keep.is_some() {
-                                name.hint(format!(
+                            match (&row.keep, wording.keep_refusal) {
+                                (Some(_), Some(refusal)) => name.hint(refusal),
+                                (Some(_), None) => name.hint(format!(
                                     "{keep}: Enter, a double click or the row's menu"
-                                ))
-                            } else {
-                                name
+                                )),
+                                (None, _) => name,
                             },
                             value,
                         ]
@@ -176,10 +179,14 @@ pub fn measurement_panel(
                     response.context_menu,
                     |ui, index| {
                         let row = measured.row(model, index, wording);
-                        if ui
-                            .add_enabled(row.keep.is_some(), egui::Button::new(keep))
-                            .clicked()
-                        {
+                        let entry = ui.add_enabled(
+                            row.keep.is_some() && wording.keep_refusal.is_none(),
+                            egui::Button::new(keep),
+                        );
+                        if let (Some(_), Some(refusal)) = (&row.keep, wording.keep_refusal) {
+                            use rspice_ui_kit::widgets::MenuRowReason;
+                            let _ = entry.menu_row_reason(refusal);
+                        } else if entry.clicked() {
                             kept.clone_from(&row.keep);
                             ui.close();
                         }
@@ -1331,6 +1338,7 @@ pub fn measurement_values(
         significant_digits,
         quantity_policy,
         display_name,
+        keep_refusal: None,
     };
     // An arbitrary cap the reader had to work around by hiding traces is not
     // a measurement, so the row that announced it goes.

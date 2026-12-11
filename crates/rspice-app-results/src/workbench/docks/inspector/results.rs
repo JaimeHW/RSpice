@@ -273,7 +273,23 @@ fn selected_result_trace(
             waveform_index,
             &waveform_color,
         );
-    if trace_colour_row(ui, &mut color) {
+    // A strip no view keeps draws each trace as the run gives it: the
+    // colour, the name and the style rows grey, each saying so on hover.
+    let refusal = |state: &ResultsParts<'_>, kept| {
+        crate::workbench::documents::result_document::trace_look_refusal(
+            state.results_reads(),
+            selected.analysis_key(),
+            selected.source_name(),
+            kept,
+        )
+    };
+    let colour_refusal = refusal(
+        state,
+        crate::workbench::documents::result_document::TraceKept::Colour,
+    );
+    if refused_rows(ui, colour_refusal.as_deref(), |ui| {
+        trace_colour_row(ui, &mut color)
+    }) {
         let chosen = crate::results::visualization_document::TraceColor::from_rgb(
             color.r(),
             color.g(),
@@ -285,7 +301,7 @@ fn selected_result_trace(
             selected.source_name(),
             Some(chosen),
         ) {
-            state.prompt(error);
+            state.report_failure("Trace colour not changed", error);
         }
     }
     trace_style_rows(ui, state, selected, &waveform_name);
@@ -320,7 +336,7 @@ fn selected_result_trace(
                 }),
             );
             if let Some(reason) = unavailable {
-                response = response.on_hover_text(reason);
+                response = response.on_disabled_hover_text(reason);
             }
             if response.clicked()
                 && let Err(message) = cross_probe_trace_to_design(state, &signal)
@@ -585,25 +601,57 @@ fn trace_style_rows(
         .cloned()
         .unwrap_or_default();
 
+    use crate::workbench::documents::result_document::{TraceKept, trace_look_refusal};
+    let refusal = |state: &ResultsParts<'_>, kept| {
+        trace_look_refusal(state.results_reads(), analysis, signal, kept)
+    };
+
     // The name is typed into a draft the field keeps until Enter or a click
-    // away, so the view is renamed once, not on every key.
+    // away, so the view is renamed once, not on every key. A name the view
+    // could not take stays in the field, marked, with why under it.
     let draft_id = egui::Id::new(("rspice.inspector.trace-name", analysis, signal));
+    let failed_id = draft_id.with("failed");
     let mut draft = ui
         .data(|data| data.get_temp::<String>(draft_id))
         .unwrap_or_else(|| look.name.clone().unwrap_or_default());
-    let field = property_row_input_with_hint(ui, "Shown as", &mut draft, signal, false);
+    let failed = ui.data(|data| data.get_temp::<String>(failed_id));
+    let name_refusal = refusal(state, TraceKept::Name);
+    let field = refused_rows(ui, name_refusal.as_deref(), |ui| {
+        property_row_input_with_hint(ui, "Shown as", &mut draft, signal, failed.is_some())
+    });
+    if field.changed() {
+        ui.data_mut(|data| data.remove::<String>(failed_id));
+    }
     if field.lost_focus() {
-        ui.data_mut(|data| data.remove::<String>(draft_id));
-        if draft.trim() != look.name.as_deref().unwrap_or_default()
-            && let Err(error) = crate::workbench::documents::result_document::rename_trace(
+        if draft.trim() == look.name.as_deref().unwrap_or_default() {
+            ui.data_mut(|data| {
+                data.remove::<String>(draft_id);
+                data.remove::<String>(failed_id);
+            });
+        } else {
+            match crate::workbench::documents::result_document::rename_trace(
                 state, analysis, signal, &draft,
-            )
-        {
-            state.prompt(error);
+            ) {
+                Ok(()) => ui.data_mut(|data| {
+                    data.remove::<String>(draft_id);
+                    data.remove::<String>(failed_id);
+                }),
+                Err(error) => ui.data_mut(|data| {
+                    data.insert_temp(draft_id, draft);
+                    data.insert_temp(failed_id, error);
+                }),
+            }
         }
     } else if field.has_focus() {
         ui.data_mut(|data| data.insert_temp(draft_id, draft));
     }
+    super::super::super::design_system::field_refusal(
+        ui,
+        ui.data(|data| data.get_temp::<String>(failed_id))
+            .as_deref(),
+    );
+    let style_refusal = refusal(state, TraceKept::Style);
+    let style_refusal = style_refusal.as_deref();
 
     if together.len() > 1 {
         property_row(ui, "Styled together", &format!("{} traces", together.len()));
@@ -629,27 +677,31 @@ fn trace_style_rows(
         .width
         .map_or("automatic", TraceWidth::label)
         .to_owned();
-    if property_row_combo(
-        ui,
-        "Width",
-        ("trace-width", signal),
-        &mut width,
-        &options(&widths),
-        true,
-    ) {
+    if refused_rows(ui, style_refusal, |ui| {
+        property_row_combo(
+            ui,
+            "Width",
+            ("trace-width", signal),
+            &mut width,
+            &options(&widths),
+            true,
+        )
+    }) {
         style.width = pick(&width, &widths).map(|at| TraceWidth::ALL[at]);
         changed = true;
     }
     let dashes = TraceDash::ALL.map(TraceDash::label);
     let mut dash = style.dash.map_or("automatic", TraceDash::label).to_owned();
-    if property_row_combo(
-        ui,
-        "Dash",
-        ("trace-dash", signal),
-        &mut dash,
-        &options(&dashes),
-        true,
-    ) {
+    if refused_rows(ui, style_refusal, |ui| {
+        property_row_combo(
+            ui,
+            "Dash",
+            ("trace-dash", signal),
+            &mut dash,
+            &options(&dashes),
+            true,
+        )
+    }) {
         style.dash = pick(&dash, &dashes).map(|at| TraceDash::ALL[at]);
         changed = true;
     }
@@ -658,14 +710,16 @@ fn trace_style_rows(
         .symbol
         .map_or("automatic", TraceSymbol::label)
         .to_owned();
-    if property_row_combo(
-        ui,
-        "Symbols",
-        ("trace-symbol", signal),
-        &mut symbol,
-        &options(&symbols),
-        true,
-    ) {
+    if refused_rows(ui, style_refusal, |ui| {
+        property_row_combo(
+            ui,
+            "Symbols",
+            ("trace-symbol", signal),
+            &mut symbol,
+            &options(&symbols),
+            true,
+        )
+    }) {
         style.symbol = pick(&symbol, &symbols).map(|at| TraceSymbol::ALL[at]);
         changed = true;
     }
@@ -675,14 +729,16 @@ fn trace_style_rows(
         .iter()
         .map(|label| ((*label).to_owned(), (*label).to_owned()))
         .collect();
-    if property_row_combo(
-        ui,
-        "Draw as",
-        ("trace-draw", signal),
-        &mut draw,
-        &draw_options,
-        true,
-    ) {
+    if refused_rows(ui, style_refusal, |ui| {
+        property_row_combo(
+            ui,
+            "Draw as",
+            ("trace-draw", signal),
+            &mut draw,
+            &draw_options,
+            true,
+        )
+    }) {
         style.draw = pick(&draw, &draws).map_or(TraceDraw::Line, |at| TraceDraw::ALL[at]);
         changed = true;
     }
@@ -708,10 +764,20 @@ fn trace_style_rows(
                 signal,
                 own.with_changes(look.style, style),
             ) {
-                state.prompt(error);
+                state.report_failure("Trace style not changed", error);
             }
         }
     }
+}
+
+/// The rows `rows` draws, greyed with `reason` said on hover when there is
+/// one: a change they would make is not kept.
+fn refused_rows<R>(ui: &mut Ui, reason: Option<&str>, rows: impl FnOnce(&mut Ui) -> R) -> R {
+    let shown = ui.add_enabled_ui(reason.is_none(), rows);
+    if let Some(reason) = reason {
+        let _ = shown.response.on_disabled_hover_text(reason);
+    }
+    shown.inner
 }
 
 fn trace_colour_row(ui: &mut Ui, color: &mut Color32) -> bool {

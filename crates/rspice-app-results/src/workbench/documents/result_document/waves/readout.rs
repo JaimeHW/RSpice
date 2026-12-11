@@ -59,6 +59,11 @@ pub(super) fn with_readout<R>(
         std::sync::Arc::default()
     };
     let strips = on_screen_strips(state.results_reads());
+    let unkept: Vec<_> = models
+        .iter()
+        .map(|model| model.analysis_key)
+        .filter(|analysis| state.results.session.pane_for(*analysis).is_none())
+        .collect();
     // Design notation changes labels only; the rows' keys stay the result's.
     // It is read the first time a row is named, so a frame that names none
     // does not walk the drawings.
@@ -70,6 +75,7 @@ pub(super) fn with_readout<R>(
             models: &models,
             models_generation,
             on_screen_strips: &strips,
+            unkept_strips: &unkept,
             presentation: presentation.readout(),
             quantity_policy,
             display_name: &|name| {
@@ -503,16 +509,24 @@ pub fn right_panel(ui: &mut Ui, state: &mut ResultsParts<'_>) {
     } else {
         rspice_results::visualization_document::MeasurementWindow::WholeRecord
     };
-    let said = match super::super::document_edit::measurement::keep(
+    // Enter or a double click on a row of a strip no view keeps reaches
+    // here though its Keep is greyed: the status line says why.
+    if state.results.session.pane_for(kept.analysis).is_none() {
+        state.prompt(rspice_results_ui::waves::dock::UNKEPT_READING_REFUSAL);
+        return;
+    }
+    match super::super::document_edit::measurement::keep(
         state,
         kept.analysis,
         kept.expression.clone(),
         window,
     ) {
-        Ok(()) => format!("Kept {} in the Measurements table", kept.expression),
-        Err(error) => format!("Could not keep the measurement: {error}"),
-    };
-    state.prompt(said);
+        Ok(()) => state.prompt(format!(
+            "Kept {} in the Measurements table",
+            kept.expression
+        )),
+        Err(error) => state.report_failure("Measurement not kept", error),
+    }
 }
 
 #[cfg(test)]

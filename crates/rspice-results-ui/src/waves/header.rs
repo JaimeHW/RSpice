@@ -168,6 +168,11 @@ pub trait PaneHeaderHost {
     }
     /// Run `command` on `trace`, as its menu asks.
     fn trace_command(&mut self, _trace: &StripTrace, _command: TraceCommand) {}
+    /// Why `trace` keeps the style it is drawn in, which greys its menu's
+    /// Style row with this sentence; `None` when a style would be kept.
+    fn trace_style_refusal(&self, _trace: &StripTrace) -> Option<String> {
+        None
+    }
     /// Whether the row's menu leads with the menu of the document pane the
     /// strip stands in, which [`Self::pane_menu`] draws.
     fn offers_pane_menu(&self) -> bool {
@@ -1659,12 +1664,19 @@ fn trace_menu(
         ui.close();
     }
     if host.offers_trace_commands() {
-        let mut style = None;
-        rspice_ui_kit::widgets::menu_button(ui, "Style", |ui| {
-            style = super::style_menu::style_menu(ui, trace.style);
-        });
-        if let Some(style) = style {
-            host.trace_command(trace, TraceCommand::Style(style));
+        if let Some(reason) = host.trace_style_refusal(trace) {
+            use rspice_ui_kit::widgets::MenuRowReason;
+            let _ = ui
+                .add_enabled(false, egui::Button::new("Style"))
+                .menu_row_reason(reason);
+        } else {
+            let mut style = None;
+            rspice_ui_kit::widgets::menu_button(ui, "Style", |ui| {
+                style = super::style_menu::style_menu(ui, trace.style);
+            });
+            if let Some(style) = style {
+                host.trace_command(trace, TraceCommand::Style(style));
+            }
         }
     }
     if let Some((model, curve)) = curve {

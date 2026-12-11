@@ -5,7 +5,7 @@
 use rspice_results::result_presentation::SourceWaveformPresentationKey;
 use rspice_results_ui::session::WaveformLook;
 
-use super::{AnalysisPresentationKey, ResultsParts, view_edits};
+use super::{AnalysisPresentationKey, ResultsParts, ResultsReads, view_edits};
 use crate::product::{ObjectRevision, ResultDocumentId};
 use crate::results::visualization_document::{DocumentEdit, EntityRef, Trace, TraceId, TraceStyle};
 
@@ -31,19 +31,52 @@ pub(super) fn trace_look(trace: &Trace) -> WaveformLook {
     }
 }
 
-/// The view that keeps `analysis`' strip, and its traces that read `signal`
-/// with what each holds now.
-fn held_traces(
-    state: &ResultsParts<'_>,
+/// What the view that draws a trace keeps of it, as a refusal names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TraceKept {
+    Style,
+    Colour,
+    Name,
+}
+
+impl TraceKept {
+    const fn noun(self) -> &'static str {
+        match self {
+            Self::Style => "style",
+            Self::Colour => "colour",
+            Self::Name => "name",
+        }
+    }
+}
+
+/// Why `analysis`' traces of `signal` keep their `kept` as they are, so the
+/// control that would change it is greyed with this sentence: no view keeps
+/// the strip, the view keeps no trace of `signal`, or, for a name, the view
+/// finds the signal by the name it has. `None` when a change would be kept.
+pub fn trace_look_refusal(
+    reads: ResultsReads<'_>,
     analysis: AnalysisPresentationKey,
     signal: &str,
+    kept: TraceKept,
+) -> Option<String> {
+    held_traces_in(reads, analysis, signal, kept).err()
+}
+
+/// The view that keeps `analysis`' strip, and its traces that read `signal`
+/// with what each holds now; or why their `kept` cannot be changed.
+fn held_traces_in(
+    reads: ResultsReads<'_>,
+    analysis: AnalysisPresentationKey,
+    signal: &str,
+    kept: TraceKept,
 ) -> Result<(ResultDocumentId, ObjectRevision, Vec<Trace>), String> {
-    let context = state
+    let noun = kept.noun();
+    let context = reads
         .results
         .session
         .pane_for(analysis)
-        .ok_or_else(|| format!("No view keeps this strip, so '{signal}' keeps its style."))?;
-    let document = state
+        .ok_or_else(|| format!("No view keeps this strip, so '{signal}' keeps its {noun}."))?;
+    let document = reads
         .model
         .workspace
         .content
@@ -60,10 +93,27 @@ fn held_traces(
         .collect();
     if held.is_empty() {
         return Err(format!(
-            "'{signal}' is not a trace this view keeps, so its style was not changed."
+            "'{signal}' is not a trace this view keeps, so it keeps its {noun}."
+        ));
+    }
+    // A trace the view lists by its signal's name alone keeps that name: it
+    // is how the view finds the signal in the next run.
+    if kept == TraceKept::Name && held.iter().all(|trace| trace.source_signal().is_none()) {
+        return Err(format!(
+            "'{signal}' keeps its name: the view finds the signal by it."
         ));
     }
     Ok((context.document_id, document.revision(), held))
+}
+
+/// [`held_traces_in`] read from `state`.
+pub(super) fn held_traces(
+    state: &ResultsParts<'_>,
+    analysis: AnalysisPresentationKey,
+    signal: &str,
+    kept: TraceKept,
+) -> Result<(ResultDocumentId, ObjectRevision, Vec<Trace>), String> {
+    held_traces_in(state.results_reads(), analysis, signal, kept)
 }
 
 /// Keep `edits` in `document`, one step of its undo history.
@@ -89,7 +139,7 @@ pub fn set_trace_style(
     signal: &str,
     style: TraceStyle,
 ) -> Result<(), String> {
-    let (document, revision, held) = held_traces(state, analysis, signal)?;
+    let (document, revision, held) = held_traces(state, analysis, signal, TraceKept::Style)?;
     let edits = held
         .iter()
         .filter(|trace| trace.style != style)
@@ -122,19 +172,12 @@ pub fn rename_trace(
 ) -> Result<(), String> {
     let name = name.trim();
     let value = if name.is_empty() { signal } else { name };
-    let (document, revision, held) = held_traces(state, analysis, signal)?;
-    // A trace the view lists by its signal's name alone keeps that name: it
-    // is how the view finds the signal in the next run.
+    let (document, revision, held) = held_traces(state, analysis, signal, TraceKept::Name)?;
     let renamable: Vec<TraceId> = held
         .iter()
         .filter(|trace| trace.source_signal().is_some())
         .map(|trace| trace.id)
         .collect();
-    if renamable.is_empty() {
-        return Err(format!(
-            "'{signal}' keeps its name: the view finds the signal by it."
-        ));
-    }
     let edits = held
         .iter()
         .filter(|trace| renamable.contains(&trace.id) && trace.label != value)
