@@ -69,7 +69,7 @@ use super::pac::{
     LinearPeriod, RESPONSES_PER_BLOCK, SMALL_SIGNAL_MESH_UNCERTIFIED, hertz, input_excitation,
     output_selection, probe_frequencies, reproduce_boundary, seconds, small_signal_refusal,
 };
-use super::{EVENT_CARRIER, MeshFailure, boundary, halvings, three_figures};
+use super::{EVENT_CARRIER, MeshFailure, boundary, halvings, significant, three_figures};
 use crate::abort_signal::AbortSignal;
 use crate::analysis::noise::{NoiseInputQuantity, NoiseSourceType};
 use crate::analysis::pnoise::{PeriodicNoiseEdge, PeriodicNoiseEdgeDirection};
@@ -89,6 +89,27 @@ const HELD_CONTROL: Value = 1.0e-12;
 
 fn refusal(token: &'static str, detail: String, instance: Option<&str>) -> SimulationError {
     small_signal_refusal(AnalysisKind::PNoise, token, detail, instance)
+}
+
+/// A slew in volts per second with an SI prefix, to four significant
+/// figures as the minimum slew is given: `2.5 kV/s`, `1 MV/s`.
+fn volts_per_second(value: Value) -> String {
+    const PREFIXES: [(Value, &str); 9] = [
+        (1e12, "T"),
+        (1e9, "G"),
+        (1e6, "M"),
+        (1e3, "k"),
+        (1.0, ""),
+        (1e-3, "m"),
+        (1e-6, "u"),
+        (1e-9, "n"),
+        (1e-12, "p"),
+    ];
+    let (scale, prefix) = PREFIXES
+        .into_iter()
+        .find(|&(scale, _)| value.abs() >= scale * (1.0 - 1e-9))
+        .unwrap_or(PREFIXES[PREFIXES.len() - 1]);
+    format!("{} {prefix}V/s", significant(value / scale, 4))
 }
 
 /// What a noise kind is called in a sentence.
@@ -499,10 +520,11 @@ impl ForcedPeriod {
                 if slew.is_finite() && slew > 0.0 {
                     format!(
                         "PNOISE cannot time the crossing of {threshold} V at {at} into the \
-                         period: the waveform crosses it at {slew:.3e} V/s, slower than the \
-                         minimum slew of {:.3e} V/s. Choose a threshold the waveform crosses \
-                         faster, or lower the minimum slew.",
-                        edge.minimum_slew_volts_per_second
+                         period: the waveform crosses it at {}, slower than the minimum slew \
+                         of {}. Choose a threshold the waveform crosses faster, or lower the \
+                         minimum slew.",
+                        volts_per_second(slew),
+                        volts_per_second(edge.minimum_slew_volts_per_second)
                     )
                 } else {
                     format!(
