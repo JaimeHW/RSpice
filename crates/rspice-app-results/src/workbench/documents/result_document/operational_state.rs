@@ -413,16 +413,24 @@ fn failed_analysis_detail(run: &SimulationRun) -> Option<String> {
     )
 }
 
-/// What failed in `analysis`, as [`failed_analysis_detail`] says it.
+/// What failed in `analysis`, as [`failed_analysis_detail`] says it. A
+/// message that begins with the analysis's name is not given it twice.
 fn analysis_failure_detail(analysis: &AnalysisResult) -> Option<String> {
     let name = analysis.label.as_str();
     if let Some(attribution) = analysis.failure_attribution.as_ref() {
         return Some(format!("{name}: {}", attribution.class.headline()));
     }
-    analysis
-        .error_message
-        .as_deref()
-        .map(|message| format!("{name}: {message}"))
+    analysis.error_message.as_deref().map(|message| {
+        let named = message
+            .get(..name.len())
+            .is_some_and(|start| start.eq_ignore_ascii_case(name))
+            && !message[name.len()..].starts_with(char::is_alphanumeric);
+        if named {
+            message.to_owned()
+        } else {
+            format!("{name}: {message}")
+        }
+    })
 }
 
 pub(crate) fn classify_viewer(

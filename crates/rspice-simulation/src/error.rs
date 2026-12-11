@@ -291,6 +291,11 @@ impl SimulationError {
             | Self::CircuitError(message)
             | Self::SolverError(message)
             | Self::InvalidConfig(message) => message.as_str(),
+            Self::UnsupportedCapability {
+                capability,
+                message,
+                ..
+            } => refusal_in_sentences(capability, message).unwrap_or(message),
             other => return as_sentence(&other.to_string()),
         };
         as_sentence(words)
@@ -324,6 +329,15 @@ fn as_sentence(words: &str) -> String {
         sentence.push('.');
     }
     sentence
+}
+
+/// A refusal's reason, when the engine wrote it as whole sentences: the
+/// words after the token and the analysis and instance the display names
+/// before them, for a log.
+fn refusal_in_sentences<'a>(capability: &str, message: &'a str) -> Option<&'a str> {
+    let (_, rest) = message.split_once(&format!("[{capability}]"))?;
+    let (_, reason) = rest.split_once(": ")?;
+    (reason.starts_with(char::is_uppercase) && reason.ends_with('.')).then_some(reason)
 }
 
 impl From<rspice_core::SimulationError> for SimulationError {
@@ -1031,6 +1045,41 @@ mod tests {
             rspice_core::SimulationError::Netlist("unterminated .subckt".to_string()),
         ));
         assert_eq!(unstaged.to_string(), "unterminated .subckt");
+    }
+
+    /// A refusal the engine wrote as whole sentences reads as those
+    /// sentences; the token and the analysis and instance it names stay in
+    /// the display, for a log. A terse refusal keeps them where it is read.
+    #[test]
+    fn a_refusal_in_sentences_is_read_without_its_token() {
+        let refusal = |detail: &str| {
+            SimulationError::from(rspice_core::SimulationError::UnsupportedCapability(
+                Box::new(
+                    rspice_core::UnsupportedCapabilityError::new(
+                        "analysis.pss.driven_source_waveform",
+                        detail,
+                    )
+                    .for_analysis_kind(rspice_core::identity::AnalysisKind::Pss)
+                    .for_instance("VREF"),
+                ),
+            ))
+        };
+        let sentences =
+            refusal("PSS cannot find a steady state: source 'VREF' does not repeat. Raise tstab.");
+        assert_eq!(
+            sentences.sentence(),
+            "PSS cannot find a steady state: source 'VREF' does not repeat. Raise tstab."
+        );
+        assert!(
+            sentences
+                .to_string()
+                .contains("[analysis.pss.driven_source_waveform]")
+        );
+        assert_eq!(
+            refusal("source waveform not periodic").sentence(),
+            "Unsupported capability [analysis.pss.driven_source_waveform] in pss for 'VREF': \
+             source waveform not periodic."
+        );
     }
 
     /// A remedy said after a staged failure reaches the log and the person
