@@ -50,7 +50,7 @@ impl Mosfet {
         if v == 0.0 {
             return (0.0, isat / nvt + gmin);
         }
-        if v <= -3.0 * nvt {
+        if v <= -3.0 * nvt && self.clamps_reverse_body_junction() {
             return (gmin * v - isat, gmin);
         }
 
@@ -133,7 +133,7 @@ impl Mosfet {
         if v == 0.0 {
             return (0.0, isat / nvt + gmin);
         }
-        if v <= -3.0 * nvt {
+        if v <= -3.0 * nvt && constants.clamps_reverse_body_junction {
             return (gmin * v - isat, gmin);
         }
 
@@ -159,6 +159,16 @@ impl Mosfet {
                 && matches!(self.level, 1 | 2 | 3 | 6))
     }
 
+    /// Hold a reverse-biased bulk junction at `GMIN*v - IS` past -3 Vt, as
+    /// ngspice's MOS1/2/6 do (mos1load.c:431-433). The default dialect runs a
+    /// level 1-3 junction's exponential on instead, as QSPICE and LTspice do.
+    #[inline]
+    pub(in crate::device::mosfet::classic) fn clamps_reverse_body_junction(&self) -> bool {
+        !(self.body_junction_model == MosBodyJunctionModel::LtspiceForwardConductanceLimit
+            && self.legacy_bsim_model.is_none()
+            && matches!(self.level, 1..=3))
+    }
+
     #[inline]
     #[cfg(test)]
     pub(in crate::device::mosfet::classic) fn junction_diode_current(
@@ -177,7 +187,7 @@ impl Mosfet {
         if self.uses_linearized_reverse_body_junction() && v <= 0.0 {
             return (isat / nvt + gmin) * v;
         }
-        if v <= -3.0 * nvt {
+        if v <= -3.0 * nvt && self.clamps_reverse_body_junction() {
             gmin * v - isat
         } else {
             let expv = (v / nvt).clamp(-80.0, 80.0).exp();
@@ -203,7 +213,7 @@ impl Mosfet {
         if self.uses_linearized_reverse_body_junction() && v <= 0.0 {
             return isat / nvt + gmin;
         }
-        if v <= -3.0 * nvt {
+        if v <= -3.0 * nvt && self.clamps_reverse_body_junction() {
             gmin
         } else {
             let expv = (v / nvt).clamp(-80.0, 80.0).exp();

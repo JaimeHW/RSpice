@@ -1,7 +1,8 @@
 //! LTspice runs a junction law until its conductance reaches a limit set by
 //! GMIN, and on its tangent from there. The default dialect follows it; the
 //! ngspice and Xyce dialects keep the exponential. Every reference value
-//! below is LTspice 17.2.4 (`LTspice -b`) on the deck written here.
+//! below is LTspice 17.2.4 (`LTspice -b`) on the deck written here, unless a
+//! test names QSPICE.
 
 use rspice_core::engine::{Engine, SimulationConfig, SpiceDialect};
 use rspice_core::netlist::Netlist;
@@ -172,5 +173,32 @@ fn a_mos_bulk_junction_stops_steepening_at_m_over_gmin_as_ltspice_does() {
     for dialect in [SpiceDialect::Ngspice, SpiceDialect::Xyce] {
         let current = bulk_current(dialect, 2.0, "", "level=1 is=1e-14", 1e-12);
         assert!(current > 1e19, "{dialect:?}: {current:e}");
+    }
+}
+
+/// A reverse-biased bulk junction of a level 1, 2 or 3 MOSFET runs its
+/// exponential on in QSPICE (and LTspice 26.1.1): two junctions with
+/// IS=1e-9 draw `2*(IS*(exp(V/Vt) - 1) + GMIN*V)` at every bias, where
+/// ngspice-46's MOS1 and MOS2 hold each at `GMIN*V - IS` past -3 Vt and read
+/// up to 4.8e-2 more at -0.08 V. The default dialect held them too.
+#[test]
+fn a_reverse_mos_bulk_junction_runs_its_exponential_on_as_qspice_does() {
+    // (bias, QSPICE bulk current, ngspice-46's level-1 and level-2 one)
+    let cases = [
+        (-0.08, -1.909_268_098_006e-9, -2.000_000_16e-9),
+        (-0.1, -1.958_126_293_677e-9, -2.000_000_2e-9),
+        (-0.15, -1.993_941_310_249e-9, -2.000_000_3e-9),
+    ];
+    for level in 1..=3 {
+        let model = format!("level={level} vto=5 kp=1e-4 is=1e-9");
+        for (bias, qspice, ngspice) in cases {
+            let label = format!("level {level} at {bias} V");
+            let current = bulk_current(SpiceDialect::BestAvailable, bias, "", &model, 1e-15);
+            assert_rel_close(&format!("{label}, default dialect"), current, qspice, 1e-9);
+            if level < 3 {
+                let current = bulk_current(SpiceDialect::Ngspice, bias, "", &model, 1e-15);
+                assert_rel_close(&format!("{label}, ngspice dialect"), current, ngspice, 1e-9);
+            }
+        }
     }
 }

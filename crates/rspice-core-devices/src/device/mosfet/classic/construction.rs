@@ -357,6 +357,7 @@ impl Mosfet {
             drain_body_isat,
             body_junction_nvt: self.body_junction_thermal_voltage(),
             uses_linearized_reverse_body_junction: self.uses_linearized_reverse_body_junction(),
+            clamps_reverse_body_junction: self.clamps_reverse_body_junction(),
             body_junction_charge_mask: self.body_junction_charge_mask(),
             source_body_vcrit: self.body_junction_vcrit(source_body_isat),
             drain_body_vcrit: self.body_junction_vcrit(drain_body_isat),

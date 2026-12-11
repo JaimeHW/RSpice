@@ -59,12 +59,16 @@ pub enum MosBodyJunctionModel {
     /// Xyce classic MOS reverse-bias rule: for Vj <= 0 the junction is
     /// linearized from zero bias with slope IS / Vt + GMIN.
     XyceClassicLinearizedReverse,
-    /// LTspice 17.2.4's level 1, 2 and 3 law: ngspice's reverse clamp, and
-    /// each forward bulk junction runs on its tangent past the bias where its
-    /// conductance reaches M/GMIN. A bare NMOS whose bulk sweeps to 6 V draws
-    /// exactly 1e12 S per forward junction at the default GMIN, 1e9 S at
-    /// GMIN=1e-9 and 1e13 S at M=10, at every level, while AD/AS with JS move
-    /// only the knee. ngspice and Xyce run the exponential on.
+    /// The default dialect's level 1, 2 and 3 law. A reverse-biased bulk
+    /// junction runs its exponential on, as QSPICE and LTspice 26.1.1 do,
+    /// where ngspice holds it at -IS past -3 Vt: two junctions with IS=1e-9
+    /// at -0.1 V draw 1.958126e-9 A in both, and 2.0e-9 A in ngspice. Each
+    /// forward bulk junction runs on its tangent past the bias where its
+    /// conductance reaches M/GMIN, as in LTspice 17.2.4: a bare NMOS whose
+    /// bulk sweeps to 6 V draws exactly 1e12 S per forward junction at the
+    /// default GMIN, 1e9 S at GMIN=1e-9 and 1e13 S at M=10, at every level,
+    /// while AD/AS with JS move only the knee. ngspice and Xyce run the
+    /// forward exponential on.
     LtspiceForwardConductanceLimit,
 }
 
@@ -98,6 +102,7 @@ pub struct ClassicMosTransientConstants {
     drain_body_isat: Value,
     body_junction_nvt: Value,
     uses_linearized_reverse_body_junction: bool,
+    clamps_reverse_body_junction: bool,
     body_junction_charge_mask: u8,
     source_body_vcrit: Value,
     drain_body_vcrit: Value,
