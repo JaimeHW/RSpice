@@ -96,6 +96,17 @@ struct PssGridSolution {
     jacobian: Option<Vec<Vec<Value>>>,
 }
 
+/// How a step's Newton system carries the generated Verilog-A rows.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PssGeneratedRows {
+    /// In the system, as companions `J*x - I`.
+    Companion,
+    /// Left out of the system: the correction takes them from the devices'
+    /// physical residuals once the rest of it is formed (see
+    /// `CircuitData::stamp_generated_veriloga_physical`).
+    Physical,
+}
+
 #[derive(Clone, Copy)]
 enum PssSampleMap<'a> {
     Doubled,
@@ -4436,7 +4447,25 @@ impl Engine {
             step.initialization || self.transient_enforce_device_convergence();
         let uses_damped_newton =
             update_weights.is_some() && !self.config.transient_nonlinear_nox.unwrap_or(false);
-        let solves_correction = correction_form || uses_damped_newton;
+        // A step resolved to rounding takes the generated Verilog-A rows from
+        // the devices' physical residuals. Their companions `J*x - I` round a
+        // module's milliohm branch, VBIC's collapsed parasitic resistances
+        // among them, to `J*|x|*eps`: 1 kS across 2.5 V leaves 3e-13 A in
+        // each row, a few nanovolts across a kilohm load. The step's updates
+        // then wander at that floor instead of contracting, and the period
+        // map carries it as noise of a few parts in 1e9.
+        #[cfg(feature = "veriloga-builtins-base")]
+        let has_generated_rows = circuit.has_generated_veriloga_devices();
+        #[cfg(not(feature = "veriloga-builtins-base"))]
+        let has_generated_rows = false;
+        let generated_physical =
+            !step.initialization && circuit.steps_to_rounding && has_generated_rows;
+        let generated = if generated_physical {
+            PssGeneratedRows::Physical
+        } else {
+            PssGeneratedRows::Companion
+        };
+        let solves_correction = correction_form || uses_damped_newton || generated_physical;
 
         if !step.initialization
             && circuit.project_forced_solution(step.t_next, &mut new_solution)?
@@ -4492,9 +4521,19 @@ impl Engine {
                     &new_solution,
                     false,
                     None,
+                    generated,
                 )?;
             } else {
-                self.pss_stamp_system(circuit, matrix, &mut rhs, step, &new_solution, false, None)?;
+                self.pss_stamp_system_in_form(
+                    circuit,
+                    matrix,
+                    &mut rhs,
+                    step,
+                    &new_solution,
+                    false,
+                    None,
+                    generated,
+                )?;
             }
 
             let mut solved_correction_norm = None;
@@ -4511,6 +4550,17 @@ impl Engine {
                         step,
                         false,
                     )?;
+                }
+                if generated_physical {
+                    circuit
+                        .stamp_generated_veriloga_physical(
+                            matrix,
+                            &mut proposal,
+                            &new_solution,
+                            crate::xspice::AnalysisType::Transient,
+                            crate::device::veriloga_builtins::GeneratedEvaluationMode::NewtonLimited,
+                        )
+                        .map_err(SimulationError::from)?;
                 }
                 let solved = matrix.solve_into(&proposal, &mut rhs);
                 if solved.is_ok() {
@@ -4695,7 +4745,16 @@ impl Engine {
         let correction_form = !step.initialization
             && (!circuit.inductors.is_empty() || !circuit.capacitors.is_empty());
         if correction_form {
-            self.pss_stamp_non_norton_system(circuit, matrix, rhs, step, solution, true, None)?;
+            self.pss_stamp_non_norton_system(
+                circuit,
+                matrix,
+                rhs,
+                step,
+                solution,
+                true,
+                None,
+                PssGeneratedRows::Companion,
+            )?;
             if capture_from_solution {
                 scratch.clear();
                 scratch.resize(solution.len(), 0.0);
@@ -4851,6 +4910,32 @@ impl Engine {
         physical_probe: bool,
         frozen_capacitors: Option<(Value, &[Value])>,
     ) -> Result<(), SimulationError> {
+        self.pss_stamp_system_in_form(
+            pss,
+            matrix,
+            rhs,
+            step,
+            linearize_at,
+            physical_probe,
+            frozen_capacitors,
+            PssGeneratedRows::Companion,
+        )
+    }
+
+    /// [`Self::pss_stamp_system`] with its generated Verilog-A rows in
+    /// `generated` form.
+    #[allow(clippy::too_many_arguments)]
+    fn pss_stamp_system_in_form(
+        &self,
+        pss: &mut PssCircuit,
+        matrix: &mut StaticMatrix,
+        rhs: &mut [Value],
+        step: PssCompanionStep<'_>,
+        linearize_at: &[Value],
+        physical_probe: bool,
+        frozen_capacitors: Option<(Value, &[Value])>,
+        generated: PssGeneratedRows,
+    ) -> Result<(), SimulationError> {
         self.pss_stamp_non_norton_system(
             pss,
             matrix,
@@ -4859,6 +4944,7 @@ impl Engine {
             linearize_at,
             physical_probe,
             frozen_capacitors,
+            generated,
         )?;
         if !step.initialization {
             // The common capacitor loader includes its explicit branches,
@@ -4880,6 +4966,7 @@ impl Engine {
         linearize_at: &[Value],
         physical_probe: bool,
         frozen_capacitors: Option<(Value, &[Value])>,
+        generated: PssGeneratedRows,
     ) -> Result<(), SimulationError> {
         matrix.clear_values();
         rhs.fill(0.0);
@@ -5174,6 +5261,9 @@ impl Engine {
                 t_next,
                 crate::xspice::AnalysisType::Transient,
             )
+        } else if generated == PssGeneratedRows::Physical {
+            // The generated rows join the correction once it is formed.
+            circuit.stamp_behavioral_sources(matrix, rhs, linearize_at, t_next)
         } else {
             circuit.stamp_behavioral(
                 matrix,
