@@ -3,7 +3,9 @@
 //!
 //! One table, flush to the surface: each file's tick, its place in that
 //! order, its path as the project stores it, the section the test reads from
-//! it and, only where something is wrong, what. Every file serves every
+//! it and, only where there is something to say, its status in the words
+//! Project > Dependencies and the Models page say it in, or the names it
+//! shares with another file. Every file serves every
 //! test: the tick and the section are this test's, and an unticked file
 //! keeps its place while this test's runs leave it out. The order and the
 //! list are the project's: Simulate's bar adds files to the project, and
@@ -28,7 +30,7 @@ use crate::ui::widgets::table::{
 use crate::ui::widgets::{Button, MenuRowReason, Problem};
 use crate::workbench::app_state::Model;
 use crate::workbench::app_state::design_history::SetupParts;
-use crate::workbench::app_state::model::{PlanModelOrigin, PlanModelProblem};
+use crate::workbench::app_state::model::{ModelFileMark, ModelFileStatus, PlanModelOrigin};
 use crate::workbench::framework::feature::Cx;
 use crate::workbench::simulate::{SimulateFeature, invalidate_preflight, record_plan_refusal};
 
@@ -125,7 +127,10 @@ struct Row {
     origin: Option<PlanModelOrigin>,
     sections: Vec<String>,
     section: Option<String>,
-    problem: Option<PlanModelProblem>,
+    /// Where the file stands, as every place that lists it says.
+    status: Option<ModelFileStatus>,
+    /// The section the row picks that the file does not declare.
+    section_missing: Option<String>,
 }
 
 impl Row {
@@ -142,16 +147,51 @@ impl Row {
                 .into_iter()
                 .flatten()
                 .next(),
-            problem: model.plan_model_problem(&library.name, choices),
+            status: model.model_file_status(&library.name),
+            section_missing: model.plan_model_section_missing(&library.name, choices),
         }
     }
 
     /// Whether the file can be read where the row says it is.
     fn readable(&self) -> bool {
-        !matches!(
-            self.problem,
-            Some(PlanModelProblem::FileNotFound | PlanModelProblem::IncludeNotFound(_))
-        )
+        self.status.as_ref().is_none_or(ModelFileStatus::readable)
+    }
+
+    /// The row's Status: the file's status when it is a problem, else the
+    /// section it picks that the file does not declare, else the names it
+    /// shares with another file, else nothing. A ticked file that a run
+    /// cannot read stops the run; an unticked one is left out of it, and a
+    /// changed one is read as it is now, so those only warn.
+    fn status_cell(&self) -> Cell {
+        let stops = |enabled: bool| {
+            if enabled {
+                Problem::Failure
+            } else {
+                Problem::Warning
+            }
+        };
+        if let Some(status) = &self.status
+            && status.mark() != ModelFileMark::None
+        {
+            let problem = match status.mark() {
+                ModelFileMark::Error => stops(self.enabled),
+                _ => Problem::Warning,
+            };
+            return Cell::problem(status.label(), problem).hint(status.detail());
+        }
+        if let Some(section) = &self.section_missing {
+            return Cell::problem(
+                format!("Section {section} is not in this file"),
+                stops(self.enabled),
+            );
+        }
+        match &self.status {
+            Some(status) => match (status.shared_label(), status.shared_words()) {
+                (Some(label), Some(words)) => Cell::text(label).secondary().hint(words),
+                _ => Cell::empty(),
+            },
+            None => Cell::empty(),
+        }
     }
 
     fn cells(&self, order: usize) -> Vec<Cell> {
@@ -163,18 +203,7 @@ impl Row {
                 .trailing(Icon::ChevronDown)
                 .editable()
         };
-        // A ticked file that does not read stops the run; an unticked one is
-        // left out of it, so it only warns.
-        let status = self.problem.as_ref().map_or_else(Cell::empty, |problem| {
-            Cell::problem(
-                problem.words(),
-                if self.enabled {
-                    Problem::Failure
-                } else {
-                    Problem::Warning
-                },
-            )
-        });
+        let status = self.status_cell();
         // A library held without a file is named, with where it came from. A
         // file is named alone, and says where it is under the pointer.
         let file = match self.origin {

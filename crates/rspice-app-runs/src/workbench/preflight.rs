@@ -1178,22 +1178,37 @@ fn inspected(
     }
 }
 
-/// Each model file the test lists that does not read as it was added, in the
-/// words its row on the Models page says, opening that row. A ticked file
-/// stops the run; an unticked one is left out of it, so it is only said.
-/// Returns whether any stops the run.
+/// Each model file the test lists that a run cannot read as the test asks,
+/// in the words its row on the Models page says, opening that row: its
+/// status, in the words every place that lists the file says it in, or the
+/// section it picks that the file does not declare. A ticked file stops the
+/// run; an unticked one is left out of it, so it is only said. A linked file
+/// that changed on disk is read as it is now, and the run log says so, so it
+/// is not a finding. Returns whether any stops the run.
 fn model_file_findings(
     model: &Model,
     blockers: &mut Vec<PreflightIssue>,
     advisories: &mut Vec<PreflightAdvisory>,
 ) -> bool {
-    use rspice_app_state::workbench::app_state::model::PlanModelProblem;
+    use rspice_app_state::workbench::app_state::model::ModelFileMark;
 
     let mut stops = false;
     let choices = &model.sim_setup.model_file_choices;
     for library in model.model_library_manager.lookup_order() {
-        let Some(problem) = model.plan_model_problem(&library.name, choices) else {
-            continue;
+        let status = model
+            .model_file_status(&library.name)
+            .filter(|status| status.mark() == ModelFileMark::Error);
+        let section = model.plan_model_section_missing(&library.name, choices);
+        let (words, required) = match (&status, section) {
+            (Some(status), _) => (
+                format!("{} ({})", status.label(), status.detail()),
+                "Point the row at the file with Locate file\u{2026}, or untick the row",
+            ),
+            (None, Some(section)) => (
+                format!("Section {section} is not in this file"),
+                "Choose a section the file declares on the test's Models page",
+            ),
+            (None, None) => continue,
         };
         let file = model.plan_model_file(&library.name);
         let remediation = PreflightRemediation::PlanModels {
@@ -1203,29 +1218,18 @@ fn model_file_findings(
             advisories.push(PreflightAdvisory {
                 message: format!(
                     "{file}: {}. Its row is unticked, so the run leaves it out.",
-                    problem.words()
+                    words
                 ),
                 remediation: Some(remediation),
                 about: ("model file", library.name.to_ascii_lowercase()),
             });
             continue;
         }
-        let required = match problem {
-            PlanModelProblem::FileNotFound | PlanModelProblem::IncludeNotFound(_) => {
-                "Point the row at the file with Locate file\u{2026}, or untick the row"
-            }
-            // A linked file is read as it is now, and the run log says it
-            // changed; nothing stops the run.
-            PlanModelProblem::Changed => continue,
-            PlanModelProblem::SectionMissing(_) => {
-                "Choose a section the file declares on the test's Models page"
-            }
-        };
         stops = true;
         blockers.push(PreflightIssue {
             check: "Models".to_owned(),
             headline: None,
-            observed: format!("{file}: {}", problem.words()),
+            observed: format!("{file}: {words}"),
             required: required.to_owned(),
             remediation,
         });

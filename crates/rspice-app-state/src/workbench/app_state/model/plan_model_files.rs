@@ -121,6 +121,25 @@ impl Model {
         sections
     }
 
+    /// The section a test making `choices` reads of the file `file` that
+    /// the file does not declare, if it reads one.
+    pub fn plan_model_section_missing(
+        &self,
+        file: &str,
+        choices: &[ModelFileChoice],
+    ) -> Option<String> {
+        let library = self.model_library_manager.get_library(file)?;
+        rspice_model_library::corners_read(library, choices)
+            .into_iter()
+            .flatten()
+            .find(|section| {
+                !library
+                    .corners
+                    .values()
+                    .any(|corner| corner.name.eq_ignore_ascii_case(section))
+            })
+    }
+
     /// What is wrong with the file `file` for a test making `choices`.
     pub fn plan_model_problem(
         &self,

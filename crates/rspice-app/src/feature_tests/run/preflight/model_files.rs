@@ -1,6 +1,7 @@
 //! The project's model files, as the run finds them on disk: a ticked file
-//! that is not there refuses the run in the words its row says; one the test
-//! has unticked is said, and the run goes on without it. Either finding opens
+//! that is not there refuses the run in the words its row says, which are
+//! the words every place that lists the file says; one the test has
+//! unticked is said, and the run goes on without it. Either finding opens
 //! its row.
 
 use super::*;
@@ -45,7 +46,7 @@ fn a_missing_ticked_model_file_refuses_the_run_in_its_rows_words() {
     assert!(
         refusal
             .observed
-            .ends_with(": File not found: check the path"),
+            .ends_with(": Not found (gone.lib cannot be read)"),
         "{refusal:?}"
     );
     assert_eq!(
@@ -76,7 +77,9 @@ fn a_missing_unticked_model_file_only_warns() {
         .find(|advisory| advisory.message.contains("gone.lib"))
         .unwrap_or_else(|| panic!("the missing file is said: {:?}", report.advisories));
     assert!(
-        warning.message.contains("File not found: check the path"),
+        warning
+            .message
+            .contains("Not found (gone.lib cannot be read)"),
         "{warning:?}"
     );
     assert_eq!(
