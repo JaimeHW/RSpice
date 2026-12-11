@@ -190,6 +190,9 @@ fn model_device_family(model: &DeviceModel) -> Option<ModelDeviceFamily> {
         "PMF" | "PHFET" => Some(Family::Pmesfet),
         "NVDMOS" | "VDMOSN" => Some(Family::NVdmos),
         "PVDMOS" | "VDMOSP" => Some(Family::PVdmos),
+        // A bare VDMOS card says its channel with a flag (`PCHAN`), as
+        // LTspice's and ngspice's do; without one it is N-channel.
+        "VDMOS" => Some(vdmos_family(model)),
         "CORE" | "JA" | "JILES" | "JILESATHERTON" => Some(Family::MagneticCore),
         "MEMRISTOR" => Some(Family::Memristor),
         "VSWITCH" | "VSW" => Some(Family::VoltageSwitch),
@@ -225,9 +228,27 @@ fn model_device_family(model: &DeviceModel) -> Option<ModelDeviceFamily> {
         (ModelType::Capacitor, _) => Some(Family::Capacitor),
         (ModelType::Inductor, _) => Some(Family::Inductor),
         (ModelType::Diode | ModelType::Varactor | ModelType::Esd, _) => Some(Family::Diode),
+        (ModelType::Other, ModelLevel::Vdmos) => Some(vdmos_family(model)),
         // Not device families: an RF macro and an unclassified card have no
         // structural contract to check a placement against, so neither binds.
         (ModelType::Rf | ModelType::Other, _) => None,
+    }
+}
+
+/// The power MOSFET a VDMOS card is: P-channel when it sets a channel flag
+/// (`PCHAN`, `PCHANNEL` or `PMOS`), as the engine reads it, else N-channel.
+fn vdmos_family(model: &DeviceModel) -> ModelDeviceFamily {
+    const P_FLAGS: [&str; 3] = ["PCHAN", "PCHANNEL", "PMOS"];
+    let flagged = |name: &str| P_FLAGS.iter().any(|flag| name.eq_ignore_ascii_case(flag));
+    let p = model
+        .parameters
+        .iter()
+        .any(|(name, value)| *value != 0.0 && flagged(name))
+        || model.string_parameters.keys().any(|name| flagged(name));
+    if p {
+        ModelDeviceFamily::PVdmos
+    } else {
+        ModelDeviceFamily::NVdmos
     }
 }
 
