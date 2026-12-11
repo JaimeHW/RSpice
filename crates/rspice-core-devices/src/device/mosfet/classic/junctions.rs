@@ -1,5 +1,9 @@
 use super::*;
 
+/// The conductance at which QSPICE runs a forward level 1-3 bulk junction
+/// onto its tangent, per device (S).
+const QSPICE_BULK_JUNCTION_CONDUCTANCE_LIMIT: Value = 1000.0;
+
 impl Mosfet {
     /// Evaluate the bulk-junction current and its small-signal conductance
     /// together.  Both quantities use the same normalized voltage and
@@ -61,7 +65,8 @@ impl Mosfet {
     /// conductance limit where that applies. The knee is where the
     /// exponential's conductance reaches the limit, `nvt*ln(limit*nvt/IS)`,
     /// and the current there is `limit*nvt - IS`. A knee at or below zero
-    /// bias is not taken: it needs IS above `nvt*M/GMIN`.
+    /// bias is not taken: it needs IS above `1000*nvt*M`, some 26 A per
+    /// device.
     #[inline]
     fn forward_junction_law(
         &self,
@@ -85,17 +90,16 @@ impl Mosfet {
         (isat * (expv - 1.0) + gmin * v, conductance + gmin)
     }
 
-    /// M/GMIN when [`MosBodyJunctionModel::LtspiceForwardConductanceLimit`]
-    /// applies to this instance, else infinite. GMIN is the junction GMIN
-    /// whether or not the caller loads it as a shunt.
+    /// 1000·M S, QSPICE's limit on a forward bulk junction's conductance,
+    /// when [`MosBodyJunctionModel::Qspice`] applies to this instance, else
+    /// infinite. GMIN does not move it.
     #[inline]
     fn body_junction_conductance_limit_value(&self) -> Value {
-        if self.body_junction_model == MosBodyJunctionModel::LtspiceForwardConductanceLimit
+        if self.body_junction_model == MosBodyJunctionModel::Qspice
             && self.legacy_bsim_model.is_none()
             && matches!(self.level, 1..=3)
-            && self.junction_gmin > 0.0
         {
-            self.multiplicity / self.junction_gmin
+            QSPICE_BULK_JUNCTION_CONDUCTANCE_LIMIT * self.multiplicity
         } else {
             Value::INFINITY
         }
@@ -164,7 +168,7 @@ impl Mosfet {
     /// level 1-3 junction's exponential on instead, as QSPICE and LTspice do.
     #[inline]
     pub(in crate::device::mosfet::classic) fn clamps_reverse_body_junction(&self) -> bool {
-        !(self.body_junction_model == MosBodyJunctionModel::LtspiceForwardConductanceLimit
+        !(self.body_junction_model == MosBodyJunctionModel::Qspice
             && self.legacy_bsim_model.is_none()
             && matches!(self.level, 1..=3))
     }

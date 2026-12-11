@@ -1,6 +1,7 @@
 //! LTspice runs a junction law until its conductance reaches a limit set by
-//! GMIN, and on its tangent from there. The default dialect follows it; the
-//! ngspice and Xyce dialects keep the exponential. Every reference value
+//! GMIN, and on its tangent from there. The default dialect follows it for
+//! diodes, and QSPICE's fixed 1000·M S limit for a MOSFET's bulk junctions;
+//! the ngspice and Xyce dialects keep the exponential. Every reference value
 //! below is LTspice 17.2.4 (`LTspice -b`) on the deck written here, unless a
 //! test names QSPICE.
 
@@ -136,31 +137,39 @@ fn bulk_current(dialect: SpiceDialect, bias: f64, instance: &str, model: &str, g
 }
 
 /// Each bulk junction of a level 1, 2 or 3 MOSFET runs on its tangent past
-/// M/GMIN: with the bulk at 6 V both junctions conduct, and LTspice's bulk
-/// current rises at exactly 2e12 S at the default GMIN, 2e9 S at GMIN=1e-9
-/// and 2e13 S at M=10. AD/AS with JS move only the knee (JS*AD = 1e-14 A
-/// here gives the IS=1e-14 current), and levels 2 and 3 match level 1.
+/// 1000·M S in QSPICE: with the bulk at 6 V both junctions conduct, and the
+/// bulk current rises at exactly 2000 S at GMIN 1e-12 and 1e-9 alike, and
+/// 20000 S at M=10. AD/AS with JS move only the knee (JS*AD = 1e-14 A here
+/// gives the IS=1e-14 current), and levels 2 and 3 match level 1. LTspice
+/// 17.2.4 limits at M/GMIN instead (2e12 S, 9.14e12 A at 6 V), which the
+/// default dialect followed.
 #[test]
-fn a_mos_bulk_junction_stops_steepening_at_m_over_gmin_as_ltspice_does() {
-    // (instance, model, GMIN, LTspice bulk current at 6 V, its slope there)
+fn a_mos_bulk_junction_stops_steepening_at_1000_m_siemens_as_qspice_does() {
+    // (instance, model, GMIN, QSPICE bulk current at 6 V, its slope there)
     let cases = [
-        ("", "level=1 is=1e-14", 1e-12, 9.1438705394e12, 2e12),
-        ("", "level=1 is=1e-14", 1e-9, 9.5012080695e9, 2e9),
-        ("m=10", "level=1 is=1e-14", 1e-12, 9.1438705394e13, 2e13),
+        ("", "level=1 is=1e-14", 1e-12, 10_215.885_055_412_05, 2e3),
+        ("", "level=1 is=1e-14", 1e-9, 10_215.885_055_424_03, 2e3),
+        (
+            "m=10",
+            "level=1 is=1e-14",
+            1e-12,
+            102_158.850_554_120_4,
+            2e4,
+        ),
         (
             "ad=1e-10 as=1e-10",
             "level=1 js=1e-4",
             1e-12,
-            9.1438705394e12,
-            2e12,
+            10_215.885_055_412_05,
+            2e3,
         ),
-        ("", "level=2 is=1e-14", 1e-12, 9.1438705394e12, 2e12),
-        ("", "level=3 is=1e-14", 1e-12, 9.1438705394e12, 2e12),
+        ("", "level=2 is=1e-14", 1e-12, 10_215.885_055_412_05, 2e3),
+        ("", "level=3 is=1e-14", 1e-12, 10_215.885_055_412_05, 2e3),
     ];
     for (instance, model, gmin, at_6, slope) in cases {
         let label = format!("m1 {instance} ({model}) gmin={gmin:e}");
         let current = bulk_current(SpiceDialect::BestAvailable, 6.0, instance, model, gmin);
-        assert_rel_close(&format!("{label} at 6 V"), current, at_6, 1e-6);
+        assert_rel_close(&format!("{label} at 6 V"), current, at_6, 1e-9);
         let below = bulk_current(SpiceDialect::BestAvailable, 5.995, instance, model, gmin);
         assert_rel_close(
             &format!("{label} slope"),

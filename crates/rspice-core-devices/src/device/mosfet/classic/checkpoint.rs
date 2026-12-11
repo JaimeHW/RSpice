@@ -42,7 +42,7 @@ impl Mosfet {
         match self.body_junction_model {
             MosBodyJunctionModel::NgspiceReverseClamp => 0,
             MosBodyJunctionModel::XyceClassicLinearizedReverse => 1,
-            MosBodyJunctionModel::LtspiceForwardConductanceLimit => 2,
+            MosBodyJunctionModel::Qspice => 2,
         }
     }
     #[doc(hidden)]

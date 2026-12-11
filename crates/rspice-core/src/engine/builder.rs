@@ -9550,12 +9550,10 @@ impl Engine {
                     mosfet.set_body_junction_model(match self.config.spice_dialect {
                         SpiceDialect::Xyce => MosBodyJunctionModel::XyceClassicLinearizedReverse,
                         SpiceDialect::Ngspice => MosBodyJunctionModel::NgspiceReverseClamp,
-                        // LTspice runs a level 1-3 bulk junction on its
-                        // tangent past M/GMIN; ngspice and Xyce run the
+                        // QSPICE runs a level 1-3 bulk junction on its
+                        // tangent past 1000·M S; ngspice and Xyce run the
                         // exponential on.
-                        SpiceDialect::BestAvailable => {
-                            MosBodyJunctionModel::LtspiceForwardConductanceLimit
-                        }
+                        SpiceDialect::BestAvailable => MosBodyJunctionModel::Qspice,
                     });
                     mosfet.set_ngspice_dialect(self.config.spice_dialect != SpiceDialect::Xyce);
                     mosfet.set_physical_constants(self.config.spice_dialect.physical_constants());
