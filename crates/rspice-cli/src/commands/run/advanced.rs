@@ -364,6 +364,7 @@ pub(super) fn run_pss(
 
     let artifact = ctx.resolve_periodic_analysis("pss")?;
     announce_pss(ctx, &config)?;
+    let max_iterations = config.max_iterations;
     let pss_result = ctx
         .engine
         .run_pss_with_abort(ctx.netlist, config, &crate::abort::ProcessAbort)
@@ -372,6 +373,7 @@ pub(super) fn run_pss(
     report_pss(
         ctx,
         pss_result.iterations,
+        max_iterations,
         pss_result.period,
         &pss_result.result,
     )?;
@@ -404,16 +406,29 @@ pub(super) fn announce_pss(
 }
 
 /// Report one converged periodic steady state on the console.
+///
+/// `iterations` is the solve's total over every integration grid it closed
+/// the orbit on, while `max_iterations` bounds each grid's solve on its own,
+/// so the total may exceed the limit and the line says which is which.
 pub(super) fn report_pss(
     ctx: &RunContext<'_>,
     iterations: usize,
+    max_iterations: usize,
     period: f64,
     result: &rspice_core::analysis::PssResult,
 ) -> Result<(), CliError> {
     if ctx.quiet {
         return Ok(());
     }
-    crate::console::line(format_args!("✓ PSS converged in {iterations} iterations"))?;
+    let noun = if iterations == 1 {
+        "iteration"
+    } else {
+        "iterations"
+    };
+    crate::console::line(format_args!(
+        "✓ PSS converged: {iterations} Newton {noun} across all integration grids \
+         (the maxiter={max_iterations} limit applies to each grid)"
+    ))?;
     crate::console::line(format_args!("  Period: {period:.6e} s"))?;
     crate::console::line(format_args!("  Nodes: {}", result.num_nodes()))?;
 

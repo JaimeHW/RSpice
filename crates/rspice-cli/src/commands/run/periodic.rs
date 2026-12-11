@@ -30,6 +30,7 @@ use crate::commands::run_signals::{ComplexSignal, SignalKind};
 /// Run one authored `.PSS` card and retain the carrier it converged on.
 pub(super) fn run_pss_card(ctx: &RunContext<'_>, card: &PssCard) -> Result<(), CliError> {
     let config = rspice_core::analysis::PssConfig::from(card);
+    let max_iterations = config.max_iterations;
     let artifact = ctx.resolve_periodic_analysis("pss")?;
     super::advanced::announce_pss(ctx, &config)?;
     // The operating-point entry point is what retains the shooting state a
@@ -41,7 +42,13 @@ pub(super) fn run_pss_card(ctx: &RunContext<'_>, card: &PssCard) -> Result<(), C
         .map_err(|error| map_advanced_simulation_error(ctx, "PSS", error))?;
     ensure_not_cancelled(ctx)?;
     let analysis = operating_point.analysis();
-    super::advanced::report_pss(ctx, analysis.iterations, analysis.period, &analysis.result)?;
+    super::advanced::report_pss(
+        ctx,
+        analysis.iterations,
+        max_iterations,
+        analysis.period,
+        &analysis.result,
+    )?;
     if let Some(path) = &artifact.path {
         super::advanced::export_pss(ctx, artifact.analysis, path, &analysis.result)?;
     }
