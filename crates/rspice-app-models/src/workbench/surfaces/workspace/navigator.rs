@@ -5,12 +5,14 @@
 use egui::Ui;
 
 use crate::ui::widgets::{ListRow, Problem};
+use crate::workbench::app_state::Model;
 use crate::workbench::design_system::{WorkbenchIcon, section_header};
+use rspice_app_state::workbench::app_state::model::ModelFileMark;
 
 use super::ModelsWorkspace;
-use super::catalog::{Catalog, FileStatus, SourceKey};
+use super::catalog::{Catalog, SourceKey};
 
-pub(super) fn show(ui: &mut Ui, workspace: &mut ModelsWorkspace, catalog: &Catalog) {
+pub(super) fn show(ui: &mut Ui, workspace: &mut ModelsWorkspace, catalog: &Catalog, model: &Model) {
     let mut asked = None;
     section_header(ui, "Parts", None);
     let every = catalog.parts.len().to_string();
@@ -41,11 +43,16 @@ pub(super) fn show(ui: &mut Ui, workspace: &mut ModelsWorkspace, catalog: &Catal
     section_header(ui, "Looked up first to last", None);
     for source in &catalog.sources {
         let count = source.parts.to_string();
-        let problem = match source.status {
-            FileStatus::Found => None,
-            FileStatus::Changed => Some(Problem::Warning),
-            FileStatus::Missing => Some(Problem::Failure),
+        // A file is marked as its status says, in every place that lists it.
+        let status = match &source.key {
+            SourceKey::File(library) => model.model_file_status(library),
+            _ => None,
         };
+        let problem = status.as_ref().and_then(|status| match status.mark() {
+            ModelFileMark::None => None,
+            ModelFileMark::Caution => Some(Problem::Warning),
+            ModelFileMark::Error => Some(Problem::Failure),
+        });
         let glyph = if source.key == SourceKey::RSpiceLibrary {
             WorkbenchIcon::Brand
         } else {

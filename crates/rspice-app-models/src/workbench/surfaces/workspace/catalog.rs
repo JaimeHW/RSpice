@@ -38,17 +38,6 @@ pub enum Kept {
     Library,
 }
 
-/// What became of a model file since the project read it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FileStatus {
-    Found,
-    /// The file on disk differs from what the project read; the next run
-    /// reads it again.
-    Changed,
-    /// No file is at its path.
-    Missing,
-}
-
 /// One row of the navigator.
 #[derive(Debug, Clone)]
 pub struct SourceRow {
@@ -58,7 +47,6 @@ pub struct SourceRow {
     pub order: Option<usize>,
     pub parts: usize,
     pub kept: Kept,
-    pub status: FileStatus,
     pub path: Option<PathBuf>,
     /// The file's `.lib` sections.
     pub sections: Vec<Section>,
@@ -290,7 +278,6 @@ pub fn build(model: &Model) -> Catalog {
             order: Some(index + 1),
             parts: parts.len(),
             kept: kept(library),
-            status: status(library),
             path: library.root_path.clone(),
             sections,
             includes,
@@ -339,7 +326,6 @@ pub fn build(model: &Model) -> Catalog {
         order: Some(libraries.len() + 1),
         parts: generic.len(),
         kept: Kept::Library,
-        status: FileStatus::Found,
         path: None,
         sections: Vec::new(),
         includes: Vec::new(),
@@ -400,35 +386,6 @@ fn kept(library: &ModelLibrary) -> Kept {
         ModelSourceAuthority::ProjectOwned { .. } => Kept::Project,
         ModelSourceAuthority::RetainedImport { .. } => Kept::Copied,
         ModelSourceAuthority::External => Kept::Linked,
-    }
-}
-
-/// Whether the file is still where the project read it, and as it was.
-fn status(library: &ModelLibrary) -> FileStatus {
-    let Some(path) = library.root_path.as_ref() else {
-        return FileStatus::Found;
-    };
-    if matches!(
-        library.source_authority,
-        ModelSourceAuthority::ProjectOwned { .. }
-    ) {
-        return FileStatus::Found;
-    }
-    match std::fs::read(path) {
-        Err(_) if matches!(library.source_authority, ModelSourceAuthority::External) => {
-            FileStatus::Missing
-        }
-        Err(_) => FileStatus::Found,
-        Ok(bytes) => {
-            let held = library
-                .source_contents
-                .iter()
-                .find(|content| &content.path == path);
-            match held {
-                Some(content) if content.bytes != bytes => FileStatus::Changed,
-                _ => FileStatus::Found,
-            }
-        }
     }
 }
 

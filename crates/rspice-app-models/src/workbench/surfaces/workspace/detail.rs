@@ -15,10 +15,11 @@ use crate::workbench::design_system::{
 };
 use crate::workbench::framework::feature::Cx;
 use crate::workbench::models::ModelsFeature;
+use rspice_app_state::workbench::app_state::model::{ModelFileMark, ModelFileState};
 
 use super::DetailTab;
 use super::card;
-use super::catalog::{Catalog, FileStatus, Kept, PartForm, PartRow, SourceKey, SourceRow};
+use super::catalog::{Catalog, Kept, PartForm, PartRow, SourceKey, SourceRow};
 
 pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog) {
     let selected = cx
@@ -520,18 +521,24 @@ fn file_detail(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog, s
     let mut remove = false;
     let mut reread = false;
     let library = source.key == SourceKey::RSpiceLibrary;
+    // The status every place that lists the file gives it.
+    let status = match &source.key {
+        SourceKey::File(name) => cx.model.model_file_status(name),
+        _ => None,
+    };
+    let state = status.as_ref().map(|status| &status.state);
     let line = file_line(source, catalog);
     head(ui, &source.name, false, &line, |ui| {
         if !library {
             remove = Button::new("Remove\u{2026}").show(ui).clicked();
-            match source.status {
-                FileStatus::Missing => {
+            match state {
+                Some(ModelFileState::NotFound { .. }) => {
                     let _ = Button::new("Locate\u{2026}").accent().show(ui);
                 }
-                FileStatus::Changed => {
+                Some(ModelFileState::Changed { .. }) => {
                     reread = Button::new("Read it again").accent().show(ui).clicked();
                 }
-                FileStatus::Found => {}
+                _ => {}
             }
         }
     });
@@ -543,28 +550,29 @@ fn file_detail(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog, s
         .filter(|_| !matches!(source.kept, Kept::Copied | Kept::Project))
         .map(|path| shown_path(path, catalog.project_folder.as_deref()));
     let mut facts = Vec::new();
-    let status = match source.status {
-        FileStatus::Found => None,
-        FileStatus::Changed => Some(
-            "The file changed on disk since the project read it. Runs use what the project \
-             read until it is read again.",
-        ),
-        FileStatus::Missing => {
-            Some("No file is at this path. Runs cannot read its parts until it is found.")
-        }
-    };
+    // A problem is stated in the words every place gives it; a sound file
+    // states none.
+    let problem = status.as_ref().and_then(|status| match status.mark() {
+        ModelFileMark::None => None,
+        ModelFileMark::Caution => Some(Problem::Warning),
+        ModelFileMark::Error => Some(Problem::Failure),
+    });
     if let Some(path) = path.as_deref() {
         let fact = Fact::path("Path", path);
-        facts.push(match source.status {
-            FileStatus::Missing => fact.problem(Problem::Failure),
+        facts.push(match state {
+            Some(ModelFileState::NotFound { .. }) => fact.problem(Problem::Failure),
             _ => fact,
         });
     }
-    if let Some(status) = status {
-        facts.push(Fact::new("Status", status).problem(match source.status {
-            FileStatus::Missing => Problem::Failure,
-            _ => Problem::Warning,
-        }));
+    let said = status
+        .as_ref()
+        .map(|status| format!("{}: {}", status.label(), status.detail()));
+    if let (Some(problem), Some(said)) = (problem, said.as_deref()) {
+        facts.push(Fact::new("Status", said).problem(problem));
+    }
+    let shared = status.as_ref().and_then(|status| status.shared_words());
+    if let Some(shared) = shared.as_deref() {
+        facts.push(Fact::new("Defined twice", shared));
     }
     if !source.about.is_empty() {
         facts.push(Fact::new("About", &source.about));

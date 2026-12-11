@@ -167,8 +167,26 @@ fn held_catalog(workspace: &mut ModelsWorkspace, model: &Model) -> Arc<Catalog> 
     }
 }
 
+/// Look at what the project's model files hold on disk when the page
+/// opens, and again when the project or its catalogue moves: on events,
+/// never on a frame. The frame the page last drew on, which tells an opening
+/// from the next frame, is kept in the context: it is nothing a reader sees.
+fn look_at_model_files(ctx: &egui::Context, model: &mut Model) {
+    let frame = ctx.cumulative_frame_nr();
+    let drawn = egui::Id::new(("workbench.models", "drawn on"));
+    let opened = ctx.data_mut(|data| {
+        let last = data.get_temp::<u64>(drawn);
+        data.insert_temp(drawn, frame);
+        last.is_none_or(|last| last + 1 < frame)
+    });
+    if opened || model.source_drift_needs_scan() {
+        model.scan_source_drift();
+    }
+}
+
 /// The workspace's stage: the model being edited, or the parts.
 pub(crate) fn show(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>) {
+    look_at_model_files(ui.ctx(), cx.model);
     let catalog = catalog_of(cx);
     let workspace = &mut cx.state.workspace;
     workspace.editor_shown &= workspace.editing.is_some();
@@ -183,5 +201,5 @@ pub(crate) fn show(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>) {
 /// The workspace's navigator: where parts come from.
 pub(crate) fn show_navigator(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>) {
     let catalog = catalog_of(cx);
-    navigator::show(ui, &mut cx.state.workspace, &catalog);
+    navigator::show(ui, &mut cx.state.workspace, &catalog, cx.model);
 }
