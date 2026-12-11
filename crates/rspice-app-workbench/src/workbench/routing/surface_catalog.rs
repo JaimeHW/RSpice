@@ -300,7 +300,7 @@ mod tests {
 
     #[test]
     fn catalog_has_exact_count_and_unique_contract_values() {
-        assert_eq!(SurfaceId::ALL.len(), 14);
+        assert_eq!(SurfaceId::ALL.len(), 13);
 
         let ids = SurfaceId::ALL
             .iter()
