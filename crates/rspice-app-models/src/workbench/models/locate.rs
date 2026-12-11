@@ -79,10 +79,12 @@ struct Reading {
     answer: Answer,
 }
 
-/// The other files the same move found: the folder the located file left,
-/// the folder that took its place, and each file found there.
+/// The other files the same move found: the file located, the folder it
+/// left, the folder that took its place, and each file found there.
 #[derive(Debug, Clone)]
 struct Offer {
+    /// The name of the located file where the project read it before.
+    located: String,
     from: PathBuf,
     to: PathBuf,
     moves: Vec<Move>,
@@ -276,7 +278,8 @@ fn offer(model: &Model, library: &str, from: &Path, to: &Path) -> Option<Offer> 
             })
         })
         .collect::<Vec<_>>();
-    (!moves.is_empty()).then_some(Offer {
+    (!moves.is_empty()).then(|| Offer {
+        located: file_name(from),
         from: old,
         to: new,
         moves,
@@ -311,20 +314,25 @@ fn show_offer(cx: &mut Cx<'_, ModelsFeature>, ctx: &Context) {
         return;
     };
     let count = offer.moves.len();
-    let description = if count == 1 {
-        "One other model file of the project is not found where it was read, and a file of \
-         its name is where the same move puts it."
-            .to_owned()
-    } else {
-        format!(
-            "{count} other model files of the project are not found where they were read, and \
-             a file of each name is where the same move puts it."
+    let located = &offer.located;
+    let (description, title, primary) = if count == 1 {
+        (
+            format!(
+                "One more model file is missing from the folder {located} was in. A file with \
+                 the same name is in its new folder."
+            ),
+            "Locate another model file",
+            "Locate 1 file".to_owned(),
         )
-    };
-    let title = if count == 1 {
-        "Locate another model file"
     } else {
-        "Locate other model files"
+        (
+            format!(
+                "{count} more model files are missing from the folder {located} was in. Files \
+                 with the same names are in its new folder."
+            ),
+            "Locate other model files",
+            format!("Locate {count} files"),
+        )
     };
     // The move first, then each file and where it is now.
     let found = [
@@ -339,7 +347,7 @@ fn show_offer(cx: &mut Cx<'_, ModelsFeature>, ctx: &Context) {
             .map(|each| (each.library.clone(), shown(&each.to))),
     )
     .collect::<Vec<_>>();
-    let choice = Dialog::new(title, "Locate")
+    let choice = Dialog::new(title, primary)
         .description(description.clone())
         .size(DialogSize::Confirmation)
         .secondary("Cancel")
