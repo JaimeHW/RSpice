@@ -753,13 +753,28 @@ pub fn family_query_for_point(
     analysis_index: usize,
     coordinates: &[(String, String, String)],
 ) -> Option<String> {
-    let manifest = cx
-        .model
+    match family_query(cx.model, analysis_index, coordinates) {
+        Ok(query) => Some(query),
+        Err(why) => {
+            cx.wb.prompt(why);
+            None
+        }
+    }
+}
+
+/// [`family_query_for_point`]'s query, or why the point has no member to
+/// open: what the point menu greys Open in Results for.
+pub(crate) fn family_query(
+    model: &Model,
+    analysis_index: usize,
+    coordinates: &[(String, String, String)],
+) -> Result<String, String> {
+    let manifest = model
         .sim_setup
         .stable_analysis_plan()
         .ok()
         .map(|plan| plan.id())
-        .and_then(|plan_id| cx.model.simulation.active_run_for_plan(plan_id))
+        .and_then(|plan_id| model.simulation.active_run_for_plan(plan_id))
         .and_then(|run| run.analyses.get(analysis_index))
         .and_then(|analysis| {
             rspice_results::family_projection::FamilyManifest::from_metadata(
@@ -770,11 +785,11 @@ pub fn family_query_for_point(
             .flatten()
         });
     let Some(manifest) = manifest else {
-        cx.wb.prompt(
+        return Err(
             "The retained analysis is no longer a family, so this point could not be opened in \
-             the family view.",
+             the family view."
+                .to_owned(),
         );
-        return None;
     };
     let clauses: Vec<String> = coordinates
         .iter()
@@ -786,27 +801,21 @@ pub fn family_query_for_point(
         })
         .collect();
     if clauses.is_empty() {
-        cx.wb.prompt(
+        return Err(
             "The retained family declares none of this point's axes, so there is no member to \
-             open. The dataset was produced from a different declared space.",
+             open. The dataset was produced from a different declared space."
+                .to_owned(),
         );
-        return None;
     }
     let query = clauses.join(" · ");
     match manifest.matching_source_indices(&query) {
-        Ok(indices) if indices.is_empty() => {
-            cx.wb.prompt(format!(
-                "The retained family holds no member at {query}, so nothing was opened."
-            ));
-            None
-        }
-        Ok(_) => Some(query),
-        Err(error) => {
-            cx.wb.prompt(format!(
-                "This point could not be expressed against the retained family: {error}"
-            ));
-            None
-        }
+        Ok(indices) if indices.is_empty() => Err(format!(
+            "The retained family holds no member at {query}, so there is nothing to open."
+        )),
+        Ok(_) => Ok(query),
+        Err(error) => Err(format!(
+            "This point could not be expressed against the retained family: {error}"
+        )),
     }
 }
 

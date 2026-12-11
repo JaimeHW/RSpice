@@ -91,22 +91,37 @@ impl Model {
         id: DesignVariableId,
     ) -> Result<(), String> {
         let mut next = self.clone_for_tests_list();
-        let own = &mut next.own_variables_mut(plan)?.design_variables;
-        let at = own
-            .iter()
-            .position(|variable| variable.id == id)
-            .ok_or_else(|| "The variable is no longer in this test.".to_owned())?;
-        let variable = own.remove(at);
-        let name = variable.name.clone();
-        let shared = &mut next.setup.shared_variables;
-        match shared
-            .iter()
-            .position(|held| held.name.eq_ignore_ascii_case(&variable.name))
-        {
-            Some(place) => shared[place] = variable,
-            None => shared.push(variable),
-        }
+        let name = next.share(plan, id)?;
         self.commit_shared_change(format!("sharing {name}"), next, Some(plan))
+    }
+
+    /// Why [`Self::share_variable`] would refuse `id` of the test `plan`,
+    /// tried on a copy that changes nothing: what a control offering it is
+    /// greyed for.
+    #[must_use]
+    pub fn share_variable_refusal(
+        &self,
+        plan: SimulationPlanId,
+        id: DesignVariableId,
+    ) -> Option<String> {
+        let mut next = self.clone_for_tests_list();
+        next.share(plan, id)
+            .and_then(|_| next.check_shared_list(self))
+            .err()
+    }
+
+    /// Why [`Self::keep_variable_in_test`] would refuse the shared `id` for
+    /// the test `plan`, tried on a copy that changes nothing.
+    #[must_use]
+    pub fn keep_variable_refusal(
+        &self,
+        plan: SimulationPlanId,
+        id: DesignVariableId,
+    ) -> Option<String> {
+        let mut next = self.clone_for_tests_list();
+        next.keep(plan, id)
+            .and_then(|_| next.check_shared_list(self))
+            .err()
     }
 
     /// Take the shared variable `id` out of the shared list and keep it in
@@ -118,20 +133,7 @@ impl Model {
         id: DesignVariableId,
     ) -> Result<(), String> {
         let mut next = self.clone_for_tests_list();
-        let shared = &mut next.setup.shared_variables;
-        let at = shared
-            .iter()
-            .position(|variable| variable.id == id)
-            .ok_or_else(|| "The variable is no longer shared.".to_owned())?;
-        let variable = shared.remove(at);
-        let name = variable.name.clone();
-        let own = &mut next.own_variables_mut(plan)?.design_variables;
-        if !own
-            .iter()
-            .any(|held| held.name.eq_ignore_ascii_case(&variable.name))
-        {
-            own.push(variable);
-        }
+        let name = next.keep(plan, id)?;
         let test = self.test_name(plan);
         self.commit_shared_change(format!("keeping {name} in {test}"), next, Some(plan))
     }
@@ -189,6 +191,47 @@ impl Model {
 }
 
 impl TestsList {
+    /// Move the variable `id` of the test `plan` into the shared list, in
+    /// the place of a shared one of its name. Returns its name.
+    fn share(&mut self, plan: SimulationPlanId, id: DesignVariableId) -> Result<String, String> {
+        let own = &mut self.own_variables_mut(plan)?.design_variables;
+        let at = own
+            .iter()
+            .position(|variable| variable.id == id)
+            .ok_or_else(|| "The variable is no longer in this test.".to_owned())?;
+        let variable = own.remove(at);
+        let name = variable.name.clone();
+        let shared = &mut self.setup.shared_variables;
+        match shared
+            .iter()
+            .position(|held| held.name.eq_ignore_ascii_case(&variable.name))
+        {
+            Some(place) => shared[place] = variable,
+            None => shared.push(variable),
+        }
+        Ok(name)
+    }
+
+    /// Move the shared variable `id` into the test `plan`, which keeps its
+    /// own value where it sets the name itself. Returns its name.
+    fn keep(&mut self, plan: SimulationPlanId, id: DesignVariableId) -> Result<String, String> {
+        let shared = &mut self.setup.shared_variables;
+        let at = shared
+            .iter()
+            .position(|variable| variable.id == id)
+            .ok_or_else(|| "The variable is no longer shared.".to_owned())?;
+        let variable = shared.remove(at);
+        let name = variable.name.clone();
+        let own = &mut self.own_variables_mut(plan)?.design_variables;
+        if !own
+            .iter()
+            .any(|held| held.name.eq_ignore_ascii_case(&variable.name))
+        {
+            own.push(variable);
+        }
+        Ok(name)
+    }
+
     /// The payload of the test `plan`, made where it has none yet.
     pub(super) fn own_variables_mut(
         &mut self,

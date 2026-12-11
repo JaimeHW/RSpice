@@ -2328,6 +2328,21 @@ fn row_menu(ui: &Ui, cx: &mut Cx<'_, SimulateFeature>, plan_id: SimulationPlanId
         .count();
     let shared = stored.is_some_and(|id| is_shared(cx.model, id));
     let menu_id = egui::Id::new((TABLE_ID, "menu"));
+    // Whether the row may move into or out of the shared list, tried once
+    // on a copy as the menu opens.
+    let moving = menu_id.with("moving").with(stored);
+    let move_refusal = stored.and_then(|id| {
+        ui.data(|data| data.get_temp::<Option<String>>(moving))
+            .unwrap_or_else(|| {
+                let refusal = if shared {
+                    cx.model.keep_variable_refusal(plan_id, id)
+                } else {
+                    cx.model.share_variable_refusal(plan_id, id)
+                };
+                ui.data_mut(|data| data.insert_temp(moving, refusal.clone()));
+                refusal
+            })
+    });
     let mut open = true;
     let mut chosen = None;
     crate::ui::widgets::menu_popup_at(
@@ -2393,20 +2408,29 @@ fn row_menu(ui: &Ui, cx: &mut Cx<'_, SimulateFeature>, plan_id: SimulationPlanId
             if ui.button("Duplicate").clicked() {
                 chosen = Some(Choice::Duplicate);
             }
-            if shared {
-                if ui
-                    .button("Keep in this test only")
-                    .on_hover_text("Take it out of every other test and keep it in this one.")
-                    .clicked()
-                {
-                    chosen = Some(Choice::Keep);
+            let (label, hover, choice) = if shared {
+                (
+                    "Keep in this test only",
+                    "Take it out of every other test and keep it in this one.",
+                    Choice::Keep,
+                )
+            } else {
+                (
+                    "Share with every test",
+                    "Make this value the one every test reads.",
+                    Choice::Share,
+                )
+            };
+            let row = ui.add_enabled(move_refusal.is_none(), egui::Button::new(label));
+            match &move_refusal {
+                Some(refusal) => {
+                    row.menu_row_reason(refusal.as_str());
                 }
-            } else if ui
-                .button("Share with every test")
-                .on_hover_text("Make this value the one every test reads.")
-                .clicked()
-            {
-                chosen = Some(Choice::Share);
+                None => {
+                    if row.on_hover_text(hover).clicked() {
+                        chosen = Some(choice);
+                    }
+                }
             }
             ui.separator();
             if ui
@@ -2419,6 +2443,7 @@ fn row_menu(ui: &Ui, cx: &mut Cx<'_, SimulateFeature>, plan_id: SimulationPlanId
     });
     if !open || chosen.is_some() {
         cx.state.variables.menu = None;
+        ui.data_mut(|data| data.remove::<Option<String>>(moving));
     }
     match (chosen, stored) {
         (Some(Choice::Sweep), Some(id)) => sweep_variable(cx, plan_id, id),

@@ -67,6 +67,10 @@ pub(super) struct Offer {
     /// drawn inside a cell, which a test chooses nothing for. `None` when
     /// every selected source takes the stimulus.
     pub left_as_drawn: Option<String>,
+    /// What the Assign stimulus menu says before the choice: the selected
+    /// sources drawn inside a cell keep their drawing. `None` when every
+    /// selected source takes the stimulus.
+    pub keeps_drawing: Option<String>,
     /// The one stimulus the selected sources are driven by, by name.
     pub open: Result<String, String>,
 }
@@ -94,8 +98,9 @@ impl Offer {
             .iter()
             .copied()
             .partition(|source| source.on_testbench());
-        let left_as_drawn = (!assignable.is_empty() && !in_cells.is_empty())
-            .then(|| left_as_drawn(&in_cells, testbench));
+        let partial = !assignable.is_empty() && !in_cells.is_empty();
+        let left_as_drawn = partial.then(|| left_as_drawn(&in_cells, testbench));
+        let keeps_drawing = partial.then(|| keeps_drawing(&in_cells, testbench));
         let assign = if assignable.is_empty() {
             Err(if lead.is_none() {
                 "Select a source first.".to_owned()
@@ -127,6 +132,7 @@ impl Offer {
             show,
             assign,
             left_as_drawn,
+            keeps_drawing,
             open,
         }
     }
@@ -219,6 +225,25 @@ fn left_as_drawn(in_cells: &[&PlacedSource], testbench: &str) -> String {
         [path] => format!("{path} was left as drawn: {why}."),
         _ => format!(
             "{} sources were left as drawn, {}: {why}.",
+            paths.len(),
+            listed(&paths)
+        ),
+    }
+}
+
+/// What the Assign stimulus menu says before the choice, `in_cells` being
+/// the selected sources drawn inside a cell: they keep their drawing.
+fn keeps_drawing(in_cells: &[&PlacedSource], testbench: &str) -> String {
+    let paths = in_cells
+        .iter()
+        .map(|source| format!("{}/{}", source.occurrence_label(), source.reference))
+        .collect::<Vec<_>>();
+    let paths = paths.iter().map(String::as_str).collect::<Vec<_>>();
+    let why = format!("a test chooses stimuli only for the sources drawn on {testbench}");
+    match paths.as_slice() {
+        [path] => format!("{path} keeps its drawing: {why}."),
+        _ => format!(
+            "{} sources keep their drawing, {}: {why}.",
             paths.len(),
             listed(&paths)
         ),
@@ -387,7 +412,7 @@ pub(super) fn driven_select(ui: &Ui, cx: &mut Cx<'_, SimulateFeature>, sources: 
         TestDrive::Missing(_) | TestDrive::OtherQuantity(_) => None,
     };
     let id = egui::Id::new((TABLE_ID, "driven by"));
-    let (open, chosen) = stimulus_list(ui, cx.model, id, at, quantity, current);
+    let (open, chosen) = stimulus_list(ui, cx.model, id, at, quantity, current, None);
     if !open || chosen.is_some() {
         cx.state.stimuli.select = None;
     }
@@ -434,7 +459,15 @@ pub(super) fn assign_menu(
         .flatten()
         .filter(|first| drives.iter().all(|drive| *drive == Some(*first)));
     let id = egui::Id::new((TABLE_ID, "assign"));
-    let (open, chosen) = stimulus_list(ui, cx.model, id, at, quantity, shared);
+    let (open, chosen) = stimulus_list(
+        ui,
+        cx.model,
+        id,
+        at,
+        quantity,
+        shared,
+        offer.keeps_drawing.as_deref(),
+    );
     if !open || chosen.is_some() {
         cx.state.stimuli.assign = None;
     }
@@ -452,8 +485,9 @@ pub(super) fn assign_menu(
 }
 
 /// A list of As drawn and the project's stimuli of `quantity`, `current`
-/// marked, hung from `at`. Returns whether it is still open, and the entry
-/// chosen: `None` inside for As drawn.
+/// marked, hung from `at`, under `note`, greyed, where there is one: what
+/// the choice will not reach. Returns whether it is still open, and the
+/// entry chosen: `None` inside for As drawn.
 fn stimulus_list(
     ui: &Ui,
     model: &Model,
@@ -461,6 +495,7 @@ fn stimulus_list(
     at: egui::Pos2,
     quantity: StimulusKind,
     current: Option<Option<StimulusId>>,
+    note: Option<&str>,
 ) -> (bool, Option<Option<StimulusId>>) {
     let stimuli = model
         .workspace
@@ -482,6 +517,14 @@ fn stimulus_list(
     .open_bool(&mut open)
     .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
     .show(|ui| {
+        if let Some(note) = note {
+            ui.scope(|ui| {
+                // As wide as a greyed row's reason beside a menu wraps.
+                ui.set_max_width(ui.spacing().tooltip_width);
+                ui.add_enabled(false, egui::Label::new(note).wrap());
+            });
+            ui.separator();
+        }
         if ui
             .selectable_label(current == Some(None), AS_DRAWN)
             .on_hover_text("The source's own drawing drives it.")
