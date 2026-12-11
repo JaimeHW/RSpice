@@ -272,7 +272,16 @@ impl HbFft {
 
         for (k, &entry) in buffer.iter().enumerate().take(self.num_harmonics + 1) {
             if k < n {
-                spectrum.push(entry * norm);
+                let mut coefficient = entry * norm;
+                // As in `to_frequency_domain_n`: the DC sum of real samples is
+                // real, and the round-off a general-length FFT leaves in its
+                // imaginary part (a 2001-point grid leaves about 1e-16) must
+                // not reach the HB DC equations. A non-finite term is kept
+                // so callers still see an FFT overflow.
+                if k == 0 && coefficient.im.is_finite() {
+                    coefficient.im = 0.0;
+                }
+                spectrum.push(coefficient);
             } else {
                 spectrum.push(Complex64::new(0.0, 0.0));
             }
@@ -343,5 +352,28 @@ mod tests {
                 "expected {expected:?}, got {actual:?}"
             );
         }
+    }
+
+    /// The transient-assisted start transforms each sampled waveform with
+    /// `to_frequency_domain`; on the 2001-point grid of `HARMS=1000` the
+    /// FFT's DC term carried imaginary round-off, which HB then refused as a
+    /// nonphysical DC equation.
+    #[test]
+    fn the_dc_term_of_real_samples_is_exactly_real_on_a_general_length_grid() {
+        let mut fft = HbFft::try_with_size(1000, 2001).expect("fixture grid is valid");
+        let waveform = (0..2001)
+            .map(|sample| {
+                let phase = std::f64::consts::TAU * sample as Value / 2001.0;
+                // A switching node: a flat top, a ringing edge and a ramp.
+                let edge = if sample < 900 { 11.97 } else { -0.43 };
+                edge + 0.31 * (7.0 * phase).sin() + 1.0e-3 * sample as Value
+            })
+            .collect::<Vec<_>>();
+        let spectrum = fft.to_frequency_domain(&waveform);
+        assert_eq!(spectrum.len(), 1001);
+        assert_eq!(spectrum[0].im, 0.0, "DC term {:?}", spectrum[0]);
+        let mean = waveform.iter().sum::<Value>() / 2001.0;
+        assert!((spectrum[0].re - mean).abs() < 1.0e-12);
+        assert_eq!(spectrum, fft.to_frequency_domain_n(&waveform, 1000));
     }
 }
