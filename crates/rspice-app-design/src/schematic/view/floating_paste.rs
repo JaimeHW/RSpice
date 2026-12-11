@@ -32,11 +32,16 @@ pub(super) fn handle_floating_paste(
     }
     // The drawing changed under the floating copy, which stops; a notice
     // says why.
-    if let Err(reason) = floating_paste_scope(&state.design.floating_paste, state.model) {
+    if let Err(notice) = floating_paste_scope(&state.design.floating_paste, state.model) {
+        let verb = state
+            .design
+            .floating_paste
+            .as_ref()
+            .map_or("Paste", |floating| floating.origin.verb());
         cancel_floating_paste_in(&mut state.design.floating_paste, state.workbench);
         state
             .model
-            .report_warning("Paste cancelled", super::notice_sentence(&reason));
+            .report_warning(format!("{verb} cancelled"), notice);
         return true;
     }
     let grid = state.model.schematic.document().grid_size;

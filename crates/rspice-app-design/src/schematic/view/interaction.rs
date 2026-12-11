@@ -11,6 +11,7 @@ use crate::state::{
     ComponentType, OccurrenceProbeSpelling, Point, SavedOutput, SavedOutputCompatibility,
     SavedOutputKind, SavedOutputOrigin, SchematicNetHighlighting, SchematicProbe, Tool, ViewType,
 };
+use crate::workbench::app::schematic::stale_arm::{BUS_TAP, LIBRARY_CELL, NOTE, SHAPE};
 use crate::workbench::app_state::Model;
 use rspice_design::connectivity::summary::{DesignNet, projection_nets};
 use rspice_design::schematic::label_position::InstanceText;
@@ -484,16 +485,14 @@ fn handle_bus_tap_click(state: &mut CanvasParts<'_>, requested: Point, hit_radiu
         report_bus_candidate_error(state, BusTapCandidateError::MissingConfiguration);
         return;
     };
+    let current = super::requests::editor_request_source(state);
     if state.model.schematic.session.editor.tool != Tool::BusTap
-        || !placement
-            .authority
-            .matches(&super::requests::editor_request_source(state))
+        || !placement.authority.matches(&current)
     {
-        // A tap armed on another drawing stops, and a notice says why.
-        state.model.report_warning(
-            "Bus tap not placed",
-            "The active schematic changed. Reopen Place bus tap.",
-        );
+        // A tap started on another drawing stops, and a notice says why.
+        let armed = placement.authority.source();
+        let notice = BUS_TAP.stopped_elsewhere(Some(armed), &current, state.model);
+        state.model.report_warning("Bus tap not placed", notice);
         state.model.schematic.cancel_tool();
         return;
     }
@@ -762,17 +761,17 @@ pub(super) fn place_component(
                 state.model.schematic.cancel_tool();
                 return;
             };
+            let current = super::requests::editor_request_source(state);
             if state.schematic_edit_read_only()
                 || state.model.schematic.session.editor.tool
                     != Tool::Place(ComponentType::CellInstance)
-                || !pending
-                    .authority
-                    .matches(&super::requests::editor_request_source(state))
+                || !pending.authority.matches(&current)
             {
-                state.model.report_warning(
-                    "Library cell not placed",
-                    "The active schematic changed. Choose the cell again.",
-                );
+                let armed = pending.authority.source();
+                let notice = LIBRARY_CELL.stopped_elsewhere(Some(armed), &current, state.model);
+                state
+                    .model
+                    .report_warning("Library cell not placed", notice);
                 state.model.schematic.cancel_tool();
                 return;
             }
@@ -840,17 +839,16 @@ fn place_pending_design_note(state: &mut CanvasParts<'_>, grid_pos: Point) {
         state.model.schematic.cancel_tool();
         return;
     }
-    // A note holds nothing of the drawing it was armed on, so an edit made
-    // there since does not stop it; another drawing or sheet does.
+    // A note holds nothing of the drawing it was started on, so an edit
+    // made there since does not stop it; another drawing or sheet does.
+    let current = super::requests::editor_request_source(state);
     let authority_matches = pending
         .source
         .as_ref()
-        .is_some_and(|source| source.same_place(&super::requests::editor_request_source(state)));
+        .is_some_and(|source| source.same_place(&current));
     if !authority_matches {
-        state.model.report_warning(
-            "Note not placed",
-            "It was armed on another drawing. Place text or note again.",
-        );
+        let notice = NOTE.stopped_elsewhere(pending.source.as_ref(), &current, state.model);
+        state.model.report_warning("Note not placed", notice);
         state.model.schematic.cancel_tool();
         return;
     }
@@ -1116,12 +1114,13 @@ fn finish_documentation_shape(
 }
 
 /// Why an armed shape may not go into the drawing in front.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum ShapeRefusal {
     /// The view is read-only, which its banner says.
     ReadOnly,
-    /// The shape was armed on another drawing or sheet.
-    ArmedElsewhere,
+    /// The shape was chosen on another drawing or sheet, with the notice
+    /// that says which.
+    ArmedElsewhere(String),
 }
 
 /// Why an armed shape may not go into the drawing in front: a read-only
@@ -1134,11 +1133,15 @@ fn shape_authority_refusal(
     if state.schematic_edit_read_only() {
         return Some(ShapeRefusal::ReadOnly);
     }
+    let current = super::requests::editor_request_source(state);
     let same_place = pending
         .source
         .as_ref()
-        .is_some_and(|source| source.same_place(&super::requests::editor_request_source(state)));
-    (!same_place).then_some(ShapeRefusal::ArmedElsewhere)
+        .is_some_and(|source| source.same_place(&current));
+    (!same_place).then(|| {
+        let notice = SHAPE.stopped_elsewhere(pending.source.as_ref(), &current, state.model);
+        ShapeRefusal::ArmedElsewhere(notice)
+    })
 }
 
 /// Let the armed shape go for `refusal`, saying why: a read-only view on
@@ -1149,10 +1152,9 @@ fn stop_shape(state: &mut CanvasParts<'_>, refusal: ShapeRefusal) {
         ShapeRefusal::ReadOnly => {
             state.prompt("Shape not placed: the active schematic is read-only.");
         }
-        ShapeRefusal::ArmedElsewhere => state.model.report_warning(
-            "Shape not placed",
-            "It was armed on another drawing. Choose the shape again.",
-        ),
+        ShapeRefusal::ArmedElsewhere(notice) => {
+            state.model.report_warning("Shape not placed", notice);
+        }
     }
     state.model.schematic.cancel_tool();
 }

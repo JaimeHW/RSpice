@@ -151,7 +151,9 @@ fn a_move_whose_selection_went_stops_with_one_warning_notice() {
         user.app.state.raised_notices(),
         [(
             "Move cancelled".to_owned(),
-            "The selected-object set changed. Close and reopen Move.".to_owned()
+            "The selection changed after Move started, so nothing was moved. Start Move again to \
+             move the new selection."
+                .to_owned()
         )]
     );
     assert!(!user.app.state.design.move_selection.armed);

@@ -21,6 +21,7 @@ use crate::workbench::app::dialogs::selection::move_selection::{
 use crate::workbench::app::dialogs::selection::stretch::{
     StretchSelectionDialogState, cancel_armed_stretch_selection_in,
 };
+use crate::workbench::app::schematic::stale_arm::{ArmChange, ArmedTool, DUPLICATE, PASTE};
 use crate::workbench::app_state::Model;
 use crate::workbench::state::WorkbenchSession;
 
@@ -244,8 +245,9 @@ pub(crate) fn land_floating_paste(
     let Some(floating) = floating.take() else {
         return false;
     };
-    if let Err(reason) = floating_scope(model, &floating) {
-        wb.prompt(format!("{} cancelled: {reason}.", floating.origin.verb()));
+    if let Err(change) = floating_scope(model, &floating) {
+        let notice = floating.origin.armed_tool().notice(change);
+        wb.prompt(format!("{} cancelled. {notice}", floating.origin.verb()));
         return false;
     }
     let pasted = super::paste_schematic_objects_at(
@@ -291,7 +293,7 @@ pub(crate) fn land_floating_paste(
 }
 
 impl FloatingPasteOrigin {
-    fn verb(self) -> &'static str {
+    pub(crate) fn verb(self) -> &'static str {
         match self {
             Self::Paste => "Paste",
             Self::Duplicate { .. } => "Duplicate",
@@ -311,6 +313,14 @@ impl FloatingPasteOrigin {
         match self {
             Self::Paste => "pasted",
             Self::Duplicate { .. } => "duplicated",
+        }
+    }
+
+    /// The command as a notice names it when its copy is let go.
+    fn armed_tool(self) -> &'static ArmedTool {
+        match self {
+            Self::Paste => &PASTE,
+            Self::Duplicate { .. } => &DUPLICATE,
         }
     }
 }
@@ -383,24 +393,27 @@ pub fn turn_floating_paste(
     true
 }
 
-/// Why the floating copy can no longer land where it was asked for, if it
-/// cannot: it was bound to one cell view and one sheet.
+/// Why the floating copy can no longer land where it was asked for, as a
+/// notice's sentences, if it cannot: it was bound to one cell view and one
+/// sheet.
 pub fn floating_paste_scope(floating: &Option<FloatingPaste>, model: &Model) -> Result<(), String> {
     match floating.as_ref() {
-        Some(floating) => floating_scope(model, floating),
+        Some(floating) => floating_scope(model, floating)
+            .map_err(|change| floating.origin.armed_tool().notice(change)),
         None => Ok(()),
     }
 }
 
-fn floating_scope(model: &Model, floating: &FloatingPaste) -> Result<(), String> {
-    if model.schematic_edit_read_only() {
-        return Err("the schematic is read-only".to_owned());
-    }
+/// What took the copy's drawing away from it since it was picked up.
+fn floating_scope(model: &Model, floating: &FloatingPaste) -> Result<(), ArmChange> {
     if floating.view_path != model.workspace.content.active_view.display_path() {
-        return Err("another cell view is open".to_owned());
+        return Err(ArmChange::Drawing("Another drawing was opened"));
     }
     if floating.sheet != active_sheet(model) {
-        return Err("another sheet is open".to_owned());
+        return Err(ArmChange::Drawing("Another sheet was opened"));
+    }
+    if model.schematic_edit_read_only() {
+        return Err(ArmChange::ReadOnly);
     }
     Ok(())
 }

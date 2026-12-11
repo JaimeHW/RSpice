@@ -2,6 +2,7 @@
 
 use super::{CanvasParts, Point};
 use crate::state::PendingPortSequence;
+use crate::workbench::app::schematic::stale_arm::PINS;
 
 /// Place the next name of the armed sequence, and stay armed until the names
 /// run out.
@@ -23,11 +24,15 @@ pub(super) fn place_pending_port(state: &mut CanvasParts<'_>, grid_pos: Point) {
         state.model.schematic.cancel_tool();
         return;
     };
-    // A sequence armed on another drawing stops, and a notice says why.
+    // A sequence started on another drawing stops, and a notice says why.
     if state.schematic_edit_read_only() || !placement_authority_matches(state, &sequence) {
-        state
-            .model
-            .report_warning("Pin placement ended", "The active schematic changed.");
+        let current = super::super::requests::editor_request_source(state);
+        let armed = sequence
+            .authority
+            .as_ref()
+            .map(|authority| authority.source());
+        let notice = PINS.stopped_elsewhere(armed, &current, state.model);
+        state.model.report_warning("Pin placement ended", notice);
         state.model.schematic.cancel_tool();
         return;
     }

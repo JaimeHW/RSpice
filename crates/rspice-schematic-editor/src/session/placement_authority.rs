@@ -13,6 +13,11 @@ impl PlacementAuthority {
         Self { source }
     }
 
+    /// The project, document, occurrence and sheet the batch was armed in.
+    pub fn source(&self) -> &EditorRequestSource {
+        &self.source
+    }
+
     /// Match the project, document, occurrence and sheet that own the batch.
     /// Revisions may advance within that context. Each placement owner remains
     /// responsible for validating its contract against the live design.

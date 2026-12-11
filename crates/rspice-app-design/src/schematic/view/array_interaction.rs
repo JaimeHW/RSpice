@@ -4,6 +4,7 @@ use super::{
     SchematicSymbolContext, parts::CanvasParts, requests::editor_request_source, viewport::Viewport,
 };
 use crate::state::{SchematicArrayPlacement, Tool};
+use crate::workbench::app::schematic::stale_arm::CREATE_ARRAY;
 use crate::workbench::app::{
     ArraySelectionDialogState, armed_array_selection_authority, armed_array_selection_plan,
     cancel_armed_array_selection_in, return_to_array_form,
@@ -28,12 +29,12 @@ pub(super) fn handle_armed_array_selection(
     }
     // An array armed on a drawing that has changed since stops, and a
     // notice says why.
-    if let Err(message) =
+    if let Err(refusal) =
         armed_array_selection_authority(&state.design.array_selection, state.model)
     {
-        state
-            .model
-            .report_warning("Create array cancelled", message);
+        let authority = state.design.array_selection.authority.as_ref();
+        let notice = CREATE_ARRAY.stopped(authority, state.model, refusal);
+        state.model.report_warning("Create array cancelled", notice);
         cancel_armed_array_selection_in(&mut state.design.array_selection, state.model);
         return;
     }
@@ -109,12 +110,12 @@ fn commit_armed_array_selection(
     state: &mut CanvasParts<'_>,
     symbol_context: &SchematicSymbolContext,
 ) {
-    if let Err(message) =
+    if let Err(refusal) =
         armed_array_selection_authority(&state.design.array_selection, state.model)
     {
-        state
-            .model
-            .report_warning("Create array cancelled", message);
+        let authority = state.design.array_selection.authority.as_ref();
+        let notice = CREATE_ARRAY.stopped(authority, state.model, refusal);
+        state.model.report_warning("Create array cancelled", notice);
         cancel_armed_array_selection_in(&mut state.design.array_selection, state.model);
         return;
     }

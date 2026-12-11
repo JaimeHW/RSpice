@@ -9,6 +9,7 @@ use super::{
     viewport::Viewport,
 };
 use crate::state::{Component, MoveSelectionMode, Point, Tool};
+use crate::workbench::app::schematic::stale_arm::MOVE;
 use crate::workbench::app::{armed_move_selection_authority, cancel_armed_move_selection_in};
 use egui::{Response, Ui};
 use rspice_schematic_editor::view::{
@@ -35,9 +36,11 @@ pub(super) fn handle_armed_move_selection(
     }
     // A Move armed on a drawing that has changed since stops, and a notice
     // says why: the status line would be gone before the reader looked.
-    if let Err(message) = armed_move_selection_authority(&state.design.move_selection, state.model)
+    if let Err(refusal) = armed_move_selection_authority(&state.design.move_selection, state.model)
     {
-        state.model.report_warning("Move cancelled", message);
+        let authority = state.design.move_selection.authority.as_ref();
+        let notice = MOVE.stopped(authority, state.model, refusal);
+        state.model.report_warning("Move cancelled", notice);
         cancel_armed_move_selection_in(&mut state.design.move_selection, state.model);
         return;
     }
@@ -133,9 +136,11 @@ pub(super) fn commit_armed_move_selection(
     state: &mut CanvasParts<'_>,
     symbol_context: &SchematicSymbolContext,
 ) {
-    if let Err(message) = armed_move_selection_authority(&state.design.move_selection, state.model)
+    if let Err(refusal) = armed_move_selection_authority(&state.design.move_selection, state.model)
     {
-        state.model.report_warning("Move cancelled", message);
+        let authority = state.design.move_selection.authority.as_ref();
+        let notice = MOVE.stopped(authority, state.model, refusal);
+        state.model.report_warning("Move cancelled", notice);
         cancel_armed_move_selection_in(&mut state.design.move_selection, state.model);
         return;
     }

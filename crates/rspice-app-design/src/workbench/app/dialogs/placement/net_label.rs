@@ -306,7 +306,18 @@ pub fn place_sequenced_net_label_in(
     // now is the drawing's naming rule changed since, which stops it.
     if let Err(reason) = NetLabel::validate_name(&name, policy) {
         model.schematic.session.editor.pending_net_label_sequence = None;
-        model.report_warning("Labelling stopped", format!("{name}: net name: {reason}."));
+        let command = if sequence.kind.off_sheet_direction().is_some() {
+            CONNECTOR_TITLE
+        } else {
+            "Place net label"
+        };
+        model.report_warning(
+            "Labelling stopped",
+            format!(
+                "The drawing's net naming rule changed after {command} started, so {name} was \
+                 not placed: {reason}."
+            ),
+        );
         return true;
     }
     let kind = sequence.kind;
