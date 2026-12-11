@@ -504,13 +504,21 @@ fn take_project_history_step(
 }
 
 /// Why Undo or Redo `direction` refuses where the step it would take is
-/// the project history's and that step's document or references changed
-/// since it was recorded.
+/// the project history's and something that step changed — a drawing, a
+/// library, a setting — no longer stands as the step left it: an edit made
+/// since, in another drawing or outside the history, changed it again.
 fn document_changed_sentence(direction: HistoryDirection) -> String {
-    format!(
-        "{} is unavailable because the latest project edit's document or references changed.",
-        direction.label()
-    )
+    match direction {
+        HistoryDirection::Undo => {
+            "Undo is unavailable because something the last project-wide edit changed has been \
+             changed since."
+        }
+        HistoryDirection::Redo => {
+            "Redo is unavailable because something the undone project-wide edit changed has been \
+             changed since it was undone."
+        }
+    }
+    .to_owned()
 }
 
 /// Why Undo or Redo `direction` in `workspace` would refuse: the step it

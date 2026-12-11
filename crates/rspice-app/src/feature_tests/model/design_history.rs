@@ -1019,7 +1019,8 @@ fn undo_is_greyed_with_why_when_the_project_edits_drawing_changed() {
     assert_eq!(
         app.command_availability(ids::UNDO),
         CommandAvailability::Disabled(
-            "Undo is unavailable because the latest project edit's document or references changed."
+            "Undo is unavailable because something the last project-wide edit changed has been \
+             changed since."
         )
     );
 }
