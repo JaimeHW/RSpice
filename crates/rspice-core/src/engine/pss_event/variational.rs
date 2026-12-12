@@ -164,7 +164,8 @@ struct Move {
 
 /// One step of the recurrence.
 struct Step {
-    a: RefCell<StaticMatrix>,
+    /// `A_k = g/h·C_k + G_k` on the structure's stored positions.
+    a: Vec<Value>,
     /// `C_k` on the structure's stored positions.
     c: Vec<Value>,
     /// `g/h`, `v₁/h`, `v₂/h` and `i₁`.
@@ -172,7 +173,26 @@ struct Step {
     /// How far the step's end moves with the landing it follows.
     follows: Value,
     /// The change at the step's start.
-    saltation: Option<Saltation>,
+    saltation: Option<Box<Saltation>>,
+}
+
+/// The matrix every step is solved in, one step's values at a time. An orbit
+/// that rings takes 1e5 steps, and a factored matrix for each was kilobytes
+/// a step where its values are a few hundred bytes.
+struct Working {
+    matrix: StaticMatrix,
+    /// The step whose values it holds.
+    step: Option<usize>,
+}
+
+impl Working {
+    /// The matrix of `step`, the recurrence's `index`th.
+    fn of(&mut self, index: usize, step: &Step) -> &mut StaticMatrix {
+        if self.step.replace(index) != Some(index) {
+            self.matrix.values_mut().copy_from_slice(&step.a);
+        }
+        &mut self.matrix
+    }
 }
 
 fn row(node: usize) -> Option<usize> {
@@ -292,17 +312,23 @@ impl Orbit<'_> {
         }
         let start = self.basis.write(image, z)?;
         let structure = self.engine.build_matrix(&start.circuit)?;
-        let Some(points) = self.linearized_points(&start, mesh, &structure, noise)? else {
+        let n = start.solution.len();
+        let positions: Vec<(usize, usize)> = structure.stored_positions().collect();
+        // A step keeps its matrix, its charges' operator and its solution.
+        crate::ResourceLimitError::ensure(
+            crate::ResourceKind::ResultValues,
+            mesh.len().saturating_mul(2 * positions.len() + n),
+            self.engine.config.resource_limits.max_result_values,
+        )?;
+        let Some(mut points) = self.linearized_points(&start, mesh, &structure, noise)? else {
             return Ok(None);
         };
         let sites = SwitchSite::sites(&start.circuit);
-        let n = start.solution.len();
-        let Some(steps) = Self::recurrence_steps(&start.circuit, &points, &structure, &sites)?
+        let Some((steps, working)) =
+            Self::recurrence_steps(&start.circuit, &mut points, &structure, &sites)?
         else {
             return Ok(None);
         };
-        let positions: Vec<(usize, usize)> = structure.stored_positions().collect();
-        let mut points = points;
         let c0 = std::mem::take(&mut points[0].c);
         let noise = points
             .iter_mut()
@@ -318,6 +344,7 @@ impl Orbit<'_> {
                 positions,
                 c0,
                 steps,
+                working: RefCell::new(working),
             },
             times,
             solutions,
@@ -413,14 +440,15 @@ impl Orbit<'_> {
         Ok(Some(points))
     }
 
-    /// Each step's factored matrix, charge operator, weights and
-    /// saltation, or `None` for a step the recurrence cannot state.
+    /// Each step's matrix, charge operator, weights and saltation, with the
+    /// matrix they are solved in, or `None` for a step the recurrence cannot
+    /// state. The steps take the operators of `points`, all but the first's.
     fn recurrence_steps(
         circuit: &CircuitData,
-        points: &[Point],
+        points: &mut [Point],
         structure: &StaticMatrix,
         sites: &[SwitchSite],
-    ) -> Result<Option<Vec<Step>>, SimulationError> {
+    ) -> Result<Option<(Vec<Step>, Working)>, SimulationError> {
         let n = points[0].solution.len();
         let positions: Vec<(usize, usize)> = structure.stored_positions().collect();
         let mut options = structure.solver_options();
@@ -438,6 +466,10 @@ impl Orbit<'_> {
         if !template.stored_positions().eq(positions.iter().copied()) {
             return Ok(None);
         }
+        let mut working = Working {
+            matrix: template,
+            step: None,
+        };
         // The companions' charge derivatives at the latest three points, and
         // the latest two charge steps, which a saltation moves with its
         // instant. A circuit with no switch has none.
@@ -447,8 +479,9 @@ impl Orbit<'_> {
         // much longer the latest step grows with it.
         let mut landing: Option<usize> = None;
         let mut grown = 0.0;
-        for (index, pair) in points.windows(2).enumerate() {
-            let (before, after) = (&pair[0], &pair[1]);
+        for index in 0..points.len() - 1 {
+            let (earlier, later) = points.split_at_mut(index + 1);
+            let (before, after) = (&earlier[index], &mut later[0]);
             let Some(step) = after.step else {
                 return Ok(None);
             };
@@ -467,10 +500,11 @@ impl Orbit<'_> {
                 coefficients.coeff_v_n_minus_1 / h,
                 coefficients.coeff_i_n,
             );
-            let mut a = template.clone_structure();
-            for ((value, g), c) in a.values_mut().iter_mut().zip(&after.g).zip(&after.c) {
-                *value = weights.0 * c + g;
+            let mut a = std::mem::take(&mut after.g);
+            for (value, c) in a.iter_mut().zip(&after.c) {
+                *value += weights.0 * c;
             }
+            let after = &*after;
             derivatives.advance(&positions, before, after, weights);
             let stretch = Stretch::of(&step, before.step.as_ref());
             let move_from = |start: Value, grown: Value| -> Option<Move> {
@@ -524,16 +558,15 @@ impl Orbit<'_> {
                 };
                 let into_g = into.coefficients.coeff_g;
                 // The step into `τ`'s charge derivative moved with its end.
-                let earlier = points[previous].step.as_ref();
-                let reach = derivatives.stretched(1, &Stretch::of(&into, earlier), (1.0, 0.0));
+                let stretch = Stretch::of(&into, earlier[previous].step.as_ref());
+                let reach = derivatives.stretched(1, &stretch, (1.0, 0.0));
                 let Some(sources) = source_rate(circuit, before.time, n) else {
                     return Ok(None);
                 };
                 let moved: Vec<Value> = reach.iter().zip(&sources).map(|(a, b)| a + b).collect();
                 let mut w = vec![0.0; n];
-                steps[previous]
-                    .a
-                    .borrow_mut()
+                working
+                    .of(previous, &steps[previous])
                     .solve_many_into_with_factorization(
                         &moved,
                         1,
@@ -560,26 +593,32 @@ impl Orbit<'_> {
                 let Some(restart) = move_from(1.0, 1.0) else {
                     return Ok(None);
                 };
-                saltation = Some(Saltation {
+                saltation = Some(Box::new(Saltation {
                     gradient,
                     rate,
                     slope: w,
                     charge,
                     history,
                     moves: vec![restart],
-                });
+                }));
                 landing = Some(index);
                 grown = step.follows - 1.0;
             }
+            if let Some(previous) = index.checked_sub(1) {
+                steps[previous].c = std::mem::take(&mut earlier[index].c);
+            }
             steps.push(Step {
-                a: RefCell::new(a),
-                c: after.c.clone(),
+                a,
+                c: Vec::new(),
                 weights,
                 follows: step.follows,
                 saltation,
             });
         }
-        Ok(Some(steps))
+        if let (Some(step), Some(point)) = (steps.last_mut(), points.last_mut()) {
+            step.c = std::mem::take(&mut point.c);
+        }
+        Ok(Some((steps, working)))
     }
 }
 
@@ -757,6 +796,7 @@ pub(super) struct Recurrence {
     /// `C_0`.
     c0: Vec<Value>,
     steps: Vec<Step>,
+    working: RefCell<Working>,
 }
 
 /// A block of `count` variations at an accepted point, `n` values apiece.
@@ -946,8 +986,9 @@ impl Recurrence {
             }
         }
         let solve = |rhs: &[Value], out: &mut Vec<Value>| {
-            step.a
+            self.working
                 .borrow_mut()
+                .of(index, step)
                 .solve_many_into_with_factorization(
                     rhs,
                     count,
@@ -1166,8 +1207,9 @@ impl Recurrence {
         let charge = &mut work.charge;
         std::mem::swap(charge, earlier);
         // `A_{k+1}·δx_{k+1} = rhs + f`.
-        step.a
+        self.working
             .borrow_mut()
+            .of(index, step)
             .solve_many_transpose_into_with_factorization(
                 total,
                 count,
