@@ -415,10 +415,7 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, _catalog: &Catal
         );
     let body = ui.available_rect_before_wrap();
     let curves_width = if curves {
-        (body.width() * 0.42)
-            .clamp(360.0, 760.0)
-            .min(body.width() - 420.0)
-            .max(0.0)
+        crate::workbench::layout::LayoutSpec::model_curves_width(body.width())
     } else {
         0.0
     };

@@ -280,6 +280,36 @@ impl LayoutSpec {
     }
 }
 
+/// The panes of the Models workspace: the page's width is what the docks
+/// leave it, so each is worked out from the page and not from the window.
+impl LayoutSpec {
+    /// Narrower than this, a list of parts shows only each part's name and
+    /// what it is, and the Models page's bar stands across the page: over the
+    /// parts alone it would have no room for its type and its actions.
+    pub const PARTS_NARROW: f32 = 560.0;
+
+    /// The part in hand, or the model file chosen, beside the parts on a page
+    /// `page` wide.
+    #[must_use]
+    pub fn part_in_hand_width(page: f32) -> f32 {
+        (page * 0.43).clamp(400.0, 820.0).min(page * 0.6)
+    }
+
+    /// The curves beside a model's text on a page `page` wide: none where the
+    /// text would have less than a card's width left.
+    #[must_use]
+    pub fn model_curves_width(page: f32) -> f32 {
+        (page * 0.42).clamp(360.0, 760.0).min(page - 420.0).max(0.0)
+    }
+
+    /// The room left at each side of the words that stand in an empty pane
+    /// `pane` wide.
+    #[must_use]
+    pub fn empty_pane_inset(pane: f32) -> f32 {
+        (pane * 0.1).clamp(24.0, 96.0)
+    }
+}
+
 /// How many context tools the toolbar keeps at this viewport, or `None` when
 /// it counts none: the width of the toolbar's lane still sets the rest aside
 /// behind More tools at every viewport.

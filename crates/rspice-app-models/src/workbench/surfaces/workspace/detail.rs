@@ -804,7 +804,7 @@ fn no_model_files(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog
         return;
     }
     let mut add = false;
-    let pad = (ui.available_width() * 0.1).clamp(24.0, 96.0) as i8;
+    let pad = crate::workbench::layout::LayoutSpec::empty_pane_inset(ui.available_width()) as i8;
     egui::Frame::new()
         .inner_margin(egui::Margin::symmetric(pad, 0))
         .show(ui, |ui| {

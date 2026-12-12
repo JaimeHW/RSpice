@@ -15,9 +15,6 @@ use crate::ui::widgets::table::{
     Cell, Column, DataTable, Group, RowKey, TableResponse, TableState, Tone,
 };
 
-/// Narrower than this, the table shows only each part's name and what it is.
-const NARROW: f32 = 560.0;
-
 #[cfg(any(test, feature = "test-support"))]
 thread_local! {
     /// Times this thread worked out a list of parts.
@@ -131,7 +128,7 @@ impl PartsTable<'_> {
             ..
         } = self.shown;
         let (sections, used, shown) = (*sections, *used, self.shown);
-        let narrow = width < NARROW;
+        let narrow = width < crate::workbench::layout::LayoutSpec::PARTS_NARROW;
         let mut columns = vec![
             Column::name("Name", 120.0),
             Column::reading("What it is", 160.0),

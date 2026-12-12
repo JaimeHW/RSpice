@@ -12,6 +12,7 @@ use crate::ui::widgets::{
 };
 use crate::workbench::design_system::{WorkbenchIcon, empty_state_with_actions};
 use crate::workbench::framework::feature::Cx;
+use crate::workbench::layout::LayoutSpec;
 use crate::workbench::models::ModelsFeature;
 
 use rspice_app_workbench::workbench::app::parts_table::{PartsList, PartsTable};
@@ -20,9 +21,6 @@ use super::catalog::{Catalog, DeviceClass, SourceKey};
 use super::{ModelsWorkspace, detail};
 
 const TABLE_ID: &str = "workbench.models.parts";
-
-/// The least the part in hand is given beside the parts.
-const DETAIL_MIN: f32 = 400.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum BarAction {
@@ -63,18 +61,24 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Arc<Ca
     // alone, and the head of the part or file in hand beside it, one bar's
     // height each, so the table's column heads face the first facts. The
     // parts take enough of the page that their bar keeps its commands out of
-    // the More menu at a 1600-point window.
-    let page = ui.available_rect_before_wrap();
-    let detail_width = (page.width() * 0.43)
-        .clamp(DETAIL_MIN, 820.0)
-        .min(page.width() * 0.6);
-    let split = (page.right() - detail_width).round();
+    // the More menu at a 1600-point window. In a small window the parts are
+    // too narrow for it, and it stands across the page.
+    let mut page = ui.available_rect_before_wrap();
+    let split = (page.right() - LayoutSpec::part_in_hand_width(page.width())).round();
+    let across = split - page.left() < LayoutSpec::PARTS_NARROW;
+    if across {
+        bar(ui, cx, catalog, shown.len());
+        page = ui.available_rect_before_wrap();
+    }
     let column = Rect::from_min_max(page.min, pos2(split, page.bottom()));
     let right = Rect::from_min_max(pos2(split + 1.0, page.top()), page.max);
-    let mut bar_ui = ui.new_child(UiBuilder::new().max_rect(column).id_salt("parts-bar"));
-    bar_ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
-    bar(&mut bar_ui, cx, catalog, shown.len());
-    let left = Rect::from_min_max(pos2(column.left(), bar_ui.min_rect().bottom()), column.max);
+    let mut left = column;
+    if !across {
+        let mut bar_ui = ui.new_child(UiBuilder::new().max_rect(column).id_salt("parts-bar"));
+        bar_ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+        bar(&mut bar_ui, cx, catalog, shown.len());
+        left.min.y = bar_ui.min_rect().bottom();
+    }
     // The parts stand on the body's ground, a step below the sources beside
     // them and the part in hand, which share the panel's.
     ui.painter().rect_filled(left, 0.0, t.color.bg_app);
