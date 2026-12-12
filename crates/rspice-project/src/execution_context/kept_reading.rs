@@ -1,0 +1,159 @@
+//! What each model file a project keeps reads as, held while the project
+//! keeps the file.
+//!
+//! Every capture of a project, and an unsaved-work check makes one whenever
+//! something moved, lists the sections of each kept file and checks its
+//! closure from the bytes kept. A process kit takes seconds to read and is
+//! the same kit each time, so a file is read once and its reading answers
+//! for as long as the bytes and the paths between them are the ones read.
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use rspice_core::library::{LibParseResult, LibParser, ResolvedLibDependency};
+use rspice_model_library::ModelSourceEdge;
+
+use super::ProjectModelLibrary;
+
+/// The readings of the files the project last captured keeps.
+pub(super) static KEPT_READINGS: KeptReadings = KeptReadings(Mutex::new(Vec::new()));
+
+/// One kept file's closure, read.
+pub(super) struct KeptReading {
+    root: PathBuf,
+    edges: Vec<ModelSourceEdge>,
+    /// Every source the reading consumed, with the bytes it read.
+    pub(super) sources: Vec<(PathBuf, Arc<[u8]>)>,
+    /// What the closure defines. Its own list of sources is moved to
+    /// [`Self::sources`], without their decoded text.
+    pub(super) parsed: LibParseResult,
+}
+
+/// Readings, one to a file.
+pub(super) struct KeptReadings(Mutex<Vec<Arc<KeptReading>>>);
+
+impl KeptReadings {
+    /// The closure `library` keeps, rooted at `root`: the reading held of
+    /// exactly these bytes and paths, or one made now and held. The reason,
+    /// when the closure cannot be put together; a closure that reads with
+    /// errors is a reading, and says them.
+    pub(super) fn of(
+        &self,
+        library: &ProjectModelLibrary,
+        root: &Path,
+    ) -> Result<Arc<KeptReading>, String> {
+        let known = self
+            .held()
+            .iter()
+            .find(|reading| reading.is_of(library, root))
+            .cloned();
+        if let Some(reading) = known {
+            return Ok(reading);
+        }
+        // Read with the list free: another file's reading need not wait.
+        let reading = Arc::new(KeptReading::read(library, root)?);
+        let mut held = self.held();
+        held.retain(|older| older.root != reading.root);
+        held.push(Arc::clone(&reading));
+        Ok(reading)
+    }
+
+    /// Let go of every reading but those of the files `libraries` keeps.
+    pub(super) fn hold_only(&self, libraries: &[ProjectModelLibrary]) {
+        self.held().retain(|reading| {
+            libraries
+                .iter()
+                .any(|library| library.root_path.as_deref() == Some(reading.root.as_path()))
+        });
+    }
+
+    fn held(&self) -> MutexGuard<'_, Vec<Arc<KeptReading>>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl KeptReading {
+    fn read(library: &ProjectModelLibrary, root: &Path) -> Result<Self, String> {
+        let sources = library
+            .source_contents
+            .iter()
+            .map(|content| (content.path.clone(), content.bytes.clone()));
+        let dependencies = library
+            .source_edges
+            .iter()
+            .map(|edge| ResolvedLibDependency {
+                owner: edge.owner.clone(),
+                requested_path: edge.requested_path.clone(),
+                target: edge.target.clone(),
+            });
+        let mut parsed = LibParser::new(root.parent().unwrap_or_else(|| Path::new(".")))
+            .parse_authenticated_closure(root, sources, dependencies)?;
+        let sources = std::mem::take(&mut parsed.resolved_sources)
+            .into_iter()
+            .map(|source| (source.path, source.bytes))
+            .collect();
+        Ok(Self {
+            root: root.to_path_buf(),
+            edges: library.source_edges.clone(),
+            sources,
+            parsed,
+        })
+    }
+
+    /// Whether this is what `library`, rooted at `root`, reads as: the same
+    /// paths between the same bytes. The bytes themselves are compared. A
+    /// file keeping a source the reading never consumed is not answered
+    /// for, and is read again.
+    fn is_of(&self, library: &ProjectModelLibrary, root: &Path) -> bool {
+        self.root == root
+            && self.edges == library.source_edges
+            && self.sources.len() == library.source_contents.len()
+            && self.sources.iter().all(|(path, bytes)| {
+                library
+                    .source_contents
+                    .binary_search_by(|content| content.path.cmp(path))
+                    .is_ok_and(|at| library.source_contents[at].bytes[..] == bytes[..])
+            })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rspice_model_library::{ModelLibrary, ModelSourceContent};
+
+    fn kept(root: &Path, text: &str) -> ProjectModelLibrary {
+        let mut library = ProjectModelLibrary::from(&ModelLibrary::new("kit"));
+        library.root_path = Some(root.to_path_buf());
+        library.source_contents = vec![ModelSourceContent {
+            path: root.to_path_buf(),
+            bytes: text.as_bytes().to_vec(),
+        }];
+        library
+    }
+
+    /// A file is read once while its bytes stand, and again when they move,
+    /// whatever its name; a file the project lets go of is let go of here.
+    #[test]
+    fn a_kept_file_is_read_again_only_when_its_bytes_move() {
+        let readings = KeptReadings(Mutex::new(Vec::new()));
+        let root = Path::new("/kits/kit.lib");
+        let slow = kept(root, ".lib ss\n.model nch nmos (vto=0.8)\n.endl ss\n");
+        let fast = kept(root, ".lib ss\n.model nch nmos (vto=0.6)\n.endl ss\n");
+        let vto = |reading: &KeptReading| reading.parsed.sections[0].models[0].get_param("vto");
+
+        let first = readings.of(&slow, root).expect("the file reads");
+        assert_eq!(vto(&first), Some(0.8));
+        let again = readings.of(&slow.clone(), root).expect("the file reads");
+        assert!(Arc::ptr_eq(&first, &again), "the same bytes are read once");
+
+        let moved = readings.of(&fast, root).expect("the file reads");
+        assert_eq!(vto(&moved), Some(0.6));
+        assert_eq!(readings.held().len(), 1, "one reading to a file");
+
+        readings.hold_only(std::slice::from_ref(&fast));
+        assert_eq!(readings.held().len(), 1);
+        readings.hold_only(&[]);
+        assert!(readings.held().is_empty());
+    }
+}

@@ -20,6 +20,10 @@ use rspice_model_library::{
 use rspice_simulation_contract::analysis_draft::AnalysisDraft;
 use rspice_simulation_contract::setup_state::SimulationSetup;
 
+mod kept_reading;
+
+use kept_reading::{KEPT_READINGS, KeptReading};
+
 pub const PROJECT_EXECUTION_CONTEXT_SCHEMA_VERSION: u32 = 38;
 
 /// Versioned, project-owned inputs required to reproduce a simulation plan.
@@ -104,6 +108,7 @@ impl ProjectExecutionContext {
             }
         }
         context.validate()?;
+        KEPT_READINGS.hold_only(&context.model_libraries);
         Ok(context)
     }
 
@@ -406,25 +411,10 @@ fn rebuild_complete_model_section_catalog(library: &mut ProjectModelLibrary) -> 
         .root_path
         .as_ref()
         .ok_or_else(|| "retained source bytes have no root identity".to_owned())?;
-    let sources = library
-        .source_contents
-        .iter()
-        .map(|content| (content.path.clone(), content.bytes.clone()));
-    let dependencies =
-        library
-            .source_edges
-            .iter()
-            .map(|edge| rspice_core::library::ResolvedLibDependency {
-                owner: edge.owner.clone(),
-                requested_path: edge.requested_path.clone(),
-                target: edge.target.clone(),
-            });
-    let mut parser = rspice_core::library::LibParser::new(
-        root.parent().unwrap_or_else(|| std::path::Path::new(".")),
-    );
-    let parsed = parser
-        .parse_authenticated_closure(root.clone(), sources, dependencies)
+    let reading = KEPT_READINGS
+        .of(library, root)
         .map_err(|error| format!("retained source closure cannot be authenticated: {error}"))?;
+    let parsed = &reading.parsed;
     if !parsed.is_ok() {
         return Err(format!(
             "retained source closure does not parse: {}",
@@ -436,7 +426,7 @@ fn rebuild_complete_model_section_catalog(library: &mut ProjectModelLibrary) -> 
                 .join("; ")
         ));
     }
-    let (top_level_models, section_models) = parsed_complete_model_catalog(&parsed, root);
+    let (top_level_models, section_models) = parsed_complete_model_catalog(parsed, root);
     library.top_level_models = top_level_models;
     library.section_models = section_models;
     Ok(())
@@ -932,11 +922,11 @@ fn validate_authenticated_source_projection(
     // section-catalog maps. Diagnose an invented record first even if the
     // same tampered draft also changed the canonical source projection.
     validate_model_authoring_records(context, library)?;
-    let parsed = parse_kept_closure(context, library)?;
-    let observed_sources = parsed
-        .resolved_sources
+    let reading = read_kept_closure(context, library)?;
+    let observed_sources = reading
+        .sources
         .iter()
-        .map(|source| &source.path)
+        .map(|(path, _)| path)
         .collect::<BTreeSet<_>>();
     let expected_sources = source_paths.iter().copied().collect::<BTreeSet<_>>();
     if observed_sources != expected_sources {
@@ -944,7 +934,8 @@ fn validate_authenticated_source_projection(
             "{context}.source_closure contains retained members that are not consumed by the authenticated parse"
         ));
     }
-    let observed_dependencies = parsed
+    let observed_dependencies = reading
+        .parsed
         .resolved_dependencies
         .iter()
         .map(|edge| (&edge.owner, edge.requested_path.as_str(), &edge.target))
@@ -963,39 +954,24 @@ fn validate_authenticated_source_projection(
     Ok(())
 }
 
-/// Parse the closure a library keeps as bytes, as it opens.
-fn parse_kept_closure(
+/// The closure a library keeps as bytes, read, when it reads with no error.
+fn read_kept_closure(
     context: &str,
     library: &ProjectModelLibrary,
-) -> Result<rspice_core::library::LibParseResult, String> {
+) -> Result<std::sync::Arc<KeptReading>, String> {
     let root = library
         .root_path
         .as_ref()
         .expect("authenticated closure validation requires a root path");
     validate_retained_model_source_dialects(library, context)?;
-    let sources = library
-        .source_contents
-        .iter()
-        .map(|content| (content.path.clone(), content.bytes.clone()));
-    let dependencies =
-        library
-            .source_edges
-            .iter()
-            .map(|edge| rspice_core::library::ResolvedLibDependency {
-                owner: edge.owner.clone(),
-                requested_path: edge.requested_path.clone(),
-                target: edge.target.clone(),
-            });
-    let mut parser = rspice_core::library::LibParser::new(
-        root.parent().unwrap_or_else(|| std::path::Path::new(".")),
-    );
-    let parsed = parser
-        .parse_authenticated_closure(root.clone(), sources, dependencies)
+    let reading = KEPT_READINGS
+        .of(library, root)
         .map_err(|error| format!("{context}.source_contents cannot be authenticated: {error}"))?;
-    if !parsed.is_ok() {
+    if !reading.parsed.is_ok() {
         return Err(format!(
             "{context}.source_contents do not form a valid authenticated library closure: {}",
-            parsed
+            reading
+                .parsed
                 .errors
                 .iter()
                 .map(ToString::to_string)
@@ -1004,7 +980,7 @@ fn parse_kept_closure(
         ));
     }
 
-    Ok(parsed)
+    Ok(reading)
 }
 
 /// Read a kept library's models, sections and subcircuits from its bytes.
@@ -1012,15 +988,16 @@ fn reread_kept_library(context: &str, library: &mut ProjectModelLibrary) -> Resu
     if library.source_contents.is_empty() || library.root_path.is_none() {
         return Ok(());
     }
-    let parsed = parse_kept_closure(context, library)?;
+    let reading = read_kept_closure(context, library)?;
+    let parsed = &reading.parsed;
     let root = library
         .root_path
         .clone()
         .expect("a kept library has a root path");
-    let subcircuits = parsed_subcircuit_projection(&parsed, &root)
+    let subcircuits = parsed_subcircuit_projection(parsed, &root)
         .map_err(|error| format!("{context}.subcircuits cannot be read: {error}"))?;
-    let models = parsed_model_projection(&parsed, &root);
-    let (top_level_models, section_models) = parsed_complete_model_catalog(&parsed, &root);
+    let models = parsed_model_projection(parsed, &root);
+    let (top_level_models, section_models) = parsed_complete_model_catalog(parsed, &root);
     library.declared_sections = parsed
         .section_names()
         .into_iter()
