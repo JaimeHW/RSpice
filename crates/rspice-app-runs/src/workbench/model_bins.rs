@@ -8,7 +8,8 @@
 //! family holds is a gap, which the run check reports on the drawn device as
 //! its "Model-bin coverage" finding. Each decision is read back to the
 //! occurrence that draws it, so a transistor on a sheet below the root is
-//! found where it is drawn.
+//! found where it is drawn, and one inside a part's own subcircuit, as a
+//! foundry kit's is, at the part.
 
 use std::collections::HashMap;
 #[cfg(not(target_arch = "wasm32"))]
@@ -17,6 +18,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 
 use rspice_core::engine::{ModelBinCardInspection, ModelBinCoverageGap, ModelBinDecisions};
+use rspice_core::netlist::card_as_written;
 use rspice_design::projection::ConfigurationExecutionProjection;
 use rspice_vocabulary::hierarchy_path::{InstancePath, ProbeTarget};
 
@@ -87,7 +89,7 @@ impl DesignBins {
                 continue;
             };
             let mut card = (*card).clone();
-            card.model = spell(&card.model);
+            card.model = spell(&card_as_written(&card.model, &instance.element));
             drawn
                 .entry((key, leaf))
                 .or_default()
@@ -97,7 +99,9 @@ impl DesignBins {
             let Some((path, key, leaf)) = place(&gap.element) else {
                 continue;
             };
-            gap.nearest.model = spell(&gap.nearest.model);
+            let written = card_as_written(&gap.nearest.model, &gap.element);
+            gap.family = card_as_written(&gap.family, &gap.element);
+            gap.nearest.model = spell(&written);
             // The family is spelled as its bins are: `nch` of `nch.1`.
             if let Some(family) = gap.nearest.model.get(..gap.family.len())
                 && family.eq_ignore_ascii_case(&gap.family)
@@ -119,13 +123,14 @@ impl DesignBins {
     /// the design does not reach.
     pub fn component(
         &self,
+        model: &Model,
         cell_view: &CellViewRef,
         occurrence: Option<&InstancePath>,
         component: &Component,
     ) -> Vec<(&InstancePath, &InstanceBin)> {
         let key = (
             cell_view.key(),
-            component.engine_element_name().to_ascii_lowercase(),
+            model.element_run_as(component).to_ascii_lowercase(),
         );
         self.drawn
             .get(&key)
@@ -320,24 +325,69 @@ fn drawn_place(
     projection: Option<&ConfigurationExecutionProjection>,
     element: &str,
 ) -> Option<(InstancePath, String, String)> {
-    let projection = projection?;
+    let drawn = drawn_element(projection?, element)?;
+    Some((
+        drawn.path,
+        drawn.cell_view.key(),
+        drawn.element.to_ascii_lowercase(),
+    ))
+}
+
+/// The drawing that draws an element of the deck, and the element there.
+pub(super) struct DrawnElement {
+    /// The occurrence, as the design spells its path.
+    pub(super) path: InstancePath,
+    pub(super) cell_view: CellViewRef,
+    /// The name the deck writes there: the element's own, or the part's whose
+    /// subcircuit holds it.
+    pub(super) element: String,
+    /// Whether the element is inside that part's subcircuit.
+    pub(super) inside: bool,
+}
+
+/// Where the engine's element `element` is drawn in the configured design.
+/// One inside a part's own subcircuit, which no schematic draws, is drawn as
+/// the part.
+pub(super) fn drawn_element(
+    projection: &ConfigurationExecutionProjection,
+    element: &str,
+) -> Option<DrawnElement> {
     let target = ProbeTarget::parse(element.trim()).ok()?;
-    let (path, cell_view) = if target.scope.is_root() {
-        (InstancePath::root(), projection.root().clone())
-    } else {
-        let binding = projection.plan().engine_occurrence(&target.scope)?;
-        if !matches!(
-            binding.resolved_view_type(),
-            ViewType::Schematic | ViewType::Testbench
-        ) {
-            return None;
+    let mut scope = target.scope;
+    let mut leaf = target.leaf;
+    let mut inside = false;
+    loop {
+        let drawn = if scope.is_root() {
+            Some((InstancePath::root(), projection.root().clone()))
+        } else {
+            projection
+                .plan()
+                .engine_occurrence(&scope)
+                .filter(|binding| {
+                    matches!(
+                        binding.resolved_view_type(),
+                        ViewType::Schematic | ViewType::Testbench
+                    )
+                })
+                .map(|binding| {
+                    (
+                        binding.instance_path().clone(),
+                        binding.resolved_reference().clone(),
+                    )
+                })
+        };
+        if let Some((path, cell_view)) = drawn {
+            return Some(DrawnElement {
+                path,
+                cell_view,
+                element: leaf,
+                inside,
+            });
         }
-        (
-            binding.instance_path().clone(),
-            binding.resolved_reference().clone(),
-        )
-    };
-    Some((path, cell_view.key(), target.leaf.to_ascii_lowercase()))
+        leaf = scope.segments().last()?.clone();
+        scope = scope.parent()?;
+        inside = true;
+    }
 }
 
 /// The record of the run check's finding that `component` of `cell_view`

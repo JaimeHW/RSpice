@@ -227,6 +227,96 @@ fn a_transistor_outside_every_bin_says_so_and_the_check_lists_it() {
     );
 }
 
+/// The bins of [`binned_library`] as a foundry kit holds them: each family
+/// inside a subcircuit of its own, `kit_nch` or `kit_pch`, its cards reading
+/// the width of the instance they are kept for.
+fn kit_of_binned_transistors() -> Vec<u8> {
+    let text = String::from_utf8(binned_library(None)).expect("the library is text");
+    let mut kit = String::new();
+    let mut inside: Option<&str> = None;
+    for line in text.lines() {
+        let family = ["nch", "pch"]
+            .into_iter()
+            .find(|family| line.starts_with(&format!(".model {family}.")));
+        if family != inside {
+            if inside.is_some() {
+                kit.push_str(".ends\n");
+            }
+            if let Some(family) = family {
+                kit.push_str(&format!(
+                    ".subckt kit_{family} d g s b w=1u l=0.15u\n\
+                     m0 d g s b {family} w={{w}} l={{l}}\n"
+                ));
+            }
+            inside = family;
+        }
+        kit.push_str(&line.replace(" lambda=0.02", " lambda={0.02+0*w}"));
+        kit.push('\n');
+    }
+    kit.into_bytes()
+}
+
+/// A built-in transistor that is an instance of a kit's subcircuit runs a
+/// bin of the family inside it, and the inspector and the run check say so
+/// on the transistor drawn, in the names the kit's file writes.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_kits_transistor_is_binned_and_checked_at_the_part_that_is_an_instance_of_it() {
+    let mut app = inverter();
+    for component in &mut app.state.model.schematic.document_mut_for_test().components {
+        match component.kind {
+            ComponentType::Nmos => component.value = "kit_nch".to_owned(),
+            ComponentType::Pmos => component.value = "kit_pch".to_owned(),
+            _ => {}
+        }
+    }
+    app.state.sync_active_schematic_to_workspace();
+    read_models(&mut app, kit_of_binned_transistors());
+
+    let pull_down = drawn(&app, "MN");
+    let painted = inspected(&mut app, pull_down);
+    assert_eq!(row(&painted, "Model"), Some("kit_nch"), "{painted}");
+    assert_eq!(row(&painted, "Bin"), Some("nch.3"), "{painted}");
+    assert_eq!(
+        row(&painted, "Bin width"),
+        Some("1\u{2013}2 \u{b5}m"),
+        "{painted}"
+    );
+
+    size(&mut app, "MN", "w=1u l=0.1u");
+    let painted = inspected(&mut app, pull_down);
+    assert_eq!(row(&painted, "Bin"), Some("Outside every bin"), "{painted}");
+
+    start(&mut app.state, &mut app.simulation_controller, false);
+    app.settle_preflight();
+    let blockers = preflight_blockers(&app);
+    let uncovered = blockers
+        .iter()
+        .find(|issue| issue.check == "Model-bin coverage")
+        .unwrap_or_else(|| panic!("the check refuses MN: {blockers:#?}"));
+    assert!(
+        uncovered
+            .observed
+            .to_lowercase()
+            .starts_with("'mn' at l=0.1 \u{b5}m, w=1 \u{b5}m falls in no bin of model nch; "),
+        "{uncovered:?}"
+    );
+    let root = app
+        .state
+        .model
+        .workspace
+        .content
+        .simulation_root_reference();
+    assert!(
+        rspice_app_runs::workbench::model_bins::uncovered_bin_finding(
+            &app.state.model,
+            &root,
+            pull_down,
+        )
+        .is_some()
+    );
+}
+
 /// A transistor drawn on a cell the root places is found where it is
 /// drawn: the inspector over that cell names its bin, and the run check
 /// refuses it there when no bin holds it.

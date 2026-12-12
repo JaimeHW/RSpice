@@ -11,8 +11,9 @@
 //! The engine names deck nodes and elements. Each is read back to the object
 //! drawn in the occurrence it belongs to, through the configured hierarchy the
 //! deck was written from, so a finding opens that occurrence's cell view with
-//! the object selected. A name with no drawn object — a node inside a library
-//! model, an element the deck adds — is located in the deck instead.
+//! the object selected. An element inside a part's own subcircuit opens the
+//! part. A name with no drawn object — a node inside a library model, an
+//! element the deck adds — is located in the deck instead.
 
 use std::sync::Arc;
 
@@ -21,11 +22,12 @@ use rspice_simulation::execution::{DeckConverters, EngineRefusal, EngineRefusalK
 
 use crate::workbench::app_state::run_preflight::{CheckedConverter, CheckedConverters};
 use rspice_simulation_contract::options::SimulationOptions;
-use rspice_vocabulary::hierarchy_path::{InstancePath, ProbeTarget};
+use rspice_vocabulary::hierarchy_path::InstancePath;
 
 use crate::simulation::plan::NumericOverrideOption;
-use crate::state::{CellViewRef, Component, ViewType};
+use crate::state::{CellViewRef, Component};
 use crate::state::{DrawnObject, PreflightIssue, PreflightRemediation};
+use crate::workbench::model_bins::{DrawnElement, drawn_element};
 use rspice_app_state::workbench::app_state::model::Model;
 
 /// Row labels the Solver surface states as enforced contract. The refusal and
@@ -303,6 +305,8 @@ fn uncovered_bin_issue(
     drawing: &DrawnDesign<'_>,
 ) -> PreflightIssue {
     let (named, remediation) = drawing.element(&gap.element);
+    let family = rspice_core::netlist::card_as_written(&gap.family, &gap.element);
+    let bin = rspice_core::netlist::card_as_written(&gap.nearest.model, &gap.element);
     let nearest = &gap.nearest.geometry;
     let mut evaluated = vec![
         format!("L={}", length(gap.length)),
@@ -324,11 +328,9 @@ fn uncovered_bin_issue(
         check: BIN_CHECK.to_owned(),
         headline: None,
         observed: format!(
-            "{named} at {} falls in no bin of model {}; the nearest bin, {}, covers {}. \
+            "{named} at {} falls in no bin of model {family}; the nearest bin, {bin}, covers {}. \
              {refused}",
             evaluated.join(", "),
-            gap.family,
-            gap.nearest.model,
             covered.join(", ")
         ),
         required: "Size the device inside a bin of its model at every point".to_owned(),
@@ -355,9 +357,15 @@ fn count(value: Option<f64>) -> String {
     value.map_or_else(|| "unset".to_owned(), significant)
 }
 
-/// Four significant figures, without trailing zeros.
+/// Four decimals, or four significant figures of a smaller value, without
+/// trailing zeros: a size a thousand times too small is not written as none.
 fn significant(value: f64) -> String {
-    let text = format!("{value:.4}");
+    let decimals = if value == 0.0 || !value.is_finite() {
+        4
+    } else {
+        (3 - value.abs().log10().floor() as i32).clamp(4, 20) as usize
+    };
+    let text = format!("{value:.decimals$}");
     let text = text.trim_end_matches('0').trim_end_matches('.');
     if text.is_empty() || text == "-" {
         "0".to_owned()
@@ -395,25 +403,10 @@ impl<'a> DrawnDesign<'a> {
 
     /// The occurrence an engine name belongs to, when it draws a schematic,
     /// and the name below it.
-    fn occurrence(&self, engine_name: &str) -> Option<(DrawnOccurrence, String)> {
+    fn occurrence(&self, engine_name: &str) -> Option<(DrawnOccurrence, DrawnElement)> {
         let projection = self.projection.as_ref()?;
-        let target = ProbeTarget::parse(engine_name.trim()).ok()?;
-        let (path, cell_view) = if target.scope.is_root() {
-            (InstancePath::root(), projection.root().clone())
-        } else {
-            let binding = projection.plan().engine_occurrence(&target.scope)?;
-            if !matches!(
-                binding.resolved_view_type(),
-                ViewType::Schematic | ViewType::Testbench
-            ) {
-                return None;
-            }
-            (
-                binding.instance_path().clone(),
-                binding.resolved_reference().clone(),
-            )
-        };
-        let key = cell_view.key();
+        let drawn = drawn_element(projection, engine_name)?;
+        let key = drawn.cell_view.key();
         let components = projection
             .schematic_buffers()
             .iter()
@@ -426,34 +419,38 @@ impl<'a> DrawnDesign<'a> {
         );
         Some((
             DrawnOccurrence {
-                path,
-                cell_view,
+                path: drawn.path.clone(),
+                cell_view: drawn.cell_view.clone(),
                 components,
                 nets,
             },
-            target.leaf,
+            drawn,
         ))
     }
 
     /// How a finding names a deck node, and where it is shown.
     fn node(&self, engine_name: &str) -> (String, PreflightRemediation) {
-        let drawn = self.occurrence(engine_name).and_then(|(occurrence, leaf)| {
-            let net = occurrence
-                .nets
-                .iter()
-                .find(|net| net.name.eq_ignore_ascii_case(&leaf))?;
-            Some((
-                quoted_in(&net.name, &occurrence),
-                PreflightRemediation::Drawing {
-                    cell_view: occurrence.cell_view.clone(),
-                    object: DrawnObject::Net {
-                        name: net.name.clone(),
-                        wire: net.wire_ids.first().copied(),
-                        component: net.terminals.first().map(|terminal| terminal.component_id),
+        let drawn = self
+            .occurrence(engine_name)
+            .and_then(|(occurrence, drawn)| {
+                // A node inside a part's own subcircuit is drawn nowhere.
+                let net = occurrence
+                    .nets
+                    .iter()
+                    .filter(|_| !drawn.inside)
+                    .find(|net| net.name.eq_ignore_ascii_case(&drawn.element))?;
+                Some((
+                    quoted_in(&net.name, &occurrence),
+                    PreflightRemediation::Drawing {
+                        cell_view: occurrence.cell_view.clone(),
+                        object: DrawnObject::Net {
+                            name: net.name.clone(),
+                            wire: net.wire_ids.first().copied(),
+                            component: net.terminals.first().map(|terminal| terminal.component_id),
+                        },
                     },
-                },
-            ))
-        });
+                ))
+            });
         drawn.unwrap_or_else(|| {
             (
                 format!("'{engine_name}'"),
@@ -462,30 +459,46 @@ impl<'a> DrawnDesign<'a> {
         })
     }
 
-    /// How a finding names a deck element, and where it is shown.
+    /// How a finding names a deck element, and where it is shown. One inside
+    /// a part's own subcircuit is shown at the part, and named by it where
+    /// the part is the built-in transistor the subcircuit stands for.
     fn element(&self, engine_name: &str) -> (String, PreflightRemediation) {
-        let drawn = self.occurrence(engine_name).and_then(|(occurrence, _)| {
-            let component = rspice_design::schematic::component::component_for_engine_device(
-                &occurrence.components,
-                &occurrence.path,
-                engine_name,
-            )?;
-            let name = if component.name.trim().is_empty() {
-                format!("component #{}", component.id)
-            } else {
-                component.name.clone()
-            };
-            Some((
-                quoted_in(&name, &occurrence),
-                PreflightRemediation::Drawing {
-                    cell_view: occurrence.cell_view.clone(),
-                    object: DrawnObject::Component {
-                        id: component.id,
-                        name,
+        let drawn = self
+            .occurrence(engine_name)
+            .and_then(|(occurrence, drawn)| {
+                let component = if drawn.inside {
+                    occurrence.components.iter().find(|component| {
+                        self.model
+                            .element_run_as(component)
+                            .eq_ignore_ascii_case(&drawn.element)
+                    })?
+                } else {
+                    rspice_design::schematic::component::component_for_engine_device(
+                        &occurrence.components,
+                        &occurrence.path,
+                        engine_name,
+                    )?
+                };
+                let name = if component.name.trim().is_empty() {
+                    format!("component #{}", component.id)
+                } else {
+                    component.name.clone()
+                };
+                let mut named = quoted_in(&name, &occurrence);
+                if drawn.inside && component.library_cell.is_some() {
+                    named = format!("'{engine_name}', inside {named},");
+                }
+                Some((
+                    named,
+                    PreflightRemediation::Drawing {
+                        cell_view: occurrence.cell_view.clone(),
+                        object: DrawnObject::Component {
+                            id: component.id,
+                            name,
+                        },
                     },
-                },
-            ))
-        });
+                ))
+            });
         drawn.unwrap_or_else(|| {
             (
                 format!("'{engine_name}'"),

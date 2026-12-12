@@ -46,6 +46,7 @@ pub fn component_bin(
     let path = occurrence.instance_path();
     let opened_from_the_top = occurrence.root == model.plan_root_reference();
     let found = bins.component(
+        model,
         &model.workspace.content.active_schematic_reference(),
         opened_from_the_top.then_some(&path),
         component,

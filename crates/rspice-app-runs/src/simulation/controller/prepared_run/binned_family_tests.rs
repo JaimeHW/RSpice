@@ -266,7 +266,7 @@ fn the_design_bins_name_the_bin_each_drawn_transistor_runs() {
         };
         let at_root = InstancePath::root();
         let found = |kind| {
-            bins.component(&sheet, Some(&at_root), &component(kind))
+            bins.component(&state.model, &sheet, Some(&at_root), &component(kind))
                 .into_iter()
                 .map(|(path, bin)| (path.clone(), bin.clone()))
                 .collect::<Vec<_>>()
