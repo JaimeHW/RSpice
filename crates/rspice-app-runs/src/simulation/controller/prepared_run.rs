@@ -916,7 +916,14 @@ impl SimulationController {
                  and reopen the project",
             )
         })?;
-        let source_data = source_data.for_test(&root_reference, &payload.stimulus_choices);
+        let model_definitions = rspice_simulation::netlist_gen::ModelDefinitions::for_test(
+            model.model_library_manager.catalog(),
+            &model.sim_setup.model_file_choices,
+            &model.sim_setup.run_set.sections_named(),
+        );
+        let source_data = source_data
+            .for_test(&root_reference, &payload.stimulus_choices)
+            .with_model_definitions(&model_definitions);
         let variables = model.sim_setup.variables_of(&payload.design_variables);
         if let Some(reach) = variables.reach() {
             return Err(PreparationError::new(

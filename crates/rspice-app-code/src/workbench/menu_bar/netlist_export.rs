@@ -196,6 +196,11 @@ pub fn build_menu_netlist_in(
             messages.text(MessageId::NetlistGenerationNoPlanSettings),
         ]);
     };
+    let model_definitions = rspice_simulation::netlist_gen::ModelDefinitions::for_test(
+        model.model_library_manager.catalog(),
+        &model.sim_setup.model_file_choices,
+        &model.sim_setup.run_set.sections_named(),
+    );
     let generation = rspice_simulation::netlist_gen::generate_netlist_hierarchical_with_variables(
         root_schematic,
         &[],
@@ -204,7 +209,8 @@ pub fn build_menu_netlist_in(
         &root_reference,
         &model
             .source_data()
-            .for_test(&root_reference, &plan_payload.stimulus_choices),
+            .for_test(&root_reference, &plan_payload.stimulus_choices)
+            .with_model_definitions(&model_definitions),
     );
 
     if !generation.errors.is_empty() {
