@@ -807,12 +807,12 @@ impl Engine {
     ) -> Result<EventPss, SimulationError> {
         let prepared = self.prepare_event_orbit(netlist, built, config, dc_seed, abort)?;
         let orbit = prepared.orbit(netlist, config, abort);
-        let (image, solved, mesh, discrete_iterations) = orbit.solve_discrete(
+        let (image, adapted, discrete_iterations) = orbit.solve_discrete(
             prepared.image.clone(),
             prepared.mesh.clone(),
             prepared.period,
         )?;
-        let certified = orbit.certify(&image, solved, mesh)?;
+        let certified = orbit.certify(&image, adapted)?;
         certified.publish(
             &prepared.basis,
             &image,
@@ -990,6 +990,20 @@ struct Certified {
     evidence: FloquetSpectrumEvidence,
 }
 
+/// `2^−halvings`.
+fn halved_length(halvings: usize) -> Value {
+    (-Value::from(i32::try_from(halvings).unwrap_or(i32::MAX))).exp2()
+}
+
+/// A periodic orbit on the mesh its own steps asked for.
+struct Adapted {
+    solved: newton::Solved,
+    mesh: Vec<Value>,
+    /// How many times the length of every step that holds its truncation
+    /// error to tolerance was halved.
+    halvings: usize,
+}
+
 impl Orbit<'_> {
     /// The outer iteration: solve with the discrete state held, then ask
     /// whether it came back; if not, continue from the state one period on.
@@ -998,7 +1012,7 @@ impl Orbit<'_> {
         image: CapturedTransientState,
         mesh: Vec<Value>,
         period: Value,
-    ) -> Result<(CapturedTransientState, newton::Solved, Vec<Value>, usize), SimulationError> {
+    ) -> Result<(CapturedTransientState, Adapted, usize), SimulationError> {
         let mut image = image;
         let mut mesh = mesh;
         let mut reuse = None;
@@ -1006,14 +1020,14 @@ impl Orbit<'_> {
         // The published count is the whole search's, each pass's included.
         let mut iterations = 0;
         for pass in 0..=DISCRETE_ITERATIONS {
-            let (mut solved, adapted) = self.solve_adapted(&image, mesh, 1.0, reuse.take())?;
-            mesh = adapted;
-            iterations += solved.iterations;
+            let mut adapted = self.solve_adapted(&image, mesh, 0, reuse.take())?;
+            iterations += adapted.solved.iterations;
+            let solved = &mut adapted.solved;
             let start = self.discrete_state(&image)?;
             let end = self.discrete_state(&solved.traversal.end)?;
             if start == end {
                 solved.iterations = iterations;
-                return Ok((image, solved, mesh, pass));
+                return Ok((image, adapted, pass));
             }
             if seen.is_empty() {
                 seen.push(start.clone());
@@ -1041,34 +1055,38 @@ impl Orbit<'_> {
                 return Err(Refusal::not_periodic(quantity, None, 1.0 / period));
             }
             reuse = Some((solved.jacobian.clone(), solved.exact));
-            mesh = boundary::shifted(&mesh, period);
-            image = solved.traversal.end;
+            mesh = boundary::shifted(&adapted.mesh, period);
+            image = adapted.solved.traversal.end;
         }
         unreachable!("the outer iteration returns from its last pass")
     }
 
     /// Solve from `image` on `mesh` refined until every step of its period
-    /// holds its truncation error, `scale` times the length that holds it to
-    /// tolerance; with that mesh. A search the mesh is too coarse for, as where
+    /// holds its truncation error, the length that holds it to tolerance
+    /// halved `halvings` times. A search the mesh is too coarse for, as where
     /// a step spans a diode's whole turn-off, goes on from where it stuck on
-    /// the mesh refined there, until none of it is left to refine.
+    /// the mesh refined there. Once none of it is left to refine every step is
+    /// halved, as long as that leaves the search nearer a periodic orbit.
     fn solve_adapted(
         &self,
         image: &CapturedTransientState,
         mesh: Vec<Value>,
-        scale: Value,
+        halvings: usize,
         reuse: Option<(Vec<Vec<Value>>, bool)>,
-    ) -> Result<(newton::Solved, Vec<Value>), SimulationError> {
+    ) -> Result<Adapted, SimulationError> {
         let mut z = self.basis.read(image)?;
         let mut mesh = mesh;
+        let mut halvings = halvings;
         let mut reuse = reuse;
-        let mut refused = None;
+        let mut refused: Option<(Value, SimulationError)> = None;
+        let mut nearest = Value::INFINITY;
         let period = self.config.period();
         let phase_zero = boundary::phase_zero_before(image.time + period, period);
         let at_boundary = |time: Value| (time - phase_zero).abs() <= 1.0e-9 * period;
         let mut cleared = false;
         loop {
             let held = mesh.len();
+            let scale = halved_length(halvings);
             let traversal = loop {
                 let traversal = self.traverse(image, &z, &mesh)?;
                 let limits = self.step_limits(&traversal, &mesh, scale);
@@ -1099,55 +1117,82 @@ impl Orbit<'_> {
                 );
                 mesh = clear;
             };
-            if let Some(refusal) = refused.take()
+            if let Some((residual, refusal)) = refused.take()
                 && mesh.len() == held
             {
-                return Err(refusal);
+                if residual >= nearest || !self.mesh_resolves(halvings + 1) {
+                    return Err(refusal);
+                }
+                nearest = residual;
+                halvings += 1;
+                mesh = self.next_mesh(&traversal, &mesh, image.time, halvings);
+                continue;
             }
             match self.solve(image, (z, traversal), &mesh, reuse.take()) {
-                Ok(solved) => return Ok((solved, mesh)),
+                Ok(solved) => {
+                    return Ok(Adapted {
+                        solved,
+                        mesh,
+                        halvings,
+                    });
+                }
                 Err(newton::SolveFailure::Refused(refusal)) => return Err(refusal),
-                Err(newton::SolveFailure::Stuck { z: at, refusal }) => {
+                Err(newton::SolveFailure::Stuck {
+                    z: at,
+                    residual,
+                    refusal,
+                }) => {
                     log::debug!(
                         "event PSS: the search stuck on {} steps: {refusal}",
                         mesh.len()
                     );
                     z = at;
-                    refused = Some(refusal);
+                    refused = Some((residual, refusal));
                 }
             }
         }
+    }
+
+    /// The mesh of the same step control at half the length, on the steps
+    /// `traversal` took over `mesh`: `halvings` is the finer one's.
+    fn next_mesh(
+        &self,
+        traversal: &newton::Traversal,
+        mesh: &[Value],
+        t0: Value,
+        halvings: usize,
+    ) -> Vec<Value> {
+        let limits = self.step_limits(traversal, mesh, halved_length(halvings));
+        let landings = mesh::landings(traversal, mesh);
+        let halved = mesh::halved(mesh, &landings, t0);
+        mesh::refine(&halved, &landings, t0, &limits, self.guard)
     }
 
     /// Mesh refinement, linearization and event margins.
     fn certify(
         &self,
         image: &CapturedTransientState,
-        solved: newton::Solved,
-        mesh: Vec<Value>,
+        adapted: Adapted,
     ) -> Result<Certified, SimulationError> {
         let t0 = image.time;
-        let mut iterations = solved.iterations;
-        let mut coarse = solved;
-        let mut coarse_mesh = mesh;
+        let mut iterations = adapted.solved.iterations;
+        let mut coarse = adapted.solved;
+        let mut coarse_mesh = adapted.mesh;
+        let mut halvings = adapted.halvings;
         let mut refinements = 0;
         let mut convergence = certify::MeshConvergence::default();
         let (fine, fine_mesh, mesh_error) = loop {
             refinements += 1;
-            // The same step control at half the length, on the steps the
-            // coarser orbit took.
-            let scale = (-Value::from(i32::try_from(refinements).unwrap_or(i32::MAX))).exp2();
-            let limits = self.step_limits(&coarse.traversal, &coarse_mesh, scale);
-            let landings = mesh::landings(&coarse.traversal, &coarse_mesh);
-            let halved = mesh::halved(&coarse_mesh, &landings, t0);
-            let fine_mesh = mesh::refine(&halved, &landings, t0, &limits, self.guard);
+            let fine_mesh = self.next_mesh(&coarse.traversal, &coarse_mesh, t0, halvings + 1);
             let refined = self.basis.write(image, &coarse.z)?;
-            let (fine, fine_mesh) = self.solve_adapted(
+            let finer = self.solve_adapted(
                 &refined,
                 fine_mesh,
-                scale,
+                halvings + 1,
                 Some((coarse.jacobian.clone(), coarse.exact)),
             )?;
+            let (fine, fine_mesh) = (finer.solved, finer.mesh);
+            halvings = finer.halvings;
             iterations += fine.iterations;
             if newton::signature(&fine.traversal.events)
                 != newton::signature(&coarse.traversal.events)
@@ -1172,7 +1217,7 @@ impl Orbit<'_> {
             let failure = match convergence.judge(deviation.deviation) {
                 certify::MeshVerdict::Converged { error } => break (fine, fine_mesh, error),
                 certify::MeshVerdict::Refine { needed } => {
-                    if self.mesh_resolves(refinements + needed.unwrap_or(1)) {
+                    if self.mesh_resolves(halvings + needed.unwrap_or(1)) {
                         None
                     } else {
                         Some(MeshFailure::TooFine)

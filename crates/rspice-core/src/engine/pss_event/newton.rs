@@ -134,6 +134,8 @@ pub(super) enum SolveFailure {
     /// derivative there is not the way it moves.
     Stuck {
         z: Vec<Value>,
+        /// How far from periodic `z` is, in tolerances.
+        residual: Value,
         refusal: SimulationError,
     },
     /// Anything a finer mesh would not change.
@@ -643,7 +645,11 @@ impl Orbit<'_> {
                     if cut_streak >= SIGNATURE_CUT_STREAK {
                         let refusal = self
                             .refuse_unstable(&traversal, changed.as_deref().unwrap_or_default());
-                        return Err(SolveFailure::Stuck { z, refusal });
+                        return Err(SolveFailure::Stuck {
+                            z,
+                            residual: scaled,
+                            refusal,
+                        });
                     }
                     if contraction > JACOBIAN_REUSE_CONTRACTION {
                         phi = None;
@@ -678,12 +684,20 @@ impl Orbit<'_> {
                         super::plain_name(self.basis.name(at)),
                         super::three_figures(scaled)
                     ));
-                    return Err(SolveFailure::Stuck { z, refusal });
+                    return Err(SolveFailure::Stuck {
+                        z,
+                        residual: scaled,
+                        refusal,
+                    });
                 }
                 None => {
                     let refusal =
                         self.refuse_unstable(&traversal, changed.as_deref().unwrap_or_default());
-                    return Err(SolveFailure::Stuck { z, refusal });
+                    return Err(SolveFailure::Stuck {
+                        z,
+                        residual: scaled,
+                        refusal,
+                    });
                 }
             }
         }

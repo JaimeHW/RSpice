@@ -63,10 +63,15 @@ pub(super) struct MeshDeviation {
 /// the finer mesh, `D_k/(2^p - 1)`, decide whether to bisect again. An order
 /// below the first is taken as the first, a deviation near tolerance, where
 /// the traversals' own errors weigh, falling irregularly, and one above the
-/// second as the second.
+/// second as the second. Two meshes too coarse for the waveform may agree
+/// better than the finer of them does with the first mesh that resolves it,
+/// so a deviation that does not fall once is bisected again, and one that
+/// does not fall twice running has stalled.
 #[derive(Debug, Default)]
 pub(super) struct MeshConvergence {
     previous: Option<Value>,
+    /// Whether the latest deviation did not fall.
+    held: bool,
 }
 
 /// What [`MeshConvergence`] makes of one bisection.
@@ -77,7 +82,8 @@ pub(super) enum MeshVerdict {
     /// The error is above tolerance; `needed` more bisections bring it
     /// within at the observed order, when one is known.
     Refine { needed: Option<usize> },
-    /// The deviation did not fall: halving the steps does not converge.
+    /// The deviation did not fall twice running: halving the steps does not
+    /// converge.
     Stalled { order: Value },
 }
 
@@ -92,8 +98,14 @@ impl MeshConvergence {
             return MeshVerdict::Refine { needed: None };
         };
         let order = (previous / deviation).log2();
-        if order.is_nan() || order <= 0.0 {
-            return MeshVerdict::Stalled { order };
+        let falls = order > 0.0;
+        let held = std::mem::replace(&mut self.held, !falls);
+        if !falls {
+            return if held {
+                MeshVerdict::Stalled { order }
+            } else {
+                MeshVerdict::Refine { needed: None }
+            };
         }
         let order = order.clamp(MIN_MESH_ORDER, MAX_MESH_ORDER);
         let error = deviation / (order.exp2() - 1.0);
@@ -620,7 +632,8 @@ mod tests {
 
     /// The switch across its own control at RELTOL=5e-5: 1.40 and then 1.21
     /// tolerances, near tolerance where the deviation falls irregularly, is
-    /// bisected once more; a deviation that rises or holds is refused.
+    /// bisected once more, and so is one that rises or holds once. It is
+    /// refused when it does so twice running.
     #[test]
     fn richardsons_rule_stops_only_a_mesh_whose_deviation_does_not_fall() {
         let mut near = MeshConvergence::default();
@@ -631,10 +644,20 @@ mod tests {
         );
         let mut rising = MeshConvergence::default();
         rising.judge(3.0);
-        assert!(matches!(rising.judge(4.0), MeshVerdict::Stalled { .. }));
+        assert_eq!(rising.judge(4.0), MeshVerdict::Refine { needed: None });
+        assert!(matches!(rising.judge(5.0), MeshVerdict::Stalled { .. }));
         let mut holding = MeshConvergence::default();
         holding.judge(5.0);
+        assert_eq!(holding.judge(5.0), MeshVerdict::Refine { needed: None });
         assert!(matches!(holding.judge(5.0), MeshVerdict::Stalled { .. }));
+        // A ringing buck's, whose first two meshes miss its ring.
+        let mut ringing = MeshConvergence::default();
+        ringing.judge(158.6);
+        assert_eq!(ringing.judge(582.8), MeshVerdict::Refine { needed: None });
+        assert!(matches!(
+            ringing.judge(60.0),
+            MeshVerdict::Refine { needed: Some(_) }
+        ));
     }
 
     #[test]
