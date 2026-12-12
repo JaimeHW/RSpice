@@ -3,17 +3,26 @@
 //! An inspection surface needs a repaint cache key and asks on every frame,
 //! so it cannot afford to serialize the catalogue; it gets
 //! [`ModelLibraryManager::design_inspection_catalog_key`], which hashes only
-//! what a prepared deck reads. The key is content, so it expires when the
+//! what a prepared deck reads, and only when the catalogue has been reached
+//! mutably since it last did. The key is content, so it expires when the
 //! catalogue is replaced wholesale, the property a revision counter could
 //! not have offered.
 
 #[cfg(test)]
 mod tests;
 
+use std::cell::Cell;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash as _, Hasher as _};
 
 use super::*;
+
+thread_local! {
+    /// The key last worked out on this thread, after the stamp of the
+    /// catalogue it names. A stamp names one content for the life of the
+    /// process, so the key it was worked out from still holds.
+    static LAST_KEY: Cell<Option<(u64, u64)>> = const { Cell::new(None) };
+}
 
 impl ModelLibraryManager {
     /// Cheap identity of everything the analysis-independent design inspection
@@ -65,7 +74,22 @@ impl ModelLibraryManager {
     /// qualification, correlation, provenance, and presentation field a library
     /// owns. Their absence is the point — expanding a library row in the
     /// browser used to expire the exact model-bin inspection.
+    ///
+    /// The definition names of a foundry's kit run to tens of thousands and a
+    /// page asks every frame, so the key is worked out once per stamp.
     pub fn design_inspection_catalog_key(&self) -> u64 {
+        let stamp = self.content_stamp();
+        if let Some((named, key)) = LAST_KEY.get()
+            && named == stamp
+        {
+            return key;
+        }
+        let key = self.inspection_key_of_content();
+        LAST_KEY.set(Some((stamp, key)));
+        key
+    }
+
+    fn inspection_key_of_content(&self) -> u64 {
         let mut hasher = DefaultHasher::new();
         "rspice.model-inspection-catalog/v1".hash(&mut hasher);
         for library in self.libraries_sorted() {

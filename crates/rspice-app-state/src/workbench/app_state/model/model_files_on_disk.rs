@@ -158,9 +158,8 @@ fn digest_of(bytes: &[u8]) -> crate::product::ContentDigest {
 fn on_disk_scope(model: &Model) -> OnDiskScope {
     OnDiskScope {
         project_revision: model.workspace.content.project.revision().get(),
-        // Cheap by construction: it hashes digests, paths and byte
-        // *lengths*, and reads no file byte, so asking it every frame costs
-        // nothing the paint-path hash gate would notice.
+        // It reads no file byte, and walks the catalogue only when the
+        // catalogue has changed, so a page can ask it every frame.
         catalog_key: model.model_library_manager.design_inspection_catalog_key(),
     }
 }
