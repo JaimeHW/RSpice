@@ -442,7 +442,7 @@ mod tests {
             ("Pxf", ".pxf lin 2 1 10 input=V1 out=V(out)", false),
             ("Hbxf", ".pxf lin 2 1 10 out=V(out) sources=all", false),
             ("Pnoise", ".pnoise lin 2 1 10 out=V(out)", false),
-            ("Pstb", ".pstb probe=V1 maxharm=3", false),
+            ("Pstb", ".pstb lin 2 1 10 probe=V1", false),
             ("Envelope", ".envelope tstop=1m maxstep=1u", false),
             ("DcMatch", ".dcmatch out=V(out)", true),
             ("AcMatch", ".acmatch dec 2 1 10 out=V(out)", false),

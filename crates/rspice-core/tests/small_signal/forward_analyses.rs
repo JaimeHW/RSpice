@@ -172,7 +172,7 @@ fn root_and_scoped_numeric_families_reuse_the_literal_card_grammar() {
             (".HB 1G\n.PAC LIN @ 1 10 INPUT=V1 OUT=V(out)", "2"),
             (".HB 1G\n.PXF LIN @ 1 10 INPUT=V1 OUT=V(out)", "2"),
             (".HB 1G\n.PNOISE LIN @ 1 10 OUT=V(out)", "2"),
-            (".PSS FUND=1G\n.PSTB PROBE=V1 MAXHARM=@", "2"),
+            (".PSS FUND=1G\n.PSTB LIN @ 1 10 PROBE=V1", "2"),
             (".HB 1G\n.ENVELOPE TSTOP=@", "1u"),
         ] {
             for (opening, closing) in [("", ""), (".subckt child p\n", ".ends\n")] {
