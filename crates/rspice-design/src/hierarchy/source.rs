@@ -165,6 +165,15 @@ impl<'a> HierarchySource<'a> {
             .and_then(|plan| plan.binding(instance_path))
     }
 
+    /// Whether `binding` is a part placed from a model file
+    /// ([`super::placed_from_a_model_file`]), where the project's design
+    /// libraries are known.
+    #[must_use]
+    pub fn placed_from_a_model_file(&self, binding: &LibraryCellInstance) -> bool {
+        self.libraries
+            .is_some_and(|libraries| super::placed_from_a_model_file(libraries, binding))
+    }
+
     /// A frozen plan is authoritative even when it rejected an occurrence.
     /// `None` permits placed-binding inspection only when there is no plan.
     pub fn materialized_binding(

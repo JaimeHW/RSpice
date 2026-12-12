@@ -8,8 +8,9 @@ use rspice_model_library::lookup::DefinitionKind;
 
 /// The source each component of the frozen design names for its model or
 /// subcircuit: its `model_library`, else the library its model-bound symbol
-/// was made from. A run reads one definition of each name, so two parts
-/// naming one name from two different sources cannot both be given theirs.
+/// was made from, or the one it was placed from. A run reads one definition
+/// of each name, so two parts naming one name from two different sources
+/// cannot both be given theirs.
 pub fn named_model_sources(
     libraries: &LibraryCatalog,
     projection: &rspice_design::projection::ConfigurationExecutionProjection,
@@ -40,6 +41,9 @@ pub fn model_sources_named_by_parts(
             let model_bound_cell = component.library_cell.as_ref().filter(|binding| {
                 binding.netlist_template.is_some() && !binding.is_executable_builtin()
             });
+            let model_file_part = component.library_cell.as_ref().filter(|binding| {
+                rspice_design::hierarchy::placed_from_a_model_file(libraries, binding)
+            });
             let (kind, definition) = if let Some(binding) = model_bound_cell {
                 let Some(definition) = binding
                     .module_name
@@ -49,19 +53,18 @@ pub fn model_sources_named_by_parts(
                 else {
                     continue;
                 };
-                let is_subcircuit = binding
-                    .effective_reference_prefix()
-                    .is_some_and(|prefix| prefix.eq_ignore_ascii_case("X"))
-                    || binding
-                        .netlist_template
-                        .as_deref()
-                        .is_some_and(|template| template.trim_start().starts_with("X{name}"));
-                let kind = if is_subcircuit {
+                let kind = if binding.template_names_subcircuit() {
                     DefinitionKind::Subcircuit
                 } else {
                     DefinitionKind::Model
                 };
                 (kind, definition.to_owned())
+            } else if let Some(definition) = model_file_part
+                .and_then(|binding| binding.module_name.as_deref())
+                .map(str::trim)
+                .filter(|definition| !definition.is_empty())
+            {
+                (DefinitionKind::Subcircuit, definition.to_owned())
             } else if let Some(definition) = params
                 .get("model")
                 .map(String::as_str)
@@ -79,7 +82,18 @@ pub fn model_sources_named_by_parts(
                 continue;
             };
             let symbol_library = model_bound_cell
-                .map(|binding| bound_symbol_library(libraries, binding, view, &component.name))
+                .map(|binding| {
+                    symbol_model_library(libraries, binding).map_err(|error| {
+                        PreparationError::new(
+                            PreparationStage::ModelBindings,
+                            format!(
+                                "The symbol of {view}:{} cannot be read: {error}. Make the \
+                                 symbol again.",
+                                component.name
+                            ),
+                        )
+                    })
+                })
                 .transpose()?
                 .flatten();
             let Some(source) = params
@@ -89,6 +103,7 @@ pub fn model_sources_named_by_parts(
                 .filter(|library| !library.is_empty())
                 .map(str::to_owned)
                 .or(symbol_library)
+                .or_else(|| model_file_part.map(|binding| binding.library.clone()))
             else {
                 continue;
             };
@@ -136,13 +151,12 @@ pub fn model_sources_named_by_parts(
     })
 }
 
-/// The library a model-bound symbol was made from, as its symbol records it.
-fn bound_symbol_library(
+/// The library a model-bound symbol was made from, as its symbol records
+/// it, or why the symbol cannot be read.
+pub fn symbol_model_library(
     libraries: &LibraryCatalog,
     binding: &rspice_design::schematic::component::LibraryCellInstance,
-    view: &str,
-    instance: &str,
-) -> Result<Option<String>, PreparationError> {
+) -> Result<Option<String>, String> {
     let Some(cell) = libraries
         .get_library(&binding.library)
         .and_then(|library| library.get_cell(&binding.cell))
@@ -156,15 +170,7 @@ fn bound_symbol_library(
         .filter(|candidate| !candidate.name.eq_ignore_ascii_case(&binding.view));
     for candidate in preferred.chain(remaining) {
         let definition = rspice_design::model_bound_symbol::load_model_bound_symbol(candidate)
-            .map_err(|error| {
-                PreparationError::new(
-                    PreparationStage::ModelBindings,
-                    format!(
-                        "The symbol of {view}:{instance} cannot be read: {error}. Make the symbol \
-                         again."
-                    ),
-                )
-            })?;
+            .map_err(|error| error.to_string())?;
         if let Some(definition) = definition {
             return Ok(definition
                 .netlist

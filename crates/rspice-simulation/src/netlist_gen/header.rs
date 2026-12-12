@@ -60,9 +60,18 @@ impl<'a> NetlistGenerator<'a> {
             let Some(source_path) = binding.source_path.as_ref() else {
                 continue;
             };
+            // A part placed from a model file is found where the test reads
+            // that file, the sections it chooses, so it brings no reading of
+            // the file of its own.
+            if self
+                .hierarchy
+                .is_some_and(|hierarchy| hierarchy.placed_from_a_model_file(&binding))
+            {
+                continue;
+            }
 
             let key = source_path.to_string_lossy().to_string();
-            if names_verilog_family_source(source_path) {
+            if rspice_design::schematic::component::names_verilog_family_source(source_path) {
                 let model = binding
                     .module_name
                     .as_ref()
@@ -186,22 +195,6 @@ impl<'a> NetlistGenerator<'a> {
         );
         self.lines.set_pairs(retained);
     }
-}
-
-/// Whether a binding's source is Verilog-family code, which the deck loads
-/// with `.VERILOGA`: decided by the source it binds, never by what its view
-/// is called. A project bundle's key ends in its root file, whose extension
-/// the bundle's language fixes, so one rule reads a project source and a
-/// file alike.
-fn names_verilog_family_source(source: &std::path::Path) -> bool {
-    source
-        .extension()
-        .and_then(|extension| extension.to_str())
-        .is_some_and(|extension| {
-            ["va", "vams", "v"]
-                .iter()
-                .any(|family| extension.eq_ignore_ascii_case(family))
-        })
 }
 
 /// Whether `line` is the `* lib/cell/view (module name)` comment written above

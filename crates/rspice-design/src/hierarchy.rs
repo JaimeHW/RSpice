@@ -936,7 +936,7 @@ impl<'a, D: HierarchyDocuments, F: HierarchySourceFiles> HierarchyResolver<'a, D
         if let Some(binding) = binding
             && (binding.is_builtin_xspice() || binding.is_builtin_functional())
         {
-            self.resolve_builtin_leaf(node, requested, binding, instance_path, depth, is_root);
+            self.resolve_leaf(node, requested, binding, instance_path, depth, is_root);
             return node;
         }
         if let Some(binding) = binding
@@ -965,6 +965,15 @@ impl<'a, D: HierarchyDocuments, F: HierarchySourceFiles> HierarchyResolver<'a, D
             .as_ref()
             .map(|target| LibraryCellInstance::new(&target.library, &target.cell, &target.view));
         let placement = stand_in.as_ref().or(binding);
+        // A part placed from a model file is an instance of a subcircuit in
+        // it and of no cell of the project, so it ends here: the run finds
+        // the subcircuit among its model files, as it finds a device's model.
+        if let Some(placed) = placement
+            && placed_from_a_model_file(self.context.libraries, placed)
+        {
+            self.resolve_leaf(node, requested, placed, instance_path, depth, is_root);
+            return node;
+        }
         let searched = target.as_ref().unwrap_or(&requested);
         let search_order =
             self.view_search_order(&requested, &requested.view, is_root, instance_path);
@@ -1286,10 +1295,10 @@ impl<'a, D: HierarchyDocuments, F: HierarchySourceFiles> HierarchyResolver<'a, D
         node
     }
 
-    /// Resolve a compiled built-in placement: an XSPICE code model or a
-    /// functional part. Both are leaves the engine owns, so no view search
-    /// applies to them.
-    fn resolve_builtin_leaf(
+    /// Resolve a placement no view search applies to, a leaf: a compiled
+    /// XSPICE code model or a functional part, which the engine owns, or a
+    /// part placed from a model file, which the run finds there.
+    fn resolve_leaf(
         &mut self,
         node: usize,
         requested: CellViewRef,
@@ -1298,18 +1307,17 @@ impl<'a, D: HierarchyDocuments, F: HierarchySourceFiles> HierarchyResolver<'a, D
         depth: usize,
         is_root: bool,
     ) {
-        let functional = binding.is_builtin_functional();
-        let (purpose, view) = if functional {
-            ("built-in functional part", "functional")
+        let (purpose, view, invalid) = if binding.is_builtin_functional() {
+            let invalid = validate_builtin_functional_binding(binding).err();
+            ("built-in functional part", "functional", invalid)
+        } else if binding.is_builtin_xspice() {
+            let invalid = validate_builtin_xspice_binding(binding).err();
+            ("built-in XSPICE code model", "xspice", invalid)
         } else {
-            ("built-in XSPICE code model", "xspice")
+            ("subcircuit of a model file", "spice", None)
         };
         let mut status = HierarchyBindingStatus::Resolved;
-        let mut diagnostic = if functional {
-            validate_builtin_functional_binding(binding).err()
-        } else {
-            validate_builtin_xspice_binding(binding).err()
-        };
+        let mut diagnostic = invalid;
         if diagnostic.is_some() {
             status = HierarchyBindingStatus::Unresolved;
         }
@@ -2342,6 +2350,18 @@ fn canonical_override(scoped: &ConfigurationSetOverride) -> ConfigurationSetOver
         scoped.instance_path = pattern.to_string();
     }
     scoped
+}
+
+/// Whether `binding` is a part placed from a model file, an instance of a
+/// subcircuit there, rather than of a cell of the project's design
+/// libraries. `binding.library` is then the model file's name.
+#[must_use]
+pub fn placed_from_a_model_file(libraries: &LibraryCatalog, binding: &LibraryCellInstance) -> bool {
+    binding.netlist_template.is_none()
+        && binding.comes_from_a_spice_file()
+        && find_library(libraries, &binding.library)
+            .and_then(|library| find_cell(library, &binding.cell))
+            .is_none()
 }
 
 pub fn find_library<'a>(libraries: &'a LibraryCatalog, name: &str) -> Option<&'a Library> {
