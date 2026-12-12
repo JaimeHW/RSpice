@@ -1088,10 +1088,47 @@ impl<'a> PreparedExpressionBuilder<'a> {
 
 /// Whether a builtin call draws from the deck's random stream, so that each
 /// evaluation of it is a new sample.
-fn draws_random_sample(name: &str, argc: usize) -> bool {
+pub(crate) fn draws_random_sample(name: &str, argc: usize) -> bool {
     matches!(name, "GAUSS" | "AGAUSS" | "UNIF" | "AUNIF" | "MC")
         || (matches!(name, "RAND" | "RANDOM") && argc == 0)
         || (name == "LIMIT" && argc == 2)
+}
+
+/// How far evaluating `expression` moves the deck's random stream, when it
+/// moves it as far whatever the parameters it reads are: each of its draws is
+/// a `gauss` or `agauss` of plain numbers with a spread, which takes two
+/// uniforms, and none is in an argument, which a call may not evaluate.
+/// `None` when that does not settle it.
+pub(crate) fn fixed_stream_steps(expression: &Expr) -> Option<u64> {
+    let mut steps = 0;
+    let mut pending = vec![(expression, false)];
+    while let Some((node, argument)) = pending.pop() {
+        match node {
+            Expr::Number(_) | Expr::ComplexNumber(_) | Expr::StringLiteral(_) | Expr::Param(_) => {}
+            Expr::UnaryOp { operand, .. } => pending.push((operand, argument)),
+            Expr::BinOp { left, right, .. } => {
+                pending.extend([(&**left, argument), (&**right, argument)]);
+            }
+            Expr::FnCall { name, args } => {
+                if draws_random_sample(&name.to_ascii_uppercase(), args.len()) {
+                    let normal = ["GAUSS", "AGAUSS"]
+                        .iter()
+                        .any(|normal| name.eq_ignore_ascii_case(normal));
+                    let spread = match &args[..] {
+                        [Expr::Number(_), Expr::Number(_)] => true,
+                        [Expr::Number(_), Expr::Number(_), Expr::Number(sigma)] => *sigma != 0.0,
+                        _ => false,
+                    };
+                    if argument || !normal || !spread {
+                        return None;
+                    }
+                    steps += RandomState::UNIFORMS_PER_NORMAL;
+                }
+                pending.extend(args.iter().map(|arg| (arg, true)));
+            }
+        }
+    }
+    Some(steps)
 }
 
 /// Match Xyce's public expression-evaluation boundary, which replaces each

@@ -15,6 +15,7 @@
 
 use std::collections::HashSet;
 
+use super::model_bin::bin_family_names;
 use super::{ElementKind, FlattenedNetlist, ModelDef, Netlist, flatten_netlist_with_models};
 use crate::builtin_lib::GenericDeviceFamily;
 
@@ -248,7 +249,7 @@ impl DeclaredModels {
         let mut bin_families = HashSet::new();
         for model in netlist.models.iter().chain(scoped_models) {
             let name = model.name.to_ascii_uppercase();
-            collect_bin_families(&name, &mut bin_families);
+            bin_families.extend(bin_family_names(&name).map(str::to_owned));
             names.insert(name);
         }
         for include in &netlist.veriloga_includes {
@@ -276,20 +277,6 @@ impl DeclaredModels {
             }
             ModelFallback::CodeModel => crate::codemodels::is_builtin_model_name(model),
         }
-    }
-}
-
-/// Record every prefix of an uppercased card name that a MOSFET may address as
-/// a bin family: `nch.1.2` is reachable as `NCH` and as `NCH.1`. A trailing
-/// dot names no bin, so it contributes nothing.
-fn collect_bin_families(card_name: &str, families: &mut HashSet<String>) {
-    let mut cut = 0;
-    while let Some(offset) = card_name[cut..].find('.') {
-        let end = cut + offset;
-        if end > 0 && end + 1 < card_name.len() {
-            families.insert(card_name[..end].to_string());
-        }
-        cut = end + 1;
     }
 }
 

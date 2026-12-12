@@ -14,6 +14,8 @@
 //! - Hierarchical node naming for waveform access
 //! - Proper parameter scoping with precedence resolution
 
+mod bin_families;
+
 use super::expr::{
     behavioral_expression_references_runtime_quantity,
     prepare_behavioral_expression_preserving_parameters_with_abort,
@@ -21,6 +23,7 @@ use super::expr::{
     prepare_behavioral_expression_with_abort, validate_prepared_behavioral_runtime_expression,
 };
 use super::hierarchy_path::HierarchyPath;
+use super::model_bin::bin_family_names;
 use super::param_scope::ParamResolver;
 use super::parser::grouped_source_expression;
 use super::remove_unused::filter_elements_with_abort as filter_removeunused_elements_with_abort;
@@ -40,9 +43,11 @@ use crate::abort_signal::{AbortSignal, NoAbort};
 use crate::config::ExpressionDialect;
 use crate::expr::Derivative;
 use crate::resource::{ResourceKind, ResourceLimitError};
+use bin_families::{BinFamily, BinSize, ExpressionReads, elements_by_family};
 use rspice_core_base::statistical_draws;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 // Add source context only to semantic failures. Cancellation must bypass
 // diagnostics and deferred-expression recovery without polling the signal again.
@@ -114,6 +119,9 @@ pub struct FlattenerConfig {
     pub hierarchy_separator: char,
     /// Collect expanded instance metadata and resolved real parameter scopes
     pub collect_metadata: bool,
+    /// Scope every card of a transistor's bin family to it, not only those
+    /// its size can land in: for a study that moves the flattened sizes.
+    pub every_bin_card: bool,
 }
 
 impl Default for FlattenerConfig {
@@ -123,6 +131,7 @@ impl Default for FlattenerConfig {
             max_elements: crate::resource::ResourceLimits::default().max_flattened_elements,
             hierarchy_separator: '.',
             collect_metadata: false,
+            every_bin_card: false,
         }
     }
 }
@@ -135,6 +144,7 @@ impl FlattenerConfig {
             max_elements: crate::resource::ResourceLimits::default().max_flattened_elements,
             hierarchy_separator: '.',
             collect_metadata: true,
+            every_bin_card: false,
         }
     }
 }
@@ -399,6 +409,18 @@ pub struct Flattener<'a> {
     /// diagnostics never infer provenance from a generated hierarchy suffix
     /// or conflate duplicate names.
     scoped_model_sources: Vec<Option<usize>>,
+    /// Where each name's first card is in `scoped_models`, and every family
+    /// name that reaches one there, in upper case.
+    scoped_model_names: HashMap<String, usize>,
+    scoped_bin_families: HashSet<String>,
+    /// Where each name's first card is in `models`, by its name in upper
+    /// case, and the bin families subcircuits name there. Both are worked
+    /// out once for every instance that asks.
+    deck_model_names: Option<HashMap<String, usize>>,
+    bin_families: HashMap<String, Rc<BinFamily>>,
+    elements_by_family: Option<HashMap<String, usize>>,
+    /// The deck's `.OPTIONS SCALE`, where it changes a size.
+    options_scale: Option<Value>,
     /// Diagnostic-only mode that isolates ordinary hierarchy failures between
     /// sibling instances while still propagating cancellation and resource
     /// limits. Normal circuit flattening always leaves this disabled.
@@ -504,6 +526,12 @@ impl<'a> Flattener<'a> {
             random: RandomState::default(),
             scoped_models: Vec::new(),
             scoped_model_sources: Vec::new(),
+            scoped_model_names: HashMap::new(),
+            scoped_bin_families: HashSet::new(),
+            deck_model_names: None,
+            bin_families: HashMap::new(),
+            elements_by_family: None,
+            options_scale: None,
             diagnostic_best_effort: false,
             scoped_initial_conditions: Vec::new(),
             scoped_node_sets: Vec::new(),
@@ -647,6 +675,10 @@ impl<'a> Flattener<'a> {
         self.options_temperature_celsius = netlist.options.temp;
         self.options_nominal_temperature_celsius = netlist.options.tnom;
         self.options_gmin = netlist.options.gmin;
+        self.options_scale = netlist
+            .options
+            .scale
+            .filter(|scale| scale.is_finite() && *scale > 0.0 && *scale != 1.0);
         self.global_nodes = netlist
             .global_nodes
             .iter()
@@ -660,6 +692,8 @@ impl<'a> Flattener<'a> {
         self.expansion_stack.clear();
         self.scoped_models.clear();
         self.scoped_model_sources.clear();
+        self.scoped_model_names.clear();
+        self.scoped_bin_families.clear();
         self.scoped_initial_conditions.clear();
         self.scoped_node_sets.clear();
         self.startup_directives = netlist.startup_directives.clone();
@@ -2578,11 +2612,16 @@ impl<'a> Flattener<'a> {
                 instance_params,
                 deferred_params,
             } => ElementKind::Mosfet {
-                model: self.resolve_native_scoped_model(
+                model: self.resolve_scoped_model(
                     model,
+                    Some(BinnedInstance {
+                        instance_params,
+                        deferred_params,
+                    }),
                     scope,
                     element_path,
                     model_scope_path,
+                    false,
                     abort,
                 )?,
                 mos_type: *mos_type,
@@ -3600,10 +3639,14 @@ impl<'a> Flattener<'a> {
     }
 
     fn xspice_model_definition(&self, name: &str) -> Option<&ModelDef> {
-        self.scoped_models
-            .iter()
-            .chain(self.models)
-            .find(|model| model.name.eq_ignore_ascii_case(name))
+        self.scoped_model_names
+            .get(&name.to_ascii_uppercase())
+            .map(|&index| &self.scoped_models[index])
+            .or_else(|| {
+                self.models
+                    .iter()
+                    .find(|model| model.name.eq_ignore_ascii_case(name))
+            })
             .or_else(|| {
                 self.library
                     .models()
@@ -4476,6 +4519,7 @@ impl<'a> Flattener<'a> {
     ) -> Result<String, ParseWithAbortError> {
         self.resolve_scoped_model(
             model_name,
+            None,
             scope,
             element_path,
             model_scope_path,
@@ -4494,6 +4538,7 @@ impl<'a> Flattener<'a> {
     ) -> Result<String, ParseWithAbortError> {
         self.resolve_scoped_model(
             model_name,
+            None,
             scope,
             element_path,
             model_scope_path,
@@ -4502,21 +4547,33 @@ impl<'a> Flattener<'a> {
         )
     }
 
+    /// The card, or bin family, `model_name` is in an instance's scope.
+    /// `transistor` is the MOS instance that names it, which a family's cards
+    /// are chosen for.
+    #[allow(clippy::too_many_arguments)]
     fn resolve_scoped_model(
         &mut self,
         model_name: &str,
+        transistor: Option<BinnedInstance<'_>>,
         scope: &ParamContext,
         element_path: &str,
         model_scope_path: &str,
         preserve_unresolved: bool,
         abort: &dyn AbortSignal,
     ) -> Result<String, ParseWithAbortError> {
-        let Some((source_model_index, model_def)) = self
-            .models
-            .iter()
-            .enumerate()
-            .find(|(_, model)| model.name.eq_ignore_ascii_case(model_name))
-            .map(|(index, model)| (Some(index), model))
+        let models = self.models;
+        let deck_model_names = self.deck_model_names.get_or_insert_with(|| {
+            let mut names = HashMap::with_capacity(models.len());
+            for (index, model) in models.iter().enumerate() {
+                names
+                    .entry(model.name.to_ascii_uppercase())
+                    .or_insert(index);
+            }
+            names
+        });
+        let Some((source_model_index, model_def)) = deck_model_names
+            .get(&model_name.to_ascii_uppercase())
+            .map(|&index| (Some(index), &models[index]))
             .or_else(|| {
                 self.library
                     .models()
@@ -4527,6 +4584,7 @@ impl<'a> Flattener<'a> {
         else {
             return self.resolve_scoped_bin_family(
                 model_name,
+                transistor.filter(|_| !preserve_unresolved),
                 scope,
                 element_path,
                 model_scope_path,
@@ -4537,24 +4595,15 @@ impl<'a> Flattener<'a> {
 
         if model_def.expr_params.is_empty() && model_def.real_vector_expr_params.is_empty() {
             // A library card a subcircuit reaches joins the deck as written.
-            if source_model_index.is_none()
-                && !self
-                    .scoped_models
-                    .iter()
-                    .any(|model| model.name.eq_ignore_ascii_case(model_name))
-            {
-                self.scoped_models.push(model_def.clone());
-                self.scoped_model_sources.push(None);
+            if source_model_index.is_none() && !self.has_scoped_model(model_name) {
+                let card = model_def.clone();
+                self.push_scoped_model(card, None);
             }
             return Ok(model_name.to_string());
         }
 
         let scoped_name = scoped_model_name(model_name, model_scope_path);
-        if self
-            .scoped_models
-            .iter()
-            .any(|model| model.name.eq_ignore_ascii_case(&scoped_name))
-        {
+        if self.has_scoped_model(&scoped_name) {
             return Ok(scoped_name);
         }
 
@@ -4567,21 +4616,44 @@ impl<'a> Flattener<'a> {
             preserve_unresolved,
             abort,
         )?;
-        self.scoped_models.push(scoped_model);
-        self.scoped_model_sources.push(source_model_index);
+        self.push_scoped_model(scoped_model, source_model_index);
         Ok(scoped_name)
+    }
+
+    fn has_scoped_model(&self, name: &str) -> bool {
+        self.scoped_model_names
+            .contains_key(&name.to_ascii_uppercase())
+    }
+
+    /// Add `card` to the deck, scoped from the deck's model at `source`, and
+    /// to the names it and the bin families it belongs to are found by.
+    fn push_scoped_model(&mut self, card: ModelDef, source: Option<usize>) {
+        let name = card.name.to_ascii_uppercase();
+        for family in bin_family_names(&name) {
+            if !self.scoped_bin_families.contains(family) {
+                self.scoped_bin_families.insert(family.to_owned());
+            }
+        }
+        self.scoped_model_names
+            .entry(name)
+            .or_insert(self.scoped_models.len());
+        self.scoped_models.push(card);
+        self.scoped_model_sources.push(source);
     }
 
     /// The model a transistor inside a subcircuit names when no card carries
     /// the name itself but the subcircuit holds a bin family of that name,
     /// `<name>.<bin>` cards chosen by the transistor's geometry, as SKY130's
     /// transistors do. When any card of the family reads the instance's
-    /// scope, its parameters or its own statistical draws, every card of it
-    /// is scoped to the instance under one family name, so the engine still
-    /// chooses among them; otherwise the name stands as written.
+    /// scope, its parameters or its own statistical draws, the cards its
+    /// geometry can choose are scoped to the instance under one family name,
+    /// so the engine still chooses among them; otherwise the name stands as
+    /// written.
+    #[allow(clippy::too_many_arguments)]
     fn resolve_scoped_bin_family(
         &mut self,
         model_name: &str,
+        transistor: Option<BinnedInstance<'_>>,
         scope: &ParamContext,
         element_path: &str,
         model_scope_path: &str,
@@ -4595,31 +4667,40 @@ impl<'a> Flattener<'a> {
             return Ok(model_name.to_string());
         }
         let models = self.models;
-        let family = models
-            .iter()
-            .enumerate()
-            .filter(|(_, card)| bin_suffix(&card.name, model_name).is_some())
-            .collect::<Vec<_>>();
-        if family
-            .iter()
-            .all(|(_, card)| card.expr_params.is_empty() && card.real_vector_expr_params.is_empty())
-        {
+        let family = self.bin_family(model_name);
+        if !family.scoped {
             return Ok(model_name.to_string());
         }
         let scoped_family = scoped_model_name(model_name, model_scope_path);
         if self
-            .scoped_models
-            .iter()
-            .any(|card| bin_suffix(&card.name, &scoped_family).is_some())
+            .scoped_bin_families
+            .contains(&scoped_family.to_ascii_uppercase())
         {
             return Ok(scoped_family);
         }
-        for (source_model_index, card) in family {
+        let landing = match transistor {
+            Some(transistor) => self.landing_bin_cards(&family, transistor, scope, abort)?,
+            None => None,
+        };
+        let read_whole = family
+            .choice
+            .as_ref()
+            .is_some_and(|choice| choice.read_whole.get());
+        for (position, &source) in family.cards.iter().enumerate() {
+            let card = &models[source];
             let Some(bin) = bin_suffix(&card.name, model_name) else {
                 continue;
             };
+            let kept = landing.as_ref().is_none_or(|landing| landing[position]);
+            let read = match &family.choice {
+                Some(choice) if !kept && read_whole => choice.draw_unread(position, scope),
+                _ => Some(card),
+            };
+            let Some(read) = read else {
+                continue;
+            };
             let scoped_model = self.scoped_model_card(
-                card,
+                read,
                 &card.name,
                 format!("{scoped_family}.{bin}"),
                 scope,
@@ -4627,10 +4708,71 @@ impl<'a> Flattener<'a> {
                 preserve_unresolved,
                 abort,
             )?;
-            self.scoped_models.push(scoped_model);
-            self.scoped_model_sources.push(Some(source_model_index));
+            if kept {
+                self.push_scoped_model(scoped_model, Some(source));
+            }
+        }
+        if let Some(choice) = &family.choice {
+            choice.read_whole.set(true);
         }
         Ok(scoped_family)
+    }
+
+    /// The bin family `name`, worked out the first time an instance names it.
+    fn bin_family(&mut self, name: &str) -> Rc<BinFamily> {
+        let key = name.to_ascii_uppercase();
+        if let Some(family) = self.bin_families.get(&key) {
+            return Rc::clone(family);
+        }
+        let elements = self
+            .elements_by_family
+            .get_or_insert_with(|| elements_by_family(self.subcircuits.values().copied()));
+        let sole = elements.get(&key) == Some(&1);
+        let family = Rc::new(BinFamily::of(self.models, name, sole));
+        self.bin_families.insert(key, Rc::clone(&family));
+        family
+    }
+
+    /// Which of `family`'s cards `transistor` can run as in `scope`, by their
+    /// order in it; `None` when every card has to be kept for it.
+    fn landing_bin_cards(
+        &self,
+        family: &BinFamily,
+        transistor: BinnedInstance<'_>,
+        scope: &ParamContext,
+        abort: &dyn AbortSignal,
+    ) -> Result<Option<Vec<bool>>, ParseWithAbortError> {
+        let Some(choice) = &family.choice else {
+            return Ok(None);
+        };
+        if self.config.every_bin_card
+            || self.diagnostic_best_effort
+            || self.parameter_direction.is_some()
+        {
+            return Ok(None);
+        }
+        let sizes = transistor
+            .deferred_params
+            .iter()
+            .filter(|(name, _)| BinSize::is_given_by(name))
+            .cloned()
+            .collect::<Vec<_>>();
+        let mut reads = ExpressionReads::default();
+        let settled = sizes
+            .iter()
+            .all(|(_, expression)| reads.add(expression).is_some_and(|draws| !draws.any))
+            && [&reads, choice.reads()]
+                .iter()
+                .all(|reads| scope.reads_plain_numbers(&reads.parameters, &reads.functions));
+        if !settled {
+            return Ok(None);
+        }
+        match self.merge_deferred_params(transistor.instance_params, &sizes, scope, abort) {
+            Ok(given) => Ok(choice.landing(BinSize::of(&given), self.options_scale)),
+            // Refused where the instance's own parameters are resolved.
+            Err(ParseWithAbortError::Parse(_)) => Ok(None),
+            Err(aborted @ ParseWithAbortError::Aborted) => Err(aborted),
+        }
     }
 
     /// `model_def` read in an instance's scope as card `scoped_name`: each
@@ -5822,6 +5964,14 @@ fn split_vector_fields(input: &str) -> Vec<String> {
     }
 
     fields
+}
+
+/// A MOS instance's parameters as its subcircuit writes them, for choosing
+/// its bin.
+#[derive(Clone, Copy)]
+struct BinnedInstance<'e> {
+    instance_params: &'e [(String, Value)],
+    deferred_params: &'e [(String, String)],
 }
 
 /// The bin `card_name` holds of the family `family`, in any case: `3` for

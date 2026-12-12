@@ -125,6 +125,14 @@ impl RandomState {
         2.0 * self.next_uniform() - 1.0
     }
 
+    /// Move the stream past `steps` uniforms no value is made of.
+    pub(crate) fn skip(&self, steps: u64) {
+        self.counter.fetch_add(steps, Ordering::Relaxed);
+    }
+
+    /// How many uniforms [`Self::next_standard_normal`] takes.
+    pub(crate) const UNIFORMS_PER_NORMAL: u64 = 2;
+
     /// Standard normal draw via Box-Muller (two uniforms per draw).
     #[inline]
     pub fn next_standard_normal(&self) -> Value {
@@ -1421,6 +1429,29 @@ impl ParamContext {
     /// Import an already parsed user-defined function.
     pub fn import_function(&mut self, func: FunctionDef) {
         self.functions.insert(func.name.clone(), func);
+    }
+
+    /// Whether an expression that reads `parameters` and calls `functions`,
+    /// all in upper case, is arithmetic on numbers in this scope: no
+    /// parameter it reads keeps an expression of its own, no function is the
+    /// deck's, and nothing follows what the expression reads.
+    pub(crate) fn reads_plain_numbers<'a>(
+        &self,
+        parameters: impl IntoIterator<Item = &'a String>,
+        functions: impl IntoIterator<Item = &'a String>,
+    ) -> bool {
+        let retained = |name: &String| {
+            self.parameter_expressions.contains_key(name)
+                || self.global_expressions.contains_key(name)
+        };
+        self.reach.is_none()
+            && self.parameter_directions.is_none()
+            && self.spectre_statistical_parameters.is_empty()
+            && self.statistical_captures.is_empty()
+            && !(self.has_retained_parameter_expressions() && parameters.into_iter().any(retained))
+            && !functions
+                .into_iter()
+                .any(|name| self.functions.contains_key(name))
     }
 
     /// Check if a user function is defined

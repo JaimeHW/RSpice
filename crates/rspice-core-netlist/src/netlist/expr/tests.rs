@@ -2813,6 +2813,35 @@ fn statistical_dependencies_follow_function_captures_and_formal_scopes() {
     }
 }
 
+/// What says how far an expression moves the stream agrees with the move
+/// evaluating it makes, and says nothing where its parameters decide.
+#[test]
+fn fixed_stream_steps_are_the_steps_evaluating_takes() {
+    for (expression, fixed) in [
+        ("2*w+sqrt(l*w)", true),
+        ("4n*t+sw*agauss(0,1.0,1)*(4n*(s/sqrt(l*w)))", true),
+        ("-gauss(1,0.1)+AGAUSS(0,1,3)**2 && w", true),
+        ("agauss(0,1,0)", false),
+        ("agauss(0,w,1)", false),
+        ("if(w>1,agauss(0,1,1),0)", false),
+        ("sqrt(agauss(5,0.1,1))", false),
+        ("w+unif(1,0.1)", false),
+        ("limit(1,0.1)", false),
+    ] {
+        let mut ctx = ParamContext::new();
+        for name in ["w", "l", "t", "s", "sw"] {
+            ctx.set(name, 2.0);
+        }
+        let steps = super::eval::fixed_stream_steps(&parse_expression(expression).unwrap());
+        assert_eq!(steps.is_some(), fixed, "{expression}");
+        if let Some(steps) = steps {
+            let before = ctx.statistical_draw_count();
+            eval_expression_complex(expression, &ctx).unwrap();
+            assert_eq!(ctx.statistical_draw_count() - before, steps, "{expression}");
+        }
+    }
+}
+
 #[test]
 fn statistical_captures_preserve_binding_versions_complex_semantics_and_draws() {
     let mut ctx = ParamContext::new();

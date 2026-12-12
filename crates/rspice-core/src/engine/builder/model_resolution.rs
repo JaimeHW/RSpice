@@ -5,7 +5,7 @@ use std::rc::Rc;
 use crate::netlist::expr::{
     ModelEvaluationContext, ModelNominalTemperature, set_model_temperature_scalars,
 };
-use crate::netlist::model_bin::bin_bound_equal;
+use crate::netlist::model_bin::{BIN_SIZE_PARAMETERS, bin_bound_equal, bin_family_names};
 // Defined in `netlist`, below the engine, so a reader of a card's bin bounds
 // applies the containment rule without depending on the engine.
 pub use crate::netlist::model_bin::{
@@ -614,8 +614,7 @@ impl ResolveBinGeometry for ModelBinCardGeometry {
         model_def: &crate::netlist::ModelDef,
         temperature_kelvin: f64,
     ) -> Result<Option<Self>, SimulationError> {
-        const BOUNDS: [&str; 6] = ["LMIN", "LMAX", "WMIN", "WMAX", "NFINMIN", "NFINMAX"];
-        if !BOUNDS
+        if !Self::BOUNDS
             .iter()
             .any(|name| model_parameter_is_declared(model_def, name))
         {
@@ -643,20 +642,7 @@ impl ResolveBinGeometry for ModelBinCardGeometry {
             }
             Ok(Some(value))
         };
-        let geometry = Self {
-            length: ModelBinAxisRange {
-                min: bound("LMIN")?,
-                max: bound("LMAX")?,
-            },
-            width: ModelBinAxisRange {
-                min: bound("WMIN")?,
-                max: bound("WMAX")?,
-            },
-            nfin: ModelBinAxisRange {
-                min: bound("NFINMIN")?,
-                max: bound("NFINMAX")?,
-            },
-        };
+        let geometry = Self::read(bound)?;
         validate_model_bin_range(model_def, "L", geometry.length)?;
         validate_model_bin_range(model_def, "W", geometry.width)?;
         validate_model_bin_range(model_def, "NFIN", geometry.nfin)?;
@@ -681,7 +667,7 @@ struct ModelBinIndex {
     exact: OnceCell<HashMap<String, usize>>,
     /// The cards each family name reaches, every card named `<family>.` and
     /// more, in declaration order, by the family name in ASCII upper case.
-    families: RefCell<HashMap<String, Rc<[usize]>>>,
+    families: OnceCell<HashMap<String, Vec<usize>>>,
     /// The cards' bin bounds at each temperature they have been read at, by
     /// the temperature's bits.
     bounds: RefCell<Vec<(u64, KeptBinBounds)>>,
@@ -747,7 +733,7 @@ impl BinBounds<'_, '_> {
 impl<'a> ModelResolution<'a> {
     /// The declaration order of the first card named `name`, in any case:
     /// the card [`find_model_def`] finds.
-    fn exact_card(&self, name: &str) -> Option<usize> {
+    pub(super) fn exact_card(&self, name: &str) -> Option<usize> {
         self.bins
             .exact
             .get_or_init(|| {
@@ -765,28 +751,30 @@ impl<'a> ModelResolution<'a> {
 
     /// The declaration order of every card the family name `family` reaches:
     /// each card named `<family>.` and more, in any case.
-    fn bin_family_cards(&self, family: &str) -> Rc<[usize]> {
-        let key = family.to_ascii_uppercase();
-        if let Some(cards) = self.bins.families.borrow().get(&key) {
-            return Rc::clone(cards);
-        }
-        let prefix = format!("{key}.");
-        let cards: Rc<[usize]> = self
-            .netlist
-            .models
-            .iter()
-            .enumerate()
-            .filter(|(_, model)| {
-                model.name.len() > prefix.len()
-                    && model.name.as_bytes()[..prefix.len()].eq_ignore_ascii_case(prefix.as_bytes())
-            })
-            .map(|(declaration_order, _)| declaration_order)
-            .collect();
+    ///
+    /// Worked out for every family at once: each transistor of a process kit
+    /// names a family of its own, so reading every card's name for each would
+    /// take a time that grows with the square of their number.
+    pub(super) fn bin_family_cards(&self, family: &str) -> &[usize] {
         self.bins
             .families
-            .borrow_mut()
-            .insert(key, Rc::clone(&cards));
-        cards
+            .get_or_init(|| {
+                let mut families: HashMap<String, Vec<usize>> = HashMap::new();
+                for (declaration_order, model) in self.netlist.models.iter().enumerate() {
+                    let name = model.name.to_ascii_uppercase();
+                    for family in bin_family_names(&name) {
+                        match families.get_mut(family) {
+                            Some(cards) => cards.push(declaration_order),
+                            None => {
+                                families.insert(family.to_owned(), vec![declaration_order]);
+                            }
+                        }
+                    }
+                }
+                families
+            })
+            .get(&family.to_ascii_uppercase())
+            .map_or(&[], Vec::as_slice)
     }
 
     /// The bin bounds of this resolution's cards at `temperature_kelvin`.
@@ -816,11 +804,9 @@ impl<'a> ModelResolution<'a> {
 
 /// An instance's size on the bin axes: its L, W and NFIN as it gives them.
 fn instance_bin_size(instance_params: &[(String, f64)]) -> (Option<f64>, Option<f64>, Option<f64>) {
-    (
-        instance_param(instance_params, &["L", "LENGTH"]),
-        instance_param(instance_params, &["W", "WIDTH"]),
-        instance_param(instance_params, &["NFIN"]),
-    )
+    let [length, width, fins] =
+        BIN_SIZE_PARAMETERS.map(|names| instance_param(instance_params, names));
+    (length, width, fins)
 }
 
 fn model_parameter_is_declared(model_def: &crate::netlist::ModelDef, name: &str) -> bool {
@@ -1006,7 +992,7 @@ pub(super) fn resolve_binned_model_def<'a>(
     // The instance's size, read once a card of the family turns out to bin.
     let mut size = None;
     let mut matches = Vec::new();
-    for &declaration_order in netlist.bin_family_cards(model_name).iter() {
+    for &declaration_order in netlist.bin_family_cards(model_name) {
         let Some(geometry) = bounds.get(declaration_order)? else {
             continue;
         };
@@ -1073,7 +1059,7 @@ pub(super) fn model_bin_coverage_gap(
     let (length, width, nfin) = instance_bin_size(instance_params);
     let bounds = netlist.bin_bounds(temperature_kelvin);
     let mut nearest: Option<(f64, ModelBinCardInspection)> = None;
-    for &declaration_order in netlist.bin_family_cards(model_name).iter() {
+    for &declaration_order in netlist.bin_family_cards(model_name) {
         let model_def = &netlist.models[declaration_order];
         let Some(geometry) = bounds.get(declaration_order)? else {
             continue;

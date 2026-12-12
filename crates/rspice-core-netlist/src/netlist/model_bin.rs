@@ -113,7 +113,53 @@ pub struct ModelBinDecisions {
     pub gaps: Vec<ModelBinCoverageGap>,
 }
 
+/// Every family name a MOS instance may reach the card `card_name` by:
+/// `nch.1.2` is a bin of `nch` and of `nch.1`. A trailing dot names no bin,
+/// so it contributes nothing.
+pub fn bin_family_names(card_name: &str) -> impl Iterator<Item = &str> {
+    card_name
+        .match_indices('.')
+        .map(|(dot, _)| dot)
+        .filter(move |dot| *dot > 0 && dot + 1 < card_name.len())
+        .map(move |dot| &card_name[..dot])
+}
+
+/// The names a MOS instance gives its length, its width and its fin count by,
+/// the axes a card's bounds are on.
+pub const BIN_SIZE_PARAMETERS: [&[&str]; 3] = [&["L", "LENGTH"], &["W", "WIDTH"], &["NFIN"]];
+
 impl ModelBinCardGeometry {
+    /// The parameters a card bounds its geometry with.
+    pub const BOUNDS: [&str; 6] = ["LMIN", "LMAX", "WMIN", "WMAX", "NFINMIN", "NFINMAX"];
+
+    /// The bounds `bound` reads by name, each `None` where the card gives
+    /// none.
+    pub fn read<E>(mut bound: impl FnMut(&str) -> Result<Option<f64>, E>) -> Result<Self, E> {
+        let [lmin, lmax, wmin, wmax, nfinmin, nfinmax] = Self::BOUNDS;
+        Ok(Self {
+            length: ModelBinAxisRange {
+                min: bound(lmin)?,
+                max: bound(lmax)?,
+            },
+            width: ModelBinAxisRange {
+                min: bound(wmin)?,
+                max: bound(wmax)?,
+            },
+            nfin: ModelBinAxisRange {
+                min: bound(nfinmin)?,
+                max: bound(nfinmax)?,
+            },
+        })
+    }
+
+    /// Whether the card bounds any axis, which is what makes it a bin.
+    #[must_use]
+    pub fn is_bounded(self) -> bool {
+        [self.length, self.width, self.nfin]
+            .iter()
+            .any(|axis| axis.min.is_some() || axis.max.is_some())
+    }
+
     /// Whether an instance of this geometry selects this card, by the test
     /// circuit construction applies: every bounded axis inclusive at both
     /// ends within the bin tolerance, and an instance that omits a dimension

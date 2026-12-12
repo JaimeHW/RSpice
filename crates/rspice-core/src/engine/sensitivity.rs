@@ -1245,6 +1245,8 @@ impl Engine {
             crate::netlist::FlattenerConfig {
                 max_depth: self.config.resource_limits.max_hierarchy_depth,
                 max_elements: self.config.resource_limits.max_flattened_elements,
+                // A moved length or width can land in another bin.
+                every_bin_card: true,
                 ..crate::netlist::FlattenerConfig::default()
             },
             abort,

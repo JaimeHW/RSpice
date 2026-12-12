@@ -87,13 +87,13 @@ pub use context::{
 #[doc(hidden)]
 pub use context::{ParameterReach, ParameterReachSite, ReachedSourceSpec};
 pub use error::ExprError;
-pub(crate) use eval::PreparedProgress;
 #[doc(hidden)]
 pub use eval::{
     ExpressionEvaluationError, PreparedExpression, evaluate_complex_raw,
     evaluate_complex_with_functions_and_abort, normalize_xyce_expression_component,
     normalize_xyce_expression_result,
 };
+pub(crate) use eval::{PreparedProgress, draws_random_sample, fixed_stream_steps};
 pub use eval::{evaluate, evaluate_complex};
 pub(crate) use model::evaluate_instance_expression;
 #[doc(hidden)]

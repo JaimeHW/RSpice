@@ -1971,7 +1971,7 @@ fn is_undeclared_safety_rating(target: GeneratedTarget, name: &str) -> bool {
 }
 
 fn is_model_binning_metadata(name: &str) -> bool {
-    ["LMIN", "LMAX", "WMIN", "WMAX", "NFINMIN", "NFINMAX"]
+    ModelBinCardGeometry::BOUNDS
         .iter()
         .any(|metadata| name.eq_ignore_ascii_case(metadata))
 }

@@ -37,13 +37,14 @@ pub(super) fn scale_instance_geometry(
     else {
         return;
     };
+    let cards = ModelResolution::new(netlist, &NoAbort);
     for element in elements {
         match &mut element.kind {
             ElementKind::Mosfet {
                 model,
                 instance_params,
                 ..
-            } if mos_card_takes_scale(netlist, model, dialect) => {
+            } if mos_card_takes_scale(&cards, model, dialect) => {
                 scale_named(instance_params, MOS_LENGTHS, scale);
                 scale_named(instance_params, MOS_AREAS, scale * scale);
             }
@@ -75,15 +76,11 @@ fn scale_named(params: &mut [(String, f64)], names: &[&str], factor: f64) {
 ///
 /// Every bin of a binned family shares one LEVEL, so the first bin answers
 /// for the family before the scaled geometry picks the bin.
-fn mos_card_takes_scale(netlist: &Netlist, model: &str, dialect: SpiceDialect) -> bool {
-    let prefix_len = model.len() + 1;
-    let card = find_model_def(netlist, model).or_else(|| {
-        netlist.models.iter().find(|card| {
-            card.name.len() > prefix_len
-                && card.name.as_bytes()[model.len()] == b'.'
-                && card.name[..model.len()].eq_ignore_ascii_case(model)
-        })
-    });
+fn mos_card_takes_scale(cards: &ModelResolution<'_>, model: &str, dialect: SpiceDialect) -> bool {
+    let card = cards
+        .exact_card(model)
+        .or_else(|| cards.bin_family_cards(model).first().copied())
+        .map(|declaration_order| &cards.models[declaration_order]);
     let (model_type, params, expr_params, string_params) = match card {
         Some(card) => (
             card.model_type.as_str(),
