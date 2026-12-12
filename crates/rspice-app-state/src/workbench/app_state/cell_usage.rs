@@ -120,6 +120,8 @@ pub struct CellInstanceUse {
 /// library writes for it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OlderKeptPlacement {
+    /// The functional part, by the subcircuit its library writes.
+    pub subcircuit: String,
     /// The schematic the placement is drawn in.
     pub schematic: CellViewRef,
     /// The placement's name in that schematic, `X3`.
@@ -261,25 +263,43 @@ impl Model {
         }
     }
 
-    /// Every placement of the functional part `subcircuit` that keeps older
-    /// text than this build's library writes for it, by schematic and then by
-    /// instance name.
-    pub fn placements_keeping_older_text(&self, subcircuit: &str) -> Vec<OlderKeptPlacement> {
-        self.cell_instances("rspice", subcircuit, Some("functional"))
-            .into_iter()
-            .filter_map(|usage| {
-                let component = self.component_drawn_in(&usage.schematic, usage.component_id)?;
-                let kept = rspice_design::schematic::functional_catalog::older_kept_text(
-                    component.library_cell.as_ref()?,
-                )?
-                .clone();
+    /// Every placement of a functional part that keeps older text than this
+    /// build's library writes for it, by schematic and then by instance
+    /// name, from one walk of the project's drawings.
+    pub fn placements_keeping_older_text(&self) -> Vec<OlderKeptPlacement> {
+        let content = &self.workspace.content;
+        let live = live_drawing(content);
+        let mut older = Vec::new();
+        let mut read = |document: &SchematicDocument, schematic: &CellViewRef| {
+            older.extend(document.components.iter().filter_map(|component| {
+                let binding = component.library_cell.as_ref()?;
+                let kept = rspice_design::schematic::functional_catalog::older_kept_text(binding)?;
                 Some(OlderKeptPlacement {
-                    schematic: usage.schematic,
-                    instance: usage.instance,
-                    kept,
+                    subcircuit: binding.builtin_functional.as_ref()?.subcircuit.clone(),
+                    schematic: schematic.clone(),
+                    instance: component.name.clone(),
+                    kept: kept.clone(),
                 })
-            })
-            .collect()
+            }));
+        };
+        if let Some(reference) = live {
+            read(self.schematic.as_ref(), reference);
+        }
+        for (key, schematic) in &content.schematic_buffers {
+            if live.is_some_and(|live| live.key().eq_ignore_ascii_case(key)) {
+                continue;
+            }
+            if let Some(reference) = CellViewRef::from_key(key) {
+                read(schematic.as_ref(), &reference);
+            }
+        }
+        older.sort_by_key(|placement| {
+            (
+                placement.schematic.key().to_ascii_lowercase(),
+                placement.instance.to_ascii_lowercase(),
+            )
+        });
+        older
     }
 
     /// Give every placement of the functional part `subcircuit` that keeps

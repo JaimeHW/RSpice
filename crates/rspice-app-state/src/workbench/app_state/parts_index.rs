@@ -382,9 +382,19 @@ impl PartRow {
 pub struct PartsIndexMemo {
     /// The index, by the key of what it was built from.
     index: std::cell::RefCell<Option<(u64, std::sync::Arc<Catalog>)>>,
-    /// The key of the functional text the placements keep, by the stamps of
-    /// the drawings it was read from.
-    kept: std::cell::Cell<Option<(u64, u64)>>,
+    /// The placements keeping older functional text, as last read.
+    older: std::cell::RefCell<Option<OlderText>>,
+}
+
+/// The placements keeping older functional text, in every drawing of the
+/// project.
+#[derive(Clone)]
+struct OlderText {
+    /// The stamps of the drawings they were read from.
+    drawings: u64,
+    /// A key that moves only when they do.
+    key: u64,
+    placements: std::sync::Arc<[OlderKeptPlacement]>,
 }
 
 impl Clone for PartsIndexMemo {
@@ -422,7 +432,7 @@ pub fn revision(model: &Model) -> u64 {
         model.sections_read(library).hash(&mut hasher);
     }
     model.workspace.content.project.path.hash(&mut hasher);
-    older_text_key(model).hash(&mut hasher);
+    older_text(model).key.hash(&mut hasher);
     let components = &model.schematic.document().components;
     components.len().hash(&mut hasher);
     for component in components {
@@ -439,41 +449,40 @@ pub fn revision(model: &Model) -> u64 {
     hasher.finish()
 }
 
-/// A key that moves when the placements keeping older functional text do,
-/// in any drawing of the project. The drawings are read again only when one
-/// of them changes, and an edit that leaves the kept text alone gives the
-/// same key, so it builds no index again.
-fn older_text_key(model: &Model) -> u64 {
+/// The placements keeping older functional text. The drawings are walked
+/// again only when one of them changes, and an edit that leaves the kept
+/// text alone gives the same key, so it builds no index again.
+fn older_text(model: &Model) -> OlderText {
     use std::hash::{Hash, Hasher};
     let mut drawings = std::collections::hash_map::DefaultHasher::new();
-    model
-        .schematic
-        .editor_ref()
-        .design
-        .content_stamp()
-        .hash(&mut drawings);
+    model.workspace.content.active_view.hash(&mut drawings);
+    model.schematic.content_stamp().hash(&mut drawings);
     for (key, drawing) in &model.workspace.content.schematic_buffers {
         key.hash(&mut drawings);
         drawing.content_stamp().hash(&mut drawings);
     }
     let drawings = drawings.finish();
-    if let Some((read, key)) = model.parts_index_memo.kept.get()
-        && read == drawings
+    if let Some(read) = &*model.parts_index_memo.older.borrow()
+        && read.drawings == drawings
     {
-        return key;
+        return read.clone();
     }
-    let mut kept = std::collections::hash_map::DefaultHasher::new();
-    for part in crate::state::functional_parts() {
-        for placement in model.placements_keeping_older_text(part.subcircuit) {
-            placement.schematic.key().hash(&mut kept);
-            placement.instance.hash(&mut kept);
-            placement.kept.version.hash(&mut kept);
-            placement.kept.text.hash(&mut kept);
-        }
+    let placements = model.placements_keeping_older_text();
+    let mut key = std::collections::hash_map::DefaultHasher::new();
+    for placement in &placements {
+        placement.subcircuit.hash(&mut key);
+        placement.schematic.key().hash(&mut key);
+        placement.instance.hash(&mut key);
+        placement.kept.version.hash(&mut key);
+        placement.kept.text.hash(&mut key);
     }
-    let key = kept.finish();
-    model.parts_index_memo.kept.set(Some((drawings, key)));
-    key
+    let read = OlderText {
+        drawings,
+        key: key.finish(),
+        placements: placements.into(),
+    };
+    *model.parts_index_memo.older.borrow_mut() = Some(read.clone());
+    read
 }
 
 /// Build the catalog from the project.
@@ -722,6 +731,7 @@ fn functional_parts(
     first_source: &BTreeMap<String, String>,
     definitions: &mut BTreeMap<String, Vec<String>>,
 ) -> Vec<PartRow> {
+    let older = older_text(model).placements;
     rspice_core::netlist::functional_library()
         .iter()
         .filter_map(|part| {
@@ -776,7 +786,11 @@ fn functional_parts(
                 used_by,
                 ratings: Vec::new(),
                 functional: Some(descriptor),
-                older: model.placements_keeping_older_text(&part.name),
+                older: older
+                    .iter()
+                    .filter(|placement| placement.subcircuit.eq_ignore_ascii_case(&part.name))
+                    .cloned()
+                    .collect(),
             })
         })
         .collect()
