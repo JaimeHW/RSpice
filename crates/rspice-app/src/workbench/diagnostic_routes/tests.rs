@@ -853,7 +853,8 @@ fn zeners_on_two_sheets(
 
 /// A kind of part that needs a model is one finding, however many parts it
 /// counts, with Show first and Select all where other findings offer
-/// Follow. Show first brings forward the sheet of the first part in
+/// Follow, then the two ways to give it one: a model the project has, or
+/// the file that defines it. Show first brings forward the sheet of the first part in
 /// designator order and selects it; Select all selects every part of the
 /// kind on that sheet, frames them, and says how many more stand on other
 /// sheets. The parts are found again when it is followed, so one given a
@@ -896,10 +897,22 @@ fn a_missing_model_finding_shows_the_first_part_or_selects_every_part_of_its_kin
             .map(|verb| verb.label.as_str())
             .collect::<Vec<_>>()
     };
-    assert_eq!(labels(0), ["Show first", "Select all"]);
+    assert_eq!(
+        labels(0),
+        [
+            "Show first",
+            "Select all",
+            "Choose model\u{2026}",
+            "Add model file\u{2026}"
+        ]
+    );
     assert_eq!(
         labels(1),
-        ["Show first"],
+        [
+            "Show first",
+            "Choose model\u{2026}",
+            "Add model file\u{2026}"
+        ],
         "one part has nothing to select all of"
     );
     assert_eq!(
