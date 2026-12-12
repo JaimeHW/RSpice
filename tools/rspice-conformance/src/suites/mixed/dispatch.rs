@@ -1024,7 +1024,6 @@ fn result_name(result: &SimulationResult) -> &'static str {
         SimulationResult::MonteCarlo { .. } => "monte carlo",
         SimulationResult::Parametric { .. } => "parametric",
         SimulationResult::HarmonicBalance { .. } => "harmonic balance",
-        SimulationResult::Pstb { .. } => "pstb",
         _ => "unclassified",
     }
 }
