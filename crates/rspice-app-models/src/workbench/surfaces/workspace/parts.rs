@@ -198,7 +198,7 @@ fn bar(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog, count: us
                 &[BarAction::Add, BarAction::New],
                 |ui, action, place: ActionPlace| {
                     let label = match action {
-                        BarAction::Add => "Add model files\u{2026}",
+                        BarAction::Add => "Add model file\u{2026}",
                         BarAction::New => "New model\u{2026}",
                     };
                     if bar_button(ui, place, label, None).clicked() {

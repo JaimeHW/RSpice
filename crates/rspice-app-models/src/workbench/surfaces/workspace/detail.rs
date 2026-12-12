@@ -796,7 +796,7 @@ fn no_model_files(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog
                  vendor's or a foundry's model files to use their parts; they are read \
                  before RSpice's own.",
                 |ui| {
-                    add = Button::new("Add model files\u{2026}")
+                    add = Button::new("Add model file\u{2026}")
                         .accent()
                         .show(ui)
                         .clicked();

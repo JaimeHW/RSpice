@@ -91,8 +91,8 @@ fn kit_added() -> Replay {
         folder.join("sm141064.ngspice"),
         folder.join("design.ngspice"),
     ]));
-    press(&mut replay, "Add model files\u{2026}", |control| {
-        control.role == Role::Button && control.label == "Add model files\u{2026}"
+    press(&mut replay, "Add model file\u{2026}", |control| {
+        control.role == Role::Button && control.label == "Add model file\u{2026}"
     });
     let started = Instant::now();
     while !replay.app.state.models.model_files.is_read() {

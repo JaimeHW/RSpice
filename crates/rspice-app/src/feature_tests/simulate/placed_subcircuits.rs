@@ -160,8 +160,8 @@ fn an_op_amp_placed_from_the_models_page_follows_its_input() {
     let add = e
         .step(Vec::new())
         .iter()
-        .find(|control| control.role == Role::Button && control.label == "Add model files\u{2026}")
-        .expect("Add model files is on the bar")
+        .find(|control| control.role == Role::Button && control.label == "Add model file\u{2026}")
+        .expect("Add model file is on the bar")
         .center;
     e.replay.press_at(add);
     let started = Instant::now();
