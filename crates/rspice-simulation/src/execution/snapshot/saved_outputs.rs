@@ -3,37 +3,40 @@
 
 use super::*;
 
+/// One deck of a run, and the saved outputs of every task that executes it.
+struct BoundDeck<'a> {
+    /// `None` for the deck the run was prepared from, parsed already.
+    text: Option<&'a str>,
+    outputs: Vec<&'a mut [PreparedSavedOutput]>,
+}
+
 /// Bind each task's saved outputs to the deck it executes.
 ///
 /// A Run Set repeats a few decks many times: every analysis at a point runs
 /// its point's deck, and points that differ only in temperature or supply
-/// share one. Each distinct deck is parsed once, however many tasks run it;
-/// on a PDK whose model cards make a parse cost seconds, parsing it again for
-/// every task was most of what preparing the run cost.
+/// share one. Each distinct deck is parsed once, however many tasks run it,
+/// and several at once, under `limits`, the limits the run executes under;
+/// on a PDK whose model cards make a parse cost most of a second, the parses
+/// are most of what preparing the run costs. A parsed deck is let go as soon
+/// as its tasks are bound.
 ///
 /// It is still the stage that costs most, so it is the one that reports: a
-/// point counts as prepared once the first task at it is bound, which is when
-/// its deck has been parsed, under `limits`, the limits the run executes
-/// under. `abort` is honoured before each task.
+/// point counts as prepared once a deck of its tasks is bound, or from the
+/// start when none of them saves an output. `task_bytes` is what one task of
+/// the run needs, and `abort` is honoured before each deck.
 pub(super) fn bind_decks(
     tasks: &mut [PreparedTask],
     parsed_netlist: &rspice_core::Netlist,
     limits: rspice_core::ResourceLimits,
+    task_bytes: u64,
     abort: &dyn rspice_core::abort_signal::AbortSignal,
     progress: &dyn Fn(PreparationProgress),
 ) -> Result<(), PreparationError> {
-    let total = {
-        let mut points = Vec::new();
-        for point in tasks.iter().filter_map(|task| task.pvt_point.as_ref()) {
-            if !points.contains(&point) {
-                points.push(point);
-            }
-        }
-        points.len()
-    };
-    progress(PreparationProgress { prepared: 0, total });
-    let mut prepared = Vec::with_capacity(total);
-    let mut parsed_overrides: HashMap<&str, rspice_core::Netlist> = HashMap::new();
+    let mut points = Vec::new();
+    let mut decks: Vec<BoundDeck<'_>> = Vec::new();
+    // The points whose tasks execute each deck.
+    let mut deck_points: Vec<Vec<usize>> = Vec::new();
+    let mut deck_of_text = HashMap::new();
     for task in tasks {
         let PreparedTask {
             saved_output_contracts,
@@ -41,34 +44,89 @@ pub(super) fn bind_decks(
             pvt_point,
             ..
         } = task;
-        let executable_netlist_override: &Option<String> = executable_netlist_override;
-        let pvt_point: &Option<_> = pvt_point;
-        if !saved_output_contracts.is_empty() {
-            PreparationError::check_abort(abort)?;
-            let source = match executable_netlist_override.as_deref() {
-                Some(text) => match parsed_overrides.entry(text) {
-                    std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
-                    std::collections::hash_map::Entry::Vacant(entry) => entry.insert(
-                        crate::netlist_preparation::parse_under(text, limits).map_err(|error| {
-                            PreparationError::new(PreparationStage::Netlist, error.to_string())
-                        })?,
-                    ),
-                },
-                None => parsed_netlist,
-            };
-            PreparedSavedOutput::bind_deck(saved_output_contracts, source)
-                .map_err(|error| PreparationError::new(PreparationStage::AnalysisPlan, error))?;
+        let point = pvt_point.as_ref().map(|point| {
+            points
+                .iter()
+                .position(|known| *known == point)
+                .unwrap_or_else(|| {
+                    points.push(point);
+                    points.len() - 1
+                })
+        });
+        if saved_output_contracts.is_empty() {
+            continue;
         }
-        if let Some(point) = pvt_point
-            && !prepared.contains(&point)
-        {
-            prepared.push(point);
+        let text = executable_netlist_override.as_deref();
+        let deck = *deck_of_text.entry(text).or_insert_with(|| {
+            decks.push(BoundDeck {
+                text,
+                outputs: Vec::new(),
+            });
+            deck_points.push(Vec::new());
+            decks.len() - 1
+        });
+        decks[deck].outputs.push(saved_output_contracts);
+        deck_points[deck].extend(point);
+    }
+
+    let total = points.len();
+    let mut prepared = vec![true; total];
+    for &point in deck_points.iter().flatten() {
+        prepared[point] = false;
+    }
+    let mut count = 0;
+    progress(PreparationProgress {
+        prepared: count,
+        total,
+    });
+    let mut report = |newly: usize| {
+        for _ in 0..newly {
+            count += 1;
             progress(PreparationProgress {
-                prepared: prepared.len(),
+                prepared: count,
                 total,
             });
         }
-    }
+    };
+    report(prepared.iter().filter(|ready| **ready).count());
+
+    let longest = decks
+        .iter()
+        .filter_map(|deck| deck.text)
+        .max_by_key(|text| text.len());
+    let at_once = longest.map_or(1, |text| {
+        super::super::run_memory::decks_at_once(task_bytes, text, limits)
+    });
+    super::each_deck::each_deck(
+        decks,
+        at_once,
+        abort,
+        |deck| {
+            PreparationError::check_abort(abort)?;
+            let parsed;
+            let source = match deck.text {
+                Some(text) => {
+                    parsed =
+                        crate::netlist_preparation::parse_under(text, limits).map_err(|error| {
+                            PreparationError::new(PreparationStage::Netlist, error.to_string())
+                        })?;
+                    &parsed
+                }
+                None => parsed_netlist,
+            };
+            deck.outputs.into_iter().try_for_each(|outputs| {
+                PreparedSavedOutput::bind_deck(outputs, source)
+                    .map_err(|error| PreparationError::new(PreparationStage::AnalysisPlan, error))
+            })
+        },
+        |deck| {
+            let newly = deck_points[deck]
+                .iter()
+                .filter(|point| !std::mem::replace(&mut prepared[**point], true))
+                .count();
+            report(newly);
+        },
+    )?;
     Ok(())
 }
 

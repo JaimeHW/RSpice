@@ -9,13 +9,13 @@
 //! circuit — or the build's own error — says what the engine will refuse.
 //! Nothing is solved.
 
-use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 
 use rspice_core::circuit::{ConverterInsertion, DcBranchVoltageLoop};
 use rspice_core::engine::{ModelBinCoverageGap, MultiToneSources};
 use rspice_simulation_contract::config::OpNodeInitialization;
 
+use super::each_deck::each_deck;
 use super::*;
 
 /// One refusal the engine makes about a dispatched deck.
@@ -158,14 +158,24 @@ enum DeckVerdict {
     Refused(Vec<EngineRefusalKind>),
 }
 
+/// The pass over a run's decks was stopped.
+struct Stopped;
+
 /// What makes two dispatched decks one build: the source, and the
 /// temperature it is built at ([`RunTemperature::key`]).
 type DeckKey<'a> = (&'a str, (u8, u64));
 
 /// The deck a task dispatches, and the temperature the runner applies to it.
+#[derive(Clone, Copy)]
 struct DispatchedDeck<'a> {
     source: &'a str,
     temperature: RunTemperature,
+}
+
+impl<'a> DispatchedDeck<'a> {
+    fn key(self) -> DeckKey<'a> {
+        (self.source, self.temperature.key())
+    }
 }
 
 impl PreparedRunSnapshot {
@@ -212,51 +222,80 @@ impl PreparedRunSnapshot {
             })
             .map(|task| (task, self.dispatched_deck(task)))
             .collect();
-        let total = dispatched
+        // Each distinct deck once, in dispatch order, with the Verilog-A its
+        // first task's runner installs.
+        let mut known = HashSet::new();
+        let decks: Vec<(
+            DispatchedDeck<'_>,
+            &crate::veriloga::PreparedVerilogARuntimeSet,
+        )> = dispatched
             .iter()
-            .map(|(_, deck)| (deck.source, deck.temperature.key()))
-            .collect::<HashSet<_>>()
-            .len();
+            .filter(|(_, deck)| known.insert(deck.key()))
+            .map(|(task, deck)| {
+                let runtimes = task
+                    .veriloga_runtimes
+                    .as_ref()
+                    .unwrap_or(&self.project_veriloga_runtimes);
+                (*deck, runtimes)
+            })
+            .collect();
+        let total = decks.len();
         let mut built = 0;
         progress(DeckBuildProgress { built, total });
+        let longest = decks
+            .iter()
+            .map(|(deck, _)| deck.source)
+            .max_by_key(|source| source.len())
+            .unwrap_or_default();
+        let at_once = crate::execution::run_memory::decks_at_once(
+            self.task_memory_bytes,
+            longest,
+            self.execution_limits,
+        );
 
         let mut verdicts: HashMap<DeckKey<'_>, Option<DeckVerdict>> = HashMap::new();
         // The data files the run's code models read, registered as its runner
         // registers them, for every build.
         let data_files = self.data_files.hold(self.execution_limits);
-        // The Verilog-A the deck being built names, installed as its task's
-        // runner installs it, and held while it builds.
-        let mut installed = None;
-        for (task, deck) in dispatched {
-            if abort.is_aborted() {
-                return EngineCheck::default();
-            }
-            let key = (deck.source, deck.temperature.key());
-            if let Entry::Vacant(unbuilt) = verdicts.entry(key) {
-                let runtimes = task
-                    .veriloga_runtimes
-                    .as_ref()
-                    .unwrap_or(&self.project_veriloga_runtimes);
-                let verdict = match (&data_files, hold_for_build(&mut installed, runtimes)) {
-                    (Ok(_), Ok(())) => self.build_verdict(deck.source, deck.temperature, abort),
-                    (Err(error), _) => Some(DeckVerdict::Refused(vec![EngineRefusalKind::Build {
-                        message: format!(
-                            "Could not install the code-model data files kept with the run: {error}"
-                        ),
-                        instance: None,
-                    }])),
-                    (_, Err(error)) => Some(DeckVerdict::Refused(vec![EngineRefusalKind::Build {
-                        message: format!(
-                            "Could not install prepared project Verilog-A runtimes: {error}"
-                        ),
+        // The decks naming the same Verilog-A are built together, with that
+        // installed as their tasks' runners install it and held while they
+        // build, so the pass holds one deck's sources at a time.
+        for alike in decks.chunk_by(|(_, one), (_, next)| one == next) {
+            let runtimes = alike[0].1.install();
+            let installed = match (&data_files, &runtimes) {
+                (Ok(_), Ok(_)) => Ok(()),
+                (Err(error), _) => Err(format!(
+                    "Could not install the code-model data files kept with the run: {error}"
+                )),
+                (_, Err(error)) => Err(format!(
+                    "Could not install prepared project Verilog-A runtimes: {error}"
+                )),
+            };
+            let verdict = |deck: DispatchedDeck<'_>| {
+                let verdict = match &installed {
+                    Ok(()) => self.build_verdict(deck.source, deck.temperature, abort),
+                    Err(message) => Some(DeckVerdict::Refused(vec![EngineRefusalKind::Build {
+                        message: message.clone(),
                         instance: None,
                     }])),
                 };
-                unbuilt.insert(verdict);
+                if abort.is_aborted() {
+                    return Err(Stopped);
+                }
+                Ok(verdict)
+            };
+            let sources = alike.iter().map(|(deck, _)| *deck).collect();
+            let Ok(given) = each_deck(sources, at_once, abort, verdict, |_| {
                 built += 1;
                 progress(DeckBuildProgress { built, total });
-            }
-            let Some(verdict) = &verdicts[&key] else {
+            }) else {
+                return EngineCheck::default();
+            };
+            verdicts.extend(alike.iter().map(|(deck, _)| deck.key()).zip(given));
+        }
+
+        for (task, deck) in dispatched {
+            let Some(verdict) = &verdicts[&deck.key()] else {
                 continue;
             };
             let refused = refused_task(task);
@@ -507,27 +546,6 @@ fn checks_dc_bias_before_solving(task: &PreparedTask) -> bool {
         } => *node_initialization != OpNodeInitialization::ForceIcValues,
         _ => false,
     }
-}
-
-/// Install `runtimes` for the next build, unless they are the sources already
-/// installed and held. The previous deck's are released first, so the pass
-/// holds one deck's sources at a time.
-fn hold_for_build<'a>(
-    installed: &mut Option<(
-        &'a crate::veriloga::PreparedVerilogARuntimeSet,
-        rspice_core::HeldVerilogASources,
-    )>,
-    runtimes: &'a crate::veriloga::PreparedVerilogARuntimeSet,
-) -> Result<(), String> {
-    if installed
-        .as_ref()
-        .is_some_and(|(current, _)| *current == runtimes)
-    {
-        return Ok(());
-    }
-    *installed = None;
-    *installed = Some((runtimes, runtimes.install()?));
-    Ok(())
 }
 
 fn refused_task(task: &PreparedTask) -> RefusedTask {

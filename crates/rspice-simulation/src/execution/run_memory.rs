@@ -473,6 +473,26 @@ pub const fn task_peak_bytes(devices: usize) -> u64 {
     (devices as u64).saturating_mul(RUN_BYTES_PER_DEVICE)
 }
 
+/// How many decks of a run may be read and built at once as it is prepared,
+/// the longest of them `longest` and a task of the run needing `task_bytes`:
+/// one a core, no more than the workers `limits` gives the run, and no more
+/// than the memory free holds. At least one: a run the memory free cannot
+/// hold two decks of reads them in turn.
+pub(crate) fn decks_at_once(task_bytes: u64, longest: &str, limits: ResourceLimits) -> usize {
+    let text = (longest.len() as u64)
+        .saturating_mul(RUN_BYTES_PER_SOURCE_BYTE)
+        .saturating_add((longest.lines().count() as u64).saturating_mul(RUN_BYTES_PER_SOURCE_LINE));
+    let memory = machine_memory().map_or(usize::MAX, |memory| {
+        let deck = task_bytes.saturating_add(text).max(1);
+        usize::try_from(memory.free_bytes / deck).unwrap_or(usize::MAX)
+    });
+    usize::try_from(super::ExecutionTargetCapabilities::current().max_parallel_tasks())
+        .unwrap_or(usize::MAX)
+        .min(limits.max_parallel_workers)
+        .min(memory)
+        .max(1)
+}
+
 /// Weigh a run of `devices` against `memory`: it fits what is free, needs
 /// more than is free and fits what is installed, or needs more than is
 /// installed.

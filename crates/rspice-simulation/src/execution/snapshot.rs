@@ -45,6 +45,7 @@ mod corner_veriloga;
 pub(crate) use corner_veriloga::CornerVerilogARuntimes;
 mod declared_points;
 mod derived_identity;
+mod each_deck;
 mod engine_refusals;
 pub use engine_refusals::{
     DeckBuildProgress, DeckConverters, EngineCheck, EngineRefusal, EngineRefusalKind, RefusedTask,
@@ -1916,8 +1917,18 @@ impl PreparedRunSnapshot {
                 None,
             ),
         };
-        saved_outputs::bind_decks(&mut parts.tasks, &parsed_netlist, limits, abort, progress)
-            .map_err(|error| error.about(crate::preparation::PreparationSubject::Outputs))?;
+        let task_memory_bytes = super::run_memory::task_peak_bytes(
+            task_devices.unwrap_or(parsed_netlist.elements.len()),
+        );
+        saved_outputs::bind_decks(
+            &mut parts.tasks,
+            &parsed_netlist,
+            limits,
+            task_memory_bytes,
+            abort,
+            progress,
+        )
+        .map_err(|error| error.about(crate::preparation::PreparationSubject::Outputs))?;
         let model_bin_config = rspice_core::SimulationConfig {
             resource_limits: limits,
             temperature: rspice_core::constants::celsius_to_kelvin(
@@ -2106,9 +2117,7 @@ impl PreparedRunSnapshot {
             configuration: parts.configuration,
             source_lines: None,
             memory_warning,
-            task_memory_bytes: super::run_memory::task_peak_bytes(
-                task_devices.unwrap_or(parsed_netlist.elements.len()),
-            ),
+            task_memory_bytes,
             facts: None,
             setup: None,
         };
