@@ -498,8 +498,9 @@ mod tests {
     }
 
     /// A linked op-amp file and the file it includes, copied into the
-    /// project, keep their name and subcircuit, and the lookup finds the
-    /// subcircuit in the copy, which reads no file on disk.
+    /// project, keep their name, subcircuit and place in the lookup order,
+    /// and the lookup finds the subcircuit in the copy, which reads no file
+    /// on disk, rather than in a later file that defines it too.
     #[test]
     fn a_copied_file_keeps_its_name_and_its_subcircuits_resolve() {
         let folder = std::env::temp_dir().join(format!(
@@ -519,11 +520,27 @@ mod tests {
             ".subckt STAGE A B\nR1 A B 1k\n.ends STAGE\n",
         )
         .unwrap();
+        let later = folder.join("later.lib");
+        std::fs::write(
+            &later,
+            ".subckt OPA_FAST INP INN OUT\nR1 INP OUT 1k\n.ends OPA_FAST\n",
+        )
+        .unwrap();
         let mut manager = ModelLibraryManager::new();
         let name = manager.load_library_file(&root, None).unwrap();
+        manager.load_library_file(&later, None).unwrap();
+        let order = |manager: &ModelLibraryManager| {
+            manager
+                .lookup_order()
+                .iter()
+                .map(|library| library.name.clone())
+                .collect::<Vec<_>>()
+        };
+        let before = order(&manager);
 
         manager.copy_library_into_project(&name).unwrap();
         std::fs::remove_dir_all(&folder).ok();
+        assert_eq!(order(&manager), before);
 
         let library = manager.get_library(&name).expect("the copy keeps the name");
         assert!(library.source_authority.uses_retained_bytes());
