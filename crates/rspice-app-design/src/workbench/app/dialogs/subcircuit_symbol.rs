@@ -133,24 +133,17 @@ impl SubcircuitSymbolDialogState {
 /// Every subcircuit the project's model libraries hold, by library and then
 /// by name. A subcircuit in a section the open test does not read of its
 /// library, or with no ports or no file to bind, is left out: no symbol could
-/// be made for it.
+/// be made for it. One that several of the sections define is listed once, as
+/// the run's nominal point reads it.
 fn subcircuit_choices(model: &Model) -> Vec<SubcircuitChoice> {
     let mut choices = Vec::new();
     for library in model.model_library_manager.libraries_sorted() {
-        let sections = model.sections_read(library);
-        let mut held = library
-            .subcircuits
-            .values()
-            .filter(|interface| {
-                crate::state::model_library::ModelLibrary::reads_section(
-                    interface.section.as_deref(),
-                    &sections,
-                )
-            })
-            .filter_map(|interface| SubcircuitChoice::of(library, interface))
-            .collect::<Vec<_>>();
-        held.sort_by_cached_key(|choice| choice.name.to_ascii_lowercase());
-        choices.extend(held);
+        choices.extend(
+            library
+                .subcircuits_reading(&model.sections_read(library))
+                .into_iter()
+                .filter_map(|interface| SubcircuitChoice::of(library, interface)),
+        );
     }
     choices
 }

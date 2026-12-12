@@ -49,11 +49,11 @@ pub use rspice_model_library::{
     ModelFileChoice, corners_read, model_file_choice, reads_model_file,
 };
 pub use rspice_model_library::{ModelLevel, ModelType};
-pub use rspice_model_library::{ModelLibrary, ModelSourceAuthority, NamedModelSources};
-#[cfg(any(test, feature = "test-support"))]
 pub use rspice_model_library::{
-    ModelSourceContent, ModelSourceEdge, ModelSourcePin, ModelSubcircuitInterface,
+    ModelLibrary, ModelSourceAuthority, ModelSubcircuitInterface, NamedModelSources,
 };
+#[cfg(any(test, feature = "test-support"))]
+pub use rspice_model_library::{ModelSourceContent, ModelSourceEdge, ModelSourcePin};
 #[cfg(any(test, feature = "test-support"))]
 pub use rspice_model_library::{StatisticalDefinition, StatisticalVariableDefinition};
 pub use source_label::short_digest;

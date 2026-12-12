@@ -191,15 +191,10 @@ impl Model {
             return None;
         }
         let library = self.library_defining(definition)?;
-        let read = self.sections_read(library);
-        let named = |subcircuit: &&ModelSubcircuitInterface| {
-            subcircuit.name.eq_ignore_ascii_case(&definition.name)
-        };
         library
-            .subcircuits
-            .values()
-            .filter(named)
-            .find(|subcircuit| ModelLibrary::reads_section(subcircuit.section.as_deref(), &read))
+            .subcircuits_named(&definition.name, &self.sections_read(library))
+            .into_iter()
+            .next()
     }
 }
 

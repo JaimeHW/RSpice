@@ -602,15 +602,54 @@ impl ModelLibrary {
             .chain(self.top_level_models.values())
     }
 
-    /// Whether a definition declared in `section`, `None` at the top level,
-    /// is one a test reading `sections` sees.
+    /// The subcircuits a test reading the sections `sections` of the file
+    /// sees, by name, read as [`Self::models_reading`] reads its models: each
+    /// section in turn, then the top level, a name an earlier one gives kept
+    /// from it.
     #[must_use]
-    pub fn reads_section(section: Option<&str>, sections: &[String]) -> bool {
-        section.is_none_or(|section| {
-            sections
-                .iter()
-                .any(|read| read.eq_ignore_ascii_case(section))
+    pub fn subcircuits_reading(&self, sections: &[String]) -> Vec<&ModelSubcircuitInterface> {
+        let mut read = self.subcircuits_read(sections, |_| true);
+        read.sort_by_cached_key(|subcircuit| subcircuit.name.to_ascii_lowercase());
+        read.dedup_by(|later, first| later.name.eq_ignore_ascii_case(&first.name));
+        read
+    }
+
+    /// The subcircuits named `name` a test reading `sections` of the file
+    /// sees, found ignoring case: each section's in turn, then the top
+    /// level's. The first is the one a run uses.
+    #[must_use]
+    pub fn subcircuits_named(
+        &self,
+        name: &str,
+        sections: &[String],
+    ) -> Vec<&ModelSubcircuitInterface> {
+        self.subcircuits_read(sections, |subcircuit| {
+            subcircuit.name.eq_ignore_ascii_case(name)
         })
+    }
+
+    /// Every subcircuit `wanted` of the sections `sections` in turn, then of
+    /// the top level: a name more than one of them defines comes once from
+    /// each.
+    fn subcircuits_read(
+        &self,
+        sections: &[String],
+        wanted: impl Fn(&ModelSubcircuitInterface) -> bool,
+    ) -> Vec<&ModelSubcircuitInterface> {
+        let place = |subcircuit: &ModelSubcircuitInterface| match subcircuit.section.as_deref() {
+            Some(section) => sections
+                .iter()
+                .position(|read| read.eq_ignore_ascii_case(section)),
+            None => Some(sections.len()),
+        };
+        let mut read = self
+            .subcircuits
+            .values()
+            .filter(|subcircuit| wanted(subcircuit))
+            .filter_map(|subcircuit| Some((place(subcircuit)?, subcircuit)))
+            .collect::<Vec<_>>();
+        read.sort_by_key(|(place, _)| *place);
+        read.into_iter().map(|(_, subcircuit)| subcircuit).collect()
     }
 
     /// The sections the corner `corner` reads: those it binds, else the
@@ -711,6 +750,51 @@ mod tests {
         // Two such sections say nothing of which is meant.
         assert_eq!(file(&["mos_tt", "dio_tt", "mos_ss"]), None);
         assert_eq!(file(&["fast", "slow"]), None);
+    }
+
+    /// A subcircuit two sections and the top level each define is read from
+    /// the first section a test names, and from no section it leaves out.
+    #[test]
+    fn a_subcircuit_is_read_from_the_first_section_that_defines_it() {
+        let mut library = ModelLibrary::new("kit");
+        for (section, pins) in [
+            (Some("tt"), "d g s b"),
+            (Some("ss"), "b s g d"),
+            (None, "1 2 3 4"),
+        ] {
+            library.subcircuits.insert(
+                subcircuit_interface_key(section, "NFET"),
+                ModelSubcircuitInterface {
+                    name: "NFET".to_owned(),
+                    ports: pins.split(' ').map(str::to_owned).collect(),
+                    parameter_defaults: BTreeMap::new(),
+                    description: None,
+                    file_path: None,
+                    source_line: None,
+                    section: section.map(str::to_owned),
+                },
+            );
+        }
+        let pins = |sections: &[&str]| {
+            let sections = sections
+                .iter()
+                .map(|section| (*section).to_owned())
+                .collect::<Vec<_>>();
+            let all = library
+                .subcircuits_named("nfet", &sections)
+                .into_iter()
+                .map(|subcircuit| subcircuit.ports.concat())
+                .collect::<Vec<_>>();
+            let listed = library.subcircuits_reading(&sections);
+            assert_eq!(listed.len(), 1, "one name");
+            assert_eq!(listed[0].ports.concat(), all[0], "the one a run uses");
+            all
+        };
+        assert_eq!(pins(&["TT"]), ["dgsb", "1234"]);
+        assert_eq!(pins(&["ss"]), ["bsgd", "1234"]);
+        assert_eq!(pins(&["ss", "tt"]), ["bsgd", "dgsb", "1234"]);
+        assert_eq!(pins(&[]), ["1234"]);
+        assert!(library.subcircuits_named("pfet", &[]).is_empty());
     }
 
     #[test]

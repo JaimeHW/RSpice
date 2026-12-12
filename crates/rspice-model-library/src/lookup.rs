@@ -86,6 +86,8 @@ impl ModelSource {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SourceDefinitions {
     source: ModelSource,
+    /// The sections of the source's file they were read from.
+    sections: Vec<String>,
     models: BTreeSet<String>,
     subcircuits: BTreeSet<String>,
 }
@@ -112,6 +114,7 @@ impl SourceDefinitions {
         }
         Self {
             source,
+            sections: Vec::new(),
             models: model_names,
             subcircuits: subcircuits
                 .into_iter()
@@ -146,12 +149,13 @@ impl SourceDefinitions {
             }
         }
         let subcircuits = library
-            .subcircuits
-            .values()
-            .filter(|subcircuit| subcircuit.section.as_deref().is_none_or(chosen))
-            .map(|subcircuit| subcircuit.name.as_str())
-            .collect::<Vec<_>>();
-        Self::new(source, models, subcircuits)
+            .subcircuits_reading(sections)
+            .into_iter()
+            .map(|subcircuit| subcircuit.name.as_str());
+        Self {
+            sections: sections.to_vec(),
+            ..Self::new(source, models, subcircuits)
+        }
     }
 
     /// The RSpice library: the generic card each bare part runs, and the
@@ -282,6 +286,15 @@ impl ModelLookup {
     #[must_use]
     pub fn sources(&self) -> &[SourceDefinitions] {
         &self.sources
+    }
+
+    /// The sections of `source`'s file the lookup reads its definitions from.
+    #[must_use]
+    pub fn sections_read(&self, source: &ModelSource) -> &[String] {
+        self.sources
+            .iter()
+            .find(|defined| defined.source == *source)
+            .map_or(&[], |defined| defined.sections.as_slice())
     }
 
     /// Look `name` up as a `kind` for a component that names the source
