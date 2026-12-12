@@ -374,11 +374,10 @@ impl ModelsFeature {
             // The count moves and the files arrive without a pointer moving.
             ctx.request_repaint_after(std::time::Duration::from_millis(50));
         }
-        let verdicts = state.read.as_ref().map_or_else(Vec::new, |read| {
-            read.iter()
-                .map(|file| refusal(file, &writable))
-                .collect::<Vec<_>>()
-        });
+        let verdicts = state
+            .read
+            .as_ref()
+            .map_or_else(Vec::new, |read| refusals(read, &writable));
         let addable = verdicts.iter().filter(|refused| refused.is_none()).count();
         let mut dialog = Dialog::new("Add model files", "Add")
             .description(
@@ -537,7 +536,32 @@ fn can_link(library: &ModelLibrary) -> bool {
     library.source_authority == ModelSourceAuthority::External
 }
 
-/// Why `file` is not added, when it is not.
+/// Why each of the files `read` together is not added, for those that are
+/// not. The project names a model library by its file's name without the
+/// extension, so of two files with one such name only the first is added.
+fn refusals(read: &[ModelFileRead], writable: &[String]) -> Vec<Option<String>> {
+    let mut named: Vec<(&str, &Path)> = Vec::new();
+    read.iter()
+        .map(|file| {
+            refusal(file, writable).or_else(|| {
+                let library = file.outcome.as_ref().ok()?.library.as_ref()?;
+                let first = named.iter().find(|(name, _)| *name == library.name);
+                if let Some((name, first)) = first {
+                    return Some(format!(
+                        "{} above is also named {name} without its extension, and the project \
+                         holds one model file of a name. Rename one of the two files and add it \
+                         again.",
+                        file_name(first)
+                    ));
+                }
+                named.push((library.name.as_str(), file.path.as_path()));
+                None
+            })
+        })
+        .collect()
+}
+
+/// Why `file` is not added for what it holds, when it is not.
 fn refusal(file: &ModelFileRead, writable: &[String]) -> Option<String> {
     let read = match &file.outcome {
         Ok(read) => read,
@@ -655,10 +679,7 @@ fn sheet_body(ui: &mut Ui, state: &mut ModelFilesState, writable: &[String], pla
         return;
     };
     ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-    let refusals = read
-        .iter()
-        .map(|file| refusal(file, writable))
-        .collect::<Vec<_>>();
+    let refusals = refusals(&read, writable);
     band_header(ui, "Files", Some(&read.len().to_string()));
     let columns = [
         Column::name("File", 180.0),
@@ -715,7 +736,9 @@ fn sheet_body(ui: &mut Ui, state: &mut ModelFilesState, writable: &[String], pla
             veriloga_sections(ui, state, closure, refusals[selected].as_deref());
         }
         (None, Some(library)) => {
-            if can_link(library)
+            if let Some(refused) = &refusals[selected] {
+                problem_rows(ui, &[(None, None, refused.clone())]);
+            } else if can_link(library)
                 && let Some(copy) = state.copied.get_mut(selected)
             {
                 let mut choice = usize::from(!*copy);
@@ -1171,9 +1194,10 @@ fn add_read_files(cx: &mut Cx<'_, ModelsFeature>) {
     let writable = writable_libraries(cx.model);
     let mut added = Vec::new();
     let mut veriloga = Vec::new();
-    for (index, file) in read.into_iter().enumerate() {
+    let refusals = refusals(&read, &writable);
+    for (index, (file, refused)) in read.into_iter().zip(refusals).enumerate() {
         let name = file_name(&file.path);
-        if let Some(refused) = refusal(&file, &writable) {
+        if let Some(refused) = refused {
             cx.model.record(
                 LogSeverity::Warning,
                 LogSource::Studio,

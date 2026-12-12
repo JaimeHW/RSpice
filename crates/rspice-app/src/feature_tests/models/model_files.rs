@@ -221,6 +221,38 @@ fn a_file_dropped_on_the_sheet_joins_the_one_that_includes_it() {
     assert_eq!(library.source_contents.len(), 2, "both files are kept");
 }
 
+/// The project names a model file by its name without the extension. Of two
+/// picked together under one such name the first is added, and the second is
+/// refused rather than put in the first one's place.
+#[test]
+fn of_two_files_with_one_name_only_the_first_is_added() {
+    let mut replay = on_models();
+    let file = |name: &str, text: &str| (name.to_owned(), text.as_bytes().to_vec());
+    ModelsFeature::add_handed_files(
+        &mut crate::workbench::features::cx(&mut replay.app),
+        HandedModelFiles::named(vec![
+            file("opa.lib", ".subckt OPA INP INN OUT\nR1 INP OUT 1k\n.ends\n"),
+            file("opa.mod", ".model OPADIODE D(IS=1n)\n"),
+        ]),
+    );
+    wait_until_read(&mut replay);
+    replay.key(Key::Enter, egui::Modifiers::NONE);
+    assert!(kept(&replay, "opa").subcircuits.contains_key("OPA"));
+    let said = replay
+        .app
+        .state
+        .model
+        .log_buffer
+        .entries()
+        .map(|entry| entry.message.clone())
+        .collect::<Vec<_>>();
+    assert!(
+        said.iter()
+            .any(|line| line.starts_with("opa.mod was not added.")),
+        "{said:?}"
+    );
+}
+
 /// The files of a folder a browser hands over: the engineer ticks the model
 /// files to add, and each comes with the files it includes.
 #[test]
