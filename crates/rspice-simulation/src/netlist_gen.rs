@@ -79,7 +79,7 @@ pub use rspice_design::connectivity::Net;
 use rspice_design::connectivity::deck_bit_name;
 use rspice_design::hierarchy::HierarchySource;
 pub use sheet_geometry::{SheetNetGeometries, SheetNetGeometry, net_geometry_by_sheet};
-pub use source_tables::{NetlistSourceData, NetlistSourceHost, TableRoute};
+pub use source_tables::{ModelDefinitions, NetlistSourceData, NetlistSourceHost, TableRoute};
 
 //=============================================================================
 // NetlistResult

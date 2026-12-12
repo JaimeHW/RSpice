@@ -80,6 +80,88 @@ pub struct NetlistSourceData<'a> {
     /// The test a run is of: its testbench, and the stimulus it chooses for
     /// sources drawn there. `None` writes the drawing as drawn.
     pub(crate) test: Option<(&'a CellViewRef, &'a [StimulusChoice])>,
+    /// What the model files the test reads define, which says when a
+    /// built-in transistor names a subcircuit. `None` writes every model a
+    /// transistor names as a card's.
+    pub(crate) model_definitions: Option<&'a ModelDefinitions<'a>>,
+}
+
+/// What a test's model files define, as the netlister asks: whether a name
+/// a built-in transistor gives as its model is a subcircuit, and that
+/// subcircuit's pins and parameters.
+///
+/// A foundry kit wraps each transistor in a subcircuit around its binned
+/// cards (SKY130's `sky130_fd_pr__nfet_01v8`, GF180's `nmos_3p3`), and its
+/// documentation instantiates the subcircuit, whose body adds what the bare
+/// card lacks, such as the transistor's mismatch. The name is looked up as
+/// the run looks it up ([`rspice_model_library::lookup::ModelLookup`]): the
+/// source the part names first, then the others in order. A subcircuit
+/// found no later than a card of the same name is the one the part names,
+/// so a kit defining both, as GF180 does, gives its subcircuit.
+pub struct ModelDefinitions<'a> {
+    catalog: &'a rspice_model_library::ModelCatalog,
+    lookup: rspice_model_library::lookup::ModelLookup,
+}
+
+impl<'a> ModelDefinitions<'a> {
+    /// What the libraries of `catalog` define for a test making `choices`,
+    /// its run set's rows reading `rows` of the files they name.
+    #[must_use]
+    pub fn for_test(
+        catalog: &'a rspice_model_library::ModelCatalog,
+        choices: &[rspice_model_library::ModelFileChoice],
+        rows: &rspice_vocabulary::product::ModelSections,
+    ) -> Self {
+        Self {
+            catalog,
+            lookup: rspice_model_library::lookup::ModelLookup::for_test(catalog, choices, rows),
+        }
+    }
+
+    /// The subcircuit `name` is, for a part that names the source `named`:
+    /// `None` when no model file defines it as one, or the lookup comes to
+    /// a card of that name first.
+    #[must_use]
+    pub fn subcircuit(
+        &self,
+        name: &str,
+        named: Option<&str>,
+    ) -> Option<&'a rspice_model_library::ModelSubcircuitInterface> {
+        use rspice_model_library::lookup::{DefinitionKind, ModelSource};
+
+        let found = self
+            .lookup
+            .find(DefinitionKind::Subcircuit, name, named)
+            .found?;
+        // Where the lookup comes to a source: the named one first.
+        let place = |source: &ModelSource| {
+            if named.is_some_and(|named| {
+                *source != ModelSource::RSpiceLibrary && source.name().eq_ignore_ascii_case(named)
+            }) {
+                return Some(0);
+            }
+            self.lookup
+                .sources()
+                .iter()
+                .position(|defined| defined.source() == source)
+                .map(|place| place + 1)
+        };
+        if let Some(card) = self.lookup.find(DefinitionKind::Model, name, named).found
+            && place(&card) < place(&found)
+        {
+            return None;
+        }
+        let library = match &found {
+            ModelSource::ProjectModels(library) | ModelSource::File(library) => {
+                self.catalog.get_library(library)?
+            }
+            ModelSource::RSpiceLibrary => return None,
+        };
+        library
+            .subcircuits
+            .values()
+            .find(|subcircuit| subcircuit.name.eq_ignore_ascii_case(name))
+    }
 }
 
 impl<'a> NetlistSourceData<'a> {
@@ -96,6 +178,18 @@ impl<'a> NetlistSourceData<'a> {
             data_root,
             stimulus_library,
             test: None,
+            model_definitions: None,
+        }
+    }
+
+    /// The same project's data with what the test's model files define, so
+    /// a built-in transistor naming a subcircuit of theirs is written as an
+    /// instance of it.
+    #[must_use]
+    pub const fn with_model_definitions(self, definitions: &'a ModelDefinitions<'a>) -> Self {
+        Self {
+            model_definitions: Some(definitions),
+            ..self
         }
     }
 

@@ -92,25 +92,40 @@ pub fn model_sources_named_by_parts(
             else {
                 continue;
             };
-            let key = (kind, definition.to_ascii_lowercase());
-            let part = format!("{view}:{}", component.name);
-            match named.get(&key) {
-                Some(earlier) if !earlier.eq_ignore_ascii_case(&source) => {
-                    return Err(PreparationError::new(
-                        PreparationStage::ModelBindings,
-                        format!(
-                            "{} names '{definition}' from '{earlier}' and {part} names it from \
+            // A built-in transistor names a kit's subcircuit as readily as a
+            // card, and is written as an instance of the one its name is.
+            let kinds = if kind == DefinitionKind::Model
+                && model_bound_cell.is_none()
+                && matches!(
+                    component.kind,
+                    rspice_design::schematic::component_type::ComponentType::Nmos
+                        | rspice_design::schematic::component_type::ComponentType::Pmos
+                ) {
+                &[DefinitionKind::Model, DefinitionKind::Subcircuit][..]
+            } else {
+                std::slice::from_ref(&kind)
+            };
+            for &kind in kinds {
+                let key = (kind, definition.to_ascii_lowercase());
+                let part = format!("{view}:{}", component.name);
+                match named.get(&key) {
+                    Some(earlier) if !earlier.eq_ignore_ascii_case(&source) => {
+                        return Err(PreparationError::new(
+                            PreparationStage::ModelBindings,
+                            format!(
+                                "{} names '{definition}' from '{earlier}' and {part} names it from \
                              '{source}'. A run reads one definition of a name, so give both \
                              parts the same source.",
-                            named_by[&key]
-                        ),
-                    ));
-                }
-                Some(_) => {}
-                None => {
-                    named.insert(key.clone(), source);
-                    parts.insert(key.clone(), component.name.clone());
-                    named_by.insert(key, part);
+                                named_by[&key]
+                            ),
+                        ));
+                    }
+                    Some(_) => {}
+                    None => {
+                        named.insert(key.clone(), source.clone());
+                        parts.insert(key.clone(), component.name.clone());
+                        named_by.insert(key, part);
+                    }
                 }
             }
         }

@@ -278,8 +278,17 @@ where
         )
     })?;
     // The sources the test chooses a stimulus for on its testbench are
-    // written with that stimulus; the drawing is left as it is.
-    let source_data = source_data.for_test(&root_reference, &plan_payload.stimulus_choices);
+    // written with that stimulus; the drawing is left as it is. A built-in
+    // transistor whose model is a subcircuit of the files the test reads is
+    // written as an instance of it.
+    let model_definitions = crate::netlist_gen::ModelDefinitions::for_test(
+        inputs.models,
+        &inputs.analysis.sim_setup.model_file_choices,
+        &inputs.analysis.sim_setup.run_set.sections_named(),
+    );
+    let source_data = source_data
+        .for_test(&root_reference, &plan_payload.stimulus_choices)
+        .with_model_definitions(&model_definitions);
     // The test's variables as its run reads them: the shared variables
     // under its own. A shared one that uses a variable only this test sets
     // would mean something else in every test, so the run does not start.

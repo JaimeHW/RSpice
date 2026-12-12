@@ -309,10 +309,17 @@ impl<'a> NetlistGenerator<'a> {
 
             // Four-terminal MOSFET: M name D G S B model [params]
             // Spectre format: M1 drain gate source bulk NMOS w=1u l=180n as=1p ad=1p
+            // A model a kit's subcircuit is instead writes the X line the
+            // kit's documentation writes, X name D G S B subcircuit [params].
             ComponentType::Nmos | ComponentType::Pmos => {
                 let nodes = self.format_nodes(&node_names, 4);
                 let (explicit_model, params_without_model) =
                     Self::extract_model_override(component);
+                if let Some(card) = explicit_model.as_deref().and_then(|model| {
+                    self.transistor_subcircuit_card(component, model, &nodes, &params_without_model)
+                }) {
+                    return card;
+                }
                 let model = self.get_default_device_model(component, explicit_model.as_deref())?;
                 let params = self.format_params(&params_without_model);
                 Some(format!("{} {} {}{}", instance_name, nodes, model, params))
@@ -1511,6 +1518,96 @@ impl<'a> NetlistGenerator<'a> {
                 "{instance_name} {nodes} {subckt_name}{params}{multiplicity}"
             ))
         }
+    }
+
+    /// The `X` line of a built-in transistor whose model `model` is a
+    /// subcircuit of the test's model files, as a foundry kit's transistors
+    /// are, or `None` when it is not one and the transistor is an `M` card.
+    ///
+    /// The drain, gate, source and bulk go to the subcircuit's four pins in
+    /// that order. The width, length, fingers and every other parameter the
+    /// part sets go on the line as the subcircuit's own parameters; fingers
+    /// go as `ng` to a subcircuit that names them so (IHP's) and has no
+    /// `nf`. The multiplicity ends the line, meaning what the subcircuit
+    /// makes of it, as on every other `X` line. A subcircuit with other than
+    /// four pins, or a parameter the subcircuit does not take, refuses the
+    /// part by name (`Some(None)`) rather than write a line the engine would
+    /// read another way.
+    fn transistor_subcircuit_card(
+        &mut self,
+        component: &Component,
+        model: &str,
+        nodes: &str,
+        params_without_model: &str,
+    ) -> Option<Option<String>> {
+        let named = rspice_design::parameters::parse_params_string(&component.params)
+            .remove("model_library")
+            .filter(|library| !library.trim().is_empty());
+        let subcircuit = self
+            .source_data
+            .model_definitions?
+            .subcircuit(model.trim(), named.as_deref().map(str::trim))?;
+        let name = component.name.as_str();
+        if subcircuit.ports.len() != 4 {
+            self.errors.push(format!(
+                "{name} names {}, a subcircuit with {} pins ({}), so its drain, gate, source and \
+                 bulk cannot be connected to it. Choose a transistor whose subcircuit has those \
+                 four pins.",
+                subcircuit.name,
+                subcircuit.ports.len(),
+                subcircuit.ports.join(", ")
+            ));
+            return Some(None);
+        }
+        let takes = |parameter: &str| {
+            subcircuit
+                .parameter_defaults
+                .keys()
+                .any(|declared| declared.eq_ignore_ascii_case(parameter))
+        };
+        let mut params = rspice_design::parameters::parse_params_string(params_without_model);
+        let multiplicity = params.remove("m");
+        if !takes("nf")
+            && takes("ng")
+            && let Some(fingers) = params.remove("nf")
+        {
+            params.insert("ng".to_owned(), fingers);
+        }
+        if !subcircuit.parameter_defaults.is_empty() {
+            let mut refused = params
+                .keys()
+                .filter(|parameter| !takes(parameter))
+                .cloned()
+                .collect::<Vec<_>>();
+            if !refused.is_empty() {
+                refused.sort();
+                let mut taken = subcircuit
+                    .parameter_defaults
+                    .keys()
+                    .cloned()
+                    .collect::<Vec<_>>();
+                taken.sort();
+                self.errors.push(format!(
+                    "{name} sets {}, which subcircuit {} does not take. It takes {}.",
+                    refused.join(", "),
+                    subcircuit.name,
+                    taken.join(", ")
+                ));
+                return Some(None);
+            }
+        }
+        let instance_name = rspice_vocabulary::hierarchy_path::written_instance_name(
+            "X",
+            &component.spice_instance_name(),
+        );
+        let params = self.format_params(&rspice_design::parameters::format_params_string(&params));
+        let multiplicity = multiplicity
+            .map(|multiplicity| format!(" m={multiplicity}"))
+            .unwrap_or_default();
+        Some(Some(format!(
+            "{instance_name} {nodes} {}{params}{multiplicity}",
+            subcircuit.name
+        )))
     }
 }
 
