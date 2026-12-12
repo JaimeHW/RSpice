@@ -150,15 +150,9 @@ impl Model {
     /// subcircuits, folded, as a design check reads them.
     pub(in crate::workbench) fn kit_transistor_models(&self) -> BTreeSet<String> {
         let lookup = self.model_lookup();
-        let active = self.workspace.content.active_key();
-        let drawings = self.workspace.content.schematic_buffers.iter();
-        std::iter::once(self.schematic.document())
-            .chain(
-                drawings
-                    .filter(|(key, _)| **key != active)
-                    .map(|(_, drawing)| drawing.document()),
-            )
-            .flat_map(|document| &document.components)
+        self.drawings()
+            .iter()
+            .flat_map(|drawing| &drawing.document.components)
             .filter(|component| self.is_kit_transistor_in(&lookup, component))
             .filter_map(Component::named_definition)
             .map(|definition| definition.name.to_ascii_lowercase())
