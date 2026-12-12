@@ -17,7 +17,7 @@ mod source_label;
 
 pub(crate) use compatibility::placement_component_for_model;
 pub use compatibility::{
-    models_have_compatible_device_family, validate_component_model_compatibility,
+    models_have_compatible_device_family, one_model_can_fit, validate_component_model_compatibility,
 };
 pub use rspice_model_library::ProjectModelDefinition;
 pub use rspice_model_library::RetainedClosure;

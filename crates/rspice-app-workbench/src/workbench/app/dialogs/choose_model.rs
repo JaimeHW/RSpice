@@ -65,7 +65,8 @@ struct Listed {
 struct Target {
     /// `D1`, or `3 zener diodes` for a selection.
     named: String,
-    kind: ComponentType,
+    /// The kinds the parts are of: a model fits when it fits every one.
+    kinds: Vec<ComponentType>,
     /// The model the parts name now, where they agree, with the file it
     /// was bound from where it was bound from one.
     current: Option<(String, Option<String>)>,
@@ -98,12 +99,22 @@ impl ChooseModelState {
             open: true,
             target: Some(Target {
                 named: named.to_owned(),
-                kind,
+                kinds: vec![kind],
                 current: model.map(|model| (model, library)),
                 sizes: Vec::new(),
             }),
             ..Self::default()
         };
+    }
+
+    /// Say that the parts are of `kinds`, which one model can fit: only the
+    /// models that fit every one are listed.
+    pub fn of_kinds(&mut self, mut kinds: Vec<ComponentType>) {
+        kinds.sort_unstable_by_key(|kind| *kind as usize);
+        kinds.dedup();
+        if let Some(target) = &mut self.target {
+            target.kinds = kinds;
+        }
     }
 
     /// Give the drawn sizes of the parts it was opened for, so the footer
@@ -141,6 +152,13 @@ pub enum ChooseModelResult {
     AddModelFile,
 }
 
+impl Target {
+    /// Whether every one of the parts can take `part` as its model.
+    fn takes(&self, part: &PartRow, manager: &ModelLibraryManager) -> bool {
+        self.kinds.iter().all(|kind| part.fits(*kind, manager))
+    }
+}
+
 /// Whether `part` is the copy the target names now.
 fn is_current(target: &Target, part: &PartRow) -> bool {
     target.current.as_ref().is_some_and(|(name, library)| {
@@ -168,7 +186,7 @@ fn fitting(
     {
         return (Arc::clone(&held.list), held.any);
     }
-    let fits = |part: &PartRow| part.fits(target.kind, manager);
+    let fits = |part: &PartRow| target.takes(part, manager);
     let places = index
         .in_scope(&SourceKey::All)
         .filter(|(_, part)| part.matches(filter) && fits(part))
@@ -303,7 +321,7 @@ pub fn render_choose_model(
                 .pick
                 .as_deref()
                 .and_then(|key| index.part(key))
-                .filter(|part| part.fits(target.kind, manager) && !is_current(&target, part))
+                .filter(|part| target.takes(part, manager) && !is_current(&target, part))
                 .and_then(|part| Some((part.library.clone()?, part.name.clone())));
             state.close();
             match chosen {
@@ -446,7 +464,7 @@ fn empty(
 ) {
     let typed = filter.trim();
     let device = in_a_sentence(rspice_design::schematic::component_palette::primitive_name(
-        target.kind,
+        target.kinds[0],
     ));
     let article = rspice_design::schematic::component_palette::indefinite_article(&device);
     let (title, words) = if any {
@@ -536,7 +554,7 @@ mod tests {
             .expect("late.lib holds fast");
         let target = Target {
             named: "D1".to_owned(),
-            kind: ComponentType::Diode,
+            kinds: vec![ComponentType::Diode],
             current: None,
             sizes: Vec::new(),
         };

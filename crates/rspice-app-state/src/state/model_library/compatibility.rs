@@ -37,6 +37,32 @@ enum ModelDeviceFamily {
 }
 
 impl ModelDeviceFamily {
+    const ALL: [Self; 23] = [
+        Self::Resistor,
+        Self::Capacitor,
+        Self::Inductor,
+        Self::Diode,
+        Self::NpnBjt,
+        Self::PnpBjt,
+        Self::Nmos,
+        Self::Pmos,
+        Self::NVdmos,
+        Self::PVdmos,
+        Self::NmosSoi,
+        Self::PmosSoi,
+        Self::Njfet,
+        Self::Pjfet,
+        Self::Nmesfet,
+        Self::Pmesfet,
+        Self::MagneticCore,
+        Self::Memristor,
+        Self::VoltageSwitch,
+        Self::CurrentSwitch,
+        Self::GenericSwitch,
+        Self::LossyTransmissionLine,
+        Self::CoupledTransmissionLine,
+    ];
+
     const fn label(self) -> &'static str {
         match self {
             Self::Resistor => "resistor",
@@ -89,6 +115,18 @@ pub fn validate_component_model_compatibility(
         rspice_design::schematic::component_palette::indefinite_article(family),
         rspice_design::schematic::component_palette::primitive_name(component)
     ))
+}
+
+/// Whether one model can be a model of every kind in `kinds`: a bipolar
+/// transistor takes the same cards however many terminals its symbol has,
+/// and an NMOS and a PMOS share none.
+#[must_use]
+pub fn one_model_can_fit(kinds: &[ComponentType]) -> bool {
+    ModelDeviceFamily::ALL.into_iter().any(|family| {
+        kinds
+            .iter()
+            .all(|kind| component_accepts_family(*kind, family))
+    })
 }
 
 /// The device a card of this family is placed as.
