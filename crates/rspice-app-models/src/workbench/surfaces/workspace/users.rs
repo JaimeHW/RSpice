@@ -105,6 +105,22 @@ fn used_by(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, part: &PartRow, label_wi
     }
 }
 
+/// Every one of `users` in words, as the Used by fact lists them:
+/// "M1, M2 · M3 in amp".
+pub(super) fn listed(users: &[PartUser]) -> String {
+    by_drawing(users)
+        .map(|group| {
+            let names = group.iter().map(|user| user.name.as_str());
+            let names = names.collect::<Vec<_>>().join(", ");
+            match &group[0].drawn_in.called {
+                Some(called) => format!("{names} in {called}"),
+                None => names,
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("  \u{b7}  ")
+}
+
 /// What following a user's name does, for its hover.
 fn going_to(user: &PartUser) -> String {
     match &user.drawn_in.called {

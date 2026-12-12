@@ -129,6 +129,22 @@ fn one_undo_takes_a_replacement_back_in_every_cell_view() {
     assert_eq!(models_in(&studio, &amp), ["nch", "nch"]);
 }
 
+/// Removing a model file names every component that uses a part of it first,
+/// with the cell view it is drawn in.
+#[test]
+fn removing_a_file_names_its_users_in_every_cell_view() {
+    let (mut studio, _) = two_cell_views();
+    studio.app.state.models.workspace.removing = Some("alpha".to_owned());
+    studio.pass(Vec::new());
+    studio.pass(Vec::new());
+
+    assert!(
+        paints(&studio, "nch: M1  \u{b7}  M3, M4 in amp"),
+        "{:#?}",
+        studio.painted
+    );
+}
+
 /// The page walks the project's drawings when one of them changes, and not
 /// on a frame in which none does.
 #[test]

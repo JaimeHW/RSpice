@@ -2,6 +2,8 @@
 //! and saving the model being edited before another takes its place.
 //! Adding model files is the Add model files sheet's.
 
+use std::collections::BTreeMap;
+
 use egui::{Context, RichText, Ui};
 
 use crate::ui::theme::{self, FontWeight};
@@ -12,7 +14,7 @@ use crate::workbench::framework::feature::Cx;
 use crate::workbench::models::ModelsFeature;
 
 use super::Switch;
-use super::catalog::{Catalog, SourceKey};
+use super::catalog::{Catalog, PartRow, SourceKey};
 
 /// What the New model dialog keeps while it is up.
 #[derive(Debug, Clone)]
@@ -136,12 +138,15 @@ fn remove_file(ctx: &Context, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog)
         cx.state.workspace.removing = None;
         return;
     };
-    let users = catalog
+    // Every part of the file the design uses, whether or not another file
+    // before it in the lookup order defines the name too: a part that names
+    // this file runs this copy.
+    let used = catalog
         .parts
         .iter()
-        .filter(|part| part.source == key && part.runs)
-        .flat_map(|part| part.used_by.iter().map(move |user| (user.spoken(), part)))
+        .filter(|part| part.source == key && !part.used_by.is_empty())
         .collect::<Vec<_>>();
+    let count = used.iter().map(|part| part.used_by.len()).sum::<usize>();
     let falls_back = |name: &str| {
         catalog
             .parts
@@ -156,7 +161,7 @@ fn remove_file(ctx: &Context, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog)
         .destructive()
         .secondary("Cancel")
         .show(ctx, |ui| {
-            if users.is_empty() {
+            if used.is_empty() {
                 words(
                     ui,
                     &format!(
@@ -166,17 +171,12 @@ fn remove_file(ctx: &Context, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog)
                     ),
                 );
             } else {
-                let mut without = Vec::new();
-                let mut moved = Vec::new();
-                for (user, part) in &users {
-                    match falls_back(&part.name) {
-                        Some(other) => {
-                            moved.push(format!("{user} ({}) runs the copy in {other}", part.name))
-                        }
-                        None => without.push(format!("{user} ({})", part.name)),
-                    }
+                // The parts left without a model first, then those another
+                // file's copy serves, by that file.
+                let mut left: BTreeMap<Option<String>, Vec<&PartRow>> = BTreeMap::new();
+                for part in used {
+                    left.entry(falls_back(&part.name)).or_default().push(part);
                 }
-                let count = users.len();
                 words(
                     ui,
                     &format!(
@@ -189,23 +189,30 @@ fn remove_file(ctx: &Context, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog)
                         if count == 1 { "s" } else { "" }
                     ),
                 );
-                ui.add_space(6.0);
-                if !without.is_empty() {
+                for (copy, parts) in left {
+                    let one = parts.iter().map(|part| part.used_by.len()).sum::<usize>() == 1;
+                    ui.add_space(6.0);
                     words(
                         ui,
-                        &format!(
-                            "{} will have no model, and the design will not run until {} one.",
-                            without.join(", "),
-                            if without.len() == 1 {
-                                "it gets"
-                            } else {
-                                "they get"
+                        &match (copy, one) {
+                            (None, true) => "This one will have no model, and the design will \
+                                             not run until it gets one:"
+                                .to_owned(),
+                            (None, false) => "These will have no model, and the design will not \
+                                              run until they get one:"
+                                .to_owned(),
+                            (Some(file), true) => {
+                                format!("This one will run the copy in {file} instead:")
                             }
-                        ),
+                            (Some(file), false) => {
+                                format!("These will run the copy in {file} instead:")
+                            }
+                        },
                     );
-                }
-                for line in moved {
-                    words(ui, &format!("{line} instead."));
+                    for part in parts {
+                        let users = super::users::listed(&part.used_by);
+                        words(ui, &format!("{}: {users}", part.name));
+                    }
                 }
             }
         });
