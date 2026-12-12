@@ -23,7 +23,8 @@ pub struct SubcircuitSourceDialogState {
 }
 
 /// The library and subcircuit an instance stands on, when its master is a
-/// `.subckt` a model library holds.
+/// `.subckt` a model library holds: of those several sections of the file
+/// define, the one the open test reads.
 fn instance_subcircuit<'a>(
     model: &'a Model,
     component: &Component,
@@ -31,12 +32,7 @@ fn instance_subcircuit<'a>(
     let binding = component.library_cell.as_ref()?;
     let library = model.model_library_manager.get_library(&binding.library)?;
     let name = binding.module_name.as_deref().unwrap_or(&binding.cell);
-    let interface = library.subcircuits.get(name).or_else(|| {
-        library
-            .subcircuits
-            .values()
-            .find(|interface| interface.name.eq_ignore_ascii_case(name))
-    })?;
+    let interface = library.subcircuit_named(name, &model.sections_read(library))?;
     Some((library, interface))
 }
 
@@ -256,6 +252,48 @@ pub(crate) mod tests {
             ".subckt buf in out\nE1 out 0 in 0 1\n.ends buf"
         );
         assert_eq!(dialog.location, "/lib/opamps.lib:2");
+    }
+
+    /// A subcircuit two sections of a file define is read from the section
+    /// the open test reads.
+    #[test]
+    fn descending_reads_the_section_the_test_reads() {
+        let mut host = DesignTestHost::default();
+        let instance = select_a_subcircuit_instance(&mut host);
+        let path = std::path::PathBuf::from("/lib/opamps.lib");
+        let mut library = ModelLibrary::new("opamps");
+        let text = ".lib slow\n.subckt buf in out\nE1 out 0 in 0 1\n.ends buf\n.endl\n\
+                    .lib fast\n.subckt buf out in\nE1 out 0 in 0 2\n.ends buf\n.endl\n";
+        for (section, line) in [("slow", 2), ("fast", 7)] {
+            library.subcircuits.insert(
+                rspice_model_library::subcircuit_interface_key(Some(section), "buf"),
+                ModelSubcircuitInterface {
+                    name: "buf".to_owned(),
+                    ports: vec!["in".to_owned(), "out".to_owned()],
+                    parameter_defaults: Default::default(),
+                    description: None,
+                    file_path: Some(path.clone()),
+                    source_line: Some(line),
+                    section: Some(section.to_owned()),
+                },
+            );
+        }
+        library.source_contents.push(ModelSourceContent {
+            path,
+            bytes: text.as_bytes().to_vec(),
+        });
+        host.model.model_library_manager.add_library(library);
+        for (section, gain) in [("slow", "E1 out 0 in 0 1"), ("fast", "E1 out 0 in 0 2")] {
+            host.model.sim_setup.model_file_choices =
+                vec![rspice_model_library::ModelFileChoice {
+                    file: "opamps".to_owned(),
+                    enabled: true,
+                    sections: vec![section.to_owned()],
+                }];
+            let mut dialog = super::SubcircuitSourceDialogState::default();
+            super::open_subcircuit_source(&mut dialog, &host.model, instance).expect("it opens");
+            assert!(dialog.source.contains(gain), "{section}: {}", dialog.source);
+        }
     }
 
     /// The definition is cut from its `.subckt` to its `.ends`, found from

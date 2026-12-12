@@ -137,12 +137,14 @@ pub fn curve_model_of_part(
             (device, CurveModelForm::Card, sections)
         }
         LibraryPartKind::Subcircuit => {
-            let interface = library.subcircuits.get(part_id).ok_or_else(|| {
-                NoBench(format!(
-                    "{} holds no subcircuit named {part_id}.",
-                    library.name
-                ))
-            })?;
+            let interface = library
+                .subcircuit_named(part_id, &sections_run_of(library, &run))
+                .ok_or_else(|| {
+                    NoBench(format!(
+                        "{} holds no subcircuit named {part_id}.",
+                        library.name
+                    ))
+                })?;
             let pins = op_amp_pins(&interface.ports, interface.description.as_deref()).ok_or_else(
                 || {
                     NoBench(

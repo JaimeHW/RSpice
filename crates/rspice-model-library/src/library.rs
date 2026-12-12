@@ -634,6 +634,33 @@ impl ModelLibrary {
         })
     }
 
+    /// The subcircuit named `name`, found ignoring case: the one a test
+    /// reading `sections` of the file uses, and where none of those defines
+    /// it, the first the file writes, so it can still be read and drawn.
+    #[must_use]
+    pub fn subcircuit_named(
+        &self,
+        name: &str,
+        sections: &[String],
+    ) -> Option<&ModelSubcircuitInterface> {
+        self.subcircuits_named(name, sections)
+            .into_iter()
+            .next()
+            .or_else(|| {
+                self.subcircuits
+                    .values()
+                    .filter(|subcircuit| subcircuit.name.eq_ignore_ascii_case(name))
+                    .min_by(|left, right| {
+                        let place = |subcircuit: &'_ ModelSubcircuitInterface| {
+                            (subcircuit.file_path.clone(), subcircuit.source_line)
+                        };
+                        place(left)
+                            .cmp(&place(right))
+                            .then_with(|| left.section.cmp(&right.section))
+                    })
+            })
+    }
+
     /// Every subcircuit `wanted` of the sections `sections` in turn, then of
     /// the top level: a name more than one of them defines comes once from
     /// each.

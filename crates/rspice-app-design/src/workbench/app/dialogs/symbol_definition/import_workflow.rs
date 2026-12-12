@@ -296,7 +296,8 @@ fn symbol_attribute_definition(
     let model_file = attribute("ModelFile")
         .map(|file| file.rsplit(['/', '\\']).next().unwrap_or(file).to_owned());
     // A definition read from the file `ModelFile` names is preferred; any
-    // other library holding the name binds when none was read from it.
+    // other library holding the name binds when none was read from it. Of
+    // those several sections of a file define, the open test's is taken.
     let from_model_file = |path: Option<&std::path::Path>| {
         model_file.as_deref().is_none_or(|file| {
             path.and_then(std::path::Path::file_name)
@@ -310,17 +311,15 @@ fn symbol_attribute_definition(
             .libraries()
             .find_map(|library| {
                 library
-                    .subcircuits
-                    .values()
-                    .find(|interface| {
-                        interface.name.eq_ignore_ascii_case(model_name)
-                            && (!preferred
-                                || from_model_file(
-                                    interface
-                                        .file_path
-                                        .as_deref()
-                                        .or(library.root_path.as_deref()),
-                                ))
+                    .subcircuit_named(model_name, &model.sections_read(library))
+                    .filter(|interface| {
+                        !preferred
+                            || from_model_file(
+                                interface
+                                    .file_path
+                                    .as_deref()
+                                    .or(library.root_path.as_deref()),
+                            )
                     })
                     .and_then(|interface| SubcircuitChoice::of(library, interface))
             })
