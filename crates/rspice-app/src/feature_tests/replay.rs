@@ -253,35 +253,4 @@ impl Replay {
         );
         self.click(label, Role::ListBoxOption)
     }
-
-    /// The command named `label` that the menu bar holds under `place`, as
-    /// the command search's row says where it is: for a name two commands
-    /// share, such as the Models workspace and the test's Models page.
-    pub(super) fn choose_command_under(&mut self, label: &str, place: &str) -> Vec<Control> {
-        let opened = self.key(Key::K, PRIMARY);
-        only(&opened, "Command search", Role::ComboBox);
-        self.click("Command search", Role::ComboBox);
-        self.key(Key::A, PRIMARY);
-        let found = self.type_text(label);
-        let rows: Vec<&Control> = found
-            .iter()
-            .filter(|control| {
-                control.label == label
-                    && control.role == Role::ListBoxOption
-                    && control.description.starts_with(place)
-            })
-            .collect();
-        let [row] = rows.as_slice() else {
-            panic!(
-                "expected one {label:?} under {place:?}; the rows so named say {:?}",
-                found
-                    .iter()
-                    .filter(|control| control.label == label)
-                    .map(|control| control.description.as_str())
-                    .collect::<Vec<_>>()
-            );
-        };
-        let at = row.center;
-        self.press_at(at)
-    }
 }

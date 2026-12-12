@@ -619,14 +619,15 @@ fn a_model_library_states_its_authority_models_and_files_in_the_inspector() {
     app_frame(&ctx, &mut libraries.app, Vec::new());
     let output = app_frame(&ctx, &mut libraries.app, Vec::new());
     let nodes = announced(&output);
+    // The activity rail's Models is a name with no value, not a row.
     let value = |label: &str| {
         let found: Vec<_> = nodes
             .iter()
             .filter(|(said, ..)| said == label)
-            .map(|(_, value, ..)| value.clone())
+            .filter_map(|(_, value, ..)| value.clone())
             .collect();
         assert_eq!(found.len(), 1, "one {label} row: {nodes:#?}");
-        found[0].clone().unwrap_or_default()
+        found[0].clone()
     };
     let library = libraries
         .app

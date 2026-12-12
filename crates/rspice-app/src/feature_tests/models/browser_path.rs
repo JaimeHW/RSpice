@@ -57,7 +57,7 @@ fn the_arrow_keys_walk_the_catalog_from_a_pressed_row() {
         .model_library_manager
         .add_library(discretes());
     replay.frames(Vec::new());
-    replay.choose_command_under("Models", "Tools");
+    replay.choose_command("Open Models workspace");
     let shown = replay.frames(Vec::new());
     let order: Vec<String> = shown
         .iter()
