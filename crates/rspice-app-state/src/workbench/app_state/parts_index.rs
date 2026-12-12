@@ -14,10 +14,14 @@ use crate::state::model_library::{
     validate_component_model_compatibility,
 };
 use crate::state::part_placement::{PartPlacement, plan_library_placement};
-use crate::state::{ComponentType, FunctionalPartDescriptor};
+use crate::state::{CellViewRef, ComponentType, FunctionalPartDescriptor};
 
-use super::cell_usage::OlderKeptPlacement;
+use super::cell_usage::{Drawing, DrawingStamps};
 use super::model::Model;
+
+mod users;
+
+pub use users::{DrawnIn, PartUser, by_drawing};
 
 /// Where parts come from, as the navigator lists it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
@@ -144,8 +148,8 @@ pub struct PartRow {
     /// A run of the open test reads the section that holds it; a part
     /// outside every section is always read.
     pub read: bool,
-    /// The design's components that name it.
-    pub used_by: Vec<String>,
+    /// The components that name it, in every drawing of the project.
+    pub used_by: Vec<PartUser>,
     /// Ratings read off the card: (column, value).
     pub ratings: Vec<(&'static str, String)>,
     /// The functional part the row is, for a part of the RSpice library
@@ -291,7 +295,7 @@ impl Catalog {
 
 impl PartRow {
     /// A name the design's parts `used_by` give that no source defines.
-    fn undefined(name: String, used_by: Vec<String>) -> Self {
+    fn undefined(name: String, used_by: Vec<PartUser>) -> Self {
         Self {
             key: format!("\u{1f}undefined\u{1f}{}", name.to_ascii_uppercase()),
             card: name.clone(),
@@ -421,19 +425,43 @@ impl PartRow {
 pub struct PartsIndexMemo {
     /// The index, by the key of what it was built from.
     index: std::cell::RefCell<Option<(u64, std::sync::Arc<Catalog>)>>,
-    /// The placements keeping older functional text, as last read.
-    older: std::cell::RefCell<Option<OlderText>>,
+    /// What it read of the drawings.
+    drawings: std::cell::RefCell<DrawingsRead>,
 }
 
-/// The placements keeping older functional text, in every drawing of the
-/// project.
-#[derive(Clone)]
-struct OlderText {
-    /// The stamps of the drawings they were read from.
-    drawings: u64,
-    /// A key that moves only when they do.
+/// What the index reads of the project's drawings.
+#[derive(Default)]
+struct DrawingsRead {
+    /// The stamps of the drawings it was read from.
+    stamps: DrawingStamps,
+    /// Each drawing's own reading, kept while the drawing stands, so that an
+    /// edit reads one drawing again.
+    each: HashMap<CellViewRef, DrawingRead>,
+    /// A key that moves only when what the index reads does.
     key: u64,
-    placements: std::sync::Arc<[OlderKeptPlacement]>,
+    /// The placements keeping older functional text, in every drawing.
+    older: std::sync::Arc<[OlderKeptPlacement]>,
+}
+
+/// What the index reads of one drawing.
+struct DrawingRead {
+    /// The drawing's stamp when it was read.
+    stamp: u64,
+    /// A key that moves only when what is read does.
+    key: u64,
+    older: Vec<OlderKeptPlacement>,
+}
+
+/// A placement of a functional part that keeps older text than this build's
+/// library writes for it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OlderKeptPlacement {
+    /// The functional part, by the subcircuit its library writes.
+    pub subcircuit: String,
+    /// The placement's name in its drawing, `X3`.
+    pub instance: String,
+    /// The text it keeps.
+    pub kept: rspice_design::schematic::component::KeptPartText,
 }
 
 impl Clone for PartsIndexMemo {
@@ -472,68 +500,94 @@ pub fn revision(model: &Model) -> u64 {
         model.sections_read(library).hash(&mut hasher);
     }
     model.workspace.content.project.path.hash(&mut hasher);
-    older_text(model).key.hash(&mut hasher);
-    let components = &model.schematic.document().components;
-    components.len().hash(&mut hasher);
-    for component in components {
-        component.name.hash(&mut hasher);
-        component.params.hash(&mut hasher);
-        component.value.hash(&mut hasher);
-        component
-            .library_cell
-            .as_ref()
-            .and_then(|binding| binding.builtin_functional.as_ref())
-            .map(|contract| &contract.subcircuit)
-            .hash(&mut hasher);
-    }
+    drawings_read(model).key.hash(&mut hasher);
     hasher.finish()
 }
 
-/// The placements keeping older functional text. The drawings are walked
-/// again only when one of them changes, and an edit that leaves the kept
-/// text alone gives the same key, so it builds no index again.
-fn older_text(model: &Model) -> OlderText {
+/// What the index reads of the project's drawings as they stand. They are
+/// walked again only once one of them has moved, and the ones that have not
+/// are not read again.
+fn drawings_read(model: &Model) -> std::cell::Ref<'_, DrawingsRead> {
     use std::hash::{Hash, Hasher};
-    let mut drawings = std::collections::hash_map::DefaultHasher::new();
-    model.workspace.content.active_view.hash(&mut drawings);
-    model.schematic.content_stamp().hash(&mut drawings);
-    for (key, drawing) in &model.workspace.content.schematic_buffers {
-        key.hash(&mut drawings);
-        drawing.content_stamp().hash(&mut drawings);
+    let memo = &model.parts_index_memo.drawings;
+    if memo.borrow().stamps.stand(model) {
+        return memo.borrow();
     }
-    let drawings = drawings.finish();
-    if let Some(read) = &*model.parts_index_memo.older.borrow()
-        && read.drawings == drawings
-    {
-        return read.clone();
-    }
-    let placements = model.placements_keeping_older_text();
+    let mut held = memo.take().each;
     let mut key = std::collections::hash_map::DefaultHasher::new();
-    for placement in &placements {
-        placement.subcircuit.hash(&mut key);
-        placement.schematic.key().hash(&mut key);
-        placement.instance.hash(&mut key);
-        placement.kept.version.hash(&mut key);
-        placement.kept.text.hash(&mut key);
+    let mut each = HashMap::new();
+    let mut older = Vec::new();
+    for drawing in model.drawings() {
+        let read = held
+            .remove(&drawing.cell_view)
+            .filter(|read| read.stamp == drawing.stamp)
+            .unwrap_or_else(|| DrawingRead::of(&drawing));
+        // Which drawing is in the editor, and which cells the others are,
+        // are how the index names a part's users.
+        (&drawing.cell_view, drawing.in_editor, read.key).hash(&mut key);
+        older.extend(read.older.iter().cloned());
+        each.insert(drawing.cell_view, read);
     }
-    let read = OlderText {
-        drawings,
+    memo.replace(DrawingsRead {
+        stamps: DrawingStamps::of(model),
+        each,
         key: key.finish(),
-        placements: placements.into(),
-    };
-    *model.parts_index_memo.older.borrow_mut() = Some(read.clone());
-    read
+        older: older.into(),
+    });
+    memo.borrow()
+}
+
+impl DrawingRead {
+    fn of(drawing: &Drawing<'_>) -> Self {
+        use std::hash::{Hash, Hasher};
+        let components = &drawing.document.components;
+        let mut key = std::collections::hash_map::DefaultHasher::new();
+        components.len().hash(&mut key);
+        for component in components {
+            (component.id, component.kind).hash(&mut key);
+            component.name.hash(&mut key);
+            component.params.hash(&mut key);
+            component.value.hash(&mut key);
+            component
+                .library_cell
+                .as_ref()
+                .and_then(|binding| binding.builtin_functional.as_ref())
+                .map(|contract| &contract.subcircuit)
+                .hash(&mut key);
+        }
+        let older = components
+            .iter()
+            .filter_map(|component| {
+                let binding = component.library_cell.as_ref()?;
+                let kept = rspice_design::schematic::functional_catalog::older_kept_text(binding)?;
+                Some(OlderKeptPlacement {
+                    subcircuit: binding.builtin_functional.as_ref()?.subcircuit.clone(),
+                    instance: component.name.clone(),
+                    kept: kept.clone(),
+                })
+            })
+            .collect::<Vec<_>>();
+        for placement in &older {
+            (&placement.kept.version, &placement.kept.text).hash(&mut key);
+        }
+        Self {
+            stamp: drawing.stamp,
+            key: key.finish(),
+            older,
+        }
+    }
 }
 
 /// Build the catalog from the project.
 pub fn build(model: &Model) -> Catalog {
-    let mut used: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let drawings = model.drawings();
+    let mut used: BTreeMap<String, Vec<PartUser>> = BTreeMap::new();
     // The first spelling the design gives each name.
     let mut spelled: BTreeMap<String, String> = BTreeMap::new();
     // The file the first part naming one for each name names, as a run
     // takes it.
     let mut named: BTreeMap<String, String> = BTreeMap::new();
-    for component in &model.schematic.document().components {
+    for (drawn_in, component) in users::components(&drawings) {
         if let Some(name) = crate::state::explicit_component_model(component) {
             let name = name.trim();
             let upper = name.to_ascii_uppercase();
@@ -547,7 +601,9 @@ pub fn build(model: &Model) -> Catalog {
             {
                 named.entry(upper.clone()).or_insert(library);
             }
-            used.entry(upper).or_default().push(component.name.clone());
+            used.entry(upper)
+                .or_default()
+                .push(PartUser::of(&drawn_in, component));
         }
     }
     let mut catalog = Catalog {
@@ -615,7 +671,8 @@ pub fn build(model: &Model) -> Catalog {
     give_users(&mut catalog, &used, &named, model);
     // The RSpice library: the functional parts, then each bare device, run
     // at SPICE's defaults.
-    let mut library = functional_parts(model, &first_source, &mut definitions);
+    let placed = users::functional_placements(&drawings);
+    let mut library = functional_parts(model, &placed, &first_source, &mut definitions);
     let generic = rspice_core::library::GenericDeviceFamily::ALL
         .iter()
         .map(|family| {
@@ -694,6 +751,7 @@ pub fn build(model: &Model) -> Catalog {
             PartRow::undefined(name, used_by)
         })
         .collect();
+    users::in_order(&mut catalog);
     catalog.place_parts();
     catalog
 }
@@ -706,7 +764,7 @@ pub fn build(model: &Model) -> Catalog {
 /// count follows.
 fn give_users(
     catalog: &mut Catalog,
-    used: &BTreeMap<String, Vec<String>>,
+    used: &BTreeMap<String, Vec<PartUser>>,
     named: &BTreeMap<String, String>,
     model: &Model,
 ) {
@@ -770,10 +828,11 @@ fn give_users(
 /// and those anywhere in the project that keep older text than it.
 fn functional_parts(
     model: &Model,
+    placed: &BTreeMap<String, Vec<PartUser>>,
     first_source: &BTreeMap<String, String>,
     definitions: &mut BTreeMap<String, Vec<String>>,
 ) -> Vec<PartRow> {
-    let older = older_text(model).placements;
+    let older = std::sync::Arc::clone(&drawings_read(model).older);
     rspice_core::netlist::functional_library()
         .iter()
         .filter_map(|part| {
@@ -786,22 +845,7 @@ fn functional_parts(
                 .or_default()
                 .push("RSpice library".to_owned());
             let op_amp = functional_op_amp(part);
-            let used_by = model
-                .schematic
-                .document()
-                .components
-                .iter()
-                .filter(|component| {
-                    component
-                        .library_cell
-                        .as_ref()
-                        .and_then(|binding| binding.builtin_functional.as_ref())
-                        .is_some_and(|contract| {
-                            contract.subcircuit.eq_ignore_ascii_case(&part.name)
-                        })
-                })
-                .map(|component| component.name.clone())
-                .collect();
+            let used_by = placed.get(&upper).cloned().unwrap_or_default();
             Some(PartRow {
                 key: format!("rspice\u{1f}{}", part.name),
                 name: descriptor.display_name.to_owned(),
@@ -1495,7 +1539,7 @@ mod tests {
             .parts
             .iter()
             .find(|part| part.library.as_deref() == Some(library) && part.name == name)
-            .map(|part| part.used_by.clone())
+            .map(|part| part.used_by.iter().map(PartUser::spoken).collect())
             .unwrap_or_else(|| panic!("{library} holds {name}"))
     }
 
@@ -1553,6 +1597,99 @@ mod tests {
             "the test does not read section dio"
         );
         assert_eq!(used_by(&catalog, "last", "slow"), ["D3"]);
+    }
+
+    /// A project whose drawing in the editor has a diode `D1`, and whose
+    /// cells `bias` and `core`, the second in two libraries, have others,
+    /// all of them the model `fast` of a model file.
+    fn several_drawings() -> Model {
+        let mut model = Model::session_start();
+        model.model_library_manager.clear();
+        model
+            .model_library_manager
+            .load_library_bytes("diodes.lib", b".model fast D(Is=1n)\n".to_vec(), None)
+            .expect("the model file parses");
+        model.schematic.document_mut_for_test().components = vec![diode(1, "D1")];
+        // The buffer of the drawing in the editor is as old as its opening.
+        let in_editor = model.workspace.content.active_view.key();
+        for (key, names) in [
+            (in_editor.as_str(), &["D9"][..]),
+            ("user/core/schematic", &["D12", "D3"]),
+            ("user/bias/schematic", &["D1", "D2"]),
+            ("ip/core/schematic", &["D4"]),
+        ] {
+            let mut drawing = rspice_design::schematic::owned::Schematic::default();
+            drawing.document_mut_for_test().components = names
+                .iter()
+                .zip(1..)
+                .map(|(name, id)| diode(id, name))
+                .collect();
+            model
+                .workspace
+                .content
+                .schematic_buffers
+                .insert(key.to_owned(), drawing);
+        }
+        model
+    }
+
+    fn diode(id: u64, name: &str) -> crate::state::Component {
+        crate::state::Component::new(
+            id,
+            ComponentType::Diode,
+            crate::state::Point::new(40 * id as i32, 0),
+        )
+        .with_name_value(name, "fast")
+    }
+
+    /// A part's users are found in every drawing, each once: those of the
+    /// drawing in the editor by their names alone, then the others with the
+    /// cell they are drawn in, told apart where two cells share a name.
+    #[test]
+    fn a_parts_users_are_found_in_every_drawing() {
+        let model = several_drawings();
+        assert_eq!(
+            used_by(&model.parts_index(), "diodes", "fast"),
+            [
+                "D1",
+                "D4 in ip/core/schematic",
+                "D1 in bias",
+                "D2 in bias",
+                "D3 in user/core/schematic",
+                "D12 in user/core/schematic",
+            ]
+        );
+    }
+
+    /// The drawings are walked only once one of them moves, whichever it
+    /// is, and the index is built again only when what it reads of them
+    /// changed: a component given another model, not one moved.
+    #[test]
+    fn the_index_is_built_again_only_when_what_it_reads_changes() {
+        use crate::workbench::app_state::cell_usage::DRAWING_WALKS;
+        let mut model = several_drawings();
+        let first = model.parts_index();
+        DRAWING_WALKS.with(|walks| walks.set(0));
+        assert!(std::sync::Arc::ptr_eq(&first, &model.parts_index()));
+        assert_eq!(DRAWING_WALKS.with(std::cell::Cell::get), 0);
+
+        let edit = |model: &mut Model, edit: fn(&mut crate::state::Component)| {
+            let drawing = model
+                .workspace
+                .content
+                .schematic_buffers
+                .get_mut("user/bias/schematic")
+                .expect("the fixture draws bias");
+            edit(&mut drawing.document_mut_for_test().components[1]);
+        };
+        edit(&mut model, |component| component.pos.x += 10);
+        assert!(std::sync::Arc::ptr_eq(&first, &model.parts_index()));
+
+        edit(&mut model, |component| component.value = "slow".to_owned());
+        let second = model.parts_index();
+        assert!(!used_by(&second, "diodes", "fast").contains(&"D2 in bias".to_owned()));
+        assert_eq!(second.undefined.len(), 1);
+        assert_eq!(second.undefined[0].used_by[0].spoken(), "D2 in bias");
     }
 
     #[test]

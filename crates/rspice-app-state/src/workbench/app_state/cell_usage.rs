@@ -1,14 +1,14 @@
-//! Where a library cell is placed: the schematic instances that bind it.
+//! The project's drawings, and where a library cell is placed in them.
 //!
 //! The library's Where used report, the inspector's consumer count, the
-//! deletion reviews, the Verilog-A navigator's Used in section and the
-//! Models page's newer functional models all ask this one question, so it
-//! is answered once. Every schematic of the project
-//! is in the workspace's buffers; the one open in the editor is read from
-//! the editor instead, because its buffer is only brought up to date when the
-//! view is left.
+//! deletion reviews and the Verilog-A navigator's Used in section ask where
+//! a cell is placed, and the parts index which components use a model, so
+//! the drawings are walked one way, by [`Model::drawings`]. Every schematic
+//! of the project is in the workspace's buffers; the one open in the editor
+//! is read from the editor instead, because its buffer is only brought up to
+//! date when the view is left.
 //!
-//! The panels that show the answer ask it every frame, and the answer walks
+//! The panels that show an answer ask it every frame, and an answer walks
 //! every component of every drawing. So each answer is remembered with the
 //! [stamps](rspice_design::stamped) of the drawings it was read from, and is
 //! read again only once one of them has moved.
@@ -27,6 +27,19 @@ use crate::workbench::app_state::model::Model;
 thread_local! {
     /// Times this thread walked the project's drawings for a placement.
     pub static CELL_USAGE_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Times this thread walked the project's drawings for anything.
+    pub static DRAWING_WALKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// One drawing of the project, as a walk over them all reads it.
+pub struct Drawing<'a> {
+    /// The cell view it is.
+    pub cell_view: CellViewRef,
+    pub document: &'a SchematicDocument,
+    /// Its [stamp](rspice_design::stamped), which every edit moves.
+    pub stamp: u64,
+    /// Whether it is the one in the editor.
+    pub in_editor: bool,
 }
 
 /// Where one cell, or one view of it, is placed.
@@ -45,7 +58,7 @@ type Query = (String, String, Option<String>);
 /// drawings they were read from.
 #[derive(Default)]
 struct UsageMemo {
-    drawings: Drawings,
+    drawings: DrawingStamps,
     answers: Vec<(Query, Arc<CellUses>)>,
 }
 
@@ -56,13 +69,13 @@ thread_local! {
 /// Every drawing an answer reads, by its stamp: the one open in the editor
 /// with its reference and every buffer by its key.
 #[derive(Default)]
-struct Drawings {
+pub(super) struct DrawingStamps {
     live: Option<(CellViewRef, u64)>,
     buffers: HashMap<String, u64>,
 }
 
-impl Drawings {
-    fn of(model: &Model) -> Self {
+impl DrawingStamps {
+    pub(super) fn of(model: &Model) -> Self {
         Self {
             live: live_drawing(&model.workspace.content)
                 .map(|reference| (reference.clone(), model.schematic.content_stamp())),
@@ -78,7 +91,7 @@ impl Drawings {
 
     /// Whether every drawing still stands as it was read, without copying
     /// a key.
-    fn stand(&self, model: &Model) -> bool {
+    pub(super) fn stand(&self, model: &Model) -> bool {
         let content = &model.workspace.content;
         let live = match (&self.live, live_drawing(content)) {
             (None, None) => true,
@@ -116,21 +129,51 @@ pub struct CellInstanceUse {
     pub component_id: u64,
 }
 
-/// A placement of a functional part that keeps older text than this build's
-/// library writes for it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct OlderKeptPlacement {
-    /// The functional part, by the subcircuit its library writes.
-    pub subcircuit: String,
-    /// The schematic the placement is drawn in.
-    pub schematic: CellViewRef,
-    /// The placement's name in that schematic, `X3`.
-    pub instance: String,
-    /// The text it keeps.
-    pub kept: rspice_design::schematic::component::KeptPartText,
-}
-
 impl Model {
+    /// Every drawing of the project, each once: the one in the editor first,
+    /// then the rest in the order of their cell views' keys.
+    #[must_use]
+    pub fn drawings(&self) -> Vec<Drawing<'_>> {
+        #[cfg(any(test, feature = "test-support"))]
+        DRAWING_WALKS.with(|walks| walks.set(walks.get() + 1));
+        let content = &self.workspace.content;
+        let live = live_drawing(content);
+        let live_key = live.map(CellViewRef::key);
+        let mut drawings = content
+            .schematic_buffers
+            .iter()
+            .filter(|(key, _)| {
+                live_key
+                    .as_deref()
+                    .is_none_or(|live| !live.eq_ignore_ascii_case(key))
+            })
+            .filter_map(|(key, schematic)| {
+                Some(Drawing {
+                    cell_view: CellViewRef::from_key(key)?,
+                    document: schematic.document(),
+                    stamp: schematic.content_stamp(),
+                    in_editor: false,
+                })
+            })
+            .collect::<Vec<_>>();
+        drawings.sort_by_cached_key(|drawing| {
+            let key = drawing.cell_view.key();
+            (key.to_ascii_lowercase(), key)
+        });
+        if let Some(cell_view) = live {
+            drawings.insert(
+                0,
+                Drawing {
+                    cell_view: cell_view.clone(),
+                    document: self.schematic.document(),
+                    stamp: self.schematic.content_stamp(),
+                    in_editor: true,
+                },
+            );
+        }
+        drawings
+    }
+
     /// Every instance in the project that binds `library`/`cell`, ordered by
     /// schematic and then by instance name.
     ///
@@ -190,7 +233,7 @@ impl Model {
             let mut memo = memo.borrow_mut();
             if !memo.drawings.stand(self) {
                 *memo = UsageMemo {
-                    drawings: Drawings::of(self),
+                    drawings: DrawingStamps::of(self),
                     answers: Vec::new(),
                 };
             }
@@ -217,27 +260,11 @@ impl Model {
     fn scan_cell_uses(&self, library: &str, cell: &str, view: Option<&str>) -> CellUses {
         #[cfg(any(test, feature = "test-support"))]
         CELL_USAGE_SCANS.with(|scans| scans.set(scans.get() + 1));
-        let content = &self.workspace.content;
-        let live = live_drawing(content);
         let mut uses = Vec::new();
-        if let Some(reference) = live {
+        for drawing in self.drawings() {
             collect(
-                self.schematic.as_ref(),
-                reference,
-                (library, cell, view),
-                &mut uses,
-            );
-        }
-        for (key, schematic) in &content.schematic_buffers {
-            let Some(reference) = CellViewRef::from_key(key) else {
-                continue;
-            };
-            if live.is_some_and(|live| live.key().eq_ignore_ascii_case(key)) {
-                continue;
-            }
-            collect(
-                schematic.as_ref(),
-                &reference,
+                drawing.document,
+                &drawing.cell_view,
                 (library, cell, view),
                 &mut uses,
             );
@@ -261,45 +288,6 @@ impl Model {
             instances: uses,
             consumers: consumers.into(),
         }
-    }
-
-    /// Every placement of a functional part that keeps older text than this
-    /// build's library writes for it, by schematic and then by instance
-    /// name, from one walk of the project's drawings.
-    pub fn placements_keeping_older_text(&self) -> Vec<OlderKeptPlacement> {
-        let content = &self.workspace.content;
-        let live = live_drawing(content);
-        let mut older = Vec::new();
-        let mut read = |document: &SchematicDocument, schematic: &CellViewRef| {
-            older.extend(document.components.iter().filter_map(|component| {
-                let binding = component.library_cell.as_ref()?;
-                let kept = rspice_design::schematic::functional_catalog::older_kept_text(binding)?;
-                Some(OlderKeptPlacement {
-                    subcircuit: binding.builtin_functional.as_ref()?.subcircuit.clone(),
-                    schematic: schematic.clone(),
-                    instance: component.name.clone(),
-                    kept: kept.clone(),
-                })
-            }));
-        };
-        if let Some(reference) = live {
-            read(self.schematic.as_ref(), reference);
-        }
-        for (key, schematic) in &content.schematic_buffers {
-            if live.is_some_and(|live| live.key().eq_ignore_ascii_case(key)) {
-                continue;
-            }
-            if let Some(reference) = CellViewRef::from_key(key) {
-                read(schematic.as_ref(), &reference);
-            }
-        }
-        older.sort_by_key(|placement| {
-            (
-                placement.schematic.key().to_ascii_lowercase(),
-                placement.instance.to_ascii_lowercase(),
-            )
-        });
-        older
     }
 
     /// Give every placement of the functional part `subcircuit` that keeps
@@ -343,20 +331,35 @@ impl Model {
         self.replace_components_across_cell_views(&edits, &format!("Update {part}"))
     }
 
-    /// The component `id` of the drawing `schematic`: read from the editor
-    /// when it holds that drawing, else from its buffer.
-    fn component_drawn_in(&self, schematic: &CellViewRef, id: u64) -> Option<&Component> {
+    /// The drawing of `cell_view`, when the project has it: read from the
+    /// editor when it holds that drawing, else from its buffer.
+    #[must_use]
+    pub fn drawing(&self, cell_view: &CellViewRef) -> Option<Drawing<'_>> {
         let content = &self.workspace.content;
-        let document = if live_drawing(content).is_some_and(|live| live == schematic) {
-            self.schematic.as_ref()
+        let in_editor = live_drawing(content).is_some_and(|live| live == cell_view);
+        let (document, stamp) = if in_editor {
+            (self.schematic.document(), self.schematic.content_stamp())
         } else {
-            content
+            let wanted = cell_view.key();
+            let (_, buffer) = content
                 .schematic_buffers
                 .iter()
-                .find(|(key, _)| key.eq_ignore_ascii_case(&schematic.key()))
-                .map(|(_, buffer)| buffer.as_ref())?
+                .find(|(key, _)| key.eq_ignore_ascii_case(&wanted))?;
+            (buffer.document(), buffer.content_stamp())
         };
-        document
+        Some(Drawing {
+            cell_view: cell_view.clone(),
+            document,
+            stamp,
+            in_editor,
+        })
+    }
+
+    /// The component `id` of the drawing of `cell_view`.
+    #[must_use]
+    pub fn component_drawn_in(&self, cell_view: &CellViewRef, id: u64) -> Option<&Component> {
+        self.drawing(cell_view)?
+            .document
             .components
             .iter()
             .find(|component| component.id == id)

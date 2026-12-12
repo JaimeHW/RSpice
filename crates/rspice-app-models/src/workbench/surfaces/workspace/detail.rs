@@ -19,7 +19,9 @@ use rspice_app_state::workbench::app_state::model::{ModelFileMark, ModelFileStat
 
 use super::DetailTab;
 use super::card;
-use super::catalog::{Catalog, DeviceClass, Kept, PartForm, PartRow, SourceKey, SourceRow};
+use super::catalog::{
+    Catalog, DeviceClass, Kept, PartForm, PartRow, PartUser, SourceKey, SourceRow,
+};
 
 pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog) {
     let selected = cx
@@ -57,7 +59,7 @@ fn undefined_detail(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, part: &PartRow)
             .show(ui)
             .clicked();
     });
-    let users = part.used_by.join(", ");
+    let users = users_named(part);
     let facts = [
         Fact::new("Used by", &users),
         Fact::new("Defined in", "No model file of the project"),
@@ -290,7 +292,7 @@ fn part_detail(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog, p
     let used = if part.used_by.is_empty() {
         "Nothing in this design".to_owned()
     } else {
-        part.used_by.join(", ")
+        users_named(part)
     };
     facts.push(Fact::new("Used by", &used));
     let newer = newer_model_fact(part);
@@ -464,6 +466,15 @@ fn functional_file(part: &PartRow) -> Option<rspice_model_library::ModelLibrary>
         bytes: found.text.as_bytes().to_vec(),
     }];
     Some(library)
+}
+
+/// The components that use `part`, each as a sentence names it.
+fn users_named(part: &PartRow) -> String {
+    part.used_by
+        .iter()
+        .map(PartUser::spoken)
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// What the part in hand says when the design keeps older text of it than

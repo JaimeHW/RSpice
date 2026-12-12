@@ -2176,6 +2176,39 @@ fn schematic_read_only(state: &Model, reference: &CellViewRef) -> bool {
     }
 }
 
+impl Model {
+    /// Why the components of the drawing `reference` cannot be changed now,
+    /// as a sentence, whether or not it is the one in the editor: the
+    /// project, its library or the drawing is read-only, or an edit of it is
+    /// under way.
+    #[must_use]
+    pub fn drawing_edit_refusal(&self, reference: &CellViewRef) -> Option<String> {
+        let cell = &reference.cell;
+        if !self.project_open.is_open() {
+            return Some("No project is open.".to_owned());
+        }
+        if self.safe_mode.project_read_only() {
+            return Some("The project is open read-only.".to_owned());
+        }
+        if self
+            .library_manager
+            .get_library(&reference.library)
+            .is_some_and(|library| library.read_only)
+        {
+            return Some(format!(
+                "{cell} is in {}, which is a read-only library.",
+                reference.library
+            ));
+        }
+        if document_read_only(self, reference) {
+            return Some(format!("{cell} is open read-only."));
+        }
+        let in_editor = self.workspace.content.active_schematic_reference() == *reference;
+        (in_editor && self.canvas_gesture_in_progress())
+            .then(|| format!("Finish or cancel the edit under way in {cell} first."))
+    }
+}
+
 /// Whether the document `reference` names refuses writes.
 ///
 /// The three owners of that refusal are the same ones the active-document

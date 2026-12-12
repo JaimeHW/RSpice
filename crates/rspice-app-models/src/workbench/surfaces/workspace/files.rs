@@ -140,7 +140,7 @@ fn remove_file(ctx: &Context, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog)
         .parts
         .iter()
         .filter(|part| part.source == key && part.runs)
-        .flat_map(|part| part.used_by.iter().map(move |user| (user.clone(), part)))
+        .flat_map(|part| part.used_by.iter().map(move |user| (user.spoken(), part)))
         .collect::<Vec<_>>();
     let falls_back = |name: &str| {
         catalog
