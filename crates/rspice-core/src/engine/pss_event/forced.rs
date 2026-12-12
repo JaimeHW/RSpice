@@ -16,12 +16,15 @@
 //!   `Φ` is the period map's own Jacobian: the retained one where the
 //!   orbit's mesh is the PSS's, else this mesh's own.
 //! - **The read.** Sideband `m` is `Y_m = (1/T)∫x(t)·e^{−jΩ_m t}dt`,
-//!   `Ω_m = ω + mω₀`, over absolute time: the trapezoidal rule on the mesh,
-//!   except over the step that leaves a switch's landing, which carries the
-//!   value its end holds, so the waveform's jump stays at the instant. A
-//!   signal that jumps at a switch change `e` (the switch node, a branch
-//!   current, an output across a capacitor's series resistance) moves with
-//!   the instant: the read takes the derivative of that sum with respect to
+//!   `Ω_m = ω + mω₀`, over absolute time, of the waveform the steps carry:
+//!   the line between a step's ends, and over an order-one step the value
+//!   its end holds, which is what the step's balance integrates. The step
+//!   that leaves a landing is one, so the waveform's jump stays at the
+//!   instant, and the laws the steps solve, an inductor's volt-seconds and a
+//!   capacitor's charge, hold between the sidebands too. A signal that
+//!   jumps at a switch change `e` (the switch node, a branch current, an
+//!   output across a capacitor's series resistance) moves with the instant:
+//!   the read takes the derivative of that integral with respect to
 //!   the landing's time and the restart's end, which follows it by `s·δτ`,
 //!   and that tends to `−(1/T)·J_e·e^{−jΩ_m τ_e}·δτ_e`,
 //!   `J_e = x(τ_e+) − x(τ_e−)`, for every `s`.
@@ -327,10 +330,7 @@ impl ForcedPeriod {
             };
             let entries: Vec<Vec<usize>> = block.iter().map(entries_of).collect();
             self.sweep(excitation, &omegas, &start, |index, before, after| {
-                let (t0, t1) = (self.phases[index], self.phases[index + 1]);
                 let changes = self.recurrence.changes(index);
-                let (start_share, end_share) = self.rule(index);
-                let (w0, w1) = (start_share * (t1 - t0), end_share * (t1 - t0));
                 for (input, ((reading, sums), entries)) in
                     block.iter().zip(&mut sums).zip(&entries).enumerate()
                 {
@@ -339,8 +339,7 @@ impl ForcedPeriod {
                     };
                     for (m, sum) in (reading.first..).zip(sums.iter_mut()) {
                         let frequency = reading.omega + Value::from(m) * fundamental;
-                        let weight = |phase: Value| Complex64::from_polar(1.0, -frequency * phase);
-                        let (a, b) = (weight(t0) * w0, weight(t1) * w1);
+                        let (a, b) = self.weights(index, frequency);
                         for (entry, &row) in sum.iter_mut().zip(entries) {
                             *entry += column(before, row) * a + column(after.x.as_slice(), row) * b;
                         }
@@ -435,13 +434,9 @@ impl ForcedPeriod {
         let mut functional = Functional::empty(self);
         let entries: Vec<usize> = std::iter::once(output.0).chain(output.1).collect();
         for index in 0..self.recurrence.len() {
-            let (t0, t1) = (self.phases[index], self.phases[index + 1]);
-            let (start_share, end_share) = self.rule(index);
-            let (w0, w1) = (start_share * (t1 - t0), end_share * (t1 - t0));
-            let weight =
-                |phase: Value| Complex64::from_polar(1.0 / self.period, -frequency * phase);
-            functional.add_point(index, output, weight(t0) * w0);
-            functional.add_point(index + 1, output, weight(t1) * w1);
+            let (start, end) = self.weights(index, frequency);
+            functional.add_point(index, output, start / self.period);
+            functional.add_point(index + 1, output, end / self.period);
             for change in 0..self.recurrence.changes(index) {
                 let moved = self.edge(index, change, frequency, &entries, last);
                 let referred = moved.get(1).copied().unwrap_or(Complex64::new(0.0, 0.0));
@@ -525,24 +520,32 @@ impl ForcedPeriod {
         Ok(())
     }
 
-    /// The quadrature rule of step `index`: the shares of its start's and
-    /// its end's values. The step that leaves a switch's landing carries the
-    /// value its end holds, so the waveform's jump stays at the instant.
-    fn rule(&self, index: usize) -> (Value, Value) {
-        if self.recurrence.changes(index) == 0 {
-            (0.5, 0.5)
+    /// The weights of step `index`'s start and end in `∫x(t)·e^{−jΩt}dt`
+    /// over it, `Ω = frequency`, for the waveform the step carries: the line
+    /// between its ends, or over an order-one step its end's value.
+    fn weights(&self, index: usize, frequency: Value) -> (Complex64, Complex64) {
+        let (t0, t1) = (self.phases[index], self.phases[index + 1]);
+        let start = Complex64::from_polar(t1 - t0, -frequency * t0);
+        let (flat, ramp) = transforms(frequency * (t1 - t0));
+        if self.recurrence.first_order(index) {
+            (Complex64::new(0.0, 0.0), start * flat)
         } else {
-            (0.0, 1.0)
+            (start * (flat - ramp), start * ramp)
         }
     }
 
     /// The read's derivative with respect to the instant of switch change
     /// `change` at step `index`'s start, at frequency `frequency`, on
     /// `entries`. The landing `L` is the step's start, and the restart's end
-    /// `L + 1` follows the instant by `s`. With `g_j = x_j·e^{−jΩt_j}` and
-    /// `a_j` point `j`'s weight in the sum `S`, it is `∂S/∂t_L + s·∂S/∂t_{L+1}`,
-    /// each with its samples held and its weight's own rotation `−jΩ·a_j·g_j`,
-    /// and `a_L·w·e^{−jΩt_L}`, the landing's sample moving with its instant.
+    /// `L + 1` follows the instant by `s`. With `a_j` point `j`'s weight in
+    /// the integral `S`, it is `∂S/∂t_L + s·∂S/∂t_{L+1}`, each with its
+    /// samples held, and `a_L·w`, the landing's sample moving with its
+    /// instant. A step's end at `t` adds `x·e^{−jΩt}` of the value it carries
+    /// there, its start takes it away, and the line between two samples held
+    /// tilts by `−(x₁ − x₀)/h` times the weight of the end that moves. A
+    /// signal on a line through the change adds nothing but what its own
+    /// samples' variations take back, so one the input does not reach reads
+    /// zero on every mesh.
     fn edge(
         &self,
         index: usize,
@@ -554,33 +557,67 @@ impl ForcedPeriod {
         let (slope, follows) = self.recurrence.change(index, change);
         let t = |point: usize| self.phases[point];
         let rotation = |point: usize| Complex64::from_polar(1.0, -frequency * t(point));
-        let spin = Complex64::new(0.0, -frequency);
         // `∂S/∂t_j` with the samples held, and `a_j`.
-        let time_rate = |point: usize, row: usize| -> (Complex64, Value) {
-            let g = |point: usize| self.solutions[point][row] * rotation(point);
+        let time_rate = |point: usize, row: usize| -> (Complex64, Complex64) {
+            let x = |point: usize| self.solutions[point][row];
+            let tilt = |step: usize| (x(step + 1) - x(step)) / (t(step + 1) - t(step));
             let mut rate = Complex64::new(0.0, 0.0);
-            let mut weight = 0.0;
+            let mut weight = Complex64::new(0.0, 0.0);
             if let Some(previous) = point.checked_sub(1) {
-                let (start, end) = self.rule(previous);
-                rate += g(previous) * start + g(point) * end;
-                weight += end * (t(point) - t(previous));
+                let (_, end) = self.weights(previous, frequency);
+                rate += rotation(point) * x(point);
+                if !self.recurrence.first_order(previous) {
+                    rate -= end * tilt(previous);
+                }
+                weight += end;
             }
             if point < last {
-                let (start, end) = self.rule(point);
-                rate -= g(point) * start + g(point + 1) * end;
-                weight += start * (t(point + 1) - t(point));
+                let (start, _) = self.weights(point, frequency);
+                if self.recurrence.first_order(point) {
+                    rate -= rotation(point) * x(point + 1);
+                } else {
+                    rate -= rotation(point) * x(point) + start * tilt(point);
+                }
+                weight += start;
             }
-            (rate + spin * weight * g(point), weight)
+            (rate, weight)
         };
         entries
             .iter()
             .map(|&row| {
                 let (landing, weight) = time_rate(index, row);
                 let (restart, _) = time_rate(index + 1, row);
-                landing + weight * rotation(index) * slope[row] + follows * restart
+                landing + weight * slope[row] + restart * follows
             })
             .collect()
     }
+}
+
+/// `∫₀¹e^{−jθu}du` and `∫₀¹u·e^{−jθu}du`. Their closed forms lose to
+/// cancellation what `θ²` is below 1, where the series converges to roundoff
+/// in a few terms.
+fn transforms(theta: Value) -> (Complex64, Complex64) {
+    let one = Complex64::new(1.0, 0.0);
+    if theta.abs() >= 1.0 {
+        let end = Complex64::from_polar(1.0, -theta);
+        let turn = Complex64::new(0.0, theta);
+        return (
+            (one - end) / turn,
+            (end * (one + turn) - one) / (theta * theta),
+        );
+    }
+    let (mut flat, mut ramp) = (one, one * 0.5);
+    let mut term = one;
+    for k in 1..=18_u32 {
+        let k = Value::from(k);
+        term *= Complex64::new(0.0, -theta / k);
+        flat += term / (k + 1.0);
+        ramp += term / (k + 2.0);
+        if term.norm() <= Value::EPSILON {
+            break;
+        }
+    }
+    (flat, ramp)
 }
 
 /// The complex values of `inputs` blocks of `n` held as real and imaginary

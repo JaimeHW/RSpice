@@ -992,6 +992,13 @@ impl Recurrence {
         i1 / (g * h)
     }
 
+    /// Whether step `index` is a backward difference on its own two ends, so
+    /// its balance holds the values its end does.
+    pub(super) fn first_order(&self, index: usize) -> bool {
+        let (_, _, earlier, rate) = self.steps[index].weights;
+        earlier == 0.0 && rate == 0.0
+    }
+
     /// `i₁`, how much of step `index`'s start rate its balance carries.
     pub(super) fn carried_rate(&self, index: usize) -> Value {
         self.steps[index].weights.3
