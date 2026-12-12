@@ -38,6 +38,19 @@ impl DefinitionKind {
     }
 }
 
+/// What a part names a definition as.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum NamedAs {
+    /// A model card, or a family of binned cards.
+    Model,
+    /// A subcircuit, which the part is an instance of.
+    Subcircuit,
+    /// A model card or a subcircuit: what a built-in NMOS or PMOS names. A
+    /// foundry kit wraps each transistor in a subcircuit around its binned
+    /// cards, and its documentation instantiates the subcircuit.
+    Transistor,
+}
+
 /// A place a definition can come from.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ModelSource {
@@ -298,6 +311,59 @@ impl ModelLookup {
         }
     }
 
+    /// Look `name` up for a part that names it as `named_as` from the source
+    /// `named`, or none: the kind it is, and where it was found. A
+    /// transistor's name is whichever kind the lookup comes to first, and
+    /// the subcircuit where one source defines both, as a kit does that
+    /// names a subcircuit and the cards inside it alike; a name nothing
+    /// defines is a card's.
+    #[must_use]
+    pub fn find_as(
+        &self,
+        named_as: NamedAs,
+        name: &str,
+        named: Option<&str>,
+    ) -> (DefinitionKind, Lookup) {
+        let card = || self.find(DefinitionKind::Model, name, named);
+        let subcircuit = || self.find(DefinitionKind::Subcircuit, name, named);
+        match named_as {
+            NamedAs::Model => (DefinitionKind::Model, card()),
+            NamedAs::Subcircuit => (DefinitionKind::Subcircuit, subcircuit()),
+            NamedAs::Transistor => {
+                let (card, subcircuit) = (card(), subcircuit());
+                // The subcircuits that ship with RSpice are the functional
+                // parts', which no transistor is.
+                let kits = subcircuit
+                    .found
+                    .as_ref()
+                    .is_some_and(|source| *source != ModelSource::RSpiceLibrary);
+                let comes_first =
+                    || match (self.place(&subcircuit, named), self.place(&card, named)) {
+                        (Some(subcircuit), Some(card)) => subcircuit <= card,
+                        (subcircuit, _) => subcircuit.is_some(),
+                    };
+                if kits && comes_first() {
+                    (DefinitionKind::Subcircuit, subcircuit)
+                } else {
+                    (DefinitionKind::Model, card)
+                }
+            }
+        }
+    }
+
+    /// How many sources are asked before the one `lookup` found its
+    /// definition in: none before the source `named`.
+    fn place(&self, lookup: &Lookup, named: Option<&str>) -> Option<usize> {
+        let found = lookup.found.as_ref()?;
+        if named.is_some_and(|named| found.is_named(named)) {
+            return Some(0);
+        }
+        self.sources
+            .iter()
+            .position(|defined| defined.source == *found)
+            .map(|place| place + 1)
+    }
+
     /// Every name more than one source defines, by kind and name.
     #[must_use]
     pub fn defined_twice(&self) -> Vec<DefinedTwice> {
@@ -392,6 +458,62 @@ mod tests {
         assert_eq!(
             elsewhere.found,
             Some(ModelSource::ProjectModels("project".to_owned()))
+        );
+    }
+
+    /// A transistor's name is the kind found first, and the subcircuit where
+    /// one source defines both; a subcircuit that ships with RSpice is no
+    /// transistor, and any other part's name is the kind it names alone.
+    #[test]
+    fn a_transistors_name_is_a_kits_subcircuit_or_a_card() {
+        let lookup = ModelLookup::new(
+            Vec::new(),
+            vec![
+                source(file("cards"), &["nch", "both"], &[]),
+                source(file("kit"), &["nfet", "both"], &["nfet", "both", "nch"]),
+            ],
+        );
+        let as_transistor = |name: &str, named: Option<&str>| {
+            let (kind, lookup) = lookup.find_as(NamedAs::Transistor, name, named);
+            (kind, lookup.found)
+        };
+        assert_eq!(
+            as_transistor("NFET", None),
+            (DefinitionKind::Subcircuit, Some(file("kit"))),
+            "the kit's subcircuit, though its cards have the name too"
+        );
+        assert_eq!(
+            as_transistor("both", None),
+            (DefinitionKind::Model, Some(file("cards"))),
+            "an earlier file's card"
+        );
+        assert_eq!(
+            as_transistor("both", Some("kit")),
+            (DefinitionKind::Subcircuit, Some(file("kit"))),
+            "the file the part names comes first"
+        );
+        assert_eq!(
+            as_transistor("NMOS", None),
+            (DefinitionKind::Model, Some(ModelSource::RSpiceLibrary))
+        );
+        let shipped = rspice_core_netlist::netlist::functional_library()
+            .first()
+            .expect("RSpice ships functional parts")
+            .name
+            .clone();
+        assert_eq!(
+            as_transistor(&shipped, None),
+            (DefinitionKind::Model, None),
+            "a functional part is no transistor"
+        );
+        assert_eq!(as_transistor("ghost", None), (DefinitionKind::Model, None));
+        assert_eq!(
+            lookup.find_as(NamedAs::Model, "nfet", None).0,
+            DefinitionKind::Model
+        );
+        assert_eq!(
+            lookup.find_as(NamedAs::Subcircuit, "nch", None).1.found,
+            Some(file("kit"))
         );
     }
 

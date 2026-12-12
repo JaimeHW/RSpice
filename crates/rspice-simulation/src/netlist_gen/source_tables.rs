@@ -127,31 +127,13 @@ impl<'a> ModelDefinitions<'a> {
         name: &str,
         named: Option<&str>,
     ) -> Option<&'a rspice_model_library::ModelSubcircuitInterface> {
-        use rspice_model_library::lookup::{DefinitionKind, ModelSource};
+        use rspice_model_library::lookup::{DefinitionKind, ModelSource, NamedAs};
 
-        let found = self
-            .lookup
-            .find(DefinitionKind::Subcircuit, name, named)
-            .found?;
-        // Where the lookup comes to a source: the named one first.
-        let place = |source: &ModelSource| {
-            if named.is_some_and(|named| {
-                *source != ModelSource::RSpiceLibrary && source.name().eq_ignore_ascii_case(named)
-            }) {
-                return Some(0);
-            }
-            self.lookup
-                .sources()
-                .iter()
-                .position(|defined| defined.source() == source)
-                .map(|place| place + 1)
-        };
-        if let Some(card) = self.lookup.find(DefinitionKind::Model, name, named).found
-            && place(&card) < place(&found)
-        {
+        let (kind, lookup) = self.lookup.find_as(NamedAs::Transistor, name, named);
+        if kind != DefinitionKind::Subcircuit {
             return None;
         }
-        let library = match &found {
+        let library = match &lookup.found? {
             ModelSource::ProjectModels(library) | ModelSource::File(library) => {
                 self.catalog.get_library(library)?
             }

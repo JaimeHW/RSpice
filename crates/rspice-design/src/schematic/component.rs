@@ -3,6 +3,7 @@
 //! A placed component on the schematic with position, rotation, and properties.
 
 mod card_names;
+mod named_definition;
 mod no_connect;
 mod simulation_exclusion;
 mod unchosen_model;
@@ -11,6 +12,7 @@ pub use card_names::{
     CardRole, CouplingCard, CouplingCards, CouplingRefusal, CouplingSource, SourceParasitic,
     SourceParasitics, TransformerCards, WrittenCard, coupling_cards, written_cards,
 };
+pub use named_definition::{NamedDefinition, names_verilog_family_source};
 pub use unchosen_model::{ModelRequirement, UnchosenModel};
 pub use written_name::{BehavioralLowering, component_for_engine_device};
 
