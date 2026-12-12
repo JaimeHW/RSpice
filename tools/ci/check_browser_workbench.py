@@ -122,6 +122,14 @@ def saved_project_round_trip(browser):
             "sha256": hashlib.sha256(raw.encode()).hexdigest()}
 
 
+def open_dock(browser):
+    """Open the dock if it is collapsed. A finished run opens its plot there unless the reader
+    has the command search open at that moment, so after one the dock may be open already."""
+    if any(c["label"] == "Expand console" and c["role"] == "button"
+           for c in controls(browser.snapshot())):
+        browser.click("Expand console", "button")
+
+
 def edit_transient(browser, *edits):
     """Set the plan's transient fields on the Simulation workspace, each `(label, value)` typed
     and committed as a reader does, and wait until the page holds each value."""
@@ -647,7 +655,7 @@ def quota_stop_cuts_a_page_run(browser):
         raise AssertionError("The storage estimate failed: " + estimate["error"])
     quota = int(estimate["usage"]) + (3 << 20)
     edit_transient(browser, ("Stop time", "10m"), ("Max step", "10n"))
-    browser.click("Expand console", "button")
+    open_dock(browser)
     clear_console(browser)
     browser.click("Collapse console", "button")
     browser.cdp("Storage.overrideQuotaForOrigin", {"origin": browser.origin, "quotaSize": quota})
