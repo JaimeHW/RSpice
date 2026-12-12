@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use egui::accesskit::Role;
 use rspice_app_design::workbench::app::dialogs::subcircuit_symbol::PLACE;
 use rspice_app_design::workbench::design::commands::DesignCommand;
+use rspice_app_runs::simulation::controller::SimulationController;
 use rspice_app_state::state::{Component, ComponentType};
 use rspice_simulation_contract::run_set::RunMode;
 
@@ -326,10 +327,16 @@ fn the_kits_own_transistors_made_parts_run_over_its_corners_as_ngspice_does() {
     }
 
     e.run();
-    // ngspice 46 on the same lines, RELTOL 1e-6: typical 2.704524 V,
-    // ff 2.625765 V, ss 2.787386 V. The BSIM4 cards themselves differ by
-    // tens of microvolts here, M lines and X lines alike.
-    let points = vout_by_point(&e);
+    assert_each_corner_gives_ngspices_output(&e);
+}
+
+/// Each point of the last run gave the output ngspice 46 gives on the kit's
+/// `X` lines, the inverter held at 1.4 V in with the kit's statistical
+/// switches off, RELTOL 1e-6: typical 2.704524 V, ff 2.625765 V, ss
+/// 2.787386 V. The BSIM4 cards themselves differ by tens of microvolts
+/// here, M lines and X lines alike.
+fn assert_each_corner_gives_ngspices_output(e: &Engineer) {
+    let points = vout_by_point(e);
     let expected = [("ff", 2.625765), ("ss", 2.787386)];
     for (label, value) in &points {
         let value = value.unwrap_or_else(|| panic!("{label} measured nothing"));
@@ -343,4 +350,58 @@ fn the_kits_own_transistors_made_parts_run_over_its_corners_as_ngspice_does() {
         );
     }
     assert_eq!(points.len(), 3, "a point for each corner and the nominal");
+}
+
+/// GF180's transistors named on the built-in NMOS and PMOS: the model each
+/// names is the kit's subcircuit, so each is written as the `X` line the
+/// kit's documentation writes, drain, gate, source and bulk on the
+/// subcircuit's pins, and the inverter gives ngspice's output over the
+/// kit's corners, as the parts made from those subcircuits do.
+#[test]
+fn built_in_transistors_naming_the_kits_subcircuits_run_over_its_corners_as_ngspice_does() {
+    let folder = kit_folder();
+    let mut e = Engineer::new_project("gf180-built-in-transistors");
+    e.add_model_files(&[folder.join("sm141064.ngspice")])
+        .expect("the kit is added");
+    for (name, value) in [
+        ("sw_stat_global", "0"),
+        ("sw_stat_mismatch", "0"),
+        ("mc_skew", "3"),
+        ("res_mc_skew", "3"),
+        ("cap_mc_skew", "3"),
+        ("fnoicor", "0"),
+    ] {
+        e.variable(name, value);
+    }
+    e.top_sheet();
+    inverter_on_the_kit(&mut e);
+    let deck =
+        SimulationController::prepare_design_netlist_for_inspection(&e.replay.app.state.model)
+            .expect("the design netlists");
+    // The supply's net is `net3`.
+    let transistors = deck
+        .lines()
+        .filter(|line| {
+            ["MP ", "MN ", "XMP ", "XMN "]
+                .iter()
+                .any(|name| line.starts_with(name))
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        transistors,
+        [
+            "XMP out in net3 net3 pmos_3p3 l=0.28u w=2u",
+            "XMN out in 0 0 nmos_3p3 l=0.28u w=1u",
+        ],
+        "each transistor is an instance of the kit's subcircuit"
+    );
+    e.setup_page("Corners & sweeps");
+    for section in ["ff", "ss"] {
+        e.press("Add corners from sections", Role::Button);
+        e.press("sm141064", Role::Button);
+        e.press(section, Role::Button);
+    }
+
+    e.run();
+    assert_each_corner_gives_ngspices_output(&e);
 }

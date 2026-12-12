@@ -23,6 +23,8 @@ mod greyed_press;
 mod harmonic_balance_loop_gain;
 mod inspector;
 #[cfg(not(target_arch = "wasm32"))]
+mod kit_transistors;
+#[cfg(not(target_arch = "wasm32"))]
 mod model_file;
 mod navigator;
 mod options_page;
