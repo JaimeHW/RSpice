@@ -694,7 +694,14 @@ mod tests {
         assert_eq!(file(&["ff", "TT", "ss"]).as_deref(), Some("TT"));
         // IHP's corner files: one section ends in `_tt` or `_typ`.
         assert_eq!(
-            file(&["mos_tt", "mos_tt_mismatch", "mos_tt_stat", "mos_ss", "mos_ff"]).as_deref(),
+            file(&[
+                "mos_tt",
+                "mos_tt_mismatch",
+                "mos_tt_stat",
+                "mos_ss",
+                "mos_ff"
+            ])
+            .as_deref(),
             Some("mos_tt")
         );
         assert_eq!(

@@ -345,15 +345,28 @@ mod tests {
 
     #[test]
     fn a_foundry_transistors_pins_are_a_drain_a_gate_a_source_and_a_bulk() {
-        let transistor = [PinRole::Drain, PinRole::Gate, PinRole::Source, PinRole::Bulk];
-        assert_eq!(infer_pin_roles(&pins(&["d", "g", "s", "b"]), None), transistor);
+        let transistor = [
+            PinRole::Drain,
+            PinRole::Gate,
+            PinRole::Source,
+            PinRole::Bulk,
+        ];
+        assert_eq!(
+            infer_pin_roles(&pins(&["d", "g", "s", "b"]), None),
+            transistor
+        );
         assert_eq!(
             infer_pin_roles(&pins(&["DRAIN", "GATE", "SOURCE", "BODY"]), None),
             transistor
         );
         assert_eq!(
             infer_pin_roles(&pins(&["g", "d", "b", "s"]), None),
-            [PinRole::Gate, PinRole::Drain, PinRole::Bulk, PinRole::Source]
+            [
+                PinRole::Gate,
+                PinRole::Drain,
+                PinRole::Bulk,
+                PinRole::Source
+            ]
         );
     }
 
@@ -374,10 +387,20 @@ mod tests {
 
     #[test]
     fn a_transistors_name_states_its_channel() {
-        for name in ["pmos_3p3_sab", "sky130_fd_pr__pfet_01v8_lvt", "sg13_lv_pmos", "PCH_CORE"] {
+        for name in [
+            "pmos_3p3_sab",
+            "sky130_fd_pr__pfet_01v8_lvt",
+            "sg13_lv_pmos",
+            "PCH_CORE",
+        ] {
             assert_eq!(transistor_channel(name), Channel::P, "{name}");
         }
-        for name in ["nmos_3p3", "sky130_fd_pr__nfet_01v8", "sg13_hv_nmos", "core"] {
+        for name in [
+            "nmos_3p3",
+            "sky130_fd_pr__nfet_01v8",
+            "sg13_hv_nmos",
+            "core",
+        ] {
             assert_eq!(transistor_channel(name), Channel::N, "{name}");
         }
     }

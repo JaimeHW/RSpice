@@ -584,8 +584,7 @@ fn transistor(names: [&str; 4]) -> (Vec<PortSpec>, Vec<PinRole>) {
         .iter()
         .map(|name| spec(name, PortDirection::InOut))
         .collect();
-    let roles =
-        crate::pin_roles::infer_pin_roles(&names.map(str::to_owned), None);
+    let roles = crate::pin_roles::infer_pin_roles(&names.map(str::to_owned), None);
     (ports, roles)
 }
 
@@ -658,7 +657,12 @@ fn only_a_drain_a_gate_a_source_and_a_bulk_draw_the_mosfet() {
     ];
     assert_eq!(generate_transistor(&ota_ports(), &roles, Channel::N), None);
     let (ports, _) = transistor(["d", "g", "s", "b"]);
-    let doubled = [PinRole::Drain, PinRole::Drain, PinRole::Source, PinRole::Bulk];
+    let doubled = [
+        PinRole::Drain,
+        PinRole::Drain,
+        PinRole::Source,
+        PinRole::Bulk,
+    ];
     assert_eq!(generate_transistor(&ports, &doubled, Channel::N), None);
     // A flip-flop's D, S, CLK and Q is a block.
     let (ports, roles) = transistor(["D", "S", "CLK", "Q"]);

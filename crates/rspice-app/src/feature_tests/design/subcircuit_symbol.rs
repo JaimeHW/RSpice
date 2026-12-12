@@ -19,8 +19,8 @@ use rspice_app_state::state::{
     CellViewRef, ComponentType, LibraryCellInstance, NetLabel, Point, SymbolGraphicTemplate,
     SymbolParameterVisibility, SymbolPinSide, Tool, Wire, WireConnection,
 };
-use rspice_design::schematic::component::InstanceMultiplicity;
 use rspice_app_state::workbench::workspace::Workspace;
+use rspice_design::schematic::component::InstanceMultiplicity;
 
 /// The vendor model file both subcircuits are read from, written once per
 /// test run: a placed part netlists only when its file declares it.
@@ -314,7 +314,12 @@ fn a_foundry_transistor_is_drawn_as_a_mosfet_and_its_line_carries_its_multiplici
             ],
         ),
     );
-    replay.app.state.model.model_library_manager.add_library(pdk);
+    replay
+        .app
+        .state
+        .model
+        .model_library_manager
+        .add_library(pdk);
     replay.app.state.models.selected_model = Some("pmos_3p3_sab".to_owned());
     replay
         .app
@@ -391,7 +396,10 @@ fn a_foundry_transistor_is_drawn_as_a_mosfet_and_its_line_carries_its_multiplici
     assert!(document.pins.iter().all(|pin| pin.name_hidden));
 
     let line = place_wired(&mut replay);
-    assert!(line.starts_with("X1 N_d N_g N_s N_b pmos_3p3_sab"), "{line}");
+    assert!(
+        line.starts_with("X1 N_d N_g N_s N_b pmos_3p3_sab"),
+        "{line}"
+    );
     assert!(!line.contains(" m="), "{line}");
     let state = &mut replay.app.state;
     let placed = state

@@ -582,7 +582,12 @@ fn mosfet_arrow(channel: Channel) -> [Point; 3] {
 /// Whether `roles` are a transistor's pin set: a drain, a gate, a source and
 /// a bulk, each once, the set a generated symbol draws as the MOSFET.
 pub fn is_transistor_pin_set(roles: &[PinRole]) -> bool {
-    let transistor = [PinRole::Drain, PinRole::Gate, PinRole::Source, PinRole::Bulk];
+    let transistor = [
+        PinRole::Drain,
+        PinRole::Gate,
+        PinRole::Source,
+        PinRole::Bulk,
+    ];
     roles.len() == transistor.len()
         && transistor
             .iter()
@@ -883,9 +888,17 @@ pub fn generate_symbol_with_roles(ports: &[PortSpec], roles: &[PinRole]) -> Gene
 /// known: a transistor's drain, gate, source and bulk draw the MOSFET of the
 /// channel the cell's name states, and any other set is drawn as
 /// [`generate_symbol_with_roles`] draws it.
-pub fn generate_cell_symbol(ports: &[PortSpec], roles: &[PinRole], cell_name: &str) -> GeneratedSymbol {
-    generate_transistor(ports, roles, crate::pin_roles::transistor_channel(cell_name))
-        .unwrap_or_else(|| generate_symbol_with_roles(ports, roles))
+pub fn generate_cell_symbol(
+    ports: &[PortSpec],
+    roles: &[PinRole],
+    cell_name: &str,
+) -> GeneratedSymbol {
+    generate_transistor(
+        ports,
+        roles,
+        crate::pin_roles::transistor_channel(cell_name),
+    )
+    .unwrap_or_else(|| generate_symbol_with_roles(ports, roles))
 }
 
 /// Generate the symbol for an interface whose pins are described, parallel

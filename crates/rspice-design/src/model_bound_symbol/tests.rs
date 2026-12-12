@@ -207,9 +207,7 @@ fn parameter_form_reports_field_addressed_type_and_constraint_failures() {
         .split("; ")
         .collect::<Vec<_>>();
     assert!(
-        findings
-            .iter()
-            .all(|finding| finding.contains("/gain: ")),
+        findings.iter().all(|finding| finding.contains("/gain: ")),
         "{refusal}"
     );
     assert!(

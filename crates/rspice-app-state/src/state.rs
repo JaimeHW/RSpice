@@ -58,8 +58,8 @@ pub use library_browser::{
 pub use model_bound_symbol::store_model_bound_symbol;
 pub use model_bound_symbol::{
     MODEL_BOUND_SYMBOL_METADATA_KEY, MODEL_BOUND_SYMBOL_SCHEMA_VERSION, ModelBoundSymbolDefinition,
-    ParameterInheritance, SymbolElectricalType, SymbolGraphicTemplate,
-    SymbolIdentity, SymbolImplementationView, SymbolModelReference, SymbolNetlistBinding,
+    ParameterInheritance, SymbolElectricalType, SymbolGraphicTemplate, SymbolIdentity,
+    SymbolImplementationView, SymbolModelReference, SymbolNetlistBinding,
     SymbolParameterConstraints, SymbolParameterDefault, SymbolParameterField, SymbolParameterForm,
     SymbolParameterSection, SymbolParameterVisibility, SymbolPinDefinition, SymbolPinSide,
     SymbolSourceContract, load_model_bound_symbol, materialize_symbol_document,
