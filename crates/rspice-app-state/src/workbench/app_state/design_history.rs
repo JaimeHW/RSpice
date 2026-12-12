@@ -28,6 +28,7 @@ mod hierarchy_extraction;
 mod instance_removal;
 mod library_operation;
 mod library_reference_edit;
+mod model_datasheet;
 mod project_properties_edit;
 mod reference_preparation;
 mod renumber;
@@ -1645,6 +1646,17 @@ fn model_library_semantics_match(
     observed: Option<&ModelLibrary>,
     expected: Option<&ModelLibrary>,
 ) -> bool {
+    model_library_sources_match(observed, expected)
+        && observed.map(|library| &library.datasheets)
+            == expected.map(|library| &library.datasheets)
+}
+
+/// Whether two states of a library read the same, in a run and on the page:
+/// everything but the datasheet points the project keeps beside it.
+fn model_library_sources_match(
+    observed: Option<&ModelLibrary>,
+    expected: Option<&ModelLibrary>,
+) -> bool {
     match (observed, expected) {
         (None, None) => true,
         (Some(observed), Some(expected)) => {
@@ -1716,6 +1728,10 @@ fn replace_model_library(
         .project
         .next_revision()
         .map_err(|error| error.to_string())?;
+    let runs_alike = model_library_sources_match(
+        state.model_library_manager.get_library(library_name),
+        replacement,
+    );
     match replacement {
         Some(replacement) => {
             state.model_library_manager.add_library(replacement.clone());
@@ -1754,8 +1770,10 @@ fn replace_model_library(
         .map_err(|error| error.to_string())?;
     debug_assert_eq!(state.workspace.content.project.revision(), revision);
     state.workspace.content.project_metadata_dirty = true;
-    state.design_execution_epoch = state.design_execution_epoch.wrapping_add(1);
-    state.netlist_artifacts.current_generation_input_digest = None;
+    if !runs_alike {
+        state.design_execution_epoch = state.design_execution_epoch.wrapping_add(1);
+        state.netlist_artifacts.current_generation_input_digest = None;
+    }
     Ok(revision)
 }
 

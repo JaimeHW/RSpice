@@ -14,7 +14,7 @@ use crate::state::model_library::{
 use rspice_app_state::simulation::plan::{AnalysisDraft, AnalysisKind, AnalysisLifecycleState};
 use rspice_project::PROJECT_EXECUTION_CONTEXT_SCHEMA_VERSION;
 use sha2::{Digest as _, Sha256};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 
 fn context_from_state(
@@ -891,6 +891,7 @@ fn foreign_platform_source_binding_is_retained_without_filesystem_probe() {
             section_models: HashMap::new(),
             subcircuits: HashMap::new(),
             model_definition_metadata: HashMap::new(),
+            datasheets: BTreeMap::new(),
             corners: HashMap::new(),
             declared_sections: Vec::new(),
             version: String::new(),
@@ -964,6 +965,7 @@ fn source_ordering_is_enforced_for_either_desktop_path_syntax() {
                     section_models: HashMap::new(),
                     subcircuits: HashMap::new(),
                     model_definition_metadata: HashMap::new(),
+                    datasheets: BTreeMap::new(),
                     corners: HashMap::new(),
                     declared_sections: Vec::new(),
                     version: String::new(),
@@ -1064,6 +1066,7 @@ fn disconnected_source_subgraph_is_rejected_even_when_every_member_has_an_edge()
             section_models: HashMap::new(),
             subcircuits: HashMap::new(),
             model_definition_metadata: HashMap::new(),
+            datasheets: BTreeMap::new(),
             corners: HashMap::new(),
             declared_sections: Vec::new(),
             version: String::new(),

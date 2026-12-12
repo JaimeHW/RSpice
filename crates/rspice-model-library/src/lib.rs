@@ -9,6 +9,7 @@ mod binding;
 mod catalog;
 mod corner;
 mod corner_expansion;
+mod datasheet;
 mod definition_metadata;
 pub mod device_class;
 mod execution;
@@ -35,6 +36,7 @@ pub use catalog::{
     model_library_source_digest, sections_read,
 };
 pub use corner::*;
+pub use datasheet::{DatasheetAxis, DatasheetCondition, DatasheetCurve};
 pub use definition_metadata::*;
 pub use model::*;
 pub use model_files::*;

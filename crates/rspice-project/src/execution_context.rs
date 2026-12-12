@@ -12,10 +12,11 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
 use rspice_model_library::{
-    DeviceModel, ModelDefinitionMetadata, ModelLibrary, ModelSourceAuthority, ModelSourceContent,
-    ModelSourceEdge, ModelSourcePin, ModelSubcircuitInterface, ParameterDataType, ParameterValue,
-    ProcessCorner as LibraryProcessCorner, ProjectModelDefinition, ProjectModelRevisionDefinition,
-    first_unreachable_source, is_portable_absolute_path, subcircuit_interface_key,
+    DatasheetCurve, DeviceModel, ModelDefinitionMetadata, ModelLibrary, ModelSourceAuthority,
+    ModelSourceContent, ModelSourceEdge, ModelSourcePin, ModelSubcircuitInterface,
+    ParameterDataType, ParameterValue, ProcessCorner as LibraryProcessCorner,
+    ProjectModelDefinition, ProjectModelRevisionDefinition, first_unreachable_source,
+    is_portable_absolute_path, subcircuit_interface_key,
 };
 use rspice_simulation_contract::analysis_draft::AnalysisDraft;
 use rspice_simulation_contract::setup_state::SimulationSetup;
@@ -69,6 +70,9 @@ pub struct ProjectModelLibrary {
     pub subcircuits: HashMap<String, ModelSubcircuitInterface>,
     #[serde(default)]
     pub model_definition_metadata: HashMap<String, ModelDefinitionMetadata>,
+    /// The points read off each part's datasheet, by the part's name.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub datasheets: BTreeMap<String, Vec<DatasheetCurve>>,
     pub corners: HashMap<String, LibraryProcessCorner>,
     /// The sections the file declares, in its own order.
     #[serde(default)]
@@ -172,6 +176,7 @@ impl From<&ModelLibrary> for ProjectModelLibrary {
             section_models: library.section_models.clone(),
             subcircuits: library.subcircuits.clone(),
             model_definition_metadata: library.model_definition_metadata.clone(),
+            datasheets: library.datasheets.clone(),
             corners: library.corners.clone(),
             declared_sections: library.declared_sections.clone(),
             version: library.version.clone(),
@@ -224,6 +229,7 @@ impl ProjectModelLibrary {
             section_models: self.section_models,
             subcircuits: self.subcircuits,
             model_definition_metadata: self.model_definition_metadata,
+            datasheets: self.datasheets,
             corners: self.corners,
             declared_sections: self.declared_sections,
             version: self.version,
@@ -886,6 +892,13 @@ fn validate_model_libraries(libraries: &[ProjectModelLibrary]) -> Result<(), Str
             }
         }
         validate_model_authoring_records(&context, library)?;
+        for (part, curves) in &library.datasheets {
+            for curve in curves {
+                curve
+                    .validate()
+                    .map_err(|error| format!("{context}.datasheets['{part}']: {error}"))?;
+            }
+        }
     }
     Ok(())
 }

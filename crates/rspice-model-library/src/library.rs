@@ -296,6 +296,11 @@ pub struct ModelLibrary {
     /// honestly rather than synthesized.
     #[serde(default)]
     pub model_definition_metadata: HashMap<String, ModelDefinitionMetadata>,
+    /// The points read off each part's datasheet, by the part's name. They
+    /// are the project's, whoever the file is: reading the file again keeps
+    /// them, and no run reads them.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub datasheets: BTreeMap<String, Vec<crate::DatasheetCurve>>,
     /// Process corners
     pub corners: HashMap<String, ProcessCorner>,
     /// The sections the file declares, in its own order. A test that says
@@ -458,6 +463,7 @@ impl ModelLibrary {
             section_models: HashMap::new(),
             subcircuits: HashMap::new(),
             model_definition_metadata: HashMap::new(),
+            datasheets: BTreeMap::new(),
             corners: HashMap::new(),
             declared_sections: Vec::new(),
             version: String::new(),

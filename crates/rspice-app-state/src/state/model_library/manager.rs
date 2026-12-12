@@ -280,6 +280,11 @@ impl ModelLibraryManager {
             .remove_library(&read)
             .ok_or_else(|| format!("its library {read} did not load"))?;
         name.clone_into(&mut library.name);
+        // The datasheet points are the project's, so they stay with the
+        // library wherever its file is now.
+        if let Some(held) = self.get_library(name) {
+            library.datasheets.clone_from(&held.datasheets);
+        }
         let place = self
             .catalog
             .library_order()
@@ -323,7 +328,12 @@ impl ModelLibraryManager {
             files,
             None,
         ) {
-            Ok(copied) if copied == name => Ok(()),
+            Ok(copied) if copied == name => {
+                if let Some(copy) = self.catalog.get_library_mut(name) {
+                    copy.datasheets = library.datasheets;
+                }
+                Ok(())
+            }
             Ok(copied) => {
                 self.catalog.remove_library(&copied);
                 self.catalog.add_library(library);
