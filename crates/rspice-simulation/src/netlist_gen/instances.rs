@@ -1531,9 +1531,10 @@ impl<'a> NetlistGenerator<'a> {
     /// parameters; fingers go as `ng` to a subcircuit that names them so
     /// (IHP's) and has no `nf`. The multiplicity ends the line, meaning what
     /// the subcircuit makes of it, as on every other `X` line. A subcircuit
-    /// with other than four pins, or a parameter the subcircuit does not
-    /// take, refuses the part by name (`Some(None)`) rather than write a
-    /// line the engine would read another way.
+    /// with other than four pins, one that two sections the test reads
+    /// connect differently, or a parameter the subcircuit does not take,
+    /// refuses the part by name (`Some(None)`) rather than write a line the
+    /// engine would read another way.
     fn transistor_subcircuit_card(
         &mut self,
         component: &Component,
@@ -1544,12 +1545,13 @@ impl<'a> NetlistGenerator<'a> {
         let named = rspice_design::parameters::parse_params_string(&component.params)
             .remove("model_library")
             .filter(|library| !library.trim().is_empty());
-        let subcircuit = self
+        let definitions = self
             .source_data
             .model_definitions?
-            .subcircuit(model.trim(), named.as_deref().map(str::trim))?;
+            .subcircuits(model.trim(), named.as_deref().map(str::trim));
+        let subcircuit = *definitions.first()?;
         let name = component.name.as_str();
-        if subcircuit.ports.len() != 4 {
+        let Some(connected) = transistor_connections(&subcircuit.ports, nodes) else {
             self.errors.push(format!(
                 "{name} names {}, a subcircuit with {} pins ({}), so its drain, gate, source and \
                  bulk cannot be connected to it. Choose a transistor whose subcircuit has those \
@@ -1559,29 +1561,26 @@ impl<'a> NetlistGenerator<'a> {
                 subcircuit.ports.join(", ")
             ));
             return Some(None);
-        }
-        use rspice_design_model::port::PinRole;
-        let roles = rspice_design::pin_roles::infer_pin_roles(&subcircuit.ports, None);
-        let nodes = if rspice_design::symbol_generation::is_transistor_pin_set(&roles) {
-            let drawn = nodes.split_whitespace().collect::<Vec<_>>();
-            roles
-                .iter()
-                .filter_map(|role| {
-                    let place = [
-                        PinRole::Drain,
-                        PinRole::Gate,
-                        PinRole::Source,
-                        PinRole::Bulk,
-                    ]
-                    .iter()
-                    .position(|known| known == role)?;
-                    drawn.get(place).copied()
-                })
-                .collect::<Vec<_>>()
-                .join(" ")
-        } else {
-            nodes.to_owned()
         };
+        // Every point of the run set reads this one line, whichever section
+        // its model file is read at.
+        if let Some(section) = subcircuit.section.as_deref()
+            && let Some((other, other_section)) = definitions.iter().find_map(|other| {
+                let connects = transistor_connections(&other.ports, nodes);
+                (connects.as_deref() != Some(&connected))
+                    .then_some((other, other.section.as_deref()?))
+            })
+        {
+            self.errors.push(format!(
+                "{name} names {}, whose pins are {} in section {section} and {} in section \
+                 {other_section}. The test writes one netlist for every section it reads, so it \
+                 cannot connect the transistor for both. Read the two sections in separate tests.",
+                subcircuit.name,
+                subcircuit.ports.join(", "),
+                other.ports.join(", "),
+            ));
+            return Some(None);
+        }
         let takes = |parameter: &str| {
             subcircuit
                 .parameter_defaults
@@ -1628,10 +1627,42 @@ impl<'a> NetlistGenerator<'a> {
             .map(|multiplicity| format!(" m={multiplicity}"))
             .unwrap_or_default();
         Some(Some(format!(
-            "{instance_name} {nodes} {}{params}{multiplicity}",
+            "{instance_name} {connected} {}{params}{multiplicity}",
             subcircuit.name
         )))
     }
+}
+
+/// The nets `nodes` of a transistor's drain, gate, source and bulk, in the
+/// order a subcircuit with the pins `ports` takes them: at the pins of those
+/// names, and as they stand where the names do not say. `None` when the
+/// subcircuit has other than four pins.
+fn transistor_connections(ports: &[String], nodes: &str) -> Option<String> {
+    use rspice_design_model::port::PinRole;
+
+    if ports.len() != 4 {
+        return None;
+    }
+    let roles = rspice_design::pin_roles::infer_pin_roles(ports, None);
+    if !rspice_design::symbol_generation::is_transistor_pin_set(&roles) {
+        return Some(nodes.to_owned());
+    }
+    let drawn = nodes.split_whitespace().collect::<Vec<_>>();
+    let connected = roles
+        .iter()
+        .filter_map(|role| {
+            let place = [
+                PinRole::Drain,
+                PinRole::Gate,
+                PinRole::Source,
+                PinRole::Bulk,
+            ]
+            .iter()
+            .position(|known| known == role)?;
+            drawn.get(place).copied()
+        })
+        .collect::<Vec<_>>();
+    Some(connected.join(" "))
 }
 
 /// A switch's initial state as its element line carries it after the model:

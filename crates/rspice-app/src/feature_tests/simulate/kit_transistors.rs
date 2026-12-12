@@ -79,6 +79,72 @@ fn a_built_in_transistor_is_connected_to_its_subcircuits_pins_by_name() {
     }
 }
 
+/// One transistor whose two sections list its pins in different orders.
+const PIN_ORDER_BY_SECTION: &str = "\
+.lib tt
+.subckt nfet d g s b w=1u l=0.15u
+m0 d g s b nch w={w} l={l}
+.model nch nmos level=1
+.ends
+.endl tt
+.lib ss
+.subckt nfet b s g d w=1u l=0.15u
+m0 d g s b nch w={w} l={l}
+.model nch nmos level=1
+.ends
+.endl ss
+";
+
+/// A built-in transistor is connected by the pins of the section its test
+/// reads. A test reading two sections that list them in different orders
+/// writes one netlist for both, so it is refused and told why.
+#[test]
+fn a_built_in_transistor_takes_its_pin_order_from_the_section_read() {
+    let folder = std::env::temp_dir().join(format!("rspice-sections-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&folder).expect("the fixture folder is made");
+    let file = folder.join("sections.lib");
+    std::fs::write(&file, PIN_ORDER_BY_SECTION).expect("the kit is written");
+    let mut e = Engineer::new_project("pin-order-by-section");
+    let library = e.add_model_file(&file).expect("the model file is added");
+    inverter_naming(
+        &mut e,
+        ["nfet", "nfet"],
+        ["w=1u l=0.15u", "w=2u l=0.15u"],
+        1.8,
+        0.9,
+    );
+    let mut deck_reading = |sections: &[&str]| {
+        let model = &mut e.replay.app.state.model;
+        model.sim_setup.model_file_choices = vec![ModelFileChoice {
+            file: library.clone(),
+            enabled: true,
+            sections: sections
+                .iter()
+                .map(|section| (*section).to_owned())
+                .collect(),
+        }];
+        SimulationController::prepare_design_netlist_for_inspection(model)
+            .map_err(|error| error.to_string())
+    };
+    for (section, line) in [
+        ("tt", "XMN out in 0 0 nfet l=0.15u w=1u"),
+        ("ss", "XMN 0 0 in out nfet l=0.15u w=1u"),
+    ] {
+        let deck = deck_reading(&[section]).expect("the design netlists");
+        assert!(
+            transistor_lines(&deck).contains(&line),
+            "section {section}: {deck}"
+        );
+    }
+    let refused = deck_reading(&["tt", "ss"]).expect_err("one line cannot serve both sections");
+    assert!(
+        refused.contains(
+            "MN names nfet, whose pins are d, g, s, b in section tt and b, s, g, d in section ss."
+        ),
+        "{refused}"
+    );
+}
+
 /// A transistor sized in micrometres, as SKY130's are, beside two plain
 /// cards, which are sized in metres.
 const MICROMETRES: &str = "\

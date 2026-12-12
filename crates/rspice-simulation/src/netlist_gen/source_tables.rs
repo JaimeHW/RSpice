@@ -118,31 +118,31 @@ impl<'a> ModelDefinitions<'a> {
         }
     }
 
-    /// The subcircuit `name` is, for a part that names the source `named`:
-    /// `None` when no model file defines it as one, or the lookup comes to
-    /// a card of that name first.
+    /// The subcircuit `name` is, for a part that names the source `named`,
+    /// as each section the test reads of that source's file defines it: the
+    /// one the run's nominal point uses first. Empty when no model file
+    /// defines it as one, or the lookup comes to a card of that name first.
     #[must_use]
-    pub fn subcircuit(
+    pub fn subcircuits(
         &self,
         name: &str,
         named: Option<&str>,
-    ) -> Option<&'a rspice_model_library::ModelSubcircuitInterface> {
+    ) -> Vec<&'a rspice_model_library::ModelSubcircuitInterface> {
         use rspice_model_library::lookup::{DefinitionKind, ModelSource, NamedAs};
 
         let (kind, lookup) = self.lookup.find_as(NamedAs::Transistor, name, named);
-        if kind != DefinitionKind::Subcircuit {
-            return None;
-        }
-        let library = match &lookup.found? {
-            ModelSource::ProjectModels(library) | ModelSource::File(library) => {
-                self.catalog.get_library(library)?
-            }
-            ModelSource::RSpiceLibrary => return None,
+        let Some(source) = lookup.found.filter(|_| kind == DefinitionKind::Subcircuit) else {
+            return Vec::new();
         };
-        library
-            .subcircuits
-            .values()
-            .find(|subcircuit| subcircuit.name.eq_ignore_ascii_case(name))
+        let library = match &source {
+            ModelSource::ProjectModels(library) | ModelSource::File(library) => {
+                self.catalog.get_library(library)
+            }
+            ModelSource::RSpiceLibrary => None,
+        };
+        library.map_or_else(Vec::new, |library| {
+            library.subcircuits_named(name, self.lookup.sections_read(&source))
+        })
     }
 }
 
