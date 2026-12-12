@@ -93,13 +93,12 @@ impl ParamContext {
                 self.reach_copy(name, global, parent);
             }
         }
-        for (name, function) in &parent.functions {
+        for (name, function) in parent.functions.iter() {
             if abort.is_aborted() {
                 return Err(ParameterResolutionError::Aborted);
             }
             self.functions
-                .entry(name.clone())
-                .or_insert_with(|| function.clone());
+                .insert_if_absent(name.clone(), || function.clone());
         }
         Ok(())
     }

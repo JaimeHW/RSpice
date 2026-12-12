@@ -899,19 +899,19 @@ impl ParamContext {
     /// Parameters and functions are imported; this context keeps its own
     /// random stream so merging scopes never perturbs draw sequences.
     pub fn merge(&mut self, other: &ParamContext) {
-        for (k, v) in &other.params {
+        for (k, v) in other.params.iter() {
             self.set(k, *v);
             self.reach_copy(k, false, other);
         }
-        for (k, v) in &other.complex_params {
+        for (k, v) in other.complex_params.iter() {
             self.set_complex(k, *v);
             self.reach_copy(k, false, other);
         }
-        for (k, v) in &other.string_params {
+        for (k, v) in other.string_params.iter() {
             self.set_string(k, v.clone());
             self.reach_copy(k, false, other);
         }
-        for (k, expression) in &other.parameter_expressions {
+        for (k, expression) in other.parameter_expressions.iter() {
             let value = other
                 .complex_params
                 .get(k)
@@ -920,19 +920,19 @@ impl ParamContext {
             self.define_parameter_expression(k, expression.clone(), value);
             self.reach_copy(k, false, other);
         }
-        for (k, v) in &other.global_params {
+        for (k, v) in other.global_params.iter() {
             self.set_global(k, *v);
             self.reach_copy(k, true, other);
         }
-        for (k, v) in &other.global_complex_params {
+        for (k, v) in other.global_complex_params.iter() {
             self.set_global_complex(k, *v);
             self.reach_copy(k, true, other);
         }
-        for (k, v) in &other.global_string_params {
+        for (k, v) in other.global_string_params.iter() {
             self.set_global_string(k, v.clone());
             self.reach_copy(k, true, other);
         }
-        for (k, expression) in &other.global_expressions {
+        for (k, expression) in other.global_expressions.iter() {
             let value = other
                 .global_complex_params
                 .get(k)
@@ -947,7 +947,7 @@ impl ParamContext {
                 .iter()
                 .map(|(key, origin)| (key.clone(), origin.clone())),
         );
-        for (k, v) in &other.functions {
+        for (k, v) in other.functions.iter() {
             self.functions.insert(k.clone(), v.clone());
         }
         if let Some(incoming) = &other.parameter_directions {
@@ -1321,7 +1321,7 @@ impl ParamContext {
         };
         let key = name.to_ascii_uppercase();
         let first_origin = definitions.get(&key).cloned();
-        definitions.entry(key).or_insert_with(|| origin.clone());
+        definitions.insert_if_absent(key, || origin.clone());
         ParameterDefinitionAcceptance {
             authoritative: first_origin.is_none()
                 || self.parameter_redefinition_policy == ParameterRedefinitionPolicy::UseLast,
@@ -1338,8 +1338,7 @@ impl ParamContext {
         let key = name.to_ascii_uppercase();
         let first_origin = self.scope_function_definitions.get(&key).cloned();
         self.scope_function_definitions
-            .entry(key)
-            .or_insert_with(|| origin.clone());
+            .insert_if_absent(key, || origin.clone());
         ParameterDefinitionAcceptance {
             authoritative: first_origin.is_none()
                 || self.parameter_redefinition_policy == ParameterRedefinitionPolicy::UseLast,
@@ -1362,7 +1361,11 @@ impl ParamContext {
     pub fn all_params(&self) -> Vec<(String, Value)> {
         self.reach_read_keys(self.params.keys(), false);
         self.reach_read_keys(self.global_params.keys(), true);
-        let mut values = HashMap::clone(&self.global_params);
+        let mut values = self
+            .global_params
+            .iter()
+            .map(|(name, value)| (name.clone(), *value))
+            .collect::<HashMap<_, _>>();
         for name in self
             .string_params
             .keys()
@@ -1383,7 +1386,11 @@ impl ParamContext {
     pub fn all_string_params(&self) -> Vec<(String, String)> {
         self.reach_read_keys(self.string_params.keys(), false);
         self.reach_read_keys(self.global_string_params.keys(), true);
-        let mut values = HashMap::clone(&self.global_string_params);
+        let mut values = self
+            .global_string_params
+            .iter()
+            .map(|(name, value)| (name.clone(), value.clone()))
+            .collect::<HashMap<_, _>>();
         for name in self
             .params
             .keys()
