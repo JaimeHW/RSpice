@@ -235,6 +235,11 @@ path = "tests/panic_gate.rs"
 required-features = ["circuit-suites"]
 
 [[test]]
+name = "process_kits"
+path = "tests/process_kits.rs"
+required-features = ["circuit-suites"]
+
+[[test]]
 name = "verilog_ivtest"
 path = "tests/verilog_ivtest.rs"
 required-features = ["verilog-digital"]

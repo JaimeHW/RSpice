@@ -1,0 +1,7 @@
+# ngspice 46 with RELTOL=1e-6 VNTOL=1e-9 ABSTOL=1e-15: the inverter's switching
+# threshold, volts, over each Monte Carlo section, seeds 1 to the trials.
+section	trials	mean	deviation
+gf180mcu statistical	40	1.5276651e+00	2.7932131e-02
+sky130 mc	40	8.6574435e-01	3.1885745e-02
+sky130 tt_mm	40	8.6873373e-01	1.0818396e-02
+ihp-sg13g2 mos_tt_stat	40	6.1559657e-01	1.7928207e-02
