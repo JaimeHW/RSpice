@@ -239,11 +239,18 @@ impl SwitchCrossings {
     /// the accepted point (`t`, `accepted`) to `step_time`.
     ///
     /// A candidate that carries a control across its threshold relative to
-    /// the latest end short of it becomes the end past the crossing; one that
-    /// does not becomes the end short of it, when the search chose its end.
-    /// Once the two sides are within two resolutions, no end between them is
-    /// a resolution from both, and the step is accepted at the side short of
+    /// the accepted point becomes the end past the crossing; one that does
+    /// not becomes the end short of it, when the search chose its end. Once
+    /// the two sides are within two resolutions, no end between them is a
+    /// resolution from both, and the step is accepted at the side short of
     /// the crossing, solved again if the latest candidate was past it.
+    ///
+    /// An end may hold a control on its threshold exactly. The switch changes
+    /// past the threshold, not on it, so that end is short of the crossing,
+    /// but no chord from it crosses, and the search halves the bracket there.
+    /// Candidates once read against such an end, so none crossed again, and
+    /// the search closed on whatever end past the crossing it had, with the
+    /// change inside the step.
     pub(super) fn advance(
         &mut self,
         circuit: &CircuitData,
@@ -267,13 +274,13 @@ impl SwitchCrossings {
         let current = self.search.take().filter(|search| search.from == t);
         let before = current.as_ref().and_then(|search| search.before.as_ref());
         let lower = before.map_or(t, |end| end.time);
-        let from = |index: usize| match before {
-            Some(end) => end.controls[index],
-            None => read(accepted, index, false),
-        };
+        let start = |index: usize| read(accepted, index, false);
         let to = |index: usize| read(candidate, index, true);
         let controls = || -> Vec<Value> { (0..switch_count(circuit)).map(to).collect() };
-        if let Some(fraction) = earliest_crossing(circuit, from, to) {
+        if let Some(from_start) = earliest_crossing(circuit, start, to) {
+            let fraction = before.map_or(Some(from_start), |end| {
+                earliest_crossing(circuit, |index| end.controls[index], to)
+            });
             let (resolution, ends, repeated) = current.as_ref().map_or(
                 (
                     resolution.max(16.0 * Value::EPSILON * step_time.abs()),
@@ -296,7 +303,7 @@ impl SwitchCrossings {
             } else {
                 estimate(
                     (lower, step_time),
-                    Some(fraction),
+                    fraction,
                     repeated.then_some(lower),
                     resolution,
                 )
@@ -331,13 +338,7 @@ impl SwitchCrossings {
         if upper - step_time < 2.0 * current.resolution {
             let crossed = (0..switch_count(circuit))
                 .map(|index| {
-                    crossing(
-                        circuit,
-                        index,
-                        before.controls[index],
-                        current.after.controls[index],
-                    )
-                    .is_some()
+                    crossing(circuit, index, start(index), current.after.controls[index]).is_some()
                 })
                 .collect();
             self.landing = Some(Landing {
@@ -365,5 +366,76 @@ impl SwitchCrossings {
         current.ends += 1;
         self.search = Some(current);
         SwitchCrossingStep::Retry
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::{Engine, SimulationConfig};
+
+    /// Run the search over a step from 0 to `end` along which S1's control is
+    /// `control`, and return the accepted end and the switch's landing there.
+    fn land(end: Value, control: impl Fn(Value) -> Value) -> (Value, bool) {
+        let netlist = crate::Netlist::parse(
+            "switch\nvc c 0 1\nvb b 0 1\ns1 b x c 0 swm on\nrx x 0 1k\n\
+             .model swm sw vt=0.5 vh=0.25 ron=1 roff=1meg\n.end\n",
+        )
+        .expect("the deck parses");
+        let circuit = Engine::new(SimulationConfig::default())
+            .build_circuit(&netlist)
+            .expect("the circuit builds");
+        let node = circuit.get_node_by_name("c").expect("node c") - 1;
+        let solution = |time: Value| {
+            let mut solution = vec![0.0; circuit.matrix_size()];
+            solution[node] = control(time);
+            solution
+        };
+        let accepted = solution(0.0);
+        let mut search = SwitchCrossings::default();
+        let mut time = end;
+        for _ in 0..2 * SEARCH_ENDS {
+            let candidate = solution(time);
+            match search.advance(&circuit, (0.0, &accepted), (time, &candidate), 1.0e-9) {
+                SwitchCrossingStep::Accept => {
+                    let changes = search
+                        .landing
+                        .as_ref()
+                        .is_some_and(|landing| landing.time == time && landing.crossed[0]);
+                    return (time, changes);
+                }
+                SwitchCrossingStep::Retry => time = search.target(0.0).unwrap_or(end),
+            }
+        }
+        panic!("the search did not end");
+    }
+
+    /// S1 opens where its control falls through 0.25.
+    #[test]
+    fn a_step_lands_just_short_of_the_threshold() {
+        let (time, changes) = land(1.0, |time| 0.3 - 0.1 * time * (1.0 + time));
+        let crossing = 0.5 * (3.0_f64.sqrt() - 1.0);
+        assert!(time <= crossing && crossing - time <= 2.0e-9, "{time}");
+        assert!(changes);
+    }
+
+    /// The control rests on the threshold over an interval wider than the
+    /// resolution, as roundoff leaves it over the last few ends of a search.
+    /// The change is past it, and the step lands within the interval.
+    #[test]
+    fn an_end_on_the_threshold_is_short_of_the_crossing() {
+        for width in [4.0e-9, 1.0e-6] {
+            let control = |time: Value| {
+                let past = time - 0.366;
+                if past.abs() <= width {
+                    0.25
+                } else {
+                    0.25 - 0.1 * past
+                }
+            };
+            let (time, changes) = land(1.0, control);
+            assert!((time - 0.366).abs() <= width + 2.0e-9, "{time}");
+            assert!(changes, "S1 opens at the start of the next step");
+        }
     }
 }
