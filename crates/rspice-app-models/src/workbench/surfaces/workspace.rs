@@ -20,6 +20,7 @@ mod navigator;
 mod parts;
 mod save;
 mod update;
+mod users;
 
 use std::sync::Arc;
 
@@ -73,6 +74,8 @@ pub struct ModelsWorkspace {
     pub removing: Option<String>,
     /// The New model dialog, while it is up.
     pub creating: Option<files::NewModel>,
+    /// The list of every part that uses the part in hand, while it is open.
+    users: TableState,
     /// The functional part the Update sheet shows, by its catalog key.
     pub updating: Option<String>,
     /// The parts index as the page last drew it.

@@ -19,9 +19,7 @@ use rspice_app_state::workbench::app_state::model::{ModelFileMark, ModelFileStat
 
 use super::DetailTab;
 use super::card;
-use super::catalog::{
-    Catalog, DeviceClass, Kept, PartForm, PartRow, PartUser, SourceKey, SourceRow,
-};
+use super::catalog::{Catalog, DeviceClass, Kept, PartForm, PartRow, SourceKey, SourceRow};
 
 pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog) {
     let selected = cx
@@ -59,28 +57,39 @@ fn undefined_detail(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, part: &PartRow)
             .show(ui)
             .clicked();
     });
-    let users = users_named(part);
-    let facts = [
-        Fact::new("Used by", &users),
-        Fact::new("Defined in", "No model file of the project"),
-    ];
+    let defined = [Fact::new("Defined in", "No model file of the project")];
     let pad = inset(ui);
     ui.add_space(pad);
     ui.horizontal(|ui| {
         ui.add_space(pad);
         ui.vertical(|ui| {
             ui.set_width((ui.available_width() - pad).max(0.0));
-            fact_rows(ui, &facts);
+            super::users::facts(ui, cx, part, &[], &defined);
             ui.add_space(pad);
-            let they = match part.used_by.len() {
-                1 => format!("{users} names {}", part.name),
-                _ => format!("{users} name {}", part.name),
+            let (they, parts) = match part.used_by.as_slice() {
+                [user] => (format!("{} names", user.spoken()), "the part"),
+                users => (format!("{} parts name", users.len()), "the parts"),
+            };
+            let way_on = match super::users::replaceable(cx.model, &part.used_by) {
+                Some(Ok(())) => format!(
+                    "The Add model file\u{2026} button brings in the file that defines it, and \
+                     the {} button gives {parts} another model.",
+                    super::users::REPLACE_WITH
+                ),
+                Some(Err(refusal)) => format!(
+                    "The Add model file\u{2026} button brings in the file that defines it. \
+                     {refusal}"
+                ),
+                None => format!(
+                    "Add the model file that defines it, or give {parts} another model from the \
+                     Design workspace."
+                ),
             };
             ui.label(
                 egui::RichText::new(format!(
-                    "{they}, and no model file of the project defines it, so a run cannot \
-                     find it. Add the model file that defines it, or give the parts another \
-                     model from the Design workspace."
+                    "{they} {}, and no model file of the project defines it, so a run cannot \
+                     find it. {way_on}",
+                    part.name
                 ))
                 .color(Tokens::get(ui.ctx()).color.text_dim),
             );
@@ -289,12 +298,7 @@ fn part_detail(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog, p
         section = name.to_owned();
         facts.push(Fact::new("Section", &section));
     }
-    let used = if part.used_by.is_empty() {
-        "Nothing in this design".to_owned()
-    } else {
-        users_named(part)
-    };
-    facts.push(Fact::new("Used by", &used));
+    let where_written = std::mem::take(&mut facts);
     let newer = newer_model_fact(part);
     if let Some(newer) = newer.as_deref() {
         facts.push(Fact::new("Newer model", newer));
@@ -328,7 +332,7 @@ fn part_detail(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog, p
     }
     ui.scope(|ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
-        fact_rows(ui, &facts);
+        super::users::facts(ui, cx, part, &where_written, &facts);
     });
     ui.add_space(10.0);
     let parameters = match &part.text {
@@ -466,15 +470,6 @@ fn functional_file(part: &PartRow) -> Option<rspice_model_library::ModelLibrary>
         bytes: found.text.as_bytes().to_vec(),
     }];
     Some(library)
-}
-
-/// The components that use `part`, each as a sentence names it.
-fn users_named(part: &PartRow) -> String {
-    part.used_by
-        .iter()
-        .map(PartUser::spoken)
-        .collect::<Vec<_>>()
-        .join(", ")
 }
 
 /// What the part in hand says when the design keeps older text of it than

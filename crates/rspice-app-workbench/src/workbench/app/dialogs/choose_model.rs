@@ -355,7 +355,11 @@ fn footer(
     let name = &part.name;
     if is_current(target, part) {
         return (
-            format!("{named} already uses {name}."),
+            if target.sizes.len() > 1 {
+                format!("{named} already use {name}.")
+            } else {
+                format!("{named} already uses {name}.")
+            },
             DialogHintTone::Neutral,
             false,
         );
@@ -439,15 +443,25 @@ fn unbinned(target: &Target, part: &PartRow, manager: &ModelLibraryManager) -> O
             one.part
         )),
         several => {
-            let parts = several
+            // The footer is a line or two, so of many parts it names the
+            // first few and counts the rest.
+            let named = if several.len() > 4 {
+                3
+            } else {
+                several.len() - 1
+            };
+            let last = match &several[named..] {
+                [last] => last.part.clone(),
+                rest => format!("{} more", rest.len()),
+            };
+            let parts = several[..named]
                 .iter()
                 .map(|size| size.part.as_str())
                 .collect::<Vec<_>>();
-            let (last, rest) = parts.split_last()?;
             Some(format!(
                 "No size bin of {name} covers the sizes of {} and {last}, so a run will refuse \
                  them.",
-                rest.join(", ")
+                parts.join(", ")
             ))
         }
     }
