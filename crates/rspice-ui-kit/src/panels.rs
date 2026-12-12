@@ -6,6 +6,7 @@
 
 mod body;
 mod captioned;
+mod fact_links;
 mod form_rows;
 pub mod inspector;
 mod section;
@@ -19,6 +20,7 @@ pub use captioned::{
     PropertyRowCaption, property_row_captioned, property_row_captioned_default,
     property_row_flagged, property_row_input_captioned,
 };
+pub use fact_links::{FactLinks, LinkRun, LinksFact, fact_row_links_on};
 pub use form_rows::{
     field_refusal, fold_band_fill, fold_is_open, fold_pressed, group_fold, group_fold_across,
     inspector_title, property_row_actions, property_row_switch, property_row_switch_labelled,
@@ -1133,31 +1135,40 @@ pub fn property_row_links(ui: &mut Ui, label: &str, links: &[(String, String)]) 
             t.color.text,
         );
         x = words.right();
-        let link = ui
-            .interact(
-                words.intersect(value_rect),
-                response.id.with(("link", index)),
-                Sense::click(),
-            )
-            .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .on_hover_text(action.as_str());
-        link.widget_info(|| {
-            egui::WidgetInfo::labeled(egui::WidgetType::Link, ui.is_enabled(), text)
-        });
-        if link.hovered() || link.has_focus() {
-            painter.hline(
-                words.x_range(),
-                words.bottom() - 0.5,
-                Stroke::new(1.0, t.color.text),
-            );
-        }
-        theme::paint_focus_ring(ui, &link, link.rect);
-        if link.clicked() {
+        let id = response.id.with(("link", index));
+        if link_over(ui, words, value_rect, id, text, action).clicked() {
             followed = Some(index);
         }
     }
     announce_row(ui, &response, label, &whole);
     followed
+}
+
+/// Makes `words`, painted in a row's column `within`, a link called `name`
+/// whose hover says `action`, what following it does. It is underlined only
+/// while the pointer is over it or it has the keyboard's focus.
+fn link_over(
+    ui: &Ui,
+    words: Rect,
+    within: Rect,
+    id: egui::Id,
+    name: &str,
+    action: &str,
+) -> Response {
+    let link = ui
+        .interact(words.intersect(within), id, Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(action);
+    link.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Link, ui.is_enabled(), name));
+    if link.hovered() || link.has_focus() {
+        ui.painter().with_clip_rect(within).hline(
+            words.x_range(),
+            words.bottom() - 0.5,
+            Stroke::new(1.0, Tokens::get(ui.ctx()).color.text),
+        );
+    }
+    theme::paint_focus_ring(ui, &link, link.rect);
+    link
 }
 
 /// One fact in a [`fact_rows`] list: its label, its value, whether the
@@ -1349,26 +1360,8 @@ pub fn fact_rows_on(ui: &mut Ui, facts: &[Fact<'_>], label_width: f32) -> Option
             t.color.text,
         );
         if let Some(action) = fact.link {
-            let link = ui
-                .interact(
-                    words.intersect(slot.value),
-                    response.id.with("link"),
-                    Sense::click(),
-                )
-                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .on_hover_text(action);
-            link.widget_info(|| {
-                egui::WidgetInfo::labeled(egui::WidgetType::Link, ui.is_enabled(), fact.value)
-            });
-            if link.hovered() || link.has_focus() {
-                painter.with_clip_rect(slot.value).hline(
-                    words.x_range(),
-                    words.bottom() - 0.5,
-                    Stroke::new(1.0, t.color.text),
-                );
-            }
-            theme::paint_focus_ring(ui, &link, link.rect);
-            if link.clicked() {
+            let id = response.id.with("link");
+            if link_over(ui, words, slot.value, id, fact.value, action).clicked() {
                 followed = Some(index);
             }
         }
