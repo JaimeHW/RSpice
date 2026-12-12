@@ -1835,7 +1835,11 @@ e1 out vss in vss 1
         let undefined = |model: &Model| {
             let mut names = Vec::new();
             for part in &model.parts_index().undefined {
-                let users = part.used_by.iter().map(PartUser::spoken).collect::<Vec<_>>();
+                let users = part
+                    .used_by
+                    .iter()
+                    .map(PartUser::spoken)
+                    .collect::<Vec<_>>();
                 names.push((part.name.clone(), users));
             }
             names
