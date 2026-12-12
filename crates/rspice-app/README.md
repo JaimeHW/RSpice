@@ -15,7 +15,7 @@ boundaries by `tools/ci/check_app_crate_dependencies.py`.
 | Module | Contents |
 | :--- | :--- |
 | `workbench/` | The sole owner of application chrome (menu bar, contextual toolbar, activity rail, document strip, responsive docks and drawers, console, status bar, phone navigation and the central engineering surface), plus the commands, routing, documents, workflows and host lifecycle behind them |
-| `state/` | The application-held domain owners and editor sessions: project workspace, library browser, model library and PDK configuration, schematic and stimulus sessions |
+| `state/` | The application-held domain owners and editor sessions: project workspace, library browser, model library, schematic and stimulus sessions |
 | `simulation/` | Analysis setup, source preparation and dispatch coordination |
 | `schematic/` | The application binding for the schematic and symbol editors |
 | `analysis/` | Calculator adaptation over retained application results |
@@ -39,8 +39,8 @@ snap, net labels, junctions, net highlighting), **Simulate** (analysis setup
 forms), **Stimulus Library** (the stimulus definitions a project owns),
 **Results** (immutable run and dataset selection with precision viewers),
 **Verify** (checks, specifications, measurements, yield and safe-operating-area
-evidence), **Models** (model and library catalog, bindings, Verilog-A and PDK
-setup) and **Netlist** (a syntax-highlighted SPICE source
+evidence), **Models** (the project's model files and the RSpice library: their parts,
+found, placed and edited) and **Netlist** (a syntax-highlighted SPICE source
 editor with completion and a parameter tuner).
 
 ## Boundaries

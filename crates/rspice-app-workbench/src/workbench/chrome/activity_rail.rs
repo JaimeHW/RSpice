@@ -187,7 +187,7 @@ const fn activity_workspace_label(workspace: Workspace) -> &'static str {
         Workspace::Stimulus => "Stimulus Library",
         Workspace::Results => "Results",
         Workspace::Verify => Workspace::Verify.label(),
-        Workspace::Models => "Models and PDKs",
+        Workspace::Models => "Models",
         Workspace::Netlist => "Netlist",
     }
 }

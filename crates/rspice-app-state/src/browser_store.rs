@@ -37,18 +37,6 @@ pub struct Schema {
     pub refusal: &'static str,
 }
 
-/// The PDK configuration: a generation head per configuration path, its
-/// metadata, and each PDK archive under its own digest.
-pub const PDK_CONFIG: Schema = Schema {
-    database: "rspice-pdk-config",
-    version: 1,
-    store: "content-addressed-pdk-config",
-    timeout_ms: 30_000,
-    blocked: "IndexedDB schema upgrade is blocked by another RSpice tab",
-    pending: 32,
-    refusal: "too many browser PDK storage operations are still pending",
-};
-
 /// Browser project bindings, each a file handle under its binding id, and
 /// the recovery checkpoints kept beside them.
 pub const PROJECT_BINDINGS: Schema = Schema {
@@ -671,10 +659,6 @@ mod tests {
     #[test]
     fn every_database_keeps_the_identity_its_records_were_written_under() {
         let identity = |schema: Schema| (schema.database, schema.version, schema.store);
-        assert_eq!(
-            identity(PDK_CONFIG),
-            ("rspice-pdk-config", 1, "content-addressed-pdk-config")
-        );
         assert_eq!(
             identity(PROJECT_BINDINGS),
             ("rspice-project-bindings", 2, "canonical-file-handles")

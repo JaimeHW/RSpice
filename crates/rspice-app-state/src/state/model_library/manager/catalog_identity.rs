@@ -70,10 +70,10 @@ impl ModelLibraryManager {
     /// read again with other bytes still moves the key.
     ///
     /// Deliberately absent: `selected_library`, `filter_text`, and
-    /// `filter_type` (browser presentation); and every authoring,
-    /// qualification, correlation, provenance, and presentation field a library
-    /// owns. Their absence is the point — expanding a library row in the
-    /// browser used to expire the exact model-bin inspection.
+    /// `filter_type` (browser presentation); and every authoring and
+    /// presentation field a library owns. Their absence is the point —
+    /// expanding a library row in the browser used to expire the exact
+    /// model-bin inspection.
     ///
     /// The definition names of a foundry's kit run to tens of thousands and a
     /// page asks every frame, so the key is worked out once per stamp.
@@ -114,7 +114,7 @@ impl ModelLibraryManager {
 ///
 /// [`ProcessCorner`] carries `f64` fields and so cannot derive [`Hash`], and
 /// hand-listing its fields here would quietly stop covering the next one
-/// somebody adds. A library declares a handful of corners rather than a corpus,
+/// somebody adds. A library declares a handful of corners, not thousands,
 /// so routing only the corners through canonical JSON stays affordable while
 /// serde's derive keeps the coverage total. The map is re-keyed into a
 /// [`BTreeMap`] first: `HashMap` iteration order belongs to the instance rather

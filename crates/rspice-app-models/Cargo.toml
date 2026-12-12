@@ -2,7 +2,7 @@
 name = "rspice-app-models"
 version.workspace = true
 edition.workspace = true
-description = "The RSpice application's models feature: the Models & PDKs workspace, the device-model editor and PDK authoring"
+description = "The RSpice application's models feature: the Models workspace, where the project's model files are added and their parts found, placed and edited"
 license-file.workspace = true
 publish.workspace = true
 rust-version.workspace = true
@@ -11,8 +11,8 @@ rust-version.workspace = true
 doctest = false
 
 [features]
-# Opens the feature's test-only seams (its harness fixtures and the PDK
-# workflow's persistence step) to the application's own tests; the fixtures
+# Opens the feature's test-only seams (its harness fixtures and the model
+# import's persistence step) to the application's own tests; the fixtures
 # build over the framework's feature harness.
 test-support = ["rspice-app-workbench/test-support"]
 
@@ -61,8 +61,8 @@ serde-wasm-bindgen = "0.6"
 # uuid needs an explicit browser entropy source on wasm32-unknown-unknown
 uuid = { version = "1", features = ["v4", "v5", "v7", "js", "serde"] }
 wasm-bindgen-futures = "0.4"
-# The PDK workflow's browser half: the directory picker's input and the files
-# it hands back, and the module worker that imports a PDK off the page thread.
+# The model import's browser half: the directory picker's input and the files
+# it hands back, and the module worker that reads them off the page thread.
 web-sys = { version = "0.3", features = ["Window", "Document", "Element", "Event", "EventTarget", "HtmlElement", "HtmlInputElement", "File", "FileList", "Blob", "Url", "Worker", "WorkerOptions", "WorkerType", "MessageEvent", "ErrorEvent"] }
 js-sys = "0.3"
 

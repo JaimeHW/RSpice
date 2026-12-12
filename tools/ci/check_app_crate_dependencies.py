@@ -117,8 +117,8 @@ ALLOWED: dict[str, set[str]] = {
     # The models feature: the persisted model, the platform services, the run
     # tier whose controller prepares the netlists it inspects, the workbench
     # framework it registers with, and the model library, simulation, format,
-    # schematic and painting crates its workspace, editor and qualification
-    # are built on, Results' among them, whose legend row names its curves.
+    # schematic and painting crates its workspace, editor and curves are
+    # built on, Results' among them, whose legend row names its curves.
     "rspice-app-models": {
         "rspice-app-state", "rspice-app-services", "rspice-app-runs", "rspice-app-workbench",
         "rspice-model-library", "rspice-simulation", "rspice-simulation-contract",

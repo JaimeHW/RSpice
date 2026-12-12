@@ -156,7 +156,7 @@ define_surface_catalog! {
     Stimulus => { id: "stimulus", label: "Stimulus Library", archetype: PrimaryWorkspace, deep_link: "?view=stimulus" },
     Results => { id: "results", label: "Results", archetype: PrimaryWorkspace, deep_link: "?view=results" },
     Verify => { id: "verify", label: "Verify", archetype: PrimaryWorkspace, deep_link: "?view=verify" },
-    Models => { id: "models", label: "Models and libraries", archetype: PrimaryWorkspace, deep_link: "?view=models" },
+    Models => { id: "models", label: "Models", archetype: PrimaryWorkspace, deep_link: "?view=models" },
     Netlist => { id: "netlist", label: "Netlist", archetype: PrimaryWorkspace, deep_link: "?view=netlist" },
     ProjectLauncher => { id: "project-launcher", label: "Project launcher", archetype: Manager, deep_link: "?surface=project-launcher" },
     Preferences => { id: "preferences", label: "Preferences", archetype: Manager, deep_link: "?surface=preferences" },

@@ -99,7 +99,7 @@ fn models_draws_no_strip_for_its_one_page() {
     let descriptors = document_descriptors(&state);
     assert_eq!(descriptors.len(), 1);
     assert_eq!(descriptors[0].id, WorkspaceDocumentId::Models);
-    assert_eq!(descriptors[0].label, "Models & PDKs");
+    assert_eq!(descriptors[0].label, "Models");
     assert!(descriptors[0].open);
     assert!(!descriptors[0].closable);
 }

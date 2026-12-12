@@ -1,9 +1,6 @@
-//! Component Library Management
-//!
-//! Provides embedded SPICE component libraries with model and subcircuit definitions.
-//! Libraries are compiled into the executable for seamless distribution.
-//!
-//! Also supports loading external .lib files from foundry PDKs with corner selection.
+//! Model files: the models and subcircuits a `.lib` or Spectre file holds,
+//! read section by section, and the defaults each device family's models
+//! start from.
 
 mod encrypted;
 mod importable;

@@ -1,14 +1,11 @@
 //! Facts about a model library that more than one surface reports.
 //!
-//! Every fact here used to be derived twice, once by a Models & PDKs page and
-//! once by the inspector beside it, and the pairs disagreed: a fixed-geometry
-//! bin (`l_min == l_max`) read valid on the page and invalid in the
-//! inspector. A fact with two derivations has no owner, so each lives here
-//! now and the surfaces read it.
+//! A fact derived in two places has two answers: a fixed-geometry bin
+//! (`l_min == l_max`) once read valid on a page and invalid in the inspector
+//! beside it. Each lives here, and the surfaces read it.
 //!
 //! Geometry selection and overlap belong exclusively to the simulator. The
-//! catalog asks the simulator's public axis primitive about reversed metadata;
-//! the Bins workspace consumes the simulator's complete inspection receipt.
+//! catalog asks the simulator's public axis primitive about reversed metadata.
 
 use std::collections::{BTreeSet, HashMap};
 
@@ -33,36 +30,11 @@ pub fn envelope_is_invalid(model: &DeviceModel) -> bool {
 }
 
 impl ModelLibrary {
-    /// Whether the library names an external root a pin could be taken from.
-    ///
-    /// The root is *where* a closure would be pinned from; whether one has
-    /// been taken is [`has_retained_closure`](Self::has_retained_closure). A
-    /// pane offering to pin asks this one, because the offer means nothing
-    /// without a root to read.
+    /// Whether the library names a file it is read from, which is what
+    /// reading it again or copying it into the project needs.
     #[must_use]
     pub fn has_external_root(&self) -> bool {
         self.root_path.is_some()
-    }
-
-    /// Whether the library holds the retained closure a run is reproduced from.
-    #[must_use]
-    pub fn has_retained_closure(&self) -> bool {
-        !self.source_closure.is_empty()
-    }
-
-    /// Whether the library names an external root it has taken no pin from.
-    ///
-    /// This is one finding a catalog row, a detail pane, and the include-graph
-    /// diagnostics all report about the same library, and the conjunction is
-    /// why it lives here: spelled out at each site, "has a root" and "has no
-    /// closure" are two conditions a later edit can drift apart, and a library
-    /// that reads unpinned in one pane and fine in the next is worse than
-    /// either answer alone. An unpinned external binding is never runnable, so
-    /// every reader of this is asking the same question — whether the library
-    /// can execute at all.
-    #[must_use]
-    pub fn is_unpinned_root(&self) -> bool {
-        self.has_external_root() && !self.has_retained_closure()
     }
 }
 

@@ -9,7 +9,7 @@ pub fn models_documents() -> Vec<WorkspaceDocument> {
     vec![WorkspaceDocument {
         id: WorkspaceDocumentId::Models,
         library: None,
-        name: "Models & PDKs".to_owned(),
+        name: "Models".to_owned(),
         kind: None,
         dirty: false,
     }]

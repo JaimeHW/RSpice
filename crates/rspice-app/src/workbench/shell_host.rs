@@ -539,7 +539,7 @@ impl Host for RSpiceApp {
             Workspace::Results => "Data browser".into(),
             // The views, then the plan's runs under their own header.
             Workspace::Verify => "Views".into(),
-            Workspace::Models => "Sources".into(),
+            Workspace::Models => "Models".into(),
             Workspace::Netlist => messages.text(MessageId::NetlistNavigatorTitle).into(),
         };
         let placeholder: std::borrow::Cow<'static, str> = match workspace {
@@ -555,7 +555,8 @@ impl Host for RSpiceApp {
                 | VerificationPage::MonteCarlo => "Filter specifications…".into(),
                 VerificationPage::Checks | VerificationPage::Reference => "Filter checks…".into(),
             },
-            Workspace::Models => "Search model, device or library…".into(),
+            // The page's bar holds the parts' filter.
+            Workspace::Models => "".into(),
             Workspace::Netlist => messages.text(MessageId::NetlistNavigatorFilterHint).into(),
         };
         NavigatorSection {
@@ -760,7 +761,7 @@ impl Host for RSpiceApp {
             }
             Workspace::Results => "Results".to_owned(),
             Workspace::Verify => workspace.label().to_owned(),
-            Workspace::Models => "Models & PDKs".to_owned(),
+            Workspace::Models => workspace.label().to_owned(),
             Workspace::Netlist => code_title_cell(&app.state.model),
         }
     }

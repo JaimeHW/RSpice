@@ -192,7 +192,7 @@ impl PropertyCatalog {
         // =========================================================================
         // Model Category (order 10-19)
         // =========================================================================
-        sheet.add(model_property("MOSFET model name from PDK library"));
+        sheet.add(model_property("MOSFET model name from library"));
 
         // =========================================================================
         // Geometry Category (order 20-39)

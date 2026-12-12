@@ -80,12 +80,8 @@ impl ConfirmationAction {
     /// The one sentence under the question: what "Don't save" gives up.
     pub fn prompt_consequence(&self) -> &'static str {
         match self {
-            // "Don't save" on exit also drops the Models & PDK drafts that a
-            // save retains for recovery.
-            ConfirmationAction::Exit => {
-                "Project changes and Models & PDK drafts will be lost if you don't save."
-            }
-            ConfirmationAction::ProjectNew
+            ConfirmationAction::Exit
+            | ConfirmationAction::ProjectNew
             | ConfirmationAction::ProjectOpen
             | ConfirmationAction::CloseProject(_)
             | ConfirmationAction::FileOpen

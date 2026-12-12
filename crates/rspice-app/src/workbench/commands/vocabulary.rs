@@ -147,7 +147,7 @@ impl ShellCommand {
                 spec("verify", "Open verification workspace", "Navigate")
             }
             Self::OpenWorkspace(Workspace::Models) => {
-                spec("models", "Open models workspace", "Navigate")
+                spec("models", "Open Models workspace", "Navigate")
             }
             Self::OpenWorkspace(Workspace::Netlist) => {
                 spec("netlist", "Open netlist workspace", "Navigate")

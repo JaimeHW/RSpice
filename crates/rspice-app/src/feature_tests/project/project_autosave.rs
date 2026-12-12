@@ -216,7 +216,7 @@ fn after_a_crash_keep_offers_the_unsaved_model_edit_back() {
     let text = painted(&asked);
     assert!(
         text.contains("differs from the saved project in 1 document")
-            && text.contains("Model catalog, with the unsaved edit to dcrash"),
+            && text.contains("Models, with the unsaved edit to dcrash"),
         "{text}"
     );
     assert!(

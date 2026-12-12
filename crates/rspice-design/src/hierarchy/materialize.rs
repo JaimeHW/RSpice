@@ -301,9 +301,6 @@ pub(super) fn metadata_terminal_ports(metadata: &HashMap<String, String>) -> Opt
 /// how an author removes it, so a blank `netlist.template` falls through to
 /// `netlist_template` rather than shadowing it. The result is trimmed for the
 /// same reason: surrounding whitespace was never part of what was written.
-///
-/// The Models & PDKs symbol-contract table used to carry its own copy of
-/// this, which read the keys in the same order but kept the untrimmed text.
 pub fn metadata_value<const N: usize>(
     maps: [&HashMap<String, String>; N],
     keys: &[&str],

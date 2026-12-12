@@ -40,8 +40,8 @@ pub use rspice_design::library::ProjectLibraryMutation;
 pub use rspice_design::occurrence::DocumentOccurrence;
 pub use rspice_project::*;
 // The glob is crate-private: `materialize` is `pub(super)` throughout except
-// the one binding lookup two workbench surfaces reach by path and the metadata lookup the
-// Models & PDKs symbol-contract table reads a declared family with.
+// the one binding lookup two workbench surfaces reach by path and the metadata
+// lookup the Verilog-A views read a declared module with.
 use materialize::*;
 pub use materialize::{metadata_value, project_veriloga_binding_for_view};
 

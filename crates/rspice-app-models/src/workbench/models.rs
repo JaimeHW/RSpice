@@ -1,5 +1,5 @@
-//! The models feature: the Models & PDKs workspace, the device-model editor
-//! and PDK authoring.
+//! The models feature: the Models workspace, the model editor, and the
+//! dialogs that add, locate and remove a model file.
 //!
 //! What the workspace keeps between frames is declared here, beneath the
 //! session aggregate that holds the models slot and the wire that persists
@@ -119,8 +119,8 @@ impl ModelsFeature {
     }
 }
 
-/// The Models workspace's navigator: its pages and the loaded model
-/// libraries.
+/// The Models workspace's navigator: every part, the parts the design uses,
+/// and the model files a run reads, first to last.
 fn show_navigator(cx: &mut Cx<'_, ModelsFeature>, ui: &mut egui::Ui) {
     crate::workbench::surfaces::workspace::show_navigator(ui, cx);
 }

@@ -1,12 +1,13 @@
 //! The application's models feature.
 //!
-//! The Models & PDKs workspace (the project's models, the RSpice library,
-//! corners and bins), the device-model editor, PDK authoring and the PDK
-//! settings, together with the feature's commands, its state slot and its
-//! registration. It works on the shared model in `rspice-app-state`, uses the
-//! platform services of `rspice-app-services` and the run tier of
-//! `rspice-app-runs`, and registers with the workbench framework of
-//! `rspice-app-workbench`; it reaches no other feature.
+//! The Models workspace (the project's model files, the RSpice library, the
+//! parts they hold and each part's curves), the model editor, and the
+//! dialogs that add, locate and remove a model file, together with the
+//! feature's commands, its state slot and its registration. It works on the
+//! shared model in `rspice-app-state`, uses the platform services of
+//! `rspice-app-services` and the run tier of `rspice-app-runs`, and registers
+//! with the workbench framework of `rspice-app-workbench`; it reaches no
+//! other feature.
 //!
 //! `rspice-app` re-exports each module at the path it has always had, so the
 //! modules keep the layout they had inside it.
