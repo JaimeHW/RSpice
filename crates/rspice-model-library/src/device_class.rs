@@ -79,11 +79,12 @@ pub fn card_device(card: &DeviceModel) -> String {
     if token.is_empty() {
         return parsed_type_device(card.model_type).to_owned();
     }
-    device_class(&token)
+    type_device(&token)
 }
 
-/// The classification of one `.MODEL` type token.
-fn device_class(token: &str) -> String {
+/// The catalog's device class for a `.MODEL` type token, in lower case.
+#[must_use]
+pub fn type_device(token: &str) -> String {
     if let Some((_, device)) = DEVICE_CLASS
         .iter()
         .find(|(candidate, _)| *candidate == token)
