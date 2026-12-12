@@ -19,6 +19,7 @@ use crate::properties::property_bridge::{
     property_value_to_string, validate_component_properties,
 };
 use crate::state::{CellViewRef, Component, ComponentType, PropertyValue};
+use crate::workbench::app::actions::property_edit::component_property_sheet;
 use crate::workbench::app::actions::workspace::sync_active_schematic;
 use crate::workbench::app_state::Model;
 use crate::workbench::state::WorkbenchSession;
@@ -113,7 +114,7 @@ pub(crate) fn shared_fields(
     let components = driven.iter().collect::<Vec<_>>();
     let Some(sheet) = components
         .first()
-        .and_then(|first| registry.get(first.kind))
+        .and_then(|first| component_property_sheet(registry, model, first))
     else {
         return Vec::new();
     };
@@ -128,8 +129,7 @@ pub(crate) fn shared_fields(
             let primary = |kind| get_primary_property_name(kind) == definition.name;
             let first_primary = components.first().is_some_and(|first| primary(first.kind));
             components.iter().all(|component| {
-                registry
-                    .get(component.kind)
+                component_property_sheet(registry, model, component)
                     .and_then(|sheet| sheet.get(&definition.name))
                     .is_some_and(|other| {
                         other.display_name == definition.display_name
@@ -214,9 +214,12 @@ pub(crate) fn apply_shared_properties(
         let mut candidate = expected.clone();
         apply_properties_to_component(&mut candidate, &properties, registry)
             .map_err(|error| format!("{}: {error}", expected.name))?;
-        if let Some((field, error)) = validate_component_properties(&candidate, sheet)
-            .into_iter()
-            .next()
+        if let Some((field, error)) = validate_component_properties(
+            &candidate,
+            component_property_sheet(registry, model, &candidate),
+        )
+        .into_iter()
+        .next()
         {
             return Err(format!("{} {field}: {error}", expected.name));
         }
@@ -510,11 +513,12 @@ pub fn apply_model_to_instances(
                 .iter()
                 .find(|component| component.id == *id)
                 .ok_or("A selected instance no longer exists.")?;
-            let candidate = with_model(expected, registry, library, chosen).map_err(|error| {
-                let drawn_in = drawn.called.as_ref();
-                let drawn_in = drawn_in.map_or_else(String::new, |cell| format!(" in {cell}"));
-                format!("{}{drawn_in}{error}", expected.name)
-            })?;
+            let candidate =
+                with_model(expected, registry, model, library, chosen).map_err(|error| {
+                    let drawn_in = drawn.called.as_ref();
+                    let drawn_in = drawn_in.map_or_else(String::new, |cell| format!(" in {cell}"));
+                    format!("{}{drawn_in}{error}", expected.name)
+                })?;
             pairs.push((expected.clone(), candidate));
         }
         edits.push((drawn.cell_view.clone(), pairs));
@@ -544,6 +548,7 @@ pub fn apply_model_to_instances(
 fn with_model(
     expected: &Component,
     registry: &PropertyEditorSchema,
+    model: &Model,
     library: &str,
     chosen: &str,
 ) -> Result<Component, String> {
@@ -556,7 +561,8 @@ fn with_model(
     let mut candidate = expected.clone();
     apply_properties_to_component(&mut candidate, &properties, registry)
         .map_err(|error| format!(": {error}"))?;
-    match validate_component_properties(&candidate, registry.get(expected.kind))
+    let sheet = component_property_sheet(registry, model, &candidate);
+    match validate_component_properties(&candidate, sheet)
         .into_iter()
         .next()
     {

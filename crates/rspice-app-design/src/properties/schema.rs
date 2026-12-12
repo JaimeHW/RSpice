@@ -32,6 +32,21 @@ impl PropertyEditorSchema {
         self.catalog.get(comp_type)
     }
 
+    /// The form of a part of `comp_type`: its kind's, or, where its model is
+    /// a process kit's subcircuit, the one whose sizes are the subcircuit's
+    /// own.
+    pub fn get_modeled(
+        &self,
+        comp_type: ComponentType,
+        model_is_subcircuit: bool,
+    ) -> Option<&PropertySheet> {
+        if model_is_subcircuit {
+            self.catalog.get_for_subcircuit(comp_type)
+        } else {
+            self.get(comp_type)
+        }
+    }
+
     /// Install the authoritative parameter form for one active cell-instance
     /// property transaction. The sheet is validated before it can replace the
     /// prior transaction, preventing malformed library metadata from leaking

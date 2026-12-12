@@ -8,6 +8,7 @@
 //! undo step.
 
 use super::*;
+use crate::workbench::app::actions::property_edit::component_property_sheet;
 use crate::workbench::app::dialogs::selection::shared_properties::{
     MIXED, SharedField, apply_shared_properties, selected_instances, shared_fields,
 };
@@ -142,7 +143,7 @@ pub(super) fn shared_form(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
     let Some(first) = parts.first() else {
         return;
     };
-    let Some(sheet) = cx.state.property_registry.get(first.kind) else {
+    let Some(sheet) = component_property_sheet(&cx.state.property_registry, cx.model, first) else {
         return;
     };
     let mut shared = crate::state::PropertySheet::new();

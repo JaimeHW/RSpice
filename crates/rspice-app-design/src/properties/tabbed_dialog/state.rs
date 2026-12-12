@@ -176,6 +176,9 @@ impl ComponentPropertySession {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ComponentPropertyContext {
     pub editor: rspice_schematic_editor::component_properties::ComponentEditorContext,
+    /// Whether the model the draft holds is a process kit's subcircuit,
+    /// whose own parameters the sizes are.
+    pub model_is_subcircuit: bool,
 }
 
 impl TabbedPropertyDialogState {

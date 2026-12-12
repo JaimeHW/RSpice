@@ -7,6 +7,7 @@
 //! rather than displayed as this component's state.
 
 use super::*;
+use crate::workbench::app::actions::property_edit::component_property_sheet;
 use crate::workbench::framework::command_registry::ids;
 pub use rspice_schematic_editor::component_properties::{
     SOURCE_FUNCTION, function_keyword, source_functions,
@@ -1771,9 +1772,7 @@ fn inspector_property_sheet<'a>(
         .flatten()
         .map(std::borrow::Cow::Owned)
     } else {
-        design
-            .property_registry
-            .get(component.kind)
+        component_property_sheet(&design.property_registry, model, component)
             .map(std::borrow::Cow::Borrowed)
     }
 }

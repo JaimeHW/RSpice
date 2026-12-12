@@ -11,6 +11,7 @@ use crate::properties::{
     render_tabbed_property_dialog,
 };
 use crate::state::{Component, ComponentType, PropertySheet, PropertyValue};
+use crate::workbench::app::actions::property_edit::component_property_sheet;
 use crate::workbench::app::actions::workspace::sync_active_schematic;
 use crate::workbench::app::dialogs::design_request::DesignRequest;
 use crate::workbench::app::dialogs::stimulus_link::{
@@ -52,7 +53,7 @@ impl PropertyDialog<'_> {
                 .get(),
         );
         self.dialog.draft.standard_series = self.model.workspace.content.standard_value_series;
-        let editor_context = component_editor_context(self.dialog, self.model);
+        let editor_context = component_editor_context(self.dialog, self.registry, self.model);
         let parts_index = self.model.parts_index();
         let result = render_tabbed_property_dialog(
             ctx,
@@ -153,7 +154,9 @@ impl PropertyDialog<'_> {
                     Some("Correct the instance reference before applying.".to_owned());
                 return ComponentPropertyDialogResult::None;
             }
-            let Some(property_sheet) = self.registry.get(candidate.kind) else {
+            let Some(property_sheet) =
+                component_property_sheet(self.registry, self.model, &candidate)
+            else {
                 self.dialog.open = true;
                 self.dialog.draft.commit_error = Some(
                     "The component was not changed because its property schema is unavailable."
@@ -239,7 +242,8 @@ impl PropertyDialog<'_> {
                 self.dialog.draft.mark_fields_applied(committed_names);
                 self.dialog.draft.rebase_applied_values(
                     values,
-                    self.registry.get(component.kind).expect("validated schema"),
+                    component_property_sheet(self.registry, self.model, &component)
+                        .expect("validated schema"),
                     quantity_policy,
                     number_locale,
                 );
@@ -478,6 +482,7 @@ fn property_value_as_number(value: &PropertyValue) -> Option<f64> {
 
 fn component_editor_context(
     dialog: &TabbedPropertyDialogState,
+    registry: &PropertyEditorSchema,
     model: &Model,
 ) -> ComponentPropertyContext {
     let Some(component_id) = dialog.component_id else {
@@ -514,7 +519,32 @@ fn component_editor_context(
         stimulus: None,
     };
     editor.stimulus = component_stimulus_context(model, component);
-    ComponentPropertyContext { editor }
+    ComponentPropertyContext {
+        editor,
+        model_is_subcircuit: draft_model_is_subcircuit(dialog, registry, model, component),
+    }
+}
+
+/// Whether the model the draft holds for `component` is a process kit's
+/// subcircuit, so the form follows a model as it is chosen.
+fn draft_model_is_subcircuit(
+    dialog: &TabbedPropertyDialogState,
+    registry: &PropertyEditorSchema,
+    model: &Model,
+    component: &crate::state::Component,
+) -> bool {
+    let chosen = ["model", "model_library"]
+        .into_iter()
+        .filter_map(|name| Some((name.to_owned(), dialog.draft.get_value(name)?.clone())))
+        .collect();
+    let mut candidate = component.clone();
+    crate::properties::property_bridge::apply_properties_to_component(
+        &mut candidate,
+        &chosen,
+        registry,
+    )
+    .is_ok()
+        && model.is_kit_transistor(&candidate)
 }
 
 /// Where this instance stands with the project's stimulus library.

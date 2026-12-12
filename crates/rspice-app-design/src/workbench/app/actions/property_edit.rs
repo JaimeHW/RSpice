@@ -202,8 +202,18 @@ pub fn authoritative_component_property_sheet(
     if component.kind == ComponentType::CellInstance {
         authoritative_cell_instance_sheet(model, component)
     } else {
-        Ok(registry.get(component.kind).cloned())
+        Ok(component_property_sheet(registry, model, component).cloned())
     }
+}
+
+/// The form `component` is edited in, for every part but a cell instance,
+/// whose form is its cell's.
+pub(crate) fn component_property_sheet<'a>(
+    registry: &'a PropertyEditorSchema,
+    model: &Model,
+    component: &Component,
+) -> Option<&'a PropertySheet> {
+    registry.get_modeled(component.kind, model.is_kit_transistor(component))
 }
 
 fn builtin_xspice_property_sheet(
@@ -742,7 +752,7 @@ pub fn open_property_editor_in(
         crate::workbench::design::inspector::component::level_supported_instance_parameters(
             model, &component,
         );
-    if let Some(sheet) = parts.property_registry.get(component_type) {
+    if let Some(sheet) = component_property_sheet(parts.property_registry, model, &component) {
         parts.tabbed_property_dialog.open_for_component(
             component_id,
             component_name,

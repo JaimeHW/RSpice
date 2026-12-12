@@ -33,7 +33,7 @@ pub fn render_tabbed_property_dialog(
         state.close();
         return ComponentPropertyDialogResult::Cancelled;
     };
-    let Some(sheet) = registry.get(kind) else {
+    let Some(sheet) = registry.get_modeled(kind, context.model_is_subcircuit) else {
         state.close();
         return ComponentPropertyDialogResult::Cancelled;
     };
