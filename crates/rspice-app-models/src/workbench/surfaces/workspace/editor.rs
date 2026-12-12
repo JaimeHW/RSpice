@@ -5,9 +5,11 @@
 //! parameters is its text alone.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use egui::text::{LayoutJob, TextFormat};
 use egui::{FontId, Rect, Ui, UiBuilder, pos2, vec2};
+use rspice_model_library::DatasheetCurve;
 
 use crate::state::TextSnapshot;
 use crate::state::model_library::LibraryPartKind;
@@ -28,6 +30,7 @@ use rspice_app_workbench::workbench::text_editor::virtual_text_editor::{
     SourceMark, VirtualEditorStyle, show_virtual_text_editor,
 };
 
+use super::super::model_curves::{RunReads, TextPart};
 use super::card::{self, ParameterRow};
 use super::catalog::{Catalog, Kept, PartForm, PartRow};
 use super::{ModelsWorkspace, Switch};
@@ -61,13 +64,24 @@ pub struct ModelEdit {
     pub text: TextSnapshot,
     /// The text as last saved.
     pub saved: String,
-    pub undo: Vec<String>,
-    pub redo: Vec<String>,
+    /// The points read off the part's datasheet, drawn over its curves.
+    pub points: Arc<[DatasheetCurve]>,
+    /// The points as last saved.
+    pub saved_points: Arc<[DatasheetCurve]>,
+    pub undo: Vec<Step>,
+    pub redo: Vec<Step>,
     /// The value being typed into the parameter table: its row and text.
     pub editing: Option<(usize, String, bool)>,
     pub table: TableState,
     /// The tab the left column has open.
     tab: EditTab,
+}
+
+/// The model as it stood at one step of its editing.
+#[derive(Debug, Clone)]
+pub struct Step {
+    text: String,
+    points: Arc<[DatasheetCurve]>,
 }
 
 /// A tab of the editor's left column.
@@ -79,9 +93,12 @@ enum EditTab {
 }
 
 impl ModelEdit {
-    /// The text has changes not saved, or the model was never saved.
+    /// The text or the points have changes not saved, or the model was
+    /// never saved. The points of a part the project does not own are still
+    /// the project's to keep.
     pub fn unsaved(&self) -> bool {
-        !self.read_only && (self.new || !self.text.equals_str(&self.saved))
+        self.points != self.saved_points
+            || !self.read_only && (self.new || !self.text.equals_str(&self.saved))
     }
 
     /// Written here from nothing: the parts list has no row for it.
@@ -89,10 +106,51 @@ impl ModelEdit {
         self.key.starts_with(NEW_KEY)
     }
 
-    fn replace(&mut self, text: String) {
-        self.undo.push(self.text.to_string());
+    fn step(&self) -> Step {
+        Step {
+            text: self.text.to_string(),
+            points: Arc::clone(&self.points),
+        }
+    }
+
+    fn return_to(&mut self, step: Step) {
+        // A part that keeps its text keeps its place in it too.
+        if !self.text.equals_str(&step.text) {
+            self.text = TextSnapshot::from(step.text);
+        }
+        self.points = step.points;
+    }
+
+    /// Set the model as `step` has it, which Undo takes back.
+    fn replace(&mut self, step: Step) {
+        self.undo.push(self.step());
         self.redo.clear();
-        self.text = TextSnapshot::from(text);
+        self.return_to(step);
+    }
+
+    fn replace_text(&mut self, text: String) {
+        self.replace(Step {
+            text,
+            points: Arc::clone(&self.points),
+        });
+    }
+
+    /// Take the points the project keeps of the part now, as a step of the
+    /// project's history taken back or put back leaves them: changes of the
+    /// reader's own stay.
+    fn follow(&mut self, catalog: &Catalog) {
+        if self.new {
+            return;
+        }
+        let Some(part) = catalog.part(&self.key) else {
+            return;
+        };
+        if part.datasheet != self.saved_points {
+            if self.points == self.saved_points {
+                self.points = Arc::clone(&part.datasheet);
+            }
+            self.saved_points = Arc::clone(&part.datasheet);
+        }
     }
 
     /// Make the model a copy in the project, not yet given a file.
@@ -129,6 +187,8 @@ impl ModelEdit {
             new: self.new,
             text: self.text.to_string(),
             saved: self.saved.clone(),
+            points: self.points.to_vec(),
+            saved_points: self.saved_points.to_vec(),
         }
     }
 
@@ -141,6 +201,8 @@ impl ModelEdit {
             && kept.subcircuit == self.subcircuit
             && kept.new == self.new
             && kept.saved == self.saved
+            && kept.points == *self.points
+            && kept.saved_points == *self.saved_points
             && self.text.equals_str(&kept.text)
     }
 }
@@ -176,10 +238,12 @@ pub(super) fn recover(
             .unwrap_or_default(),
         path: part.and_then(|part| part.path.clone()),
         subcircuit: recovered.subcircuit,
-        read_only: false,
+        read_only: part.is_some_and(|part| !owned(catalog, part)),
         new: recovered.new || part.is_none(),
         saved: recovered.saved,
         text: TextSnapshot::from(recovered.text),
+        points: recovered.points.into(),
+        saved_points: recovered.saved_points.into(),
         undo: Vec::new(),
         redo: Vec::new(),
         editing: None,
@@ -190,13 +254,18 @@ pub(super) fn recover(
     workspace.editor_shown = true;
 }
 
+/// Whether `part` is one of the project's own models.
+fn owned(catalog: &Catalog, part: &PartRow) -> bool {
+    catalog
+        .source(&part.source)
+        .is_some_and(|source| source.kept == Kept::Project)
+}
+
 /// `part` as it opens for editing: as a copy in this project when `copy`
 /// and the project does not own it, else read-only where it does not.
 fn edit_of(catalog: &Catalog, part: &PartRow, copy: bool) -> ModelEdit {
     let text = part.text.clone().unwrap_or_default();
-    let owned = catalog
-        .source(&part.source)
-        .is_some_and(|source| source.kept == Kept::Project);
+    let owned = owned(catalog, part);
     let copied = copy && !owned;
     ModelEdit {
         key: part.key.clone(),
@@ -214,6 +283,8 @@ fn edit_of(catalog: &Catalog, part: &PartRow, copy: bool) -> ModelEdit {
         new: copied,
         saved: text.clone(),
         text: TextSnapshot::from(text),
+        points: Arc::clone(&part.datasheet),
+        saved_points: Arc::clone(&part.datasheet),
         undo: Vec::new(),
         redo: Vec::new(),
         editing: None,
@@ -237,6 +308,8 @@ fn new_card(name: &str, spice_type: &str) -> ModelEdit {
         new: true,
         saved: String::new(),
         text: TextSnapshot::from(format!(".model {name} {spice_type}()")),
+        points: Arc::default(),
+        saved_points: Arc::default(),
         undo: Vec::new(),
         redo: Vec::new(),
         editing: None,
@@ -315,28 +388,32 @@ enum EditorAction {
     Copy,
 }
 
-pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, _catalog: &Catalog) {
+pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog) {
     let t = Tokens::get(ui.ctx());
     ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
-    let Some(edit) = cx.state.workspace.editing.as_ref() else {
+    let Some(edit) = cx.state.workspace.editing.as_mut() else {
         return;
     };
+    edit.follow(catalog);
     let text = edit.text.to_string();
     let read = card::read_card(&text, edit.subcircuit);
     let rows = card::parameter_rows(&read, edit.subcircuit);
     let kind_line = card_kind_line(edit, &read);
     let (said, problem) = report(edit, &read);
-    let actions: &[EditorAction] = if edit.read_only {
+    let (undo, redo, unsaved) = (!edit.undo.is_empty(), !edit.redo.is_empty(), edit.unsaved());
+    let actions: &[EditorAction] = if edit.read_only && !(undo || redo || unsaved) {
         &[EditorAction::Copy]
     } else {
+        // A part the project does not own comes here once its points have
+        // changed: a copy of it is still the way to change its text.
         &[
             EditorAction::Undo,
             EditorAction::Redo,
             EditorAction::Discard,
             EditorAction::Save,
-        ]
+            EditorAction::Copy,
+        ][..if edit.read_only { 5 } else { 4 }]
     };
-    let (undo, redo, unsaved) = (!edit.undo.is_empty(), !edit.redo.is_empty(), edit.unsaved());
     let name = edit.name.clone();
     let subcircuit = edit.subcircuit;
     let mut asked = None;
@@ -403,16 +480,17 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, _catalog: &Catal
     let spice_type = read.spice_type.clone();
     // A part no bench draws, such as a subcircuit whose pins name no
     // op-amp, gives its text and parameters the whole page.
+    let part = TextPart {
+        library,
+        part_id: &card_name,
+        kind,
+        spice_type: spice_type.as_deref(),
+        text: &text,
+        saved: &edit.saved,
+        datasheet: &edit.points,
+    };
     let curves = !read.problems.is_empty()
-        || super::super::model_curves::text_has_bench(
-            &super::super::model_curves::RunReads::of(cx.model),
-            library,
-            &card_name,
-            kind,
-            spice_type.as_deref(),
-            &text,
-            &mut cx.state.model_curves,
-        );
+        || part.has_bench(&RunReads::of(cx.model), &mut cx.state.model_curves);
     let body = ui.available_rect_before_wrap();
     let curves_width = if curves {
         crate::workbench::layout::LayoutSpec::model_curves_width(body.width())
@@ -489,14 +567,18 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, _catalog: &Catal
                 &format!("Fix line {} and they come back.", problem.line + 1),
             );
         } else {
-            super::super::model_curves::show_text_curves(
-                &mut right_ui,
-                &super::super::model_curves::RunReads::of(cx.model),
+            let part = TextPart {
                 library,
-                &card_name,
+                part_id: &card_name,
                 kind,
-                spice_type.as_deref(),
-                &now,
+                spice_type: spice_type.as_deref(),
+                text: &now,
+                saved: &edit.saved,
+                datasheet: &edit.points,
+            };
+            part.show(
+                &mut right_ui,
+                &RunReads::of(cx.model),
                 &mut cx.state.model_curves,
             );
         }
@@ -514,25 +596,28 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, _catalog: &Catal
     };
     match asked {
         Some(EditorAction::Undo) => {
-            if let Some(text) = edit.undo.pop() {
-                edit.redo.push(edit.text.to_string());
-                edit.text = TextSnapshot::from(text);
+            if let Some(step) = edit.undo.pop() {
+                edit.redo.push(edit.step());
+                edit.return_to(step);
             }
         }
         Some(EditorAction::Redo) => {
-            if let Some(text) = edit.redo.pop() {
-                edit.undo.push(edit.text.to_string());
-                edit.text = TextSnapshot::from(text);
+            if let Some(step) = edit.redo.pop() {
+                edit.undo.push(edit.step());
+                edit.return_to(step);
             }
         }
-        // A model never saved goes; one saved goes back to its saved text,
-        // which Undo can still take back.
+        // A model never saved goes; one saved goes back to its saved text
+        // and points, which Undo can still take back.
         Some(EditorAction::Discard) if edit.new => {
             workspace.editing = None;
             workspace.editor_shown = false;
         }
         Some(EditorAction::Discard) => {
-            let saved = edit.saved.clone();
+            let saved = Step {
+                text: edit.saved.clone(),
+                points: Arc::clone(&edit.saved_points),
+            };
             edit.replace(saved);
         }
         Some(EditorAction::Save) => {
@@ -624,8 +709,7 @@ fn text_page(
     );
     ui.advance_cursor_after_rect(page);
     if output.changed {
-        let before = edit.text.to_string();
-        edit.undo.push(before);
+        edit.undo.push(edit.step());
         edit.redo.clear();
         edit.text = snapshot;
     }
@@ -667,7 +751,7 @@ fn parameters_page(ui: &mut Ui, edit: &mut ModelEdit, rows: &[ParameterRow], sub
                 let text = edit.text.to_string();
                 let changed = set_parameter(&text, parameter, typed.trim());
                 if changed != text {
-                    edit.replace(changed);
+                    edit.replace_text(changed);
                 }
             }
         }
@@ -747,7 +831,7 @@ fn report(edit: &ModelEdit, read: &card::ReadCard) -> (String, Option<Problem>) 
             Some(Problem::Failure),
         );
     }
-    if edit.read_only {
+    if edit.read_only && !edit.unsaved() {
         return ("Read-only".to_owned(), None);
     }
     if edit.new {

@@ -31,7 +31,9 @@ fn drawn(subject: &CurveSubject, state: &mut ModelCurvesState) -> Arc<Answer> {
             ..egui::RawInput::default()
         };
         let _ = ctx.run_ui(input, |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| show_model_curves(ui, subject, state));
+            egui::CentralPanel::default().show(ctx, |ui| {
+                show_model_curves(ui, subject, state);
+            });
         });
         if !state.is_solving()
             && let Some(answer) = state.answers.values().next()
@@ -54,7 +56,7 @@ fn generic_diode() -> CurveModel {
 
 #[test]
 fn the_curves_view_draws_the_curves_its_request_solves() {
-    let subject = CurveSubject::new(generic_diode());
+    let subject = CurveSubject::new(0, generic_diode());
     let mut state = ModelCurvesState::default();
     let answer = drawn(&subject, &mut state);
     let set = answer.as_ref().as_ref().expect("the diode's curves solve");
@@ -66,6 +68,7 @@ fn the_curves_view_draws_the_curves_its_request_solves() {
             model: generic_diode(),
             fixture: Fixture::DiodeForward,
             biases: None,
+            datasheet: None,
         },
         &rspice_core::NoAbort,
     )
@@ -87,6 +90,7 @@ fn cancelling_curves_answers_that_they_were_cancelled() {
             model: generic_diode(),
             fixture: Fixture::DiodeRecovery,
             biases: None,
+            datasheet: None,
         },
         &ctx,
     );

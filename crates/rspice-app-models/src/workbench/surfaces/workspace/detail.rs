@@ -392,6 +392,7 @@ fn part_detail(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog, p
                 library,
                 &part.card,
                 kind,
+                &part.datasheet,
                 &mut cx.state.model_curves,
             );
         }

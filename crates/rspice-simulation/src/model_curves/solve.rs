@@ -6,7 +6,7 @@ use rspice_core::analysis::AcResult;
 use rspice_core::engine::TransientResult;
 use rspice_core::netlist::{DcSweepSpec, StepCommand, StepSweep, StepTarget};
 
-use super::fixtures::{self, Analysis, Bench, CardFacts, Run, Series};
+use super::fixtures::{self, Analysis, CardFacts, Plot, Run, Series};
 use super::{Curve, CurveData, CurveLabel, CurvePane, CurveRequest, CurveRunError, CurveSet, deck};
 use crate::error::SimulationError;
 
@@ -156,21 +156,25 @@ pub(super) fn run(
         Some(biases) => biases.clone(),
         None => {
             let facts = CardFacts::read(&request.model, &model_text, abort);
-            fixtures::defaults(request.fixture, request.model.device, &facts)
+            let defaults = fixtures::defaults(request.fixture, request.model.device, &facts);
+            match &request.datasheet {
+                Some(datasheet) => datasheet.over(defaults),
+                None => defaults,
+            }
         }
     };
     if abort.is_aborted() {
         return Err(CurveRunError::Cancelled);
     }
     fixtures::check(request.fixture, &biases)?;
-    let bench = fixtures::bench(request.fixture, &request.model, &biases)?;
+    let plots = request.fixture.panes();
+    let runs = fixtures::bench(request.fixture, &request.model, &biases)?;
     let temperatures: Vec<Option<f64>> = if request.fixture.temperature_family() {
         biases.temperatures.iter().copied().map(Some).collect()
     } else {
         vec![None]
     };
-    let jobs = bench
-        .runs
+    let jobs = runs
         .iter()
         .flat_map(|run| {
             temperatures
@@ -184,23 +188,28 @@ pub(super) fn run(
         request.model.name
     );
     let drawn = each(&jobs, |job| {
-        solve_job(job, &bench, &title, &model_text, abort)
+        solve_job(job, plots, &title, &model_text, abort)
     });
 
     // A pane is named by the analysis of the runs that drew it; one no run
     // drew, by the bench's first.
-    let first = bench.runs.first().map_or(
+    let first = runs.first().map_or(
         rspice_results::analysis_type::AnalysisType::DcSweep,
         |run| run.analysis.kind(),
     );
-    let mut panes = bench
-        .panes
+    let device = request.model.device;
+    let mut panes = plots
         .iter()
-        .map(|shape| CurvePane {
-            x: shape.x.clone(),
-            y: shape.y.clone(),
+        .map(|plot| CurvePane {
+            x: plot.x.axis_for(device),
+            y: plot.y.axis_for(device),
             analysis: first,
-            step: shape.step.clone(),
+            step: plot.step.map(|step| {
+                (
+                    step.named().shown_for(device).into_owned(),
+                    step.unit.to_owned(),
+                )
+            }),
             curves: Vec::new(),
         })
         .collect::<Vec<_>>();
@@ -222,7 +231,7 @@ pub(super) fn run(
 /// Solve one deck at one temperature, member by member of its family.
 fn solve_job(
     job: &Job<'_>,
-    bench: &Bench,
+    plots: &[Plot],
     title: &str,
     model_text: &str,
     abort: &dyn AbortSignal,
@@ -239,7 +248,7 @@ fn solve_job(
             .iter()
             .flat_map(|step| {
                 let message = message.clone();
-                (0..bench.panes.len()).map(move |pane| {
+                (0..plots.len()).map(move |pane| {
                     (
                         pane,
                         Curve {
@@ -295,7 +304,7 @@ fn solve_job(
     };
     // Each member of the family is its own solve.
     let solved = each(&member_netlists, |(step, netlist)| {
-        solve_member(job, bench, *step, netlist, abort)
+        solve_member(job, plots, *step, netlist, abort)
     });
     let mut drawn = Drawn::new();
     for member in solved {
@@ -307,7 +316,7 @@ fn solve_job(
 /// Solve one member of a family and read its curves off the solution.
 fn solve_member(
     job: &Job<'_>,
-    bench: &Bench,
+    plots: &[Plot],
     step: Option<f64>,
     netlist: &rspice_core::Netlist,
     abort: &dyn AbortSignal,
@@ -319,7 +328,7 @@ fn solve_member(
         temperature: job.temperature,
     };
     let failed = |message: String| -> Drawn {
-        (0..bench.panes.len())
+        (0..plots.len())
             .map(|pane| {
                 (
                     pane,

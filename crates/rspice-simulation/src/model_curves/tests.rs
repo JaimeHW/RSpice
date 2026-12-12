@@ -8,6 +8,7 @@ use std::f64::consts::PI;
 use num_complex::Complex64;
 use rspice_core::abort_signal::{ImmediateAbort, NoAbort};
 use rspice_core::library::GenericDeviceFamily;
+use rspice_model_library::{DatasheetAxis, DatasheetCondition, DatasheetCurve};
 
 use super::*;
 use crate::engine_bridge::EngineBridge;
@@ -73,6 +74,7 @@ fn solved(
                 temperatures: temperatures.to_vec(),
                 values,
             }),
+            datasheet: None,
         },
         &NoAbort,
     )
@@ -750,6 +752,20 @@ fn generic_device(family: GenericDeviceFamily) -> CurveDevice {
     }
 }
 
+/// A datasheet's curve of `quantity` as `fixture` plots it.
+fn plotted_by(fixture: Fixture, quantity: PlottedQuantity) -> DatasheetCurve {
+    let axis = |quantity: PlottedQuantity| DatasheetAxis {
+        quantity: quantity.name.to_owned(),
+        unit: quantity.unit.to_owned(),
+    };
+    DatasheetCurve {
+        x: axis(fixture.plots().x),
+        y: axis(quantity),
+        conditions: Vec::new(),
+        points: vec![(1.0, 1.0)],
+    }
+}
+
 /// Every curve of each family's device, drawn from its generic card at the
 /// bench's defaults; the failures, said.
 fn every_curve_of(families: &[GenericDeviceFamily]) {
@@ -762,9 +778,27 @@ fn every_curve_of(families: &[GenericDeviceFamily]) {
                 model: model.clone(),
                 fixture,
                 biases: None,
+                datasheet: None,
             };
             match run(&request, &NoAbort) {
                 Ok(set) => {
+                    for plotted in fixture.plots().curves {
+                        let points = DatasheetPoints::of(device, &plotted_by(fixture, plotted))
+                            .expect("a bench of the device plots its own quantities");
+                        assert_eq!(points.fixture, fixture, "{plotted:?}");
+                        let drawn = set.panes[points.pane]
+                            .curves
+                            .iter()
+                            .any(|curve| points.are_of(&set, curve));
+                        if !drawn {
+                            failures.push(format!(
+                                "{} {} draws no {}",
+                                family.model_name(),
+                                fixture.title(),
+                                plotted.name
+                            ));
+                        }
+                    }
                     for pane in &set.panes {
                         for curve in &pane.curves {
                             match &curve.outcome {
@@ -890,6 +924,7 @@ fn defaults_come_from_the_cards_ratings() {
             model,
             fixture: Fixture::DiodeReverse,
             biases: None,
+            datasheet: None,
         },
         &NoAbort,
     )
@@ -1032,6 +1067,7 @@ fn a_subcircuit_must_name_every_terminal_its_bench_drives() {
             model,
             fixture: Fixture::OpAmpOpenLoop,
             biases: None,
+            datasheet: None,
         },
         &NoAbort,
     )
@@ -1050,6 +1086,7 @@ fn a_raised_abort_cancels_the_curves() {
         model: power_fet(),
         fixture: Fixture::MosOutput,
         biases: None,
+        datasheet: None,
     };
     assert_eq!(
         run(&request, &ImmediateAbort),
@@ -1064,6 +1101,7 @@ fn a_curve_job_on_the_shared_pool_answers_what_the_service_answers() {
         model: CurveModel::card("D1N4148", CurveDevice::Diode, DIODE),
         fixture: Fixture::DiodeForward,
         biases: None,
+        datasheet: None,
     };
     let (woken, wake) = std::sync::mpsc::channel();
     let job = CurveJob::start(request.clone(), move || {
@@ -1082,6 +1120,7 @@ fn a_cancelled_curve_job_answers_that_it_was_cancelled() {
         model: power_fet(),
         fixture: Fixture::MosOutput,
         biases: None,
+        datasheet: None,
     };
     let (woken, wake) = std::sync::mpsc::channel();
     let job = CurveJob::start(request, move || {
@@ -1105,6 +1144,7 @@ fn biases_that_do_not_fit_the_fixture_are_refused_before_any_solve() {
                     temperatures,
                     values,
                 }),
+                datasheet: None,
             },
             &NoAbort,
         )
@@ -1131,6 +1171,7 @@ fn a_request_is_known_by_its_models_text_its_fixture_and_its_biases() {
         model: CurveModel::card("D1N4148", CurveDevice::Diode, DIODE),
         fixture: Fixture::DiodeForward,
         biases: None,
+        datasheet: None,
     };
     let mut edited = request.clone();
     edited.model.libraries[0].sources[0].text.push_str(" RS=1");
@@ -1156,6 +1197,7 @@ fn a_request_and_its_answer_survive_the_trip_to_the_browser_worker() {
         model: op_amp(),
         fixture: Fixture::OpAmpSwing,
         biases: None,
+        datasheet: None,
     };
     let text = encode_request(&request).unwrap();
     assert_eq!(decode_request(&text).unwrap(), request);
@@ -1169,19 +1211,154 @@ fn a_request_and_its_answer_survive_the_trip_to_the_browser_worker() {
     );
 }
 
+/// Datasheet points of a 2N3904's gain at two temperatures, in the units its
+/// datasheet prints.
+fn gain_points() -> Vec<DatasheetPoints> {
+    let gain = |temperature: f64, points: &[(f64, f64)]| DatasheetCurve {
+        x: DatasheetAxis {
+            quantity: "IC".to_owned(),
+            unit: "mA".to_owned(),
+        },
+        y: DatasheetAxis {
+            quantity: "hFE".to_owned(),
+            unit: String::new(),
+        },
+        conditions: vec![
+            DatasheetCondition {
+                quantity: "VCE".to_owned(),
+                unit: "V".to_owned(),
+                value: 1.0,
+            },
+            DatasheetCondition {
+                quantity: "T".to_owned(),
+                unit: "°C".to_owned(),
+                value: temperature,
+            },
+        ],
+        points: points.to_vec(),
+    };
+    [
+        gain(
+            25.0,
+            &[(0.1, 40.0), (1.0, 70.0), (10.0, 100.0), (100.0, 30.0)],
+        ),
+        gain(125.0, &[(0.1, 90.0), (10.0, 170.0)]),
+    ]
+    .iter()
+    .map(|curve| {
+        DatasheetPoints::of(CurveDevice::Bipolar(Polarity::N), curve)
+            .expect("the gain bench plots hFE against IC")
+    })
+    .collect()
+}
+
+#[test]
+fn a_bench_is_drawn_where_its_datasheet_points_were_taken() {
+    let points = gain_points();
+    assert_eq!(points[0].fixture, Fixture::BipolarGain);
+    assert!((points[0].x[2] - 10.0e-3).abs() < 1.0e-15);
+    let mut request = CurveRequest {
+        model: CurveModel::card("Q2N3904", CurveDevice::Bipolar(Polarity::N), NPN),
+        fixture: Fixture::BipolarGain,
+        biases: None,
+        datasheet: DatasheetBiases::of(Fixture::BipolarGain, &points),
+    };
+    let set = run(&request, &NoAbort).unwrap();
+    assert_eq!(set.biases.temperatures, [25.0, 125.0]);
+    assert_eq!(set.biases.values[1], BiasValue::Value(1.0));
+    for points in &points {
+        let curves = set.panes[0]
+            .curves
+            .iter()
+            .filter(|curve| points.are_of(&set, curve))
+            .collect::<Vec<_>>();
+        let [curve] = curves[..] else {
+            panic!("one curve is the datasheet's, not {}", curves.len());
+        };
+        let drawn = curve.outcome.as_ref().unwrap();
+        assert!(drawn.x[0] < points.x[0]);
+        assert!(drawn.x.last() > points.x.last());
+    }
+    // Biases of the reader's own are the ones drawn, and the points taken
+    // at others are of none of the curves.
+    let key = request.key();
+    request.biases = Some(Biases {
+        temperatures: vec![25.0],
+        values: vec![set.biases.values[0].clone(), BiasValue::Value(5.0)],
+    });
+    assert_ne!(request.key(), key);
+    let own = run(&request, &NoAbort).unwrap();
+    assert_eq!(Some(&own.biases), request.biases.as_ref());
+    assert!(!points[0].are_of(&own, &own.panes[0].curves[0]));
+}
+
+#[test]
+fn a_family_is_drawn_at_the_steps_its_datasheet_gives() {
+    let at_base = |current: f64| DatasheetCurve {
+        conditions: vec![DatasheetCondition {
+            quantity: "IB".to_owned(),
+            unit: "A".to_owned(),
+            value: current,
+        }],
+        points: vec![(0.5, 8.0), (12.0, 11.0)],
+        x: DatasheetAxis {
+            quantity: "VCE".to_owned(),
+            unit: "V".to_owned(),
+        },
+        y: DatasheetAxis {
+            quantity: "IC".to_owned(),
+            unit: "mA".to_owned(),
+        },
+    };
+    let device = CurveDevice::Bipolar(Polarity::P);
+    let points = [at_base(50.0e-6), at_base(100.0e-6)]
+        .iter()
+        .filter_map(|curve| DatasheetPoints::of(device, curve))
+        .collect::<Vec<_>>();
+    let set = run(
+        &CurveRequest {
+            model: CurveModel::card("Q2N3906", device, PNP),
+            fixture: Fixture::BipolarOutput,
+            biases: None,
+            datasheet: DatasheetBiases::of(Fixture::BipolarOutput, &points),
+        },
+        &NoAbort,
+    )
+    .unwrap();
+    let pane = &set.panes[0];
+    assert_eq!(pane.step, Some(("−IB".to_owned(), "A".to_owned())));
+    assert_eq!(
+        pane.curves
+            .iter()
+            .map(|curve| curve.label.step)
+            .collect::<Vec<_>>(),
+        [Some(50.0e-6), Some(100.0e-6)]
+    );
+    let drawn = pane.curves[1].outcome.as_ref().unwrap();
+    assert!(drawn.x.last().is_some_and(|end| *end >= 12.0));
+    let of = |curve: usize| points[1].are_of(&set, &pane.curves[curve]);
+    assert_eq!([of(0), of(1)], [false, true]);
+}
+
 #[test]
 fn the_fit_error_is_the_curves_distance_from_the_datasheet() {
     let curve = CurveData {
         x: vec![1.0, 10.0, 100.0],
         y: vec![1.0, 2.0, 3.0],
     };
-    assert_eq!(fit_error_percent(&curve, &[2.0], &[0.0], false), None);
-    let on = fit_error_percent(&curve, &[5.5, 55.0], &[1.5, 2.5], false).unwrap();
+    let fit = |x: &[f64], y: &[f64], log_x| fit_error_percent([(&curve, x, y)], log_x);
+    assert_eq!(fit(&[2.0], &[0.0], false), None);
+    let on = fit(&[5.5, 55.0], &[1.5, 2.5], false).unwrap();
     assert!(on.abs() < 1.0e-9);
     // Along decades the midpoint of the first decade is √10.
-    let along = fit_error_percent(&curve, &[10f64.sqrt()], &[1.5 / 1.1], true).unwrap();
+    let along = fit(&[10f64.sqrt()], &[1.5 / 1.1], true).unwrap();
     assert!((along - 10.0).abs() < 1.0e-9, "{along}");
-    assert_eq!(fit_error_percent(&curve, &[1000.0], &[1.0], true), None);
+    assert_eq!(fit(&[1000.0], &[1.0], true), None);
+    // A family's fit is over the points of all its curves.
+    let on: (&CurveData, &[f64], &[f64]) = (&curve, &[10.0], &[2.0]);
+    let off: (&CurveData, &[f64], &[f64]) = (&curve, &[10.0], &[2.5]);
+    let both = fit_error_percent([on, off], false).unwrap();
+    assert!((both - 20.0 / 2f64.sqrt()).abs() < 1.0e-9, "{both}");
 }
 
 /// A P-channel power MOSFET card.

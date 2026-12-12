@@ -1,19 +1,22 @@
 //! The panes of an answer: for each plot the bench draws, the legend row a
 //! Results pane names its curves on, and the plot under it.
 //! A curve the engine could not solve is said in the plot, where it would
-//! have been drawn; datasheet points are drawn over the curve they plot,
-//! with how far the curve lies from them.
+//! have been drawn. While the model has changes not saved, the curves it
+//! drew as it was last saved stand under the ones it draws now; datasheet
+//! points are drawn over the curve they plot, with how far it lies from
+//! them.
 
 use std::collections::BTreeSet;
 
-use egui::{Color32, Pos2, Sense, Stroke, Ui, UiBuilder, pos2, vec2};
+use egui::{Color32, Pos2, Rect, Sense, Ui, UiBuilder, pos2, vec2};
 use rspice_results_ui::waves::header::{LegendCurve, curve_legend_row};
 use rspice_simulation::model_curves::{
-    Curve, CurveAxis, CurveData, CurvePane, CurveSet, DatasheetPoints, fit_error_percent,
+    BiasValue, Curve, CurveAxis, CurveData, CurveDevice, CurveLabel, CurvePane, CurveSet,
+    DatasheetPoints, fit_error_percent,
 };
 use rspice_ui_kit::plot::{
     self, Axis, DecimationCache, InteractionMode, PlotSpec, ReadoutRow, Trace, TraceLook,
-    TraceMarkerShape, XScale, fmt_reading,
+    TraceMarkerShape, XScale, fmt_reading, paint_marker_swatch,
 };
 
 use crate::ui::theme::{self, FontWeight};
@@ -21,8 +24,19 @@ use crate::ui::tokens::{self, Tokens};
 
 /// The figures a reading is given to.
 const DIGITS: usize = 4;
-/// The radius of a datasheet point's ring.
-const POINT_R: f32 = 3.0;
+/// The marks of datasheet points, all open so the curve shows through: the
+/// first temperature's are rings, and each other temperature takes the next.
+const POINT_MARKS: [TraceMarkerShape; 5] = [
+    TraceMarkerShape::Circle,
+    TraceMarkerShape::Square,
+    TraceMarkerShape::Diamond,
+    TraceMarkerShape::Triangle,
+    TraceMarkerShape::TriangleDown,
+];
+/// The dots the curves of the model as last saved are drawn in.
+const ORIGINAL_DOTS: (f32, f32) = (1.5, 3.0);
+/// What the legend calls them.
+const ORIGINAL: &str = "Original";
 
 /// One curve of a pane as it is drawn: its words, its ink, its place in
 /// the palette, its values or why it has none.
@@ -38,12 +52,53 @@ struct Drawn<'a> {
     curve: &'a Curve,
 }
 
-/// Every pane of `set`, sharing the room left in `ui` equally. A pane's
+/// What the panes draw: the curves of the model as it stands, those it drew
+/// as it was last saved where it has changed since, and the points read off
+/// its datasheet.
+pub(super) struct Shown<'a> {
+    pub(super) device: CurveDevice,
+    pub(super) set: &'a CurveSet,
+    pub(super) original: Option<&'a CurveSet>,
+    pub(super) datasheet: &'a [DatasheetPoints],
+}
+
+/// Datasheet points under one entry of the legend: those of every curve
+/// drawn at one temperature, or those of a curve the bench does not draw.
+struct Sheet<'a> {
+    /// The points of each datasheet curve, in its curve's ink, and the
+    /// curve.
+    sets: Vec<(&'a DatasheetPoints, Color32, Option<&'a CurveData>)>,
+    /// What its legend entry calls it, without the fit.
+    label: String,
+    mark: TraceMarkerShape,
+    /// How far the curves lie from the points, in percent.
+    fit: Option<f64>,
+}
+
+impl Sheet<'_> {
+    /// The ink its legend entry is in: its curve's, or the text's where its
+    /// points are of several.
+    fn ink(&self, text: Color32) -> Color32 {
+        match &self.sets[..] {
+            [(_, first, _), rest @ ..] if rest.iter().all(|(_, ink, _)| ink == first) => *first,
+            _ => text,
+        }
+    }
+}
+
+/// Every pane of the answer, sharing the room left in `ui` equally. A pane's
 /// legend row starts with its analysis' tag where the pane above is of
 /// another analysis, as a strip's first pane does in Results. The panes share
 /// one X axis, as the panes of a Results strip do: its row stands once, under
 /// the last pane, which takes what is left of the room down to the dock.
-pub(super) fn show_panes(ui: &mut Ui, set: &CurveSet, datasheet: &[DatasheetPoints]) {
+pub(super) fn show_panes(ui: &mut Ui, shown: &Shown<'_>) {
+    let Shown {
+        set,
+        original,
+        datasheet,
+        ..
+    } = *shown;
+    let original = original.filter(|original| original.panes.len() == set.panes.len());
     let mut temperatures = set
         .panes
         .iter()
@@ -66,6 +121,7 @@ pub(super) fn show_panes(ui: &mut Ui, set: &CurveSet, datasheet: &[DatasheetPoin
     let x_span = span(
         set.panes
             .iter()
+            .chain(original.iter().flat_map(|original| &original.panes))
             .flat_map(|pane| &pane.curves)
             .filter_map(|curve| curve.outcome.as_ref().ok())
             .flat_map(|data| data.x.iter().copied())
@@ -114,7 +170,17 @@ pub(super) fn show_panes(ui: &mut Ui, set: &CurveSet, datasheet: &[DatasheetPoin
             x_span,
             x_row: last,
         };
-        show_pane(&mut child, pane, &sheet, several_temperatures, place);
+        show_pane(
+            &mut child,
+            shown,
+            PaneShown {
+                pane,
+                original: original.map(|original| &original.panes[index]),
+                sheet: &sheet,
+                several_temperatures,
+            },
+            place,
+        );
     }
 }
 
@@ -128,20 +194,21 @@ struct Place<'a> {
     x_row: bool,
 }
 
+/// One pane's curves, those it drew as the model was last saved, and the
+/// datasheet points on it.
+#[derive(Clone, Copy)]
+struct PaneShown<'a> {
+    pane: &'a CurvePane,
+    original: Option<&'a CurvePane>,
+    sheet: &'a [&'a DatasheetPoints],
+    several_temperatures: bool,
+}
+
 /// What a curve is called in its legend: the quantity it plots where the
 /// pane plots several, its family value, and its temperature where the
 /// answer was drawn at several.
 pub(super) fn curve_label(pane: &CurvePane, curve: &Curve, several_temperatures: bool) -> String {
-    let mut words = Vec::new();
-    if let Some(series) = &curve.label.series {
-        words.push(series.clone());
-    }
-    if let (Some(step), Some((quantity, unit))) = (curve.label.step, &pane.step) {
-        words.push(format!("{quantity} {}", fmt_reading(step, unit, DIGITS)));
-    }
-    if several_temperatures && let Some(temperature) = curve.label.temperature {
-        words.push(fmt_reading(temperature, "°C", DIGITS));
-    }
+    let words = label_words(pane, &curve.label, several_temperatures);
     if words.is_empty() {
         pane.y.quantity.clone()
     } else {
@@ -149,13 +216,81 @@ pub(super) fn curve_label(pane: &CurvePane, curve: &Curve, several_temperatures:
     }
 }
 
-fn show_pane(
-    ui: &mut Ui,
-    pane: &CurvePane,
-    sheet: &[&DatasheetPoints],
-    several_temperatures: bool,
-    place: Place<'_>,
-) {
+/// What tells a curve from the others of its pane.
+fn label_words(pane: &CurvePane, label: &CurveLabel, several_temperatures: bool) -> Vec<String> {
+    let mut words = Vec::new();
+    if let Some(series) = &label.series {
+        words.push(series.clone());
+    }
+    if let (Some(step), Some((quantity, unit))) = (label.step, &pane.step) {
+        words.push(format!("{quantity} {}", fmt_reading(step, unit, DIGITS)));
+    }
+    if several_temperatures && let Some(temperature) = label.temperature {
+        words.push(fmt_reading(temperature, "°C", DIGITS));
+    }
+    words
+}
+
+/// What datasheet points are called: the datasheet, with what tells their
+/// curve from the others drawn, or their temperature where they are of
+/// several. Where none of the curves drawn is the datasheet's, the
+/// temperature or the biases they were taken at say why.
+fn sheet_label(
+    shown: &Shown<'_>,
+    pane: &PaneShown<'_>,
+    sets: &[(&DatasheetPoints, Color32, Option<&CurveData>)],
+) -> String {
+    let points = sets[0].0;
+    // The one curve a pane draws needs no telling from others.
+    let one = sets.len() == 1 && (pane.pane.curves.len() > 1 || sets[0].2.is_none());
+    let several = pane
+        .sheet
+        .iter()
+        .any(|other| other.temperature != points.temperature);
+    let label = CurveLabel {
+        series: points.series.filter(|_| one).map(str::to_owned),
+        step: points.step.filter(|_| one),
+        temperature: points.temperature,
+    };
+    let drawn_there = pane.pane.curves.iter().any(|curve| {
+        points
+            .temperature
+            .is_none_or(|temperature| curve.label.temperature == Some(temperature))
+    });
+    let mut words = label_words(
+        pane.pane,
+        &label,
+        several || pane.several_temperatures || !drawn_there,
+    );
+    let fields = shown.set.fixture.fields();
+    words.extend(points.conditions.iter().filter_map(|(at, stated)| {
+        let field = fields.get(*at)?;
+        let held = matches!(
+            shown.set.biases.values.get(*at),
+            Some(BiasValue::Value(value)) if (value - stated).abs() <= 1.0e-9 * stated.abs()
+        );
+        (!held).then(|| {
+            format!(
+                "{} {}",
+                field.name_for(shown.device),
+                fmt_reading(*stated, field.unit, DIGITS)
+            )
+        })
+    }));
+    if words.is_empty() {
+        "Datasheet".to_owned()
+    } else {
+        format!("Datasheet {}", words.join(" · "))
+    }
+}
+
+fn show_pane(ui: &mut Ui, shown: &Shown<'_>, this: PaneShown<'_>, place: Place<'_>) {
+    let PaneShown {
+        pane,
+        original,
+        sheet,
+        several_temperatures,
+    } = this;
     let t = Tokens::get(ui.ctx());
     // The curves the reader hid, by their legend words.
     let mut hidden = ui
@@ -209,16 +344,63 @@ fn show_pane(
             }
         })
         .collect::<Vec<_>>();
-    let fits = sheet
+    // The points take their curve's ink, and their temperature's mark; those
+    // none of the curves drawn is the datasheet's curve of stand in the text
+    // ink, with no fit to give.
+    let mut marked: Vec<Option<f64>> = Vec::new();
+    for points in sheet {
+        if !marked.contains(&points.temperature) {
+            marked.push(points.temperature);
+        }
+    }
+    let mut sheets: Vec<Sheet<'_>> = Vec::new();
+    for points in sheet {
+        let matched = drawn.iter().find_map(|drawn| {
+            let data = drawn.curve.outcome.as_ref().ok()?;
+            points
+                .are_of(shown.set, drawn.curve)
+                .then_some((drawn.ink, data))
+        });
+        let mark = marked
+            .iter()
+            .position(|temperature| *temperature == points.temperature)
+            .unwrap_or_default();
+        let mark = POINT_MARKS[mark % POINT_MARKS.len()];
+        let set = (
+            *points,
+            matched.map_or(t.color.text, |(ink, _)| ink),
+            matched.map(|(_, data)| data),
+        );
+        // A family's points are one entry: its fit is the whole family's.
+        let held = sheets.iter_mut().find(|held| {
+            matched.is_some()
+                && held.sets[0].2.is_some()
+                && held.sets[0].0.temperature == points.temperature
+        });
+        match held {
+            Some(held) => held.sets.push(set),
+            None => sheets.push(Sheet {
+                sets: vec![set],
+                label: String::new(),
+                mark,
+                fit: None,
+            }),
+        }
+    }
+    for sheet in &mut sheets {
+        sheet.label = sheet_label(shown, &this, &sheet.sets);
+        sheet.fit = fit_error_percent(
+            sheet
+                .sets
+                .iter()
+                .filter_map(|(points, _, data)| Some(((*data)?, &points.x[..], &points.y[..]))),
+            pane.x.log,
+        );
+    }
+    let before = original
         .iter()
-        .map(|points| {
-            let matched = drawn.iter().find(|drawn| plots(drawn.curve, points))?;
-            let data = matched.curve.outcome.as_ref().ok()?;
-            Some((
-                matched.ink,
-                fit_error_percent(data, &points.x, &points.y, pane.x.log)?,
-            ))
-        })
+        .flat_map(|original| &original.curves)
+        .filter_map(|curve| curve.outcome.as_ref().ok())
         .collect::<Vec<_>>();
     // Each curve as the plot draws it, so its swatch is the curve.
     fn trace<'a>(drawn: &Drawn<'_>, data: &'a CurveData) -> Trace<'a> {
@@ -242,9 +424,9 @@ fn show_pane(
             }
         })
         .collect::<Vec<_>>();
-    names.extend(fits.iter().take(sheet.len()).map(|fit| match fit {
-        Some((_, error)) => format!("Datasheet \u{b7} fit {error:.1} %"),
-        None => "Datasheet".to_owned(),
+    names.extend(sheets.iter().map(|sheet| match sheet.fit {
+        Some(error) => format!("{} \u{b7} error {error:.1} %", sheet.label),
+        None => sheet.label.clone(),
     }));
     let mut entries = drawn
         .iter()
@@ -260,31 +442,55 @@ fn show_pane(
             member: at > 0 && drawn[at - 1].curve.label.series == this.curve.label.series,
             visible: !hidden.contains(&this.label),
             markers_only: false,
+            kept: false,
         })
         .collect::<Vec<_>>();
     entries.extend(
-        fits.iter()
-            .take(sheet.len())
+        sheets
+            .iter()
             .zip(&names[drawn.len()..])
-            .map(|(fit, name)| LegendCurve {
+            .map(|(sheet, name)| LegendCurve {
                 name,
-                color: fit.map_or(t.color.text, |(ink, _)| ink),
+                color: sheet.ink(t.color.text),
                 look: TraceLook {
                     dash: None,
-                    marker: Some(TraceMarkerShape::Circle),
+                    marker: Some(sheet.mark),
                 },
                 member: false,
-                visible: true,
-                // The datasheet's points are drawn as rings alone.
+                visible: !hidden.contains(&sheet.label),
+                // The datasheet's points are drawn as marks alone, and their
+                // fit is read however many curves the pane has.
                 markers_only: true,
+                kept: true,
             }),
     );
-    if let Some(pressed) = curve_legend_row(ui, place.tag, &entries)
-        && let Some(drawn) = drawn.get(pressed)
-        && drawn.curve.outcome.is_ok()
-    {
-        if !hidden.remove(&drawn.label) {
-            hidden.insert(drawn.label.clone());
+    if !before.is_empty() {
+        entries.push(LegendCurve {
+            name: ORIGINAL,
+            color: t.color.canvas_text_dim,
+            look: TraceLook {
+                dash: Some(ORIGINAL_DOTS),
+                marker: None,
+            },
+            member: false,
+            visible: !hidden.contains(ORIGINAL),
+            markers_only: false,
+            kept: true,
+        });
+    }
+    if let Some(pressed) = curve_legend_row(ui, place.tag, &entries) {
+        let label = match drawn.get(pressed) {
+            Some(drawn) => drawn.curve.outcome.is_ok().then_some(drawn.label.as_str()),
+            None => Some(
+                sheets
+                    .get(pressed - drawn.len())
+                    .map_or(ORIGINAL, |sheet| sheet.label.as_str()),
+            ),
+        };
+        if let Some(label) = label
+            && !hidden.remove(label)
+        {
+            hidden.insert(label.to_owned());
         }
         ui.ctx()
             .data_mut(|data| data.insert_temp(place.hidden, hidden.clone()));
@@ -311,7 +517,9 @@ fn show_pane(
     }
     let ys = solved
         .iter()
-        .flat_map(|(_, data)| data.y.iter().copied())
+        .map(|(_, data)| *data)
+        .chain(before.iter().copied())
+        .flat_map(|data| data.y.iter().copied())
         .chain(sheet.iter().flat_map(|points| points.y.iter().copied()));
     let x_axis = axis(&pane.x, place.x_span, false);
     let y_axis = axis(&pane.y, span(ys, pane.y.log), true);
@@ -328,6 +536,18 @@ fn show_pane(
     if pane.y.log {
         spec = spec.with_log_y();
     }
+    let before = if hidden.contains(ORIGINAL) {
+        Vec::new()
+    } else {
+        before
+    };
+    for data in &before {
+        spec.traces.push(
+            Trace::new(&data.x, &data.y, t.color.canvas_text_dim)
+                .width(1.3)
+                .chosen_look(Some(Some(ORIGINAL_DOTS)), Some(None)),
+        );
+    }
     for (drawn, data) in &data {
         spec.traces.push(trace(drawn, data));
     }
@@ -342,19 +562,13 @@ fn show_pane(
                 .map(|message| format!("{}: {}", drawn.label, plain_cause(message)))
         })
         .collect::<Vec<_>>();
-    let rings = sheet
+    let marks = sheets
         .iter()
-        .map(|points| {
-            let ink = drawn
-                .iter()
-                .find(|drawn| plots(drawn.curve, points))
-                .map_or(t.color.text, |drawn| drawn.ink);
-            (ink, *points)
-        })
+        .filter(|sheet| !hidden.contains(&sheet.label))
         .collect::<Vec<_>>();
-    let (y_min, y_max, y_log) = (spec.y.min, spec.y.max, pane.y.log);
-    let err = t.color.err;
-    spec.underlay = Some(Box::new(move |painter, mapper| {
+    let (y_min, y_max) = (spec.y.min, spec.y.max);
+    let (x_log, y_log) = (pane.x.log, pane.y.log);
+    spec.overlay = Some(Box::new(move |painter, mapper| {
         let y_at = |value: f64| {
             if y_log {
                 let fraction = (value.log10() - y_min.log10()) / (y_max.log10() - y_min.log10());
@@ -363,14 +577,34 @@ fn show_pane(
                 mapper.y(value)
             }
         };
-        for (ink, points) in &rings {
+        let sets = marks
+            .iter()
+            .flat_map(|sheet| sheet.sets.iter().map(|set| (sheet.mark, set)));
+        for (mark, (points, ink, _)) in sets {
+            let mut last = Pos2::new(f32::NEG_INFINITY, 0.0);
             for (&x, &y) in points.x.iter().zip(&points.y) {
-                if y_log && y <= 0.0 {
+                // Nothing at or below zero has a place on decades.
+                if (x_log && x <= 0.0) || (y_log && y <= 0.0) {
                     continue;
                 }
-                painter.circle_stroke(pos2(mapper.x(x), y_at(y)), POINT_R, Stroke::new(1.2, *ink));
+                let at = pos2(mapper.x(x), y_at(y));
+                // A point on the one before it adds nothing to the picture.
+                if at.distance(last) < 0.5 {
+                    continue;
+                }
+                last = at;
+                paint_marker_swatch(
+                    painter,
+                    Rect::from_center_size(at, vec2(8.0, 8.0)),
+                    *ink,
+                    mark,
+                    Color32::TRANSPARENT,
+                );
             }
         }
+    }));
+    let err = t.color.err;
+    spec.underlay = Some(Box::new(move |painter, mapper| {
         // A failed curve says why where it would have been drawn.
         let font = theme::sans(tokens::FS_1, FontWeight::Regular);
         let mut top = mapper.rect.top() + 6.0;
@@ -394,6 +628,12 @@ fn show_pane(
         rows.extend(data.iter().filter_map(|(drawn, data)| {
             value_at(data, x).map(|y| (drawn.label.clone(), fmt_reading(y, &y_unit, DIGITS)))
         }));
+        // What the one curve of a pane was is read beside what it is.
+        if let ([_], [original]) = (&data[..], &before[..])
+            && let Some(y) = value_at(original, x)
+        {
+            rows.push((ORIGINAL.to_owned(), fmt_reading(y, &y_unit, DIGITS)));
+        }
         rows
     };
     plot::set_interaction_mode(ui.ctx(), InteractionMode::Select);
@@ -404,18 +644,6 @@ fn show_pane(
         None,
         Some(&readout),
     );
-}
-
-/// Whether `points` were read off the datasheet's curve `curve` draws.
-fn plots(curve: &Curve, points: &DatasheetPoints) -> bool {
-    let same = |left: Option<f64>, right: Option<f64>| match (left, right) {
-        (Some(left), Some(right)) => (left - right).abs() <= 1.0e-9 * left.abs().max(right.abs()),
-        (None, None) => true,
-        _ => false,
-    };
-    curve.label.series == points.series
-        && same(curve.label.step, points.step)
-        && (points.temperature.is_none() || same(curve.label.temperature, points.temperature))
 }
 
 /// The value `data` passes through at `x`, between the points either side.

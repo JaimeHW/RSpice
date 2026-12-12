@@ -38,6 +38,20 @@ const CRASH_MODEL_EDIT: &str = "RSPICE_TEST_CRASHED_SESSION_MODEL_EDIT";
 const CRASH_MODEL_TEXT: &str = ".model dcrash D(is=10f cjo=2e-14 n=1.05)";
 const PROJECT: &str = "amp.rspiceproj";
 
+/// The points read off a datasheet that the crashed session gave the model.
+fn crash_points() -> rspice_model_library::DatasheetCurve {
+    let axis = |quantity: &str, unit: &str| rspice_model_library::DatasheetAxis {
+        quantity: quantity.to_owned(),
+        unit: unit.to_owned(),
+    };
+    rspice_model_library::DatasheetCurve {
+        x: axis("VF", "V"),
+        y: axis("IF", "mA"),
+        conditions: Vec::new(),
+        points: vec![(0.6, 1.0), (0.7, 12.0)],
+    }
+}
+
 fn edit(app: &mut RSpiceApp, index: i32) {
     app.state.model.schematic.with_undo("Place", |schematic| {
         schematic.add_component(ComponentType::Capacitor, Point::new(40 * index, 0));
@@ -89,6 +103,7 @@ fn crashed_session_child() {
         rspice_app_models::workbench::surfaces::workspace::open_new_card(workspace, "dcrash", "D");
         let model = workspace.editing.as_mut().expect("the new model is open");
         model.text = rspice_app_state::state::TextSnapshot::from(CRASH_MODEL_TEXT.to_owned());
+        model.points = [crash_points()].into();
         assert!(model.unsaved());
     } else {
         if std::env::var_os(CRASH_NEW_CELL).is_some() {
@@ -237,6 +252,7 @@ fn after_a_crash_keep_offers_the_unsaved_model_edit_back() {
         .expect("the editor is open on the recovered model");
     assert_eq!(model.name, "dcrash");
     assert_eq!(model.text.to_string(), CRASH_MODEL_TEXT, "as it was left");
+    assert_eq!(*model.points, [crash_points()], "its datasheet points too");
     assert!(model.unsaved(), "still unsaved");
     assert!(workspace.editor_shown, "the editor is on show");
     assert!(

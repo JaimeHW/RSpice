@@ -19,23 +19,26 @@
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
+mod datasheet;
 mod deck;
 mod fixtures;
 #[cfg(not(target_arch = "wasm32"))]
 mod job;
-mod overlay;
 mod solve;
 #[cfg(test)]
 mod tests;
 
+pub use datasheet::{
+    BenchPlots, DatasheetBiases, DatasheetPoints, PlottedQuantity, TEMPERATURE, fit_error_percent,
+    unit_scale, units_of,
+};
 pub use fixtures::{BiasField, BiasKind};
 #[cfg(not(target_arch = "wasm32"))]
 pub use job::CurveJob;
-pub use overlay::{DatasheetPoints, fit_error_percent};
 
 /// The revision of the request and answer the browser worker exchanges.
 /// Bumped whenever either changes shape.
-pub const MODEL_CURVES_PROTOCOL_VERSION: u32 = 2;
+pub const MODEL_CURVES_PROTOCOL_VERSION: u32 = 3;
 
 /// Which way a device conducts: an n-type device, or its p-type mirror.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -373,6 +376,9 @@ pub struct CurveRequest {
     pub model: CurveModel,
     pub fixture: Fixture,
     pub biases: Option<Biases>,
+    /// What datasheet points laid over the curves ask of the biases, where
+    /// `biases` names none.
+    pub datasheet: Option<DatasheetBiases>,
 }
 
 impl CurveRequest {
@@ -380,17 +386,24 @@ impl CurveRequest {
     /// and the biases.
     #[must_use]
     pub fn key(&self) -> CurveKey {
-        CurveKey::of(self.model.digest(), self.fixture, self.biases.as_ref())
+        CurveKey::of(
+            self.model.digest(),
+            self.fixture,
+            self.biases.as_ref(),
+            self.datasheet.as_ref(),
+        )
     }
 }
 
 /// What identifies an answer: the digest of the model's text, the fixture
-/// and the biases (none for the fixture's defaults).
+/// and the biases (none for the fixture's defaults, which datasheet points
+/// may have set).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct CurveKey {
     model: [u8; 32],
     fixture: Fixture,
     biases: Option<Vec<u64>>,
+    datasheet: Option<Vec<u64>>,
 }
 
 impl CurveKey {
@@ -398,11 +411,19 @@ impl CurveKey {
     /// `model`: for a caller that keeps the digest rather than hash the
     /// model's text again.
     #[must_use]
-    pub fn of(model: [u8; 32], fixture: Fixture, biases: Option<&Biases>) -> Self {
+    pub fn of(
+        model: [u8; 32],
+        fixture: Fixture,
+        biases: Option<&Biases>,
+        datasheet: Option<&DatasheetBiases>,
+    ) -> Self {
         Self {
             model,
             fixture,
             biases: biases.map(Biases::identity),
+            datasheet: datasheet
+                .filter(|_| biases.is_none())
+                .map(DatasheetBiases::identity),
         }
     }
 }

@@ -1366,6 +1366,9 @@ pub struct LegendCurve<'a> {
     /// Whether the plot draws it as its markers alone, with no line between
     /// them: its swatch is then one marker.
     pub markers_only: bool,
+    /// Whether the row names it before the curves that are not: where some
+    /// entries do not fit, those fold into the list first.
+    pub kept: bool,
 }
 
 /// How much of its ink a hidden curve's swatch keeps.
@@ -1375,8 +1378,9 @@ const HIDDEN_INK: f32 = 0.38;
 /// analysis `tag`, on the first pane of its analysis, then each curve's
 /// swatch and name, as a pane of a run names its curves. Pressing a curve's
 /// swatch or its name hides or shows it: the curve pressed, if one was. The
-/// row names the entries that fit whole; where some do not, it ends in the
-/// control a run's row ends in, whose list names every curve.
+/// row names the entries that fit whole, the kept ones first to be given
+/// room; where some do not, it ends in the control a run's row ends in,
+/// whose list names every curve.
 pub fn curve_legend_row(
     ui: &mut Ui,
     tag: Option<&str>,
@@ -1393,28 +1397,36 @@ pub fn curve_legend_row(
         rect.bottom() - 0.5,
         egui::Stroke::new(1.0, c.border),
     );
+    let gap_before = |curve: &LegendCurve<'_>| {
+        if curve.member { MEMBER_GAP } else { GROUP_GAP }
+    };
     // Each entry as wide as a run's chip, with the gap before it.
     let widths = curves
         .iter()
-        .enumerate()
-        .map(|(at, curve)| {
-            let gap = match (at, curve.member) {
-                (0, _) => 0.0,
-                (_, true) => MEMBER_GAP,
-                (_, false) => GROUP_GAP,
-            };
-            gap + LEGEND_SWATCH.x + LEGEND_GAP + control_width(ui, curve.name) + LEGEND_GAP
+        .map(|curve| {
+            gap_before(curve)
+                + LEGEND_SWATCH.x
+                + LEGEND_GAP
+                + control_width(ui, curve.name)
+                + LEGEND_GAP
         })
         .collect::<Vec<_>>();
+    // Whether each entry is named in `width`. The first one named stands at
+    // the start of the row, with no gap before it.
     let fitting = |width: f32| {
         let mut used = 0.0;
-        widths
-            .iter()
-            .position(|entry| {
-                used += entry;
-                used > width
-            })
-            .unwrap_or(widths.len())
+        let mut first = curves.len();
+        let mut named = vec![false; curves.len()];
+        for kept in [true, false] {
+            for (at, entry) in widths.iter().enumerate() {
+                if curves[at].kept == kept {
+                    used += entry;
+                    first = first.min(at);
+                    named[at] = used - gap_before(&curves[first]) <= width;
+                }
+            }
+        }
+        named
     };
     let row = strip::header_band(rect);
     let whole_row = legend_region(row, 0.0);
@@ -1431,7 +1443,8 @@ pub fn curve_legend_row(
         unnamed: 0,
         folded: 0,
     };
-    let section = (fitting(after_tag(whole_row).width()) < curves.len()).then(|| {
+    let all_fit = !fitting(after_tag(whole_row).width()).contains(&false);
+    let section = (!all_fit).then(|| {
         let width = trace_list::section_width(ui, &counts);
         row.with_min_x((row.right() - width).max(row.left()))
     });
@@ -1446,8 +1459,8 @@ pub fn curve_legend_row(
         let _ = kind.show(ui, legend.with_max_x(legend.left() + width));
     }
     let legend = after;
-    let fitted = fitting(legend.width());
-    counts.unnamed = curves.len() - fitted;
+    let named = fitting(legend.width());
+    counts.unnamed = named.iter().filter(|named| !**named).count();
     let mut pressed = None;
     let mut entries = ui.new_child(
         egui::UiBuilder::new()
@@ -1461,9 +1474,10 @@ pub fn curve_legend_row(
     entries.spacing_mut().interact_size.y = legend.height();
     entries.horizontal(|ui| {
         entry_spacing(ui);
-        for (at, curve) in curves.iter().enumerate().take(fitted) {
-            if at > 0 {
-                ui.add_space(if curve.member { MEMBER_GAP } else { GROUP_GAP });
+        let mut first = true;
+        for (at, curve) in curves.iter().enumerate().filter(|(at, _)| named[*at]) {
+            if !std::mem::take(&mut first) {
+                ui.add_space(gap_before(curve));
             }
             if curve_entry(ui, curve) {
                 pressed = Some(at);

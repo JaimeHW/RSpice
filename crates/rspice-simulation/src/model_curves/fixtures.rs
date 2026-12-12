@@ -12,7 +12,7 @@ use super::deck::{instance, number};
 use super::solve::Solved;
 use super::{
     BiasValue, Biases, CurveAxis, CurveDevice, CurveModel, CurveModelForm, CurveRunError, Fixture,
-    Polarity, Terminal,
+    PlottedQuantity, Terminal,
 };
 
 /// How a bias is given.
@@ -48,10 +48,15 @@ impl BiasField {
     /// it is driven at is named as its axis is: `−VGS`, `−IB`.
     #[must_use]
     pub fn name_for(&self, device: CurveDevice) -> std::borrow::Cow<'static, str> {
-        if device.polarity() == Polarity::P && matches!(self.unit, "V" | "A") {
-            std::borrow::Cow::Owned(signed(Polarity::P, self.name))
-        } else {
-            std::borrow::Cow::Borrowed(self.name)
+        self.quantity().shown_for(device)
+    }
+
+    /// The quantity the bias is of.
+    #[must_use]
+    pub const fn quantity(&self) -> PlottedQuantity {
+        PlottedQuantity {
+            name: self.name,
+            unit: self.unit,
         }
     }
 }
@@ -165,6 +170,52 @@ impl Fixture {
                 value("RL", "Ω"),
             ],
             Self::OpAmpSwing => fields![range("IOUT", "A"), value("VS", "V")],
+        }
+    }
+
+    /// The plots the bench draws, one under another. They share their X axis.
+    pub(super) const fn panes(self) -> &'static [Plot] {
+        match self {
+            Self::DiodeForward => const { &[plot(linear("VF", "V"), decade("IF", "A"))] },
+            Self::DiodeReverse => const { &[plot(linear("VR", "V"), decade("IR", "A"))] },
+            Self::DiodeCapacitance => const { &[plot(linear("VR", "V"), linear("CJ", "F"))] },
+            Self::DiodeRecovery => const { &[plot(linear("t", "s"), linear("ID", "A"))] },
+            Self::BipolarOutput => {
+                const { &[plot(linear("VCE", "V"), linear("IC", "A")).stepped(linear("IB", "A"))] }
+            }
+            Self::BipolarGummel => {
+                const { &[plot(linear("VBE", "V"), decade("I", "A")).of(&["IC", "IB"])] }
+            }
+            Self::BipolarGain => const { &[plot(decade("IC", "A"), linear("hFE", ""))] },
+            Self::MosTransfer | Self::FetTransfer => {
+                const { &[plot(linear("VGS", "V"), linear("ID", "A"))] }
+            }
+            Self::MosOutput | Self::FetOutput => {
+                const { &[plot(linear("VDS", "V"), linear("ID", "A")).stepped(linear("VGS", "V"))] }
+            }
+            Self::MosOnResistance => const { &[plot(linear("VGS", "V"), decade("RDS(on)", "Ω"))] },
+            Self::MosOnResistanceTemperature => {
+                const { &[plot(linear("T", "°C"), linear("RDS(on)", "Ω"))] }
+            }
+            Self::MosCapacitance => {
+                const { &[plot(linear("VDS", "V"), decade("C", "F")).of(&["Ciss", "Coss", "Crss"])] }
+            }
+            Self::MosGateCharge => const { &[plot(linear("QG", "C"), linear("VGS", "V"))] },
+            Self::OpAmpOpenLoop => {
+                const {
+                    &[
+                        plot(decade("f", "Hz"), linear("Gain", "dB")),
+                        plot(decade("f", "Hz"), linear("Phase", "°")),
+                    ]
+                }
+            }
+            Self::OpAmpStep => const { &[plot(linear("t", "s"), linear("VOUT", "V"))] },
+            Self::OpAmpSwing => {
+                const {
+                    &[plot(linear("IOUT", "A"), linear("VOUT", "V"))
+                        .of(&["Output high", "Output low"])]
+                }
+            }
         }
     }
 
@@ -637,37 +688,77 @@ pub(super) struct Run {
     pub(super) read: Reader,
 }
 
-/// The shape of one pane of the answer.
-pub(super) struct PaneShape {
-    pub(super) x: CurveAxis,
-    pub(super) y: CurveAxis,
-    pub(super) step: Option<(String, String)>,
+/// A quantity on an axis or stepped through, named with no sign.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Quantity {
+    pub(super) name: &'static str,
+    pub(super) unit: &'static str,
+    log: bool,
 }
 
-/// The whole bench of a fixture: its decks and the panes they fill.
-pub(super) struct Bench {
-    pub(super) runs: Vec<Run>,
-    pub(super) panes: Vec<PaneShape>,
+/// One plot a bench draws: its axes, the quantities its curves are of where
+/// it draws several, and the one its family steps through.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Plot {
+    pub(super) x: Quantity,
+    pub(super) y: Quantity,
+    pub(super) series: &'static [&'static str],
+    pub(super) step: Option<Quantity>,
 }
 
-fn axis(quantity: impl Into<String>, unit: &str, log: bool) -> CurveAxis {
-    CurveAxis {
-        quantity: quantity.into(),
-        unit: unit.to_owned(),
-        log,
+const fn linear(name: &'static str, unit: &'static str) -> Quantity {
+    Quantity {
+        name,
+        unit,
+        log: false,
     }
 }
 
-/// A voltage or current as a p-type bench names it: its mirror.
-fn signed(polarity: Polarity, quantity: &str) -> String {
-    match polarity {
-        Polarity::N => quantity.to_owned(),
-        Polarity::P => format!("\u{2212}{quantity}"),
+const fn decade(name: &'static str, unit: &'static str) -> Quantity {
+    Quantity {
+        name,
+        unit,
+        log: true,
     }
 }
 
-fn pane(x: CurveAxis, y: CurveAxis) -> PaneShape {
-    PaneShape { x, y, step: None }
+const fn plot(x: Quantity, y: Quantity) -> Plot {
+    Plot {
+        x,
+        y,
+        series: &[],
+        step: None,
+    }
+}
+
+impl Plot {
+    const fn of(self, series: &'static [&'static str]) -> Self {
+        Self { series, ..self }
+    }
+
+    const fn stepped(self, step: Quantity) -> Self {
+        Self {
+            step: Some(step),
+            ..self
+        }
+    }
+}
+
+impl Quantity {
+    pub(super) const fn named(self) -> PlottedQuantity {
+        PlottedQuantity {
+            name: self.name,
+            unit: self.unit,
+        }
+    }
+
+    pub(super) fn axis_for(self, device: CurveDevice) -> CurveAxis {
+        CurveAxis {
+            quantity: self.named().shown_for(device).into_owned(),
+            unit: self.unit.to_owned(),
+            log: self.log,
+        }
+    }
 }
 
 fn one(pane: usize, x: Vec<f64>, y: Vec<f64>) -> Vec<Series> {
@@ -683,7 +774,7 @@ fn scaled(values: Vec<f64>, by: f64) -> Vec<f64> {
     values.into_iter().map(|value| value * by).collect()
 }
 
-/// Build `fixture`'s bench for `model` at `biases`.
+/// The decks that draw `fixture`'s panes for `model` at `biases`.
 #[allow(
     clippy::too_many_lines,
     reason = "one arm per fixture reads as the catalogue it is"
@@ -692,11 +783,9 @@ pub(super) fn bench(
     fixture: Fixture,
     model: &CurveModel,
     biases: &Biases,
-) -> Result<Bench, CurveRunError> {
-    let polarity = model.device.polarity();
-    let s = polarity.sign();
+) -> Result<Vec<Run>, CurveRunError> {
+    let s = model.device.polarity().sign();
     let n = |value: f64| number(value);
-    let pol = |quantity: &str| signed(polarity, quantity);
     let mos_nodes = |drain: &'static str, gate: &'static str| {
         [
             (Terminal::Drain, drain),
@@ -704,64 +793,53 @@ pub(super) fn bench(
             (Terminal::Source, "0"),
         ]
     };
-    let bench = match fixture {
+    let runs = match fixture {
         Fixture::DiodeForward => {
             let (from, to) = range_at(biases, 0);
             let device = instance(model, &[(Terminal::Anode, "a"), (Terminal::Cathode, "0")])?;
-            Bench {
-                runs: vec![Run {
-                    lines: format!("IF 0 a DC 0\n{device}\n"),
-                    analysis: Analysis::DcList {
-                        source: "IF",
-                        values: log_points(from, to),
-                    },
-                    family: None,
-                    read: Box::new(|solved| Ok(one(0, solved.v("a")?, solved.sweep()))),
-                }],
-                panes: vec![pane(axis("VF", "V", false), axis("IF", "A", true))],
-            }
+            vec![Run {
+                lines: format!("IF 0 a DC 0\n{device}\n"),
+                analysis: Analysis::DcList {
+                    source: "IF",
+                    values: log_points(from, to),
+                },
+                family: None,
+                read: Box::new(|solved| Ok(one(0, solved.v("a")?, solved.sweep()))),
+            }]
         }
         Fixture::DiodeReverse => {
             let (from, to) = range_at(biases, 0);
             let device = instance(model, &[(Terminal::Anode, "0"), (Terminal::Cathode, "k")])?;
-            Bench {
-                runs: vec![Run {
-                    lines: format!("VR k 0 DC 0\n{device}\n"),
-                    analysis: Analysis::Dc {
-                        source: "VR",
-                        from,
-                        to,
-                    },
-                    family: None,
-                    read: Box::new(|solved| {
-                        Ok(one(0, solved.sweep(), scaled(solved.i("VR")?, -1.0)))
-                    }),
-                }],
-                panes: vec![pane(axis("VR", "V", false), axis("IR", "A", true))],
-            }
+            vec![Run {
+                lines: format!("VR k 0 DC 0\n{device}\n"),
+                analysis: Analysis::Dc {
+                    source: "VR",
+                    from,
+                    to,
+                },
+                family: None,
+                read: Box::new(|solved| Ok(one(0, solved.sweep(), scaled(solved.i("VR")?, -1.0)))),
+            }]
         }
         Fixture::DiodeCapacitance => {
             let (from, to) = range_at(biases, 0);
             let device = instance(model, &[(Terminal::Anode, "0"), (Terminal::Cathode, "k")])?;
-            Bench {
-                runs: vec![Run {
-                    lines: format!(".param vr=0\nVR k 0 DC {{vr}} AC 1\n{device}\n"),
-                    analysis: Analysis::AcPoints {
-                        parameter: "vr",
-                        values: linspace(from, to, CAPACITANCE_POINTS),
-                        frequency: CAPACITANCE_FREQUENCY,
-                    },
-                    family: None,
-                    read: Box::new(|solved| {
-                        Ok(one(
-                            0,
-                            solved.sweep(),
-                            solved.capacitance("VR", CAPACITANCE_FREQUENCY)?,
-                        ))
-                    }),
-                }],
-                panes: vec![pane(axis("VR", "V", false), axis("CJ", "F", false))],
-            }
+            vec![Run {
+                lines: format!(".param vr=0\nVR k 0 DC {{vr}} AC 1\n{device}\n"),
+                analysis: Analysis::AcPoints {
+                    parameter: "vr",
+                    values: linspace(from, to, CAPACITANCE_POINTS),
+                    frequency: CAPACITANCE_FREQUENCY,
+                },
+                family: None,
+                read: Box::new(|solved| {
+                    Ok(one(
+                        0,
+                        solved.sweep(),
+                        solved.capacitance("VR", CAPACITANCE_FREQUENCY)?,
+                    ))
+                }),
+            }]
         }
         Fixture::DiodeRecovery => {
             let forward = number_at(biases, 0);
@@ -781,30 +859,25 @@ pub(super) fn bench(
             let edge = window * 1.0e-3;
             let stop = switch + window;
             let device = instance(model, &[(Terminal::Anode, "a"), (Terminal::Cathode, "0")])?;
-            Bench {
-                runs: vec![Run {
-                    lines: format!(
-                        "VS in 0 PULSE({} {} {} {} {} {} {})\nRS in a {}\n{device}\n",
-                        n(high),
-                        n(-reverse),
-                        n(switch),
-                        n(edge),
-                        n(edge),
-                        n(stop * 10.0),
-                        n(stop * 20.0),
-                        n(resistance)
-                    ),
-                    analysis: Analysis::Tran {
-                        stop,
-                        max_step: stop / TRANSIENT_STEPS,
-                    },
-                    family: None,
-                    read: Box::new(|solved| {
-                        Ok(one(0, solved.sweep(), scaled(solved.i("VS")?, -1.0)))
-                    }),
-                }],
-                panes: vec![pane(axis("t", "s", false), axis("ID", "A", false))],
-            }
+            vec![Run {
+                lines: format!(
+                    "VS in 0 PULSE({} {} {} {} {} {} {})\nRS in a {}\n{device}\n",
+                    n(high),
+                    n(-reverse),
+                    n(switch),
+                    n(edge),
+                    n(edge),
+                    n(stop * 10.0),
+                    n(stop * 20.0),
+                    n(resistance)
+                ),
+                analysis: Analysis::Tran {
+                    stop,
+                    max_step: stop / TRANSIENT_STEPS,
+                },
+                family: None,
+                read: Box::new(|solved| Ok(one(0, solved.sweep(), scaled(solved.i("VS")?, -1.0)))),
+            }]
         }
         Fixture::BipolarOutput => {
             let (from, to) = range_at(biases, 0);
@@ -817,33 +890,26 @@ pub(super) fn bench(
                     (Terminal::Emitter, "0"),
                 ],
             )?;
-            Bench {
-                runs: vec![Run {
-                    lines: format!(".param ib=0\nIB 0 b DC {{ib}}\nVC c 0 DC 0\n{device}\n"),
-                    analysis: Analysis::Dc {
-                        source: "VC",
-                        from: from * s,
-                        to: to * s,
-                    },
-                    family: Some(Family {
-                        parameter: "ib",
-                        values: scaled(base.clone(), s),
-                        shown: base,
-                    }),
-                    read: Box::new(move |solved| {
-                        Ok(one(
-                            0,
-                            scaled(solved.sweep(), s),
-                            scaled(solved.i("VC")?, -s),
-                        ))
-                    }),
-                }],
-                panes: vec![PaneShape {
-                    x: axis(pol("VCE"), "V", false),
-                    y: axis(pol("IC"), "A", false),
-                    step: Some((pol("IB"), "A".to_owned())),
-                }],
-            }
+            vec![Run {
+                lines: format!(".param ib=0\nIB 0 b DC {{ib}}\nVC c 0 DC 0\n{device}\n"),
+                analysis: Analysis::Dc {
+                    source: "VC",
+                    from: from * s,
+                    to: to * s,
+                },
+                family: Some(Family {
+                    parameter: "ib",
+                    values: scaled(base.clone(), s),
+                    shown: base,
+                }),
+                read: Box::new(move |solved| {
+                    Ok(one(
+                        0,
+                        scaled(solved.sweep(), s),
+                        scaled(solved.i("VC")?, -s),
+                    ))
+                }),
+            }]
         }
         Fixture::BipolarGummel => {
             let (from, to) = range_at(biases, 0);
@@ -856,49 +922,43 @@ pub(super) fn bench(
                     (Terminal::Emitter, "0"),
                 ],
             )?;
-            Bench {
-                runs: vec![Run {
-                    lines: format!(
-                        "VB b 0 DC 0\nVC c b DC {}\n{device}\n",
-                        n(collector_base * s)
-                    ),
-                    analysis: Analysis::Dc {
-                        source: "VB",
-                        from: from * s,
-                        to: to * s,
-                    },
-                    family: None,
-                    read: Box::new(move |solved| {
-                        let x = scaled(solved.sweep(), s);
-                        let collector = solved.i("VC")?;
-                        let supply = solved.i("VB")?;
-                        // The base supply feeds the collector through VC too.
-                        let base = supply
-                            .iter()
-                            .zip(&collector)
-                            .map(|(supply, collector)| (collector - supply) * s)
-                            .collect();
-                        Ok(vec![
-                            Series {
-                                pane: 0,
-                                series: Some("IC"),
-                                x: x.clone(),
-                                y: scaled(collector, -s),
-                            },
-                            Series {
-                                pane: 0,
-                                series: Some("IB"),
-                                x,
-                                y: base,
-                            },
-                        ])
-                    }),
-                }],
-                panes: vec![pane(
-                    axis(pol("VBE"), "V", false),
-                    axis(pol("I"), "A", true),
-                )],
-            }
+            vec![Run {
+                lines: format!(
+                    "VB b 0 DC 0\nVC c b DC {}\n{device}\n",
+                    n(collector_base * s)
+                ),
+                analysis: Analysis::Dc {
+                    source: "VB",
+                    from: from * s,
+                    to: to * s,
+                },
+                family: None,
+                read: Box::new(move |solved| {
+                    let x = scaled(solved.sweep(), s);
+                    let collector = solved.i("VC")?;
+                    let supply = solved.i("VB")?;
+                    // The base supply feeds the collector through VC too.
+                    let base = supply
+                        .iter()
+                        .zip(&collector)
+                        .map(|(supply, collector)| (collector - supply) * s)
+                        .collect();
+                    Ok(vec![
+                        Series {
+                            pane: 0,
+                            series: Some("IC"),
+                            x: x.clone(),
+                            y: scaled(collector, -s),
+                        },
+                        Series {
+                            pane: 0,
+                            series: Some("IB"),
+                            x,
+                            y: base,
+                        },
+                    ])
+                }),
+            }]
         }
         Fixture::BipolarGain => {
             let (from, to) = range_at(biases, 0);
@@ -911,136 +971,111 @@ pub(super) fn bench(
                     (Terminal::Emitter, "0"),
                 ],
             )?;
-            Bench {
-                runs: vec![Run {
-                    lines: format!("IB 0 b DC 0\nVC c 0 DC {}\n{device}\n", n(collector * s)),
-                    analysis: Analysis::DcList {
-                        source: "IB",
-                        values: scaled(log_points(from, to), s),
-                    },
-                    family: None,
-                    read: Box::new(move |solved| {
-                        let base = scaled(solved.sweep(), s);
-                        let collector = scaled(solved.i("VC")?, -s);
-                        let gain = collector
-                            .iter()
-                            .zip(&base)
-                            .map(|(collector, base)| collector / base)
-                            .collect();
-                        Ok(one(0, collector, gain))
-                    }),
-                }],
-                panes: vec![pane(axis(pol("IC"), "A", true), axis("hFE", "", false))],
-            }
+            vec![Run {
+                lines: format!("IB 0 b DC 0\nVC c 0 DC {}\n{device}\n", n(collector * s)),
+                analysis: Analysis::DcList {
+                    source: "IB",
+                    values: scaled(log_points(from, to), s),
+                },
+                family: None,
+                read: Box::new(move |solved| {
+                    let base = scaled(solved.sweep(), s);
+                    let collector = scaled(solved.i("VC")?, -s);
+                    let gain = collector
+                        .iter()
+                        .zip(&base)
+                        .map(|(collector, base)| collector / base)
+                        .collect();
+                    Ok(one(0, collector, gain))
+                }),
+            }]
         }
         Fixture::MosTransfer | Fixture::FetTransfer => {
             let (from, to) = range_at(biases, 0);
             let drain = number_at(biases, 1);
             let device = instance(model, &mos_nodes("d", "g"))?;
-            Bench {
-                runs: vec![Run {
-                    lines: format!("VG g 0 DC 0\nVD d 0 DC {}\n{device}\n", n(drain * s)),
-                    analysis: Analysis::Dc {
-                        source: "VG",
-                        from: from * s,
-                        to: to * s,
-                    },
-                    family: None,
-                    read: Box::new(move |solved| {
-                        Ok(one(
-                            0,
-                            scaled(solved.sweep(), s),
-                            scaled(solved.i("VD")?, -s),
-                        ))
-                    }),
-                }],
-                panes: vec![pane(
-                    axis(pol("VGS"), "V", false),
-                    axis(pol("ID"), "A", false),
-                )],
-            }
+            vec![Run {
+                lines: format!("VG g 0 DC 0\nVD d 0 DC {}\n{device}\n", n(drain * s)),
+                analysis: Analysis::Dc {
+                    source: "VG",
+                    from: from * s,
+                    to: to * s,
+                },
+                family: None,
+                read: Box::new(move |solved| {
+                    Ok(one(
+                        0,
+                        scaled(solved.sweep(), s),
+                        scaled(solved.i("VD")?, -s),
+                    ))
+                }),
+            }]
         }
         Fixture::MosOutput | Fixture::FetOutput => {
             let (from, to) = range_at(biases, 0);
             let gate = steps_at(biases, 1);
             let device = instance(model, &mos_nodes("d", "g"))?;
-            Bench {
-                runs: vec![Run {
-                    lines: format!(".param vgs=0\nVG g 0 DC {{vgs}}\nVD d 0 DC 0\n{device}\n"),
-                    analysis: Analysis::Dc {
-                        source: "VD",
-                        from: from * s,
-                        to: to * s,
-                    },
-                    family: Some(Family {
-                        parameter: "vgs",
-                        values: scaled(gate.clone(), s),
-                        shown: gate,
-                    }),
-                    read: Box::new(move |solved| {
-                        Ok(one(
-                            0,
-                            scaled(solved.sweep(), s),
-                            scaled(solved.i("VD")?, -s),
-                        ))
-                    }),
-                }],
-                panes: vec![PaneShape {
-                    x: axis(pol("VDS"), "V", false),
-                    y: axis(pol("ID"), "A", false),
-                    step: Some((pol("VGS"), "V".to_owned())),
-                }],
-            }
+            vec![Run {
+                lines: format!(".param vgs=0\nVG g 0 DC {{vgs}}\nVD d 0 DC 0\n{device}\n"),
+                analysis: Analysis::Dc {
+                    source: "VD",
+                    from: from * s,
+                    to: to * s,
+                },
+                family: Some(Family {
+                    parameter: "vgs",
+                    values: scaled(gate.clone(), s),
+                    shown: gate,
+                }),
+                read: Box::new(move |solved| {
+                    Ok(one(
+                        0,
+                        scaled(solved.sweep(), s),
+                        scaled(solved.i("VD")?, -s),
+                    ))
+                }),
+            }]
         }
         Fixture::MosOnResistance => {
             let (from, to) = range_at(biases, 0);
             let drain = number_at(biases, 1);
             let device = instance(model, &mos_nodes("d", "g"))?;
-            Bench {
-                runs: vec![Run {
-                    lines: format!("VG g 0 DC 0\nVD d 0 DC {}\n{device}\n", n(drain * s)),
-                    analysis: Analysis::Dc {
-                        source: "VG",
-                        from: from * s,
-                        to: to * s,
-                    },
-                    family: None,
-                    read: Box::new(move |solved| {
-                        let current = scaled(solved.i("VD")?, -s);
-                        Ok(one(
-                            0,
-                            scaled(solved.sweep(), s),
-                            resistance(drain, &current),
-                        ))
-                    }),
-                }],
-                panes: vec![pane(
-                    axis(pol("VGS"), "V", false),
-                    axis("RDS(on)", "Ω", true),
-                )],
-            }
+            vec![Run {
+                lines: format!("VG g 0 DC 0\nVD d 0 DC {}\n{device}\n", n(drain * s)),
+                analysis: Analysis::Dc {
+                    source: "VG",
+                    from: from * s,
+                    to: to * s,
+                },
+                family: None,
+                read: Box::new(move |solved| {
+                    let current = scaled(solved.i("VD")?, -s);
+                    Ok(one(
+                        0,
+                        scaled(solved.sweep(), s),
+                        resistance(drain, &current),
+                    ))
+                }),
+            }]
         }
         Fixture::MosOnResistanceTemperature => {
             let (from, to) = range_at(biases, 0);
             let gate = number_at(biases, 1);
             let drain = number_at(biases, 2);
             let device = instance(model, &mos_nodes("d", "g"))?;
-            Bench {
-                runs: vec![Run {
-                    lines: format!(
-                        "VG g 0 DC {}\nVD d 0 DC {}\n{device}\n",
-                        n(gate * s),
-                        n(drain * s)
-                    ),
-                    analysis: Analysis::DcTemperature { from, to },
-                    family: None,
-                    read: Box::new(move |solved| {
-                        let current = scaled(solved.i("VD")?, -s);
-                        Ok(one(0, solved.sweep(), resistance(drain, &current)))
-                    }),
-                }],
-                panes: vec![pane(axis("T", "°C", false), axis("RDS(on)", "Ω", false))],
-            }
+            vec![Run {
+                lines: format!(
+                    "VG g 0 DC {}\nVD d 0 DC {}\n{device}\n",
+                    n(gate * s),
+                    n(drain * s)
+                ),
+                analysis: Analysis::DcTemperature { from, to },
+                family: None,
+                read: Box::new(move |solved| {
+                    let current = scaled(solved.i("VD")?, -s);
+                    Ok(one(0, solved.sweep(), resistance(drain, &current)))
+                }),
+            }]
         }
         Fixture::MosCapacitance => {
             let (from, to) = range_at(biases, 0);
@@ -1052,55 +1087,52 @@ pub(super) fn bench(
                 values,
                 frequency: CAPACITANCE_FREQUENCY,
             };
-            Bench {
-                runs: vec![
-                    // The gate driven, the drain held: what the gate sees.
-                    Run {
-                        lines: format!(
-                            ".param vds=0\nVG g 0 DC {} AC 1\nVD d 0 DC {{vds}}\n{device}\n",
-                            n(gate * s)
-                        ),
-                        analysis: point_analysis(points.clone()),
-                        family: None,
-                        read: Box::new(move |solved| {
-                            Ok(vec![Series {
+            vec![
+                // The gate driven, the drain held: what the gate sees.
+                Run {
+                    lines: format!(
+                        ".param vds=0\nVG g 0 DC {} AC 1\nVD d 0 DC {{vds}}\n{device}\n",
+                        n(gate * s)
+                    ),
+                    analysis: point_analysis(points.clone()),
+                    family: None,
+                    read: Box::new(move |solved| {
+                        Ok(vec![Series {
+                            pane: 0,
+                            series: Some("Ciss"),
+                            x: scaled(solved.sweep(), s),
+                            y: solved.capacitance("VG", CAPACITANCE_FREQUENCY)?,
+                        }])
+                    }),
+                },
+                // The drain driven, the gate held: what the drain sees,
+                // and what crosses to the gate.
+                Run {
+                    lines: format!(
+                        ".param vds=0\nVG g 0 DC {}\nVD d 0 DC {{vds}} AC 1\n{device}\n",
+                        n(gate * s)
+                    ),
+                    analysis: point_analysis(points),
+                    family: None,
+                    read: Box::new(move |solved| {
+                        let x = scaled(solved.sweep(), s);
+                        Ok(vec![
+                            Series {
                                 pane: 0,
-                                series: Some("Ciss"),
-                                x: scaled(solved.sweep(), s),
+                                series: Some("Coss"),
+                                x: x.clone(),
+                                y: solved.capacitance("VD", CAPACITANCE_FREQUENCY)?,
+                            },
+                            Series {
+                                pane: 0,
+                                series: Some("Crss"),
+                                x,
                                 y: solved.capacitance("VG", CAPACITANCE_FREQUENCY)?,
-                            }])
-                        }),
-                    },
-                    // The drain driven, the gate held: what the drain sees,
-                    // and what crosses to the gate.
-                    Run {
-                        lines: format!(
-                            ".param vds=0\nVG g 0 DC {}\nVD d 0 DC {{vds}} AC 1\n{device}\n",
-                            n(gate * s)
-                        ),
-                        analysis: point_analysis(points),
-                        family: None,
-                        read: Box::new(move |solved| {
-                            let x = scaled(solved.sweep(), s);
-                            Ok(vec![
-                                Series {
-                                    pane: 0,
-                                    series: Some("Coss"),
-                                    x: x.clone(),
-                                    y: solved.capacitance("VD", CAPACITANCE_FREQUENCY)?,
-                                },
-                                Series {
-                                    pane: 0,
-                                    series: Some("Crss"),
-                                    x,
-                                    y: solved.capacitance("VG", CAPACITANCE_FREQUENCY)?,
-                                },
-                            ])
-                        }),
-                    },
-                ],
-                panes: vec![pane(axis(pol("VDS"), "V", false), axis("C", "F", true))],
-            }
+                            },
+                        ])
+                    }),
+                },
+            ]
         }
         Fixture::MosGateCharge => {
             let charge = number_at(biases, 0);
@@ -1134,102 +1166,93 @@ pub(super) fn bench(
             let edge = stop * 1.0e-3;
             let device = instance(model, &mos_nodes("d", "g"))?;
             let clamp = if s > 0.0 { "g gcl" } else { "gcl g" };
-            Bench {
-                runs: vec![Run {
-                    lines: format!(
-                        "IG 0 g PULSE(0 {} 0 {} {} {} {})\nVDD vdd 0 DC {}\nRL vdd d {}\n\
-                         DCL {clamp} {GATE_CLAMP}\nVCL gcl 0 PULSE(0 {} 0 {} {} {} {})\n\
-                         .model {GATE_CLAMP} D(IS=1e-10)\n{device}\n",
-                        n(gate_current * s),
-                        n(edge),
-                        n(edge),
-                        n(stop * 10.0),
-                        n(stop * 20.0),
-                        n(supply * s),
-                        n(supply / drain),
-                        n(gate * s),
-                        n(edge),
-                        n(edge),
-                        n(stop * 10.0),
-                        n(stop * 20.0),
-                    ),
-                    analysis: Analysis::Tran {
-                        stop,
-                        max_step: stop / TRANSIENT_STEPS,
-                    },
-                    family: None,
-                    read: Box::new(move |solved| {
-                        let time = solved.sweep();
-                        let voltage = scaled(solved.v("g")?, s);
-                        let charge = time
-                            .iter()
-                            .map(|&t| {
-                                if t < edge {
-                                    gate_current * t * t / (2.0 * edge)
-                                } else {
-                                    gate_current * (t - edge * 0.5)
-                                }
-                            })
-                            .collect::<Vec<_>>();
-                        let (x, y) = until_reached(&charge, &voltage, gate);
-                        if x.len() < 2 {
-                            return Err(NO_GATE_CHARGE.to_owned());
-                        }
-                        Ok(one(0, x, y))
-                    }),
-                }],
-                panes: vec![pane(axis("QG", "C", false), axis(pol("VGS"), "V", false))],
-            }
+            vec![Run {
+                lines: format!(
+                    "IG 0 g PULSE(0 {} 0 {} {} {} {})\nVDD vdd 0 DC {}\nRL vdd d {}\n\
+                     DCL {clamp} {GATE_CLAMP}\nVCL gcl 0 PULSE(0 {} 0 {} {} {} {})\n\
+                     .model {GATE_CLAMP} D(IS=1e-10)\n{device}\n",
+                    n(gate_current * s),
+                    n(edge),
+                    n(edge),
+                    n(stop * 10.0),
+                    n(stop * 20.0),
+                    n(supply * s),
+                    n(supply / drain),
+                    n(gate * s),
+                    n(edge),
+                    n(edge),
+                    n(stop * 10.0),
+                    n(stop * 20.0),
+                ),
+                analysis: Analysis::Tran {
+                    stop,
+                    max_step: stop / TRANSIENT_STEPS,
+                },
+                family: None,
+                read: Box::new(move |solved| {
+                    let time = solved.sweep();
+                    let voltage = scaled(solved.v("g")?, s);
+                    let charge = time
+                        .iter()
+                        .map(|&t| {
+                            if t < edge {
+                                gate_current * t * t / (2.0 * edge)
+                            } else {
+                                gate_current * (t - edge * 0.5)
+                            }
+                        })
+                        .collect::<Vec<_>>();
+                    let (x, y) = until_reached(&charge, &voltage, gate);
+                    if x.len() < 2 {
+                        return Err(NO_GATE_CHARGE.to_owned());
+                    }
+                    Ok(one(0, x, y))
+                }),
+            }]
         }
         Fixture::OpAmpOpenLoop => {
             let (from, to) = range_at(biases, 0);
             let supply = number_at(biases, 1);
             let load = number_at(biases, 2);
             let device = op_amp(model, "inp", "inm")?;
-            Bench {
-                runs: vec![Run {
-                    // An inductor closes the loop at DC, so the output sits in
-                    // its linear range, and opens it at every frequency drawn.
-                    lines: format!(
-                        "{}VIN inp 0 DC 0 AC 1\nLF out inm 1e9\nCF inm 0 1\nRL out 0 {}\n{device}\n",
-                        supplies(supply),
-                        n(load)
-                    ),
-                    analysis: Analysis::Ac {
-                        frequencies: log_points(from, to),
-                    },
-                    family: None,
-                    read: Box::new(|solved| {
-                        let output = solved.vc("out")?;
-                        let plus = solved.vc("inp")?;
-                        let minus = solved.vc("inm")?;
-                        let gain = output
-                            .iter()
-                            .zip(plus.iter().zip(&minus))
-                            .map(|(output, (plus, minus))| output / (plus - minus))
-                            .collect::<Vec<_>>();
-                        let x = solved.sweep();
-                        Ok(vec![
-                            Series {
-                                pane: 0,
-                                series: None,
-                                x: x.clone(),
-                                y: gain.iter().map(|gain| 20.0 * gain.norm().log10()).collect(),
-                            },
-                            Series {
-                                pane: 1,
-                                series: None,
-                                x,
-                                y: unwrapped_degrees(&gain),
-                            },
-                        ])
-                    }),
-                }],
-                panes: vec![
-                    pane(axis("f", "Hz", true), axis("Gain", "dB", false)),
-                    pane(axis("f", "Hz", true), axis("Phase", "°", false)),
-                ],
-            }
+            vec![Run {
+                // An inductor closes the loop at DC, so the output sits in
+                // its linear range, and opens it at every frequency drawn.
+                lines: format!(
+                    "{}VIN inp 0 DC 0 AC 1\nLF out inm 1e9\nCF inm 0 1\nRL out 0 {}\n{device}\n",
+                    supplies(supply),
+                    n(load)
+                ),
+                analysis: Analysis::Ac {
+                    frequencies: log_points(from, to),
+                },
+                family: None,
+                read: Box::new(|solved| {
+                    let output = solved.vc("out")?;
+                    let plus = solved.vc("inp")?;
+                    let minus = solved.vc("inm")?;
+                    let gain = output
+                        .iter()
+                        .zip(plus.iter().zip(&minus))
+                        .map(|(output, (plus, minus))| output / (plus - minus))
+                        .collect::<Vec<_>>();
+                    let x = solved.sweep();
+                    Ok(vec![
+                        Series {
+                            pane: 0,
+                            series: None,
+                            x: x.clone(),
+                            y: gain.iter().map(|gain| 20.0 * gain.norm().log10()).collect(),
+                        },
+                        Series {
+                            pane: 1,
+                            series: None,
+                            x,
+                            y: unwrapped_degrees(&gain),
+                        },
+                    ])
+                }),
+            }]
         }
         Fixture::OpAmpStep => {
             let step = number_at(biases, 0);
@@ -1245,28 +1268,25 @@ pub(super) fn bench(
             let edge = window * 1.0e-4;
             // A follower: the output is the inverting input.
             let device = op_amp(model, "inp", "out")?;
-            Bench {
-                runs: vec![Run {
-                    lines: format!(
-                        "{}VIN inp 0 PULSE(0 {} {} {} {} {} {})\nRL out 0 {}\n{device}\n",
-                        supplies(supply),
-                        n(step),
-                        n(start),
-                        n(edge),
-                        n(edge),
-                        n(window * 10.0),
-                        n(window * 20.0),
-                        n(load)
-                    ),
-                    analysis: Analysis::Tran {
-                        stop: window,
-                        max_step: window / TRANSIENT_STEPS,
-                    },
-                    family: None,
-                    read: Box::new(|solved| Ok(one(0, solved.sweep(), solved.v("out")?))),
-                }],
-                panes: vec![pane(axis("t", "s", false), axis("VOUT", "V", false))],
-            }
+            vec![Run {
+                lines: format!(
+                    "{}VIN inp 0 PULSE(0 {} {} {} {} {} {})\nRL out 0 {}\n{device}\n",
+                    supplies(supply),
+                    n(step),
+                    n(start),
+                    n(edge),
+                    n(edge),
+                    n(window * 10.0),
+                    n(window * 20.0),
+                    n(load)
+                ),
+                analysis: Analysis::Tran {
+                    stop: window,
+                    max_step: window / TRANSIENT_STEPS,
+                },
+                family: None,
+                read: Box::new(|solved| Ok(one(0, solved.sweep(), solved.v("out")?))),
+            }]
         }
         Fixture::OpAmpSwing => {
             let (from, to) = range_at(biases, 0);
@@ -1295,16 +1315,13 @@ pub(super) fn bench(
                     }])
                 }),
             };
-            Bench {
-                runs: vec![
-                    run(0.1, "IL out 0 DC 0", "Output high"),
-                    run(-0.1, "IL 0 out DC 0", "Output low"),
-                ],
-                panes: vec![pane(axis("IOUT", "A", false), axis("VOUT", "V", false))],
-            }
+            vec![
+                run(0.1, "IL out 0 DC 0", "Output high"),
+                run(-0.1, "IL 0 out DC 0", "Output low"),
+            ]
         }
     };
-    Ok(bench)
+    Ok(runs)
 }
 
 /// The op-amp placed with its inputs on `plus` and `minus`, its output on

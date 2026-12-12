@@ -9,6 +9,8 @@
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 
+use rspice_model_library::DatasheetCurve;
+
 use crate::state::model_library::{
     DeviceModel, ModelLevel, ModelLibrary, ModelLibraryManager, ModelSourceAuthority,
     ModelSubcircuitInterface, ModelType, validate_component_model_compatibility,
@@ -152,6 +154,8 @@ pub struct PartRow {
     pub used_by: Vec<PartUser>,
     /// Ratings read off the card: (column, value).
     pub ratings: Vec<(&'static str, String)>,
+    /// The points the project keeps of the part's datasheet.
+    pub datasheet: std::sync::Arc<[DatasheetCurve]>,
     /// The functional part the row is, for a part of the RSpice library
     /// placed from the Component shelf.
     pub functional: Option<&'static FunctionalPartDescriptor>,
@@ -317,6 +321,7 @@ impl PartRow {
             read: true,
             used_by,
             ratings: Vec::new(),
+            datasheet: Default::default(),
             functional: None,
             older: Vec::new(),
             said: String::new(),
@@ -745,6 +750,7 @@ pub fn build(model: &Model) -> Catalog {
                 read: true,
                 used_by: used.get(&upper).cloned().unwrap_or_default(),
                 ratings: Vec::new(),
+                datasheet: Default::default(),
                 functional: None,
                 older: Vec::new(),
                 said: String::new(),
@@ -916,6 +922,7 @@ fn functional_parts(
                 read: true,
                 used_by,
                 ratings: Vec::new(),
+                datasheet: Default::default(),
                 functional: Some(descriptor),
                 older: older
                     .iter()
@@ -1106,6 +1113,7 @@ fn library_parts(
         }
         let text = text_of(card.file_path.as_ref(), &card.name, false);
         let read = reads(&section);
+        let datasheet = library.datasheet(&name).into();
         parts.push(PartRow {
             key: format!("{}\u{1f}{name}", library.name),
             card: card.name.clone(),
@@ -1127,6 +1135,7 @@ fn library_parts(
             read,
             used_by: Vec::new(),
             ratings: ratings(card),
+            datasheet,
             functional: None,
             older: Vec::new(),
             said: String::new(),
@@ -1186,6 +1195,7 @@ fn library_parts(
             read: reads(&interface.section),
             used_by: Vec::new(),
             ratings: Vec::new(),
+            datasheet: library.datasheet(&interface.name).into(),
             functional: None,
             older: Vec::new(),
             said: String::new(),

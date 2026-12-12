@@ -21,11 +21,15 @@ mod subject;
 mod tests;
 
 use std::collections::HashMap;
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 use egui::{Align, Layout, RichText, Ui, vec2};
+use rspice_model_library::DatasheetCurve;
 use rspice_simulation::model_curves::{
-    Biases, CurveKey, CurveModel, CurveRequest, CurveRunError, DatasheetPoints, Fixture,
+    Biases, CurveKey, CurveModel, CurveRequest, CurveRunError, DatasheetBiases, DatasheetPoints,
+    Fixture,
 };
 
 use crate::state::model_library::{LibraryPartKind, ModelLibrary};
@@ -38,36 +42,60 @@ use crate::ui::widgets::{
 use solving::{Answer, Solving};
 pub use subject::{NoBench, RunReads, curve_model_of_part};
 
-/// What the Curves view measures: a model, and points read off its
-/// datasheet to lay over the curves they plot.
+/// What the Curves view measures: a model, the model as it was last saved
+/// where it has changed since, and points read off its datasheet to lay over
+/// the curves they plot.
 #[derive(Debug, Clone)]
 pub struct CurveSubject {
+    /// Which part it is, the same while its text is edited.
+    part: u64,
     model: Arc<CurveModel>,
     digest: [u8; 32],
+    original: Option<(Arc<CurveModel>, [u8; 32])>,
     datasheet: Arc<[DatasheetPoints]>,
 }
 
 impl CurveSubject {
-    /// `model`, with no datasheet points.
+    /// `model`, the part `part`, with no datasheet points.
     #[must_use]
-    pub fn new(model: CurveModel) -> Self {
-        Self::with_datasheet(model, Vec::new())
-    }
-
-    /// `model`, with `datasheet` laid over the curves each set of points
-    /// plots.
-    #[must_use]
-    pub fn with_datasheet(model: CurveModel, datasheet: Vec<DatasheetPoints>) -> Self {
+    pub fn new(part: u64, model: CurveModel) -> Self {
         Self {
+            part,
             digest: model.digest(),
             model: Arc::new(model),
-            datasheet: datasheet.into(),
+            original: None,
+            datasheet: Arc::default(),
         }
+    }
+
+    /// The model with `datasheet` laid over the curves each of its curves
+    /// plots.
+    #[must_use]
+    pub fn with_datasheet(mut self, datasheet: &[DatasheetCurve]) -> Self {
+        self.datasheet = datasheet
+            .iter()
+            .filter_map(|curve| DatasheetPoints::of(self.model.device, curve))
+            .collect();
+        self
+    }
+
+    /// The model with the curves of `original`, the same device as it was
+    /// last saved, under its own.
+    #[must_use]
+    pub fn over(mut self, original: CurveModel) -> Self {
+        let digest = original.digest();
+        self.original = (original.device == self.model.device && digest != self.digest)
+            .then(|| (Arc::new(original), digest));
+        self
     }
 }
 
-/// Which model and bench a set of biases belongs to.
+/// Which model and bench a set of biases is for.
 type BenchOf = ([u8; 32], Fixture);
+
+/// Which part and bench the reader's own biases are for: they stay as the
+/// part is edited.
+type PartBench = (u64, Fixture);
 
 /// What the Curves view keeps between frames.
 #[derive(Debug, Clone, Default)]
@@ -75,16 +103,18 @@ pub struct ModelCurvesState {
     /// The bench the reader chose, kept as they move between parts of the
     /// same kind.
     fixture: Option<Fixture>,
-    /// Biases the reader set, by model and bench. A bench they have not
+    /// Biases the reader set, by part and bench. A bench they have not
     /// touched runs at its defaults.
-    chosen: HashMap<BenchOf, Biases>,
+    chosen: HashMap<PartBench, Biases>,
     /// Every answer drawn this session, by its request.
     answers: HashMap<CurveKey, Arc<Answer>>,
-    /// The request last drawn for each model and bench, still shown while
-    /// another set of its biases solves.
-    last_drawn: HashMap<BenchOf, CurveKey>,
+    /// The request last drawn for each part and bench, still shown while
+    /// another set of its biases, or the part as it was just edited, solves.
+    last_drawn: HashMap<PartBench, CurveKey>,
     /// The request solving now. Dropping the last handle stops it.
     solving: Option<Arc<Solving>>,
+    /// The request for the curves of the model as last saved, solving now.
+    solving_original: Option<Arc<Solving>>,
     /// What the reader is typing into the bias strip.
     drafts: strip::Drafts,
     /// Each bench's defaults for a model, read off its card, shown in the
@@ -100,15 +130,15 @@ impl ModelCurvesState {
     /// Whether a request is solving now.
     #[must_use]
     pub fn is_solving(&self) -> bool {
-        self.solving.is_some()
+        self.solving.is_some() || self.solving_original.is_some()
     }
 
-    /// Choose `fixture` for `model`, at `biases` where they are given and at
-    /// the bench's defaults where not, as a reader does through the bench
+    /// Choose `fixture` for `subject`, at `biases` where they are given and
+    /// at the bench's defaults where not, as a reader does through the bench
     /// band and the strip.
-    pub fn choose(&mut self, model: &CurveModel, fixture: Fixture, biases: Option<Biases>) {
+    pub fn choose(&mut self, subject: &CurveSubject, fixture: Fixture, biases: Option<Biases>) {
         self.fixture = Some(fixture);
-        let bench = (model.digest(), fixture);
+        let bench = (subject.part, fixture);
         match biases {
             Some(biases) => {
                 self.chosen.insert(bench, biases);
@@ -119,17 +149,81 @@ impl ModelCurvesState {
         }
     }
 
-    /// Take in an answer that came in since the last frame.
+    /// Take in the answers that came in since the last frame.
     fn collect(&mut self) {
-        let Some(solving) = self.solving.as_ref() else {
-            return;
-        };
-        if let Some(answer) = solving.take() {
-            let key = solving.key().clone();
-            self.answers.insert(key, Arc::new(answer));
-            self.solving = None;
+        for solving in [&mut self.solving, &mut self.solving_original] {
+            if let Some((key, answer)) = solving
+                .as_ref()
+                .and_then(|solving| Some((solving.key().clone(), solving.take()?)))
+            {
+                self.answers.insert(key, Arc::new(answer));
+                *solving = None;
+            }
         }
     }
+
+    /// The answer `slot` is for, started where nothing has it or solves it
+    /// yet; a request of the slot the reader has moved away from stops.
+    fn ask(
+        &mut self,
+        slot: Slot,
+        key: &CurveKey,
+        request: impl FnOnce() -> CurveRequest,
+        ctx: &egui::Context,
+    ) -> Option<Arc<Answer>> {
+        let solving = match slot {
+            Slot::Now => &mut self.solving,
+            Slot::Original => &mut self.solving_original,
+        };
+        if solving.as_ref().is_some_and(|solving| solving.key() != key) {
+            *solving = None;
+        }
+        let answer = self.answers.get(key).cloned();
+        if answer.is_none() && solving.is_none() {
+            *solving = Some(Arc::new(Solving::start(request(), ctx)));
+        }
+        answer
+    }
+
+    /// The biases `fixture` runs at for `subject`: those of what was last
+    /// drawn of it, else the ones the reader set, else the bench's defaults,
+    /// read off the card where it is read on its own. A model read among
+    /// other files waits for its first answer, which says the defaults it
+    /// ran at: reading a kit's files is the solve's work, never a frame's.
+    fn biases_of(&mut self, subject: &CurveSubject, fixture: Fixture) -> Option<Biases> {
+        let held = (subject.part, fixture);
+        let chosen = self.chosen.get(&held).cloned();
+        self.last_drawn
+            .get(&held)
+            .and_then(|key| self.answers.get(key))
+            .and_then(|answer| answer.as_ref().as_ref().ok())
+            .filter(|set| set.fixture == fixture)
+            .map(|set| set.biases.clone())
+            .or(chosen)
+            .or_else(|| {
+                self.defaults
+                    .entry((subject.digest, fixture))
+                    .or_insert_with(|| {
+                        let card = card_alone(&subject.model)?;
+                        rspice_simulation::model_curves::default_biases(
+                            &card,
+                            fixture,
+                            &rspice_core::NoAbort,
+                        )
+                        .ok()
+                    })
+                    .clone()
+            })
+    }
+}
+
+/// Whose curves a request draws.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Slot {
+    /// The model as it stands.
+    Now,
+    /// The model as it was last saved.
+    Original,
 }
 
 /// What the Curves view holds, for a test that reads what it drew.
@@ -167,79 +261,48 @@ impl crate::workbench::slots::ModelsState {
 }
 
 /// The curves of `part_id` in `library` in all of `ui`'s room, read among
-/// what a run of the open test `reads`; where the part has no bench, why.
+/// what a run of the open test `reads`, with the points the project keeps of
+/// its `datasheet`; where the part has no bench, why.
 pub fn show_part_curves(
     ui: &mut Ui,
     reads: &RunReads<'_>,
     library: &ModelLibrary,
     part_id: &str,
     kind: LibraryPartKind,
+    datasheet: &[DatasheetCurve],
     state: &mut ModelCurvesState,
 ) {
+    let part = part_identity(Some(library), part_id, kind);
     let key = {
-        use std::hash::{Hash, Hasher};
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        library.name.hash(&mut hasher);
+        let mut hasher = DefaultHasher::new();
+        part.hash(&mut hasher);
         library.source_closure.hash(&mut hasher);
         library.source_contents.len().hash(&mut hasher);
-        part_id.hash(&mut hasher);
-        matches!(kind, LibraryPartKind::Subcircuit).hash(&mut hasher);
+        datasheet.hash(&mut hasher);
         reads.hash_into(&mut hasher);
         hasher.finish()
     };
     if state.part.as_ref().is_none_or(|(held, _)| *held != key) {
-        let subject = curve_model_of_part(reads, library, part_id, kind).map(CurveSubject::new);
+        let subject = curve_model_of_part(reads, library, part_id, kind)
+            .map(|model| CurveSubject::new(part, model).with_datasheet(datasheet));
         state.part = Some((key, subject));
     }
-    match state.part.as_ref().map(|(_, subject)| subject.clone()) {
-        Some(Ok(subject)) => show_model_curves(ui, &subject, state),
-        Some(Err(NoBench(why))) => {
-            rspice_ui_kit::panels::empty_state(
-                ui,
-                rspice_ui_kit::panels::WorkbenchIcon::Results,
-                "No curves for this part",
-                &why,
-            );
-        }
-        None => {}
-    }
+    let subject = state.part.as_ref().map(|(_, subject)| subject.clone());
+    show_subject(ui, subject, state);
 }
 
-/// Whether a bench draws curves of `part_id` as `text` writes it: a
-/// subcircuit whose pins name no op-amp has none, so its editor gives the
-/// curves no room.
-pub fn text_has_bench(
-    reads: &RunReads<'_>,
-    library: Option<&ModelLibrary>,
-    part_id: &str,
-    kind: LibraryPartKind,
-    spice_type: Option<&str>,
-    text: &str,
-    state: &mut ModelCurvesState,
-) -> bool {
-    matches!(
-        text_subject(reads, library, part_id, kind, spice_type, text, state),
-        Some(Ok(_))
-    )
-}
-
-/// The curves of `part_id` as `text` writes it, read in place of what its
-/// file holds among what a run of the open test `reads`, so they follow the
-/// text as it is edited.
-#[allow(clippy::too_many_arguments)]
-pub fn show_text_curves(
+/// The curves of `subject`, or why it has none.
+fn show_subject(
     ui: &mut Ui,
-    reads: &RunReads<'_>,
-    library: Option<&ModelLibrary>,
-    part_id: &str,
-    kind: LibraryPartKind,
-    spice_type: Option<&str>,
-    text: &str,
+    subject: Option<Result<CurveSubject, NoBench>>,
     state: &mut ModelCurvesState,
 ) {
-    match text_subject(reads, library, part_id, kind, spice_type, text, state) {
-        Some(Ok(subject)) => show_model_curves(ui, &subject, state),
-        Some(Err(NoBench(why))) => {
+    let Some(subject) = subject else {
+        return;
+    };
+    match subject {
+        Ok(subject) => show_model_curves(ui, &subject, state),
+        Err(NoBench(why)) => {
             rspice_ui_kit::panels::empty_state(
                 ui,
                 rspice_ui_kit::panels::WorkbenchIcon::Results,
@@ -247,38 +310,91 @@ pub fn show_text_curves(
                 &why,
             );
         }
-        None => {}
     }
 }
 
-/// What the bench reads of `part_id` as `text` writes it, read again only
-/// when the text or the part changed.
-fn text_subject(
-    reads: &RunReads<'_>,
-    library: Option<&ModelLibrary>,
-    part_id: &str,
-    kind: LibraryPartKind,
-    spice_type: Option<&str>,
-    text: &str,
-    state: &mut ModelCurvesState,
-) -> Option<Result<CurveSubject, NoBench>> {
-    let key = {
-        use std::hash::{Hash, Hasher};
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        library.map(|library| &library.name).hash(&mut hasher);
-        part_id.hash(&mut hasher);
-        matches!(kind, LibraryPartKind::Subcircuit).hash(&mut hasher);
-        spice_type.hash(&mut hasher);
-        text.hash(&mut hasher);
-        reads.hash_into(&mut hasher);
-        hasher.finish()
-    };
-    if state.part.as_ref().is_none_or(|(held, _)| *held != key) {
-        let subject = subject::curve_model_of_text(reads, library, part_id, kind, spice_type, text)
-            .map(CurveSubject::new);
-        state.part = Some((key, subject));
+/// Which part `part_id` of `library` is, whatever its text says.
+fn part_identity(library: Option<&ModelLibrary>, part_id: &str, kind: LibraryPartKind) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    library.map(|library| &library.name).hash(&mut hasher);
+    part_id.hash(&mut hasher);
+    matches!(kind, LibraryPartKind::Subcircuit).hash(&mut hasher);
+    hasher.finish()
+}
+
+/// A part as the text being edited writes it, with what stands beside it.
+pub struct TextPart<'a> {
+    /// The library the part was read from; none for a model of no file yet.
+    pub library: Option<&'a ModelLibrary>,
+    pub part_id: &'a str,
+    pub kind: LibraryPartKind,
+    /// The device type the card names.
+    pub spice_type: Option<&'a str>,
+    pub text: &'a str,
+    /// The text as it was last saved; empty for a model written from
+    /// nothing.
+    pub saved: &'a str,
+    /// The points read off the part's datasheet.
+    pub datasheet: &'a [DatasheetCurve],
+}
+
+impl TextPart<'_> {
+    /// Whether a bench draws curves of the part as its text writes it: a
+    /// subcircuit whose pins name no op-amp has none, so its editor gives
+    /// the curves no room.
+    pub fn has_bench(&self, reads: &RunReads<'_>, state: &mut ModelCurvesState) -> bool {
+        matches!(self.subject(reads, state), Some(Ok(_)))
     }
-    state.part.as_ref().map(|(_, subject)| subject.clone())
+
+    /// Draw the part's curves in all of `ui`'s room, its text read in place
+    /// of what its file holds among what a run of the open test `reads`, so
+    /// they follow the text as it is edited.
+    pub fn show(&self, ui: &mut Ui, reads: &RunReads<'_>, state: &mut ModelCurvesState) {
+        let subject = self.subject(reads, state);
+        show_subject(ui, subject, state);
+    }
+
+    /// What the bench reads of the part, read again only when its text, its
+    /// points or what the test reads changed.
+    fn subject(
+        &self,
+        reads: &RunReads<'_>,
+        state: &mut ModelCurvesState,
+    ) -> Option<Result<CurveSubject, NoBench>> {
+        let part = part_identity(self.library, self.part_id, self.kind);
+        let key = {
+            let mut hasher = DefaultHasher::new();
+            part.hash(&mut hasher);
+            self.spice_type.hash(&mut hasher);
+            self.text.hash(&mut hasher);
+            self.saved.hash(&mut hasher);
+            self.datasheet.hash(&mut hasher);
+            reads.hash_into(&mut hasher);
+            hasher.finish()
+        };
+        if state.part.as_ref().is_none_or(|(held, _)| *held != key) {
+            let read = |text: &str| {
+                subject::curve_model_of_text(
+                    reads,
+                    self.library,
+                    self.part_id,
+                    self.kind,
+                    self.spice_type,
+                    text,
+                )
+            };
+            let subject = read(self.text).map(|model| {
+                let subject = CurveSubject::new(part, model).with_datasheet(self.datasheet);
+                let changed = !self.saved.is_empty() && self.saved != self.text;
+                match changed.then(|| read(self.saved)) {
+                    Some(Ok(original)) => subject.over(original),
+                    _ => subject,
+                }
+            });
+            state.part = Some((key, subject));
+        }
+        state.part.as_ref().map(|(_, subject)| subject.clone())
+    }
 }
 
 /// Draw `subject`'s curves in all of `ui`'s room: the bench choice and the
@@ -292,83 +408,69 @@ pub fn show_model_curves(ui: &mut Ui, subject: &CurveSubject, state: &mut ModelC
     state.fixture = Some(fixture);
     state.collect();
     let bench_of = (subject.digest, fixture);
-    let chosen = state.chosen.get(&bench_of).cloned();
-    let key = CurveKey::of(subject.digest, fixture, chosen.as_ref());
-    // A request the reader has moved away from stops solving.
-    if state
-        .solving
-        .as_ref()
-        .is_some_and(|solving| solving.key() != &key)
-    {
-        state.solving = None;
-    }
-    if !state.answers.contains_key(&key) && state.solving.is_none() {
-        state.solving = Some(Arc::new(Solving::start(
-            CurveRequest {
-                model: (*subject.model).clone(),
-                fixture,
-                biases: chosen.clone(),
-            },
-            ui.ctx(),
-        )));
-    }
-    let answer = state.answers.get(&key).cloned();
+    let held = (subject.part, fixture);
+    let chosen = state.chosen.get(&held).cloned();
+    let datasheet = DatasheetBiases::of(fixture, &subject.datasheet);
+    let request = |model: &CurveModel, biases: Option<Biases>| CurveRequest {
+        model: model.clone(),
+        fixture,
+        biases,
+        datasheet: datasheet.clone(),
+    };
+    let key = CurveKey::of(subject.digest, fixture, chosen.as_ref(), datasheet.as_ref());
+    let answer = state.ask(
+        Slot::Now,
+        &key,
+        || request(&subject.model, chosen.clone()),
+        ui.ctx(),
+    );
     if answer
         .as_deref()
         .is_some_and(|answer| !matches!(answer, Err(CurveRunError::Cancelled)))
     {
-        state.last_drawn.insert(bench_of, key.clone());
+        state.last_drawn.insert(held, key.clone());
     }
     // What the panes draw: this request's answer, or while it solves the
-    // last one drawn for this model and bench.
+    // last one drawn for this part and bench.
     let drawn = answer.clone().or_else(|| {
         state
             .last_drawn
-            .get(&bench_of)
+            .get(&held)
             .and_then(|key| state.answers.get(key))
             .cloned()
     });
+    // The model as it was last saved, at the biases of the curves drawn over
+    // it.
+    let original = match (&subject.original, drawn.as_deref()) {
+        (Some((model, digest)), Some(Ok(set))) => {
+            let key = CurveKey::of(*digest, fixture, Some(&set.biases), None);
+            let biases = Some(set.biases.clone());
+            state.ask(Slot::Original, &key, || request(model, biases), ui.ctx())
+        }
+        _ => {
+            state.solving_original = None;
+            None
+        }
+    };
 
     let actions = bench_band(ui, fixtures, fixture, state.is_solving(), chosen.is_some());
     if let Some(choice) = actions.fixture {
         state.fixture = Some(choice);
         return;
     }
-    if actions.cancel
-        && let Some(solving) = state.solving.as_ref()
-    {
-        solving.cancel();
+    if actions.cancel {
+        for solving in [&state.solving, &state.solving_original]
+            .into_iter()
+            .flatten()
+        {
+            solving.cancel();
+        }
     }
     if actions.defaults {
-        state.choose(&subject.model, fixture, None);
+        state.choose(subject, fixture, None);
         return;
     }
-    // The strip shows the biases of what is drawn; before anything is, the
-    // ones the reader set, else the bench's defaults, read off the card
-    // where it is read on its own. A model read among other files waits for
-    // its first answer, which says the defaults it ran at: reading a kit's
-    // files is the solve's work, never a frame's.
-    let shown_biases = drawn
-        .as_deref()
-        .and_then(|answer| answer.as_ref().ok())
-        .filter(|set| set.fixture == fixture)
-        .map(|set| set.biases.clone())
-        .or(chosen)
-        .or_else(|| {
-            state
-                .defaults
-                .entry(bench_of)
-                .or_insert_with(|| {
-                    let card = card_alone(&subject.model)?;
-                    rspice_simulation::model_curves::default_biases(
-                        &card,
-                        fixture,
-                        &rspice_core::NoAbort,
-                    )
-                    .ok()
-                })
-                .clone()
-        });
+    let shown_biases = state.biases_of(subject, fixture);
     if let Some(biases) = strip::bias_strip(
         ui,
         &mut state.drafts,
@@ -377,7 +479,7 @@ pub fn show_model_curves(ui: &mut Ui, subject: &CurveSubject, state: &mut ModelC
         fixture,
         shown_biases.as_ref(),
     ) {
-        state.choose(&subject.model, fixture, Some(biases));
+        state.choose(subject, fixture, Some(biases));
     }
     let cancelled = matches!(answer.as_deref(), Some(Err(CurveRunError::Cancelled)));
     if cancelled {
@@ -406,7 +508,17 @@ pub fn show_model_curves(ui: &mut Ui, subject: &CurveSubject, state: &mut ModelC
     ui.scope(|ui| {
         ui.set_min_size(ui.available_size());
         match drawn.as_deref() {
-            Some(Ok(set)) => panes::show_panes(ui, set, &subject.datasheet),
+            Some(Ok(set)) => panes::show_panes(
+                ui,
+                &panes::Shown {
+                    device: subject.model.device,
+                    set,
+                    original: original
+                        .as_deref()
+                        .and_then(|original| original.as_ref().ok()),
+                    datasheet: &subject.datasheet,
+                },
+            ),
             Some(Err(error)) => panes::message(ui, &error.to_string(), false),
             None => panes::message(ui, "Solving the curves.", false),
         }

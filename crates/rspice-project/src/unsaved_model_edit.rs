@@ -6,6 +6,7 @@
 //! so a crash loses none of it, and keeping the autosave's work opens the
 //! editor on it again as it was left.
 
+use rspice_model_library::DatasheetCurve;
 use serde::{Deserialize, Serialize};
 
 /// A model edit with changes not saved.
@@ -33,4 +34,10 @@ pub struct UnsavedModelEdit {
     /// The text as it was last saved.
     #[serde(default)]
     pub saved: String,
+    /// The datasheet points as they were left.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub points: Vec<DatasheetCurve>,
+    /// The datasheet points as they were last saved.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub saved_points: Vec<DatasheetCurve>,
 }

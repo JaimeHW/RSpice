@@ -6,9 +6,14 @@
 //! new revision in its library. Either way the save is one step of the
 //! project's history, so Undo takes it back, and the project keeps it when it
 //! is saved and opened again.
+//!
+//! The points read off the part's datasheet are saved with it. Those of a
+//! part in a file the project only reads are kept in the project, with its
+//! record of the file: the file is never written.
 
 use std::path::Path;
 
+use rspice_model_library::{DatasheetCurve, ProjectModelCommit};
 use sha2::{Digest as _, Sha256};
 
 use crate::product::ContentDigest;
@@ -40,6 +45,14 @@ pub fn save_edit(
         .editing
         .as_mut()
         .ok_or_else(|| "No model is being edited.".to_owned())?;
+    if let (true, true, Some(library)) = (edit.read_only, edit.unsaved(), edit.library.clone()) {
+        model.publish_datasheet(&library, &edit.name, edit.points.to_vec())?;
+        edit.saved_points = std::sync::Arc::clone(&edit.points);
+        return Ok(format!(
+            "Saved the datasheet points of {} in the project. Undo takes the save back.",
+            edit.name
+        ));
+    }
     if edit.read_only {
         return Err(
             "The project does not own this model: edit a copy in this project to change it."
@@ -52,7 +65,6 @@ pub fn save_edit(
                 .to_owned(),
         );
     }
-    let base = definition_of(&edit.text.to_string())?;
     let owned = edit
         .library
         .as_deref()
@@ -60,8 +72,17 @@ pub fn save_edit(
         .filter(|library| library.source_authority.is_project_owned() && !edit.new)
         .map(|library| library.name.clone());
     let (library, name) = match owned {
-        Some(library) => revise(model, &library, &edit.card, base)?,
-        None => create(model, base)?,
+        // Only the points changed: the card keeps its revision, and the
+        // results drawn from it stay current.
+        Some(library) if edit.text.equals_str(&edit.saved) => {
+            model.publish_datasheet(&library, &edit.name, edit.points.to_vec())?;
+            (library, edit.name.clone())
+        }
+        Some(library) => {
+            let base = definition_of(&edit.text.to_string())?;
+            revise(model, &library, &edit.card, base, &edit.points)?
+        }
+        None => create(model, definition_of(&edit.text.to_string())?, &edit.points)?,
     };
     saved(edit, &library, &name);
     Ok(format!(
@@ -93,14 +114,20 @@ fn definition_of(text: &str) -> Result<ProjectModelDefinition, String> {
 }
 
 /// Write `base` as a new model in a library of its own, which every test
-/// reads. Returns the library and the model's name.
-fn create(model: &mut Model, base: ProjectModelDefinition) -> Result<(String, String), String> {
+/// reads, with the datasheet `points`. Returns the library and the model's
+/// name.
+fn create(
+    model: &mut Model,
+    base: ProjectModelDefinition,
+    points: &[DatasheetCurve],
+) -> Result<(String, String), String> {
     let metadata = base.reconcile_metadata(None)?;
     let definition = ProjectModelRevisionDefinition::new(base, metadata);
     let library = library_name_for(&model.model_library_manager, &definition.base.name);
     let mut candidate = model.model_library_manager.clone();
-    let commit = candidate.create_project_model_revision(&library, &definition)?;
+    let mut commit = candidate.create_project_model_revision(&library, &definition)?;
     let name = commit.model_name.clone();
+    keep_points(&mut candidate, &mut commit, &name, points);
     model.publish_project_model_candidate(candidate, commit, format!("save model {name}"))?;
     if let Err(error) = read_by_the_test(model, &library) {
         model.record(
@@ -112,13 +139,14 @@ fn create(model: &mut Model, base: ProjectModelDefinition) -> Result<(String, St
     Ok((library, name))
 }
 
-/// Write `base` as the next revision of the model `card` of the project's
-/// library `library`.
+/// Write `base`, with the datasheet `points`, as the next revision of the
+/// model `card` of the project's library `library`.
 fn revise(
     model: &mut Model,
     library: &str,
     card: &str,
     base: ProjectModelDefinition,
+    points: &[DatasheetCurve],
 ) -> Result<(String, String), String> {
     let held = model
         .model_library_manager
@@ -128,7 +156,7 @@ fn revise(
     let metadata = base.reconcile_metadata(Some(&target.previous.metadata))?;
     let definition = ProjectModelRevisionDefinition::new(base, metadata);
     let mut candidate = model.model_library_manager.clone();
-    let commit = candidate.replace_project_model_revision_in_library(
+    let mut commit = candidate.replace_project_model_revision_in_library(
         library,
         target.source_id,
         target.library_revision,
@@ -138,8 +166,24 @@ fn revise(
         &definition,
     )?;
     let name = commit.model_name.clone();
+    keep_points(&mut candidate, &mut commit, card, points);
     model.publish_project_model_candidate(candidate, commit, format!("save model {name}"))?;
     Ok((library.to_owned(), name))
+}
+
+/// Write `points` into `commit`, for the model it writes in place of the one
+/// called `was`.
+fn keep_points(
+    candidate: &mut ModelLibraryManager,
+    commit: &mut ProjectModelCommit,
+    was: &str,
+    points: &[DatasheetCurve],
+) {
+    commit.after.set_datasheet(was, Vec::new());
+    commit
+        .after
+        .set_datasheet(&commit.model_name, points.to_vec());
+    candidate.add_library(commit.after.clone());
 }
 
 /// The revision a save replaces: the one the library holds now.
@@ -205,6 +249,7 @@ fn saved(edit: &mut ModelEdit, library: &str, name: &str) {
     edit.new = false;
     edit.read_only = false;
     edit.saved = edit.text.to_string();
+    edit.saved_points = std::sync::Arc::clone(&edit.points);
 }
 
 /// A library name for a model `name` the project does not hold yet: the
