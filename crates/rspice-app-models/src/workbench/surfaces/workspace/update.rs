@@ -264,46 +264,50 @@ pub(super) fn show(ctx: &Context, cx: &mut Cx<'_, ModelsFeature>, catalog: &Cata
     };
     // A part whose pins changed is placed anew and rewired, never rebound in
     // place, so that sheet only says why and closes.
-    let dialog = match rewire {
-        Some(_) => Dialog::new(format!("{} cannot be updated", part.name), "Close"),
-        None => Dialog::new(format!("Update {}?", part.name), "Update").secondary("Cancel"),
-    };
     let updates = rewire.is_none();
-    let several = groups.len() > 1;
-    let choice = dialog
+    let (title, primary) = if updates {
+        (format!("Update {}?", part.name), "Update")
+    } else {
+        (format!("{} cannot be updated", part.name), "Close")
+    };
+    let mut dialog = Dialog::new(title, primary)
         .description(description.clone())
         .size(DialogSize::Confirmation)
-        .flush_body()
-        .show(ctx, |ui| {
-            ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-            words(ui, &description);
-            for (index, group) in groups.iter().enumerate() {
-                let changed = changed_parameters(group.text, library);
-                let heading = if several {
-                    format!(
-                        "{}, from {}",
-                        name_list(&group.names),
-                        written_by(group.version)
-                    )
-                } else {
-                    "Changed parameters".to_owned()
-                };
-                band_header(ui, &heading, Some(&changed.len().to_string()));
-                if !changed.is_empty() {
-                    parameter_table(ui, index, &changed, version);
-                }
-                let circuit = circuit_changed(group.text, library);
-                match (changed.is_empty(), circuit) {
-                    (true, true) => words(
-                        ui,
-                        "No parameter changed, but the circuit inside the part did.",
-                    ),
-                    (false, true) => words(ui, "The circuit inside the part changed as well."),
-                    (true, false) => words(ui, "Only the part's comments changed."),
-                    (false, false) => {}
-                }
+        .flush_body();
+    if updates {
+        dialog = dialog.secondary("Cancel");
+    }
+    let several = groups.len() > 1;
+    let choice = dialog.show(ctx, |ui| {
+        ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+        words(ui, &description);
+        for (index, group) in groups.iter().enumerate() {
+            let changed = changed_parameters(group.text, library);
+            let heading = if several {
+                format!(
+                    "{}, from {}",
+                    name_list(&group.names),
+                    written_by(group.version)
+                )
+            } else {
+                "Changed parameters".to_owned()
+            };
+            band_header(ui, &heading, Some(&changed.len().to_string()));
+            if !changed.is_empty() {
+                parameter_table(ui, index, &changed, version);
             }
-        });
+            let circuit = circuit_changed(group.text, library);
+            match (changed.is_empty(), circuit) {
+                (true, true) => words(
+                    ui,
+                    "No parameter changed, but the circuit inside the part did.",
+                ),
+                (false, true) => words(ui, "The circuit inside the part changed as well."),
+                (true, false) => words(ui, "Only the part's comments changed."),
+                (false, false) => {}
+            }
+        }
+    });
     match choice {
         DialogChoice::Primary if updates => {
             match cx.model.update_functional_part(&part.card) {
