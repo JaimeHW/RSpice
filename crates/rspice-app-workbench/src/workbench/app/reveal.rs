@@ -13,10 +13,14 @@
 //! instance is selected only once the session stands on its occurrence; the
 //! descent itself is the hierarchy's own, which this tier cannot reach, so it
 //! is asked for and taken straight after the call.
+//!
+//! A component a list names by its drawing, as the Models page names the
+//! users of a model, may be in a cell view no occurrence of the test in front
+//! reaches. That cell view is opened by itself.
 
-use crate::state::InstancePath;
+use crate::state::{CellViewRef, InstancePath};
 use crate::workbench::app_state::Model;
-use crate::workbench::framework::requests::ShowPlacedInstance;
+use crate::workbench::framework::requests::{ShowOnSchematic, ShowPlacedInstance};
 use crate::workbench::state::{WorkbenchSession, Workspace};
 
 /// Show the design with this instance selected and centred, over the parts
@@ -50,6 +54,39 @@ pub fn placed_instance_in(
         .select_only_component(component_id);
     model.schematic.session.editor.net_highlight.clear();
     model.schematic.session.editor.center_request = position;
+}
+
+/// Show the design with the component `id` of the drawing of `cell_view`
+/// selected and centred on the sheet that draws it, opening that cell view
+/// first, whether or not any occurrence reaches it. `name` is what the list
+/// asking calls the component, which the status line says when the drawing no
+/// longer has it.
+pub fn component_drawn_in(
+    model: &Model,
+    wb: &mut WorkbenchSession,
+    cell_view: &CellViewRef,
+    id: u64,
+    name: &str,
+) {
+    let Some(component) = model.component_drawn_in(cell_view, id) else {
+        wb.prompt(format!("{name} is not in {} any more.", cell_view.cell));
+        return;
+    };
+    let sheet = model
+        .workspace
+        .content
+        .design_management
+        .sheet_catalog(&cell_view.key())
+        .filter(|catalog| catalog.sheets().len() > 1)
+        .and_then(|catalog| catalog.sheet_for_object(id));
+    let mut selection = rspice_design::schematic::selection::Selection::default();
+    selection.select_component(id);
+    wb.outbox.push(ShowOnSchematic {
+        cell_view: cell_view.clone(),
+        sheet,
+        point: component.pos,
+        selection,
+    });
 }
 
 /// Show the design with the net of this name selected, lit and centred on
