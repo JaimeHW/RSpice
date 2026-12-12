@@ -364,8 +364,12 @@ impl GeneratedSymbol {
 
     /// Where the instance name goes: on the body's left edge, the line it is
     /// centred on far enough up that its letters end a gutter above the
-    /// topmost thing the symbol draws.
+    /// topmost thing the symbol draws. A MOSFET letters it beside its body
+    /// instead, as [`Self::mosfet_label_anchors`] says.
     pub fn name_anchor(&self) -> Point {
+        if let GeneratedBody::Mosfet(_) = self.body {
+            return self.mosfet_label_anchors().0;
+        }
         let (min, _) = self.body_extent;
         let top = self
             .pins
@@ -381,8 +385,13 @@ impl GeneratedSymbol {
     }
 
     /// Where the cell name goes: on the body's left edge, its letters
-    /// starting a gutter below the lowest terminal or body edge.
+    /// starting a gutter below the lowest terminal or body edge. A MOSFET
+    /// letters it beside its body instead, as [`Self::mosfet_label_anchors`]
+    /// says.
     pub fn value_anchor(&self) -> Point {
+        if let GeneratedBody::Mosfet(_) = self.body {
+            return self.mosfet_label_anchors().1;
+        }
         let (min, max) = self.body_extent;
         let bottom = self
             .pins
@@ -395,6 +404,22 @@ impl GeneratedSymbol {
             min.x,
             bottom + GENERATED_LABEL_GUTTER + INSTANCE_LABEL_HALF_HEIGHT,
         )
+    }
+
+    /// Where a MOSFET letters its name and its value, as the built-in
+    /// transistors do: beside the body a gutter past the drain lead, on the
+    /// drain's side of the bulk lead, the value nearer it and the name above
+    /// the value. Lettered on the body's left edge above and below, as a
+    /// block is, a cell name of a few letters ran across the drain lead and
+    /// the wire leaving it; here nothing the drawing draws stands in the
+    /// way, and the bulk's tie to the source runs on the lead's other side.
+    fn mosfet_label_anchors(&self) -> (Point, Point) {
+        let (_, max) = self.body_extent;
+        let x = max.x + GENERATED_LABEL_GUTTER;
+        let line = 2 * INSTANCE_LABEL_HALF_HEIGHT + GENERATED_LABEL_GUTTER;
+        // The value's descenders end clear of the bulk lead along y = 0.
+        let value = -(GENERATED_LABEL_GUTTER + 2 * INSTANCE_LABEL_HALF_HEIGHT);
+        (Point::new(x, value - line), Point::new(x, value))
     }
 }
 
