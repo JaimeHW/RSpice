@@ -1339,6 +1339,8 @@ pub struct DataTable<'a> {
     drops: bool,
     /// Bring the selected row into view this frame.
     reveal: bool,
+    /// Show the rows from the first this frame.
+    from_the_top: bool,
     /// The revision of the rows' contents, when the page keeps one.
     revision: Option<u64>,
     /// What follows the table draws a rule along its bottom edge.
@@ -1788,6 +1790,7 @@ impl<'a> DataTable<'a> {
             drags: false,
             drops: false,
             reveal: false,
+            from_the_top: false,
             revision: None,
             ends_on_rule: false,
             continues: None,
@@ -2071,6 +2074,13 @@ impl<'a> DataTable<'a> {
     /// table shows or how tall it is.
     pub fn reveal_selection(mut self, reveal: bool) -> Self {
         self.reveal = reveal;
+        self
+    }
+
+    /// Show the rows from the first this frame: for a page whose rows just
+    /// became the answer to another question, best first.
+    pub fn from_the_top(mut self, top: bool) -> Self {
+        self.from_the_top = top;
         self
     }
 
@@ -2728,7 +2738,7 @@ impl<'a> DataTable<'a> {
         } else if let Some(offset) = scroll_x {
             scroll = scroll.horizontal_scroll_offset(offset);
         }
-        if let Some(offset) = reveal_y {
+        if let Some(offset) = reveal_y.or(self.from_the_top.then_some(0.0)) {
             scroll = scroll.vertical_scroll_offset(offset);
         }
         let selected = match state.as_deref() {
