@@ -166,6 +166,10 @@ fn parse_list(text: &str) -> Result<Vec<f64>, String> {
     }
 }
 
+fn well_id(well: usize) -> egui::Id {
+    egui::Id::new(("workbench.models.curves.bias", well))
+}
+
 /// Draw the strip for `fixture`'s biases, as `shown` holds them, each named
 /// as `device`'s bench names it. Returns the biases the reader has just set,
 /// when they differ from `shown`.
@@ -183,8 +187,14 @@ pub(super) fn bias_strip(
     fixture: Fixture,
     shown: Option<&Biases>,
 ) -> Option<Biases> {
-    let editing =
-        ui.ctx().memory(|memory| memory.focused().is_some()) && drafts.filled_for == Some(bench);
+    // A well being typed in keeps its text; focus anywhere else, as in the
+    // text of the model beside the strip, leaves the wells to follow.
+    let editing = drafts.filled_for == Some(bench)
+        && ui.ctx().memory(|memory| {
+            memory.focused().is_some_and(|focused| {
+                (0..=drafts.wells.len()).any(|well| focused == well_id(well))
+            })
+        });
     if drafts.filled_for != Some(bench) || (!editing && drafts.filled_from.as_ref() != shown) {
         drafts.fill(bench, fixture, shown);
     }
@@ -305,7 +315,7 @@ pub(super) fn bias_strip(
             let response = content.put(
                 at,
                 egui::TextEdit::singleline(&mut *texts[well])
-                    .id(egui::Id::new(("workbench.models.curves.bias", well)))
+                    .id(well_id(well))
                     .font(field_font.clone())
                     .vertical_align(egui::Align::Center),
             );
