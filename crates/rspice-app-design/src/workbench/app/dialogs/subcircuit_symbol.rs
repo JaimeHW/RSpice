@@ -46,7 +46,6 @@ pub struct SubcircuitChoice {
     pub library: String,
     pub name: String,
     pub source_path: PathBuf,
-    pub section: Option<String>,
     /// The formals, in the definition's own order.
     pub ports: Vec<String>,
     /// The comment above the definition, which can name each node's role.
@@ -92,7 +91,6 @@ impl SubcircuitChoice {
             library: library.name.clone(),
             name: interface.name.clone(),
             source_path,
-            section: interface.section.clone(),
             ports: interface.ports.clone(),
             description: interface.description.clone(),
             parameters: interface.parameter_defaults.clone(),
@@ -499,11 +497,10 @@ pub(crate) fn subcircuit_definition(
         })
         .collect::<Vec<_>>();
 
-    let mut reference = SymbolModelReference::new(&choice.library, &choice.name)
+    let reference = SymbolModelReference::new(&choice.library, &choice.name)
         .with_source_path(choice.source_path.to_string_lossy())
         .with_implementation_view(SymbolImplementationView::Spice)
         .with_module_name(&choice.name);
-    reference.section.clone_from(&choice.section);
     // `m` is the instance's own multiplicity, which every placed instance
     // carries and writes on its `X` line, so it is no field of the form.
     let fields = choice

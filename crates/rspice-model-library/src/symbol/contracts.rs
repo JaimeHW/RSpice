@@ -36,7 +36,6 @@ impl SymbolIdentity {
 pub struct SymbolModelReference {
     pub library: String,
     pub model: String,
-    pub section: Option<String>,
     pub revision: Option<String>,
     /// Authoritative implementation source. Model-bound definitions require
     /// an absolute path; geometry imports never fabricate one.
@@ -50,7 +49,6 @@ impl SymbolModelReference {
         Self {
             library: library.into(),
             model: model.into(),
-            section: None,
             revision: None,
             source_path: None,
             implementation_view: SymbolImplementationView::Spice,
