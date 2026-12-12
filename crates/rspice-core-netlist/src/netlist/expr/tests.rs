@@ -1661,10 +1661,6 @@ fn limit_three_arg_clamp_is_unchanged() {
 fn statistical_functions_validate_arguments() {
     let ctx = ParamContext::new();
     assert!(matches!(
-        eval_expression("gauss(1, 0.1, 0)", &ctx),
-        Err(ExprError::InvalidArgument(_))
-    ));
-    assert!(matches!(
         eval_expression("agauss(1)", &ctx),
         Err(ExprError::WrongArgCount(_))
     ));
@@ -1686,6 +1682,19 @@ fn statistical_functions_validate_arguments() {
             Err(ExprError::WrongArgCount(_))
         ));
     }
+}
+
+#[test]
+fn a_spread_of_zero_sigmas_gives_the_nominal_as_ngspice_does() {
+    let mut ctx = ParamContext::new();
+    ctx.set_statistical_mode(StatisticalParamMode::Sample);
+    ctx.set("MM_OK", 0.0);
+    assert_eq!(eval_with(&ctx, "gauss(1.5, 0.1, 0)"), 1.5);
+    assert_eq!(
+        eval_with(&ctx, "agauss(0.35e-6, 1e-8, (mm_ok != 1 ? 0 : 1))"),
+        0.35e-6
+    );
+    assert_eq!(ctx.statistical_draw_count(), 0, "no spread draws nothing");
 }
 
 #[test]

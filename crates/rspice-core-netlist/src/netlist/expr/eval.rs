@@ -2255,13 +2255,11 @@ pub(super) fn eval_builtin_with_sample(
             } else {
                 1.0
             };
-            if sigma == 0.0 {
-                return Err(ExprError::InvalidArgument(format!(
-                    "{name}: sigma must be non-zero"
-                )));
-            }
+            // A spread of zero sigmas is no spread: ngspice gives the
+            // nominal, and IHP's mismatch cards switch their spread off with
+            // `agauss(w, dw, (mm_ok != 1 ? 0 : 1))`.
             let deviation = if name == "GAUSS" { nom * var } else { var };
-            if ctx.statistical_mode() == StatisticalParamMode::Nominal {
+            if sigma == 0.0 || ctx.statistical_mode() == StatisticalParamMode::Nominal {
                 return Ok(ComplexValue::from(nom));
             }
             let draw = ctx.random().next_standard_normal();
