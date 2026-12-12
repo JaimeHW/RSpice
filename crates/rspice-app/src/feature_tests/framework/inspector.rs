@@ -51,11 +51,11 @@ fn inspector_header_exposes_its_workspace_heading() {
         "beside the active test's setup"
     );
 
-    let models = header_nodes(Workspace::Models);
+    let project = header_nodes(Workspace::Project);
     assert!(
-        models.iter().any(|(_, node)| {
+        project.iter().any(|(_, node)| {
             node.role() == Role::Heading
-                && node.label() == Some("Model details")
+                && node.label() == Some("Project")
                 && node.level() == Some(2)
         }),
         "every other workspace names its panel in a heading"

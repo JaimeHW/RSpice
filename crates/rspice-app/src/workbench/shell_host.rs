@@ -375,7 +375,9 @@ impl Host for RSpiceApp {
                         app.after_contribution();
                     }
                     Workspace::Verify => features::show_inspector::<SimulateFeature>(app, ui),
-                    Workspace::Models => features::show_inspector::<ModelsFeature>(app, ui),
+                    // The Models workspace keeps no inspector: its page shows
+                    // the part in hand beside the parts.
+                    Workspace::Models => {}
                     Workspace::Netlist => features::show_inspector::<SourceFeature>(app, ui),
                 }
             }
@@ -688,7 +690,8 @@ impl Host for RSpiceApp {
             Workspace::Design => "Inspector".to_owned(),
             Workspace::Simulate => "Analysis".to_owned(),
             Workspace::Stimulus => messages.text(MessageId::StimulusDetailsPaneTitle),
-            Workspace::Models => "Model details".to_owned(),
+            // No inspector, so no heading over one.
+            Workspace::Models => String::new(),
         }
     }
 

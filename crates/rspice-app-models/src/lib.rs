@@ -39,7 +39,7 @@
 // the paths the models feature has always named them by.
 #[cfg(not(target_arch = "wasm32"))]
 use rspice_app_services::io;
-use rspice_app_state::{diagnostics, product, quantity, state};
+use rspice_app_state::{diagnostics, product, state};
 use rspice_app_workbench::ui;
 
 pub mod workbench {
@@ -71,15 +71,6 @@ pub mod workbench {
         }
         pub mod toolbar {
             pub use rspice_app_workbench::workbench::chrome::toolbar::*;
-
-            pub mod models;
-        }
-    }
-    pub mod docks {
-        pub use rspice_app_workbench::workbench::docks::*;
-
-        pub mod inspector {
-            pub use rspice_app_workbench::workbench::docks::inspector::*;
 
             pub mod models;
         }

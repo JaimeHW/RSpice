@@ -16,6 +16,7 @@ use rspice_app_results::workbench::results::commands::ResultsCommand;
 use rspice_app_runs::workbench::preflight;
 use rspice_app_state::diagnostics::LogSeverity;
 use rspice_app_state::workbench::preferences::{BackgroundTaskAttention, TogglePreference};
+use rspice_app_state::workbench::workspace::Workspace;
 use rspice_app_workbench::ui::tokens::Tokens;
 use rspice_app_workbench::workbench::state::pane_focus::Pane;
 use rspice_app_workbench::workbench::{docks, surfaces};
@@ -34,6 +35,13 @@ use rspice_app_workbench::workbench::routing::surface_catalog::SurfaceId;
 pub(in crate::workbench) mod dialog_order;
 #[cfg(not(target_arch = "wasm32"))]
 mod plot_window;
+
+/// The docks beside `workspace`'s page. A palette, a manager or any other
+/// overlay over the page leaves them as they are, so the page under it keeps
+/// its place.
+const fn docks_in(workspace: Workspace) -> SurfaceDocks {
+    SurfaceDocks::of(SurfaceId::from_workspace(workspace))
+}
 
 /// Carry out a deck's run or the enabled tests' start that waits for a
 /// Verilog-A compile, once it has ended. Nothing is lent while nothing waits.
@@ -103,7 +111,7 @@ pub fn show(root: &mut egui::Ui, app: &mut RSpiceApp) {
     announce_run_completion(ctx, app);
     app.state.workbench.coarse_pointer = pointer_is_coarse(ctx, app.state.workbench.coarse_pointer);
     let viewport = ctx.content_rect().size();
-    let docks = SurfaceDocks::of(app.state.workbench.current_route().surface_id());
+    let docks = docks_in(app.state.workbench.workspace);
     let layout = LayoutSpec::resolve_for_shell(
         viewport.x,
         viewport.y,
@@ -1110,7 +1118,7 @@ pub(crate) fn show_secondary(root: &mut egui::Ui, app: &mut RSpiceApp) {
     reconcile_platform_full_screen(app);
     app.state.workbench.coarse_pointer = pointer_is_coarse(ctx, app.state.workbench.coarse_pointer);
     let viewport = ctx.content_rect().size();
-    let docks = SurfaceDocks::of(app.state.workbench.current_route().surface_id());
+    let docks = docks_in(app.state.workbench.workspace);
     let layout = LayoutSpec::resolve_for_shell(
         viewport.x,
         viewport.y,

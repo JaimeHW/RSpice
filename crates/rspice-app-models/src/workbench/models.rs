@@ -15,8 +15,8 @@ use crate::workbench::app_state::{Model, PlatformState};
 use crate::workbench::framework::command_registry::{CommandAvailability, CommandSpec};
 use crate::workbench::framework::dialogs::DialogKey;
 use crate::workbench::framework::feature::{
-    CommandSet, Cx, Feature, FeatureDialog, FeatureInspector, FeatureNavigator, FeatureRegistry,
-    FeatureSurface, NoHandles, Reads,
+    CommandSet, Cx, Feature, FeatureDialog, FeatureNavigator, FeatureRegistry, FeatureSurface,
+    NoHandles, Reads,
 };
 use crate::workbench::slots::ModelsState;
 use crate::workbench::state::{WorkbenchSession, Workspace};
@@ -39,11 +39,6 @@ impl Feature for ModelsFeature {
         });
         registry.navigator(FeatureNavigator {
             show: show_navigator,
-        });
-        registry.inspector(FeatureInspector {
-            show: show_inspector,
-            // The section only reports: it holds nothing typed to commit.
-            commit_pending_edit: |_, _| {},
         });
     }
 }
@@ -123,15 +118,6 @@ impl ModelsFeature {
 /// and the model files a run reads, first to last.
 fn show_navigator(cx: &mut Cx<'_, ModelsFeature>, ui: &mut egui::Ui) {
     crate::workbench::surfaces::workspace::show_navigator(ui, cx);
-}
-
-/// What the inspector says about the model library a reader has selected.
-fn show_inspector(cx: &mut Cx<'_, ModelsFeature>, ui: &mut egui::Ui) {
-    crate::workbench::docks::inspector::models::show(
-        ui,
-        cx.state.selected_model.as_deref(),
-        cx.model,
-    );
 }
 
 /// What the model commands' rules read: the feature's state, the model and
