@@ -107,8 +107,8 @@ pub use expr::{ParameterReach, ParameterReachSite, ReachedSourceSpec};
 pub use flattener::flattenings_on_this_thread;
 pub use flattener::{
     FlattenedNetlist, Flattener, FlattenerConfig, InstanceMetadata, XspiceAutoBridgeNodeHint,
-    flatten_netlist, flatten_netlist_with_models, flatten_netlist_with_models_config_with_abort,
-    flatten_netlist_with_models_with_abort,
+    card_as_written, flatten_netlist, flatten_netlist_with_models,
+    flatten_netlist_with_models_config_with_abort, flatten_netlist_with_models_with_abort,
 };
 #[doc(hidden)]
 pub use flattener::{

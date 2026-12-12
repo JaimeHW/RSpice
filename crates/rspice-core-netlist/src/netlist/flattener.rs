@@ -6007,7 +6007,13 @@ fn bin_suffix<'n>(card_name: &'n str, family: &str) -> Option<&'n str> {
 }
 
 fn scoped_model_name(model_name: &str, element_path: &str) -> String {
-    let suffix: String = element_path
+    format!("{model_name}{}", scope_suffix(element_path))
+}
+
+/// What a card kept for the subcircuit instance at `element_path` alone
+/// carries after its name.
+fn scope_suffix(element_path: &str) -> String {
+    let path: String = element_path
         .chars()
         .map(|ch| {
             if ch.is_ascii_alphanumeric() || ch == '_' {
@@ -6017,7 +6023,35 @@ fn scoped_model_name(model_name: &str, element_path: &str) -> String {
             }
         })
         .collect();
-    format!("{model_name}__{suffix}")
+    format!("__{path}")
+}
+
+/// The card `card` that the element `element` of a flattened deck runs, as
+/// its model file writes it. A card written inside a subcircuit carries the
+/// subcircuit's name ahead of its own, `nfet::nfet__model.36`, and one read
+/// in an instance's scope the instance's path after it, ahead of a size
+/// bin's number: `nfet::nfet__model__XM1.36`.
+#[must_use]
+pub fn card_as_written(card: &str, element: &str) -> String {
+    let own = card.rsplit_once("::").map_or(card, |(_, own)| own);
+    let (name, bin) = own
+        .rsplit_once('.')
+        .map_or((own, None), |(name, bin)| (name, Some(bin)));
+    // The instance the element is in, then each one around it.
+    let mut scope = element.trim().rsplit_once('.').map(|(scope, _)| scope);
+    while let Some(path) = scope {
+        let suffix = scope_suffix(path);
+        if let Some(at) = name.len().checked_sub(suffix.len())
+            && name
+                .get(at..)
+                .is_some_and(|end| end.eq_ignore_ascii_case(&suffix))
+        {
+            let name = &name[..at];
+            return bin.map_or_else(|| name.to_owned(), |bin| format!("{name}.{bin}"));
+        }
+        scope = path.rsplit_once('.').map(|(outer, _)| outer);
+    }
+    own.to_owned()
 }
 
 /// Multiply an element's effective parallel multiplicity by `m`.

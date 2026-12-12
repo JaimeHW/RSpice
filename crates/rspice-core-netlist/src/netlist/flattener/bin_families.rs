@@ -455,6 +455,28 @@ mod tests {
         }
     }
 
+    /// The card a kit's transistor runs is read back as the kit writes it,
+    /// whatever instance it was kept for, and a card outside every
+    /// subcircuit, and one of another instance, as they stand.
+    #[test]
+    fn a_card_kept_for_an_instance_is_read_back_as_its_file_writes_it() {
+        let deck = format!(
+            "kit transistor\n{TRANSISTOR}\
+             .subckt pair a b\nx_m a b 0 0 nch w=0.5u l=0.5u\n.ends\n\
+             x1 1 2 pair\n.end\n"
+        );
+        let flat = flattened(&deck, false);
+        let [card] = flat.scoped_models.as_slice() else {
+            panic!("the transistor keeps one card: {:?}", flat.scoped_models);
+        };
+        let written =
+            |element: &str| crate::netlist::card_as_written(&card.name, element).to_lowercase();
+        assert_eq!(written("X1.X_M.M1"), "nch__model.0", "{}", card.name);
+        assert_eq!(written("X2.M1"), "nch__model__x1_x_m.0", "{}", card.name);
+        assert_eq!(crate::netlist::card_as_written("nch.3", "X1.M1"), "nch.3");
+        assert_eq!(crate::netlist::card_as_written("nmos_x1", "M1"), "nmos_x1");
+    }
+
     /// `X1.M` and `X1_M` are two transistors, whose cards were once the first
     /// one's alone.
     #[test]
