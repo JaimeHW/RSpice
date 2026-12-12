@@ -1063,21 +1063,41 @@ impl Orbit<'_> {
         let mut mesh = mesh;
         let mut reuse = reuse;
         let mut refused = None;
+        let period = self.config.period();
+        let phase_zero = boundary::phase_zero_before(image.time + period, period);
+        let at_boundary = |time: Value| (time - phase_zero).abs() <= 1.0e-9 * period;
+        let mut cleared = false;
         loop {
             let held = mesh.len();
             let traversal = loop {
                 let traversal = self.traverse(image, &z, &mesh)?;
                 let limits = self.step_limits(&traversal, &mesh, scale);
-                let refined = mesh::refine(&mesh, image.time, &limits, self.guard);
+                let landings = mesh::landings(&traversal, &mesh);
+                let refined = mesh::refine(&mesh, &landings, image.time, &limits, self.guard);
                 log::debug!(
                     "event PSS: a mesh of {} steps refines to {}",
                     mesh.len(),
                     refined.len()
                 );
-                if refined.len() == mesh.len() {
+                if refined.len() != mesh.len() {
+                    mesh = refined;
+                    continue;
+                }
+                // Once its steps are short enough a landing is where it will
+                // stay. The mesh is cleared there once, and only grows after.
+                if std::mem::replace(&mut cleared, true) {
                     break traversal;
                 }
-                mesh = refined;
+                let clear = mesh::clear_of(&mesh, &landings, image.time, at_boundary);
+                if clear.len() == mesh.len() {
+                    break traversal;
+                }
+                log::debug!(
+                    "event PSS: {} points of the mesh crowd its {} landings",
+                    mesh.len() - clear.len(),
+                    landings.len()
+                );
+                mesh = clear;
             };
             if let Some(refusal) = refused.take()
                 && mesh.len() == held
@@ -1118,8 +1138,9 @@ impl Orbit<'_> {
             // coarser orbit took.
             let scale = (-Value::from(i32::try_from(refinements).unwrap_or(i32::MAX))).exp2();
             let limits = self.step_limits(&coarse.traversal, &coarse_mesh, scale);
-            let halved = mesh::halved(&coarse_mesh, t0);
-            let fine_mesh = mesh::refine(&halved, t0, &limits, self.guard);
+            let landings = mesh::landings(&coarse.traversal, &coarse_mesh);
+            let halved = mesh::halved(&coarse_mesh, &landings, t0);
+            let fine_mesh = mesh::refine(&halved, &landings, t0, &limits, self.guard);
             let refined = self.basis.write(image, &coarse.z)?;
             let (fine, fine_mesh) = self.solve_adapted(
                 &refined,

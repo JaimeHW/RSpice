@@ -18,6 +18,13 @@
 //!   the change leaves faster than the mesh, and one too long to resolve it
 //!   leaves the trapezoid ringing after it: the steps that follow are sized
 //!   once it is short enough.
+//! - **The traversal's own landings.** A traversal also lands where no mesh
+//!   point is, on a switch's change or a source's corner ([`landings`]). The
+//!   stretches either side of one are halved apart, and a mesh point that
+//!   leaves a sliver beside one, next to a long step, is left out
+//!   ([`clear_of`]): a landing that moves across a mesh point changes which
+//!   steps the period takes, and the period map jumps by the long one's
+//!   error.
 //! - **Smoothness.** A mesh stays fixed while Newton and the linearization
 //!   run on it, and moves between solves alone.
 //! - **Certification.** The mesh a solve is compared with is every interval
@@ -37,6 +44,38 @@ pub(super) struct StepLimit {
     pub(super) start: Value,
     pub(super) end: Value,
     pub(super) longest: Value,
+}
+
+/// The least distance between a landing and a mesh point, as a share of the
+/// step on the point's other side.
+const CLEARANCE: Value = 0.25;
+
+/// The instants `traversal` landed on by itself between two points of `mesh`
+/// and started afresh from: a switch's change, or a source's corner.
+pub(super) fn landings(traversal: &Traversal, mesh: &[Value]) -> Vec<Value> {
+    traversal
+        .accepted
+        .windows(2)
+        .skip(1)
+        .filter(|pair| matches!(pair[1].order, Some(StepOrder::One)))
+        .map(|pair| pair[0].time)
+        .filter(|time| {
+            mesh.binary_search_by(|point| point.total_cmp(time))
+                .is_err()
+        })
+        .collect()
+}
+
+/// The points of `mesh` and the `landings` between them in order, each with
+/// whether it is the mesh's.
+fn stretches(mesh: &[Value], landings: &[Value]) -> Vec<(Value, bool)> {
+    let mut ends: Vec<(Value, bool)> = mesh
+        .iter()
+        .map(|&time| (time, true))
+        .chain(landings.iter().map(|&time| (time, false)))
+        .collect();
+    ends.sort_by(|a, b| a.0.total_cmp(&b.0));
+    ends
 }
 
 /// The most points a divided difference here is taken over.
@@ -122,12 +161,13 @@ impl Orbit<'_> {
         let Some(first) = accepted.first() else {
             return limits;
         };
+        let ends = stretches(mesh, &landings(traversal, mesh));
         let interval = |time: Value| {
-            let index = mesh.partition_point(|&point| point < time);
+            let index = ends.partition_point(|&(end, _)| end < time);
             let start = index
                 .checked_sub(1)
-                .map_or(first.time, |previous| mesh[previous]);
-            mesh.get(index).map(|end| end - start)
+                .map_or(first.time, |previous| ends[previous].0);
+            ends.get(index).map(|(end, _)| end - start)
         };
         // A smooth stretch runs from the start of one order-one step to the
         // start of the next.
@@ -182,15 +222,22 @@ impl Orbit<'_> {
     }
 }
 
-/// `mesh` with every interval longer than a limit inside it halved until it
-/// is not, or until its halves would be shorter than `floor`.
-pub(super) fn refine(mesh: &[Value], t0: Value, limits: &[StepLimit], floor: Value) -> Vec<Value> {
+/// `mesh` with every interval, cut at the `landings` inside it, halved where
+/// it is longer than a limit inside it until it is not, or until its halves
+/// would be shorter than `floor`.
+pub(super) fn refine(
+    mesh: &[Value],
+    landings: &[Value],
+    t0: Value,
+    limits: &[StepLimit],
+    floor: Value,
+) -> Vec<Value> {
     let mut refined = Vec::with_capacity(mesh.len());
     let mut previous = t0;
-    let mut pending: Vec<Value> = Vec::new();
-    for &time in mesh {
-        pending.push(time);
-        while let Some(&end) = pending.last() {
+    let mut pending: Vec<(Value, bool)> = Vec::new();
+    for stretch in stretches(mesh, landings) {
+        pending.push(stretch);
+        while let Some(&(end, laid)) = pending.last() {
             let length = end - previous;
             let first = limits.partition_point(|limit| limit.end <= previous);
             let longest = limits[first..]
@@ -204,9 +251,11 @@ pub(super) fn refine(mesh: &[Value], t0: Value, limits: &[StepLimit], floor: Val
                 && middle > previous
                 && middle < end
             {
-                pending.push(middle);
+                pending.push((middle, true));
             } else {
-                refined.push(end);
+                if laid {
+                    refined.push(end);
+                }
                 previous = end;
                 pending.pop();
             }
@@ -216,28 +265,78 @@ pub(super) fn refine(mesh: &[Value], t0: Value, limits: &[StepLimit], floor: Val
 }
 
 /// `mesh` with no interval longer than `ceiling`, as far as `floor` allows.
-pub(super) fn under_ceiling(mesh: &[Value], t0: Value, ceiling: Value, floor: Value) -> Vec<Value> {
+pub(super) fn under_ceiling(
+    mesh: &[Value],
+    landings: &[Value],
+    t0: Value,
+    ceiling: Value,
+    floor: Value,
+) -> Vec<Value> {
     let everywhere = StepLimit {
         start: t0,
         end: Value::INFINITY,
         longest: ceiling,
     };
-    refine(mesh, t0, &[everywhere], floor)
+    refine(mesh, landings, t0, &[everywhere], floor)
 }
 
-/// `mesh` with every interval, including the first from `t0`, halved.
-pub(super) fn halved(mesh: &[Value], t0: Value) -> Vec<Value> {
-    let mut refined = Vec::with_capacity(2 * mesh.len());
+/// `mesh` with every interval, including the first from `t0` and cut at the
+/// `landings` inside it, halved.
+pub(super) fn halved(mesh: &[Value], landings: &[Value], t0: Value) -> Vec<Value> {
+    let mut refined = Vec::with_capacity(2 * (mesh.len() + landings.len()));
     let mut previous = t0;
-    for &time in mesh {
+    for (time, laid) in stretches(mesh, landings) {
         let middle = previous + 0.5 * (time - previous);
         if middle > previous && middle < time {
             refined.push(middle);
         }
-        refined.push(time);
+        if laid {
+            refined.push(time);
+        }
         previous = time;
     }
     refined
+}
+
+/// `mesh` without the points that crowd one of `landings`: those closer to it
+/// than [`CLEARANCE`] of the step on their other side. The short steps a run
+/// restarts by after a change grow from one to the next and stay, as noise
+/// may need them where the orbit does not. A source's corner may go, since a
+/// traversal lands on every one; the last point and those `kept` stay.
+pub(super) fn clear_of(
+    mesh: &[Value],
+    landings: &[Value],
+    t0: Value,
+    kept: impl Fn(Value) -> bool,
+) -> Vec<Value> {
+    let ends = stretches(mesh, landings);
+    let mut crowds = vec![false; ends.len()];
+    let mut clear = |landing: Value, outward: &mut dyn Iterator<Item = usize>| {
+        let mut outward = outward.peekable();
+        while let Some(index) = outward.next() {
+            let (time, laid) = ends[index];
+            let beyond = match outward.peek() {
+                Some(&next) => ends[next].0,
+                None if time < landing => t0,
+                None => break,
+            };
+            if !laid || kept(time) || (time - landing).abs() >= CLEARANCE * (beyond - time).abs() {
+                break;
+            }
+            crowds[index] = true;
+        }
+    };
+    for (index, &(landing, laid)) in ends.iter().enumerate() {
+        if !laid {
+            clear(landing, &mut (0..index).rev());
+            clear(landing, &mut (index + 1..ends.len()));
+        }
+    }
+    ends.iter()
+        .zip(crowds)
+        .filter(|((_, laid), crowds)| *laid && !crowds)
+        .map(|(&(time, _), _)| time)
+        .collect()
 }
 
 #[cfg(test)]
@@ -268,7 +367,12 @@ mod tests {
 
     #[test]
     fn halving_halves_every_interval_from_the_boundary() {
-        assert_eq!(halved(&[1.0, 2.0], 0.0), vec![0.5, 1.0, 1.5, 2.0]);
+        assert_eq!(halved(&[1.0, 2.0], &[], 0.0), vec![0.5, 1.0, 1.5, 2.0]);
+        assert_eq!(
+            halved(&[1.0, 2.0], &[1.5], 0.0),
+            vec![0.5, 1.0, 1.25, 1.75, 2.0],
+            "a landing is an end of the stretches beside it, and no mesh point"
+        );
     }
 
     /// An interval is halved until it holds every limit that reaches into
@@ -283,17 +387,38 @@ mod tests {
         let mesh = [1.0, 2.0, 3.0];
         let limits = [limit(0.0, 1.0, 1.0), limit(1.2, 1.3, 0.3)];
         assert_eq!(
-            refine(&mesh, 0.0, &limits, 1.0e-6),
+            refine(&mesh, &[], 0.0, &limits, 1.0e-6),
             vec![1.0, 1.25, 1.5, 2.0, 3.0]
         );
         assert_eq!(
-            refine(&mesh, 0.0, &limits, 0.4),
+            refine(&mesh, &[], 0.0, &limits, 0.4),
             vec![1.0, 1.5, 2.0, 3.0],
             "no step is shorter than the floor"
         );
         assert_eq!(
-            under_ceiling(&mesh, 0.5, 0.5, 1.0e-6),
+            under_ceiling(&mesh, &[], 0.5, 0.5, 1.0e-6),
             vec![1.0, 1.5, 2.0, 2.5, 3.0]
         );
+    }
+
+    /// A point crowds a landing closer than a quarter of the step on its other
+    /// side. Steps that grow away from one stay, as do the period's end and a
+    /// kept point.
+    #[test]
+    fn a_mesh_keeps_clear_of_the_landings_inside_it() {
+        let mesh = [1.0, 1.999, 2.02, 2.06, 2.2, 3.0, 3.9999];
+        let clear =
+            |landings: &[Value], kept: Value| clear_of(&mesh, landings, 0.0, |time| time == kept);
+        assert_eq!(
+            clear(&[2.0], 0.0),
+            vec![1.0, 2.02, 2.06, 2.2, 3.0, 3.9999],
+            "a sliver before the landing goes, the growing steps after it stay"
+        );
+        assert_eq!(clear(&[2.0], 1.999), mesh.to_vec());
+        assert_eq!(
+            clear(&[0.9, 2.95], 0.0),
+            vec![1.999, 2.02, 2.06, 2.2, 3.9999]
+        );
+        assert_eq!(clear(&[3.99], 0.0), mesh.to_vec(), "the period's end stays");
     }
 }

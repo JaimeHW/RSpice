@@ -1209,13 +1209,14 @@ impl Engine {
         let structure = self.build_matrix(circuit)?;
         let orbit = prepared.orbit(netlist, pss_config, abort);
         let z = operating_point.shooting_state();
-        let (start, mesh) = reproduce_boundary(
+        let rebuilt = reproduce_boundary(
             &orbit,
             &prepared.image,
             z,
             &operating_point.analysis().mesh,
             AnalysisKind::PNoise,
         )?;
+        let start = &rebuilt.start;
         let reltol = prepared.mesh_tolerance.0;
         let catalog = NoiseCatalog::new(self.config.spice_dialect, self.config.temperature);
         let retained = &operating_point.analysis().monodromy;
@@ -1242,11 +1243,11 @@ impl Engine {
             |mesh: &[Value], timed: bool| -> Result<Option<NoisePeriod>, SimulationError> {
                 if timed {
                     return Ok(orbit
-                        .forced_period_with_noise(&start, z, mesh, retained, Some(&catalog))?
+                        .forced_period_with_noise(start, z, mesh, retained, Some(&catalog))?
                         .map(NoisePeriod::Timed));
                 }
                 orbit
-                    .linear_period(&start, z, mesh, &structure, &excitation, Some(&catalog))
+                    .linear_period(start, z, mesh, &structure, &excitation, Some(&catalog))
                     .map(|period| Some(NoisePeriod::Held(period)))
             };
         let probes = probe_frequencies(offsets);
@@ -1255,7 +1256,7 @@ impl Engine {
             + Value::from(sidebands.input.abs().max(sidebands.output.abs())) * fundamental_freq;
         let certified = |timed: bool| {
             orbit.settle(
-                (start.time, &mesh),
+                &rebuilt,
                 (highest, reltol),
                 |mesh| {
                     let Some(period) = period_on(mesh, timed)? else {
@@ -1293,7 +1294,7 @@ impl Engine {
                 },
             )
         };
-        let (fine, fine_totals) = match certified(orbit.admits_variational(&start))? {
+        let (fine, fine_totals) = match certified(orbit.admits_variational(start))? {
             Some(fine) => fine,
             None => certified(false)?.expect("the theta steps form on every mesh"),
         };

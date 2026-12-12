@@ -2231,7 +2231,7 @@ c2 x 0 300p
         .prepare_event_orbit(&netlist, None, &config, None, &NoAbort)
         .expect("the orbit stabilizes");
     let orbit = prepared.orbit(&netlist, &config, &NoAbort);
-    let (start, mesh) = super::pac::reproduce_boundary(
+    let super::certify::RebuiltPeriod { start, mesh, .. } = super::pac::reproduce_boundary(
         &orbit,
         &prepared.image,
         &event.state,
@@ -2239,7 +2239,7 @@ c2 x 0 300p
         crate::identity::AnalysisKind::Pac,
     )
     .expect("PAC reproduces the orbit");
-    let finer = super::mesh::halved(&mesh, start.time);
+    let finer = super::mesh::halved(&mesh, &[], start.time);
     for (label, mesh, same) in [("certified", mesh, true), ("finer", finer, false)] {
         let linearized = orbit
             .linearize(&start, &event.state, &mesh)
@@ -2307,7 +2307,7 @@ fn noisy_period(deck: &str, frequency: Value, tstab: Value, inputs: &[&str]) -> 
         .prepare_event_orbit(&netlist, None, &config, None, &NoAbort)
         .expect("the orbit stabilizes");
     let orbit = prepared.orbit(&netlist, &config, &NoAbort);
-    let (start, mesh) = super::pac::reproduce_boundary(
+    let super::certify::RebuiltPeriod { start, mesh, .. } = super::pac::reproduce_boundary(
         &orbit,
         &prepared.image,
         &event.state,

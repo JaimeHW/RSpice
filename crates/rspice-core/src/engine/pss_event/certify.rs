@@ -179,6 +179,17 @@ impl<'a> Window<'a> {
     }
 }
 
+/// One period of a solved orbit, rebuilt for a small-signal analysis.
+pub(super) struct RebuiltPeriod {
+    /// The boundary image with the retained coordinates written in.
+    pub(super) start: CapturedTransientState,
+    /// The retained mesh at the image's time.
+    pub(super) mesh: Vec<Value>,
+    /// Where the period lands between the mesh's points
+    /// ([`super::mesh::landings`]).
+    pub(super) landings: Vec<Value>,
+}
+
 /// A small-signal answer that did not settle as the orbit's mesh was halved.
 pub(super) struct Unsettled<W> {
     /// How many times every step was halved.
@@ -190,7 +201,7 @@ pub(super) struct Unsettled<W> {
 }
 
 impl Orbit<'_> {
-    /// `solve`'s small-signal answer on the orbit's `mesh` from `t0`, every
+    /// `solve`'s small-signal answer on the rebuilt `period`'s mesh, every
     /// step halved until two answers agree: the one rule PAC, PNOISE and the
     /// loop gain certify by, which is the orbit's own
     /// ([`MeshConvergence`]). `None` as soon as `solve` gives none.
@@ -204,14 +215,15 @@ impl Orbit<'_> {
     /// where.
     pub(super) fn settle<P, A, W>(
         &self,
-        (t0, mesh): (Value, &[Value]),
+        period: &RebuiltPeriod,
         (highest, reltol): (Value, Value),
         solve: impl Fn(&[Value]) -> Result<Option<(P, A)>, SimulationError>,
         compare: impl Fn(&A, &A) -> (Value, W),
         refusal: impl Fn(Unsettled<W>) -> SimulationError,
     ) -> Result<Option<(P, A)>, SimulationError> {
         let ceiling = (12.0 * reltol).sqrt() / (std::f64::consts::TAU * highest);
-        let mut mesh = super::mesh::under_ceiling(mesh, t0, ceiling, self.guard);
+        let (t0, landings) = (period.start.time, &period.landings);
+        let mut mesh = super::mesh::under_ceiling(&period.mesh, landings, t0, ceiling, self.guard);
         let Some((_, mut coarse)) = solve(&mesh)? else {
             return Ok(None);
         };
@@ -219,7 +231,7 @@ impl Orbit<'_> {
         let mut refinements = 0;
         loop {
             refinements += 1;
-            mesh = super::mesh::halved(&mesh, t0);
+            mesh = super::mesh::halved(&mesh, landings, t0);
             let Some((period, fine)) = solve(&mesh)? else {
                 return Ok(None);
             };

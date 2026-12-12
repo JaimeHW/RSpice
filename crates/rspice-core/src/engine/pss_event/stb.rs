@@ -115,14 +115,15 @@ impl Engine {
         );
         let orbit = prepared.orbit(netlist, pss_config, abort);
         let z = operating_point.shooting_state();
-        let (start, mesh) = reproduce_boundary(
+        let rebuilt = reproduce_boundary(
             &orbit,
             &prepared.image,
             z,
             &operating_point.analysis().mesh,
             AnalysisKind::Stb,
         )?;
-        if !orbit.admits_variational(&start) {
+        let start = &rebuilt.start;
+        if !orbit.admits_variational(start) {
             return Err(small_signal_refusal(
                 AnalysisKind::Stb,
                 EVENT_CARRIER,
@@ -144,7 +145,7 @@ impl Engine {
         let retained = &operating_point.analysis().monodromy;
         let period_on = |mesh: &[Value]| -> Result<ForcedPeriod, SimulationError> {
             orbit
-                .forced_period(&start, z, mesh, retained)?
+                .forced_period(start, z, mesh, retained)?
                 .ok_or_else(|| {
                     small_signal_refusal(
                         AnalysisKind::Stb,
@@ -169,7 +170,7 @@ impl Engine {
             .fold(0.0, |most: Value, frequency| most.max(frequency.abs()));
         let (fine, _) = orbit
             .settle(
-                (start.time, &mesh),
+                &rebuilt,
                 (highest, reltol),
                 |mesh| {
                     let period = period_on(mesh)?;

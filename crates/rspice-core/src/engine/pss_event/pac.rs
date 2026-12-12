@@ -43,6 +43,7 @@
 use std::cell::RefCell;
 
 use super::basis::CoordinateUnit;
+use super::certify::RebuiltPeriod;
 use super::forced::ForcedPeriod;
 use super::monodromy::Monodromy;
 use super::newton::Orbit;
@@ -299,13 +300,14 @@ impl Engine {
         let structure = self.build_matrix(circuit)?;
         let orbit = prepared.orbit(netlist, pss_config, abort);
         let z = operating_point.shooting_state();
-        let (start, mesh) = reproduce_boundary(
+        let rebuilt = reproduce_boundary(
             &orbit,
             &prepared.image,
             z,
             &operating_point.analysis().mesh,
             AnalysisKind::Pac,
         )?;
+        let start = &rebuilt.start;
         let reltol = config.reltol;
         let abstol = prepared.mesh_tolerance.1;
         let fundamental = std::f64::consts::TAU * config.fundamental_freq;
@@ -328,11 +330,11 @@ impl Engine {
             |mesh: &[Value], timed: bool| -> Result<Option<SmallSignalPeriod>, SimulationError> {
                 if timed {
                     return Ok(orbit
-                        .forced_period(&start, z, mesh, retained)?
+                        .forced_period(start, z, mesh, retained)?
                         .map(SmallSignalPeriod::Timed));
                 }
                 orbit
-                    .linear_period(&start, z, mesh, &structure, &excitation, None)
+                    .linear_period(start, z, mesh, &structure, &excitation, None)
                     .map(|period| Some(SmallSignalPeriod::Held(period)))
             };
         // The response on the orbit's mesh halved until two agree.
@@ -343,7 +345,7 @@ impl Engine {
                 * config.fundamental_freq;
         let certified = |timed: bool| {
             orbit.settle(
-                (start.time, &mesh),
+                &rebuilt,
                 (highest, reltol),
                 |mesh| {
                     let Some(period) = period_on(mesh, timed)? else {
@@ -383,7 +385,7 @@ impl Engine {
                 },
             )
         };
-        let (fine, _) = match certified(orbit.admits_variational(&start))? {
+        let (fine, _) = match certified(orbit.admits_variational(start))? {
             Some(fine) => fine,
             None => certified(false)?.expect("the theta steps form on every mesh"),
         };
@@ -635,17 +637,16 @@ fn deviation(
     worst
 }
 
-/// The boundary image with the retained coordinates written in, and the
-/// retained `mesh`, given from the boundary, at its time, after checking that
-/// one period from it closes; the discrete state is carried a period on while
-/// it does not come back.
+/// The period the retained coordinates and `mesh`, given from the boundary,
+/// describe, after checking that it closes; the discrete state is carried a
+/// period on while it does not come back.
 pub(super) fn reproduce_boundary(
     orbit: &Orbit<'_>,
     image: &CapturedTransientState,
     z: &[Value],
     mesh: &[Value],
     analysis: AnalysisKind,
-) -> Result<(CapturedTransientState, Vec<Value>), SimulationError> {
+) -> Result<RebuiltPeriod, SimulationError> {
     let name = analysis_name(analysis);
     let mut image = image.clone();
     let mut mesh = boundary::shifted(mesh, image.time);
@@ -680,7 +681,11 @@ pub(super) fn reproduce_boundary(
                     None,
                 ));
             }
-            return Ok((orbit.basis.write(&image, z)?, mesh));
+            return Ok(RebuiltPeriod {
+                start: orbit.basis.write(&image, z)?,
+                landings: super::mesh::landings(&traversal, &mesh),
+                mesh,
+            });
         }
         image = traversal.end;
         mesh = boundary::shifted(&mesh, period);
