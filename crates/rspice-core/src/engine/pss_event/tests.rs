@@ -2206,7 +2206,7 @@ c2 x 0 300p
 
 /// PAC carries the retained monodromy where its mesh is the one the PSS
 /// certified: the sampler's recurrence on that mesh meets the retained `Φ`
-/// to roundoff, and one bisection finer it is its own.
+/// to roundoff, and with every step halved it is its own.
 #[test]
 fn event_pac_carries_the_retained_monodromy_on_the_certified_mesh() {
     let deck = "sampler
@@ -2235,16 +2235,12 @@ c2 x 0 300p
         &orbit,
         &prepared.image,
         &event.state,
-        &prepared.mesh,
+        &event.analysis.mesh,
         crate::identity::AnalysisKind::Pac,
     )
     .expect("PAC reproduces the orbit");
-    let mut certified = mesh;
-    for _ in 0..event.certification.mesh_refinements {
-        certified = super::boundary::bisect(&certified, start.time);
-    }
-    let finer = super::boundary::bisect(&certified, start.time);
-    for (label, mesh, same) in [("certified", certified, true), ("finer", finer, false)] {
+    let finer = super::mesh::halved(&mesh, start.time);
+    for (label, mesh, same) in [("certified", mesh, true), ("finer", finer, false)] {
         let linearized = orbit
             .linearize(&start, &event.state, &mesh)
             .expect("the recurrence runs")
@@ -2315,11 +2311,10 @@ fn noisy_period(deck: &str, frequency: Value, tstab: Value, inputs: &[&str]) -> 
         &orbit,
         &prepared.image,
         &event.state,
-        &prepared.mesh,
+        &event.analysis.mesh,
         crate::identity::AnalysisKind::PNoise,
     )
     .expect("PNOISE reproduces the orbit");
-    let mesh = super::boundary::bisect(&mesh, start.time);
     let defaults = SimulationConfig::default();
     let catalog = super::pnoise::NoiseCatalog::new(defaults.spice_dialect, defaults.temperature);
     let timed = orbit

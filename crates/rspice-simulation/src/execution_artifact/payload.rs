@@ -989,7 +989,10 @@ impl PeriodicStateArtifact {
             })?;
         }
         value_count = value_count
-            .checked_add(analysis.result.floquet_multipliers.len().saturating_mul(2))
+            .checked_add(analysis.mesh.len())
+            .and_then(|count| {
+                count.checked_add(analysis.result.floquet_multipliers.len().saturating_mul(2))
+            })
             .and_then(|count| {
                 count.checked_add(analysis.floquet_multipliers.len().saturating_mul(2))
             })
@@ -1097,6 +1100,10 @@ impl PeriodicStateArtifact {
             for value in row {
                 writer.f64(*value);
             }
+        }
+        writer.sequence(analysis.mesh.len());
+        for value in &analysis.mesh {
+            writer.f64(*value);
         }
         encode_complex_values(&mut writer, &analysis.floquet_multipliers);
         writer.bool(analysis.is_stable);
@@ -1893,6 +1900,7 @@ struct PeriodicStateTransferMetadata {
     analysis_final_residual: f64,
     analysis_period: f64,
     monodromy: Vec<TransferBufferRef>,
+    mesh: TransferBufferRef,
     analysis_floquet_real: TransferBufferRef,
     analysis_floquet_imag: TransferBufferRef,
     is_stable: bool,

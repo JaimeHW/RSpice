@@ -396,6 +396,7 @@ pub(crate) struct WorkerPssOperatingPointTransport {
     analysis_final_residual: f64,
     analysis_period: f64,
     analysis_monodromy: Vec<WorkerF64Series>,
+    analysis_mesh: WorkerF64Series,
     analysis_floquet_real: WorkerF64Series,
     analysis_floquet_imag: WorkerF64Series,
     analysis_is_stable: bool,
@@ -472,6 +473,7 @@ impl WorkerPssOperatingPointTransport {
                 .cloned()
                 .map(|row| WorkerF64Series::from_vec(row, buffers))
                 .collect(),
+            analysis_mesh: WorkerF64Series::from_vec(analysis.mesh.clone(), buffers),
             analysis_floquet_real: WorkerF64Series::from_vec(analysis_floquet_real, buffers),
             analysis_floquet_imag: WorkerF64Series::from_vec(analysis_floquet_imag, buffers),
             analysis_is_stable: analysis.is_stable,
@@ -526,6 +528,7 @@ impl WorkerPssOperatingPointTransport {
             .into_iter()
             .map(|row| row.into_vec(buffers))
             .collect::<Result<Vec<_>, _>>()?;
+        let mesh = self.analysis_mesh.into_vec(buffers)?;
         let shooting_state = self.shooting_state.into_vec(buffers)?;
         let result = rspice_core::analysis::pss::PssResult {
             period: self.result_period,
@@ -564,6 +567,7 @@ impl WorkerPssOperatingPointTransport {
             final_residual: self.analysis_final_residual,
             period: self.analysis_period,
             monodromy,
+            mesh,
             floquet_multipliers: analysis_floquet_multipliers,
             is_stable: self.analysis_is_stable,
         };

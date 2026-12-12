@@ -369,6 +369,7 @@ impl ResolvedExecutionDependencies {
                             .iter()
                             .map(|row| push_transfer_slice(&mut buffers, row))
                             .collect();
+                        let mesh = push_transfer_slice(&mut buffers, &analysis.mesh);
                         let analysis_floquet_real =
                             push_transfer_slice(&mut buffers, &periodic.analysis_floquet_real);
                         let analysis_floquet_imag =
@@ -428,6 +429,7 @@ impl ResolvedExecutionDependencies {
                                 analysis_final_residual: analysis.final_residual,
                                 analysis_period: analysis.period,
                                 monodromy,
+                                mesh,
                                 analysis_floquet_real,
                                 analysis_floquet_imag,
                                 is_stable: analysis.is_stable,
@@ -684,6 +686,7 @@ impl ResolvedExecutionDependencies {
                             .into_iter()
                             .map(|reference| take_transfer_buffer(&mut buffers, reference))
                             .collect::<Result<Vec<_>, _>>()?;
+                        let mesh = take_transfer_buffer(&mut buffers, metadata.mesh)?;
                         let analysis_floquet_real = take_transfer_buffer(
                             &mut buffers,
                             metadata.analysis_floquet_real,
@@ -739,6 +742,7 @@ impl ResolvedExecutionDependencies {
                             final_residual: metadata.analysis_final_residual,
                             period: metadata.analysis_period,
                             monodromy,
+                            mesh,
                             floquet_multipliers: analysis_floquet_multipliers,
                             is_stable: metadata.is_stable,
                         };

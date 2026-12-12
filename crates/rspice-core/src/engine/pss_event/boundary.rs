@@ -229,21 +229,6 @@ pub(super) fn nominal_mesh(
     thinned
 }
 
-/// `mesh` with every interval, including the first from `t0`, halved.
-pub(super) fn bisect(mesh: &[Value], t0: Value) -> Vec<Value> {
-    let mut refined = Vec::with_capacity(2 * mesh.len());
-    let mut previous = t0;
-    for &time in mesh {
-        let middle = previous + 0.5 * (time - previous);
-        if middle > previous && middle < time {
-            refined.push(middle);
-        }
-        refined.push(time);
-        previous = time;
-    }
-    refined
-}
-
 /// `mesh` moved by `shift` seconds.
 pub(super) fn shifted(mesh: &[Value], shift: Value) -> Vec<Value> {
     mesh.iter().map(|time| time + shift).collect()
@@ -260,11 +245,6 @@ mod tests {
         assert_eq!(mesh, vec![1.75, 2.0 + 1.0e-12, 2.5, 2.6]);
         let mesh = nominal_mesh(&[1.6, 1.75, 2.25, 2.75], 1.6, 1.0, &[]);
         assert_eq!(mesh, vec![1.75, 2.0, 2.25, 2.6]);
-    }
-
-    #[test]
-    fn bisection_halves_every_interval_from_the_boundary() {
-        assert_eq!(bisect(&[1.0, 2.0], 0.0), vec![0.5, 1.0, 1.5, 2.0]);
     }
 
     #[test]

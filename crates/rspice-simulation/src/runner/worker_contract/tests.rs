@@ -688,6 +688,7 @@ pub(super) fn retained_pss_operating_point() -> rspice_core::engine::PssOperatin
             final_residual: 1.0e-10,
             period: 1.0,
             monodromy: vec![vec![0.9]],
+            mesh: vec![0.25, 1.0],
             floquet_multipliers: vec![num_complex::Complex64::new(0.9, 0.0)],
             is_stable: true,
         },

@@ -157,6 +157,7 @@ mod floquet_payload_conversion_tests {
                 final_residual: 1.0e-10,
                 period: 1.0,
                 monodromy,
+                mesh: Vec::new(),
                 floquet_multipliers: multipliers,
             },
             vec![0.0; order],

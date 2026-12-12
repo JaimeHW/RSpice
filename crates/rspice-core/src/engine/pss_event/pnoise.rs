@@ -58,18 +58,17 @@
 //!   and a source on a device's private noise nodes are refused by name, and
 //!   so is edge or delay sampling on the theta steps.
 //! - **Certification.** The sweep's endpoints and middle are recomputed on
-//!   each bisection of the mesh, and how far two meshes' noise amplitudes
+//!   each halving of the mesh, and how far two meshes' noise amplitudes
 //!   differ, in the run's relative voltage tolerance, is judged by the
 //!   orbit's own Richardson rule ([`super::certify::MeshConvergence`]), as
 //!   PAC's response is.
 
-use super::certify::{MeshConvergence, MeshVerdict};
 use super::forced::{ForcedPeriod, Functional};
 use super::pac::{
     LinearPeriod, RESPONSES_PER_BLOCK, SMALL_SIGNAL_MESH_UNCERTIFIED, input_excitation,
     output_selection, probe_frequencies, reproduce_boundary, seconds, small_signal_refusal,
 };
-use super::{EVENT_CARRIER, MeshFailure, boundary, halvings, hertz, significant, three_figures};
+use super::{EVENT_CARRIER, halvings, hertz, significant, three_figures};
 use crate::abort_signal::AbortSignal;
 use crate::analysis::noise::{NoiseInputQuantity, NoiseSourceType};
 use crate::analysis::pnoise::{PeriodicNoiseEdge, PeriodicNoiseEdgeDirection};
@@ -1214,7 +1213,7 @@ impl Engine {
             &orbit,
             &prepared.image,
             z,
-            &prepared.mesh,
+            &operating_point.analysis().mesh,
             AnalysisKind::PNoise,
         )?;
         let reltol = prepared.mesh_tolerance.0;
@@ -1251,66 +1250,54 @@ impl Engine {
                     .map(|period| Some(NoisePeriod::Held(period)))
             };
         let probes = probe_frequencies(offsets);
-        // The noise on the bisected mesh, until two meshes agree; with the
-        // first offset's total there.
-        let certified = |timed: bool| -> Result<Option<(NoisePeriod, Value)>, SimulationError> {
-            let mut coarse_mesh = boundary::bisect(&mesh, start.time);
-            let Some(coarse) = period_on(&coarse_mesh, timed)? else {
-                return Ok(None);
-            };
-            let mut coarse_totals = totals(&coarse, &probes)?;
-            let mut refinements = 1;
-            let mut convergence = MeshConvergence::default();
-            loop {
-                refinements += 1;
-                let fine_mesh = boundary::bisect(&coarse_mesh, start.time);
-                let Some(fine) = period_on(&fine_mesh, timed)? else {
-                    return Ok(None);
-                };
-                let fine_totals = totals(&fine, &probes)?;
-                let mut worst = (0.0, probes[0]);
-                for ((&offset, a), b) in probes.iter().zip(&coarse_totals).zip(&fine_totals) {
-                    let (a, b) = (a.sqrt(), b.sqrt());
-                    let value = (a - b).abs() / (reltol * b).max(Value::MIN_POSITIVE);
-                    if value > worst.0 {
-                        worst = (value, offset);
-                    }
-                }
-                let failure = match convergence.judge(worst.0) {
-                    MeshVerdict::Converged { .. } => return Ok(Some((fine, fine_totals[0]))),
-                    MeshVerdict::Refine { needed } => {
-                        if orbit.mesh_resolves(refinements + needed.unwrap_or(1)) {
-                            None
-                        } else {
-                            Some(MeshFailure::TooFine)
+        // The noise on the orbit's mesh halved until two agree.
+        let highest = offsets.iter().copied().fold(0.0, Value::max)
+            + Value::from(sidebands.input.abs().max(sidebands.output.abs())) * fundamental_freq;
+        let certified = |timed: bool| {
+            orbit.settle(
+                (start.time, &mesh),
+                (highest, reltol),
+                |mesh| {
+                    let Some(period) = period_on(mesh, timed)? else {
+                        return Ok(None);
+                    };
+                    let totals = totals(&period, &probes)?;
+                    Ok(Some((period, totals)))
+                },
+                |coarse: &Vec<Value>, fine| {
+                    let mut worst = (0.0, probes[0]);
+                    for ((&offset, a), b) in probes.iter().zip(coarse).zip(fine) {
+                        let (a, b) = (a.sqrt(), b.sqrt());
+                        let value = (a - b).abs() / (reltol * b).max(Value::MIN_POSITIVE);
+                        if value > worst.0 {
+                            worst = (value, offset);
                         }
                     }
-                    MeshVerdict::Stalled { .. } => Some(MeshFailure::Stalled),
-                };
-                if let Some(failure) = failure {
-                    return Err(refusal(
+                    worst
+                },
+                |unsettled| {
+                    refusal(
                         SMALL_SIGNAL_MESH_UNCERTIFIED,
                         format!(
                             "PNOISE's answer did not settle: with every time step halved {}, the \
                              noise at an offset of {} still changed by {} times its tolerance, \
                              {}. {}, then run the PSS and this PNOISE again.",
-                            halvings(refinements),
-                            hertz(worst.1),
-                            three_figures(worst.0),
-                            failure.why(),
-                            failure.remedy()
+                            halvings(unsettled.refinements),
+                            hertz(unsettled.worst),
+                            three_figures(unsettled.deviation),
+                            unsettled.failure.why(),
+                            unsettled.failure.remedy()
                         ),
                         None,
-                    ));
-                }
-                coarse_totals = fine_totals;
-                coarse_mesh = fine_mesh;
-            }
+                    )
+                },
+            )
         };
-        let (fine, first_total) = match certified(orbit.admits_variational(&start))? {
+        let (fine, fine_totals) = match certified(orbit.admits_variational(&start))? {
             Some(fine) => fine,
             None => certified(false)?.expect("the theta steps form on every mesh"),
         };
+        let first_total = fine_totals[0];
         // Theta steps hold every switch to its instant: noise that moves one
         // is refused there. The first probe is the first offset.
         if let NoisePeriod::Held(held) = &fine {

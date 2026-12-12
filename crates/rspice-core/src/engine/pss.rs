@@ -174,8 +174,9 @@ const PSS_KRYLOV_REL_TOL: Value = 1e-9;
 // Each chord step must cut the residual tenfold.
 const PSS_CHORD_CONTRACTION: Value = 0.1;
 // Affine period maps keep one Jacobian per mesh, and re-sampled delay bases
-// take fixed-point chord steps.
-const PSS_OPERATING_POINT_IDENTITY_VERSION: u32 = 108;
+// take fixed-point chord steps. A switching orbit's mesh follows its own
+// truncation error and is retained with it.
+const PSS_OPERATING_POINT_IDENTITY_VERSION: u32 = 109;
 
 fn pss_identity_field(hasher: &mut blake3::Hasher, name: &str, bytes: &[u8]) {
     hasher.update(&(name.len() as u64).to_le_bytes());
@@ -331,7 +332,7 @@ fn pss_retained_state_identity(
     shooting_state: &[Value],
 ) -> String {
     let mut hasher = blake3::Hasher::new();
-    hasher.update(b"rspice-pss-retained-state-v1\0");
+    hasher.update(b"rspice-pss-retained-state-v2\0");
     pss_identity_field(
         &mut hasher,
         "pss_config_identity",
@@ -457,6 +458,18 @@ fn pss_retained_state_identity(
                 &value.to_bits().to_le_bytes(),
             );
         }
+    }
+    pss_identity_field(
+        &mut hasher,
+        "analysis.mesh.count",
+        &(analysis.mesh.len() as u64).to_le_bytes(),
+    );
+    for (index, value) in analysis.mesh.iter().enumerate() {
+        pss_identity_field(
+            &mut hasher,
+            &format!("analysis.mesh[{index}]"),
+            &value.to_bits().to_le_bytes(),
+        );
     }
     pss_identity_field(
         &mut hasher,
@@ -923,6 +936,12 @@ pub struct PssAnalysisResult {
     pub period: Value,
     /// Monodromy matrix (state transition over one period)
     pub monodromy: Vec<Vec<Value>>,
+    /// The time mesh an event-shot orbit was certified on and its monodromy
+    /// formed on: where each interval ends, in seconds from the instant the
+    /// shooting state belongs to. The steps a switch's change cuts are not on
+    /// it. Empty for an orbit native shooting solved.
+    #[cfg_attr(feature = "veriloga", serde(default))]
+    pub mesh: Vec<Value>,
     /// Floquet multipliers (for stability analysis)
     pub floquet_multipliers: Vec<num_complex::Complex64>,
     /// Whether the shared PSS stability verdict is [`PssStabilityVerdict::Stable`](crate::analysis::PssStabilityVerdict::Stable).
@@ -1575,6 +1594,18 @@ impl PssOperatingPoint {
         if shooting_state.iter().any(|value| !value.is_finite()) {
             return Err(SimulationError::Circuit(
                 "retained PSS operating point has an invalid reactive state".to_owned(),
+            ));
+        }
+        if analysis
+            .mesh
+            .iter()
+            .try_fold(0.0, |previous, &point| (point > previous).then_some(point))
+            .is_none_or(|end| {
+                !analysis.mesh.is_empty() && (end / analysis.period - 1.0).abs() > 1.0e-6
+            })
+        {
+            return Err(SimulationError::Circuit(
+                "retained PSS operating point has an invalid time mesh".to_owned(),
             ));
         }
         if analysis.monodromy.len() != shooting_state.len()
@@ -2903,6 +2934,7 @@ impl Engine {
                 final_residual: shooting_state.residual_norm(),
                 period: detected_period,
                 monodromy,
+                mesh: Vec::new(),
                 floquet_multipliers,
                 is_stable,
             },
@@ -6339,6 +6371,7 @@ mod tests {
                 final_residual: 1.0e-10,
                 period: 1.0,
                 monodromy: Vec::new(),
+                mesh: Vec::new(),
                 floquet_multipliers: Vec::new(),
                 is_stable: true,
             },

@@ -36,7 +36,9 @@ pub struct AnalysisExecutionEnvironment {
 ///     values bound every sweep, schedule and grid.
 /// 51: a Monte Carlo or optimization request carries no configured study
 ///     base, custom statistics or Monte Carlo checkpoint.
-pub const WORKER_REQUEST_TRANSPORT_PROTOCOL: u8 = 51;
+/// 52: a periodic operating point an analysis runs on carries the time mesh
+///     its orbit was certified on.
+pub const WORKER_REQUEST_TRANSPORT_PROTOCOL: u8 = 52;
 
 /// Browser response protocol revisions.
 /// 18: transient-source convergence evidence survives result transport.
@@ -68,4 +70,5 @@ pub const WORKER_REQUEST_TRANSPORT_PROTOCOL: u8 = 51;
 /// 39: every response names the code that ran its request (`backends`).
 /// 40: a failure of the store a run writes its results to is its own error
 ///     (`ResultStorage`), not a circuit error.
-pub const WORKER_RESPONSE_TRANSPORT_PROTOCOL: u8 = 40;
+/// 41: a PSS result carries the time mesh its orbit was certified on.
+pub const WORKER_RESPONSE_TRANSPORT_PROTOCOL: u8 = 41;

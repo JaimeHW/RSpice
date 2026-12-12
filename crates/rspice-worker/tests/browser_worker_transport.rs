@@ -15,8 +15,8 @@ extern "C" {
 /// The request revision this worker accepts and the response revision it
 /// answers with. The worker-contract tests in `rspice-simulation` pin both to
 /// the Rust transport constants, so a protocol bump fails natively first.
-const REQUEST_PROTOCOL: u8 = 51;
-const RESPONSE_PROTOCOL: u8 = 40;
+const REQUEST_PROTOCOL: u8 = 52;
+const RESPONSE_PROTOCOL: u8 = 41;
 
 /// One analysis request as the browser host transfers it: the shipping
 /// default execution resource policy, no dependencies and no buffers.

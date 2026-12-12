@@ -52,12 +52,60 @@ const SIGNATURE_CUT_STREAK: usize = 4;
 /// correction forms a fresh Jacobian; a faster one keeps it.
 const JACOBIAN_REUSE_CONTRACTION: Value = 0.1;
 
+/// The formula a step was integrated with.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum StepOrder {
+    /// Backward Euler, which leaves every restart of the integration.
+    One,
+    /// A second-order formula, whose step of length `h` misses a state by
+    /// `error_constant·h³·x‴`.
+    Two { error_constant: Value },
+}
+
+impl StepOrder {
+    fn of(step: &AcceptedStep) -> Self {
+        let coefficients = &step.coefficients;
+        if coefficients.coeff_i_n != 0.0 {
+            // The trapezoid.
+            Self::Two {
+                error_constant: 1.0 / 12.0,
+            }
+        } else if coefficients.coeff_v_n_minus_1 != 0.0 {
+            // Gear's, on equal steps.
+            Self::Two {
+                error_constant: 2.0 / 9.0,
+            }
+        } else {
+            Self::One
+        }
+    }
+
+    /// The order the local truncation error falls at.
+    pub(super) fn error_order(self) -> Value {
+        match self {
+            Self::One => 2.0,
+            Self::Two { .. } => 3.0,
+        }
+    }
+}
+
+/// One accepted point of a traversal.
+#[derive(Clone, Debug)]
+pub(super) struct Accepted {
+    pub(super) time: Value,
+    /// The formula of the step into it; the starting point has none.
+    pub(super) order: Option<StepOrder>,
+    /// The orbit's states there, in [`Orbit::states`] order.
+    pub(super) state: Vec<Value>,
+}
+
 /// What one period from an image produced.
 #[derive(Clone, Debug)]
 pub(super) struct Traversal {
     pub(super) end: CapturedTransientState,
     pub(super) z_end: Vec<Value>,
     pub(super) result: TransientResult,
+    pub(super) accepted: Vec<Accepted>,
     pub(super) events: Vec<ObservedEvent>,
     /// The cross detectors' expression values at every accepted point.
     pub(super) crossings: Vec<(Value, Vec<Value>)>,
@@ -80,11 +128,32 @@ pub(super) struct Solved {
     pub(super) residual: Value,
 }
 
+/// Why the inner iteration ended without a periodic orbit.
+pub(super) enum SolveFailure {
+    /// No correction from `z` is one the map follows: on this mesh the map's
+    /// derivative there is not the way it moves.
+    Stuck {
+        z: Vec<Value>,
+        refusal: SimulationError,
+    },
+    /// Anything a finer mesh would not change.
+    Refused(SimulationError),
+}
+
+impl From<SimulationError> for SolveFailure {
+    fn from(refusal: SimulationError) -> Self {
+        Self::Refused(refusal)
+    }
+}
+
 /// Everything a traversal needs that does not change between them.
 pub(super) struct Orbit<'a> {
     pub(super) engine: &'a Engine,
     pub(super) netlist: &'a Netlist,
     pub(super) basis: &'a ShootingBasis,
+    /// The MNA unknowns that hold the orbit's state: every node a capacitor
+    /// or a device charge reaches and every inductor's current.
+    pub(super) states: &'a [usize],
     pub(super) config: &'a PssConfig,
     pub(super) max_step: Value,
     pub(super) guard: Value,
@@ -221,18 +290,33 @@ impl Orbit<'_> {
         let probes = std::cell::RefCell::new(Vec::with_capacity(mesh.len() + 8));
         let peaks: std::cell::RefCell<Vec<Value>> =
             std::cell::RefCell::new(vec![0.0; start.solution.len()]);
-        let observer = |time: Value,
-                        circuit: &CircuitData,
-                        solution: &[Value],
-                        _step: Option<AcceptedStep>| {
-            probes
-                .borrow_mut()
-                .push(super::basis::probe(time, circuit)?);
-            for (peak, value) in peaks.borrow_mut().iter_mut().zip(solution) {
-                *peak = peak.max(value.abs());
-            }
-            Ok(())
-        };
+        let accepted: std::cell::RefCell<Vec<Accepted>> =
+            std::cell::RefCell::new(Vec::with_capacity(mesh.len() + 8));
+        let observer =
+            |time: Value, circuit: &CircuitData, solution: &[Value], step: Option<AcceptedStep>| {
+                let state = self.states.iter().map(|&row| solution[row]).collect();
+                let order = step
+                    .as_ref()
+                    .filter(|step| step.step > 0.0)
+                    .map(StepOrder::of);
+                probes
+                    .borrow_mut()
+                    .push(super::basis::probe(time, circuit)?);
+                let mut accepted = accepted.borrow_mut();
+                // An instant accepted twice keeps its later state and the step
+                // that reached it.
+                match accepted.last_mut() {
+                    Some(last) if time <= last.time => {
+                        last.state = state;
+                        last.order = order.or(last.order);
+                    }
+                    _ => accepted.push(Accepted { time, order, state }),
+                }
+                for (peak, value) in peaks.borrow_mut().iter_mut().zip(solution) {
+                    *peak = peak.max(value.abs());
+                }
+                Ok(())
+            };
         let observer: &AcceptedPointObserver<'_> = &observer;
         let (result, end) = self.engine.run_tran_segment_from_image(
             self.netlist,
@@ -258,6 +342,7 @@ impl Orbit<'_> {
             end,
             z_end,
             result,
+            accepted: accepted.into_inner(),
             events,
             crossings,
             peaks: peaks.into_inner(),
@@ -423,16 +508,17 @@ impl Orbit<'_> {
         Ok(None)
     }
 
-    /// The inner iteration from `image` with its discrete state held. `reuse`
-    /// is a Jacobian to start from, and whether it is exact.
+    /// The inner iteration from the period `traversal` took from `z` over
+    /// `mesh`, with the discrete state of `image` held. `reuse` is a Jacobian
+    /// to start from, and whether it is exact.
     pub(super) fn solve(
         &self,
         image: &CapturedTransientState,
+        (z, traversal): (Vec<Value>, Traversal),
         mesh: &[Value],
         reuse: Option<(Vec<Vec<Value>>, bool)>,
-    ) -> Result<Solved, SimulationError> {
-        let mut z = self.basis.read(image)?;
-        let mut traversal = self.traverse(image, &z, mesh)?;
+    ) -> Result<Solved, SolveFailure> {
+        let (mut z, mut traversal) = (z, traversal);
         let mut phi = reuse;
         // Whether `phi` was formed at `z`.
         let mut fresh = false;
@@ -492,7 +578,8 @@ impl Orbit<'_> {
                      stabilization time (tstab) so that the search starts nearer the steady \
                      state.",
                     self.config.max_iterations
-                )));
+                ))
+                .into());
             }
             let wanted = signature(&traversal.events);
             let full = scaled_rms(&delta, &tolerances);
@@ -554,8 +641,9 @@ impl Orbit<'_> {
                 Some((trial, candidate, contraction)) => {
                     cut_streak = if changed.is_some() { cut_streak + 1 } else { 0 };
                     if cut_streak >= SIGNATURE_CUT_STREAK {
-                        return Err(self
-                            .refuse_unstable(&traversal, changed.as_deref().unwrap_or_default()));
+                        let refusal = self
+                            .refuse_unstable(&traversal, changed.as_deref().unwrap_or_default());
+                        return Err(SolveFailure::Stuck { z, refusal });
                     }
                     if contraction > JACOBIAN_REUSE_CONTRACTION {
                         phi = None;
@@ -580,7 +668,7 @@ impl Orbit<'_> {
                 }
                 None if kept => {
                     let (at, _) = worst(&residual, &tolerances);
-                    return Err(SimulationError::Circuit(format!(
+                    let refusal = SimulationError::Circuit(format!(
                         "PSS cannot find the periodic steady state: no correction of the state \
                          the period starts from brings its end nearer to its start, and {} still \
                          ends the period {} times its tolerance away from where it started. \
@@ -589,12 +677,13 @@ impl Orbit<'_> {
                          instead.",
                         super::plain_name(self.basis.name(at)),
                         super::three_figures(scaled)
-                    )));
+                    ));
+                    return Err(SolveFailure::Stuck { z, refusal });
                 }
                 None => {
-                    return Err(
-                        self.refuse_unstable(&traversal, changed.as_deref().unwrap_or_default())
-                    );
+                    let refusal =
+                        self.refuse_unstable(&traversal, changed.as_deref().unwrap_or_default());
+                    return Err(SolveFailure::Stuck { z, refusal });
                 }
             }
         }

@@ -25,14 +25,15 @@
 //!
 //! A failed check refuses the orbit by name; it is never returned.
 
-use super::Refusal;
+use super::basis::CoordinateUnit;
 use super::boundary::ObservedEvent;
-use super::newton::{FD_STEP, Orbit, Traversal};
+use super::newton::{Accepted, FD_STEP, Orbit, Traversal};
 use super::pac::Linearizer;
+use super::{MeshFailure, Refusal};
 use crate::Value;
 use crate::analysis::pss::RefinementTolerance;
-use crate::engine::SimulationError;
 use crate::engine::transient::state_capture::CapturedTransientState;
+use crate::engine::{Engine, SimulationError};
 
 /// How far the linearization may miss the map along a seeded direction.
 const DIRECTION_AGREEMENT: Value = 1.0e-4;
@@ -43,6 +44,10 @@ const EXPRESSION_TOLERANCE: Value = 1.0e-6;
 /// the waveform, a consistent integration's error falls at least in
 /// proportion to its step, though short of that it may fall slower.
 const MIN_MESH_ORDER: Value = 1.0;
+/// The greatest order it assumes, the trapezoid's and Gear's. A deviation
+/// that fell faster fell from a mesh that did not resolve the waveform, and
+/// says nothing of how the next one falls.
+const MAX_MESH_ORDER: Value = 2.0;
 
 /// The deviation between two orbits, in units of the transient tolerances,
 /// and where the worst of it is.
@@ -56,8 +61,9 @@ pub(super) struct MeshDeviation {
 /// `D_k` between each mesh's answer and its bisection's, in tolerances, the
 /// observed order `p = log2(D_(k-1)/D_k)` and the error it extrapolates to
 /// the finer mesh, `D_k/(2^p - 1)`, decide whether to bisect again. An order
-/// below the first is taken as the first: a deviation near tolerance, where
-/// the traversals' own errors weigh, falls irregularly.
+/// below the first is taken as the first, a deviation near tolerance, where
+/// the traversals' own errors weigh, falling irregularly, and one above the
+/// second as the second.
 #[derive(Debug, Default)]
 pub(super) struct MeshConvergence {
     previous: Option<Value>,
@@ -89,7 +95,7 @@ impl MeshConvergence {
         if order.is_nan() || order <= 0.0 {
             return MeshVerdict::Stalled { order };
         }
-        let order = order.max(MIN_MESH_ORDER);
+        let order = order.clamp(MIN_MESH_ORDER, MAX_MESH_ORDER);
         let error = deviation / (order.exp2() - 1.0);
         if error <= 1.0 {
             return MeshVerdict::Converged { error };
@@ -100,7 +106,149 @@ impl MeshConvergence {
     }
 }
 
+/// Which MNA unknowns hold a circuit's state: the rows its charges and fluxes
+/// reach at `image` (`C` is not zero there), every node a capacitor or a
+/// device charge touches and every inductor's current.
+pub(super) fn reactive_rows(
+    engine: &Engine,
+    image: &CapturedTransientState,
+) -> Result<Vec<usize>, SimulationError> {
+    let structure = engine.build_matrix(&image.circuit)?;
+    let operator = Linearizer::new(&image.circuit, &structure, None).operator(
+        image.time,
+        &image.circuit,
+        &image.solution,
+        1.0,
+        false,
+    )?;
+    let mut rows: Vec<usize> = structure
+        .stored_positions()
+        .zip(&operator.c)
+        .filter(|(_, charge)| **charge != 0.0)
+        .map(|((row, _), _)| row)
+        .collect();
+    rows.sort_unstable();
+    rows.dedup();
+    Ok(rows)
+}
+
+/// The stretch of an orbit, straight between its accepted points, within a
+/// distance in time of an instant.
+struct Window<'a> {
+    inside: &'a [Accepted],
+    /// Where the stretch starts and ends: the points either side of each
+    /// end, and how far along from the first it is.
+    ends: [(&'a Accepted, &'a Accepted, Value); 2],
+}
+
+impl<'a> Window<'a> {
+    fn around(accepted: &'a [Accepted], time: Value, distance: Value) -> Self {
+        let (from, to) = (time - distance, time + distance);
+        let first = accepted.partition_point(|point| point.time < from);
+        let last = accepted.partition_point(|point| point.time <= to);
+        let end = |next: usize, at: Value| {
+            let next = next.min(accepted.len() - 1);
+            let (a, b) = (&accepted[next.saturating_sub(1)], &accepted[next]);
+            let along = if b.time > a.time {
+                ((at - a.time) / (b.time - a.time)).clamp(0.0, 1.0)
+            } else {
+                1.0
+            };
+            (a, b, along)
+        };
+        Self {
+            inside: &accepted[first..last],
+            ends: [end(first, from), end(last, to)],
+        }
+    }
+
+    /// The least and the greatest value `state` takes over the stretch.
+    fn range(&self, state: usize) -> (Value, Value) {
+        let ends = self
+            .ends
+            .iter()
+            .map(|(a, b, along)| a.state[state] + along * (b.state[state] - a.state[state]));
+        self.inside
+            .iter()
+            .map(|point| point.state[state])
+            .chain(ends)
+            .fold(
+                (Value::INFINITY, Value::NEG_INFINITY),
+                |(least, greatest), value| (least.min(value), greatest.max(value)),
+            )
+    }
+}
+
+/// A small-signal answer that did not settle as the orbit's mesh was halved.
+pub(super) struct Unsettled<W> {
+    /// How many times every step was halved.
+    pub(super) refinements: usize,
+    /// How far the latest two answers are apart, in tolerances, and where.
+    pub(super) deviation: Value,
+    pub(super) worst: W,
+    pub(super) failure: MeshFailure,
+}
+
 impl Orbit<'_> {
+    /// `solve`'s small-signal answer on the orbit's `mesh` from `t0`, every
+    /// step halved until two answers agree: the one rule PAC, PNOISE and the
+    /// loop gain certify by, which is the orbit's own
+    /// ([`MeshConvergence`]). `None` as soon as `solve` gives none.
+    ///
+    /// The mesh resolves the orbit, which says nothing of the small signal
+    /// carried on it. Every step is held under the ceiling `highest`, the
+    /// greatest frequency the answer is read at, sets, as Spectre's
+    /// `maxacfreq` does: a trapezoidal step of length `h` misses a wave of
+    /// angular frequency `Ω` by `(Ωh)²/12` of it, held to `reltol`.
+    /// `compare` gives how far apart two answers are, in tolerances, and
+    /// where.
+    pub(super) fn settle<P, A, W>(
+        &self,
+        (t0, mesh): (Value, &[Value]),
+        (highest, reltol): (Value, Value),
+        solve: impl Fn(&[Value]) -> Result<Option<(P, A)>, SimulationError>,
+        compare: impl Fn(&A, &A) -> (Value, W),
+        refusal: impl Fn(Unsettled<W>) -> SimulationError,
+    ) -> Result<Option<(P, A)>, SimulationError> {
+        let ceiling = (12.0 * reltol).sqrt() / (std::f64::consts::TAU * highest);
+        let mut mesh = super::mesh::under_ceiling(mesh, t0, ceiling, self.guard);
+        let Some((_, mut coarse)) = solve(&mesh)? else {
+            return Ok(None);
+        };
+        let mut convergence = MeshConvergence::default();
+        let mut refinements = 0;
+        loop {
+            refinements += 1;
+            mesh = super::mesh::halved(&mesh, t0);
+            let Some((period, fine)) = solve(&mesh)? else {
+                return Ok(None);
+            };
+            let (deviation, worst) = compare(&coarse, &fine);
+            log::debug!(
+                "small signal on the event orbit: {} steps, {deviation} tolerances from half as \
+                 many",
+                mesh.len()
+            );
+            let failure = match convergence.judge(deviation) {
+                MeshVerdict::Converged { .. } => return Ok(Some((period, fine))),
+                MeshVerdict::Refine { needed }
+                    if self.mesh_resolves(refinements + needed.unwrap_or(1)) =>
+                {
+                    coarse = fine;
+                    continue;
+                }
+                MeshVerdict::Refine { .. } => MeshFailure::TooFine,
+                MeshVerdict::Stalled { .. } => MeshFailure::Stalled,
+            };
+            return Err(refusal(Unsettled {
+                refinements,
+                deviation,
+                worst,
+                failure,
+            }));
+        }
+    }
+
     /// Whether a mesh bisected `bisections` times from the nominal one still
     /// steps by at least the guard, the instant two events are told apart
     /// by.
@@ -109,42 +257,39 @@ impl Orbit<'_> {
         self.max_step * (-Value::from(halvings)).exp2() >= self.guard
     }
 
-    /// Which MNA unknowns hold the orbit's state: the rows the circuit's
-    /// charges and fluxes reach at `image` (`C` is not zero there), every
-    /// node a capacitor or a device charge touches and every inductor's
-    /// current.
-    pub(super) fn reactive_rows(
-        &self,
-        image: &CapturedTransientState,
-    ) -> Result<Vec<bool>, SimulationError> {
-        let structure = self.engine.build_matrix(&image.circuit)?;
-        let operator = Linearizer::new(&image.circuit, &structure, None).operator(
-            image.time,
-            &image.circuit,
-            &image.solution,
-            1.0,
-            false,
-        )?;
-        let mut reactive = vec![false; image.solution.len()];
-        for ((row, _), &charge) in structure.stored_positions().zip(&operator.c) {
-            if charge != 0.0
-                && let Some(state) = reactive.get_mut(row)
-            {
-                *state = true;
-            }
-        }
-        Ok(reactive)
+    /// The tolerance of every orbit state ([`Orbit::states`]), given each
+    /// one's largest magnitude: the run's relative tolerance of it, with the
+    /// absolute one of a voltage or of a current.
+    fn state_tolerances<'a>(
+        &'a self,
+        peaks: impl Iterator<Item = Value> + 'a,
+    ) -> impl Iterator<Item = RefinementTolerance> + 'a {
+        let (reltol, vntol, abstol) = self.mesh_tolerance;
+        self.states.iter().zip(peaks).map(move |(&row, peak)| {
+            let floor = match self.basis.unit(row) {
+                CoordinateUnit::Ampere => abstol,
+                _ => vntol,
+            };
+            RefinementTolerance::from_peak(peak, reltol, floor)
+        })
+    }
+
+    /// The tolerance of every orbit state over `traversal`.
+    pub(super) fn traversal_tolerances(&self, traversal: &Traversal) -> Vec<RefinementTolerance> {
+        self.state_tolerances(self.states.iter().map(|&row| traversal.peaks[row]))
+            .collect()
     }
 
     /// Compare an orbit with its refinement: its state at every point of the
     /// coarser mesh, and its events by time.
-    pub(super) fn mesh_deviation(
-        &self,
-        coarse: &Traversal,
-        fine: &Traversal,
-        reactive: &[bool],
-    ) -> MeshDeviation {
-        let (reltol, vntol, abstol) = self.mesh_tolerance;
+    ///
+    /// The guard is the least time the orbit tells apart, so a state is met
+    /// where the finer orbit takes its value within the guard of the point: a
+    /// closing switch moves a node it loads lightly in picoseconds, in which
+    /// two meshes are never at the same place. Next to an event the two
+    /// orbits put at two instants, they are met within the distance between
+    /// those, which is judged once, as the event's.
+    pub(super) fn mesh_deviation(&self, coarse: &Traversal, fine: &Traversal) -> MeshDeviation {
         let mut worst = MeshDeviation {
             deviation: 0.0,
             worst: String::new(),
@@ -155,64 +300,52 @@ impl Orbit<'_> {
                 worst.worst = what();
             }
         };
-        let nodes = coarse.result.voltages.len();
-        let branch = |traversal: &Traversal, name: &str| {
-            traversal
-                .result
-                .branch_names
-                .iter()
-                .position(|candidate| candidate.eq_ignore_ascii_case(name))
-        };
-        let mut states: Vec<(&str, &[Value], &[Value], RefinementTolerance)> = Vec::new();
-        for (index, _) in reactive.iter().enumerate().filter(|(_, state)| **state) {
-            let name = self.basis.name(index);
-            let pair = if index < nodes {
-                coarse
-                    .result
-                    .voltages
-                    .get(index)
-                    .zip(fine.result.voltages.get(index))
-                    .map(|(a, b)| (a, b, vntol))
-            } else {
-                name.strip_prefix("I(")
-                    .and_then(|rest| rest.strip_suffix(')'))
-                    .and_then(|current| {
-                        let (a, b) = (branch(coarse, current)?, branch(fine, current)?);
-                        Some((
-                            &coarse.result.branch_currents[a],
-                            &fine.result.branch_currents[b],
-                            abstol,
-                        ))
-                    })
-            };
-            if let Some((a, b, floor)) = pair {
-                states.push((
-                    name,
-                    a.as_slice(),
-                    b.as_slice(),
-                    RefinementTolerance::of(a, b, reltol, floor),
-                ));
-            }
-        }
-        for (coarse_index, &time) in coarse.result.time.iter().enumerate() {
-            let Ok(fine_index) = fine
-                .result
-                .time
-                .binary_search_by(|probe| probe.total_cmp(&time))
-            else {
+        let tolerances: Vec<RefinementTolerance> = self
+            .state_tolerances(
+                self.states
+                    .iter()
+                    .map(|&row| coarse.peaks[row].max(fine.peaks[row])),
+            )
+            .collect();
+        let moved: Vec<Value> = coarse
+            .events
+            .iter()
+            .zip(&fine.events)
+            .map(|(a, b)| (a.time - b.time).abs())
+            .collect();
+        for point in &coarse.accepted {
+            if fine
+                .accepted
+                .binary_search_by(|probe| probe.time.total_cmp(&point.time))
+                .is_err()
+            {
                 continue;
-            };
-            for (name, a, b, tolerance) in &states {
-                let (Some(&a), Some(&b)) = (a.get(coarse_index), b.get(fine_index)) else {
-                    continue;
-                };
-                note(tolerance.deviation(a, b), &|| {
-                    format!("{} at {}", super::plain_name(name), super::instant(time))
+            }
+            let next = coarse
+                .events
+                .partition_point(|event| event.time <= point.time);
+            let window = [
+                next.checked_sub(1).or(moved.len().checked_sub(1)),
+                Some(next),
+            ]
+            .into_iter()
+            .filter_map(|event| moved.get(event?))
+            .fold(self.guard, |window, &moved| window.max(moved));
+            let near = Window::around(&fine.accepted, point.time, window);
+            for (state, tolerance) in tolerances.iter().enumerate() {
+                let a = point.state[state];
+                let (least, greatest) = near.range(state);
+                note(tolerance.deviation(a, a.clamp(least, greatest)), &|| {
+                    format!(
+                        "{} at {}",
+                        super::plain_name(self.basis.name(self.states[state])),
+                        super::instant(point.time)
+                    )
                 });
             }
         }
         let period = traversal_period(coarse);
-        let time_tolerance = (reltol * period).max(self.guard);
+        let time_tolerance = (self.mesh_tolerance.0 * period).max(self.guard);
         for (a, b) in coarse.events.iter().zip(&fine.events) {
             note((a.time - b.time).abs() / time_tolerance, &|| {
                 format!(

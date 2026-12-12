@@ -14,21 +14,20 @@
 //! return-ratio formula ([`crate::engine::stb::loop_gain`]) and its margins.
 //!
 //! - **The mesh.** The loop gain at the sweep's endpoints and middle is read
-//!   on the orbit's mesh bisected once, then again, until two meshes agree
+//!   on the orbit's mesh and with every step halved, until two meshes agree
 //!   within the run's RELTOL of the loop gain or its absolute voltage
-//!   tolerance per volt injected. Bisection goes on by Richardson's rule,
+//!   tolerance per volt injected. Halving goes on by Richardson's rule,
 //!   the one PSS and event PAC certify by. Every frequency is then read on
 //!   the finer mesh.
 //! - **DC** is read on its own, as `.STB` reads it: a failure there leaves
 //!   every swept point valid.
 
-use super::certify::{MeshConvergence, MeshVerdict};
 use super::forced::ForcedPeriod;
 use super::pac::{
     Reading, SMALL_SIGNAL_MESH_UNCERTIFIED, probe_frequencies, reproduce_boundary,
     small_signal_refusal,
 };
-use super::{EVENT_CARRIER, MeshFailure, boundary, hertz};
+use super::{EVENT_CARRIER, hertz};
 use crate::abort_signal::AbortSignal;
 use crate::analysis::stb::StbConfig;
 use crate::engine::progress::StudyProgress;
@@ -120,7 +119,7 @@ impl Engine {
             &orbit,
             &prepared.image,
             z,
-            &prepared.mesh,
+            &operating_point.analysis().mesh,
             AnalysisKind::Stb,
         )?;
         if !orbit.admits_variational(&start) {
@@ -159,68 +158,60 @@ impl Engine {
                 })
         };
 
-        // The loop gain on the bisected mesh, until two meshes agree.
+        // The loop gain on the orbit's mesh halved until two agree.
         progress.report(0.3)?;
         let certifying = progress.stage(0.3, 0.6);
         let reltol = self.voltage_reltol();
         let abstol = prepared.mesh_tolerance.1;
         let probes = probe_frequencies(&frequencies);
-        let mut coarse_mesh = boundary::bisect(&mesh, start.time);
-        let mut coarse_gains =
-            system.loop_gains(&period_on(&coarse_mesh)?, &probes, &certifying)?;
-        let mut refinements = 1;
-        let mut convergence = MeshConvergence::default();
-        let fine = loop {
-            refinements += 1;
-            let fine_mesh = boundary::bisect(&coarse_mesh, start.time);
-            let fine = period_on(&fine_mesh)?;
-            let fine_gains = system.loop_gains(&fine, &probes, &certifying)?;
-            let worst = coarse_gains
-                .iter()
-                .zip(&fine_gains)
-                .zip(&probes)
-                .map(|((coarse, fine), &frequency)| {
-                    let tolerance = (reltol * fine.norm()).max(abstol);
-                    ((coarse - fine).norm() / tolerance, frequency)
-                })
-                .fold((0.0, 0.0), |worst, (value, frequency)| {
-                    if value > worst.0 {
-                        (value, frequency)
-                    } else {
-                        worst
-                    }
-                });
-            let failure = match convergence.judge(worst.0) {
-                MeshVerdict::Converged { .. } => break fine,
-                MeshVerdict::Refine { needed } => {
-                    if orbit.mesh_resolves(refinements + needed.unwrap_or(1)) {
-                        None
-                    } else {
-                        Some(MeshFailure::TooFine)
-                    }
-                }
-                MeshVerdict::Stalled { .. } => Some(MeshFailure::Stalled),
-            };
-            if let Some(failure) = failure {
-                return Err(small_signal_refusal(
-                    AnalysisKind::Stb,
-                    SMALL_SIGNAL_MESH_UNCERTIFIED,
-                    format!(
-                        "The loop gain did not settle: with every time step halved {}, it \
-                         still changed by {} times its tolerance at {}, {}. {}, then run the \
-                         PSS and the loop-gain analysis again.",
-                        super::halvings(refinements),
-                        super::three_figures(worst.0),
-                        hertz(worst.1),
-                        failure.why(),
-                        failure.remedy()
-                    ),
-                    None,
-                ));
-            }
-            coarse_gains = fine_gains;
-            coarse_mesh = fine_mesh;
-        };
+        let highest = frequencies
+            .iter()
+            .fold(0.0, |most: Value, frequency| most.max(frequency.abs()));
+        let (fine, _) = orbit
+            .settle(
+                (start.time, &mesh),
+                (highest, reltol),
+                |mesh| {
+                    let period = period_on(mesh)?;
+                    let gains = system.loop_gains(&period, &probes, &certifying)?;
+                    Ok(Some((period, gains)))
+                },
+                |coarse: &Vec<Complex64>, fine| {
+                    coarse
+                        .iter()
+                        .zip(fine)
+                        .zip(&probes)
+                        .map(|((coarse, fine), &frequency)| {
+                            let tolerance = (reltol * fine.norm()).max(abstol);
+                            ((coarse - fine).norm() / tolerance, frequency)
+                        })
+                        .fold((0.0, 0.0), |worst, (value, frequency)| {
+                            if value > worst.0 {
+                                (value, frequency)
+                            } else {
+                                worst
+                            }
+                        })
+                },
+                |unsettled| {
+                    small_signal_refusal(
+                        AnalysisKind::Stb,
+                        SMALL_SIGNAL_MESH_UNCERTIFIED,
+                        format!(
+                            "The loop gain did not settle: with every time step halved {}, it \
+                             still changed by {} times its tolerance at {}, {}. {}, then run the \
+                             PSS and the loop-gain analysis again.",
+                            super::halvings(unsettled.refinements),
+                            super::three_figures(unsettled.deviation),
+                            hertz(unsettled.worst),
+                            unsettled.failure.why(),
+                            unsettled.failure.remedy()
+                        ),
+                        None,
+                    )
+                },
+            )?
+            .expect("a period that does not form is refused");
 
         progress.report(0.6)?;
         let sweep = progress.stage(0.6, 0.95);

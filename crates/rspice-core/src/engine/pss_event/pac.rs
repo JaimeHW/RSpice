@@ -36,19 +36,18 @@
 //! - **Scope.** An orbit with runtime Verilog-A, or a small-signal stamp that
 //!   is not linear in frequency, is refused by name.
 //! - **Certification.** The sweep's endpoints and its largest response are
-//!   recomputed on the bisected mesh and must agree within the analysis's
-//!   relative tolerance and the run's voltage tolerance; bisection goes on
+//!   recomputed on the halved mesh and must agree within the analysis's
+//!   relative tolerance and the run's voltage tolerance; halving goes on
 //!   by the orbit's own Richardson rule ([`super::certify::MeshConvergence`]).
 
 use std::cell::RefCell;
 
 use super::basis::CoordinateUnit;
-use super::certify::{MeshConvergence, MeshVerdict};
 use super::forced::ForcedPeriod;
 use super::monodromy::Monodromy;
 use super::newton::Orbit;
 use super::pnoise::{NoiseCatalog, PointNoise};
-use super::{DISCRETE_ITERATIONS, EVENT_CARRIER, MeshFailure, boundary, hertz};
+use super::{DISCRETE_ITERATIONS, EVENT_CARRIER, boundary, hertz};
 use crate::abort_signal::AbortSignal;
 use crate::analysis::pac::{PacConfig, PacResult};
 use crate::engine::ac::SmallSignalAnalysisKind;
@@ -304,7 +303,7 @@ impl Engine {
             &orbit,
             &prepared.image,
             z,
-            &prepared.mesh,
+            &operating_point.analysis().mesh,
             AnalysisKind::Pac,
         )?;
         let reltol = config.reltol;
@@ -336,65 +335,55 @@ impl Engine {
                     .linear_period(&start, z, mesh, &structure, &excitation, None)
                     .map(|period| Some(SmallSignalPeriod::Held(period)))
             };
-        // The response on the bisected mesh, until two meshes agree.
-        let certified = |timed: bool| -> Result<Option<SmallSignalPeriod>, SimulationError> {
-            let mut coarse_mesh = boundary::bisect(&mesh, start.time);
-            let Some(coarse) = period_on(&coarse_mesh, timed)? else {
-                return Ok(None);
-            };
-            let mut coarse_spectra = coarse.read(&excitation, &probes, fundamental, abort)?;
-            let mut refinements = 1;
-            let mut convergence = MeshConvergence::default();
-            loop {
-                refinements += 1;
-                let fine_mesh = boundary::bisect(&coarse_mesh, start.time);
-                let Some(fine) = period_on(&fine_mesh, timed)? else {
-                    return Ok(None);
-                };
-                let fine_spectra = fine.read(&excitation, &probes, fundamental, abort)?;
-                let worst = coarse_spectra
-                    .iter()
-                    .zip(&fine_spectra)
-                    .map(|(a, b)| deviation(a, b, num_nodes, reltol, abstol))
-                    .fold((0.0, 0), |worst, (value, node)| {
-                        if value > worst.0 {
-                            (value, node)
-                        } else {
-                            worst
-                        }
-                    });
-                let failure = match convergence.judge(worst.0) {
-                    MeshVerdict::Converged { .. } => return Ok(Some(fine)),
-                    MeshVerdict::Refine { needed } => {
-                        if orbit.mesh_resolves(refinements + needed.unwrap_or(1)) {
-                            None
-                        } else {
-                            Some(MeshFailure::TooFine)
-                        }
-                    }
-                    MeshVerdict::Stalled { .. } => Some(MeshFailure::Stalled),
-                };
-                if let Some(failure) = failure {
-                    let node = node_names.get(worst.1).map_or("?", String::as_str);
-                    return Err(refusal(
+        // The response on the orbit's mesh halved until two agree.
+        let highest = frequencies
+            .iter()
+            .fold(0.0, |most: Value, frequency| most.max(frequency.abs()))
+            + Value::from(config.sideband_min.abs().max(config.sideband_max.abs()))
+                * config.fundamental_freq;
+        let certified = |timed: bool| {
+            orbit.settle(
+                (start.time, &mesh),
+                (highest, reltol),
+                |mesh| {
+                    let Some(period) = period_on(mesh, timed)? else {
+                        return Ok(None);
+                    };
+                    let spectra = period.read(&excitation, &probes, fundamental, abort)?;
+                    Ok(Some((period, spectra)))
+                },
+                |coarse: &Vec<Vec<Vec<Complex64>>>, fine| {
+                    coarse
+                        .iter()
+                        .zip(fine)
+                        .map(|(a, b)| deviation(a, b, num_nodes, reltol, abstol))
+                        .fold((0.0, 0), |worst, (value, node)| {
+                            if value > worst.0 {
+                                (value, node)
+                            } else {
+                                worst
+                            }
+                        })
+                },
+                |unsettled| {
+                    let node = node_names.get(unsettled.worst).map_or("?", String::as_str);
+                    refusal(
                         SMALL_SIGNAL_MESH_UNCERTIFIED,
                         format!(
                             "PAC's answer did not settle: with every time step halved {}, the \
                              response at {} still changed by {} times its tolerance, {}. {}, then \
                              run the PSS and this PAC again.",
-                            super::halvings(refinements),
+                            super::halvings(unsettled.refinements),
                             super::plain_name(&format!("V({node})")),
-                            super::three_figures(worst.0),
-                            failure.why(),
-                            failure.remedy()
+                            super::three_figures(unsettled.deviation),
+                            unsettled.failure.why(),
+                            unsettled.failure.remedy()
                         ),
-                    ));
-                }
-                coarse_spectra = fine_spectra;
-                coarse_mesh = fine_mesh;
-            }
+                    )
+                },
+            )
         };
-        let fine = match certified(orbit.admits_variational(&start))? {
+        let (fine, _) = match certified(orbit.admits_variational(&start))? {
             Some(fine) => fine,
             None => certified(false)?.expect("the theta steps form on every mesh"),
         };
@@ -611,7 +600,7 @@ pub(super) fn output_selection(
     Ok(Some((output, reference)))
 }
 
-/// The sweep's endpoints and its geometric middle, where the bisected mesh
+/// The sweep's endpoints and its geometric middle, where the halved mesh
 /// is compared.
 pub(super) fn probe_frequencies(frequencies: &[Value]) -> Vec<Value> {
     let mut probes = vec![frequencies[0]];
@@ -646,9 +635,10 @@ fn deviation(
     worst
 }
 
-/// The boundary image with the retained coordinates written in, and its
-/// mesh, after checking that one period from it closes; the discrete state is
-/// carried a period on while it does not come back.
+/// The boundary image with the retained coordinates written in, and the
+/// retained `mesh`, given from the boundary, at its time, after checking that
+/// one period from it closes; the discrete state is carried a period on while
+/// it does not come back.
 pub(super) fn reproduce_boundary(
     orbit: &Orbit<'_>,
     image: &CapturedTransientState,
@@ -658,7 +648,7 @@ pub(super) fn reproduce_boundary(
 ) -> Result<(CapturedTransientState, Vec<Value>), SimulationError> {
     let name = analysis_name(analysis);
     let mut image = image.clone();
-    let mut mesh = mesh.to_vec();
+    let mut mesh = boundary::shifted(mesh, image.time);
     let period = orbit.config.period();
     let (reltol, abstol, _) = orbit.mesh_tolerance;
     for _ in 0..=DISCRETE_ITERATIONS {
