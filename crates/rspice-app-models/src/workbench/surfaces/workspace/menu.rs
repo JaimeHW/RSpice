@@ -43,6 +43,7 @@ pub const PART_MENU: &[MenuEntry] = &[
     row(ModelsCommand::FindPart),
     row(ModelsCommand::ModelNew),
     row(ModelsCommand::AddModelFile),
+    row(ModelsCommand::AddModelFolder),
 ];
 
 /// What a model file's row offers: the file first, then bringing more in.
@@ -54,6 +55,7 @@ pub const FILE_MENU: &[MenuEntry] = &[
     MenuEntry::Separator,
     row(ModelsCommand::ModelNew),
     row(ModelsCommand::AddModelFile),
+    row(ModelsCommand::AddModelFolder),
 ];
 
 /// What a menu's rows read, answered from the feature's context lent with

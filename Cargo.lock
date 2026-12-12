@@ -5352,13 +5352,11 @@ dependencies = [
  "rspice-ui-kit",
  "rspice-vocabulary",
  "serde",
- "serde-wasm-bindgen",
  "serde_json",
  "sha2 0.10.9",
  "thiserror 2.0.21",
  "uuid",
  "wasm-bindgen",
- "wasm-bindgen-futures",
  "web-sys",
 ]
 

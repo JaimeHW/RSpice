@@ -6,6 +6,12 @@
 //! the Design canvas all start the same reading. The sheet opens at once and
 //! says how many files are read while the reader works; Cancel stops it.
 //!
+//! A browser knows no file by its path: its picker, and a drop on its page,
+//! hand over the files themselves, and the project always keeps a copy of
+//! them. A picked file another one includes comes with that one. A file whose
+//! include was not handed over says which one, and Add model folder… hands
+//! over a whole folder, whose model files the engineer ticks first.
+//!
 //! Once read, the files are listed on top, each with what it holds and how
 //! the project keeps it, and the selected file's contents below, a band for
 //! each kind: its sections, models and subcircuits as lists of names, the
@@ -22,25 +28,31 @@ use egui::{Context, Ui};
 
 use crate::diagnostics::{LogSeverity, LogSource};
 use crate::state::model_library::file_reading::{
-    ModelFileContents, ModelFileRead, ModelFileReading,
+    HandedModelFiles, ModelFileContents, ModelFileRead, ModelFileReading,
 };
+use crate::state::model_library::{ModelLibrary, ModelSourceAuthority};
 use crate::state::workspace::{DeclaredModule, ImportClosure, ImportedInclude};
 use crate::ui::panels::{elide_path_front, elide_text};
 use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
 use crate::ui::widgets::table::{Cell, Column, DataTable, TableState, TextRun, Tone};
 use crate::ui::widgets::{
-    DIALOG_BODY_INSET, Dialog, DialogChoice, DialogHintTone, DialogSize, DialogTransactionTone,
-    PROBLEM_MARK_ADVANCE, PROBLEM_MARK_SIDE, Problem, SegmentedWidth, SettingGrid, band_header,
-    paint_problem_mark, segmented, select, setting_value,
+    CheckState, DIALOG_BODY_INSET, Dialog, DialogChoice, DialogHintTone, DialogSize,
+    DialogTransactionTone, PROBLEM_MARK_ADVANCE, PROBLEM_MARK_SIDE, Problem, SegmentedWidth,
+    SettingGrid, band_header, paint_problem_mark, segmented, select, setting_value,
 };
 use crate::workbench::app_state::Model;
 use crate::workbench::app_state::design_history::publish_model_library_candidate;
 use crate::workbench::framework::feature::Cx;
+use crate::workbench::framework::requests::{ImportVerilogAFiles, VerilogAFileToImport};
 use crate::workbench::models::ModelsFeature;
+#[cfg(target_arch = "wasm32")]
+use rspice_app_services::workbench::browser::model_files::ModelFilePick;
 
 /// The tallest the list of files grows before it scrolls: ten files.
 const FILE_LIST_HEIGHT: f32 = 10.0 * 28.0;
+/// The tallest the list of a folder's model files grows before it scrolls.
+const FOLDER_LIST_HEIGHT: f32 = 16.0 * 28.0;
 /// The tallest a Verilog-A file's list of includes grows before it scrolls.
 const INCLUDE_LIST_HEIGHT: f32 = 8.0 * 28.0;
 /// The grid's labels: its label column is as wide as the widest.
@@ -54,16 +66,19 @@ const NOTE_GAP: f32 = 6.0;
 /// How far a file a read file reads stands in from it.
 const INCLUDE_INDENT: f32 = 16.0;
 
-/// The files a model file is written under, for the picker: SPICE and
+/// The extensions a model file is written under, for the picker: SPICE and
 /// Spectre model sources, and Verilog-A. The picker offers every file too.
+const MODEL_FILE_EXTENSIONS: &[&str] = &[
+    "lib", "sub", "mod", "model", "inc", "scs", "ngspice", "sp", "spi", "spice", "cir", "ckt",
+    "txt", "va", "vams",
+];
+
+/// The files the picker offers.
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) const MODEL_FILE: crate::io::file_exchange::FileKind =
     crate::io::file_exchange::FileKind {
         label: "Model file",
-        extensions: &[
-            "lib", "sub", "mod", "model", "inc", "scs", "ngspice", "sp", "spi", "spice", "cir",
-            "ckt", "txt", "va", "vams",
-        ],
+        extensions: MODEL_FILE_EXTENSIONS,
         subject: "The model file",
         fallback_name: "model file",
     };
@@ -72,10 +87,15 @@ pub(super) const MODEL_FILE: crate::io::file_exchange::FileKind =
 /// the files it read, until the sheet is closed.
 #[derive(Debug, Clone, Default)]
 pub struct ModelFilesState {
-    /// Add model file… was taken in a browser: its file picker opens at the
-    /// next dialog step, which has the context it reads through.
+    /// The browser's picker, until it hands the files over, and the project
+    /// they were asked for.
     #[cfg(target_arch = "wasm32")]
-    pub(super) pick_requested: bool,
+    picking: Option<(crate::product::ProjectId, ModelFilePick)>,
+    /// A folder's files, until the engineer has ticked the ones to add.
+    choosing: Option<FolderChoice>,
+    /// The files handed over that the sheet lists: one dropped after them
+    /// joins them.
+    handed: Option<HandedModelFiles>,
     reading: Option<ModelFileReading>,
     read: Option<Vec<ModelFileRead>>,
     /// For each file read, whether the project keeps a copy of it.
@@ -88,10 +108,23 @@ pub struct ModelFilesState {
 }
 
 impl ModelFilesState {
-    /// Whether the sheet is up: files are being read, or wait to be added.
+    /// Whether model files are on their way in: the engineer ticks those of
+    /// a folder to add, or the sheet is up.
     #[must_use]
     pub const fn is_open(&self) -> bool {
+        self.choosing.is_some() || self.has_sheet()
+    }
+
+    /// Whether the sheet is up: files are being read, or wait to be added.
+    const fn has_sheet(&self) -> bool {
         self.reading.is_some() || self.read.is_some()
+    }
+
+    /// Whether the sheet lists files picked or dropped one by one, which one
+    /// dropped now joins.
+    #[must_use]
+    pub fn takes_dropped_files(&self) -> bool {
+        self.has_sheet() && self.handed.is_some()
     }
 
     /// Whether the files are read and the sheet lists them.
@@ -99,6 +132,15 @@ impl ModelFilesState {
     pub const fn is_read(&self) -> bool {
         self.read.is_some()
     }
+}
+
+/// The files of a folder, and which of its model files are ticked to add.
+#[derive(Debug, Clone)]
+struct FolderChoice {
+    folder: HandedModelFiles,
+    files: Vec<String>,
+    ticked: Vec<bool>,
+    table: TableState,
 }
 
 /// One cell a Verilog-A file's module is made into: the module, the cell it
@@ -115,18 +157,23 @@ type CellPlan<'a> = dyn Fn(&str, &str, &[DeclaredModule]) -> Vec<PlannedCell> + 
 
 impl ModelsFeature {
     /// Add model file…: ask for model files, as many as the engineer picks,
-    /// and read them for the sheet. A browser reads them through its own
-    /// file picker, at the next dialog step.
+    /// and read them for the sheet. A browser hands them over once its own
+    /// file picker closes.
     pub(in crate::workbench) fn add_model_files(cx: &mut Cx<'_, ModelsFeature>) {
         #[cfg(target_arch = "wasm32")]
-        {
-            cx.state.model_files.pick_requested = true;
-        }
+        Self::pick_in_browser(cx, || ModelFilePick::files(MODEL_FILE_EXTENSIONS));
         #[cfg(not(target_arch = "wasm32"))]
         {
             let paths = crate::io::file_exchange::pick_source_paths(MODEL_FILE);
             Self::read_model_files(cx, paths);
         }
+    }
+
+    /// Add model folder…, which a browser offers: its picker hands over every
+    /// file of a folder.
+    #[cfg(target_arch = "wasm32")]
+    pub(in crate::workbench) fn add_model_folder(cx: &mut Cx<'_, ModelsFeature>) {
+        Self::pick_in_browser(cx, ModelFilePick::folder);
     }
 
     /// Read `paths` for the sheet, off the interface thread: picked, or
@@ -136,13 +183,7 @@ impl ModelsFeature {
         if paths.is_empty() {
             return;
         }
-        if cx.state.model_files.is_open() || cx.state.models_view.model_import_in_progress {
-            cx.wb.prompt(super::pdk_workflow::MODEL_OPERATION_RUNNING);
-            return;
-        }
-        if cx.model.safe_mode.project_read_only() {
-            cx.wb
-                .prompt("Model files cannot be added while the project is open read-only.");
+        if Self::cannot_add(cx) {
             return;
         }
         let (paths, missing): (Vec<_>, Vec<_>) = paths.into_iter().partition(|path| path.is_file());
@@ -158,12 +199,133 @@ impl ModelsFeature {
         if paths.is_empty() {
             return;
         }
-        match ModelFileReading::start(paths, cx.model.model_library_manager.clone(), || {}) {
+        cx.state.model_files.handed = None;
+        let reading = ModelFileReading::start(paths, cx.model.model_library_manager.clone(), || {});
+        Self::list_once_read(cx, reading);
+    }
+
+    /// Read the files handed over for the sheet, as a browser's picker and a
+    /// drop that names no path hand them over. One dropped while the sheet
+    /// lists others so joins them, so an include left out can follow. Of a
+    /// folder's model files the engineer ticks the ones to add, unless it
+    /// holds one alone.
+    pub fn add_handed_files(cx: &mut Cx<'_, ModelsFeature>, handed: HandedModelFiles) {
+        if handed.is_folder() {
+            if !Self::cannot_add(cx) {
+                Self::add_folder(cx, handed);
+            }
+            return;
+        }
+        let state = &mut cx.state.model_files;
+        let held = if state.takes_dropped_files() {
+            state.handed.take()
+        } else {
+            None
+        };
+        let handed = match held {
+            Some(held) => {
+                state.read = None;
+                if let Some(reading) = state.reading.take() {
+                    reading.cancel();
+                }
+                held.with(handed)
+            }
+            None if Self::cannot_add(cx) => return,
+            None => handed,
+        };
+        cx.state.model_files.handed = Some(handed.clone());
+        Self::read_handed(cx, handed);
+    }
+
+    fn add_folder(cx: &mut Cx<'_, ModelsFeature>, folder: HandedModelFiles) {
+        let files = folder.model_files();
+        match files.as_slice() {
+            [] => cx.model.report_failure(
+                "Model files not added",
+                "The folder holds no model file. A model file's name ends in .lib, .mod, .sub, \
+                 .inc, .spice, .ngspice, .scs, .va or another extension SPICE models are written \
+                 under.",
+            ),
+            [_] => {
+                cx.state.model_files.handed = None;
+                Self::read_handed(cx, folder.reading(files));
+            }
+            _ => {
+                cx.state.model_files.choosing = Some(FolderChoice {
+                    folder,
+                    ticked: vec![false; files.len()],
+                    files,
+                    table: TableState::default(),
+                });
+            }
+        }
+    }
+
+    fn read_handed(cx: &mut Cx<'_, ModelsFeature>, handed: HandedModelFiles) {
+        let reading =
+            ModelFileReading::start_handed(handed, cx.model.model_library_manager.clone(), || {});
+        Self::list_once_read(cx, reading);
+    }
+
+    /// Whether model files cannot be added now, saying why on the status
+    /// bar.
+    fn cannot_add(cx: &mut Cx<'_, ModelsFeature>) -> bool {
+        let refusal = if cx.state.reading_model_files() {
+            super::pdk_workflow::MODEL_OPERATION_RUNNING
+        } else if cx.model.safe_mode.project_read_only() {
+            "Model files cannot be added while the project is open read-only."
+        } else {
+            return false;
+        };
+        cx.wb.prompt(refusal);
+        true
+    }
+
+    /// Open the sheet on what `reading` reads.
+    fn list_once_read(cx: &mut Cx<'_, ModelsFeature>, reading: Result<ModelFileReading, String>) {
+        match reading {
             Ok(reading) => {
                 cx.state.model_files.reading = Some(reading);
                 cx.state.model_files.files = TableState::default();
                 cx.state.model_files.includes = TableState::default();
             }
+            Err(error) => cx
+                .model
+                .report_failure("Model files not read", sentence(&error)),
+        }
+    }
+
+    /// Open a browser's picker, which answers once the engineer has chosen.
+    #[cfg(target_arch = "wasm32")]
+    fn pick_in_browser(cx: &mut Cx<'_, ModelsFeature>, pick: impl FnOnce() -> ModelFilePick) {
+        if !Self::cannot_add(cx) {
+            let project = cx.model.workspace.content.project.id();
+            cx.state.model_files.picking = Some((project, pick()));
+        }
+    }
+
+    /// Take what the browser's picker handed over, once it has.
+    #[cfg(target_arch = "wasm32")]
+    fn take_picked_in_browser(cx: &mut Cx<'_, ModelsFeature>) {
+        let Some((project, picked)) = cx
+            .state
+            .model_files
+            .picking
+            .as_ref()
+            .and_then(|(project, pick)| Some((*project, pick.take()?)))
+        else {
+            return;
+        };
+        cx.state.model_files.picking = None;
+        match picked {
+            Ok(None) => {}
+            Ok(Some(_)) if project != cx.model.workspace.content.project.id() => {
+                cx.model.report_failure(
+                    "Model files not added",
+                    "The project changed while the files were chosen. Choose them again.",
+                );
+            }
+            Ok(Some(handed)) => Self::add_handed_files(cx, handed),
             Err(error) => cx.model.report_failure("Model files not read", error),
         }
     }
@@ -175,11 +337,9 @@ impl ModelsFeature {
         ctx: &Context,
     ) {
         #[cfg(target_arch = "wasm32")]
-        if std::mem::take(&mut cx.state.model_files.pick_requested) {
-            Self::start_model_source_import(cx, ctx);
-        }
+        Self::take_picked_in_browser(cx);
         // A frame without the sheet sorts no library.
-        if !cx.state.model_files.is_open() {
+        if !cx.state.model_files.has_sheet() {
             return;
         }
         let writable = writable_libraries(cx.model);
@@ -193,9 +353,10 @@ impl ModelsFeature {
                 state.copied = read
                     .iter()
                     .map(|file| {
-                        file.outcome
-                            .as_ref()
-                            .is_ok_and(|read| read.contents.copied_by_default())
+                        file.outcome.as_ref().is_ok_and(|read| {
+                            read.contents.copied_by_default()
+                                || !read.library.as_ref().is_some_and(can_link)
+                        })
                     })
                     .collect();
                 let library = cell_library(cx.model, &writable);
@@ -205,7 +366,7 @@ impl ModelsFeature {
                 state.read = Some(read);
             }
         }
-        if !state.is_open() {
+        if !state.has_sheet() {
             return;
         }
         let progress = state.reading.as_ref().map(ModelFileReading::progress);
@@ -266,9 +427,81 @@ impl ModelsFeature {
                     reading.cancel();
                 }
                 state.read = None;
+                state.handed = None;
             }
             DialogChoice::Secondary | DialogChoice::None => {}
         }
+    }
+
+    /// Which of a folder's model files to add, while the engineer is asked.
+    pub(in crate::workbench) fn show_folder_choice(cx: &mut Cx<'_, ModelsFeature>, ctx: &Context) {
+        let Some(choice) = &mut cx.state.model_files.choosing else {
+            return;
+        };
+        let ticked = choice.ticked.iter().filter(|on| **on).count();
+        let pressed = Dialog::new("Add model folder", "Read")
+            .description("Tick the model files to add. The files they include come with them.")
+            .size(DialogSize::Transaction)
+            .flush_body()
+            .overlay_scrollbar()
+            .primary_enabled(ticked > 0)
+            .ghost("Cancel")
+            .show(ctx, |ui| folder_body(ui, choice, ticked));
+        match pressed {
+            DialogChoice::Primary => {
+                if let Some(choice) = cx.state.model_files.choosing.take() {
+                    let chosen = choice
+                        .files
+                        .into_iter()
+                        .zip(choice.ticked)
+                        .filter_map(|(file, ticked)| ticked.then_some(file))
+                        .collect();
+                    cx.state.model_files.handed = None;
+                    Self::read_handed(cx, choice.folder.reading(chosen));
+                }
+            }
+            DialogChoice::Ghost | DialogChoice::Cancelled => {
+                cx.state.model_files.choosing = None;
+            }
+            DialogChoice::Secondary | DialogChoice::None => {}
+        }
+    }
+}
+
+/// The model files of a folder, each with its tick and the folder it is in.
+fn folder_body(ui: &mut Ui, choice: &mut FolderChoice, ticked: usize) {
+    ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+    band_header(ui, "Model files", Some(&choice.files.len().to_string()));
+    let columns = [
+        Column::name("File", 260.0)
+            .checks(CheckState::of(ticked, choice.files.len()))
+            .unsortable(),
+        Column::reading("Folder", 260.0).unsortable(),
+    ];
+    let FolderChoice {
+        files,
+        ticked,
+        table,
+        ..
+    } = choice;
+    let response = DataTable::new("models.model-files.folder", &columns, files.len())
+        .state(table)
+        .standard_rows()
+        .max_height(FOLDER_LIST_HEIGHT)
+        .show(ui, |index| {
+            let (folder, name) = files[index].rsplit_once('/').unwrap_or(("", &files[index]));
+            vec![
+                Cell::text(name.to_owned()).check(ticked[index]),
+                Cell::runs(vec![TextRun::Muted(folder.to_owned())]),
+            ]
+        });
+    if let Some((index, on)) = response.checked
+        && let Some(tick) = ticked.get_mut(index)
+    {
+        *tick = on;
+    }
+    if let Some((_, on)) = response.checked_all {
+        ticked.fill(on);
     }
 }
 
@@ -298,18 +531,30 @@ fn cell_library(model: &Model, writable: &[String]) -> String {
     .unwrap_or_default()
 }
 
+/// Whether the project can link `library`'s file where it is: a file handed
+/// over by its bytes is kept as a copy, which is all there is of it.
+fn can_link(library: &ModelLibrary) -> bool {
+    library.source_authority == ModelSourceAuthority::External
+}
+
 /// Why `file` is not added, when it is not.
 fn refusal(file: &ModelFileRead, writable: &[String]) -> Option<String> {
     let read = match &file.outcome {
         Ok(read) => read,
         Err(error) => return Some(sentence(&format!("It was not read: {error}"))),
     };
-    let closure = read.contents.veriloga.as_ref()?;
+    let closure = read.veriloga.as_ref()?;
     if let Some(missing) = closure.missing().next() {
-        return Some(format!(
-            "{} is not beside it, so it cannot be read.",
-            missing.path
-        ));
+        return Some(if read.handed_sources.is_empty() {
+            format!("{} is not beside it, so it cannot be read.", missing.path)
+        } else {
+            format!(
+                "It includes {}, which is not among the files chosen. Choose the files \
+                 together, or add the folder that holds them with Add model folder\u{2026} in \
+                 the File menu.",
+                missing.path
+            )
+        });
     }
     if let Err(reason) = &closure.modules {
         return Some(sentence(&format!("It cannot be read: {reason}")));
@@ -347,7 +592,7 @@ fn holds(file: &ModelFileRead) -> Vec<TextRun> {
         return vec![TextRun::Muted("Not read".to_owned())];
     };
     let contents = &read.contents;
-    let missing = contents
+    let missing = read
         .veriloga
         .as_ref()
         .map_or(0, |closure| closure.missing().count());
@@ -447,9 +692,16 @@ fn sheet_body(ui: &mut Ui, state: &mut ModelFilesState, writable: &[String], pla
     let file = &read[selected];
     band_header(ui, &file_name(&file.path), None);
     let grid = SettingGrid::new(ui, &GRID_LABELS, GRID_LABEL_LEAST);
-    grid.row(ui, "Location", None, |ui| location(ui, &file.path));
-    let contents = match &file.outcome {
-        Ok(read) => &read.contents,
+    // A file handed over by its name alone says no place.
+    if file
+        .path
+        .parent()
+        .is_some_and(|folder| !folder.as_os_str().is_empty())
+    {
+        grid.row(ui, "Location", None, |ui| location(ui, &file.path));
+    }
+    let read_file = match &file.outcome {
+        Ok(read) => read,
         Err(_) => {
             if let Some(refused) = &refusals[selected] {
                 problem_rows(ui, &[(None, None, refused.clone())]);
@@ -457,19 +709,15 @@ fn sheet_body(ui: &mut Ui, state: &mut ModelFilesState, writable: &[String], pla
             return;
         }
     };
-    match (
-        &contents.veriloga,
-        file.outcome
-            .as_ref()
-            .ok()
-            .and_then(|read| read.library.as_ref()),
-    ) {
+    match (&read_file.veriloga, &read_file.library) {
         (Some(closure), _) => {
             veriloga_rows(ui, &grid, state, selected, file, closure, writable, plan);
             veriloga_sections(ui, state, closure, refusals[selected].as_deref());
         }
-        (None, Some(_)) => {
-            if let Some(copy) = state.copied.get_mut(selected) {
+        (None, Some(library)) => {
+            if can_link(library)
+                && let Some(copy) = state.copied.get_mut(selected)
+            {
                 let mut choice = usize::from(!*copy);
                 grid.row(
                     ui,
@@ -496,7 +744,7 @@ fn sheet_body(ui: &mut Ui, state: &mut ModelFilesState, writable: &[String], pla
                     },
                 );
             }
-            model_sections(ui, contents);
+            model_sections(ui, &read_file.contents);
         }
         (None, None) => {}
     }
@@ -917,6 +1165,7 @@ fn add_read_files(cx: &mut Cx<'_, ModelsFeature>) {
     let Some(read) = cx.state.model_files.read.take() else {
         return;
     };
+    cx.state.model_files.handed = None;
     let copied = std::mem::take(&mut cx.state.model_files.copied);
     let libraries = std::mem::take(&mut cx.state.model_files.libraries);
     let writable = writable_libraries(cx.model);
@@ -937,16 +1186,18 @@ fn add_read_files(cx: &mut Cx<'_, ModelsFeature>) {
             continue;
         };
         let Some(library) = read.library else {
-            let cells = libraries.get(index).cloned().unwrap_or_default();
-            veriloga.push((file.path, cells));
+            veriloga.push(VerilogAFileToImport {
+                path: file.path,
+                library: libraries.get(index).cloned().unwrap_or_default(),
+                handed_sources: read.handed_sources,
+            });
             continue;
         };
         let library_name = library.name.clone();
+        let copy = copied.get(index).copied().unwrap_or(false) && can_link(&library);
         let mut candidate = cx.model.model_library_manager.clone();
         candidate.add_library(library);
-        if copied.get(index).copied().unwrap_or(false)
-            && let Err(error) = candidate.copy_library_into_project(&library_name)
-        {
+        if copy && let Err(error) = candidate.copy_library_into_project(&library_name) {
             cx.model.record(
                 LogSeverity::Warning,
                 LogSource::Studio,
@@ -978,9 +1229,7 @@ fn add_read_files(cx: &mut Cx<'_, ModelsFeature>) {
         }
     }
     if !veriloga.is_empty() {
-        cx.wb
-            .outbox
-            .push(crate::workbench::framework::requests::ImportVerilogAFiles { files: veriloga });
+        cx.wb.outbox.push(ImportVerilogAFiles { files: veriloga });
     }
     if !added.is_empty() {
         let receipt = format!("Added {}.", added.join(", "));

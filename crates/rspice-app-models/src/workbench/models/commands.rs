@@ -19,6 +19,9 @@ use crate::workbench::framework::command_registry::{CommandFlags, CommandOwner, 
 pub enum ModelsCommand {
     /// Read model files the engineer picks and add them to the project.
     AddModelFile,
+    /// Read every file of a folder the engineer picks and add the model
+    /// files ticked in it: a browser reaches no file beside a picked one.
+    AddModelFolder,
     /// Show the parts and put the keyboard in their filter.
     FindPart,
     /// Go to the schematic with the part in hand on the pointer.
@@ -97,8 +100,9 @@ const ADD_MODEL_FILE: &[ShortcutBinding] = &[everywhere(ShortcutChord::new(
 
 impl ModelsCommand {
     /// Every command of the feature.
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 14] = [
         Self::AddModelFile,
+        Self::AddModelFolder,
         Self::FindPart,
         Self::PlacePart,
         Self::ReplaceModel,
@@ -117,6 +121,7 @@ impl ModelsCommand {
     pub const fn key(self) -> CommandKey {
         match self {
             Self::AddModelFile => ids::ADD_MODEL_FILE,
+            Self::AddModelFolder => ids::ADD_MODEL_FOLDER,
             Self::FindPart => CommandKey::new("find-part"),
             Self::PlacePart => CommandKey::new("place-model-part"),
             Self::ReplaceModel => CommandKey::new("replace-model"),
@@ -148,6 +153,7 @@ impl ModelsCommand {
         let writes = open.with(CommandFlags::BLOCKED_BY_PROJECT_OPERATION, true);
         let (label, flags, bindings) = match self {
             Self::AddModelFile => ("Add model file…", writes, ADD_MODEL_FILE),
+            Self::AddModelFolder => ("Add model folder…", writes, NONE),
             Self::FindPart => ("Find part…", open, FIND_PART),
             Self::PlacePart => ("Place part", writes, PLACE_PART),
             Self::ReplaceModel => ("Replace model with…", writes, NONE),

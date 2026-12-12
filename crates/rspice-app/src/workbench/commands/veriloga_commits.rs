@@ -15,6 +15,7 @@ use rspice_app_code::workbench::app::dialogs::library::{new_veriloga_device, ver
 use rspice_app_state::diagnostics::{LogSeverity, LogSource};
 use rspice_app_state::state::CellViewRef;
 use rspice_app_state::workbench::workspace::Workspace;
+use rspice_app_workbench::workbench::framework::requests::VerilogAFileToImport;
 
 impl RSpiceApp {
     /// Create the import form's cells and open the first in Design.
@@ -34,15 +35,14 @@ impl RSpiceApp {
     /// Make the cells of each Verilog-A file Add model files brought in, in
     /// the library its sheet chose. The Models page stays in front, and the
     /// status line says what was made.
-    pub(crate) fn import_veriloga_files(&mut self, files: Vec<(std::path::PathBuf, String)>) {
+    pub(crate) fn import_veriloga_files(&mut self, files: Vec<VerilogAFileToImport>) {
         let state = &mut self.state;
         let mut made = Vec::new();
-        for (path, library) in files {
+        for file in files {
             match veriloga_import::import_veriloga_file(
                 &mut state.model,
                 &mut state.code.source_editing.veriloga,
-                &path,
-                &library,
+                &file,
             ) {
                 Ok(imported) => {
                     state.record(
@@ -53,8 +53,8 @@ impl RSpiceApp {
                     made.push(imported.record);
                 }
                 Err(error) => {
-                    let name = path.file_name().map_or_else(
-                        || path.display().to_string(),
+                    let name = file.path.file_name().map_or_else(
+                        || file.path.display().to_string(),
                         |name| name.to_string_lossy().into_owned(),
                     );
                     state.record(

@@ -1570,6 +1570,7 @@ const PUBLIC_MODULES: &[(&str, &[(&str, &str)])] = &[
             ("lib.rs", "io"),
             ("lib.rs", "lifecycle"),
             ("lib.rs", "live_protocol"),
+            ("lib.rs", "model_files"),
             ("lib.rs", "platform"),
             ("lib.rs", "project_checkpoint"),
             ("lib.rs", "project_lifecycle"),

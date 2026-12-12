@@ -396,7 +396,13 @@ pub enum PaletteEntry {
 /// Other words a reader types for `key`'s command, which no label shows: a
 /// foundry's model files are its PDK.
 fn also_called(key: CommandKey) -> &'static str {
-    if key == ids::MODELS_WORKSPACE || key == ids::ADD_MODEL_FILE {
+    if [
+        ids::MODELS_WORKSPACE,
+        ids::ADD_MODEL_FILE,
+        ids::ADD_MODEL_FOLDER,
+    ]
+    .contains(&key)
+    {
         "PDK foundry library"
     } else {
         ""

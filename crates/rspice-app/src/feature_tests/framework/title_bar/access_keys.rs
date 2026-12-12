@@ -13,13 +13,15 @@ use rspice_app_workbench::workbench::chrome::title_bar::application_menus::{
 /// Rows that go without an access key, each because its menu has no letter
 /// left to give it (see the menu's own note): a command's row by its id, a
 /// submenu's by its label.
-const KEYLESS_ROWS: [&str; 16] = [
+const KEYLESS_ROWS: [&str; 17] = [
     "new-deck",
     "save-all",
     "save-project-copy",
     "pack-project-with-results",
     "save-deck-as",
     "project-properties",
+    // Every letter of its label is taken on the File menu.
+    "add-model-folder",
     "live-session",
     "deselect-all",
     "Select",

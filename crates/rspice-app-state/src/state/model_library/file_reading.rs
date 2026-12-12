@@ -6,196 +6,27 @@
 //! each read. The library folders are read by a worker of their own, file by
 //! file through [`read_model_file`]. A file is read by the engine's include
 //! reader, so what it lists is what a run reads.
+//!
+//! A file is read where it is on this computer, or from its bytes where no
+//! path is known: a browser's picker, and a drop on its page, hand over the
+//! files themselves. Those are read by the browser's worker, and the project
+//! always keeps a copy of them.
 
-use std::collections::{BTreeMap, BTreeSet};
+#[cfg(target_arch = "wasm32")]
+mod browser;
+
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use rspice_core::library::LibParseResult;
+use rspice_model_library::file_contents::is_veriloga;
+pub use rspice_model_library::file_contents::{ModelFileContents, SkippedDefinition};
+use rspice_simulation::model_import::{FileNaming, HandedFiles, read_handed_model_file};
 
-use super::{ModelLibrary, ModelLibraryManager, ModelType};
+use super::{ModelLibrary, ModelLibraryManager};
 use crate::state::MAX_PROJECT_CODE_SOURCE_BYTES;
 use crate::state::workspace::{ImportClosure, resolve_veriloga_import};
-
-/// One definition a file holds that a run passes over, and why.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SkippedDefinition {
-    /// The `.model` or `.subckt`, when the file names it.
-    pub name: Option<String>,
-    pub file: Option<PathBuf>,
-    pub line: Option<usize>,
-    pub reason: String,
-}
-
-/// What one model file holds, as a run reads it.
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct ModelFileContents {
-    /// Each model with its type, once, in the order the file first defines
-    /// it, in any section.
-    pub models: Vec<(String, ModelType)>,
-    /// Each subcircuit, once, in the order the file first defines it.
-    pub subcircuits: Vec<String>,
-    /// The sections a `.lib` card can choose, as the file spells them.
-    pub sections: Vec<String>,
-    /// The Verilog-A modules of the file, or of the files it names with
-    /// `.hdl`.
-    pub veriloga_modules: Vec<String>,
-    /// Definitions a run passes over. An encrypted one is named as such and
-    /// never read.
-    pub skipped: Vec<SkippedDefinition>,
-    /// Every other file it reads, depth first from the file itself, each
-    /// with its depth below the file: its include tree.
-    pub includes: Vec<(usize, PathBuf)>,
-    /// A Verilog-A file's includes, each found beside it, supplied by the
-    /// compiler or missing, and the top modules it declares: what its cells
-    /// are made from.
-    pub veriloga: Option<ImportClosure>,
-}
-
-impl ModelFileContents {
-    /// Whether the project copies the file rather than linking it, unless
-    /// the engineer says otherwise: a file with no sections and no includes
-    /// of other files travels with the project; a process library stays
-    /// where its other files are.
-    #[must_use]
-    pub fn copied_by_default(&self) -> bool {
-        self.sections.is_empty() && self.includes.is_empty()
-    }
-
-    /// What `result`, the reading of `root`, holds.
-    #[must_use]
-    pub fn of(root: &Path, result: &LibParseResult) -> Self {
-        let mut models = Vec::new();
-        let mut seen_models = BTreeSet::new();
-        let mut subcircuits = Vec::new();
-        let mut seen_subcircuits = BTreeSet::new();
-        let scopes = std::iter::once((&result.top_level_models, &result.top_level_subcircuits))
-            .chain(
-                result
-                    .sections
-                    .iter()
-                    .map(|section| (&section.models, &section.subcircuits)),
-            );
-        for (scope_models, scope_subcircuits) in scopes {
-            for model in scope_models {
-                if seen_models.insert(model.name.to_ascii_lowercase()) {
-                    models.push((model.name.clone(), ModelType::from_name(&model.spice_type)));
-                }
-            }
-            for subcircuit in scope_subcircuits {
-                if seen_subcircuits.insert(subcircuit.name.to_ascii_lowercase()) {
-                    subcircuits.push(subcircuit.name.clone());
-                }
-            }
-        }
-        let mut skipped = result
-            .encrypted
-            .iter()
-            .map(|block| SkippedDefinition {
-                name: block.name.clone(),
-                file: block.file.clone(),
-                line: Some(block.line),
-                reason: "it is encrypted, and RSpice does not decrypt vendor models".to_owned(),
-            })
-            .collect::<Vec<_>>();
-        skipped.extend(
-            result
-                .errors
-                .iter()
-                .filter(|error| error.definition.is_some())
-                .map(|error| SkippedDefinition {
-                    name: error.definition.clone(),
-                    file: error.file.clone(),
-                    line: error.line,
-                    reason: error.message.clone(),
-                }),
-        );
-        let veriloga_modules = result
-            .resolved_sources
-            .iter()
-            .filter(|source| is_veriloga(&source.path))
-            .flat_map(|source| veriloga_module_names(&source.content))
-            .collect();
-        Self {
-            models,
-            subcircuits,
-            sections: result
-                .section_names()
-                .into_iter()
-                .map(str::to_owned)
-                .collect(),
-            veriloga_modules,
-            skipped,
-            includes: include_tree(root, result),
-            veriloga: None,
-        }
-    }
-}
-
-/// The files `root` reads, depth first, each under the first file that
-/// names it, with its depth below `root`.
-fn include_tree(root: &Path, result: &LibParseResult) -> Vec<(usize, PathBuf)> {
-    let mut tree = Vec::new();
-    let mut placed = BTreeSet::from([root.to_path_buf()]);
-    let mut stack = vec![(0usize, root.to_path_buf())];
-    while let Some((depth, owner)) = stack.pop() {
-        if depth > 0 {
-            tree.push((depth, owner.clone()));
-        }
-        let mut children = result
-            .resolved_dependencies
-            .iter()
-            .filter(|edge| edge.owner == owner)
-            .map(|edge| edge.target.clone())
-            .filter(|target| placed.insert(target.clone()))
-            .collect::<Vec<_>>();
-        children.dedup();
-        stack.extend(children.into_iter().rev().map(|child| (depth + 1, child)));
-    }
-    tree
-}
-
-fn is_veriloga(path: &Path) -> bool {
-    path.extension()
-        .and_then(|extension| extension.to_str())
-        .is_some_and(|extension| {
-            ["va", "vams"]
-                .iter()
-                .any(|known| extension.eq_ignore_ascii_case(known))
-        })
-}
-
-/// The modules a Verilog-A source declares, in order: each `module` or
-/// `macromodule` keyword outside a comment, with the name after it.
-fn veriloga_module_names(text: &str) -> Vec<String> {
-    let mut code = String::with_capacity(text.len());
-    let mut rest = text;
-    while !rest.is_empty() {
-        if let Some(after) = rest.strip_prefix("//") {
-            rest = after.find('\n').map_or("", |end| &after[end..]);
-        } else if let Some(after) = rest.strip_prefix("/*") {
-            rest = after.find("*/").map_or("", |end| &after[end + 2..]);
-            code.push(' ');
-        } else {
-            let next = rest.chars().next().unwrap_or(' ');
-            code.push(next);
-            rest = &rest[next.len_utf8()..];
-        }
-    }
-    let mut words = code
-        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '$' || c == '\\'))
-        .filter(|word| !word.is_empty());
-    let mut names = Vec::new();
-    while let Some(word) = words.next() {
-        if (word == "module" || word == "macromodule")
-            && let Some(name) = words.next()
-        {
-            names.push(name.to_owned());
-        }
-    }
-    names
-}
 
 /// One file read: what it holds and the library it becomes, or why it was
 /// not read.
@@ -212,6 +43,100 @@ pub struct ReadModelFile {
     /// The library the catalogue holds for it: its models, sections and the
     /// bytes of every file it reads. A Verilog-A file is no library.
     pub library: Option<ModelLibrary>,
+    /// A Verilog-A file's includes, each found beside it, supplied by the
+    /// compiler or missing, and the top modules it declares: what its cells
+    /// are made from.
+    pub veriloga: Option<ImportClosure>,
+    /// The text of a Verilog-A file handed over as bytes, and of each file
+    /// it includes, by name: no path reads them again when the cells are
+    /// made. Empty for a file on this computer.
+    pub handed_sources: Vec<(String, String)>,
+}
+
+/// Model files handed over as bytes rather than by path.
+#[derive(Clone)]
+pub struct HandedModelFiles {
+    naming: FileNaming,
+    files: Vec<(String, Vec<u8>)>,
+    /// The files to read. Without it, each file no other one includes.
+    entries: Option<Vec<String>>,
+}
+
+impl std::fmt::Debug for HandedModelFiles {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("HandedModelFiles")
+            .field("naming", &self.naming)
+            .field("files", &self.files.len())
+            .field("entries", &self.entries)
+            .finish()
+    }
+}
+
+impl HandedModelFiles {
+    /// Files picked or dropped, each by its name alone.
+    #[must_use]
+    pub const fn named(files: Vec<(String, Vec<u8>)>) -> Self {
+        Self {
+            naming: FileNaming::Names,
+            files,
+            entries: None,
+        }
+    }
+
+    /// The files of a folder, each by its path in it.
+    #[must_use]
+    pub const fn folder(files: Vec<(String, Vec<u8>)>) -> Self {
+        Self {
+            naming: FileNaming::Folder,
+            files,
+            entries: None,
+        }
+    }
+
+    /// Whether these are a folder's files, by their paths in it.
+    #[must_use]
+    pub fn is_folder(&self) -> bool {
+        self.naming == FileNaming::Folder
+    }
+
+    /// The files written under a model file's extension, those nearest the
+    /// folder first: what there is to choose among.
+    #[must_use]
+    pub fn model_files(&self) -> Vec<String> {
+        let mut names = self
+            .files
+            .iter()
+            .map(|(name, _)| name.clone())
+            .filter(|name| is_model_file(Path::new(name)))
+            .collect::<Vec<_>>();
+        names.sort_by_key(|name| (name.matches('/').count(), name.to_lowercase()));
+        names
+    }
+
+    /// Read these files of the folder, with the files they include.
+    #[must_use]
+    pub fn reading(mut self, entries: Vec<String>) -> Self {
+        self.entries = Some(entries);
+        self
+    }
+
+    /// These files with `more` picked or dropped after them: one of a name
+    /// held already takes its place.
+    #[must_use]
+    pub fn with(mut self, more: Self) -> Self {
+        for (name, bytes) in more.files {
+            let held = self
+                .files
+                .iter_mut()
+                .find(|(held, _)| held.eq_ignore_ascii_case(&name));
+            match held {
+                Some(held) => *held = (name, bytes),
+                None => self.files.push((name, bytes)),
+            }
+        }
+        self
+    }
 }
 
 /// Read `path` against `catalog`, which it does not change: what it holds,
@@ -233,6 +158,8 @@ pub fn read_model_file(
     Ok(ReadModelFile {
         contents,
         library: Some(library),
+        veriloga: None,
+        handed_sources: Vec::new(),
     })
 }
 
@@ -249,36 +176,101 @@ pub(crate) fn read_model_file_whatever_it_holds(
     .unwrap_or_else(|_| Err("the reader stopped unexpectedly".to_owned()))
 }
 
+/// Read `entry`, one of the files handed over, against `catalog`: what it
+/// holds, and the library that keeps a copy of it and of the files it
+/// includes.
+fn read_handed_file(
+    catalog: &ModelLibraryManager,
+    handed: &HandedFiles,
+    entry: &str,
+) -> Result<ReadModelFile, String> {
+    if is_veriloga(Path::new(entry)) {
+        return read_handed_veriloga(handed, entry);
+    }
+    handed_library(catalog, read_handed_model_file(handed, entry)?)
+}
+
+/// What `read` becomes in `catalog`, which keeps one model file by a name.
+fn handed_library(
+    catalog: &ModelLibraryManager,
+    read: rspice_simulation::model_import::ReadModelFile,
+) -> Result<ReadModelFile, String> {
+    if catalog.get_library(&read.library.name).is_some() {
+        return Err(format!(
+            "the project already has a model file named {}; remove that one first",
+            read.library.name
+        ));
+    }
+    Ok(ReadModelFile {
+        contents: read.contents,
+        library: Some(read.library),
+        veriloga: None,
+        handed_sources: Vec::new(),
+    })
+}
+
+/// A Verilog-A file handed over, read as one on this computer is, with its
+/// includes found among the files handed over with it.
+fn read_handed_veriloga(handed: &HandedFiles, entry: &str) -> Result<ReadModelFile, String> {
+    let text = |name: &str| handed.bytes(name).map(<[u8]>::to_vec);
+    let bytes = text(entry).ok_or_else(|| "it was not handed over".to_owned())?;
+    let (mut read, sources) = read_veriloga(Path::new(entry), &bytes, &|logical| {
+        let name = handed.included(entry, logical).ok().flatten()?;
+        text(name)
+            .filter(|bytes| bytes.len() <= MAX_PROJECT_CODE_SOURCE_BYTES)
+            .and_then(|bytes| String::from_utf8(bytes).ok())
+    })?;
+    read.handed_sources = sources.into_iter().collect();
+    Ok(read)
+}
+
 /// A Verilog-A file read the way File > Import reads it: its includes, from
 /// the files beside it, and the top modules the whole declares. A file whose
 /// includes are all there and that still does not parse is not read; one
 /// missing an include is, so the sheet can say which.
 fn read_veriloga_file(path: &Path) -> Result<ReadModelFile, String> {
     let bytes = std::fs::read(path).map_err(|error| format!("it could not be read: {error}"))?;
-    let text = rspice_core::netlist::decode_source_bytes(&bytes)
+    let folder = path.parent().map(Path::to_path_buf);
+    read_veriloga(path, &bytes, &|logical| {
+        read_beside(folder.as_deref(), logical)
+    })
+    .map(|(read, _)| read)
+}
+
+/// The Verilog-A file named `path`, its text and that of each include found
+/// with it, by name.
+type VerilogARead = (ReadModelFile, BTreeMap<String, String>);
+
+/// Read the Verilog-A file `path` from `bytes`, asking `beside` for the text
+/// of each file it includes.
+fn read_veriloga(
+    path: &Path,
+    bytes: &[u8],
+    beside: &dyn Fn(&str) -> Option<String>,
+) -> Result<VerilogARead, String> {
+    let text = rspice_core::netlist::decode_source_bytes(bytes)
         .map_err(|error| format!("it is not text: {error}"))?;
     let root = path
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .ok_or_else(|| "it has no file name".to_owned())?;
-    let folder = path.parent().map(Path::to_path_buf);
     let mut files = BTreeMap::from([(root.clone(), text)]);
-    let closure = resolve_veriloga_import(&root, &mut files, &|logical| {
-        read_beside(folder.as_deref(), logical)
-    });
+    let closure = resolve_veriloga_import(&root, &mut files, beside);
     let veriloga_modules = match (&closure.modules, closure.missing().next()) {
         (Ok(modules), _) => modules.iter().map(|module| module.name.clone()).collect(),
         (Err(reason), None) => return Err(format!("it cannot be read: {reason}")),
         (Err(_), Some(_)) => Vec::new(),
     };
-    Ok(ReadModelFile {
+    let read = ReadModelFile {
         contents: ModelFileContents {
             veriloga_modules,
-            veriloga: Some(closure),
             ..ModelFileContents::default()
         },
         library: None,
-    })
+        veriloga: Some(closure),
+        handed_sources: Vec::new(),
+    };
+    Ok((read, files))
 }
 
 /// The text of `logical` in `folder`, when it is a file of UTF-8 within the
@@ -321,25 +313,68 @@ impl ModelFileReading {
         catalog: ModelLibraryManager,
         finished: impl Fn() + Send + 'static,
     ) -> Result<Self, String> {
-        let reading = Self {
-            total: Arc::new(AtomicUsize::new(0)),
+        Self::start_listing(
+            move || paths,
+            move |path, cancel| read_model_file(&catalog, path, cancel),
+            finished,
+        )
+    }
+
+    /// Read the model files handed over as bytes, each against `catalog`, and
+    /// call `finished` once every one is read: on a thread of its own, and in
+    /// a browser in its worker. Why none can be read is the refusal.
+    pub fn start_handed(
+        handed: HandedModelFiles,
+        catalog: ModelLibraryManager,
+        finished: impl Fn() + Send + 'static,
+    ) -> Result<Self, String> {
+        let files = HandedFiles::new(handed.files, handed.naming)?;
+        let entries = handed.entries.unwrap_or_else(|| files.entries());
+        #[cfg(target_arch = "wasm32")]
+        {
+            let reading = Self::new(entries.len());
+            browser::start(reading.clone(), files, entries, catalog, finished);
+            Ok(reading)
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        Self::start_listing(
+            move || entries.into_iter().map(PathBuf::from).collect(),
+            move |path, _| read_handed_file(&catalog, &files, &path.to_string_lossy()),
+            finished,
+        )
+    }
+
+    fn new(total: usize) -> Self {
+        Self {
+            total: Arc::new(AtomicUsize::new(total)),
             done: Arc::new(AtomicUsize::new(0)),
             cancel: Arc::new(AtomicBool::new(false)),
             outcome: Arc::new(Mutex::new(None)),
-        };
+        }
+    }
+
+    fn start_listing(
+        list: impl FnOnce() -> Vec<PathBuf> + Send + 'static,
+        read: impl Fn(&Path, &Arc<AtomicBool>) -> Result<ReadModelFile, String> + Send + 'static,
+        finished: impl Fn() + Send + 'static,
+    ) -> Result<Self, String> {
+        let reading = Self::new(0);
         let worker = reading.clone();
         std::thread::Builder::new()
             .name("model-file-reader".to_owned())
             .spawn(move || {
                 let cancelled = || worker.cancel.load(Ordering::Relaxed);
+                let paths = list();
                 worker.total.store(paths.len(), Ordering::Relaxed);
                 let mut reads = Vec::with_capacity(paths.len());
                 for path in paths {
                     if cancelled() {
                         break;
                     }
-                    let outcome =
-                        read_model_file_whatever_it_holds(&catalog, &path, &worker.cancel);
+                    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        read(&path, &worker.cancel)
+                    }))
+                    .unwrap_or_else(|_| Err("the reader stopped unexpectedly".to_owned()));
                     reads.push(ModelFileRead { path, outcome });
                     worker.done.fetch_add(1, Ordering::Relaxed);
                 }
@@ -365,6 +400,8 @@ impl ModelFileReading {
     /// finishes with nothing.
     pub fn cancel(&self) {
         self.cancel.store(true, Ordering::Relaxed);
+        #[cfg(target_arch = "wasm32")]
+        browser::stop(&self.cancel);
     }
 
     #[must_use]
@@ -379,6 +416,17 @@ impl ModelFileReading {
     }
 }
 
+/// Whether `path` is written under a model file's extension, or Verilog-A's.
+fn is_model_file(path: &Path) -> bool {
+    path.extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| {
+            let extension = extension.to_ascii_lowercase();
+            rspice_core::netlist::MODEL_SOURCE_EXTENSIONS.contains(&extension.as_str())
+                || matches!(extension.as_str(), "va" | "vams")
+        })
+}
+
 /// The model files directly in `folder`, in name order: the files written
 /// under a model file's extension or Verilog-A's. Or why the folder cannot
 /// be read.
@@ -390,15 +438,7 @@ pub(crate) fn model_files_in(folder: &Path) -> Result<Vec<PathBuf>, String> {
     let mut files = entries
         .filter_map(Result::ok)
         .map(|entry| entry.path())
-        .filter(|path| {
-            path.extension()
-                .and_then(|extension| extension.to_str())
-                .is_some_and(|extension| {
-                    let extension = extension.to_ascii_lowercase();
-                    rspice_core::netlist::MODEL_SOURCE_EXTENSIONS.contains(&extension.as_str())
-                        || is_veriloga(path)
-                })
-        })
+        .filter(|path| is_model_file(path))
         .filter(|path| path.is_file())
         .collect::<Vec<_>>();
     files.sort();
@@ -474,6 +514,106 @@ mod tests {
         );
     }
 
+    fn handed(files: &[(&str, &str)]) -> HandedModelFiles {
+        HandedModelFiles::named(
+            files
+                .iter()
+                .map(|(name, text)| ((*name).to_owned(), text.as_bytes().to_vec()))
+                .collect(),
+        )
+    }
+
+    fn read_handed(handed: HandedModelFiles, catalog: &ModelLibraryManager) -> Vec<ModelFileRead> {
+        finished(&ModelFileReading::start_handed(handed, catalog.clone(), || {}).unwrap())
+    }
+
+    /// Files picked in a browser are read from their bytes: one another
+    /// includes comes with it, what each holds is listed by the names picked,
+    /// and the library keeps every file. Picked again, it is refused by the
+    /// name the project has.
+    #[test]
+    fn files_handed_over_become_libraries_that_keep_them() {
+        let picked = handed(&[
+            (
+                "opa.lib",
+                ".include 'parts/stage.inc'\n.subckt OPA INP INN OUT\nX1 INP OUT STAGE\n.ends\n",
+            ),
+            ("stage.inc", ".subckt STAGE A B\nR1 A B 1k\n.ends\n"),
+            ("dx.mod", ".model DX D (IS=1e-14)\n"),
+        ]);
+        let mut catalog = ModelLibraryManager::new();
+        let read = read_handed(picked.clone(), &catalog);
+        let names = read
+            .iter()
+            .map(|file| file.path.clone())
+            .collect::<Vec<_>>();
+        assert_eq!(names, [Path::new("opa.lib"), Path::new("dx.mod")]);
+        let opamp = read[0].outcome.as_ref().expect("the op-amp reads");
+        assert_eq!(opamp.contents.includes, [(1, PathBuf::from("stage.inc"))]);
+        let library = opamp.library.clone().expect("it becomes a library");
+        assert!(library.source_authority.uses_retained_bytes());
+        assert_eq!(library.source_contents.len(), 2, "both files are kept");
+        assert!(library.subcircuits.contains_key("OPA"));
+        assert!(library.subcircuits.contains_key("STAGE"));
+
+        catalog.add_library(library);
+        let again = read_handed(picked, &catalog);
+        let refused = again[0].outcome.as_ref().expect_err("it is there already");
+        assert!(
+            refused.contains("already has a model file named opa"),
+            "{refused}"
+        );
+        assert!(again[1].outcome.is_ok());
+    }
+
+    /// A file picked without one it includes says which, and reads once that
+    /// one joins it.
+    #[test]
+    fn a_file_dropped_after_another_joins_it() {
+        let alone = handed(&[("opa.lib", ".include 'stage.inc'\n")]);
+        let catalog = ModelLibraryManager::new();
+        let read = read_handed(alone.clone(), &catalog);
+        let refused = read[0]
+            .outcome
+            .as_ref()
+            .expect_err("its include is missing");
+        assert!(
+            refused.contains("'stage.inc', which is not among"),
+            "{refused}"
+        );
+
+        let both = alone.with(handed(&[("stage.inc", ".model QX NPN\n")]));
+        let read = read_handed(both, &catalog);
+        assert_eq!(read.len(), 1);
+        assert_eq!(read[0].outcome.as_ref().unwrap().contents.models.len(), 1);
+    }
+
+    /// A Verilog-A file handed over reads with the include handed over with
+    /// it, and keeps the text of both for its cells to be made from.
+    #[test]
+    fn a_veriloga_file_handed_over_keeps_its_text() {
+        let read = read_handed(
+            handed(&[
+                (
+                    "gain.va",
+                    "`include \"disciplines.vams\"\n`include \"gain.vh\"\nmodule gain(p, n);\n\
+                     inout p, n; electrical p, n;\nanalog V(p, n) <+ `GAIN;\nendmodule\n",
+                ),
+                ("gain.vh", "`define GAIN 10\n"),
+            ]),
+            &ModelLibraryManager::new(),
+        );
+        assert_eq!(read.len(), 1, "the header comes with the file");
+        let read = read[0].outcome.as_ref().expect("it reads");
+        assert_eq!(read.contents.veriloga_modules, ["gain"]);
+        let kept = read
+            .handed_sources
+            .iter()
+            .map(|(name, _)| name.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(kept, ["gain.va", "gain.vh"]);
+    }
+
     /// A cancelled reading finishes with nothing.
     #[test]
     fn a_cancelled_reading_finishes_with_nothing() {
@@ -547,30 +687,5 @@ mod tests {
             .library_found(&lookup)
             .expect("the copy defines the subcircuit");
         assert_eq!(found.name, name);
-    }
-
-    #[test]
-    fn veriloga_modules_are_named_outside_comments() {
-        let text = "// module commented\n/* module hidden */\n`include \"disciplines.vams\"\nmodule opamp(inp, inn, out);\nendmodule\nmacromodule buf(a, b);\nendmodule\n";
-        assert_eq!(veriloga_module_names(text), ["opamp", "buf"]);
-    }
-
-    #[test]
-    fn a_process_library_is_linked_and_a_single_file_copied() {
-        let single = ModelFileContents {
-            models: vec![("d1".to_owned(), ModelType::Diode)],
-            ..ModelFileContents::default()
-        };
-        assert!(single.copied_by_default());
-        let sectioned = ModelFileContents {
-            sections: vec!["tt".to_owned()],
-            ..ModelFileContents::default()
-        };
-        assert!(!sectioned.copied_by_default());
-        let including = ModelFileContents {
-            includes: vec![(1, PathBuf::from("devices.inc"))],
-            ..ModelFileContents::default()
-        };
-        assert!(!including.copied_by_default());
     }
 }

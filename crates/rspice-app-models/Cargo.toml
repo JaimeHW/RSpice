@@ -57,13 +57,10 @@ rspice-core = { path = "../rspice-core", version = "0.1.0", default-features = f
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 rspice-core = { path = "../rspice-core", version = "0.1.0", default-features = false, features = ["veriloga"] }
 wasm-bindgen = "0.2"
-serde-wasm-bindgen = "0.6"
 # uuid needs an explicit browser entropy source on wasm32-unknown-unknown
 uuid = { version = "1", features = ["v4", "v5", "v7", "js", "serde"] }
-wasm-bindgen-futures = "0.4"
-# The model import's browser half: the directory picker's input and the files
-# it hands back, and the module worker that reads them off the page thread.
-web-sys = { version = "0.3", features = ["Window", "Document", "Element", "Event", "EventTarget", "HtmlElement", "HtmlInputElement", "File", "FileList", "Blob", "Url", "Worker", "WorkerOptions", "WorkerType", "MessageEvent", "ErrorEvent"] }
+# The module worker that solves a part's curves off the page thread.
+web-sys = { version = "0.3", features = ["Event", "EventTarget", "Worker", "WorkerOptions", "WorkerType", "MessageEvent", "ErrorEvent"] }
 js-sys = "0.3"
 
 [lints]

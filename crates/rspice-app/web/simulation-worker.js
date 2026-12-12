@@ -107,7 +107,7 @@ function modelCurvesResponseTransferList(response) {
 }
 
 function modelImportResponseTransferList(response) {
-  const view = response?.libraryBytes;
+  const view = response?.modelFileBytes;
   return ArrayBuffer.isView(view) && view.buffer instanceof ArrayBuffer
     ? [view.buffer]
     : [];

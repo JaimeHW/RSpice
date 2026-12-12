@@ -621,6 +621,7 @@ pub mod ids {
     ids! {
         ACCOUNT_ORGANIZATION = "account-organization";
         ADD_MODEL_FILE = "add-model-file";
+        ADD_MODEL_FOLDER = "add-model-folder";
         CALCULATOR = "calculator";
         CANCEL = "cancel-active-command";
         CHECK_AND_NETLIST = "check";

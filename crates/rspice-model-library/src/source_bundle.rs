@@ -21,11 +21,13 @@
 //! validated, or kept. A licence file or a datasheet uploaded beside the
 //! models therefore contributes neither to the project nor to its digest.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 
+use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
+use crate::file_contents::ModelFileContents;
 use crate::{
     ModelLibrary, ModelSourceAuthority, ModelSourceContent, ModelSourceEdge, ModelSourcePin,
 };
@@ -38,6 +40,18 @@ use rspice_vocabulary::product::ContentDigest;
 #[derive(Debug, Clone, Copy)]
 pub struct ImportLimits {
     pub max_total_bytes: usize,
+}
+
+/// What the files of an import are named by, which says where an include in
+/// one of them points.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FileNaming {
+    /// Each file by its path in the folder chosen: an include points at a
+    /// place in it.
+    Folder,
+    /// Each file by its name alone, as a file picker or a drop hands it
+    /// over: an include is found by the name of its file.
+    Names,
 }
 
 /// Reachable, decoded members and HDL entry points presented to the compiler adapter.
@@ -138,10 +152,8 @@ fn browser_bundle_source_candidate(path: &str) -> bool {
         .extension()
         .and_then(|extension| extension.to_str())
         .is_some_and(|extension| {
-            matches!(
-                extension.to_ascii_lowercase().as_str(),
-                "lib" | "model" | "mod" | "spice" | "cir" | "inc" | "scs"
-            )
+            rspice_core_netlist::netlist::MODEL_SOURCE_EXTENSIONS
+                .contains(&extension.to_ascii_lowercase().as_str())
         })
 }
 
@@ -206,81 +218,347 @@ fn browser_bundle_direct_dependencies(
         .collect())
 }
 
-fn infer_browser_bundle_root(
-    members: &BTreeMap<String, Vec<u8>>,
-    case_folded: &HashMap<String, String>,
-) -> Result<Option<String>, String> {
-    if members.len() == 1 {
-        return Ok(members.keys().next().cloned());
-    }
-    let candidates = members
-        .keys()
-        .filter(|path| browser_bundle_source_candidate(path))
-        .cloned()
-        .collect::<Vec<_>>();
-    let mut dependency_targets = HashSet::new();
-    for owner in &candidates {
-        let Ok(dependencies) = browser_bundle_direct_dependencies(owner, &members[owner]) else {
-            continue;
+/// Files handed over as bytes, each under its portable name, before any of
+/// them is chosen to be read.
+pub struct HandedFiles {
+    naming: FileNaming,
+    members: BTreeMap<String, Vec<u8>>,
+    /// Each name by its lower case: a vendor's include need not spell the
+    /// file's name as the file does.
+    case_folded: HashMap<String, String>,
+    /// The names in the order the files were handed over.
+    order: Vec<String>,
+}
+
+/// An include whose file was not handed over: the file and line it is
+/// written at, and the path it gives.
+struct MissingInclude {
+    owner: String,
+    line: usize,
+    requested: String,
+}
+
+impl HandedFiles {
+    pub fn new(files: Vec<(String, Vec<u8>)>, naming: FileNaming) -> Result<Self, String> {
+        if files.is_empty() {
+            return Err("No files were chosen".to_owned());
+        }
+        let mut handed = Self {
+            naming,
+            members: BTreeMap::new(),
+            case_folded: HashMap::new(),
+            order: Vec::with_capacity(files.len()),
         };
-        for (_, requested) in dependencies {
-            let Ok(normalized) = resolve_browser_bundle_dependency(owner, &requested) else {
+        for (name, bytes) in files {
+            let safe_name = normalize_member_path(&name)
+                .map_err(|error| format!("The file '{name}' cannot be added: {error}"))?;
+            if handed
+                .case_folded
+                .insert(safe_name.to_ascii_lowercase(), safe_name.clone())
+                .is_some()
+            {
+                return Err(format!(
+                    "Two of the files chosen have the same name, '{safe_name}', apart from capital letters; rename one of them"
+                ));
+            }
+            handed.order.push(safe_name.clone());
+            handed.members.insert(safe_name, bytes);
+        }
+        Ok(handed)
+    }
+
+    /// The files no other of them reads, in the order they were handed over:
+    /// a file another one includes comes with it. Of files that only include
+    /// each other, the first stands for them all.
+    #[must_use]
+    pub fn entries(&self) -> Vec<String> {
+        let reads = self
+            .order
+            .iter()
+            .map(|owner| (owner.as_str(), self.files_read_by(owner)))
+            .collect::<HashMap<_, _>>();
+        let read = reads
+            .iter()
+            .flat_map(|(owner, targets)| targets.iter().filter(move |target| *target != owner))
+            .collect::<BTreeSet<_>>();
+        let mut reached = BTreeSet::new();
+        let mut entries = BTreeSet::new();
+        for entry in self
+            .order
+            .iter()
+            .filter(|name| !read.contains(*name))
+            .chain(&self.order)
+        {
+            if reached.contains(entry) {
                 continue;
-            };
-            if let Some(target) = case_folded.get(&normalized.to_ascii_lowercase()) {
-                dependency_targets.insert(target.clone());
+            }
+            entries.insert(entry);
+            let mut pending = vec![entry];
+            while let Some(name) = pending.pop() {
+                if reached.insert(name) {
+                    pending.extend(&reads[name.as_str()]);
+                }
             }
         }
+        self.order
+            .iter()
+            .filter(|name| entries.contains(name))
+            .cloned()
+            .collect()
     }
-    let mut roots = candidates
-        .into_iter()
-        .filter(|candidate| !dependency_targets.contains(candidate))
-        .collect::<Vec<_>>();
-    Ok((roots.len() == 1).then(|| roots.pop().expect("one inferred root")))
-}
 
-fn reachable_browser_bundle_members(
-    root: &str,
-    members: &BTreeMap<String, Vec<u8>>,
-    case_folded: &HashMap<String, String>,
-) -> Result<HashSet<String>, String> {
-    let mut reachable = HashSet::new();
-    let mut pending = VecDeque::from([root.to_owned()]);
-    while let Some(owner) = pending.pop_front() {
-        if !reachable.insert(owner.clone()) {
-            continue;
+    /// The bytes handed over as `name`.
+    #[must_use]
+    pub fn bytes(&self, name: &str) -> Option<&[u8]> {
+        self.members.get(name).map(Vec::as_slice)
+    }
+
+    /// Every file, by its name, with its bytes.
+    pub fn files(&self) -> impl Iterator<Item = (&str, &[u8])> {
+        self.members
+            .iter()
+            .map(|(name, bytes)| (name.as_str(), bytes.as_slice()))
+    }
+
+    #[must_use]
+    pub const fn naming(&self) -> FileNaming {
+        self.naming
+    }
+
+    /// The handed files `owner` includes itself; none of a file that is not
+    /// text.
+    fn files_read_by(&self, owner: &str) -> Vec<String> {
+        browser_bundle_direct_dependencies(owner, &self.members[owner])
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|(_, requested)| self.included(owner, &requested).ok().flatten())
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// The handed file the include of `requested` in `owner` reads: `None`
+    /// when it was not handed over, and why when it is no path into the
+    /// folder.
+    pub fn included(&self, owner: &str, requested: &str) -> Result<Option<&str>, String> {
+        let placed = match resolve_browser_bundle_dependency(owner, requested) {
+            Ok(path) => self.case_folded.get(&path.to_ascii_lowercase()),
+            Err(error) if self.naming == FileNaming::Folder => return Err(error),
+            Err(_) => None,
+        };
+        let found = placed.or_else(|| match self.naming {
+            FileNaming::Folder => None,
+            FileNaming::Names => requested
+                .rsplit(['/', '\\'])
+                .next()
+                .and_then(|name| self.case_folded.get(&name.to_ascii_lowercase())),
+        });
+        Ok(found.map(String::as_str))
+    }
+
+    /// The path `named` gives among the files, as they spell it.
+    fn member(&self, named: &str) -> Option<&str> {
+        self.case_folded
+            .get(&named.to_ascii_lowercase())
+            .map(String::as_str)
+    }
+
+    /// `root` and every file it reads. One that was not handed over is
+    /// refused with every other one missing. An include of a Verilog-A
+    /// source is left to its compiler, which supplies the standard headers.
+    fn closure_of(&self, root: &str) -> Result<BTreeSet<String>, String> {
+        let mut reachable = BTreeSet::new();
+        let mut missing = Vec::new();
+        let mut pending = VecDeque::from([root.to_owned()]);
+        while let Some(owner) = pending.pop_front() {
+            if !reachable.insert(owner.clone()) {
+                continue;
+            }
+            let bytes = self
+                .members
+                .get(&owner)
+                .ok_or_else(|| format!("The model file '{owner}' is not among the files chosen"))?;
+            for (line, requested) in browser_bundle_direct_dependencies(&owner, bytes)? {
+                match self.included(&owner, &requested) {
+                    Ok(Some(target)) => pending.push_back(target.to_owned()),
+                    Ok(None) if browser_bundle_veriloga_member(&owner) => {}
+                    Ok(None) => missing.push(MissingInclude {
+                        owner: owner.clone(),
+                        line,
+                        requested,
+                    }),
+                    Err(error) => {
+                        return Err(format!(
+                            "{owner}:{line} includes '{requested}', which is not a path that can be read: {error}"
+                        ));
+                    }
+                }
+            }
         }
-        let bytes = members
-            .get(&owner)
-            .ok_or_else(|| format!("The model file '{owner}' is not among the files chosen"))?;
-        for (line, requested) in browser_bundle_direct_dependencies(&owner, bytes)? {
-            let normalized =
-                resolve_browser_bundle_dependency(&owner, &requested).map_err(|error| {
-                    format!("{owner}:{line} includes '{requested}', which is not a path that can be read: {error}")
-                })?;
-            let target = case_folded
-                .get(&normalized.to_ascii_lowercase())
-                .ok_or_else(|| {
-                    format!(
-                        "{owner}:{line} includes '{requested}', which is not among the files chosen"
-                    )
-                })?
+        if missing.is_empty() {
+            Ok(reachable)
+        } else {
+            Err(self.missing_words(root, &missing))
+        }
+    }
+
+    /// Which included files were not handed over, and how to add them.
+    fn missing_words(&self, root: &str, missing: &[MissingInclude]) -> String {
+        let how = match self.naming {
+            FileNaming::Names => {
+                "Choose the files together, or add the folder that holds them with Add model \
+                 folder\u{2026} in the File menu."
+            }
+            FileNaming::Folder => "Add the folder that holds them all.",
+        };
+        if let [one] = missing {
+            return format!(
+                "{}:{} includes '{}', which is not among the files chosen. {how}",
+                one.owner, one.line, one.requested
+            );
+        }
+        let listed = missing
+            .iter()
+            .map(|one| format!("'{}' ({}:{})", one.requested, one.owner, one.line))
+            .collect::<Vec<_>>()
+            .join(", ");
+        format!(
+            "{root} includes {} files that are not among the files chosen: {listed}. {how}",
+            missing.len()
+        )
+    }
+
+    /// Capture and authenticate `root` and every file it reads.
+    ///
+    /// This owns everything an import decides once its root is chosen: which
+    /// members the root can reach, and what the retained closure and its
+    /// resolution edges are. It decides nothing about the catalog the library
+    /// will join; publication is the caller's. The runtime service prepares
+    /// every HDL entry point before building the catalog with the captured
+    /// compiler include edges.
+    pub fn prepare<'a>(
+        &self,
+        root: &str,
+        section: Option<&'a str>,
+        limits: ImportLimits,
+    ) -> Result<SourceBundlePreparation<'a>, String> {
+        let requested_root = normalize_member_path(root)
+            .map_err(|error| format!("The file to start from cannot be read: {error}"))?;
+        let selected_root = self
+            .member(&requested_root)
+            .ok_or_else(|| {
+                format!("The file to start from, '{requested_root}', is not among the files chosen")
+            })?
+            .to_owned();
+        let reachable = self.closure_of(&selected_root)?;
+        let total_bytes = reachable
+            .iter()
+            .map(|name| self.members[name].len())
+            .fold(0usize, usize::saturating_add);
+        if total_bytes > limits.max_total_bytes {
+            return Err(format!(
+                "{selected_root} and the files it includes come to {total_bytes} bytes, over the project limit of {} bytes",
+                limits.max_total_bytes
+            ));
+        }
+        let members = reachable
+            .into_iter()
+            .map(|name| {
+                let bytes = self.members[&name].clone();
+                (name, bytes)
+            })
+            .collect::<BTreeMap<_, _>>();
+        let case_folded = members
+            .keys()
+            .map(|name| (name.to_ascii_lowercase(), name.clone()))
+            .collect::<HashMap<_, _>>();
+
+        let mut bundle_hasher = Sha256::new();
+        for (name, bytes) in &members {
+            bundle_hasher.update((name.len() as u64).to_be_bytes());
+            bundle_hasher.update(name.as_bytes());
+            bundle_hasher.update((bytes.len() as u64).to_be_bytes());
+            bundle_hasher.update(bytes);
+        }
+        let bundle_digest = ContentDigest::from_bytes(bundle_hasher.finalize().into());
+        let base = format!("/rspice-browser/model-sources/{bundle_digest}");
+        // The identity is composed with forward slashes rather than joined as
+        // a host path. Nothing ever opens these — they name authenticated
+        // bytes the project already carries — so a host separator inside one
+        // would be the single thing making the same retained source look
+        // different on Windows than it does anywhere else.
+        let member_paths = members
+            .keys()
+            .map(|name| (name.clone(), PathBuf::from(format!("{base}/{name}"))))
+            .collect::<HashMap<_, _>>();
+        let mut dependencies = Vec::<ResolvedLibDependency>::new();
+        let mut decoded_members = BTreeMap::<String, String>::new();
+        let mut veriloga_roots = BTreeSet::<String>::new();
+        for (owner_name, bytes) in &members {
+            let source = rspice_core_netlist::netlist::decode_source_bytes(bytes)
+                .map_err(|error| format!("'{owner_name}' is not text RSpice can read: {error}"))?;
+            let dependency_projection = rspice_core_netlist::library::adapt_spectre_model_library(
+                Path::new(owner_name),
+                &source,
+            )
+            .map_err(|error| {
+                format!(
+                    "{owner_name}:{} cannot be read as a model file: {}",
+                    error.line, error.message
+                )
+            })?;
+            decoded_members.insert(owner_name.clone(), source.clone());
+            let owner = member_paths
+                .get(owner_name)
+                .expect("every source member has a virtual identity")
                 .clone();
-            pending.push_back(target);
+            for line in dependency_projection.lines() {
+                let dependency = rspice_core_netlist::netlist::parse_include_directive(line)
+                    .map(|path| (path, false))
+                    .or_else(|| {
+                        rspice_core_netlist::netlist::parse_lib_directive(line)
+                            .and_then(|(path, section)| section.map(|_| (path, false)))
+                    })
+                    .or_else(|| {
+                        rspice_core_netlist::netlist::parse_veriloga_source_directive(line)
+                            .map(|include| (include.file_path.to_string_lossy().into_owned(), true))
+                    });
+                let Some((requested_path, is_veriloga)) = dependency else {
+                    continue;
+                };
+                // The closure has refused an include with no file already.
+                let Ok(Some(target_name)) = self.included(owner_name, &requested_path) else {
+                    continue;
+                };
+                let target = member_paths
+                    .get(target_name)
+                    .expect("case-folded member identity belongs to the virtual bundle");
+                if is_veriloga {
+                    veriloga_roots.insert(target_name.to_owned());
+                }
+                dependencies.push(ResolvedLibDependency {
+                    owner: owner.clone(),
+                    requested_path,
+                    target: target.clone(),
+                });
+            }
         }
+
+        Ok(SourceBundlePreparation {
+            members,
+            case_folded,
+            member_paths,
+            decoded_members,
+            veriloga_roots,
+            dependencies,
+            selected_root,
+            section,
+        })
     }
-    Ok(reachable)
 }
 
-/// Capture and authenticate the reachable members of an in-memory source bundle.
-///
-/// This owns everything an import decides — which member is the root, which
-/// members it can reach, what the retained closure and its resolution edges
-/// are — and decides nothing about the catalog it will join. Publication is
-/// the caller's: a browser upload, for one, refuses to replace a library it
-/// did not import.
-/// The runtime service prepares every HDL entry point before building the catalog
-/// with the captured compiler include edges.
+/// Capture one bundle of files named by their paths in a folder, read from
+/// `root_member`, or from the one file `display_name` or the includes say
+/// the others are read through.
 pub fn prepare<'a>(
     display_name: &str,
     root_member: Option<&str>,
@@ -288,160 +566,28 @@ pub fn prepare<'a>(
     section: Option<&'a str>,
     limits: ImportLimits,
 ) -> Result<SourceBundlePreparation<'a>, String> {
-    if files.is_empty() {
-        return Err("No files were chosen".to_owned());
-    }
-    let total_bytes = files.iter().try_fold(0usize, |total, (_, bytes)| {
-        total
-            .checked_add(bytes.len())
-            .ok_or_else(|| "The files chosen are too large to add".to_owned())
-    })?;
-    if total_bytes > limits.max_total_bytes {
-        return Err(format!(
-            "The files chosen come to {total_bytes} bytes, over the project limit of {} bytes",
-            limits.max_total_bytes
-        ));
-    }
-
-    let mut members = BTreeMap::<String, Vec<u8>>::new();
-    let mut case_folded = HashMap::<String, String>::new();
-    for (name, bytes) in files {
-        let safe_name = normalize_member_path(&name)
-            .map_err(|error| format!("The file '{name}' cannot be added: {error}"))?;
-        if case_folded
-            .insert(safe_name.to_ascii_lowercase(), safe_name.clone())
-            .is_some()
-        {
-            return Err(format!(
-                "Two of the files chosen have the same name, '{safe_name}', apart from capital letters; rename one of them"
-            ));
-        }
-        members.insert(safe_name, bytes);
-    }
-
-    let requested_root = root_member
-        .map(normalize_member_path)
-        .transpose()
-        .map_err(|error| format!("The file to start from cannot be read: {error}"))?;
-    let selected_root = if let Some(requested_root) = requested_root {
-        case_folded
-            .get(&requested_root.to_ascii_lowercase())
-            .cloned()
-            .ok_or_else(|| {
-                format!("The file to start from, '{requested_root}', is not among the files chosen")
-            })?
-    } else {
-        let display_root = normalize_member_path(display_name)
+    let handed = HandedFiles::new(files, FileNaming::Folder)?;
+    let root = match root_member {
+        Some(root) => root.to_owned(),
+        None => normalize_member_path(display_name)
             .ok()
-            .and_then(|display_member| {
-                case_folded
-                    .get(&display_member.to_ascii_lowercase())
-                    .cloned()
-            });
-        display_root
-            .or(infer_browser_bundle_root(&members, &case_folded)?)
+            .and_then(|display_member| handed.member(&display_member).map(str::to_owned))
+            .or_else(|| {
+                let sources = handed
+                    .entries()
+                    .into_iter()
+                    .filter(|name| {
+                        handed.members.len() == 1 || browser_bundle_source_candidate(name)
+                    })
+                    .collect::<Vec<_>>();
+                <[String; 1]>::try_from(sources).ok().map(|[only]| only)
+            })
             .ok_or_else(|| {
-            "More than one of the files chosen could be the one to start from; choose it yourself"
-                .to_owned()
-            })?
+                "More than one of the files chosen could be the one to start from; choose it yourself"
+                    .to_owned()
+            })?,
     };
-
-    let reachable = reachable_browser_bundle_members(&selected_root, &members, &case_folded)?;
-    members.retain(|name, _| reachable.contains(name));
-    case_folded.retain(|_, name| reachable.contains(name));
-
-    let mut bundle_hasher = Sha256::new();
-    for (name, bytes) in &members {
-        bundle_hasher.update((name.len() as u64).to_be_bytes());
-        bundle_hasher.update(name.as_bytes());
-        bundle_hasher.update((bytes.len() as u64).to_be_bytes());
-        bundle_hasher.update(bytes);
-    }
-    let bundle_digest = ContentDigest::from_bytes(bundle_hasher.finalize().into());
-    let base = format!("/rspice-browser/model-sources/{bundle_digest}");
-    // The identity is composed with forward slashes rather than joined as
-    // a host path. Nothing ever opens these — they name authenticated
-    // bytes the project already carries — so a host separator inside one
-    // would be the single thing making the same retained source look
-    // different on Windows than it does anywhere else.
-    let member_paths = members
-        .keys()
-        .map(|name| (name.clone(), PathBuf::from(format!("{base}/{name}"))))
-        .collect::<HashMap<_, _>>();
-    let mut dependencies = Vec::<ResolvedLibDependency>::new();
-    let mut decoded_members = BTreeMap::<String, String>::new();
-    let mut veriloga_roots = BTreeSet::<String>::new();
-    for (owner_name, bytes) in &members {
-        let source = rspice_core_netlist::netlist::decode_source_bytes(bytes)
-            .map_err(|error| format!("'{owner_name}' is not text RSpice can read: {error}"))?;
-        let dependency_projection = rspice_core_netlist::library::adapt_spectre_model_library(
-            Path::new(owner_name),
-            &source,
-        )
-        .map_err(|error| {
-            format!(
-                "{owner_name}:{} cannot be read as a model file: {}",
-                error.line, error.message
-            )
-        })?;
-        decoded_members.insert(owner_name.clone(), source.clone());
-        let owner = member_paths
-            .get(owner_name)
-            .expect("every source member has a virtual identity")
-            .clone();
-        for (line_index, line) in dependency_projection.lines().enumerate() {
-            let dependency = rspice_core_netlist::netlist::parse_include_directive(line)
-                .map(|path| (path, false))
-                .or_else(|| {
-                    rspice_core_netlist::netlist::parse_lib_directive(line)
-                        .and_then(|(path, section)| section.map(|_| (path, false)))
-                })
-                .or_else(|| {
-                    rspice_core_netlist::netlist::parse_veriloga_source_directive(line)
-                        .map(|include| (include.file_path.to_string_lossy().into_owned(), true))
-                });
-            let Some((requested_path, is_veriloga)) = dependency else {
-                continue;
-            };
-            let normalized = resolve_browser_bundle_dependency(owner_name, &requested_path)
-                .map_err(|error| {
-                format!(
-                    "{owner_name}:{} includes '{requested_path}', which is not a path that can be read: {error}",
-                    line_index + 1
-                )
-            })?;
-            let target_name = case_folded
-                .get(&normalized.to_ascii_lowercase())
-                .ok_or_else(|| {
-                format!(
-                    "{owner_name}:{} includes '{requested_path}', which is not among the files chosen",
-                    line_index + 1
-                )
-            })?;
-            let target = member_paths
-                .get(target_name)
-                .expect("case-folded member identity belongs to the virtual bundle");
-            if is_veriloga {
-                veriloga_roots.insert(target_name.clone());
-            }
-            dependencies.push(ResolvedLibDependency {
-                owner: owner.clone(),
-                requested_path,
-                target: target.clone(),
-            });
-        }
-    }
-
-    Ok(SourceBundlePreparation {
-        members,
-        case_folded,
-        member_paths,
-        decoded_members,
-        veriloga_roots,
-        dependencies,
-        selected_root,
-        section,
-    })
+    handed.prepare(&root, section, limits)
 }
 
 impl SourceBundlePreparation<'_> {
@@ -460,6 +606,33 @@ impl SourceBundlePreparation<'_> {
         self,
         includes: Vec<HdlSourceInclude>,
     ) -> Result<(String, ModelLibrary), String> {
+        self.into_read_model_file(includes)
+            .map(|(library, _)| (library.name.clone(), library))
+    }
+
+    /// Build the library, as [`Self::into_model_library`] does, and say what
+    /// the file holds, each file it reads under the name it was handed over
+    /// by.
+    pub fn into_read_model_file(
+        self,
+        includes: Vec<HdlSourceInclude>,
+    ) -> Result<(ModelLibrary, ModelFileContents), String> {
+        // The identity the closure's files are kept under names no place a
+        // reader knows, so no message shows it.
+        let base = self.member_paths[&self.selected_root]
+            .to_string_lossy()
+            .strip_suffix(&self.selected_root)
+            .unwrap_or_default()
+            .to_owned();
+        self.build(includes, &base)
+            .map_err(|error| error.replace(&base, ""))
+    }
+
+    fn build(
+        self,
+        includes: Vec<HdlSourceInclude>,
+        base: &str,
+    ) -> Result<(ModelLibrary, ModelFileContents), String> {
         let Self {
             members,
             case_folded,
@@ -519,6 +692,21 @@ impl SourceBundlePreparation<'_> {
             .parse_authenticated_closure(root.clone(), sources.clone(), dependencies)
             .map_err(|error| format!("The files chosen could not be read together: {error}"))?;
         crate::catalog::refuse_unimportable_parse(&result, "The model file")?;
+        let mut contents = ModelFileContents::of(&root, &result);
+        let handed_name = |path: &mut PathBuf| {
+            if let Ok(name) = path.strip_prefix(base) {
+                *path = name.to_path_buf();
+            }
+        };
+        contents
+            .includes
+            .iter_mut()
+            .for_each(|(_, path)| handed_name(path));
+        contents
+            .skipped
+            .iter_mut()
+            .filter_map(|skipped| skipped.file.as_mut())
+            .for_each(handed_name);
 
         let mut library = ModelLibrary::new(&lib_name);
         library.root_path = Some(root.clone());
@@ -559,6 +747,105 @@ impl SourceBundlePreparation<'_> {
             .collect();
         library.source_edges.sort();
         let library = library.with_parsed_catalog(&result, &root, section, &lib_name)?;
-        Ok((lib_name, library))
+        Ok((library, contents))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const LIMITS: ImportLimits = ImportLimits {
+        max_total_bytes: 1 << 20,
+    };
+
+    fn picked(files: &[(&str, &str)], naming: FileNaming) -> HandedFiles {
+        let files = files
+            .iter()
+            .map(|(name, text)| ((*name).to_owned(), text.as_bytes().to_vec()))
+            .collect();
+        HandedFiles::new(files, naming).expect("the files are taken")
+    }
+
+    /// A picked file another one includes comes with it, wherever that one
+    /// says it is: a picker gives no folders. The rest are read in the order
+    /// they were picked.
+    #[test]
+    fn a_picked_file_another_one_includes_comes_with_it() {
+        let handed = picked(
+            &[
+                ("stage.inc", ".subckt STAGE A B\nR1 A B 1k\n.ends\n"),
+                ("diode.lib", ".model DX D\n"),
+                ("opa.lib", ".include 'parts/STAGE.inc'\n.model QX NPN\n"),
+            ],
+            FileNaming::Names,
+        );
+        assert_eq!(handed.entries(), ["diode.lib", "opa.lib"]);
+        assert!(handed.prepare("opa.lib", None, LIMITS).is_ok());
+
+        let ring = picked(
+            &[("a.lib", ".include b.lib\n"), ("b.lib", ".include a.lib\n")],
+            FileNaming::Names,
+        );
+        assert_eq!(ring.entries(), ["a.lib"]);
+    }
+
+    /// Every included file that was not picked is named at once, with where
+    /// it is included and both ways to add it. In a folder a file is only
+    /// where its include says.
+    #[test]
+    fn a_missing_include_says_which_file_and_how_to_add_it() {
+        let one = picked(
+            &[("opa.lib", "* op-amp\n.include 'stage.inc'\n")],
+            FileNaming::Names,
+        );
+        let refused = one.prepare("opa.lib", None, LIMITS).err().expect("refused");
+        assert_eq!(
+            refused,
+            "opa.lib:2 includes 'stage.inc', which is not among the files chosen. Choose the \
+             files together, or add the folder that holds them with Add model folder\u{2026} in \
+             the File menu."
+        );
+
+        let two = picked(
+            &[("opa.lib", ".include 'stage.inc'\n.include 'bias.inc'\n")],
+            FileNaming::Names,
+        );
+        let refused = two.prepare("opa.lib", None, LIMITS).err().expect("refused");
+        assert!(
+            refused.contains("'stage.inc' (opa.lib:1), 'bias.inc' (opa.lib:2)"),
+            "{refused}"
+        );
+
+        let folder = picked(
+            &[
+                ("opa.lib", ".include 'parts/stage.inc'\n"),
+                ("stage.inc", ".model QX NPN\n"),
+            ],
+            FileNaming::Folder,
+        );
+        let refused = folder
+            .prepare("opa.lib", None, LIMITS)
+            .err()
+            .expect("refused");
+        assert!(refused.contains("'parts/stage.inc'"), "{refused}");
+    }
+
+    /// The compiler supplies a Verilog-A source's standard headers, so a
+    /// model file with one needs none of them picked.
+    #[test]
+    fn a_verilog_a_source_behind_a_model_file_needs_no_standard_header() {
+        let handed = picked(
+            &[
+                ("gain.lib", ".hdl 'gain.va'\n"),
+                (
+                    "gain.va",
+                    "`include \"disciplines.vams\"\nmodule gain(a); inout a; endmodule\n",
+                ),
+            ],
+            FileNaming::Names,
+        );
+        assert_eq!(handed.entries(), ["gain.lib"]);
+        assert!(handed.prepare("gain.lib", None, LIMITS).is_ok());
     }
 }

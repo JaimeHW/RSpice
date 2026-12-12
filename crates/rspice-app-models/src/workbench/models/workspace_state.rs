@@ -1,6 +1,5 @@
-//! What the models feature keeps of a model-file read in flight: whether one
-//! is running, and in a browser the entry file it asks the engineer to
-//! choose.
+//! What the models feature keeps of a model file being read again: whether
+//! one is.
 //!
 //! None of it is engineering data, and none of it outlives the session.
 
@@ -16,24 +15,10 @@ pub fn select_library_or_prompt(model: &mut Model, workbench: &mut WorkbenchSess
     }
 }
 
-/// A model-file read in flight.
+/// A model file being read again.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ModelsWorkbenchViewState {
-    /// One read may parse at a time. Parsing is owned by a native background
-    /// thread or a dedicated browser worker; this only says one is running.
+    /// One file is read at a time, on a thread of its own; this only says one
+    /// is.
     pub model_import_in_progress: bool,
-    /// The question the read is waiting on.
-    pub dialog: Option<ModelsWorkbenchDialog>,
-}
-
-/// A question a model-file read asks before it goes on.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ModelsWorkbenchDialog {
-    /// The browser handed over several files: which one is the entry file
-    /// that includes the rest.
-    #[cfg(target_arch = "wasm32")]
-    SelectBrowserImportRoot {
-        candidates: Vec<String>,
-        selected: usize,
-    },
 }

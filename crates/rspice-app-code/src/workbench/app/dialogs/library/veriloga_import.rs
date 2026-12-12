@@ -43,6 +43,7 @@ use crate::workbench::documents::source_editing::{
     close_veriloga_import_form, import_dropped_veriloga_sources, request_veriloga_import_locate,
     writable_libraries,
 };
+use crate::workbench::framework::requests::VerilogAFileToImport;
 use crate::workbench::{MessageCatalog, MessageId};
 
 /// Where each chosen top module of the form's file lands in its library:
@@ -536,16 +537,43 @@ pub fn publish_veriloga_import(
     })
 }
 
-/// Make the cells of the Verilog-A, Verilog or Verilog-AMS file at `path`
-/// in `library` without the dialog, with every top module it declares: Add
+/// Make the cells of the Verilog-A, Verilog or Verilog-AMS file `file` names
+/// in its library without the dialog, with every top module it declares: Add
 /// model files has asked its questions. A dialog the engineer has open
 /// stays as it was.
 pub fn import_veriloga_file(
     model: &mut Model,
     veriloga: &mut VerilogAWorkbenchState,
-    path: &Path,
-    library: &str,
+    file: &VerilogAFileToImport,
 ) -> Result<ImportedVerilogACells, String> {
+    let sources = if file.handed_sources.is_empty() {
+        vec![read_source(&file.path)?]
+    } else {
+        file.handed_sources
+            .iter()
+            .map(|(name, contents)| PickedSource {
+                name: name.clone(),
+                contents: contents.clone(),
+                folder: None,
+            })
+            .collect()
+    };
+    let open = veriloga.import_form.take();
+    let waiting = std::mem::take(&mut veriloga.import_queue);
+    let result = import_dropped_veriloga_sources(model, veriloga, sources).and_then(|()| {
+        if let Some(form) = veriloga.import_form.as_mut() {
+            file.library.clone_into(&mut form.library);
+        }
+        publish_veriloga_import(model, veriloga)
+    });
+    veriloga.import_form = open;
+    veriloga.import_queue = waiting;
+    result
+}
+
+/// The Verilog-A source at `path`, with its folder, which its includes are
+/// beside.
+fn read_source(path: &Path) -> Result<PickedSource, String> {
     let name = path
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
@@ -560,22 +588,11 @@ pub fn import_veriloga_file(
     }
     let contents =
         String::from_utf8(bytes).map_err(|error| format!("{name} is not UTF-8 text: {error}"))?;
-    let open = veriloga.import_form.take();
-    let waiting = std::mem::take(&mut veriloga.import_queue);
-    let picked = PickedSource {
+    Ok(PickedSource {
         name,
         contents,
         folder: path.parent().map(Path::to_path_buf),
-    };
-    let result = import_dropped_veriloga_sources(model, veriloga, vec![picked]).and_then(|()| {
-        if let Some(form) = veriloga.import_form.as_mut() {
-            library.clone_into(&mut form.library);
-        }
-        publish_veriloga_import(model, veriloga)
-    });
-    veriloga.import_form = open;
-    veriloga.import_queue = waiting;
-    result
+    })
 }
 
 #[cfg(test)]

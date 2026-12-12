@@ -707,14 +707,25 @@ impl Request for CellHousekeeping {
     const DRAIN: Drain = Drain::AfterContribution;
 }
 
-/// Make the cells of each Verilog-A file at `files` in the design library
-/// beside it, with every top module it declares, as File > Import makes
-/// them. Raised by Add model files for the Verilog-A files on its sheet,
-/// which has asked the library, and taken straight after the call that
-/// raised it.
+/// Make the cells of each Verilog-A file in `files` in its design library,
+/// with every top module it declares, as File > Import makes them. Raised by
+/// Add model files for the Verilog-A files on its sheet, which has asked the
+/// library, and taken straight after the call that raised it.
 #[derive(Clone, Debug)]
 pub struct ImportVerilogAFiles {
-    pub files: Vec<(std::path::PathBuf, String)>,
+    pub files: Vec<VerilogAFileToImport>,
+}
+
+/// One Verilog-A file to make cells of, and the design library to make them
+/// in.
+#[derive(Clone, Debug)]
+pub struct VerilogAFileToImport {
+    pub path: std::path::PathBuf,
+    pub library: String,
+    /// The file's text and that of each file it includes, by name, when a
+    /// browser or a drop handed them over: no path reads them. Empty for a
+    /// file on this computer.
+    pub handed_sources: Vec<(String, String)>,
 }
 
 impl Request for ImportVerilogAFiles {

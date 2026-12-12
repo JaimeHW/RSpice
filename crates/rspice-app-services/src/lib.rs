@@ -48,6 +48,8 @@ pub mod workbench {
         pub mod file_import;
         #[cfg(target_arch = "wasm32")]
         pub mod folder_upload;
+        #[cfg(target_arch = "wasm32")]
+        pub mod model_files;
         #[cfg(all(target_arch = "wasm32", feature = "browser-qualification"))]
         pub mod qualification;
     }

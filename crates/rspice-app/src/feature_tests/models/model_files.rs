@@ -7,9 +7,14 @@ use std::path::{Path, PathBuf};
 
 use egui::{Context, Key, Pos2, Rect, vec2};
 
+use crate::feature_tests::replay::{Replay, only};
 use crate::workbench::RSpiceApp;
+use egui::accesskit::Role;
+use rspice_app_models::workbench::models::ModelsFeature;
 use rspice_app_models::workbench::models::commands::ModelsCommand;
 use rspice_app_services::io::file_exchange::{ScriptedChoice, script_next_choice};
+use rspice_app_state::state::model_library::ModelLibrary;
+use rspice_app_state::state::model_library::file_reading::HandedModelFiles;
 use rspice_app_state::workbench::workspace::Workspace;
 
 const OPAMP: &str = "* Vendor op-amp macromodels\n\
@@ -154,5 +159,87 @@ fn an_op_amp_file_and_a_veriloga_file_join_the_project_through_one_sheet() {
     assert!(
         said.starts_with("Added opa_vendor.lib. Imported gain_stage.va as "),
         "the status line says what was added and made: {said}"
+    );
+}
+
+fn on_models() -> Replay {
+    let mut replay = Replay::new();
+    replay.app.state.workbench.activate(Workspace::Models);
+    replay.frame(Vec::new());
+    replay
+}
+
+/// Frames until the sheet lists what was read.
+fn wait_until_read(replay: &mut Replay) {
+    for _ in 0..600 {
+        replay.frame(Vec::new());
+        if replay.app.state.models.model_files.is_read() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    panic!("the files were never read");
+}
+
+/// The library `name` of the project, which keeps its own copy of every file
+/// it reads.
+fn kept<'a>(replay: &'a Replay, name: &str) -> &'a ModelLibrary {
+    let library = replay
+        .app
+        .state
+        .model
+        .model_library_manager
+        .get_library(name)
+        .unwrap_or_else(|| panic!("{name} joined the project"));
+    assert!(library.source_authority.uses_retained_bytes());
+    library
+}
+
+/// The files of a folder a browser hands over: the engineer ticks the model
+/// files to add, and each comes with the files it includes.
+#[test]
+fn the_model_files_ticked_in_a_folder_join_the_project() {
+    let mut replay = on_models();
+    let file = |name: &str, text: &str| (name.to_owned(), text.as_bytes().to_vec());
+    ModelsFeature::add_handed_files(
+        &mut crate::workbench::features::cx(&mut replay.app),
+        HandedModelFiles::folder(vec![
+            file("README.md", "A kit."),
+            file("design.lib", ".param fnoicor = 0\n"),
+            file("kit.lib", ".include 'parts/fet.inc'\n"),
+            file("parts/fet.inc", ".model NFET NMOS (LEVEL=1)\n"),
+        ]),
+    );
+    let asked = replay.frames(Vec::new());
+    assert!(
+        !asked.iter().any(|control| control.label.contains("README")),
+        "only model files are offered"
+    );
+    for name in ["design.lib", "kit.lib"] {
+        let shown = replay.frames(Vec::new());
+        let row = shown
+            .iter()
+            .find(|control| control.role == Role::Row && control.label.contains(name))
+            .unwrap_or_else(|| panic!("{name} is listed"))
+            .center;
+        replay.press_at(row);
+        replay.key(Key::Space, egui::Modifiers::NONE);
+    }
+    let shown = replay.frames(Vec::new());
+    let read = only(&shown, "Read", Role::Button).center;
+    replay.press_at(read);
+    wait_until_read(&mut replay);
+    replay.key(Key::Enter, egui::Modifiers::NONE);
+    assert_eq!(kept(&replay, "kit").source_contents.len(), 2);
+    kept(&replay, "design");
+    assert!(
+        replay
+            .app
+            .state
+            .model
+            .model_library_manager
+            .get_library("fet")
+            .is_none(),
+        "a file not ticked is no model file of the project"
     );
 }

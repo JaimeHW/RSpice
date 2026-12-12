@@ -599,11 +599,6 @@ const MODAL_ONLY: &[ModalSpec<AppState>] = &[
         },
     },
     ModalSpec {
-        key: DialogKey("models.models_view"),
-        modality: Modality::Application,
-        is_open: |state| features::dialog_open(state, DialogKey("models.models_view")),
-    },
-    ModalSpec {
         key: DialogKey("results.create_result_document"),
         modality: Modality::Application,
         is_open: |state| features::dialog_open(state, DialogKey("results.create_result_document")),

@@ -439,6 +439,7 @@ static COMMAND_ORDER: &[CommandKey] = &[
     SimulateCommand::Verify(VerificationPage::Specifications).key(),
     SimulateCommand::Verify(VerificationPage::Corners).key(),
     ModelsCommand::AddModelFile.key(),
+    ModelsCommand::AddModelFolder.key(),
     ModelsCommand::FindPart.key(),
     ModelsCommand::PlacePart.key(),
     ModelsCommand::ReplaceModel.key(),

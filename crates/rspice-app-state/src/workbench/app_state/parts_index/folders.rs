@@ -170,7 +170,7 @@ impl FolderFile {
                 FolderFileRead::Parts(FolderFileParts::of(folder, &path, &name, library))
             }
             None => {
-                let files = read.contents.veriloga.iter().flat_map(|all| &all.files);
+                let files = read.veriloga.iter().flat_map(|all| &all.files);
                 reads.extend(files.filter_map(|file| match file.include {
                     ImportedInclude::BuiltIn => None,
                     _ => Some(folder.join(&file.path)),

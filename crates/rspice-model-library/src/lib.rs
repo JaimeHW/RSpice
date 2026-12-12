@@ -14,6 +14,7 @@ mod definition_metadata;
 pub mod device_class;
 mod execution;
 mod facts;
+pub mod file_contents;
 mod library;
 pub mod lookup;
 mod model;

@@ -36,6 +36,7 @@ impl Feature for ModelsFeature {
     /// these, each greyed while the dispatcher would not run it.
     const MENU_AVAILABILITY: &'static [CommandKey] = &[
         ModelsCommand::AddModelFile.key(),
+        ModelsCommand::AddModelFolder.key(),
         ModelsCommand::FindPart.key(),
         ModelsCommand::PlacePart.key(),
         ModelsCommand::ReplaceModel.key(),
@@ -64,30 +65,26 @@ impl Feature for ModelsFeature {
 }
 
 /// The dialogs the feature draws, each under the key the shell lists it by.
-/// The dialog order takes the model operations that finished since the last
-/// frame at the model files' step, whatever workspace is in front, and asks
-/// the question a model-file read waits on there too. Locate… takes its read
-/// at its own step, whatever workspace it was pressed in, and asks there
-/// about the other files the same move found.
+/// The dialog order takes the model files read again since the last frame at
+/// the model files' step, whatever workspace is in front, and asks there
+/// which of a folder's files to add. Locate… takes its read at its own step,
+/// whatever workspace it was pressed in, and asks there about the other files
+/// the same move found.
 const DIALOGS: &[FeatureDialog<ModelsFeature>] = &[
     FeatureDialog {
         key: DialogKey("models.model_files"),
         is_open: |models| models.model_files.is_open(),
         render: |cx, ctx| {
             carry_out_asked(cx, ctx);
-            ModelsFeature::pump_model_catalog_operations(cx, ctx);
+            ModelsFeature::take_reloaded_model_files(cx);
             ModelsFeature::show_model_file_sheet(cx, ctx);
+            ModelsFeature::show_folder_choice(cx, ctx);
         },
     },
     FeatureDialog {
         key: DialogKey("models.locate"),
         is_open: |models| models.locate.is_open(),
         render: ModelsFeature::show_locate,
-    },
-    FeatureDialog {
-        key: DialogKey("models.models_view"),
-        is_open: |models| models.models_view.dialog.is_some(),
-        render: ModelsFeature::show_model_read_question,
     },
 ];
 
@@ -297,7 +294,7 @@ fn rule_availability(command: ModelsCommand, reads: &CommandReads<'_>) -> Comman
                 read_only.then(|| "The project is open read-only.".to_owned())
             });
         }
-        ModelsCommand::ModelNew | ModelsCommand::AddModelFile => {
+        ModelsCommand::ModelNew | ModelsCommand::AddModelFile | ModelsCommand::AddModelFolder => {
             read_only.then_some("the project is open read-only")
         }
         ModelsCommand::ModelCreateProjectCopy => match workspace.part_in_hand_owned() {
@@ -336,6 +333,12 @@ impl CommandSet for ModelsCommand {
         self.declared_spec()
     }
 
+    /// A file the desktop picks or is given by a drop finds the files beside
+    /// it on disk; a browser is handed them, so only there is a folder added.
+    fn offered(self, _reads: &Reads<'_, ModelsFeature>) -> bool {
+        self != Self::AddModelFolder || cfg!(target_arch = "wasm32")
+    }
+
     /// Finding runs whenever the shell lets it through, and adding or
     /// starting a model whenever the project can change. Placing and editing
     /// need a part in hand, replacing its model one the design uses, updating
@@ -356,6 +359,10 @@ impl CommandSet for ModelsCommand {
     fn execute(self, cx: &mut Cx<'_, ModelsFeature>) {
         match self {
             Self::AddModelFile => ModelsFeature::add_model_files(cx),
+            Self::AddModelFolder => {
+                #[cfg(target_arch = "wasm32")]
+                ModelsFeature::add_model_folder(cx);
+            }
             Self::FindPart => find_part(cx),
             Self::PlacePart => {
                 workspace::place_part_in_hand(cx);
