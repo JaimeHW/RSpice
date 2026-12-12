@@ -73,10 +73,10 @@ use rspice_app_workbench::workbench::framework::requests::{
     ArmPartPlacement, CellHousekeeping, ClearSelectedModel, CloseForLiveMirror, EditModel,
     ExportDataset, FollowSchematicGrid, ImportVerilogAFiles, LocateModelFile, MarkFailureSites,
     OpenInDesign, OpenInVerify, OpenPropertyEditor, OpenRunSetup, OpenStimulusDefinition,
-    OpenTestAt, PrintActiveView, ProjectFileAction, PromptAfterCommands, RevealExecutedDeck,
-    RevealModel, RevealUndefinedModel, RunPlanAnyway, SaveTraceAsStimulus, SetFamilyFilter,
-    SheetRequest, ShowOnSchematic, ShowPlacedInstance, ShowProjectDeck, ShowSchematicAnnotations,
-    ShowSweepOutput, ShowWaveforms, StateFile, VoidVerilogAEvidence,
+    OpenTestAt, PrintActiveView, ProjectFileAction, PromptAfterCommands, ReplaceModel,
+    RevealExecutedDeck, RevealModel, RevealUndefinedModel, RunPlanAnyway, SaveTraceAsStimulus,
+    SetFamilyFilter, SheetRequest, ShowOnSchematic, ShowPlacedInstance, ShowProjectDeck,
+    ShowSchematicAnnotations, ShowSweepOutput, ShowWaveforms, StateFile, VoidVerilogAEvidence,
 };
 
 /// The run Sweep value asked for, started in the next frame's preparation:
@@ -774,6 +774,13 @@ impl RSpiceApp {
             |app| &mut app.state.workbench.outbox,
             |app, EditModel { library, model }| {
                 ModelsFeature::edit_model(&mut features::cx(app), &library, model);
+            },
+        );
+        requests::drain(
+            self,
+            |app| &mut app.state.workbench.outbox,
+            |app, request: ReplaceModel| {
+                DesignFeature::replace_model(&mut features::cx(app), &request);
             },
         );
         requests::drain(

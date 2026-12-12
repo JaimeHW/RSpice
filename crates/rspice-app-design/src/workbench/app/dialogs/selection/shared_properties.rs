@@ -18,10 +18,11 @@ use crate::properties::property_bridge::{
     apply_properties_to_component, collect_properties_from_component, get_primary_property_name,
     property_value_to_string, validate_component_properties,
 };
-use crate::state::{Component, ComponentType, PropertyValue};
+use crate::state::{CellViewRef, Component, ComponentType, PropertyValue};
 use crate::workbench::app::actions::workspace::sync_active_schematic;
 use crate::workbench::app_state::Model;
 use crate::workbench::state::WorkbenchSession;
+use rspice_app_state::workbench::app_state::parts_index::{PartUser, by_drawing};
 
 /// What a field shows when the selected instances disagree.
 pub(crate) const MIXED: &str = "Mixed";
@@ -235,23 +236,54 @@ pub(crate) fn apply_shared_properties(
     Ok(changed)
 }
 
-/// Choose model…, opened for one part or for several selected parts of one
-/// kind: the one model chosen there goes to every one of them.
+/// Choose model…, opened for one part or for several: the one model chosen
+/// there goes to every one of them.
 #[derive(Debug, Clone, Default)]
 pub struct SelectionModelState {
     pub picker: rspice_app_workbench::workbench::app::dialogs::choose_model::ChooseModelState,
-    pub(crate) ids: Vec<u64>,
+    parts: Vec<DrawnParts>,
     /// What the parts are called: "D1", or "12 zener diodes".
-    pub(crate) named: String,
-    /// The drawing Choose model… was opened on; an edit since refuses the
-    /// choice.
-    pub(crate) content_version: u64,
+    named: String,
+    /// The choice is a step of the project's history, as it has to be where
+    /// the parts are in several drawings, and not of the drawing's own.
+    project_step: bool,
+}
+
+/// The parts Choose model… was opened for in one drawing.
+#[derive(Debug, Clone)]
+struct DrawnParts {
+    cell_view: CellViewRef,
+    /// What a message calls the drawing, unless it is the one in front.
+    called: Option<String>,
+    /// The drawing's stamp when Choose model… was opened: an edit since
+    /// refuses the choice.
+    stamp: u64,
+    ids: Vec<u64>,
+}
+
+impl DrawnParts {
+    /// The parts `ids` of the drawing of `cell_view` as it stands, which a
+    /// message calls `called`. `None` where the project has no such drawing.
+    fn of(
+        model: &Model,
+        cell_view: &CellViewRef,
+        called: Option<&String>,
+        ids: Vec<u64>,
+    ) -> Option<Self> {
+        Some(Self {
+            cell_view: cell_view.clone(),
+            called: called.cloned(),
+            stamp: model.drawing(cell_view)?.stamp,
+            ids,
+        })
+    }
 }
 
 impl SelectionModelState {
-    /// Open Choose model… for the model the instances `ids`, of `kind`, run
-    /// with. `parts` is what it calls them, "D1" or "12 zener diodes";
-    /// `current` is the model and library they all name, where they agree.
+    /// Open Choose model… for the model the instances `ids` of the drawing
+    /// in front, of `kind`, run with. `parts` is what it calls them, "D1" or
+    /// "12 zener diodes"; `current` is the model and library they all name,
+    /// where they agree.
     pub(crate) fn open_for(
         &mut self,
         model: &Model,
@@ -264,8 +296,16 @@ impl SelectionModelState {
             current.map_or((None, None), |(name, library)| (Some(name), library));
         self.picker.open_for(parts, kind, current, library);
         self.named = parts.to_owned();
-        self.ids = ids.to_vec();
-        self.content_version = model.schematic.content_version();
+        let cell_view = model.workspace.content.active_schematic_reference();
+        self.parts = DrawnParts::of(model, &cell_view, None, ids.to_vec())
+            .into_iter()
+            .collect();
+        self.project_step = false;
+    }
+
+    /// How many parts it was opened for.
+    fn count(&self) -> usize {
+        self.parts.iter().map(|drawn| drawn.ids.len()).sum()
     }
 }
 
@@ -294,6 +334,73 @@ pub(crate) fn open_choose_model_for(
             _ => format!("{} selected instances", parts.len()),
         },
     };
+    let ids = parts.iter().map(|part| part.id).collect::<Vec<_>>();
+    state.open_for(model, &ids, first.kind, &named, model_in_common(parts));
+    state.picker.sized(
+        parts
+            .iter()
+            .map(|part| drawn_part_size(part, part.name.clone()))
+            .collect(),
+    );
+}
+
+/// Open Choose model… for `users`, in whichever cell views they are drawn,
+/// listing only the models that fit every one.
+pub(crate) fn open_choose_model_across(
+    state: &mut SelectionModelState,
+    model: &Model,
+    users: &[PartUser],
+) {
+    let mut components = Vec::new();
+    let mut parts = Vec::new();
+    for group in by_drawing(users) {
+        let drawn_in = &group[0].drawn_in;
+        let Some(drawing) = model.drawing(&drawn_in.cell_view) else {
+            continue;
+        };
+        let drawn = drawing
+            .document
+            .components
+            .iter()
+            .map(|component| (component.id, component))
+            .collect::<HashMap<_, _>>();
+        components.extend(
+            group
+                .iter()
+                .filter_map(|user| Some((user, *drawn.get(&user.id)?))),
+        );
+        let ids = group.iter().map(|user| user.id).collect();
+        let called = drawn_in.called.as_ref();
+        parts.extend(DrawnParts::of(model, &drawn_in.cell_view, called, ids));
+    }
+    let Some((_, first)) = components.first() else {
+        return;
+    };
+    let called = match components.as_slice() {
+        [(user, _)] => user.spoken(),
+        several => format!("{} parts", several.len()),
+    };
+    let bare = components.iter().map(|(_, part)| *part).collect::<Vec<_>>();
+    let (current, library) =
+        model_in_common(&bare).map_or((None, None), |(name, library)| (Some(name), library));
+    state.picker.open_for(&called, first.kind, current, library);
+    state
+        .picker
+        .of_kinds(bare.iter().map(|part| part.kind).collect());
+    state.picker.sized(
+        components
+            .iter()
+            .map(|(user, part)| drawn_part_size(part, user.spoken()))
+            .collect(),
+    );
+    state.named = called;
+    state.parts = parts;
+    state.project_step = true;
+}
+
+/// The model every one of `parts` names, with the library it names it from,
+/// where they agree.
+fn model_in_common(parts: &[&Component]) -> Option<(String, Option<String>)> {
     let bound = |part: &Component| {
         crate::state::explicit_component_model(part).map(|name| {
             let library = crate::state::parse_params_string(&part.params)
@@ -302,27 +409,25 @@ pub(crate) fn open_choose_model_for(
             (name.trim().to_owned(), library)
         })
     };
-    let current = bound(first).filter(|current| {
-        parts
-            .iter()
+    let (first, rest) = parts.split_first()?;
+    bound(first).filter(|current| {
+        rest.iter()
             .all(|part| bound(part).as_ref() == Some(current))
-    });
-    let ids = parts.iter().map(|part| part.id).collect::<Vec<_>>();
-    state.open_for(model, &ids, first.kind, &named, current);
-    state.picker.sized(
-        parts
-            .iter()
-            .map(|part| {
-                let params = crate::state::parse_params_string(&part.params);
-                let dimension = |name: &str| params.get(name).and_then(|text| drawn_size(text));
-                rspice_app_workbench::workbench::app::dialogs::choose_model::PartSize {
-                    part: part.name.clone(),
-                    length: dimension("l"),
-                    width: dimension("w"),
-                }
-            })
-            .collect(),
-    );
+    })
+}
+
+/// The size `part` is drawn at, for Choose model…, which calls it `named`.
+fn drawn_part_size(
+    part: &Component,
+    named: String,
+) -> rspice_app_workbench::workbench::app::dialogs::choose_model::PartSize {
+    let params = crate::state::parse_params_string(&part.params);
+    let dimension = |name: &str| params.get(name).and_then(|text| drawn_size(text));
+    rspice_app_workbench::workbench::app::dialogs::choose_model::PartSize {
+        part: named,
+        length: dimension("l"),
+        width: dimension("w"),
+    }
 }
 
 /// A drawn size written as a number, `1u` or `{500n}`, in metres. An
@@ -359,7 +464,7 @@ pub(in crate::workbench) fn render_selection_model_browser(
         } => match apply_model_to_instances(state, registry, model, workbench, &library, &chosen) {
             Ok(changed) => workbench.prompt(match changed {
                 0 => format!("Every part already uses {chosen}."),
-                1 if state.ids.len() == 1 => format!("{} now uses {chosen}.", state.named),
+                1 if state.count() == 1 => format!("{} now uses {chosen}.", state.named),
                 1 => format!("1 part now uses {chosen}."),
                 count => format!("{count} parts now use {chosen}."),
             }),
@@ -379,9 +484,10 @@ pub(in crate::workbench) fn render_selection_model_browser(
 }
 
 /// Give every instance `state` was opened for `chosen` from `library`, as
-/// one undo step, the way the component editor binds a model picked in its
-/// browser: the model, the library it came from, and no process corner of
-/// its own. Returns how many instances changed, or which one refused and why.
+/// one undo step, whichever drawings they are in, the way the component
+/// editor binds a model picked in its browser: the model, the library it
+/// came from, and no process corner of its own. Returns how many instances
+/// changed, or which one refused and why.
 pub fn apply_model_to_instances(
     state: &SelectionModelState,
     registry: &PropertyEditorSchema,
@@ -390,43 +496,73 @@ pub fn apply_model_to_instances(
     library: &str,
     chosen: &str,
 ) -> Result<usize, String> {
-    if state.content_version != model.schematic.content_version() {
-        return Err(
-            "The drawing changed while Choose model was open, so no model was given.".to_owned(),
-        );
-    }
     let mut edits = Vec::new();
-    for expected in instances(model, &state.ids) {
-        let mut properties = collect_properties_from_component(expected, registry);
-        properties.insert("model".to_owned(), PropertyValue::String(chosen.to_owned()));
-        properties.insert(
-            "model_library".to_owned(),
-            PropertyValue::String(library.to_owned()),
-        );
-        let mut candidate = expected.clone();
-        apply_properties_to_component(&mut candidate, &properties, registry)
-            .map_err(|error| format!("{}: {error}", expected.name))?;
-        if let Some((field, error)) =
-            validate_component_properties(&candidate, registry.get(expected.kind))
-                .into_iter()
-                .next()
-        {
-            return Err(format!("{} {field}: {error}", expected.name));
+    for drawn in &state.parts {
+        let drawing = model
+            .drawing(&drawn.cell_view)
+            .filter(|drawing| drawing.stamp == drawn.stamp)
+            .ok_or("The drawing changed while Choose model was open, so no model was given.")?;
+        let mut pairs = Vec::new();
+        for id in &drawn.ids {
+            let expected = drawing
+                .document
+                .components
+                .iter()
+                .find(|component| component.id == *id)
+                .ok_or("A selected instance no longer exists.")?;
+            let candidate = with_model(expected, registry, library, chosen).map_err(|error| {
+                let drawn_in = drawn.called.as_ref();
+                let drawn_in = drawn_in.map_or_else(String::new, |cell| format!(" in {cell}"));
+                format!("{}{drawn_in}{error}", expected.name)
+            })?;
+            pairs.push((expected.clone(), candidate));
         }
-        edits.push((expected.clone(), candidate));
+        edits.push((drawn.cell_view.clone(), pairs));
     }
-    if edits.len() != state.ids.len() {
-        return Err("A selected instance no longer exists.".to_owned());
-    }
-    let changed = crate::state::bulk_edit::replace_components(
-        &mut model.schematic,
-        edits,
-        "choose a model for the selected instances",
-    )?;
+    let changed = if state.project_step {
+        for (cell_view, _) in &edits {
+            if let Some(refusal) = model.drawing_edit_refusal(cell_view) {
+                return Err(format!("{refusal} No part was changed."));
+            }
+        }
+        model.replace_components_across_cell_views(&edits, &format!("Replace with {chosen}"))?
+    } else {
+        crate::state::bulk_edit::replace_components(
+            &mut model.schematic,
+            edits.into_iter().flat_map(|(_, pairs)| pairs).collect(),
+            "choose a model for the selected instances",
+        )?
+    };
     if changed > 0 {
         sync_active_schematic(model, workbench);
     }
     Ok(changed)
+}
+
+/// `expected` running `chosen` from `library`, or what stands against it, to
+/// be said after its name.
+fn with_model(
+    expected: &Component,
+    registry: &PropertyEditorSchema,
+    library: &str,
+    chosen: &str,
+) -> Result<Component, String> {
+    let mut properties = collect_properties_from_component(expected, registry);
+    properties.insert("model".to_owned(), PropertyValue::String(chosen.to_owned()));
+    properties.insert(
+        "model_library".to_owned(),
+        PropertyValue::String(library.to_owned()),
+    );
+    let mut candidate = expected.clone();
+    apply_properties_to_component(&mut candidate, &properties, registry)
+        .map_err(|error| format!(": {error}"))?;
+    match validate_component_properties(&candidate, registry.get(expected.kind))
+        .into_iter()
+        .next()
+    {
+        Some((field, error)) => Err(format!(" {field}: {error}")),
+        None => Ok(candidate),
+    }
 }
 
 #[cfg(test)]

@@ -760,6 +760,19 @@ impl Request for RevealUndefinedModel {
     const DRAIN: Drain = Drain::AfterContribution;
 }
 
+/// Open Choose model… for the users of a part, in whichever cell views they
+/// are drawn; the model chosen there goes to every one of them, as one undo
+/// step of the project. Raised by the Models page's Replace with…, and taken
+/// straight after the call that raised it.
+#[derive(Clone, Debug)]
+pub struct ReplaceModel {
+    pub users: Vec<rspice_app_state::workbench::app_state::parts_index::PartUser>,
+}
+
+impl Request for ReplaceModel {
+    const DRAIN: Drain = Drain::AfterContribution;
+}
+
 /// Edit the model `model` of `library` in the Models workspace's editor,
 /// whose Back returns to the Design workspace. Raised by the schematic's
 /// component inspector and canvas menu, and taken straight after the call

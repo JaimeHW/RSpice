@@ -98,7 +98,7 @@ use crate::workbench::framework::feature::{
     FeatureSurface, NoHandles, Reads, held_back,
 };
 use crate::workbench::framework::requests::{
-    FocusNavigatorSearch, FocusPlacementSearch, SaveTraceAsStimulus,
+    FocusNavigatorSearch, FocusPlacementSearch, ReplaceModel, SaveTraceAsStimulus,
 };
 use crate::workbench::slots::DesignState;
 use crate::workbench::state::{Drawer, WorkbenchSession, Workspace};
@@ -1821,6 +1821,19 @@ impl DesignFeature {
         }
         let parts = parts.iter().collect::<Vec<_>>();
         shared_properties::open_choose_model_for(&mut state.selection_model, model, &parts);
+    }
+
+    /// Open Choose model… over components in whichever cell views they are
+    /// drawn, as the Models page's Replace with… asks.
+    pub fn replace_model(cx: &mut Cx<'_, Self>, request: &ReplaceModel) {
+        if crate::workbench::app::actions::workspace::commit_pending_inspector_edit(cx.model, cx.wb)
+        {
+            shared_properties::open_choose_model_across(
+                &mut cx.state.selection_model,
+                cx.model,
+                &request.users,
+            );
+        }
     }
 
     /// Select stimulus definition `name` in the Stimulus Library and bring
