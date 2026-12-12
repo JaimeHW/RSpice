@@ -413,6 +413,9 @@ pub struct Flattener<'a> {
     /// name that reaches one there, in upper case.
     scoped_model_names: HashMap<String, usize>,
     scoped_bin_families: HashSet<String>,
+    /// The hierarchy each scoped card or family name was given to, both in
+    /// upper case: `X1.M` and `X1_M` would spell one name.
+    scoped_name_owners: HashMap<String, String>,
     /// Where each name's first card is in `models`, by its name in upper
     /// case, and the bin families subcircuits name there. Both are worked
     /// out once for every instance that asks.
@@ -528,6 +531,7 @@ impl<'a> Flattener<'a> {
             scoped_model_sources: Vec::new(),
             scoped_model_names: HashMap::new(),
             scoped_bin_families: HashSet::new(),
+            scoped_name_owners: HashMap::new(),
             deck_model_names: None,
             bin_families: HashMap::new(),
             elements_by_family: None,
@@ -694,6 +698,7 @@ impl<'a> Flattener<'a> {
         self.scoped_model_sources.clear();
         self.scoped_model_names.clear();
         self.scoped_bin_families.clear();
+        self.scoped_name_owners.clear();
         self.scoped_initial_conditions.clear();
         self.scoped_node_sets.clear();
         self.startup_directives = netlist.startup_directives.clone();
@@ -4602,7 +4607,7 @@ impl<'a> Flattener<'a> {
             return Ok(model_name.to_string());
         }
 
-        let scoped_name = scoped_model_name(model_name, model_scope_path);
+        let scoped_name = self.scoped_name(model_name, model_scope_path);
         if self.has_scoped_model(&scoped_name) {
             return Ok(scoped_name);
         }
@@ -4618,6 +4623,25 @@ impl<'a> Flattener<'a> {
         )?;
         self.push_scoped_model(scoped_model, source_model_index);
         Ok(scoped_name)
+    }
+
+    /// The name `model_name` has in the subcircuit instance at `scope_path`,
+    /// numbered where another instance's path already spells the same one.
+    fn scoped_name(&mut self, model_name: &str, scope_path: &str) -> String {
+        let spelled = scoped_model_name(model_name, scope_path);
+        let owner = scope_path.to_ascii_uppercase();
+        let mut name = spelled.clone();
+        for number in 2.. {
+            let holder = self
+                .scoped_name_owners
+                .entry(name.to_ascii_uppercase())
+                .or_insert_with(|| owner.clone());
+            if *holder == owner {
+                break;
+            }
+            name = format!("{spelled}_{number}");
+        }
+        name
     }
 
     fn has_scoped_model(&self, name: &str) -> bool {
@@ -4671,7 +4695,7 @@ impl<'a> Flattener<'a> {
         if !family.scoped {
             return Ok(model_name.to_string());
         }
-        let scoped_family = scoped_model_name(model_name, model_scope_path);
+        let scoped_family = self.scoped_name(model_name, model_scope_path);
         if self
             .scoped_bin_families
             .contains(&scoped_family.to_ascii_uppercase())

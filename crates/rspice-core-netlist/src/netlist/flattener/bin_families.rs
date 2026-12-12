@@ -454,4 +454,17 @@ mod tests {
             assert_eq!(kept_as_when_all_are(&deck), every, "{instead}");
         }
     }
+
+    /// `X1.M` and `X1_M` are two transistors, whose cards were once the first
+    /// one's alone.
+    #[test]
+    fn paths_that_spell_one_name_keep_cards_of_their_own() {
+        let deck = format!(
+            "two paths\n{TRANSISTOR}\
+             .subckt pair a b\nx_m a b 0 0 nch w=0.5u l=0.5u\n.ends\n\
+             x1 1 2 pair\n\
+             x1_x_m 1 2 0 0 nch w=2u l=2u\n.end\n"
+        );
+        assert_eq!(kept_as_when_all_are(&deck), ["X1_X_M 0", "X1_X_M_2 3"]);
+    }
 }
