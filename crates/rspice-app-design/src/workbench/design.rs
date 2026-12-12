@@ -32,6 +32,7 @@ use crate::schematic::view::sheet_visibility::{
 };
 use crate::schematic::view::standard_value_snap::{run_snap_to_standard_value, snap_block_reason};
 use crate::schematic::view::{highlight_selected_net, selected_net, transient_annotation_status};
+use crate::state::part_placement::PartPlacement;
 use crate::state::stimulus_library::definition::{StimulusFamily, StimulusId, StimulusKind};
 use crate::state::{
     CellViewRef, ComponentType, GridStyle, LibraryCellInstance, SchematicAnnotationVisibility,
@@ -102,6 +103,7 @@ use crate::workbench::framework::requests::{
 use crate::workbench::slots::DesignState;
 use crate::workbench::state::{Drawer, WorkbenchSession, Workspace};
 use commands::DesignCommand;
+use rspice_app_state::workbench::app::schematic::placement::schematic_to_place_on;
 
 /// The design feature.
 pub struct DesignFeature;
@@ -1761,6 +1763,15 @@ impl DesignFeature {
         pins: Vec<String>,
     ) {
         navigation(cx).open_symbol_with_pins_selected(symbol, pins);
+    }
+
+    /// Switch to the schematic and arm a part placed from the Models page
+    /// there, as the shelf arms it.
+    pub fn place_part(cx: &mut Cx<'_, Self>, placement: PartPlacement) {
+        match schematic_to_place_on(cx.model) {
+            Some(target) => navigation(cx).arm_part_in_schematic(target, placement),
+            None => cx.wb.prompt("Open a schematic to place this part."),
+        }
     }
 
     /// Switch to the schematic the offered placement names and arm the

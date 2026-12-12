@@ -129,6 +129,8 @@ pub struct WorkspaceSession {
     /// made under it, kept apart so neither displaces the project's own.
     plan_configuration: plan_configuration::PlanConfigurationMemo,
     plan_projection_cache: rspice_design::projection::DesignProjectionCache,
+    /// The schematic last in front, while another kind of view is.
+    last_schematic: Option<CellViewRef>,
 }
 
 impl Serialize for ProjectWorkspace {

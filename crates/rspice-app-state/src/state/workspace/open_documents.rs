@@ -240,6 +240,13 @@ impl ProjectWorkspace {
     /// marking it was opened with; one that is not opens as a design root,
     /// because nothing was descended through to reach it.
     pub fn open_view(&mut self, reference: CellViewRef, view_type: ViewType) {
+        if self
+            .content
+            .active_view_type()
+            .is_some_and(is_schematic_like)
+        {
+            self.session.last_schematic = Some(self.content.active_view.clone());
+        }
         self.content.active_view = reference.clone();
         if !self
             .content
@@ -260,6 +267,12 @@ impl ProjectWorkspace {
             self.insert_schematic_editor(reference.key(), SchematicState::default());
         }
         self.content.project_active_occurrence();
+    }
+
+    /// The schematic that was last in front before another kind of view
+    /// came forward, in this session.
+    pub const fn last_schematic(&self) -> Option<&CellViewRef> {
+        self.session.last_schematic.as_ref()
     }
 
     /// Activate the document `reference` names. This is the tab gesture: it

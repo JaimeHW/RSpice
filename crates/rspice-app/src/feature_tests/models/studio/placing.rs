@@ -5,6 +5,8 @@
 
 #![cfg(not(target_arch = "wasm32"))]
 
+use rspice_app_state::workbench::workspace::Workspace;
+
 use super::*;
 
 /// One model file holding a part of each kind.
@@ -45,8 +47,14 @@ fn place_puts_down_every_kind_of_part() {
         ("irf540", ComponentType::NVdmos),
         ("xfp9540", ComponentType::PVdmos),
     ] {
+        studio.app.state.workbench.activate(Workspace::Models);
         studio.click(|label| label.starts_with(&format!("Name: {part},")));
         studio.click(|label| label == "Place");
+        assert_eq!(
+            studio.app.state.workbench.workspace,
+            Workspace::Design,
+            "Place went to the schematic with {part} on the cursor"
+        );
         let editor = &studio.app.state.model.schematic.session.editor;
         let armed = editor
             .pending_part_model
@@ -72,6 +80,54 @@ fn place_puts_down_every_kind_of_part() {
         .as_ref()
         .map(|pending| pending.binding.cell.as_str());
     assert_eq!(cell, Some("amp"), "Place armed the subcircuit's instance");
+}
+
+/// With a symbol in front, Place goes to the schematic that was last in
+/// front, not to the project's top one, and arms the part there.
+#[test]
+fn place_goes_to_the_schematic_last_in_front() {
+    use rspice_app_state::state::{Cell, CellViewRef, View, ViewType};
+
+    let mut app = RSpiceApp::test_instance();
+    app.state.open_project_session();
+    app.state.model.model_library_manager.clear();
+    let mut library = ModelLibrary::new("diodes");
+    let mut model = DeviceModel::new("d1n4148", ModelType::Diode);
+    model.file_path = Some(PathBuf::from("diodes.lib"));
+    library.add_model(model);
+    app.state.model.model_library_manager.add_library(library);
+    let top = app.state.model.workspace.content.active_view.clone();
+    let mut amp = Cell::new("amp");
+    amp.add_view(View::new("schematic", ViewType::Schematic));
+    amp.add_view(View::new("symbol", ViewType::Symbol));
+    app.state
+        .model
+        .library_manager
+        .get_library_mut(&top.library)
+        .expect("the project's library")
+        .add_cell(amp);
+    let schematic = CellViewRef::new(&top.library, "amp", "schematic");
+    app.state.open_workspace_view(schematic.clone());
+    app.state
+        .open_workspace_view(CellViewRef::new(&top.library, "amp", "symbol"));
+    app.state.workbench.activate(Workspace::Models);
+    let mut studio = ModelsStudio::open(app);
+
+    studio.click(|label| label.starts_with("Name: d1n4148,"));
+    studio.click(|label| label == "Place");
+    let state = &studio.app.state;
+    assert_eq!(state.workbench.workspace, Workspace::Design);
+    assert_eq!(state.model.workspace.content.active_view, schematic);
+    assert!(
+        state
+            .model
+            .schematic
+            .session
+            .editor
+            .pending_part_model
+            .is_some(),
+        "the diode is on the cursor there"
+    );
 }
 
 /// Among MOSFETs that state no power ratings, as a foundry's do not, and

@@ -7,8 +7,28 @@ use rspice_schematic_editor::session::placement::{PendingLibraryCellPlacement, P
 
 use super::edit_authority::schematic_editor_request_source;
 use crate::state::part_placement::PartPlacement;
-use crate::state::{ComponentType, LibraryCellInstance, Tool};
+use crate::state::{CellViewRef, ComponentType, LibraryCellInstance, Tool, ViewType};
 use crate::workbench::app_state::model::Model;
+
+/// The schematic a part placed from another page goes on: the one in front,
+/// else the one last in front while a symbol or a source is, else the
+/// project's top schematic. None when the project has none of them.
+pub fn schematic_to_place_on(model: &Model) -> Option<CellViewRef> {
+    let content = &model.workspace.content;
+    [
+        Some(content.active_view.clone()),
+        model.workspace.last_schematic().cloned(),
+        Some(content.project.top_reference()),
+    ]
+    .into_iter()
+    .flatten()
+    .find(|reference| {
+        matches!(
+            model.cell_view_type(reference),
+            Some(ViewType::Schematic | ViewType::Testbench)
+        )
+    })
+}
 
 /// Arm a frozen cell binding on the model's schematic.
 pub fn arm_cell_instance(model: &mut Model, binding: LibraryCellInstance) -> String {

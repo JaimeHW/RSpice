@@ -632,9 +632,9 @@ impl Request for ProjectFileAction {
     const DRAIN: Drain = Drain::AfterContribution;
 }
 
-/// Arm the schematic's placement tool with a part a model library holds.
-/// Raised by the models feature, which names the armed part in its own
-/// receipt, and taken straight after the call that raised it.
+/// Go to the schematic with a part a model library holds on the cursor.
+/// Raised by the models feature, and taken straight after the call that
+/// raised it.
 #[derive(Clone, Debug)]
 pub struct ArmPartPlacement(pub rspice_app_state::state::part_placement::PartPlacement);
 

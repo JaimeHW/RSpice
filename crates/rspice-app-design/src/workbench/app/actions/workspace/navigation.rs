@@ -12,6 +12,7 @@ use std::collections::BTreeMap;
 
 use crate::diagnostics::LogAnchor;
 use crate::schematic::view::violations::location_anchor;
+use crate::state::part_placement::PartPlacement;
 use crate::state::{CellViewRef, LibraryCellInstance, Point, RetainedSimulationState, SheetId};
 use crate::workbench::app::actions::hierarchy_net_highlight::NetCarry;
 use crate::workbench::app::dialogs::hierarchy::subcircuit_source::{
@@ -102,10 +103,27 @@ impl NavigationParts<'_> {
         target: CellViewRef,
         binding: LibraryCellInstance,
     ) {
-        self.open_workspace_view(target);
+        self.arm_part_in_schematic(target, PartPlacement::CellInstance(Box::new(binding)));
+    }
+
+    /// Switch to the schematic `target` and arm `placement` there, as the
+    /// shelf arms a part. Nothing is armed where the schematic cannot come
+    /// forward or takes no edits; the status bar says why.
+    pub(crate) fn arm_part_in_schematic(&mut self, target: CellViewRef, placement: PartPlacement) {
+        self.open_workspace_view(target.clone());
+        if self.model.workspace.content.active_view != target {
+            return;
+        }
         self.wb.activate(Workspace::Design);
-        rspice_app_state::workbench::app::schematic::placement::arm_cell_instance(
-            self.model, binding,
+        if self.model.schematic_edit_read_only() {
+            self.wb.prompt(format!(
+                "{} is read-only, so nothing can be placed on it.",
+                target.display_path()
+            ));
+            return;
+        }
+        rspice_app_state::workbench::app::schematic::placement::arm_part_placement(
+            self.model, placement,
         );
     }
 

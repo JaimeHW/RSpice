@@ -711,10 +711,7 @@ impl RSpiceApp {
             self,
             |app| &mut app.state.workbench.outbox,
             |app, ArmPartPlacement(placement)| {
-                rspice_app_state::workbench::app::schematic::placement::arm_part_placement(
-                    &mut app.state.model,
-                    placement,
-                );
+                DesignFeature::place_part(&mut features::cx(app), placement);
             },
         );
         requests::drain(
