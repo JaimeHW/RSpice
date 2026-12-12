@@ -81,6 +81,17 @@ fn numeric_expression_error(error: ExpressionEvaluationError) -> ExprError {
     }
 }
 
+/// Where a stream stands and what its numeric reads have recorded, for a
+/// read that may fail to return to: a stream's own tokens are not copied,
+/// so a card of thousands of assignments, as a foundry's `.param` block is,
+/// tries each value at the cost of that value alone.
+pub(super) struct StreamMark {
+    position: usize,
+    bindings: Option<Box<NumericBindings>>,
+    require_real_values: bool,
+    optional_numeric_failure: Option<Box<str>>,
+}
+
 #[derive(Debug, Clone, Default)]
 struct NumericBindings {
     operands: HashMap<usize, Operand>,
@@ -120,6 +131,26 @@ impl TokenStream<'_> {
             optional_numeric_failure: self.optional_numeric_failure,
             abort,
         }
+    }
+
+    /// This stream's place, for [`Self::return_to`] after a read that is
+    /// given up. A read advances over the tokens it takes and leaves them as
+    /// they were, so its place and its numeric state are all it changes.
+    pub(super) fn mark(&self) -> StreamMark {
+        StreamMark {
+            position: self.tokens.checkpoint(),
+            bindings: self.bindings.clone(),
+            require_real_values: self.require_real_values,
+            optional_numeric_failure: self.optional_numeric_failure.clone(),
+        }
+    }
+
+    /// Return to `mark`, as though nothing after it had been read.
+    pub(super) fn return_to(&mut self, mark: StreamMark) {
+        self.tokens.restore_checkpoint(mark.position);
+        self.bindings = mark.bindings;
+        self.require_real_values = mark.require_real_values;
+        self.optional_numeric_failure = mark.optional_numeric_failure;
     }
 
     pub(super) fn require_real_numeric_values(&mut self) {

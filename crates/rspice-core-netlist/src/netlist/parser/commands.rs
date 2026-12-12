@@ -6267,10 +6267,9 @@ fn parse_param_assignment_value(
             } else {
                 None
             };
-            let mut value_stream = stream.clone();
-            match expect_value(&mut value_stream, line_num, params) {
+            let mark = stream.mark();
+            match expect_value(stream, line_num, params) {
                 Ok(value) => {
-                    *stream = value_stream;
                     if let Some(expr) = deferred_expr {
                         if retain_global_expression {
                             params.define_global_expression(
@@ -6297,6 +6296,7 @@ fn parse_param_assignment_value(
                     }
                 }
                 Err(err) => {
+                    stream.return_to(mark);
                     let expr = collect_param_rhs_expression(stream, line_num, &name)?;
                     reject_parameter_expression_circuit_probe(
                         &name, &expr, line_num, params, abort,
