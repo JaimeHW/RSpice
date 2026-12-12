@@ -5,7 +5,8 @@
 //! cell view; a SPICE deck opens as a netlist project or comes into the open
 //! one. What a page takes itself, a Verilog-A source anywhere and a deck on
 //! the Netlist page, is left to that page. Model files dropped on the Models
-//! page or the Design canvas are read for Add model file….
+//! page or the Design canvas are read for Add model file…, and one dropped
+//! on its sheet joins the files there.
 
 use std::path::Path;
 
@@ -13,6 +14,8 @@ use egui::{Context, DroppedFile};
 
 use crate::workbench::RSpiceApp;
 use crate::workbench::shell_host::project::launcher::dismiss_launcher;
+use rspice_app_models::workbench::models::ModelsFeature;
+use rspice_app_state::state::model_library::file_reading::HandedModelFiles;
 use rspice_app_state::workbench::workspace::Workspace;
 
 /// What a dropped file is, by its extension.
@@ -23,6 +26,14 @@ enum Dropped {
     Deck,
     /// Nothing the shell opens: a page may take it.
     Other,
+}
+
+impl Dropped {
+    /// Whether the file may be a model file: a deck is one where model files
+    /// are dropped.
+    const fn may_hold_models(self) -> bool {
+        matches!(self, Self::Deck | Self::Other)
+    }
 }
 
 fn kind_of(file: &DroppedFile) -> Dropped {
@@ -56,13 +67,23 @@ fn name_of(file: &DroppedFile) -> String {
 /// schematic as one of its own files.
 pub(crate) fn open_dropped_file(ctx: &Context, app: &mut RSpiceApp) {
     let dropped = ctx.input(|input| input.raw.dropped_files.clone());
-    if dropped.is_empty() || app.state.application_modal_open() {
+    if dropped.is_empty() {
         return;
     }
     let kinds: Vec<Dropped> = dropped.iter().map(kind_of).collect();
+    if app.state.models.model_files.takes_dropped_files() {
+        // A browser hands over the files of one drop one at a time, so the
+        // rest of it arrive while the sheet of the first is up.
+        if kinds.iter().all(|kind| kind.may_hold_models()) {
+            read_model_files(ctx, app, &dropped);
+        }
+        return;
+    }
+    if app.state.application_modal_open() {
+        return;
+    }
     let project_open = app.state.platform.project_lifecycle.is_open();
     let start_screen = !project_open || app.state.project.project_launcher_open;
-    #[cfg(not(target_arch = "wasm32"))]
     if !start_screen && model_files_dropped(ctx, app, &dropped, &kinds) {
         return;
     }
@@ -105,55 +126,68 @@ pub(crate) fn open_dropped_file(ctx: &Context, app: &mut RSpiceApp) {
 /// The extensions only a model file is written under: a dropped file with
 /// one of these is a model file on the Design canvas too, where a deck
 /// dropped is a deck.
-#[cfg(not(target_arch = "wasm32"))]
 const MODEL_FILE_EXTENSIONS: [&str; 7] = ["lib", "sub", "mod", "model", "inc", "scs", "ngspice"];
 
 /// Read model files dropped on the Models page, where every file that is not
 /// a project or a schematic is one, or on the Design canvas, where a file
 /// written under a model file's extension is one. True when the drop was
-/// taken. A Verilog-A source is left to the page that takes it anywhere.
-#[cfg(not(target_arch = "wasm32"))]
+/// taken. A Verilog-A source dropped on the canvas is left to the form that
+/// imports it.
 fn model_files_dropped(
     ctx: &Context,
     app: &mut RSpiceApp,
     dropped: &[DroppedFile],
     kinds: &[Dropped],
 ) -> bool {
-    let extension = |file: &DroppedFile| {
-        Path::new(&name_of(file))
-            .extension()
-            .and_then(|extension| extension.to_str())
-            .map(str::to_ascii_lowercase)
-            .unwrap_or_default()
-    };
-    if dropped
-        .iter()
-        .any(|file| matches!(extension(file).as_str(), "va" | "vams"))
-    {
-        return false;
-    }
     let taken = match app.state.workbench.workspace {
-        Workspace::Models => kinds
-            .iter()
-            .all(|kind| matches!(kind, Dropped::Deck | Dropped::Other)),
-        Workspace::Design => dropped
-            .iter()
-            .all(|file| MODEL_FILE_EXTENSIONS.contains(&extension(file).as_str())),
+        Workspace::Models => kinds.iter().all(|kind| kind.may_hold_models()),
+        Workspace::Design => dropped.iter().all(|file| {
+            Path::new(&name_of(file))
+                .extension()
+                .and_then(|extension| extension.to_str())
+                .is_some_and(|extension| {
+                    MODEL_FILE_EXTENSIONS.contains(&extension.to_ascii_lowercase().as_str())
+                })
+        }),
         _ => false,
     };
-    if !taken {
-        return false;
+    if taken {
+        read_model_files(ctx, app, dropped);
     }
+    taken
+}
+
+/// Read the files of a drop for Add model file…: those on this computer
+/// where they are, and those that came with no place, as every file dropped
+/// on a browser's page does, from what the drop handed over.
+fn read_model_files(ctx: &Context, app: &mut RSpiceApp, dropped: &[DroppedFile]) {
+    // From here the drop is the sheet's, and no page reads it.
     ctx.input_mut(|input| input.raw.dropped_files.clear());
-    let paths = dropped
-        .iter()
-        .filter_map(|file| file.path.clone())
-        .collect();
-    rspice_app_models::workbench::models::ModelsFeature::read_model_files(
-        &mut crate::workbench::features::cx(app),
-        paths,
-    );
-    true
+    if let Some(paths) = dropped.iter().map(|file| file.path.clone()).collect() {
+        ModelsFeature::read_model_files(&mut crate::workbench::features::cx(app), paths);
+        return;
+    }
+    let (read, unread): (Vec<_>, Vec<_>) = dropped.iter().partition(|file| file.bytes.is_some());
+    if !unread.is_empty() {
+        let names = unread.into_iter().map(name_of).collect::<Vec<_>>();
+        app.state.report_failure(
+            "Model file not added",
+            format!(
+                "The contents of {} did not arrive. Drop the files again.",
+                names.join(", ")
+            ),
+        );
+    }
+    let handed = read
+        .into_iter()
+        .filter_map(|file| Some((name_of(file), file.bytes.as_ref()?.to_vec())))
+        .collect::<Vec<_>>();
+    if !handed.is_empty() {
+        ModelsFeature::add_handed_files(
+            &mut crate::workbench::features::cx(app),
+            HandedModelFiles::named(handed),
+        );
+    }
 }
 
 /// A project opens as File > Open recent opens one: its unsaved work

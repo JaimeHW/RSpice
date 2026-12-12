@@ -195,6 +195,32 @@ fn kept<'a>(replay: &'a Replay, name: &str) -> &'a ModelLibrary {
     library
 }
 
+/// A browser's drop names no path and hands over one file a frame. A file
+/// that includes another waits on the sheet, which cannot add it, until the
+/// other is dropped on it too; then both join the project as one copy.
+#[test]
+fn a_file_dropped_on_the_sheet_joins_the_one_that_includes_it() {
+    let mut replay = on_models();
+    replay.drop_bytes(
+        "opa.lib",
+        b".include 'parts/stage.inc'\n.subckt OPA INP INN OUT\nX1 INP OUT STAGE\n.ends\n",
+    );
+    wait_until_read(&mut replay);
+    replay.key(Key::Enter, egui::Modifiers::NONE);
+    assert!(
+        replay.app.state.models.model_files.is_open(),
+        "there is nothing to add yet"
+    );
+
+    replay.drop_bytes("stage.inc", b".subckt STAGE A B\nR1 A B 1k\n.ends\n");
+    wait_until_read(&mut replay);
+    replay.key(Key::Enter, egui::Modifiers::NONE);
+    assert!(!replay.app.state.models.model_files.is_open());
+    let library = kept(&replay, "opa");
+    assert!(library.subcircuits.contains_key("OPA"));
+    assert_eq!(library.source_contents.len(), 2, "both files are kept");
+}
+
 /// The files of a folder a browser hands over: the engineer ticks the model
 /// files to add, and each comes with the files it includes.
 #[test]

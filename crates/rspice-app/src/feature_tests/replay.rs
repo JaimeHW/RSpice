@@ -155,6 +155,26 @@ impl Replay {
 
     /// One frame carrying `events`, and everything it put out.
     pub(super) fn frame(&mut self, events: Vec<egui::Event>) -> egui::FullOutput {
+        self.frame_of(egui::RawInput {
+            events,
+            ..Default::default()
+        })
+    }
+
+    /// One frame with `name` dropped on the page as a browser drops it: the
+    /// file's bytes and no path.
+    pub(super) fn drop_bytes(&mut self, name: &str, bytes: &[u8]) {
+        self.frame_of(egui::RawInput {
+            dropped_files: vec![egui::DroppedFile {
+                name: name.to_owned(),
+                bytes: Some(bytes.into()),
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+    }
+
+    fn frame_of(&mut self, input: egui::RawInput) -> egui::FullOutput {
         self.time += 0.1;
         self.ctx.run_ui(
             egui::RawInput {
@@ -162,8 +182,7 @@ impl Replay {
                 time: Some(self.time),
                 focused: true,
                 modifiers: self.held,
-                events,
-                ..Default::default()
+                ..input
             },
             |ui| eframe::App::ui(&mut self.app, ui, &mut self.frame),
         )
