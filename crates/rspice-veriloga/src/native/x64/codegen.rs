@@ -100,7 +100,7 @@ const NEG_VALUE_MASK_HIGH: u64 = 0;
 const K_BOLTZMANN: f64 = 1.380649e-23;
 #[cfg(test)]
 const Q_ELECTRON: f64 = 1.602176634e-19;
-#[cfg(test)]
+#[cfg(all(test, feature = "native", target_arch = "x86_64"))]
 use rspice_veriloga_runtime::THERMAL_VOLTAGE_PER_K;
 const F64_EXACT_INTEGER_LIMIT_ABS_BITS: u64 = 0x4330_0000_0000_0000;
 #[cfg(all(test, target_arch = "x86_64"))]
