@@ -141,7 +141,7 @@ fn worker_transport_extracts_every_retained_pss_numeric_array_from_metadata() {
         "PSS samples leaked into worker metadata"
     );
     assert!(!metadata.contains("\"Inline\""));
-    assert_eq!(transport.buffers.len(), 8);
+    assert_eq!(transport.buffers.len(), 9);
 
     let WorkerOutcomeTransport::Success(WorkerSimulationResultTransport::Pss {
         operating_point: periodic,
@@ -160,6 +160,10 @@ fn worker_transport_extracts_every_retained_pss_numeric_array_from_metadata() {
     ));
     assert!(matches!(
         periodic.analysis_monodromy[0],
+        WorkerF64Series::Buffer { .. }
+    ));
+    assert!(matches!(
+        periodic.analysis_mesh,
         WorkerF64Series::Buffer { .. }
     ));
     assert!(matches!(
