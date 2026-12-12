@@ -11,6 +11,7 @@ use rspice_app_design::workbench::app::actions::workspace::{
     HistoryStepParts, project_step_comes_first, setup_step_comes_first, take_history_step,
 };
 use rspice_app_design::workbench::design::commands::DesignCommand;
+use rspice_app_models::workbench::models::ModelsFeature;
 use rspice_app_project::workbench::app::dialogs::project::configuration_dialogs::Leaving;
 use rspice_app_project::workbench::app::dialogs::project::new_project::NewProjectDialogState;
 use rspice_app_project::workbench::project::commands::{ProjectRequest, ReservedLibraryRevision};
@@ -148,10 +149,13 @@ fn setup_step_name(app: &RSpiceApp, undo: bool) -> Option<&str> {
 }
 
 /// Whether Undo (`undo`) or Redo takes a step of text ahead of the design's
-/// histories: the netlist page's, in front with one to take, or the source
-/// editor's.
+/// histories: the netlist page's, in front with one to take, the source
+/// editor's, or the model's being edited.
 fn text_step_comes_first(app: &RSpiceApp, undo: bool) -> bool {
     let state = &app.state;
+    if app.command_key_taken_by::<ModelsFeature>(ids::UNDO) {
+        return true;
+    }
     let netlist = netlist_page_is_visible(state)
         && if undo {
             rspice_app_code::workbench::documents::netlist_document::can_undo_netlist_edit(

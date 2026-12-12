@@ -23,6 +23,7 @@ use crate::ui::widgets::{
 use crate::workbench::app_state::UnsavedModelEdit;
 use crate::workbench::design_system::section_header_words;
 use crate::workbench::framework::feature::Cx;
+use crate::workbench::framework::requests::StandardCommand;
 use crate::workbench::models::ModelsFeature;
 use rspice_app_workbench::workbench::text_editor::editor_font;
 use rspice_app_workbench::workbench::text_editor::text_editor_commands::EditorSyntax;
@@ -126,6 +127,22 @@ impl ModelEdit {
         self.undo.push(self.step());
         self.redo.clear();
         self.return_to(step);
+    }
+
+    /// Take back the last change, or with none do nothing.
+    pub(super) fn undo(&mut self) {
+        if let Some(step) = self.undo.pop() {
+            self.redo.push(self.step());
+            self.return_to(step);
+        }
+    }
+
+    /// Make the change last taken back again, or with none do nothing.
+    pub(super) fn redo(&mut self) {
+        if let Some(step) = self.redo.pop() {
+            self.undo.push(self.step());
+            self.return_to(step);
+        }
     }
 
     fn replace_text(&mut self, text: String) {
@@ -594,18 +611,8 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalo
         return;
     };
     match asked {
-        Some(EditorAction::Undo) => {
-            if let Some(step) = edit.undo.pop() {
-                edit.redo.push(edit.step());
-                edit.return_to(step);
-            }
-        }
-        Some(EditorAction::Redo) => {
-            if let Some(step) = edit.redo.pop() {
-                edit.undo.push(edit.step());
-                edit.return_to(step);
-            }
-        }
+        Some(EditorAction::Undo) => edit.undo(),
+        Some(EditorAction::Redo) => edit.redo(),
         // A model never saved goes; one saved goes back to its saved text
         // and points, which Undo can still take back.
         Some(EditorAction::Discard) if edit.new => {
@@ -681,6 +688,7 @@ fn text_page(
         marks: &marks,
         marks_outdated: false,
         occurrences: &[],
+        owner_history: true,
     };
     // The text fills the page to the column's foot.
     let page = ui.available_rect_before_wrap();
@@ -707,10 +715,18 @@ fn text_page(
         |_| None,
     );
     ui.advance_cursor_after_rect(page);
-    if output.changed {
-        edit.undo.push(edit.step());
-        edit.redo.clear();
-        edit.text = snapshot;
+    match output.unanswered_history {
+        Some(StandardCommand::Undo) => edit.undo(),
+        Some(StandardCommand::Redo) => edit.redo(),
+        _ if output.changed => {
+            let joins = output.joins_last_step && edit.redo.is_empty() && !edit.undo.is_empty();
+            if !joins {
+                edit.undo.push(edit.step());
+            }
+            edit.redo.clear();
+            edit.text = snapshot;
+        }
+        _ => {}
     }
 }
 

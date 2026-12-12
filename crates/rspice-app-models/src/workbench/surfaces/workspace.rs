@@ -118,6 +118,21 @@ impl ModelsWorkspace {
 }
 
 impl ModelsWorkspace {
+    /// The model being edited, while its editor is the page.
+    pub(crate) fn edit_in_front(&self) -> Option<&ModelEdit> {
+        self.editing.as_ref().filter(|_| self.editor_shown)
+    }
+
+    /// Take back the last change of the model being edited, or with `undo`
+    /// false make the one last taken back again.
+    pub(crate) fn step_history(&mut self, undo: bool) {
+        match &mut self.editing {
+            Some(edit) if undo => edit.undo(),
+            Some(edit) => edit.redo(),
+            None => {}
+        }
+    }
+
     /// Whether the project owns the part in hand, as the catalog last drawn
     /// lists it; none before the workspace has been drawn or while nothing
     /// is chosen.

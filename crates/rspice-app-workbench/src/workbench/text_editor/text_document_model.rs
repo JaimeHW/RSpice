@@ -189,6 +189,9 @@ pub struct TextDocumentModel {
     published: Option<PublishedText>,
     history_byte_budget: usize,
     open_step: Option<OpenStep>,
+    /// How many undo steps the edits have made: a keystroke that joins the
+    /// step before it adds none.
+    steps_made: u64,
     revision: u64,
     /// Where the text changed since the revision the owner last took, or
     /// since the one before the last edit: a reader of the snapshot that
@@ -244,6 +247,7 @@ impl TextDocumentModel {
             published: None,
             history_byte_budget: HISTORY_BYTE_BUDGET,
             open_step: None,
+            steps_made: 0,
             edit: None,
             revision: if source.is_empty() {
                 TextSnapshot::default().revision()
@@ -814,6 +818,7 @@ impl TextDocumentModel {
             previous.after = step.after;
             previous.after_selections = step.after_selections;
             previous.bytes += step.bytes.saturating_sub(STEP_OVERHEAD_BYTES);
+            self.steps_made -= 1;
         }
         self.open_step = Some(OpenStep {
             keystroke,
@@ -845,6 +850,12 @@ impl TextDocumentModel {
                 step.after_selections = self.selections.clone();
             }
         }
+    }
+
+    /// How many undo steps the edits have made. An edit that leaves it as it
+    /// was joined the step before it, as the next letter of a word does.
+    pub const fn steps_made(&self) -> u64 {
+        self.steps_made
     }
 
     /// Whether the history has a step to undo.
@@ -1173,6 +1184,7 @@ impl TextDocumentModel {
         };
         Self::keep_selections_before_change(&mut self.published, self.revision, &before_selections);
         self.open_step = None;
+        self.steps_made += 1;
         self.undo.push(HistoryEntry {
             before,
             before_selections,

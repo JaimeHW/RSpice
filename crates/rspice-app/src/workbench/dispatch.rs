@@ -289,6 +289,11 @@ impl RSpiceApp {
         features::route_to::<F>(self, key)
     }
 
+    /// Whether `F` takes the routed command `key` here.
+    pub(crate) fn command_key_taken_by<F: features::Registered>(&self, key: CommandKey) -> bool {
+        features::takes::<F>(self, key)
+    }
+
     /// Whether the routed command `key` can run in the feature that takes it
     /// where the reader is working; `None` when no feature takes it there.
     pub(crate) fn routed_command_key_enabled(&self, key: CommandKey) -> Option<bool> {

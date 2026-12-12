@@ -2,14 +2,14 @@
 //! goes, asked in the order it always has been.
 //!
 //! Undo and Redo step the netlist page's own history where that page is in
-//! front with a step to take, and the design feature's everywhere else. The
-//! edit and view commands go to the part in front that takes them: Results
-//! first, then the design feature. Find opens the netlist page's find bar
-//! there, the parts' filter in Models, the Navigator's search anywhere else,
-//! and in a Verilog-A cell view the source find. Cancel lets go of what the
-//! design workspace holds first, then of Results' cursors, and last steps
-//! the schematic's interaction back. While the plot holds the keyboard,
-//! these commands are the plot's.
+//! front with a step to take, the model's while one is being edited in Models,
+//! and the design feature's everywhere else. The edit and view commands go to
+//! the part in front that takes them: Results first, then the design feature.
+//! Find opens the netlist page's find bar there, the parts' filter in Models,
+//! the Navigator's search anywhere else, and in a Verilog-A cell view the
+//! source find. Cancel lets go of what the design workspace holds first, then
+//! of Results' cursors, and last steps the schematic's interaction back. While
+//! the plot holds the keyboard, these commands are the plot's.
 
 use crate::workbench::RSpiceApp;
 use rspice_app_code::workbench::code::SourceFeature;

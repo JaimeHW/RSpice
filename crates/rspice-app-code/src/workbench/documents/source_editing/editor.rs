@@ -455,6 +455,7 @@ fn show_code_document_impl(
         marks: held.marks(),
         marks_outdated: held.is_outdated(),
         occurrences: &[],
+        owner_history: false,
     };
     // The reading of each line is kept between frames, so a frame reads
     // only the lines it shows.

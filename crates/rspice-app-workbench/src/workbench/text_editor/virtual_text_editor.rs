@@ -97,6 +97,9 @@ struct VirtualEditorSession {
     /// An undo or redo this frame asked for that the editor's own history
     /// could not answer, for the owner to step a history of its own.
     unanswered_history: Option<StandardCommand>,
+    /// The owner keeps the document's one history: the editor answers no
+    /// undo or redo itself.
+    owner_history: bool,
     /// The scroll area drawn last frame and its viewport's size, so a key
     /// can move the view in the same frame it moves the caret.
     scroll_id: Option<egui::Id>,
@@ -175,6 +178,7 @@ impl Default for VirtualEditorSession {
             column_drag: false,
             ime: None,
             unanswered_history: None,
+            owner_history: false,
             scroll_id: None,
             viewport_size: None,
             caret_moved_at: 0.0,
@@ -217,6 +221,9 @@ pub struct VirtualEditorStyle<'a> {
     /// Each place the name the reader went to is written, by line, boxed
     /// behind its text.
     pub occurrences: &'a [SourceSpan],
+    /// The document's owner keeps its one history, which the editor's
+    /// changes join: Undo and Redo are reported to it, never taken here.
+    pub owner_history: bool,
 }
 
 /// The stretch of one line a finding covers.
@@ -294,6 +301,9 @@ impl LayoutRow<'_> {
 
 pub struct VirtualEditorOutput {
     pub changed: bool,
+    /// The change belongs to the undo step of the one before it, as the next
+    /// letter of a word does: an owner that keeps the history adds no step.
+    pub joins_last_step: bool,
     pub cursor_line: usize,
     /// The caret's character column on its line.
     pub cursor_column: usize,
@@ -503,6 +513,8 @@ pub fn show_virtual_text_editor(
         session.ime = None;
     }
     session.bound_revision = source.revision();
+    session.owner_history = style.owner_history;
+    let steps_before = session.model.steps_made();
     if let Some(view) = view::take_queued_view(ui.ctx(), editor_id) {
         view.apply(&mut session, editable);
         restart_maximum_column_scan(&mut session);
@@ -1414,6 +1426,7 @@ pub fn show_virtual_text_editor(
         );
     }
     let unanswered_history = session.unanswered_history.take();
+    let joins_last_step = changed && session.model.steps_made() == steps_before;
     let view = EditorView::of(&session, scroll_output.inner.state.offset);
     crate::workbench::text_editor::text_editor_commands::publish_history_steps(
         ui.ctx(),
@@ -1424,6 +1437,7 @@ pub fn show_virtual_text_editor(
         .data_mut(|data| data.insert_temp(session_id, session));
     VirtualEditorOutput {
         changed,
+        joins_last_step,
         cursor_line,
         cursor_column,
         cursor_char_index,
@@ -2411,11 +2425,12 @@ pub fn paste_refused_text(
 /// Undo or redo one step of the editor's own history, or say that it had
 /// none so the owner can step its own.
 fn step_history(session: &mut VirtualEditorSession, command: StandardCommand) {
-    let stepped = if command == StandardCommand::Undo {
-        session.model.undo()
-    } else {
-        session.model.redo()
-    };
+    let stepped = !session.owner_history
+        && if command == StandardCommand::Undo {
+            session.model.undo()
+        } else {
+            session.model.redo()
+        };
     if !stepped {
         session.unanswered_history = Some(command);
     }

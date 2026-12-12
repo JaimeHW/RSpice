@@ -32,6 +32,7 @@ pub(super) fn test_style<'a>(
         marks: &[],
         marks_outdated: false,
         occurrences: &[],
+        owner_history: false,
     }
 }
 

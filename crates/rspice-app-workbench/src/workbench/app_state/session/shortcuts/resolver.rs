@@ -505,20 +505,16 @@ fn context_is_active(context: ShortcutContext, environment: ShortcutEnvironment)
         // palette ask the same question of. Results carries the magnification
         // and copy commands; the schematic-editing family that shares this
         // context is filtered out there by `is_available`. The Stimulus
-        // Library carries Undo, Redo and Delete.
+        // Library carries Undo, Redo and Delete, and Models Undo and Redo.
         ShortcutContext::EditContext => {
             matches!(
                 environment.workspace,
-                Workspace::Results | Workspace::Stimulus
-            ) || match environment.active_view {
-                Some(ViewType::Schematic | ViewType::Testbench) => {
-                    environment.workspace == Workspace::Design
-                }
-                Some(ViewType::Symbol) => {
-                    matches!(environment.workspace, Workspace::Design | Workspace::Models)
-                }
-                _ => false,
-            }
+                Workspace::Results | Workspace::Stimulus | Workspace::Models
+            ) || environment.workspace == Workspace::Design
+                && matches!(
+                    environment.active_view,
+                    Some(ViewType::Schematic | ViewType::Testbench | ViewType::Symbol)
+                )
         }
         ShortcutContext::EngineeringCanvas => {
             environment.workspace == Workspace::Design

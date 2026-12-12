@@ -64,14 +64,6 @@ impl Feature for ModelsFeature {
     }
 }
 
-/// Edit > Find… in the Models workspace is Find part….
-const ROUTED: &[RoutedCommand<ModelsFeature>] = &[RoutedCommand {
-    key: ids::FIND_IN_DESIGN,
-    takes: |reads| reads.wb.workspace == Workspace::Models,
-    enabled: |_| true,
-    execute: find_part,
-}];
-
 /// The dialogs the feature draws, each under the key the shell lists it by.
 /// The dialog order takes the model operations that finished since the last
 /// frame at the model files' step, whatever workspace is in front, and asks
@@ -99,6 +91,42 @@ const DIALOGS: &[FeatureDialog<ModelsFeature>] = &[
         render: ModelsFeature::show_model_read_question,
     },
 ];
+
+/// The workbench commands the feature takes a part in. Edit > Find… in the
+/// Models workspace is Find part…; while a model is being edited, Undo and
+/// Redo step its own history, whichever tab of the editor is open and
+/// wherever on the page the keyboard is.
+const ROUTED: &[RoutedCommand<ModelsFeature>] = &[
+    RoutedCommand {
+        key: ids::FIND_IN_DESIGN,
+        takes: |reads| reads.wb.workspace == Workspace::Models,
+        enabled: |_| true,
+        execute: find_part,
+    },
+    RoutedCommand {
+        key: ids::UNDO,
+        takes: edits_a_model,
+        enabled: |reads| {
+            let edit = reads.state.workspace.edit_in_front();
+            edit.is_some_and(|edit| !edit.undo.is_empty())
+        },
+        execute: |cx| cx.state.workspace.step_history(true),
+    },
+    RoutedCommand {
+        key: ids::REDO,
+        takes: edits_a_model,
+        enabled: |reads| {
+            let edit = reads.state.workspace.edit_in_front();
+            edit.is_some_and(|edit| !edit.redo.is_empty())
+        },
+        execute: |cx| cx.state.workspace.step_history(false),
+    },
+];
+
+/// Whether the editor of a model is the page in front of the reader.
+fn edits_a_model(reads: &Reads<'_, ModelsFeature>) -> bool {
+    reads.wb.workspace == Workspace::Models && reads.state.workspace.edit_in_front().is_some()
+}
 
 impl ModelsFeature {
     /// Show the part `model` of `library` in the Models workspace, saying on
