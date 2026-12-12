@@ -2298,11 +2298,36 @@ fn the_simulate_workspace_writes_no_record_keeping_word() {
         "rspice-simulation/src/execution.rs",
         "rspice-simulation/src/execution",
     ];
+    let (read, offenders) = words_a_user_reads(ROOTS, |words| {
+        let mut found = record_keeping_words(words);
+        found.extend(heading_refusal(words));
+        found
+    });
+    assert!(
+        read > 5_000,
+        "the scan read {read} string literals; Simulate's crates hold far more"
+    );
+    assert!(
+        offenders.is_empty(),
+        "these words a user reads say how RSpice keeps its records; say what the user works \
+         with, or what to change:\n  {}",
+        offenders.join("\n  ")
+    );
+}
+
+/// How many string literals the shipped code under `roots` holds, and each
+/// one a user may read that holds a word `refused` returns, as a line that
+/// names the file, the line, the words and the text. What is read and what is
+/// passed over is told at [`the_simulate_workspace_writes_no_record_keeping_word`].
+fn words_a_user_reads(
+    roots: &[&str],
+    refused: impl Fn(&str) -> Vec<String>,
+) -> (usize, Vec<String>) {
     let crates = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .expect("the crates directory");
     let mut files = Vec::new();
-    for root in ROOTS {
+    for root in roots {
         let path = crates.join(root);
         if path.is_dir() {
             files.extend(rust_sources(&path));
@@ -2315,7 +2340,7 @@ fn the_simulate_workspace_writes_no_record_keeping_word() {
         }
     }
     let test_only = test_only_module_paths(&files);
-    let mut read = 0usize;
+    let mut read = 0_usize;
     let mut offenders = Vec::new();
     for file in &files {
         if test_only
@@ -2335,8 +2360,7 @@ fn the_simulate_workspace_writes_no_record_keeping_word() {
             if !prose || shown_nowhere(&blanked, literal.start) {
                 continue;
             }
-            let mut found = record_keeping_words(&words);
-            found.extend(heading_refusal(&words));
+            let found = refused(&words);
             if !found.is_empty() {
                 let shown = file
                     .strip_prefix(crates)
@@ -2353,16 +2377,120 @@ fn the_simulate_workspace_writes_no_record_keeping_word() {
             }
         }
     }
+    (read, offenders)
+}
+
+/// Models says what the engineer works with: a model file, a part, a section
+/// and the project, never how RSpice keeps them.
+///
+/// None of the words of [`model_keeping_words`] stands in a sentence of the
+/// Models workspace, of the crates that read, keep and run its model files,
+/// or of the places that open it from another workspace. Their errors reach
+/// the Console and Problems as they are written here. The scan reads and
+/// passes over what the Simulate workspace's does.
+#[test]
+fn the_models_workspace_writes_no_model_keeping_word() {
+    const ROOTS: &[&str] = &[
+        "rspice-app-models/src",
+        "rspice-model-library/src",
+        "rspice-simulation/src/model_sources.rs",
+        "rspice-simulation/src/model_sources",
+        "rspice-core-netlist/src/library.rs",
+        "rspice-core-netlist/src/library",
+        "rspice-app-state/src/state/model_library.rs",
+        "rspice-app-state/src/state/model_library",
+        "rspice-app-state/src/workbench/app_state/model/model_file_edits.rs",
+        "rspice-app-state/src/workbench/app_state/design_history.rs",
+        "rspice-app-state/src/workbench/app_state/parts_index.rs",
+        "rspice-app-services/src/io/project_execution.rs",
+        "rspice-app-workbench/src/workbench/app/dialogs/choose_model.rs",
+        "rspice-app-workbench/src/workbench/app/parts_table.rs",
+        "rspice-app-simulate/src/workbench/surfaces/simulate/page_models.rs",
+        "rspice-app-simulate/src/workbench/surfaces/simulate/page_models",
+        "rspice-app-project/src/workbench/surfaces/project/dependencies.rs",
+        "rspice-app-project/src/workbench/docks/inspector/project/dependency.rs",
+    ];
+    let (read, offenders) = words_a_user_reads(ROOTS, model_keeping_words);
     assert!(
-        read > 5_000,
-        "the scan read {read} string literals; Simulate's crates hold far more"
+        read > 2_000,
+        "the scan read {read} string literals; the crates Models is made of hold far more"
     );
     assert!(
         offenders.is_empty(),
-        "these words a user reads say how RSpice keeps its records; say what the user works \
-         with, or what to change:\n  {}",
+        "these words a user reads say how RSpice keeps its model files; say which file or part, \
+         what happened, and what to do:\n  {}",
         offenders.join("\n  ")
     );
+}
+
+/// The words of [`the_models_workspace_writes_no_model_keeping_word`] in
+/// `words`, each as written there, lowercased.
+///
+/// "IEEE 1735 protected envelope" is the standard's own name for a block it
+/// encrypts, and is the one phrase passed over. A device parameter is one
+/// word of its own (DRIFTPARAMA), so it is none of these. PDK is a word the
+/// palette is searched by, and no page shows it.
+fn model_keeping_words(words: &str) -> Vec<String> {
+    const FORMS: [&str; 32] = [
+        "pinned",
+        "unpinned",
+        "repinned",
+        "drift",
+        "drifts",
+        "drifted",
+        "drifting",
+        "contested",
+        "closure",
+        "closures",
+        "provider",
+        "providers",
+        "retain",
+        "retains",
+        "retained",
+        "retaining",
+        "retention",
+        "corpus",
+        "facet",
+        "facets",
+        "candidate",
+        "candidates",
+        "envelope",
+        "envelopes",
+        "consumer",
+        "consumers",
+        "governed",
+        "governs",
+        "fail-closed",
+        "fails-closed",
+        "pdk",
+        "pdks",
+    ];
+    const PHRASES: [(&str, &str); 3] = [
+        ("pack", "contract"),
+        ("fail", "closed"),
+        ("fails", "closed"),
+    ];
+    let lower = words
+        .to_lowercase()
+        .replace("ieee 1735 protected envelope", "");
+    let tokens = lower
+        .split(|ch: char| !(ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-')))
+        .filter(|token| !token.is_empty())
+        .collect::<Vec<_>>();
+    let mut found = tokens
+        .iter()
+        .filter(|token| FORMS.contains(token) || token.starts_with("qualif"))
+        .map(|token| (*token).to_owned())
+        .collect::<Vec<_>>();
+    found.extend(
+        tokens
+            .windows(2)
+            .filter(|pair| PHRASES.contains(&(pair[0], pair[1])))
+            .map(|pair| format!("{} {}", pair[0], pair[1])),
+    );
+    found.sort();
+    found.dedup();
+    found
 }
 
 /// The calls whose string arguments no user reads: a panic or an assertion
