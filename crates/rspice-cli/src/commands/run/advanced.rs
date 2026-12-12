@@ -473,7 +473,7 @@ fn stability_sentence(
     } else {
         format!("{slowest:.2e}")
     };
-    // Periods for the mode to change by e: |Î»|^n = e^(Â±1).
+    // Periods for the mode to change by e: |λ|^n = e^(±1).
     let periods = (1.0 / slowest.ln()).abs();
     let time = if periods < 1.0 {
         "less than one period".to_string()
