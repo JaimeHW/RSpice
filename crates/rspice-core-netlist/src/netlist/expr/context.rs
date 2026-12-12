@@ -16,8 +16,10 @@ use super::*;
 
 mod lexical;
 mod reach;
+mod scope_map;
 use crate::config::ExpressionDialect;
 pub use reach::{ParameterReach, ParameterReachSite, ReachedSourceSpec};
+use scope_map::ScopeMap;
 use std::collections::BTreeSet;
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -347,20 +349,20 @@ struct ParameterDirections {
 /// Context for parameter substitution during evaluation.
 #[derive(Debug, Clone, Default)]
 pub struct ParamContext {
-    params: HashMap<String, Value>,
-    complex_params: HashMap<String, ComplexValue>,
-    string_params: HashMap<String, String>,
+    params: ScopeMap<String, Value>,
+    complex_params: ScopeMap<String, ComplexValue>,
+    string_params: ScopeMap<String, String>,
     /// Retained ordinary `.PARAM`/`.CSPARAM` expressions awaiting a forward
     /// dependency, or an active analysis quantity in the Xyce dialect. These
     /// remain scoped and settable; a numeric or string binding in a child
     /// scope removes the inherited symbolic definition.
-    parameter_expressions: HashMap<String, String>,
+    parameter_expressions: ScopeMap<String, String>,
     /// Physical origins of retained definitions, keyed by global namespace
     /// and canonical name. Numeric bindings do not retain this metadata.
-    retained_expression_origins: HashMap<(bool, String), crate::netlist::NetlistSourceLocation>,
+    retained_expression_origins: ScopeMap<(bool, String), crate::netlist::NetlistSourceLocation>,
     /// Definition-time bindings for ordinary root parameters that depend on a
     /// statistical coordinate. Immutable captures share prior alias versions.
-    statistical_captures: HashMap<String, Arc<CapturedStatisticalParameter>>,
+    statistical_captures: ScopeMap<String, Arc<CapturedStatisticalParameter>>,
     /// Allocated only for an explicitly requested parameter direction.
     parameter_directions: Option<Box<ParameterDirections>>,
     /// Allocated only while a sweep observes what its parameter reaches.
@@ -369,15 +371,15 @@ pub struct ParamContext {
     /// namespace. Xyce resolves an ordinary binding first, regardless of
     /// directive order, and consults this namespace only when no ordinary
     /// binding of any type exists.
-    global_params: HashMap<String, Value>,
-    global_complex_params: HashMap<String, ComplexValue>,
-    global_string_params: HashMap<String, String>,
+    global_params: ScopeMap<String, Value>,
+    global_complex_params: ScopeMap<String, ComplexValue>,
+    global_string_params: ScopeMap<String, String>,
     /// Retained top-level `.GLOBAL_PARAM` expressions. Statically evaluable
     /// definitions may also have a numeric projection in `params`, while
     /// runtime-dependent definitions remain symbolic until device binding.
-    global_expressions: HashMap<String, String>,
+    global_expressions: ScopeMap<String, String>,
     /// User-defined functions (.FUNC)
-    functions: HashMap<String, FunctionDef>,
+    functions: ScopeMap<String, FunctionDef>,
     /// Stream for the statistical functions; deterministic by default.
     random: RandomState,
     /// Where the stream stood after the last top-level `.param` that drew. A
@@ -402,13 +404,13 @@ pub struct ParamContext {
     parameter_redefinition_diagnostic_policy: ParameterRedefinitionDiagnosticPolicy,
     /// First source location of each `.PARAM`/`.CSPARAM` definition in the
     /// current parser scope.
-    scope_parameter_definitions: HashMap<String, crate::netlist::NetlistSourceLocation>,
+    scope_parameter_definitions: ScopeMap<String, crate::netlist::NetlistSourceLocation>,
     /// First source location of each `.GLOBAL_PARAM` definition in the current
     /// parser scope.
-    scope_global_parameter_definitions: HashMap<String, crate::netlist::NetlistSourceLocation>,
+    scope_global_parameter_definitions: ScopeMap<String, crate::netlist::NetlistSourceLocation>,
     /// First source location of each parameter-function definition in the
     /// current parser scope.
-    scope_function_definitions: HashMap<String, crate::netlist::NetlistSourceLocation>,
+    scope_function_definitions: ScopeMap<String, crate::netlist::NetlistSourceLocation>,
     /// The `.FUNC` bodies output expressions have read, each parsed once.
     function_bodies: super::output_expression::FunctionBodies,
 }
@@ -1360,7 +1362,7 @@ impl ParamContext {
     pub fn all_params(&self) -> Vec<(String, Value)> {
         self.reach_read_keys(self.params.keys(), false);
         self.reach_read_keys(self.global_params.keys(), true);
-        let mut values = self.global_params.clone();
+        let mut values = HashMap::clone(&self.global_params);
         for name in self
             .string_params
             .keys()
@@ -1381,7 +1383,7 @@ impl ParamContext {
     pub fn all_string_params(&self) -> Vec<(String, String)> {
         self.reach_read_keys(self.string_params.keys(), false);
         self.reach_read_keys(self.global_string_params.keys(), true);
-        let mut values = self.global_string_params.clone();
+        let mut values = HashMap::clone(&self.global_string_params);
         for name in self
             .params
             .keys()
