@@ -768,21 +768,28 @@ fn give_users(
     named: &BTreeMap<String, String>,
     model: &Model,
 ) {
+    // The copies of each name in the model files, in lookup order.
+    let mut defined: HashMap<String, Vec<usize>> = HashMap::new();
+    for (index, part) in catalog.parts.iter().enumerate() {
+        if part.library.is_some() {
+            defined
+                .entry(part.name.to_ascii_uppercase())
+                .or_default()
+                .push(index);
+        }
+    }
+    let copies_of = |name: &str| {
+        let copies = defined.get(&name.to_ascii_uppercase());
+        copies.into_iter().flatten().copied()
+    };
     for (name, parts) in used {
-        let copies = catalog
-            .parts
-            .iter()
-            .enumerate()
-            .filter(|(_, part)| {
-                // A family of size bins is used by its name and by its bins'.
-                part.library.is_some()
-                    && (part.name.eq_ignore_ascii_case(name)
-                        || (part.card != part.name
-                            && bin_base(name)
-                                .is_some_and(|base| base.eq_ignore_ascii_case(&part.name))))
-            })
-            .map(|(index, _)| index)
+        // A family of size bins is used by its name and by its bins'.
+        let bins = bin_base(name).into_iter().flat_map(copies_of);
+        let mut copies = copies_of(name)
+            .chain(bins.filter(|index| catalog.parts[*index].card != catalog.parts[*index].name))
             .collect::<Vec<_>>();
+        copies.sort_unstable();
+        copies.dedup();
         let parts_of = |index: usize| &catalog.parts[index];
         let read = |index: &usize| {
             let part = parts_of(*index);
