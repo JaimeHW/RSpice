@@ -6,7 +6,7 @@
 //! The Models page, the Design shelf and Choose model… list their parts from
 //! it, and find them with the one search, [`PartRow::matches`].
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 
 use crate::state::model_library::{
@@ -154,6 +154,9 @@ pub struct PartRow {
     /// The project's placements of a functional part that keep older text
     /// than this build's library writes: a newer model is available.
     pub older: Vec<OlderKeptPlacement>,
+    /// What the search reads of the part, in lower case: its name, what it
+    /// is, what it says of itself and its file. Set as the index is built.
+    said: String,
 }
 
 impl PartRow {
@@ -190,9 +193,52 @@ pub struct Catalog {
     /// The folder the project file is in, which a file inside it is named
     /// from.
     pub project_folder: Option<PathBuf>,
+    /// Each part's place, by its key: the undefined names first, then the
+    /// parts in lookup order.
+    places: HashMap<String, usize>,
+    /// How many parts the design uses, the undefined names among them.
+    in_design: usize,
 }
 
 impl Catalog {
+    /// Note every part's place and what a search reads of it, once the parts
+    /// are listed.
+    fn place_parts(&mut self) {
+        for part in self.undefined.iter_mut().chain(&mut self.parts) {
+            part.said = format!(
+                "{} {} {} {}",
+                part.name, part.kind, part.description, part.source_name
+            )
+            .to_lowercase();
+        }
+        let rows = self.undefined.iter().chain(&self.parts);
+        self.places = HashMap::with_capacity(self.undefined.len() + self.parts.len());
+        for (place, part) in rows.enumerate() {
+            self.places.entry(part.key.clone()).or_insert(place);
+        }
+        self.in_design = self.in_scope(&SourceKey::UsedInDesign).count();
+    }
+
+    /// The place of the part `key` names, which orders it among the others
+    /// and reads it back through [`Self::at`].
+    pub fn place(&self, key: &str) -> Option<usize> {
+        self.places.get(key).copied()
+    }
+
+    /// The part at `place`.
+    pub fn at(&self, place: usize) -> Option<&PartRow> {
+        match place.checked_sub(self.undefined.len()) {
+            Some(place) => self.parts.get(place),
+            None => self.undefined.get(place),
+        }
+    }
+
+    /// How many parts the design uses, with the names it gives that no
+    /// source defines.
+    pub const fn parts_in_design(&self) -> usize {
+        self.in_design
+    }
+
     /// Whether the project has model files of its own.
     pub fn has_files(&self) -> bool {
         self.sources
@@ -205,10 +251,7 @@ impl Catalog {
     }
 
     pub fn part(&self, key: &str) -> Option<&PartRow> {
-        self.parts
-            .iter()
-            .chain(&self.undefined)
-            .find(|part| part.key == key)
+        self.at(self.place(key)?)
     }
 
     /// The part of the model file `library` that `model` names, in any
@@ -228,20 +271,21 @@ impl Catalog {
             })
     }
 
-    /// The parts `scope` holds.
-    pub fn in_scope(&self, scope: SourceKey) -> impl Iterator<Item = &PartRow> + '_ {
-        // The names nothing defines lead what the design uses.
-        let undefined = match scope {
-            SourceKey::UsedInDesign => &self.undefined[..],
-            _ => &[],
-        };
-        undefined
-            .iter()
-            .chain(self.parts.iter().filter(move |part| match &scope {
-                SourceKey::All => true,
-                SourceKey::UsedInDesign => !part.used_by.is_empty(),
+    /// The parts `scope` holds, each with its place, in order of place: the
+    /// names nothing defines lead what the design uses.
+    pub fn in_scope<'a>(
+        &'a self,
+        scope: &'a SourceKey,
+    ) -> impl Iterator<Item = (usize, &'a PartRow)> + 'a {
+        self.undefined.iter().chain(&self.parts).enumerate().filter(
+            move |(place, part)| match scope {
+                SourceKey::All => *place >= self.undefined.len(),
+                SourceKey::UsedInDesign => {
+                    *place < self.undefined.len() || !part.used_by.is_empty()
+                }
                 key => &part.source == key,
-            }))
+            },
+        )
     }
 }
 
@@ -271,6 +315,7 @@ impl PartRow {
             ratings: Vec::new(),
             functional: None,
             older: Vec::new(),
+            said: String::new(),
         }
     }
 
@@ -284,20 +329,14 @@ impl PartRow {
     /// case. Nothing typed answers every part. The one search of every list
     /// of parts.
     pub fn matches(&self, filter: &str) -> bool {
-        let said = self.search_text();
         filter
             .split_whitespace()
-            .all(|word| said.contains(word.to_lowercase().as_str()))
+            .all(|word| self.said.contains(word.to_lowercase().as_str()))
     }
 
-    /// What the search reads of the part, in lower case: its name, what it
-    /// is, what it says of itself and its file.
-    pub fn search_text(&self) -> String {
-        format!(
-            "{} {} {} {}",
-            self.name, self.kind, self.description, self.source_name
-        )
-        .to_lowercase()
+    /// What the search reads of the part, in lower case.
+    pub fn search_text(&self) -> &str {
+        &self.said
     }
 
     /// Whether a component of `kind` can take the part as its model: a card,
@@ -610,6 +649,7 @@ pub fn build(model: &Model) -> Catalog {
                 ratings: Vec::new(),
                 functional: None,
                 older: Vec::new(),
+                said: String::new(),
             }
         })
         .collect::<Vec<_>>();
@@ -654,6 +694,7 @@ pub fn build(model: &Model) -> Catalog {
             PartRow::undefined(name, used_by)
         })
         .collect();
+    catalog.place_parts();
     catalog
 }
 
@@ -792,6 +833,7 @@ fn functional_parts(
                     .filter(|placement| placement.subcircuit.eq_ignore_ascii_case(&part.name))
                     .cloned()
                     .collect(),
+                said: String::new(),
             })
         })
         .collect()
@@ -998,6 +1040,7 @@ fn library_parts(
             ratings: ratings(card),
             functional: None,
             older: Vec::new(),
+            said: String::new(),
         });
     }
     let mut subcircuits = library.subcircuits.values().collect::<Vec<_>>();
@@ -1056,6 +1099,7 @@ fn library_parts(
             ratings: Vec::new(),
             functional: None,
             older: Vec::new(),
+            said: String::new(),
         });
     }
     parts

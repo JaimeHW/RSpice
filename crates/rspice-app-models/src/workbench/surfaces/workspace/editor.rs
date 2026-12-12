@@ -393,8 +393,7 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, _catalog: &Catal
     let library = edit
         .library
         .as_deref()
-        .and_then(|name| cx.model.model_library_manager.get_library(name))
-        .cloned();
+        .and_then(|name| cx.model.model_library_manager.get_library(name));
     let kind = if subcircuit {
         LibraryPartKind::Subcircuit
     } else {
@@ -407,7 +406,7 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, _catalog: &Catal
     let curves = !read.problems.is_empty()
         || super::super::model_curves::text_has_bench(
             &super::super::model_curves::RunReads::of(cx.model),
-            library.as_ref(),
+            library,
             &card_name,
             kind,
             spice_type.as_deref(),
@@ -496,7 +495,7 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, _catalog: &Catal
             super::super::model_curves::show_text_curves(
                 &mut right_ui,
                 &super::super::model_curves::RunReads::of(cx.model),
-                library.as_ref(),
+                library,
                 &card_name,
                 kind,
                 spice_type.as_deref(),

@@ -116,7 +116,12 @@ fn every_part(ctx: &egui::Context, model: &Model) -> Arc<EveryPart> {
         .parts
         .iter()
         .filter(|part| part.source != SourceKey::RSpiceLibrary)
-        .filter_map(|part| Some((library_part_row(manager, part)?, part.search_text())))
+        .filter_map(|part| {
+            Some((
+                library_part_row(manager, part)?,
+                part.search_text().to_owned(),
+            ))
+        })
         .unzip();
     let hits = rows
         .iter()

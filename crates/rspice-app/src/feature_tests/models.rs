@@ -10,4 +10,5 @@ mod commands;
 mod gf180_kit;
 mod model_files;
 mod moved_project;
+mod parts_lists;
 mod studio;

@@ -202,11 +202,6 @@ fn written_at(part: &PartRow) -> String {
 
 fn part_detail(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog, part: &PartRow) {
     let t = Tokens::get(ui.ctx());
-    let library = part
-        .library
-        .as_deref()
-        .and_then(|name| cx.model.model_library_manager.get_library(name))
-        .cloned();
     let project_owned = catalog
         .source(&part.source)
         .is_some_and(|source| source.kept == Kept::Project);
@@ -222,10 +217,14 @@ fn part_detail(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog, p
     let mut edit = false;
     let mut update = false;
     let placement = part.placement(&cx.model.model_library_manager);
-    let runs_from = catalog
-        .parts
-        .iter()
-        .find(|other| other.runs && other.name.eq_ignore_ascii_case(&part.name))
+    let runs_from = (!part.runs)
+        .then(|| {
+            catalog
+                .parts
+                .iter()
+                .find(|other| other.runs && other.name.eq_ignore_ascii_case(&part.name))
+        })
+        .flatten()
         .map(|other| other.source_name.clone());
     let line = match part.bins {
         1 => format!("{} \u{b7} {}", part.kind, written_at(part)),
@@ -386,15 +385,24 @@ fn part_detail(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog, p
             } else {
                 LibraryPartKind::Model
             };
-            let library = library
-                .or_else(|| functional_file(part))
-                .unwrap_or_else(|| {
-                    crate::state::model_library::ModelLibrary::new("RSpice library")
-                });
+            let of_the_build;
+            let library = match part
+                .library
+                .as_deref()
+                .and_then(|name| cx.model.model_library_manager.get_library(name))
+            {
+                Some(library) => library,
+                None => {
+                    of_the_build = functional_file(part).unwrap_or_else(|| {
+                        crate::state::model_library::ModelLibrary::new("RSpice library")
+                    });
+                    &of_the_build
+                }
+            };
             super::super::model_curves::show_part_curves(
                 ui,
                 &super::super::model_curves::RunReads::of(cx.model),
-                &library,
+                library,
                 &part.card,
                 kind,
                 &mut cx.state.model_curves,

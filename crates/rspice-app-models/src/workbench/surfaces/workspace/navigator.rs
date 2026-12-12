@@ -18,10 +18,7 @@ pub(super) fn show(ui: &mut Ui, workspace: &mut ModelsWorkspace, catalog: &Catal
     let every = catalog.parts.len().to_string();
     // The parts the design uses, and the names it gives that nothing
     // defines.
-    let used = catalog
-        .in_scope(SourceKey::UsedInDesign)
-        .count()
-        .to_string();
+    let used = catalog.parts_in_design().to_string();
     for (key, label, count, glyph) in [
         (SourceKey::All, "All parts", &every, WorkbenchIcon::Models),
         (

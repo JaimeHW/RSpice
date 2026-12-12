@@ -2,6 +2,8 @@
 //! the right, side by side, each as tall as the page. With nothing in hand
 //! the page holds the first part the list shows.
 
+use std::sync::Arc;
+
 use egui::{Rect, Ui, UiBuilder, pos2, vec2};
 
 use crate::ui::tokens::Tokens;
@@ -12,9 +14,9 @@ use crate::workbench::design_system::{WorkbenchIcon, empty_state_with_actions};
 use crate::workbench::framework::feature::Cx;
 use crate::workbench::models::ModelsFeature;
 
-use rspice_app_workbench::workbench::app::parts_table::PartsTable;
+use rspice_app_workbench::workbench::app::parts_table::{PartsList, PartsTable};
 
-use super::catalog::{Catalog, DeviceClass, PartRow, SourceKey};
+use super::catalog::{Catalog, DeviceClass, SourceKey};
 use super::{ModelsWorkspace, detail};
 
 const TABLE_ID: &str = "workbench.models.parts";
@@ -28,10 +30,10 @@ enum BarAction {
     New,
 }
 
-pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog) {
+pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Arc<Catalog>) {
     let t = Tokens::get(ui.ctx());
     ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
-    let shown = shown(&cx.state.workspace, catalog);
+    let shown = shown(&mut cx.state.workspace, catalog);
     hold_first(&mut cx.state.workspace, catalog, &shown);
     // The right of the page holds the part in hand, the file the navigator
     // chose, or, in a project with no model files, the way to add some.
@@ -95,7 +97,7 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalo
 /// of the page shows a part rather than the files the navigator lists. A
 /// file the navigator chose shows its own facts there instead, and a project
 /// with no model files of its own the way to add some.
-fn hold_first(workspace: &mut ModelsWorkspace, catalog: &Catalog, shown: &[&PartRow]) {
+fn hold_first(workspace: &mut ModelsWorkspace, catalog: &Catalog, shown: &PartsList) {
     let held = workspace
         .selected
         .as_deref()
@@ -103,19 +105,47 @@ fn hold_first(workspace: &mut ModelsWorkspace, catalog: &Catalog, shown: &[&Part
     if !held
         && matches!(workspace.scope, SourceKey::All | SourceKey::UsedInDesign)
         && catalog.has_files()
-        && let Some(first) = shown.first()
+        && let Some(first) = shown.get(0)
     {
         workspace.selected = Some(first.key.clone());
     }
 }
 
-/// The parts the scope, the type and the filter leave, in lookup order.
-fn shown<'a>(workspace: &ModelsWorkspace, catalog: &'a Catalog) -> Vec<&'a PartRow> {
-    catalog
-        .in_scope(workspace.scope.clone())
-        .filter(|part| workspace.class.is_none_or(|class| part.class == class))
-        .filter(|part| part.matches(&workspace.filter))
-        .collect()
+/// The parts last listed, and the scope, type and filter that left them.
+#[derive(Debug, Clone)]
+pub(super) struct Shown {
+    scope: SourceKey,
+    class: Option<DeviceClass>,
+    filter: String,
+    list: Arc<PartsList>,
+}
+
+/// The parts the scope, the type and the filter leave, in lookup order,
+/// worked out again only when one of them or the catalog changes.
+fn shown(workspace: &mut ModelsWorkspace, catalog: &Arc<Catalog>) -> Arc<PartsList> {
+    if let Some(shown) = &workspace.shown
+        && shown.list.is_of(catalog)
+        && shown.scope == workspace.scope
+        && shown.class == workspace.class
+        && shown.filter == workspace.filter
+    {
+        return Arc::clone(&shown.list);
+    }
+    let class = workspace.class;
+    let places = catalog
+        .in_scope(&workspace.scope)
+        .filter(|(_, part)| class.is_none_or(|class| part.class == class))
+        .filter(|(_, part)| part.matches(&workspace.filter))
+        .map(|(place, _)| place)
+        .collect();
+    let list = Arc::new(PartsList::new(catalog, class, places));
+    workspace.shown = Some(Shown {
+        scope: workspace.scope.clone(),
+        class,
+        filter: workspace.filter.clone(),
+        list: Arc::clone(&list),
+    });
+    list
 }
 
 /// The page's bar: where the parts come from and how many, the filter, the
@@ -191,7 +221,7 @@ fn table(
     ui: &mut Ui,
     cx: &mut Cx<'_, ModelsFeature>,
     catalog: &Catalog,
-    shown: &[&PartRow],
+    shown: &PartsList,
     width: f32,
 ) {
     let workspace = &mut cx.state.workspace;
@@ -207,9 +237,7 @@ fn table(
         .map(|edit| edit.key.clone());
     let response = PartsTable {
         id: TABLE_ID,
-        index: catalog,
         shown,
-        class: workspace.class,
         unsaved: held.as_deref(),
         selected: workspace.selected.as_deref(),
     }

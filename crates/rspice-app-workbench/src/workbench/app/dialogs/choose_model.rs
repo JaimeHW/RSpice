@@ -8,9 +8,11 @@
 //! Spectre or HSPICE deck binds a foundry device: the simulator chooses the
 //! bin from the instance's L and W.
 
+use std::sync::Arc;
+
 use egui::{Context, Ui, vec2};
 
-use rspice_app_state::workbench::app_state::parts_index::{Catalog, PartRow};
+use rspice_app_state::workbench::app_state::parts_index::{Catalog, PartRow, SourceKey};
 
 use crate::state::ComponentType;
 use crate::state::model_library::ModelLibraryManager;
@@ -19,7 +21,7 @@ use crate::ui::widgets::{
     Button, Dialog, DialogChoice, DialogHintTone, DialogInitialFocus, DialogSize, PageBar,
     PageBarFilter,
 };
-use crate::workbench::app::parts_table::PartsTable;
+use crate::workbench::app::parts_table::{PartsList, PartsTable};
 use crate::workbench::design_system::{WorkbenchIcon, empty_state_with_actions};
 
 const TABLE_ID: &str = "workbench.choose_model.parts";
@@ -44,6 +46,18 @@ pub struct ChooseModelState {
     /// The part last chosen and refused, by its key, and why: said in the
     /// footer while it is still the pick.
     refused: Option<(String, String)>,
+    /// The models last listed.
+    listed: Option<Listed>,
+}
+
+/// The models the target can take, as last listed.
+#[derive(Debug, Clone)]
+struct Listed {
+    /// Whether the target can take any, whatever the filter.
+    any: bool,
+    filter: String,
+    /// Those the filter finds.
+    list: Arc<PartsList>,
 }
 
 /// What a model is being chosen for.
@@ -138,25 +152,46 @@ fn is_current(target: &Target, part: &PartRow) -> bool {
     })
 }
 
-/// The parts the target can take that the filter finds, in lookup order.
-fn fitting<'a>(
-    index: &'a Catalog,
+/// The parts the target can take that the filter finds, in lookup order, and
+/// whether it can take any at all: worked out again only when the filter or
+/// the index changes.
+fn fitting(
+    listed: &mut Option<Listed>,
+    index: &Arc<Catalog>,
     manager: &ModelLibraryManager,
     target: &Target,
     filter: &str,
-) -> Vec<&'a PartRow> {
-    index
-        .parts
-        .iter()
-        .filter(|part| part.matches(filter) && part.fits(target.kind, manager))
-        .collect()
+) -> (Arc<PartsList>, bool) {
+    let held = listed.as_ref().filter(|held| held.list.is_of(index));
+    if let Some(held) = held
+        && held.filter == filter
+    {
+        return (Arc::clone(&held.list), held.any);
+    }
+    let fits = |part: &PartRow| part.fits(target.kind, manager);
+    let places = index
+        .in_scope(&SourceKey::All)
+        .filter(|(_, part)| part.matches(filter) && fits(part))
+        .map(|(place, _)| place)
+        .collect::<Vec<_>>();
+    let any = match held {
+        Some(held) => held.any,
+        None => !places.is_empty() || index.parts.iter().any(fits),
+    };
+    let list = Arc::new(PartsList::new(index, None, places));
+    *listed = Some(Listed {
+        any,
+        filter: filter.to_owned(),
+        list: Arc::clone(&list),
+    });
+    (list, any)
 }
 
 /// Draw Choose model… while it is open, over the parts `index` lists.
 pub fn render_choose_model(
     ctx: &Context,
     state: &mut ChooseModelState,
-    index: &Catalog,
+    index: &Arc<Catalog>,
     manager: &ModelLibraryManager,
 ) -> ChooseModelResult {
     if !state.open {
@@ -166,12 +201,11 @@ pub fn render_choose_model(
         state.close();
         return ChooseModelResult::Cancelled;
     };
-    let shown = fitting(index, manager, &target, &state.filter);
-    let any = !shown.is_empty() || !fitting(index, manager, &target, "").is_empty();
+    let (shown, any) = fitting(&mut state.listed, index, manager, &target, &state.filter);
     if !state.seeded {
         state.seeded = true;
-        state.pick = shown
-            .iter()
+        state.pick = (0..shown.len())
+            .filter_map(|row| shown.get(row))
             .find(|part| is_current(&target, part))
             .map(|part| part.key.clone());
     }
@@ -228,9 +262,7 @@ pub fn render_choose_model(
             }
             let response = PartsTable {
                 id: TABLE_ID,
-                index,
                 shown: &shown,
-                class: None,
                 unsaved: None,
                 selected: pick.as_deref(),
             }

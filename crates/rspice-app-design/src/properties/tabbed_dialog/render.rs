@@ -19,7 +19,7 @@ pub fn render_tabbed_property_dialog(
     context: &ComponentPropertyContext,
     stimulus_library: &crate::state::StimulusLibrary,
     registry: &PropertyEditorSchema,
-    parts_index: &Catalog,
+    parts_index: &std::sync::Arc<Catalog>,
     model_library_manager: &crate::state::ModelLibraryManager,
     quantity_policy: QuantityPresentationPolicy,
     number_locale: UiNumberLocale,
@@ -498,7 +498,7 @@ fn attach_data_file(_data_root: Option<&std::path::Path>) -> Result<Option<Strin
 fn render_choose_model(
     ctx: &egui::Context,
     state: &mut TabbedPropertyDialogState,
-    parts_index: &Catalog,
+    parts_index: &std::sync::Arc<Catalog>,
     model_library_manager: &crate::state::ModelLibraryManager,
 ) {
     use rspice_app_workbench::workbench::app::dialogs::choose_model::{

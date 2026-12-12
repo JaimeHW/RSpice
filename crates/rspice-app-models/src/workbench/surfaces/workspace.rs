@@ -77,6 +77,8 @@ pub struct ModelsWorkspace {
     pub updating: Option<String>,
     /// The parts index as the page last drew it.
     catalog: Option<Arc<Catalog>>,
+    /// The parts the table last listed.
+    shown: Option<parts::Shown>,
 }
 
 /// Where the page goes once the model being edited is saved or let go.
