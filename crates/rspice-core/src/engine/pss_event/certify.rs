@@ -312,7 +312,9 @@ impl Orbit<'_> {
     /// closing switch moves a node it loads lightly in picoseconds, in which
     /// two meshes are never at the same place. Next to an event the two
     /// orbits put at two instants, they are met within the distance between
-    /// those, which is judged once, as the event's.
+    /// those, which is judged once, as the event's. Neither window is wider
+    /// than the time a sine of one cycle a period takes to move by its own
+    /// tolerance, so what they forgive a waveform stays within that.
     pub(super) fn mesh_deviation(&self, coarse: &Traversal, fine: &Traversal) -> MeshDeviation {
         let mut worst = MeshDeviation {
             deviation: 0.0,
@@ -337,6 +339,8 @@ impl Orbit<'_> {
             .zip(&fine.events)
             .map(|(a, b)| (a.time - b.time).abs())
             .collect();
+        let period = traversal_period(coarse);
+        let widest = self.mesh_tolerance.0 * period / std::f64::consts::TAU;
         for point in &coarse.accepted {
             if fine
                 .accepted
@@ -354,7 +358,8 @@ impl Orbit<'_> {
             ]
             .into_iter()
             .filter_map(|event| moved.get(event?))
-            .fold(self.guard, |window, &moved| window.max(moved));
+            .fold(self.guard, |window, &moved| window.max(moved))
+            .min(widest);
             let near = Window::around(&fine.accepted, point.time, window);
             for (state, tolerance) in tolerances.iter().enumerate() {
                 let a = point.state[state];
@@ -368,7 +373,6 @@ impl Orbit<'_> {
                 });
             }
         }
-        let period = traversal_period(coarse);
         let time_tolerance = (self.mesh_tolerance.0 * period).max(self.guard);
         for (a, b) in coarse.events.iter().zip(&fine.events) {
             note((a.time - b.time).abs() / time_tolerance, &|| {
