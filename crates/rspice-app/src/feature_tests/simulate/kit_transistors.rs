@@ -19,10 +19,14 @@
 
 use std::path::{Path, PathBuf};
 
+use egui::accesskit::Role;
 use rspice_app_runs::simulation::controller::SimulationController;
-use rspice_app_state::state::ComponentType;
+use rspice_app_state::state::model_library::ModelFileChoice;
+use rspice_app_state::state::{Component, ComponentType};
+use rspice_app_state::workbench::workspace::Workspace;
 
 use crate::feature_tests::engineer::Engineer;
+use crate::workbench::app_state::AppState;
 
 /// Transistors whose subcircuits list their pins in three orders: bulk
 /// first, the usual one, and under names that say nothing.
@@ -73,6 +77,113 @@ fn a_built_in_transistor_is_connected_to_its_subcircuits_pins_by_name() {
             "{deck}"
         );
     }
+}
+
+/// A transistor sized in micrometres, as SKY130's are, beside two plain
+/// cards, which are sized in metres.
+const MICROMETRES: &str = "\
+.subckt nfet_um d g s b w=1 l=0.15
+m0 d g s b nch w={w*1u} l={l*1u}
+.model nch nmos level=1
+.ends
+.model nch_card nmos level=1
+.model pch_card pmos level=1
+";
+
+/// Choose model gives an NMOS drawn 1 wide and 0.15 long a subcircuit
+/// that takes those as micrometres, its fields then state no unit of their
+/// own, and Check asks no range in metres of them. Check asks one while the
+/// model is a card, and again once the test stops reading the subcircuit's
+/// file.
+#[test]
+fn a_kit_transistor_is_sized_in_the_unit_its_subcircuit_takes() {
+    let folder = std::env::temp_dir().join(format!("rspice-sizes-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&folder).expect("the fixture folder is made");
+    let file = folder.join("sizes.lib");
+    std::fs::write(&file, MICROMETRES).expect("the kit is written");
+    let mut e = Engineer::new_project("kit-sizes");
+    let library = e.add_model_file(&file).expect("the model file is added");
+    inverter_naming(
+        &mut e,
+        ["nch_card", "pch_card"],
+        ["w=1 l=0.15", "w=2u l=0.15u"],
+        1.8,
+        0.9,
+    );
+    assert_eq!(out_of_range(&mut e), 2, "a card's width and length");
+    let width_unit = |e: &Engineer| {
+        let state = &e.replay.app.state;
+        rspice_app_design::workbench::app::actions::property_edit::authoritative_component_property_sheet(
+            &state.design.property_registry,
+            &state.model,
+            &nmos(e),
+        )
+        .expect("the form resolves")
+        .and_then(|sheet| sheet.get("w")?.unit.clone())
+    };
+    assert_eq!(width_unit(&e).as_deref(), Some("m"));
+
+    e.replay.app.state.workbench.activate(Workspace::Design);
+    let id = nmos(&e).id;
+    let selection = &mut e.replay.app.state.model.schematic.session.editor.selection;
+    selection.clear();
+    selection.select_component(id);
+    e.step(Vec::new());
+    e.press("Choose model\u{2026}", Role::Button);
+    e.step(Vec::new());
+    let row = e
+        .replay
+        .frames(Vec::new())
+        .iter()
+        .find(|control| control.label.starts_with("Name: nfet_um,"))
+        .expect("the kit's transistor is offered")
+        .center;
+    e.replay.press_at(row);
+    e.press("Choose", Role::Button);
+    e.step(Vec::new());
+    assert_eq!(nmos(&e).value, "nfet_um", "the choice is taken");
+    assert_eq!(width_unit(&e), None);
+    let deck = design_deck(&e);
+    assert!(
+        transistor_lines(&deck).contains(&"XMN out in 0 0 nfet_um l=0.15 w=1"),
+        "{deck}"
+    );
+
+    assert_eq!(out_of_range(&mut e), 0);
+    let state = &mut e.replay.app.state;
+    let root = state.model.workspace.content.simulation_root_reference();
+    let current = |state: &AppState| state.design_check_status(&root).current_receipt().is_some();
+    assert!(current(state));
+    state.model.sim_setup.model_file_choices = vec![ModelFileChoice {
+        file: library,
+        enabled: false,
+        sections: Vec::new(),
+    }];
+    assert!(!current(state), "the test no longer reads the subcircuit");
+    assert_eq!(out_of_range(&mut e), 2, "nothing says what unit it takes");
+}
+
+/// The inverter's NMOS, as it is drawn.
+fn nmos(engineer: &Engineer) -> Component {
+    let document = engineer.replay.app.state.model.schematic.document();
+    document
+        .components
+        .iter()
+        .find(|component| component.kind == ComponentType::Nmos)
+        .expect("the inverter has an NMOS")
+        .clone()
+}
+
+/// How many values a check of the design finds out of range.
+fn out_of_range(engineer: &mut Engineer) -> usize {
+    rspice_app_runs::workbench::preflight::check_design(&mut engineer.replay.app.state)
+        .expect("the design checks")
+        .violations()
+        .iter()
+        .filter(|finding| {
+            finding.violation_type == rspice_design::drc::DrcViolationType::ValueOutOfRange
+        })
+        .count()
 }
 
 /// The volare release of SKY130 the references were taken at.
