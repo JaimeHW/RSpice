@@ -1301,6 +1301,23 @@ impl VoltageSources {
         }
     }
 
+    /// Assemble the rate of the ideal-source constraints on one side of
+    /// `time`, in the rows [`Self::update_transient_rhs_on_side`] writes the
+    /// values to; `None` where a source has no finite slope.
+    pub(crate) fn update_transient_rhs_rate_on_side(
+        &self,
+        rhs: &mut [Value],
+        time: Value,
+        get_branch_idx: impl Fn(usize) -> usize,
+        side: SourceTimeSide,
+    ) -> Option<()> {
+        for i in 0..self.names.len() {
+            let br = get_branch_idx(self.branch_indices[i]);
+            rhs[br - 1] = self.time_derivative_at_on_side(i, time, 1, side)?;
+        }
+        Some(())
+    }
+
     pub(crate) fn transient_value_at(&self, index: usize, time: Value) -> Value {
         self.transient_value_at_on_side(index, time, SourceTimeSide::Published)
     }
@@ -2849,23 +2866,41 @@ impl CurrentSources {
         side: SourceTimeSide,
     ) {
         for i in 0..self.names.len() {
-            let np = self.node_pos[i];
-            let nn = self.node_neg[i];
             // The incidence is exactly zero for tied terminals. Subtracting
             // and re-adding a large value can erase other source contributions.
-            if np == nn {
-                continue;
+            if self.node_pos[i] != self.node_neg[i] {
+                self.stamp_incidence(rhs, i, self.value_at_time_on_side(i, time, side));
             }
-            let value = self.value_at_time_on_side(i, time, side);
-            if value == 0.0 {
-                continue;
+        }
+    }
+
+    /// Assemble the rate of the current-source incidence on one side of
+    /// `time`; `None` where a source has no finite slope.
+    pub(crate) fn stamp_transient_rhs_rate_on_side(
+        &self,
+        rhs: &mut [Value],
+        time: Value,
+        side: SourceTimeSide,
+    ) -> Option<()> {
+        for i in 0..self.names.len() {
+            if self.node_pos[i] != self.node_neg[i] {
+                self.stamp_incidence(rhs, i, self.time_derivative_at_on_side(i, time, 1, side)?);
             }
-            if np > 0 {
-                rhs[np - 1] -= value;
-            }
-            if nn > 0 {
-                rhs[nn - 1] += value;
-            }
+        }
+        Some(())
+    }
+
+    /// `value` leaving source `index`'s positive node for its negative one.
+    fn stamp_incidence(&self, rhs: &mut [Value], index: usize, value: Value) {
+        if value == 0.0 {
+            return;
+        }
+        let (np, nn) = (self.node_pos[index], self.node_neg[index]);
+        if np > 0 {
+            rhs[np - 1] -= value;
+        }
+        if nn > 0 {
+            rhs[nn - 1] += value;
         }
     }
 

@@ -497,7 +497,9 @@ impl Orbit<'_> {
                     .zip(derivatives.at(2))
                     .map(|(now, then)| (now + into_i1 * then) / into.step)
                     .collect();
-                let sources = source_rate(circuit, before.time, 1.0e-3 * into.step, n);
+                let Some(sources) = source_rate(circuit, before.time, n) else {
+                    return Ok(None);
+                };
                 let moved: Vec<Value> = reach.iter().zip(&sources).map(|(a, b)| a + b).collect();
                 let mut w = vec![0.0; n];
                 steps[previous]
@@ -530,10 +532,10 @@ impl Orbit<'_> {
                 let end_rate: Vec<Value> = if follows == 0.0 {
                     Vec::new()
                 } else {
-                    source_rate(circuit, after.time, 1.0e-3 * h, n)
-                        .into_iter()
-                        .map(|rate| follows * rate)
-                        .collect()
+                    let Some(rates) = source_rate(circuit, after.time, n) else {
+                        return Ok(None);
+                    };
+                    rates.into_iter().map(|rate| follows * rate).collect()
                 };
                 let rhs = derivatives
                     .at(0)
@@ -627,31 +629,24 @@ impl Derivatives {
 
 /// `ḃ(t)`, the rate of the independent sources' right-hand side at `time`,
 /// from the left: the step into `t` ends there and reads the sources' left
-/// limit. The second-order backward difference over `spacing`, a thousandth
-/// of that step, reaches no source corner, since a step ends at every one.
-fn source_rate(circuit: &CircuitData, time: Value, spacing: Value, n: usize) -> Vec<Value> {
+/// limit. `None` where a source has no finite slope: a bit pattern whose
+/// edges outlast its bits, or a waveform file that was never loaded. A jump
+/// has the slope that leads up to it.
+pub(super) fn source_rate(circuit: &CircuitData, time: Value, n: usize) -> Option<Vec<Value>> {
     let nodes = circuit.num_nodes();
-    let at = |instant: Value| {
-        let mut rhs = vec![0.0; n];
-        circuit.voltage_sources.update_transient_rhs_on_side(
-            &mut rhs,
-            instant,
-            |ordinal| nodes + ordinal,
-            SourceTimeSide::LeftLimit,
-        );
-        circuit.current_sources.stamp_transient_rhs_on_side(
-            &mut rhs,
-            instant,
-            SourceTimeSide::LeftLimit,
-        );
-        rhs
-    };
-    let (now, one, two) = (at(time), at(time - spacing), at(time - 2.0 * spacing));
-    now.iter()
-        .zip(&one)
-        .zip(&two)
-        .map(|((now, one), two)| (3.0 * now - 4.0 * one + two) / (2.0 * spacing))
-        .collect()
+    let mut rate = vec![0.0; n];
+    circuit.voltage_sources.update_transient_rhs_rate_on_side(
+        &mut rate,
+        time,
+        |ordinal| nodes + ordinal,
+        SourceTimeSide::LeftLimit,
+    )?;
+    circuit.current_sources.stamp_transient_rhs_rate_on_side(
+        &mut rate,
+        time,
+        SourceTimeSide::LeftLimit,
+    )?;
+    Some(rate)
 }
 
 /// One traversal's variational recurrence, with the traversal's accepted

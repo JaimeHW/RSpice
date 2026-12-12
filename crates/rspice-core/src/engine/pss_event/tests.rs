@@ -1854,6 +1854,152 @@ rl out 0 1k
     }
 }
 
+/// The sources' rate is the slope of the right-hand side the transient
+/// assembles: the same rows, signs and current multiplier. A source with no
+/// finite slope gives none, as a bit pattern whose edges outlast its bits.
+#[test]
+fn the_sources_rate_is_the_slope_of_their_right_hand_side() {
+    use super::variational::source_rate;
+    use crate::circuit::SourceTimeSide;
+    let deck = "sources on their slopes
+v1 a 0 sin(1 2 1meg)
+v2 b a pulse(0 5 0 0.2u 0.3u 0.1u 1u)
+i1 0 b sin(0 1m 2meg) m=3
+i2 b c pwl(0 0 1u 2m) r=0
+r1 b 0 1k
+r2 c 0 1k
+.end
+";
+    let netlist = Netlist::parse(deck).expect("the deck parses");
+    let mut circuit = Engine::new(SimulationConfig::default())
+        .build_circuit(&netlist)
+        .expect("the circuit builds");
+    let (nodes, n) = (circuit.num_nodes(), circuit.matrix_size());
+    for time in [5.13e-6, 5.37e-6, 5.95e-6] {
+        let values = |time: Value| {
+            let mut rhs = vec![0.0; n];
+            circuit.voltage_sources.update_transient_rhs_on_side(
+                &mut rhs,
+                time,
+                |ordinal| nodes + ordinal,
+                SourceTimeSide::LeftLimit,
+            );
+            circuit.current_sources.stamp_transient_rhs_on_side(
+                &mut rhs,
+                time,
+                SourceTimeSide::LeftLimit,
+            );
+            rhs
+        };
+        let rate = source_rate(&circuit, time, n).expect("every source has a slope");
+        let spacing = 1.0e-10;
+        let (after, before) = (values(time + spacing), values(time - spacing));
+        for (row, &rate) in rate.iter().enumerate() {
+            let expected = (after[row] - before[row]) / (2.0 * spacing);
+            assert!(
+                (rate - expected).abs() <= 1.0e-5 * expected.abs() + 1.0e-3,
+                "row {row} at {time:e} s: {rate:e} against {expected:e}"
+            );
+        }
+        // Three of I1's sine enter node b, and I2's ramp leaves it.
+        let omega = std::f64::consts::TAU * 2.0e6;
+        let expected = 3.0e-3 * omega * (omega * time).cos() - 2.0e3;
+        let b = circuit.get_node_by_name("b").expect("node b") - 1;
+        assert!((rate[b] / expected - 1.0).abs() <= 1.0e-9, "{}", rate[b]);
+    }
+    circuit.voltage_sources.source_specs[0] = Some(crate::netlist::SourceSpec::Pat {
+        vhi: 1.0,
+        vlo: 0.0,
+        delay: 0.0,
+        rise: 4.0e-6,
+        fall: 4.0e-6,
+        sample: 1.0e-6,
+        data: "B10".into(),
+        repeat_count: -1,
+    });
+    assert!(source_rate(&circuit, 0.5e-6, n).is_none());
+}
+
+/// A switch that changes a few units in the last place after a mesh point
+/// moves with its control by the ramp's own slope. A difference over the step
+/// into it read the slope of a boost's ramp 2.6% high after 27 fs, which took
+/// 0.22 dB off its whole control-to-output transfer.
+#[test]
+fn a_switch_change_just_after_a_mesh_point_moves_by_the_ramps_slope() {
+    let deck = "pwm switched rc, 6 ms in
+vin in 0 dc 1
+vramp ramp 0 pulse(0 1 0 49.95u 50n 0 50u)
+vc vc 0 dc 0.4
+s1 in out vc ramp swm
+c1 out 0 50n
+rl out 0 1k
+.model swm sw vt=0 vh=1m ron=1k roff=1e9
+.end
+";
+    let netlist = Netlist::parse(deck).expect("the deck parses");
+    let engine = Engine::new(SimulationConfig::default());
+    let config = PssConfig::new(2.0e4).with_tstab(6.0e-3);
+    let prepared = engine
+        .prepare_event_orbit(&netlist, None, &config, None, &NoAbort)
+        .expect("the orbit stabilizes");
+    let orbit = prepared.orbit(&netlist, &config, &NoAbort);
+    let (start, mesh) = (&prepared.image, &prepared.mesh);
+    let z = prepared.basis.read(start).expect("the boundary's state");
+    let circuit = &start.circuit;
+    let source = circuit
+        .voltage_sources
+        .names
+        .iter()
+        .position(|name| name.eq_ignore_ascii_case("vc"))
+        .expect("the control's source");
+    let mut excitation = vec![0.0; circuit.matrix_size()];
+    excitation[circuit.num_nodes() + circuit.voltage_sources.branch_indices[source] - 1] = 1.0;
+    let out = circuit.get_node_by_name("out").expect("node out") - 1;
+    let read = |mesh: &[Value]| {
+        let reading = super::pac::Reading {
+            omega: std::f64::consts::TAU * 1.0e3,
+            first: 0,
+            count: 1,
+            entries: Some((out, None)),
+        };
+        orbit
+            .forced_period(start, &z, mesh, &[])
+            .expect("the recurrence runs")
+            .expect("the recurrence is exact here")
+            .read(
+                &excitation,
+                &[reading],
+                std::f64::consts::TAU * 2.0e4,
+                &NoAbort,
+            )
+            .expect("the response is read")[0][0][0]
+    };
+    let expected = read(mesh);
+    let changes = orbit.traverse(start, &z, mesh).expect("one period").events;
+    assert_eq!(changes.len(), 2, "S1 opens and closes once a period");
+    // At 4e-17 s the capacitor's own rate, its charge's difference over the
+    // step, is roundoff in its fourth digit: one unit in the last place
+    // of v(out) is 1.4 V/s of some 1e4. The old slope is 6.6 times off there.
+    for (ahead, within) in [(1.0e-12, 1.0e-6), (3.0e-14, 1.0e-6), (4.0e-17, 2.0e-4)] {
+        let mut crowded = mesh.clone();
+        crowded.extend(changes.iter().map(|change| change.before - ahead));
+        crowded.sort_unstable_by(Value::total_cmp);
+        let linearized = orbit
+            .linearize(start, &z, &crowded)
+            .expect("the recurrence runs")
+            .expect("the recurrence is exact here");
+        let into: Vec<Value> = (1..linearized.recurrence.len())
+            .filter(|&step| linearized.recurrence.changes(step) > 0)
+            .map(|step| linearized.times[step] - linearized.times[step - 1])
+            .collect();
+        let got = read(&crowded);
+        let miss = (got - expected).norm() / expected.norm();
+        assert_eq!(into.len(), 2);
+        assert!(into.iter().all(|&step| step <= 2.5 * ahead), "{into:?}");
+        assert!(miss <= within, "{got} against {expected}");
+    }
+}
+
 /// The transposed recurrence is the forward one's transpose, the switch
 /// changes' rank-one terms included: over the sampler's period, whose two
 /// changes move with v(c), random starts, forcings at every step's end and
