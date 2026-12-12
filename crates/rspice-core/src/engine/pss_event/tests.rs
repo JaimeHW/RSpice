@@ -1580,6 +1580,102 @@ fn event_shooting_meets_qspice_on_a_tight_tolerance_discontinuous_boost() {
     assert_mean_out("tight DCM boost", &deck, 200.0e-6, TIGHT_BOOST_DCM_MEAN_OUT);
 }
 
+/// A 1 MHz discontinuous buck with nothing but its diode's 300 pF at the
+/// switch node, which rings at 6 MHz with the inductor from the diode's
+/// turn-off to the next period.
+const RINGING_BUCK: &str = "ringing buck
+Vin in 0 12
+Vramp ramp 0 PULSE(0 1 0 0.999u 1n 0 1u)
+Vc vc 0 0.45
+S1 in sw vc ramp swm
+D1 0 sw dfw
+L1 sw x 2.2u
+RL x out 20m
+C1 out y 220n
+RC y 0 20m
+Rload out 0 50
+.model swm SW(Ron=20m Roff=1Meg Vt=0 Vh=1m)
+.model dfw D(Is=1e-6 N=1.05 Rs=10m Cjo=300p)
+.end
+";
+
+/// The ringing buck's orbit and its control-to-output transfer at 33.3 kHz,
+/// with the time steps its ring asks for. On a fixed grid of 256 points the
+/// orbit was 0.017% off. QSPICE settles 300 us at 0.0125 ns; its transfer is
+/// the mean of both signs of a 1 mV sine on Vc over 300 us after that.
+#[test]
+fn a_buck_that_rings_meets_qspice() {
+    use crate::analysis::PacConfig;
+    const MEAN_OUT: Value = 8.744276;
+    const CONTROL: (Value, Value) = (24.259, -7.94);
+    let netlist = Netlist::parse(RINGING_BUCK).expect("the buck parses");
+    let engine = Engine::new(SimulationConfig::default());
+    let point = engine
+        .run_pss_operating_point_with_abort(
+            &netlist,
+            PssConfig::new(1.0e6).with_tstab(20.0e-6),
+            &NoAbort,
+        )
+        .expect("the ringing buck's orbit certifies");
+    let got = mean(&point.analysis().result, "out");
+    let off = got / MEAN_OUT - 1.0;
+    eprintln!("ringing buck: mean V(out) {got:.6} V, {:+.4}%", 100.0 * off);
+    assert!(off.abs() <= 1.0e-4, "{:+.4}% from QSPICE", 100.0 * off);
+
+    let config = PacConfig::new()
+        .with_sweep(1.0e6 / 30.0, 1.0e6 / 30.0, 1)
+        .with_sidebands(0, 0)
+        .with_input_source("Vc")
+        .with_output_node("out");
+    let pac = engine
+        .run_pac_from_pss_with_abort(&netlist, config, &point, &NoAbort)
+        .expect("PAC runs on the ringing buck's orbit");
+    let out = pac.result.node_index("out").expect("v(out) is solved");
+    let gain = pac
+        .result
+        .get_sideband_data(0, 0)
+        .expect("sideband 0 is published")
+        .node_voltages[out];
+    let (decibels, degrees) = (20.0 * gain.norm().log10(), gain.arg().to_degrees());
+    eprintln!("ringing buck: {decibels:.3} dB, {degrees:.2} degrees at 33.3 kHz");
+    assert!(
+        (decibels - CONTROL.0).abs() <= 0.1 && (degrees - CONTROL.1).abs() <= 0.5,
+        "{decibels:.3} dB, {degrees:.2} degrees against QSPICE's {CONTROL:?}"
+    );
+}
+
+/// The points a deck asks for bound the longest step from above, whatever
+/// the orbit's own error would allow.
+#[test]
+fn an_orbits_longest_step_is_no_longer_than_the_points_asked_for() {
+    let netlist = Netlist::parse(&buck(2.0)).expect("the buck parses");
+    let longest = |points: usize| {
+        let config = PssConfig::new(100.0e3)
+            .with_tstab(100.0e-6)
+            .with_points_per_period(points);
+        let event = Engine::new(SimulationConfig::default())
+            .run_event_pss(&netlist, None, &config, None, &NoAbort)
+            .expect("the buck's orbit certifies");
+        let time = &event.analysis.result.time;
+        let longest = time
+            .windows(2)
+            .map(|pair| pair[1] - pair[0])
+            .fold(0.0, Value::max);
+        eprintln!(
+            "{points} points asked for: {} taken, the longest step {longest:e} s",
+            time.len()
+        );
+        longest * 100.0e3
+    };
+    let asked = 600;
+    let bound = (1.0 + 1.0e-9) / asked as Value;
+    assert!(
+        longest(256) > bound,
+        "the buck's own error asks for as short a step"
+    );
+    assert!(longest(asked) <= bound);
+}
+
 /// A voltage-mode buck under its own loop: a transconductance error amplifier
 /// drives the switch's control from the output, so the line moves the switch
 /// edge through the loop. `Vprobe` breaks the loop between the output and the
