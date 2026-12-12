@@ -3,9 +3,12 @@
 //! and the Project page give.
 
 use std::cell::RefCell;
+use std::collections::BTreeSet;
+use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 use rspice_design::schematic::component::{Component, LibraryCellInstance};
+use rspice_design::schematic::component_type::ComponentType;
 use rspice_model_library::lookup::{DefinitionKind, Lookup, ModelLookup, ModelSource};
 use rspice_vocabulary::product::ModelSections;
 
@@ -52,6 +55,18 @@ impl Model {
         let lookup = Arc::new(self.model_library_manager.model_lookup(choices, &rows));
         *memo = Some(((stamp, choices.clone(), rows), Arc::clone(&lookup)));
         lookup
+    }
+
+    /// What [`Self::model_lookup`] is made from, as one number: the same for
+    /// this model and a copy of it, and another once a run of the open test
+    /// may find a name elsewhere.
+    #[must_use]
+    pub(in crate::workbench) fn model_lookup_key(&self) -> u64 {
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        self.model_library_manager.content_stamp().hash(&mut hasher);
+        self.sim_setup.model_file_choices.hash(&mut hasher);
+        self.sim_setup.run_set.sections_named().hash(&mut hasher);
+        hasher.finish()
     }
 
     /// The model file `component` names its model or subcircuit from: its own
@@ -116,17 +131,47 @@ impl Model {
         })
     }
 
+    /// Whether `component` is a built-in transistor whose model is a
+    /// subcircuit, as a process kit writes its transistors.
+    #[must_use]
+    pub fn is_kit_transistor(&self, component: &Component) -> bool {
+        self.is_kit_transistor_in(&self.model_lookup(), component)
+    }
+
+    fn is_kit_transistor_in(&self, lookup: &ModelLookup, component: &Component) -> bool {
+        matches!(component.kind, ComponentType::Nmos | ComponentType::Pmos)
+            && component.library_cell.is_none()
+            && self
+                .part_definition_in(lookup, component)
+                .is_some_and(|definition| definition.kind == DefinitionKind::Subcircuit)
+    }
+
+    /// The models of the project's built-in transistors that are
+    /// subcircuits, folded, as a design check reads them.
+    pub(in crate::workbench) fn kit_transistor_models(&self) -> BTreeSet<String> {
+        let lookup = self.model_lookup();
+        let active = self.workspace.content.active_key();
+        let drawings = self.workspace.content.schematic_buffers.iter();
+        std::iter::once(self.schematic.document())
+            .chain(
+                drawings
+                    .filter(|(key, _)| **key != active)
+                    .map(|(_, drawing)| drawing.document()),
+            )
+            .flat_map(|document| &document.components)
+            .filter(|component| self.is_kit_transistor_in(&lookup, component))
+            .filter_map(Component::named_definition)
+            .map(|definition| definition.name.to_ascii_lowercase())
+            .collect()
+    }
+
     /// The name a run of the open test writes `component`'s element under,
     /// as the engine knows it: a built-in transistor whose model is a kit's
     /// subcircuit is an instance of it, `XM1` for `M1`, and every other part
     /// is its own element.
     #[must_use]
     pub fn element_run_as(&self, component: &Component) -> String {
-        let kits = component.library_cell.is_none()
-            && self
-                .part_definition(component)
-                .is_some_and(|definition| definition.kind == DefinitionKind::Subcircuit);
-        if kits {
+        if self.is_kit_transistor(component) {
             rspice_vocabulary::hierarchy_path::written_instance_name(
                 "X",
                 &component.spice_instance_name(),

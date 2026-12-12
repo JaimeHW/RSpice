@@ -1352,6 +1352,7 @@ impl Model {
             severity_overrides: self.workspace.content.design_rules.severity_overrides(),
             waivers: self.check_waivers(subject),
             deck_reads: deck_reads(self, subject),
+            subcircuit_models: self.kit_transistor_models(),
             ..DrcConfig::default()
         }
     }
@@ -1536,6 +1537,7 @@ fn design_check_input_digest(
         config.min_connections,
         overrides,
         &config.deck_reads,
+        &config.subcircuit_models,
     );
     // Each cellview is digested as projected, not as stored: a page
     // assignment changes what was checked without touching a single

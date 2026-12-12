@@ -23,10 +23,12 @@ use super::{DiagnosticInputs, Model, SlotFacts};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum DigestKey {
     /// The configured design, which covers every cellview, authority and
-    /// binding the check's walk may read, and the deck it was checked under.
+    /// binding the check's walk may read, the deck it was checked under, and
+    /// where a transistor's model is looked up.
     DesignCheck {
         design: DesignProjectionKey,
         deck: u64,
+        models: u64,
         project: ProjectId,
     },
     /// A symbol's published artwork and editor metadata, which the library
@@ -103,6 +105,7 @@ impl DigestKey {
                 Some(Self::DesignCheck {
                     design: design()?,
                     deck: model.workspace.content.design_rules.stamp(),
+                    models: model.model_lookup_key(),
                     project,
                 })
             }
