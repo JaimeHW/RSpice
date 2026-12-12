@@ -376,8 +376,8 @@ mod tests {
 
     /// The values a row spanning `across` sets over `axis` on a plot spanning
     /// `plot`, its gutter saying `caption`. Each stands within the row, set
-    /// flush to the plot's edge where its tick lies on it, else centred on
-    /// its tick.
+    /// at the plot's edge where its tick lies on it, a gap short of the right
+    /// one, else centred on its tick.
     fn set(axis: &Axis, across: Rangef, plot: Rangef, caption: &str) -> Vec<Set> {
         let ctx = egui::Context::default();
         crate::Theme::default().apply(&ctx);
@@ -407,7 +407,8 @@ mod tests {
                 if (placed.tick - plot.min).abs() <= 0.5 {
                     assert!((placed.left - plot.min).abs() <= 0.01, "{placed:?}");
                 } else if (placed.tick - plot.max).abs() <= 0.5 {
-                    assert!((placed.right - plot.max).abs() <= 0.01, "{placed:?}");
+                    let stop = plot.max - RIGHT_EDGE_GAP;
+                    assert!((placed.right - stop).abs() <= 0.01, "{placed:?}");
                 } else {
                     let centre = (placed.left + placed.right) * 0.5;
                     assert!((centre - placed.tick).abs() <= 1.0, "{placed:?}");
