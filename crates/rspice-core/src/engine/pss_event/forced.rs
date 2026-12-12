@@ -119,7 +119,33 @@ impl Functional {
     }
 }
 
+/// Why a period's small signal runs on steps that hold every switch to its
+/// instant.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum HeldBecause {
+    /// No recurrence states the period: the dialect, or a device that keeps
+    /// a state of its own.
+    Unstated,
+    /// The period map did not confirm the recurrence that states it.
+    Unconfirmed,
+}
+
 impl Orbit<'_> {
+    /// Why the period from `image`, whose coordinates are `z`, over `mesh`
+    /// is held where the recurrence does not answer for it.
+    pub(super) fn held(
+        &self,
+        image: &CapturedTransientState,
+        z: &[Value],
+        mesh: &[Value],
+    ) -> Result<HeldBecause, SimulationError> {
+        Ok(if self.linearize(image, z, mesh)?.is_some() {
+            HeldBecause::Unconfirmed
+        } else {
+            HeldBecause::Unstated
+        })
+    }
+
     /// The forced period from `image`, whose coordinates are `z`, over
     /// `mesh`, with `retained` the orbit the PSS certified; `None` where the
     /// recurrence is not the period map's derivative, by its own scope or

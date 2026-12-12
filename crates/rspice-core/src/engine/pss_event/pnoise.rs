@@ -63,7 +63,7 @@
 //!   orbit's own Richardson rule ([`super::certify::MeshConvergence`]), as
 //!   PAC's response is.
 
-use super::forced::{ForcedPeriod, Functional};
+use super::forced::{ForcedPeriod, Functional, HeldBecause};
 use super::pac::{
     LinearPeriod, RESPONSES_PER_BLOCK, SMALL_SIGNAL_MESH_UNCERTIFIED, input_excitation,
     output_selection, probe_frequencies, reproduce_boundary, seconds, small_signal_refusal,
@@ -340,7 +340,7 @@ pub(super) enum NoisePeriod {
     Timed(ForcedPeriod),
     /// Theta steps, which hold each switch to the instant the orbit changes
     /// it.
-    Held(LinearPeriod),
+    Held(LinearPeriod, HeldBecause),
 }
 
 impl NoisePeriod {
@@ -353,23 +353,36 @@ impl NoisePeriod {
     ) -> Result<Vec<OffsetNoise>, SimulationError> {
         match self {
             Self::Timed(period) => period.noise(probes, fundamental, input, abort),
-            Self::Held(_)
+            Self::Held(_, held)
                 if probes
                     .iter()
                     .any(|probe| matches!(probe.observation, Observation::Timing(_))) =>
             {
                 Err(refusal(
                     EVENT_CARRIER,
-                    "PNOISE cannot time a crossing (edge or delay sampling) in this circuit: in a \
-                     steady state in which switches change, PNOISE times crossings only in the \
-                     native SPICE dialect, with devices that keep all their state in node \
-                     voltages and branch currents. Run this circuit in the native dialect, or \
-                     sample the output at a phase."
-                        .to_string(),
+                    match held {
+                        HeldBecause::Unstated => {
+                            "PNOISE cannot time a crossing (edge or delay sampling) in this \
+                             circuit: in a steady state in which switches change, PNOISE times \
+                             crossings only in the native SPICE dialect, with devices that keep \
+                             all their state in node voltages and branch currents. Run this \
+                             circuit in the native dialect, or sample the output at a phase."
+                        }
+                        HeldBecause::Unconfirmed => {
+                            "PNOISE cannot time a crossing (edge or delay sampling) in this \
+                             steady state: it could not confirm how far noise moves the instants \
+                             at which the switches change state. Sample the output at a phase, \
+                             or measure the timing with a transient analysis that has transient \
+                             noise turned on."
+                        }
+                    }
+                    .to_string(),
                     None,
                 ))
             }
-            Self::Held(period) => period.noise(probes, fundamental, input.map(|(m, _)| m), abort),
+            Self::Held(period, _) => {
+                period.noise(probes, fundamental, input.map(|(m, _)| m), abort)
+            }
         }
     }
 }
@@ -977,10 +990,10 @@ impl LinearPeriod {
 
     /// Refuse an orbit with a switch whose control carries noise where it
     /// changes: its crossing moves with that noise, which the theta steps do
-    /// not follow.
+    /// not follow. `held` is why these steps answer.
     fn refuse_moving_switches(
         &self,
-        circuit: &CircuitData,
+        (circuit, held): (&CircuitData, HeldBecause),
         omega: Value,
         fundamental: Value,
         output_noise: Value,
@@ -1035,12 +1048,19 @@ impl LinearPeriod {
                     EVENT_CARRIER,
                     format!(
                         "PNOISE cannot follow switch {name}: noise reaches its control, so the \
-                         noise moves the instant the switch changes state ({} into the period). \
-                         PNOISE moves a switch's instants only in the native SPICE dialect, with \
-                         devices that keep all their state in node voltages and branch currents. \
-                         Run this circuit in the native dialect, or keep noise away from the \
-                         switch's control.",
-                        seconds(time.rem_euclid(self.period))
+                         noise moves the instant the switch changes state ({} into the period){}",
+                        seconds(time.rem_euclid(self.period)),
+                        match held {
+                            HeldBecause::Unstated =>
+                                ". PNOISE moves a switch's instants only in the native SPICE \
+                                 dialect, with devices that keep all their state in node voltages \
+                                 and branch currents. Run this circuit in the native dialect, or \
+                                 keep noise away from the switch's control.",
+                            HeldBecause::Unconfirmed =>
+                                ", and PNOISE could not confirm how far it moves. Measure the \
+                                 noise with a transient analysis instead, with transient noise \
+                                 turned on.",
+                        }
                     ),
                     Some(name),
                 ));
@@ -1236,30 +1256,31 @@ impl Engine {
                     .map(OffsetNoise::total)
                     .collect())
             };
-        // The period on `mesh`: the map's recurrence, which carries the
-        // switches' timing, when `timed` and it is the map's derivative
-        // there; else the theta steps.
-        let period_on =
-            |mesh: &[Value], timed: bool| -> Result<Option<NoisePeriod>, SimulationError> {
-                if timed {
-                    return Ok(orbit
-                        .forced_period_with_noise(start, z, mesh, retained, Some(&catalog))?
-                        .map(NoisePeriod::Timed));
-                }
-                orbit
-                    .linear_period(start, z, mesh, &structure, &excitation, Some(&catalog))
-                    .map(|period| Some(NoisePeriod::Held(period)))
+        // The period on `mesh`: the theta steps when it is `held`; else the
+        // map's recurrence, which carries the switches' timing, where it is
+        // the map's derivative there.
+        let period_on = |mesh: &[Value],
+                         held: Option<HeldBecause>|
+         -> Result<Option<NoisePeriod>, SimulationError> {
+            let Some(held) = held else {
+                return Ok(orbit
+                    .forced_period_with_noise(start, z, mesh, retained, Some(&catalog))?
+                    .map(NoisePeriod::Timed));
             };
+            orbit
+                .linear_period(start, z, mesh, &structure, &excitation, Some(&catalog))
+                .map(|period| Some(NoisePeriod::Held(period, held)))
+        };
         let probes = probe_frequencies(offsets);
         // The noise on the orbit's mesh halved until two agree.
         let highest = offsets.iter().copied().fold(0.0, Value::max)
             + Value::from(sidebands.input.abs().max(sidebands.output.abs())) * fundamental_freq;
-        let certified = |timed: bool| {
+        let certified = |held: Option<HeldBecause>| {
             orbit.settle(
                 &rebuilt,
                 (highest, reltol),
                 |mesh| {
-                    let Some(period) = period_on(mesh, timed)? else {
+                    let Some(period) = period_on(mesh, held)? else {
                         return Ok(None);
                     };
                     let totals = totals(&period, &probes)?;
@@ -1304,16 +1325,19 @@ impl Engine {
             let confirms = |excitation: &[Value]| period.confirmed(&orbit, (start, z), excitation);
             Ok(confirms(&every_source(period))? && (input.is_none() || confirms(&excitation)?))
         };
-        let (fine, fine_totals) = match certified(orbit.admits_variational(start))? {
+        let (fine, fine_totals) = match certified(None)? {
             Some((period, totals)) if confirmed(&period)? => (period, totals),
-            _ => certified(false)?.expect("the theta steps form on every mesh"),
+            _ => {
+                let held = orbit.held(start, z, &rebuilt.mesh)?;
+                certified(Some(held))?.expect("the theta steps form on every mesh")
+            }
         };
         let first_total = fine_totals[0];
         // Theta steps hold every switch to its instant: noise that moves one
         // is refused there. The first probe is the first offset.
-        if let NoisePeriod::Held(held) = &fine {
-            held.refuse_moving_switches(
-                circuit,
+        if let NoisePeriod::Held(period, held) = &fine {
+            period.refuse_moving_switches(
+                (circuit, *held),
                 TAU * offsets[0],
                 fundamental,
                 first_total,

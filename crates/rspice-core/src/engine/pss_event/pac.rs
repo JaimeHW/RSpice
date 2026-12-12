@@ -44,7 +44,7 @@ use std::cell::RefCell;
 
 use super::basis::CoordinateUnit;
 use super::certify::RebuiltPeriod;
-use super::forced::ForcedPeriod;
+use super::forced::{ForcedPeriod, HeldBecause};
 use super::monodromy::Monodromy;
 use super::newton::Orbit;
 use super::pnoise::{NoiseCatalog, PointNoise};
@@ -173,7 +173,7 @@ enum SmallSignalPeriod {
     Timed(ForcedPeriod),
     /// Theta steps, which hold each switch to the instant the orbit changes
     /// it.
-    Held(LinearPeriod),
+    Held(LinearPeriod, HeldBecause),
 }
 
 impl SmallSignalPeriod {
@@ -187,7 +187,7 @@ impl SmallSignalPeriod {
     ) -> Result<bool, SimulationError> {
         match self {
             Self::Timed(period) => period.confirmed(orbit, from, excitation),
-            Self::Held(_) => Ok(true),
+            Self::Held(..) => Ok(true),
         }
     }
 
@@ -200,7 +200,7 @@ impl SmallSignalPeriod {
     ) -> Result<Vec<Vec<Vec<Complex64>>>, SimulationError> {
         match self {
             Self::Timed(period) => period.read(excitation, readings, fundamental, abort),
-            Self::Held(period) => period.read(readings, fundamental, abort),
+            Self::Held(period, _) => period.read(readings, fundamental, abort),
         }
     }
 }
@@ -337,32 +337,33 @@ impl Engine {
             .map(every_unknown)
             .collect();
         let retained = Some(operating_point.analysis());
-        // The period on `mesh`: the map's recurrence, which carries the
-        // switches' timing, when `timed` and it is the map's derivative
-        // there; else the theta steps.
-        let period_on =
-            |mesh: &[Value], timed: bool| -> Result<Option<SmallSignalPeriod>, SimulationError> {
-                if timed {
-                    return Ok(orbit
-                        .forced_period(start, z, mesh, retained)?
-                        .map(SmallSignalPeriod::Timed));
-                }
-                orbit
-                    .linear_period(start, z, mesh, &structure, &excitation, None)
-                    .map(|period| Some(SmallSignalPeriod::Held(period)))
+        // The period on `mesh`: the theta steps when it is `held`; else the
+        // map's recurrence, which carries the switches' timing, where it is
+        // the map's derivative there.
+        let period_on = |mesh: &[Value],
+                         held: Option<HeldBecause>|
+         -> Result<Option<SmallSignalPeriod>, SimulationError> {
+            let Some(held) = held else {
+                return Ok(orbit
+                    .forced_period(start, z, mesh, retained)?
+                    .map(SmallSignalPeriod::Timed));
             };
+            orbit
+                .linear_period(start, z, mesh, &structure, &excitation, None)
+                .map(|period| Some(SmallSignalPeriod::Held(period, held)))
+        };
         // The response on the orbit's mesh halved until two agree.
         let highest = frequencies
             .iter()
             .fold(0.0, |most: Value, frequency| most.max(frequency.abs()))
             + Value::from(config.sideband_min.abs().max(config.sideband_max.abs()))
                 * config.fundamental_freq;
-        let certified = |timed: bool| {
+        let certified = |held: Option<HeldBecause>| {
             orbit.settle(
                 &rebuilt,
                 (highest, reltol),
                 |mesh| {
-                    let Some(period) = period_on(mesh, timed)? else {
+                    let Some(period) = period_on(mesh, held)? else {
                         return Ok(None);
                     };
                     let spectra = period.read(&excitation, &probes, fundamental, abort)?;
@@ -402,18 +403,19 @@ impl Engine {
         // The PSS confirmed how the period answers its start. How the edges
         // answer this input is the PAC's to confirm, or the theta steps', which
         // refuse an input that moves one.
-        let fine = match certified(orbit.admits_variational(start))? {
+        let fine = match certified(None)? {
             Some((period, _)) if period.confirmed(&orbit, (start, z), &excitation)? => period,
             _ => {
-                certified(false)?
+                let held = orbit.held(start, z, &rebuilt.mesh)?;
+                certified(Some(held))?
                     .expect("the theta steps form on every mesh")
                     .0
             }
         };
         // Theta steps hold every switch to its instant: an input that moves
         // one is refused there.
-        if let SmallSignalPeriod::Held(held) = &fine {
-            held.refuse_moving_crossings(circuit, &frequencies)?;
+        if let SmallSignalPeriod::Held(period, held) = &fine {
+            period.refuse_moving_crossings(circuit, &frequencies, *held)?;
         }
         let mut result = if output.is_some() {
             PacResult::new(
@@ -1225,11 +1227,12 @@ impl LinearPeriod {
 
     /// Refuse an orbit with a switch whose control carries small signal at
     /// its change: its crossing time moves, and the impulse that adds is not
-    /// formed.
+    /// formed. `held` is why these steps answer.
     fn refuse_moving_crossings(
         &self,
         circuit: &CircuitData,
         frequencies: &[Value],
+        held: HeldBecause,
     ) -> Result<(), SimulationError> {
         let changes: Vec<(usize, usize)> = self
             .steps
@@ -1285,11 +1288,20 @@ impl LinearPeriod {
                         format!(
                             "PAC cannot follow switch {name}: the input reaches its control, \
                              so the input moves the instant the switch changes state ({} into \
-                             the period). PAC moves a switch's instants only in the native SPICE \
-                             dialect, with devices that keep all their state in node voltages \
-                             and branch currents. Run this circuit in the native dialect, or \
-                             keep the input away from the switch's control.",
-                            seconds(self.phases[point].rem_euclid(self.period))
+                             the period){}",
+                            seconds(self.phases[point].rem_euclid(self.period)),
+                            match held {
+                                HeldBecause::Unstated =>
+                                    ". PAC moves a switch's instants only in the native SPICE \
+                                     dialect, with devices that keep all their state in node \
+                                     voltages and branch currents. Run this circuit in the \
+                                     native dialect, or keep the input away from the switch's \
+                                     control.",
+                                HeldBecause::Unconfirmed =>
+                                    ", and PAC could not confirm how far it moves. Add a small \
+                                     sine to the input and measure the response with a transient \
+                                     analysis instead.",
+                            }
                         ),
                         Some(&name),
                     ));

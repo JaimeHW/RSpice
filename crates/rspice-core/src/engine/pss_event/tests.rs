@@ -1176,15 +1176,17 @@ rl out 0 1k
                     .node_voltages[out]
             })
     };
-    let refused = |refusal: crate::engine::SimulationError| {
+    let refused = |refusal: crate::engine::SimulationError, says: &str| {
         let refusal = refusal.to_string();
-        assert!(
-            refusal.contains("cannot follow switch") || refusal.contains("could not be followed"),
-            "{refusal}"
-        );
+        assert!(refusal.contains(says), "{refusal}");
+        assert!(!refusal.contains("dialect"), "{refusal}");
     };
+    let unconfirmed = "could not confirm how far it moves";
     pac(&point, "vc").expect("the recurrence moves the change with the input");
-    refused(pac(&rejected, "vc").expect_err("the input moves the change"));
+    refused(
+        pac(&rejected, "vc").expect_err("the input moves the change"),
+        unconfirmed,
+    );
     let (moved, held) = (pac(&point, "vin"), pac(&rejected, "vin"));
     let (moved, held) = (moved.expect("vin"), held.expect("vin moves no change"));
     assert!(
@@ -1201,14 +1203,17 @@ rl out 0 1k
         &rejected,
         &NoAbort,
     );
-    refused(noise.expect_err("rc's noise moves the change"));
+    refused(noise.expect_err("rc's noise moves the change"), unconfirmed);
     let mut config = crate::analysis::stb::StbConfig::new()
         .with_sweep(1.0e4, 2.0e4, 2)
         .with_sweep_type(crate::analysis::stb::StbSweepType::Linear)
         .with_probe("vprobe");
     config.carrier = crate::netlist::StbCarrier::Shooting;
     let gain = engine.run_stb_from_pss_with_abort(&netlist, config, &rejected, &NoAbort);
-    refused(gain.expect_err("the loop gain has no other way"));
+    refused(
+        gain.expect_err("the loop gain has no other way"),
+        "could not be followed",
+    );
 }
 
 /// A switch across its own control node: `s1 a 0 a 0` closes where the RC
@@ -2922,7 +2927,10 @@ fn pnoise_where_no_edge_moves_keeps_the_theta_steps_answer() {
         let case = noisy_period(&deck, frequency, tstab, &[]);
         let out = case.unknown("out");
         let fundamental = case.fundamental;
-        let (timed, held) = (NoisePeriod::Timed(case.timed), NoisePeriod::Held(case.held));
+        let (timed, held) = (
+            NoisePeriod::Timed(case.timed),
+            NoisePeriod::Held(case.held, super::forced::HeldBecause::Unstated),
+        );
         for observation in [Observation::Sideband(0), Observation::Sample(sample)] {
             let probes: Vec<NoiseProbe> = offsets
                 .iter()
