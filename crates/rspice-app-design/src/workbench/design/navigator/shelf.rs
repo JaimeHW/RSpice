@@ -4,7 +4,8 @@
 //! reason the two tabs exist at all: the navigator answers about the design in
 //! front of the reader, and this answers about everything that could be added
 //! to it. They share no matcher either: the navigator filters its tree by
-//! substring, and the shelf ranks every placeable row by word ([`search`]).
+//! substring, and the shelf ranks every placeable row with the search of
+//! every list of parts ([`PartQuery`]).
 //!
 //! Almost nothing here takes the whole application. A shelf row arms a tool,
 //! writes a pin, or credits a placement, and all three live in the model and
@@ -15,12 +16,11 @@
 
 mod hover;
 mod library_parts;
-pub mod search;
 
 use hover::built_in_hover;
 pub use library_parts::{LibraryPartAction, LibraryPartRow, library_part_rows};
 use library_parts::{
-    apply_library_part_row, library_part_hits, library_parts_section, shelf_library_parts,
+    LibraryParts, apply_library_part_row, library_parts_section, shelf_library_parts,
 };
 
 use std::collections::BTreeMap;
@@ -32,9 +32,9 @@ use crate::schematic::symbols::SymbolLibrary;
 use crate::schematic::view::SchematicShelfDragPayload;
 use crate::schematic::{
     ComponentCategory, ComponentPaletteEntry, PaletteRow, SupplyPaletteEntry, component_palette,
-    device_class_keywords, palette_rows, supply_palette,
+    palette_rows, supply_palette,
 };
-use crate::state::model_library::{ModelLibraryManager, SUBCIRCUIT_CLASS, card_device};
+use crate::state::model_library::ModelLibraryManager;
 use crate::state::part_placement::{PartPlacement, refusal_sentence};
 use crate::state::{
     ComponentType, FunctionalPartDescriptor, LibraryCellInstance, LibraryCellPlacementCandidate,
@@ -63,7 +63,7 @@ use crate::workbench::docks::navigator::{
     search_focus_requested,
 };
 use rspice_app_state::workbench::app::schematic::placement::arm_cell_instance;
-use search::{FoldedTerms, MatchRank, ShelfQuery, ShelfTerms};
+use rspice_app_state::workbench::app_state::parts_index::{MatchRank, PartQuery, SearchTerms};
 
 /// The family glyph a functional group's row carries.
 ///
@@ -352,13 +352,13 @@ pub(super) fn component_shelf(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
     let keys = shelf_search(ui, cx.state, cx.wb);
     let symbols = cx.handles.symbols;
     rail::open(ui.ctx());
-    let query = ShelfQuery::new(&cx.state.placement_query);
+    let query = PartQuery::new(&cx.state.placement_query);
     let parts = shelf_library_parts(ui.ctx(), cx.model, &cx.state.placement_query);
     let library_parts = parts.rows();
     let cells = cell_candidates(cx.model);
     if !query.is_empty() {
-        let (before, after) = other_hits(cx.model, &query, &cells);
-        let hits = in_rank_order([by_rank(&before), parts.hits(), by_rank(&after)]);
+        let answers = answers(cx.model, &query, &parts, &cells);
+        let hits = answers.in_rank_order(&parts);
         let clicked = ScrollArea::vertical()
             .id_salt("workbench.design.component_shelf")
             .auto_shrink([false, true])
@@ -2148,8 +2148,8 @@ pub(super) fn catalog_row_count() -> usize {
 }
 
 /// One answer to a shelf query: the row it paints and where its click goes.
+#[derive(Clone)]
 pub struct ShelfHit {
-    rank: MatchRank,
     glyph: ShelfGlyph,
     pub label: String,
     meta: Option<String>,
@@ -2164,9 +2164,8 @@ pub struct ShelfHit {
 }
 
 impl ShelfHit {
-    fn of(rank: MatchRank, row: ShelfEntryRow) -> Self {
+    fn of(row: ShelfEntryRow) -> Self {
         Self {
-            rank,
             glyph: row.glyph,
             label: row.label,
             meta: row.meta,
@@ -2184,27 +2183,45 @@ pub fn top_hit(hits: &[ShelfHit]) -> Option<&ShelfHit> {
     hits.iter().find(|hit| hit.refusal.is_none())
 }
 
-/// Every placeable identity the query answers, best first.
-///
-/// Rows of one rank keep catalog order: primitives, code models, generated
-/// Verilog-A, stimulus definitions, library parts, project cells.
-pub fn shelf_hits(
-    model: &Model,
-    query: &ShelfQuery,
-    library_parts: &[LibraryPartRow],
-    cells: &[CellCandidate],
-) -> Vec<ShelfHit> {
-    let (mut hits, cells) = other_hits(model, query, cells);
-    hits.extend(library_part_hits(query, library_parts));
-    hits.extend(cells);
-    hits.sort_by_key(|hit| hit.rank);
-    hits
+/// Every placeable identity `typed` finds, best first.
+pub fn shelf_hits(model: &Model, typed: &str, cells: &[CellCandidate]) -> Vec<ShelfHit> {
+    let parts = LibraryParts::of(model, typed);
+    answers(model, &PartQuery::new(typed), &parts, cells)
+        .in_rank_order(&parts)
+        .into_iter()
+        .cloned()
+        .collect()
 }
 
-/// Hits, each with the rank it answers a search with, as their own ranks
-/// give it.
-fn by_rank(hits: &[ShelfHit]) -> Vec<(MatchRank, &ShelfHit)> {
-    hits.iter().map(|hit| (hit.rank, hit)).collect()
+/// What a query finds besides the parts of the project's model files.
+struct Answers {
+    /// The shelf's primitives and supplies, best first, in catalog order
+    /// within a rank.
+    devices: Vec<(MatchRank, ShelfHit)>,
+    /// Its event-driven code models and the project's stimuli, likewise.
+    others: Vec<(MatchRank, ShelfHit)>,
+    /// The parts of the RSpice library, by their place in the parts index.
+    library: BTreeMap<usize, ShelfHit>,
+    /// The project's cells, best first.
+    cells: Vec<(MatchRank, ShelfHit)>,
+}
+
+impl Answers {
+    /// Every answer, best first: within a rank the shelf's own devices, then
+    /// the parts in the order every list of parts has them, then the
+    /// event-driven code models and the stimuli, then the project's cells:
+    /// `nand` is the gate with supply pins before the event-driven one.
+    fn in_rank_order<'a>(&'a self, parts: &'a LibraryParts) -> Vec<&'a ShelfHit> {
+        let ranked = |hits: &'a [(MatchRank, ShelfHit)]| {
+            hits.iter().map(|(rank, hit)| (*rank, hit)).collect()
+        };
+        in_rank_order([
+            ranked(&self.devices),
+            parts.hits(&self.library),
+            ranked(&self.others),
+            ranked(&self.cells),
+        ])
+    }
 }
 
 /// Hits of several lists, each best first, merged best first; within a
@@ -2222,78 +2239,86 @@ fn in_rank_order<const N: usize>(lists: [Vec<(MatchRank, &ShelfHit)>; N]) -> Vec
     merged
 }
 
-/// Every hit but the library parts', best first: the rows before them in
-/// catalog order, and the project cells after them.
-fn other_hits(
+/// Everything `query` finds besides the parts of the project's model files,
+/// which `parts` holds.
+fn answers(
     model: &Model,
-    query: &ShelfQuery,
+    query: &PartQuery,
+    parts: &LibraryParts,
     cells: &[CellCandidate],
-) -> (Vec<ShelfHit>, Vec<ShelfHit>) {
-    let mut hits = Vec::new();
-    let offer = |hits: &mut Vec<ShelfHit>, rank: Option<MatchRank>, entry: ShelfEntry| {
-        if let Some(rank) = rank
-            && let Some(row) = resolve_shelf_entry(model, &[], cells, &entry)
-        {
-            let refusal = match row.arm {
-                ShelfArm::Supply(supply) => supply_refusal(model, supply),
-                _ => None,
-            };
-            hits.push(ShelfHit {
-                refusal,
-                ..ShelfHit::of(rank, row)
-            });
-        }
-    };
+) -> Answers {
+    let mut devices = Vec::new();
+    let mut others = Vec::new();
+    let offer =
+        |hits: &mut Vec<(MatchRank, ShelfHit)>, rank: Option<MatchRank>, entry: ShelfEntry| {
+            if let Some(rank) = rank
+                && let Some(row) = resolve_shelf_entry(model, &[], cells, &entry)
+            {
+                let refusal = match row.arm {
+                    ShelfArm::Supply(supply) => supply_refusal(model, supply),
+                    _ => None,
+                };
+                let hit = ShelfHit {
+                    refusal,
+                    ..ShelfHit::of(row)
+                };
+                hits.push((rank, hit));
+            }
+        };
     for row in ComponentCategory::ALL.into_iter().flat_map(palette_rows) {
         match row {
             PaletteRow::Primitive(entry) if entry.variant.is_some() => {
-                let rank = query.rank(&ShelfTerms {
+                let rank = query.rank(&SearchTerms {
                     label: entry.label,
                     keywords: entry.keywords,
                     part_numbers: &[],
                 });
-                offer(&mut hits, rank, ShelfEntry::Variant(entry.label.to_owned()));
+                offer(
+                    &mut devices,
+                    rank,
+                    ShelfEntry::Variant(entry.label.to_owned()),
+                );
             }
             PaletteRow::Primitive(entry) => {
                 let mut keywords = entry.keywords.to_vec();
                 keywords.push(entry.kind.display_name());
-                let rank = query.rank(&ShelfTerms {
+                let rank = query.rank(&SearchTerms {
                     label: entry.label,
                     keywords: &keywords,
                     part_numbers: &[],
                 });
-                offer(&mut hits, rank, ShelfEntry::Primitive(entry.kind));
+                let event_driven = entry.kind.spice_prefix() == "A";
+                let hits = if event_driven {
+                    &mut others
+                } else {
+                    &mut devices
+                };
+                offer(hits, rank, ShelfEntry::Primitive(entry.kind));
             }
             PaletteRow::Supply(entry) => {
-                let rank = query.rank(&ShelfTerms {
+                let rank = query.rank(&SearchTerms {
                     label: entry.name,
                     keywords: entry.keywords,
                     part_numbers: &[],
                 });
-                offer(&mut hits, rank, ShelfEntry::Supply(entry.name.to_owned()));
-            }
-            PaletteRow::Functional(descriptor) => {
-                let rank = query.rank(&ShelfTerms {
-                    label: descriptor.display_name,
-                    keywords: descriptor.keywords,
-                    part_numbers: &[],
-                });
                 offer(
-                    &mut hits,
+                    &mut devices,
                     rank,
-                    ShelfEntry::Functional(descriptor.stable_id.to_owned()),
+                    ShelfEntry::Supply(entry.name.to_owned()),
                 );
             }
+            // Found in the parts index, as every list of parts finds it.
+            PaletteRow::Functional(_) => {}
             PaletteRow::Xspice(descriptor) => {
                 let mut part_numbers = vec![descriptor.model_type];
                 part_numbers.extend_from_slice(descriptor.aliases);
-                let rank = query.rank(&ShelfTerms {
+                let rank = query.rank(&SearchTerms {
                     label: descriptor.display_name,
                     keywords: descriptor.keywords,
                     part_numbers: &part_numbers,
                 });
                 offer(
-                    &mut hits,
+                    &mut others,
                     rank,
                     ShelfEntry::BuiltinXspice(descriptor.stable_id.to_owned()),
                 );
@@ -2301,13 +2326,13 @@ fn other_hits(
         }
     }
     for descriptor in generated_veriloga_devices() {
-        let rank = query.rank(&ShelfTerms {
+        let rank = query.rank(&SearchTerms {
             label: builtin_label(descriptor.model_name),
             keywords: &[descriptor.model_name],
             part_numbers: &[descriptor.module_name, descriptor.source_digest],
         });
         offer(
-            &mut hits,
+            &mut others,
             rank,
             ShelfEntry::GeneratedVerilogA(descriptor.model_name.to_owned()),
         );
@@ -2323,7 +2348,7 @@ fn other_hits(
         crate::workbench::app::actions::stimulus_placement::placement_refusal(model);
     for row in stimulus_library_rows(model) {
         let keywords = row.keywords.iter().map(String::as_str).collect::<Vec<_>>();
-        let Some(rank) = query.rank(&ShelfTerms {
+        let Some(rank) = query.rank(&SearchTerms {
             label: &row.name,
             keywords: &keywords,
             part_numbers: &[],
@@ -2332,8 +2357,7 @@ fn other_hits(
         };
         let refusal =
             placement_refusal.map(|refusal| stimulus_placement_refusal(&row.name, refusal));
-        hits.push(ShelfHit {
-            rank,
+        let hit = ShelfHit {
             glyph: ShelfGlyph::Source,
             selected: pending_stimulus
                 .as_deref()
@@ -2344,11 +2368,12 @@ fn other_hits(
             meta: Some(row.meta),
             pin: None,
             refusal,
-        });
+        };
+        others.push((rank, hit));
     }
-    let mut after = Vec::new();
+    let mut found_cells = Vec::new();
     for candidate in cells {
-        let rank = query.rank(&ShelfTerms {
+        let rank = query.rank(&SearchTerms {
             label: &candidate.cell,
             keywords: &[],
             part_numbers: &[&candidate.library, &candidate.view],
@@ -2359,10 +2384,9 @@ fn other_hits(
                 cell: candidate.cell.clone(),
                 view: candidate.view.clone(),
             };
-            offer(&mut after, rank, entry);
+            offer(&mut found_cells, rank, entry);
         } else if let Some(rank) = rank {
-            after.push(ShelfHit {
-                rank,
+            let hit = ShelfHit {
                 glyph: ShelfGlyph::Icon(WorkbenchIcon::Models),
                 label: candidate.cell.clone(),
                 meta: Some(candidate.unavailable_reason.clone()),
@@ -2371,12 +2395,32 @@ fn other_hits(
                 pin: None,
                 drag: None,
                 refusal: Some(candidate.unavailable_reason.clone()),
-            });
+            };
+            found_cells.push((rank, hit));
         }
     }
-    hits.sort_by_key(|hit| hit.rank);
-    after.sort_by_key(|hit| hit.rank);
-    (hits, after)
+    devices.sort_by_key(|(rank, _)| *rank);
+    others.sort_by_key(|(rank, _)| *rank);
+    found_cells.sort_by_key(|(rank, _)| *rank);
+    Answers {
+        devices,
+        others,
+        library: library_hits(model, parts),
+        cells: found_cells,
+    }
+}
+
+/// The parts of the RSpice library among those `parts` found, by their
+/// place in the parts index, each as the shelf's own row for it.
+fn library_hits(model: &Model, parts: &LibraryParts) -> BTreeMap<usize, ShelfHit> {
+    parts
+        .found()
+        .filter_map(|(place, part)| {
+            let entry = ShelfEntry::Functional(part.functional?.stable_id.to_owned());
+            let row = resolve_shelf_entry(model, &[], &[], &entry)?;
+            Some((place, ShelfHit::of(row)))
+        })
+        .collect()
 }
 
 /// The answers to a standing query, best first, on the shelf's row contract.

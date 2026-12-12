@@ -1,26 +1,26 @@
 //! The Component shelf's ranked search: what a reader typing a query gets
 //! first, and what they never get at all.
 
-use super::super::shelf::search::{MatchTier, ShelfQuery, ShelfTerms};
+use rspice_app_state::workbench::app_state::parts_index::{MatchTier, PartQuery, SearchTerms};
 
 #[test]
 fn exact_beats_a_word_prefix_beats_a_part_number() {
-    let tier = |query: &str, terms: ShelfTerms<'_>| {
-        ShelfQuery::new(query).rank(&terms).map(|rank| rank.tier)
+    let tier = |query: &str, terms: SearchTerms<'_>| {
+        PartQuery::new(query).rank(&terms).map(|rank| rank.tier())
     };
-    let row = ShelfTerms {
+    let row = SearchTerms {
         label: "Zener Diode",
         keywords: &["avalanche"],
         part_numbers: &["BZX84C5V1"],
     };
     assert_eq!(tier("zener diode", row), Some(MatchTier::Exact));
-    let row = ShelfTerms {
+    let row = SearchTerms {
         label: "Zener Diode",
         keywords: &["avalanche"],
         part_numbers: &["BZX84C5V1"],
     };
     assert_eq!(tier("diode", row), Some(MatchTier::WordPrefix));
-    let part = || ShelfTerms {
+    let part = || SearchTerms {
         label: "",
         keywords: &[],
         part_numbers: &["D1N4148"],
@@ -36,13 +36,13 @@ fn exact_beats_a_word_prefix_beats_a_part_number() {
 /// the one word "npntransistor".
 #[test]
 fn several_words_find_a_row_that_answers_each_of_them() {
-    let npn = || ShelfTerms {
+    let npn = || SearchTerms {
         label: "NPN BJT",
         keywords: &["q", "bjt", "npn", "bipolar", "transistor"],
         part_numbers: &[],
     };
-    let tier = |query: &str, terms: ShelfTerms<'_>| {
-        ShelfQuery::new(query).rank(&terms).map(|rank| rank.tier)
+    let tier = |query: &str, terms: SearchTerms<'_>| {
+        PartQuery::new(query).rank(&terms).map(|rank| rank.tier())
     };
     assert_eq!(tier("npn transistor", npn()), Some(MatchTier::WordPrefix));
     assert_eq!(tier("transistor npn", npn()), Some(MatchTier::WordPrefix));

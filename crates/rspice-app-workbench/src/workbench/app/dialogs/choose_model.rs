@@ -3,8 +3,8 @@
 //! or to every selected part at once.
 //!
 //! The rows are the parts index's, so a search lists here what it lists on
-//! the Models page and on the Design shelf, less what the component cannot
-//! take. A family of size bins is one row, bound by the family's name, as a
+//! the Models page and on the Design shelf, in the same order, less what the
+//! component cannot take. A family of size bins is one row, bound by the family's name, as a
 //! Spectre or HSPICE deck binds a foundry device: the simulator chooses the
 //! bin from the instance's L and W.
 
@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use egui::{Context, Ui, vec2};
 
-use rspice_app_state::workbench::app_state::parts_index::{Catalog, PartRow, SourceKey};
+use rspice_app_state::workbench::app_state::parts_index::{Catalog, PartQuery, PartRow, SourceKey};
 
 use crate::state::ComponentType;
 use crate::state::model_library::ModelLibraryManager;
@@ -170,8 +170,7 @@ fn is_current(target: &Target, part: &PartRow) -> bool {
     })
 }
 
-/// The parts the target can take that the filter finds, in lookup order, and
-/// whether it can take any at all: worked out again only when the filter or
+/// The parts the target can take that the filter finds, and whether it can take any at all: worked out again only when the filter or
 /// the index changes.
 fn fitting(
     listed: &mut Option<Listed>,
@@ -187,16 +186,12 @@ fn fitting(
         return (Arc::clone(&held.list), held.any);
     }
     let fits = |part: &PartRow| target.takes(part, manager);
-    let places = index
-        .in_scope(&SourceKey::All)
-        .filter(|(_, part)| part.matches(filter) && fits(part))
-        .map(|(place, _)| place)
-        .collect::<Vec<_>>();
+    let query = PartQuery::new(filter);
+    let list = Arc::new(PartsList::new(index, &SourceKey::All, &query, None, fits));
     let any = match held {
         Some(held) => held.any,
-        None => !places.is_empty() || index.parts.iter().any(fits),
+        None => !list.is_empty() || index.parts.iter().any(fits),
     };
-    let list = Arc::new(PartsList::new(index, None, places));
     *listed = Some(Listed {
         any,
         filter: filter.to_owned(),

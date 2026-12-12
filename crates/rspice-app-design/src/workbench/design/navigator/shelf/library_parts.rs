@@ -5,7 +5,9 @@ use super::*;
 
 use std::sync::Arc;
 
-use rspice_app_state::workbench::app_state::parts_index::{Catalog, PartForm, PartRow, SourceKey};
+use rspice_app_state::workbench::app_state::parts_index::{
+    Catalog, Found, PartForm, PartRow, SourceKey,
+};
 
 /// Complete one click on a library-part row.
 pub(super) fn apply_library_part_row(
@@ -30,11 +32,6 @@ pub struct LibraryPartRow {
     pub part_id: String,
     /// The library holding the part.
     pub library: String,
-    /// The part's device class, in the device vocabulary the shelf's
-    /// keywords are filed under.
-    pub(in crate::workbench::design::navigator) device: String,
-    /// The model file holding the part, by the name the Models page gives it.
-    pub(in crate::workbench::design::navigator) source: String,
     /// The meta column: what the part is, as the Models page says it, and
     /// the file holding it where another file defines a part of the same
     /// name.
@@ -68,41 +65,56 @@ pub enum LibraryPartAction {
     Refused(String),
 }
 
-/// Every part of the project's model files that `filter` finds, as the
-/// Models page finds it, in the order a run looks a name up.
+/// Every part of the project's model files that `filter` finds, as every
+/// list of parts finds it and in the same order.
 ///
 /// The "Project library" section below reads the symbol-cell library, not the
 /// model files, so this section is the only door such a part has onto the
-/// canvas. The RSpice library's bare devices are the shelf's own rows.
+/// canvas. The RSpice library's parts are the shelf's own rows.
 pub fn library_part_rows(model: &Model, filter: &str) -> Vec<LibraryPartRow> {
-    rows_of(&model.parts_index(), &model.model_library_manager, filter)
-}
-
-fn rows_of(index: &Catalog, manager: &ModelLibraryManager, filter: &str) -> Vec<LibraryPartRow> {
-    index
-        .parts
+    let parts = LibraryParts::of(model, filter);
+    parts
+        .found
         .iter()
-        .filter(|part| part.source != SourceKey::RSpiceLibrary && part.matches(filter))
-        .filter_map(|part| library_part_row(manager, part))
+        .filter_map(|found| Some(parts.every.rows[parts.every.row_at(found.place)?].clone()))
         .collect()
 }
 
-/// Every library part as the shelf offers it, worked out once per parts
-/// index: its row, with where a click places it, the row as an answer to a
-/// search, and what a search reads of it. A kit runs to tens of thousands
-/// of parts, so a keystroke only filters and ranks them.
+/// Every part of the project's model files as the shelf offers it, worked
+/// out once per parts index: its row, with where a click places it, and the
+/// row as an answer to a search. A kit runs to tens of thousands of parts,
+/// so a keystroke only finds and ranks them.
 struct EveryPart {
     index: Arc<Catalog>,
     rows: Vec<LibraryPartRow>,
-    /// Each row as an answer to a search; its rank is the search's.
+    /// Each row as an answer to a search.
     hits: Vec<ShelfHit>,
-    /// What the search reads of each row, in lower case.
-    said: Vec<String>,
-    /// What the shelf ranks each row by, folded.
-    terms: Vec<FoldedTerms>,
+    /// Each row's place in the index, ascending.
+    places: Vec<usize>,
 }
 
-/// Every library part, from the last frame's while the parts index stands.
+impl EveryPart {
+    fn of(index: Arc<Catalog>, manager: &ModelLibraryManager) -> Self {
+        let (places, rows): (Vec<_>, Vec<_>) = index
+            .in_scope(&SourceKey::All)
+            .filter(|(_, part)| part.source != SourceKey::RSpiceLibrary)
+            .filter_map(|(place, part)| Some((place, library_part_row(manager, part)?)))
+            .unzip();
+        Self {
+            hits: rows.iter().map(library_part_hit).collect(),
+            index,
+            rows,
+            places,
+        }
+    }
+
+    /// The row of the part at `place` in the index.
+    fn row_at(&self, place: usize) -> Option<usize> {
+        self.places.binary_search(&place).ok()
+    }
+}
+
+/// Every part, from the last frame's while the parts index stands.
 fn every_part(ctx: &egui::Context, model: &Model) -> Arc<EveryPart> {
     let id = egui::Id::new("workbench.design.component_shelf.every_part");
     let index = model.parts_index();
@@ -111,65 +123,80 @@ fn every_part(ctx: &egui::Context, model: &Model) -> Arc<EveryPart> {
     {
         return held;
     }
-    let manager = &model.model_library_manager;
-    let (rows, said): (Vec<_>, Vec<_>) = index
-        .parts
-        .iter()
-        .filter(|part| part.source != SourceKey::RSpiceLibrary)
-        .filter_map(|part| {
-            Some((
-                library_part_row(manager, part)?,
-                part.search_text().to_owned(),
-            ))
-        })
-        .unzip();
-    let hits = rows
-        .iter()
-        .map(|row| library_part_hit(row, MatchRank::LAST))
-        .collect();
-    let terms = rows.iter().map(library_part_terms).collect();
-    let made = Arc::new(EveryPart {
-        index,
-        rows,
-        hits,
-        said,
-        terms,
-    });
+    let made = Arc::new(EveryPart::of(index, &model.model_library_manager));
     ctx.data_mut(|data| data.insert_temp(id, Arc::clone(&made)));
     made
 }
 
-/// The shelf's library parts for one filter: every row, and the rows the
-/// filter finds as answers to it, kept until the parts index or the filter
-/// changes.
+/// The shelf's library parts for one filter, kept until the parts index or
+/// the filter changes.
 pub(super) struct LibraryParts {
     every: Arc<EveryPart>,
     filter: String,
-    /// The rows the filter finds, best first, in lookup order within a
-    /// rank: each by its place among every row, with its rank. None while
+    /// The parts of the index the filter finds, best first. None while
     /// browsing.
-    ranked: Vec<(MatchRank, usize)>,
+    found: Vec<Found>,
 }
 
 impl LibraryParts {
+    /// The parts `filter` finds in `model`.
+    pub(super) fn of(model: &Model, filter: &str) -> Self {
+        let every = EveryPart::of(model.parts_index(), &model.model_library_manager);
+        Self::among(Arc::new(every), filter)
+    }
+
+    /// The parts `filter` finds among `every` one. The RSpice library's bare
+    /// devices are the shelf's own rows, which it finds itself.
+    fn among(every: Arc<EveryPart>, filter: &str) -> Self {
+        let query = PartQuery::new(filter);
+        let found = if query.is_empty() {
+            Vec::new()
+        } else {
+            every.index.find(&SourceKey::All, &query, |part| {
+                part.form != PartForm::Generic
+            })
+        };
+        Self {
+            every,
+            filter: filter.to_owned(),
+            found,
+        }
+    }
+
     /// Every row, as the shelf lists them while browsing.
     pub(super) fn rows(&self) -> &[LibraryPartRow] {
         &self.every.rows
     }
 
-    /// The rows the filter finds, as answers to it, best first.
-    pub(super) fn hits(&self) -> Vec<(MatchRank, &ShelfHit)> {
-        self.ranked
+    /// The parts found, each with its place in the index.
+    pub(super) fn found(&self) -> impl Iterator<Item = (usize, &PartRow)> {
+        self.found
             .iter()
-            .map(|&(rank, place)| (rank, &self.every.hits[place]))
+            .filter_map(|found| Some((found.place, self.every.index.at(found.place)?)))
+    }
+
+    /// The parts found as answers to the filter, best first: those of the
+    /// project's model files, and those of the RSpice library, which
+    /// `library` holds by place.
+    pub(super) fn hits<'a>(
+        &'a self,
+        library: &'a BTreeMap<usize, ShelfHit>,
+    ) -> Vec<(MatchRank, &'a ShelfHit)> {
+        self.found
+            .iter()
+            .filter_map(|found| {
+                let hit = match self.every.row_at(found.place) {
+                    Some(row) => &self.every.hits[row],
+                    None => library.get(&found.place)?,
+                };
+                Some((found.rank, hit))
+            })
             .collect()
     }
 }
 
 /// The shelf's library parts for `filter`, from the last frame's where
-/// nothing they read has changed. Every row the Models page's search finds
-/// for the filter answers it; the rank only orders it among the shelf's
-/// other rows.
+/// nothing they read has changed.
 pub(super) fn shelf_library_parts(
     ctx: &egui::Context,
     model: &Model,
@@ -183,56 +210,18 @@ pub(super) fn shelf_library_parts(
     {
         return held;
     }
-    let query = ShelfQuery::new(filter);
-    let ranked = if query.is_empty() {
-        Vec::new()
-    } else {
-        let words = filter
-            .split_whitespace()
-            .map(str::to_lowercase)
-            .collect::<Vec<_>>();
-        let mut ranked = every
-            .said
-            .iter()
-            .enumerate()
-            .filter(|(_, said)| words.iter().all(|word| said.contains(word.as_str())))
-            .map(|(place, _)| (library_part_rank(&query, &every.terms[place]), place))
-            .collect::<Vec<_>>();
-        ranked.sort_by_key(|&(rank, _)| rank);
-        ranked
-    };
-    let made = Arc::new(LibraryParts {
-        every,
-        filter: filter.to_owned(),
-        ranked,
-    });
+    let made = Arc::new(LibraryParts::among(every, filter));
     ctx.data_mut(|data| data.insert_temp(id, Arc::clone(&made)));
     made
 }
 
-/// The rows as answers to `query`, best first, in lookup order within a
-/// rank. Every row is one the query found, as the Models page finds it; the
-/// rank only orders it among the shelf's other rows.
-pub(super) fn library_part_hits(query: &ShelfQuery, rows: &[LibraryPartRow]) -> Vec<ShelfHit> {
-    let mut hits = rows
-        .iter()
-        .map(|row| {
-            let rank = library_part_rank(query, &library_part_terms(row));
-            library_part_hit(row, rank)
-        })
-        .collect::<Vec<_>>();
-    hits.sort_by_key(|hit| hit.rank);
-    hits
-}
-
-/// One row as an answer to a search that ranks it `rank`.
-fn library_part_hit(row: &LibraryPartRow, rank: MatchRank) -> ShelfHit {
+/// One row as an answer to a search.
+fn library_part_hit(row: &LibraryPartRow) -> ShelfHit {
     let arm = ShelfArm::Part(Box::new(row.clone()));
     match &row.action {
         // Still listed, so a search for it says why it cannot be placed
         // instead of claiming it does not exist.
         LibraryPartAction::Refused(reason) => ShelfHit {
-            rank,
             glyph: ShelfGlyph::Icon(WorkbenchIcon::Models),
             label: row.part_id.clone(),
             meta: Some(row.meta.clone()),
@@ -243,7 +232,6 @@ fn library_part_hit(row: &LibraryPartRow, rank: MatchRank) -> ShelfHit {
             refusal: Some(reason.clone()),
         },
         LibraryPartAction::Arm(_) => ShelfHit {
-            rank,
             glyph: ShelfGlyph::Icon(WorkbenchIcon::Models),
             label: row.part_id.clone(),
             meta: Some(row.meta.clone()),
@@ -254,40 +242,6 @@ fn library_part_hit(row: &LibraryPartRow, rank: MatchRank) -> ShelfHit {
             refusal: None,
         },
     }
-}
-
-/// What one library part offers a search among the shelf's other rows: its
-/// name and file are part numbers and its device class supplies the words.
-fn library_part_terms(row: &LibraryPartRow) -> FoldedTerms {
-    FoldedTerms::new(&ShelfTerms {
-        label: "",
-        keywords: device_class_keywords(&row.device),
-        part_numbers: &[&row.part_id, &row.source],
-    })
-}
-
-/// How one library part ranks against a query among the shelf's other rows;
-/// a part the query finds only in what it says of itself ranks after every
-/// row its name or words find.
-fn library_part_rank(query: &ShelfQuery, terms: &FoldedTerms) -> MatchRank {
-    query.rank_folded(terms).unwrap_or(MatchRank::LAST)
-}
-
-/// The device class a part is filed under: its card's, or a subcircuit's.
-fn device_class(manager: &ModelLibraryManager, part: &PartRow) -> String {
-    if part.form == PartForm::Subcircuit {
-        return SUBCIRCUIT_CLASS.to_owned();
-    }
-    part.library
-        .as_deref()
-        .and_then(|library| manager.get_library(library))
-        .and_then(|library| {
-            library
-                .models
-                .get(&part.card)
-                .or_else(|| library.top_level_models.get(&part.card))
-        })
-        .map_or_else(|| "unknown".to_owned(), card_device)
 }
 
 /// One shelf row, with the route its click takes. A part whose name another
@@ -301,8 +255,6 @@ fn library_part_row(manager: &ModelLibraryManager, part: &PartRow) -> Option<Lib
     Some(LibraryPartRow {
         part_id: part.name.clone(),
         library: part.library.clone()?,
-        device: device_class(manager, part),
-        source: part.source_name.clone(),
         meta: if part.also_in.is_empty() {
             part.kind.clone()
         } else {

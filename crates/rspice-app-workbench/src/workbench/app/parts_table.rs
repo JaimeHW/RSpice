@@ -1,18 +1,25 @@
 //! The parts table: the parts a list shows, each with its name, what it is,
-//! the section it is written in and the ratings its card states, grouped by
-//! source in lookup order when it shows more than one. The Models page and
-//! Choose model… draw their parts with it, from the parts index.
+//! the section it is written in and the ratings its card states. The Models
+//! page and Choose model… draw their parts with it, from the parts index.
+//!
+//! With nothing typed the parts stand in lookup order, under a band for each
+//! source when there is more than one. What a search finds stands best
+//! first, as the Component shelf lists it, and bands would break that order
+//! up by file: a column names each part's source instead. A column the
+//! reader sorts by comes before either order.
 
 use std::sync::Arc;
+
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use egui::Ui;
 
 use rspice_app_state::workbench::app_state::parts_index::{
-    Catalog, DeviceClass, PartRow, rating_heads,
+    Catalog, DeviceClass, PartQuery, PartRow, SourceKey, rating_heads,
 };
 
 use crate::ui::widgets::table::{
-    Cell, Column, DataTable, Group, RowKey, TableResponse, TableState, Tone,
+    Cell, Column, DataTable, Group, RowKey, Sort, SortKey, TableResponse, TableState, Tone,
 };
 
 #[cfg(any(test, feature = "test-support"))]
@@ -21,19 +28,26 @@ thread_local! {
     pub static PARTS_LISTED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// The parts a list shows, in lookup order, with what the table draws of
-/// them all. It is worked out when the index or what the list asks of it
+/// The parts a list shows, with what the table draws of them all. It is worked out when the index or what the list asks of it
 /// changes and kept between frames: a foundry's kit runs to tens of
 /// thousands of parts, and a frame that changes nothing reads only the rows
 /// in view.
 #[derive(Debug)]
 pub struct PartsList {
     index: Arc<Catalog>,
-    /// Each row's place in the index, ascending.
+    /// Apart from every other list's.
+    revision: u64,
+    /// Each row's place in the index.
     places: Vec<usize>,
     keys: Vec<RowKey>,
-    /// A band over each source's parts, when there is more than one source.
+    /// A band over each source's parts, when there is more than one source
+    /// and nothing is typed.
     groups: Vec<Group>,
+    /// A search found the rows, best first.
+    found: bool,
+    /// Whether a column names each row's source: the rows a search found
+    /// come from more than one.
+    sources: bool,
     /// The rating columns some row fills: a foundry's MOSFETs state no power
     /// ratings.
     ratings: Vec<&'static str>,
@@ -44,15 +58,34 @@ pub struct PartsList {
 }
 
 impl PartsList {
-    /// The parts at `places` of `index`, ascending, narrowed to `class`,
-    /// which picks the rating columns.
-    pub fn new(index: &Arc<Catalog>, class: Option<DeviceClass>, places: Vec<usize>) -> Self {
+    /// The parts of `scope` that `query` finds among those `keep` keeps,
+    /// with the rating columns of `class`.
+    pub fn new(
+        index: &Arc<Catalog>,
+        scope: &SourceKey,
+        query: &PartQuery,
+        class: Option<DeviceClass>,
+        keep: impl Fn(&PartRow) -> bool,
+    ) -> Self {
+        static LISTS: AtomicU64 = AtomicU64::new(0);
         #[cfg(any(test, feature = "test-support"))]
         PARTS_LISTED.with(|listed| listed.set(listed.get() + 1));
+        let places = index
+            .find(scope, query, |part| {
+                class.is_none_or(|class| part.class == class) && keep(part)
+            })
+            .into_iter()
+            .map(|found| found.place)
+            .collect::<Vec<_>>();
         let rows = || places.iter().filter_map(|place| index.at(*place));
+        let found = !query.is_empty();
+        let sources = found
+            && rows()
+                .zip(rows().skip(1))
+                .any(|(part, next)| part.source != next.source);
         let mut groups = Vec::new();
         let mut last = None;
-        for (row, part) in rows().enumerate() {
+        for (row, part) in rows().enumerate().filter(|_| !found) {
             if last != Some(&part.source) {
                 last = Some(&part.source);
                 let order = index
@@ -68,7 +101,9 @@ impl PartsList {
         let ratings = rating_heads(class)
             .iter()
             .copied()
-            .filter(|head| rows().any(|part| part.ratings.iter().any(|(rating, _)| rating == head)))
+            .filter(|head| {
+                rows().any(|part| part.ratings.iter().any(|rating| rating.head == *head))
+            })
             .collect();
         Self {
             keys: rows().map(|part| RowKey::Text(part.key.clone())).collect(),
@@ -77,7 +112,10 @@ impl PartsList {
             groups,
             ratings,
             index: Arc::clone(index),
+            revision: LISTS.fetch_add(1, Ordering::Relaxed),
             places,
+            found,
+            sources,
         }
     }
 
@@ -101,7 +139,8 @@ impl PartsList {
 
     /// The row of the part `key` names, when the list shows it.
     fn row_of(&self, key: &str) -> Option<usize> {
-        self.places.binary_search(&self.index.place(key)?).ok()
+        let place = self.index.place(key)?;
+        self.places.iter().position(|listed| *listed == place)
     }
 }
 
@@ -129,10 +168,14 @@ impl PartsTable<'_> {
         } = self.shown;
         let (sections, used, shown) = (*sections, *used, self.shown);
         let narrow = width < crate::workbench::layout::LayoutSpec::PARTS_NARROW;
+        let sources = shown.sources;
         let mut columns = vec![
             Column::name("Name", 120.0),
             Column::reading("What it is", 160.0),
         ];
+        if sources {
+            columns.push(Column::name("Source", 90.0));
+        }
         if sections && !narrow {
             columns.push(Column::name("Section", 70.0));
         }
@@ -144,9 +187,14 @@ impl PartsTable<'_> {
                 Column::number("Used", 48.0).tooltip("How many of the design's parts use it"),
             );
         }
+        let listed_again = keep_columns(ui.ctx(), self.id, &columns, shown.revision, state);
         if let Some(selected) = self.selected
+            && state
+                .selected_row()
+                .and_then(|row| shown.get(row))
+                .map(|part| part.key.as_str())
+                != Some(selected)
             && let Some(row) = shown.row_of(selected)
-            && state.selected_row() != Some(row)
         {
             state.select(row, Some(RowKey::Text(selected.to_owned())));
         }
@@ -156,6 +204,8 @@ impl PartsTable<'_> {
             .keys(&shown.keys)
             .groups(&shown.groups)
             .standard_rows()
+            .revision(shown.revision)
+            .from_the_top(listed_again && shown.found)
             .max_height(ui.available_height())
             .show(ui, |index| {
                 let Some(part) = shown.get(index) else {
@@ -188,7 +238,15 @@ impl PartsTable<'_> {
                         .secondary()
                         .state("Newer model available", None)
                 };
-                let mut cells = vec![name, kind];
+                // A toned cell sorts as a status; these two sort as words.
+                let words = |text: &str| SortKey::Text(text.to_owned());
+                let mut cells = vec![
+                    name.sort_by(words(&part.name)),
+                    kind.sort_by(words(&part.kind)),
+                ];
+                if sources {
+                    cells.push(Cell::text(&part.source_name).secondary());
+                }
                 if sections && !narrow {
                     cells.push(
                         part.section
@@ -200,14 +258,19 @@ impl PartsTable<'_> {
                     cells.push(
                         part.ratings
                             .iter()
-                            .find(|(rating, _)| rating == head)
-                            .map_or_else(Cell::absent, |(_, value)| Cell::quantity(value)),
+                            .find(|rating| rating.head == *head)
+                            .map_or_else(Cell::absent, |rating| {
+                                Cell::quantity(rating.shown())
+                                    .sort_by(SortKey::Number(rating.value))
+                            }),
                     );
                 }
                 if used && !narrow {
                     cells.push(match part.used_by.len() {
                         0 => Cell::absent(),
-                        used => Cell::number(used.to_string()),
+                        used => {
+                            Cell::number(used.to_string()).sort_by(SortKey::Number(used as f64))
+                        }
                     });
                 }
                 if !part.runs {
@@ -216,4 +279,51 @@ impl PartsTable<'_> {
                 cells
             })
     }
+}
+
+/// Keep the column sorted by and the widths dragged on the columns they
+/// were given, as the list's rows bring columns in and take them away.
+/// Returns whether the table draws another list than it last did.
+fn keep_columns(
+    ctx: &egui::Context,
+    id: &str,
+    columns: &[Column],
+    revision: u64,
+    state: &mut TableState,
+) -> bool {
+    let heads = columns
+        .iter()
+        .map(|column| column.head().to_owned())
+        .collect::<Vec<_>>();
+    let drawn = egui::Id::new((id, "drawn last"));
+    let last = ctx.data_mut(|data| {
+        let last = data.get_temp::<Arc<(u64, Vec<String>)>>(drawn);
+        if last
+            .as_ref()
+            .is_none_or(|last| last.0 != revision || last.1 != heads)
+        {
+            data.insert_temp(drawn, Arc::new((revision, heads.clone())));
+        }
+        last
+    });
+    let Some(last) = last else {
+        return true;
+    };
+    if last.1 != heads {
+        let moved = |column: usize| {
+            let head = last.1.get(column)?;
+            heads.iter().position(|now| now == head)
+        };
+        state.sort = state.sort.and_then(|sort| {
+            Some(Sort {
+                column: moved(sort.column)?,
+                ..sort
+            })
+        });
+        state.widths = std::mem::take(&mut state.widths)
+            .into_iter()
+            .filter_map(|(column, width)| Some((moved(column)?, width)))
+            .collect();
+    }
+    last.0 != revision
 }

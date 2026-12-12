@@ -15,7 +15,7 @@ use crate::workbench::models::ModelsFeature;
 
 use rspice_app_workbench::workbench::app::parts_table::{PartsList, PartsTable};
 
-use super::catalog::{Catalog, DeviceClass, SourceKey};
+use super::catalog::{Catalog, DeviceClass, PartQuery, SourceKey};
 use super::{ModelsWorkspace, detail};
 
 /// The parts table, and the filter in the bar over it.
@@ -116,8 +116,7 @@ pub(super) struct Shown {
     list: Arc<PartsList>,
 }
 
-/// The parts the scope, the type and the filter leave, in lookup order,
-/// worked out again only when one of them or the catalog changes.
+/// The parts the scope, the type and the filter leave, worked out again only when one of them or the catalog changes.
 fn shown(workspace: &mut ModelsWorkspace, catalog: &Arc<Catalog>) -> Arc<PartsList> {
     if let Some(shown) = &workspace.shown
         && shown.list.is_of(catalog)
@@ -128,13 +127,14 @@ fn shown(workspace: &mut ModelsWorkspace, catalog: &Arc<Catalog>) -> Arc<PartsLi
         return Arc::clone(&shown.list);
     }
     let class = workspace.class;
-    let places = catalog
-        .in_scope(&workspace.scope)
-        .filter(|(_, part)| class.is_none_or(|class| part.class == class))
-        .filter(|(_, part)| part.matches(&workspace.filter))
-        .map(|(place, _)| place)
-        .collect();
-    let list = Arc::new(PartsList::new(catalog, class, places));
+    let query = PartQuery::new(&workspace.filter);
+    let list = Arc::new(PartsList::new(
+        catalog,
+        &workspace.scope,
+        &query,
+        class,
+        |_| true,
+    ));
     workspace.shown = Some(Shown {
         scope: workspace.scope.clone(),
         class,
@@ -161,7 +161,7 @@ fn bar(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog, count: us
     };
     let mut query = workspace.filter.clone();
     let filter =
-        PageBarFilter::new(TABLE_ID, "Filter parts").hint("Filter by name or description\u{2026}");
+        PageBarFilter::new(TABLE_ID, "Filter parts").hint("Filter by name or rating\u{2026}");
     let mut class = workspace.class;
     PageBar::new()
         .height(super::top_bar_height(ui))
@@ -245,10 +245,10 @@ fn no_parts(ui: &mut Ui, workspace: &mut ModelsWorkspace) {
             format!("No part matches \u{201c}{typed}\u{201d}"),
             match workspace.class {
                 Some(class) => format!(
-                    "No part among the {} here has that name or description.",
+                    "No part among the {} here has that name, rating or description.",
                     DeviceClass::plural(Some(class)).to_lowercase()
                 ),
-                None => "No part here has that name or description.".to_owned(),
+                None => "No part here has that name, rating or description.".to_owned(),
             },
         )
     } else if workspace.scope == SourceKey::UsedInDesign {

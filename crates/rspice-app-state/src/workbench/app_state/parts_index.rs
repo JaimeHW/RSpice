@@ -4,16 +4,18 @@
 //! when the sources change, never per frame.
 //!
 //! The Models page, the Design shelf and Choose model… list their parts from
-//! it, and find them with the one search, [`PartRow::matches`].
+//! it, and find them with the one search, [`Catalog::find`].
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 
+use rspice_design::schematic::component_palette::device_class_keywords;
 use rspice_model_library::DatasheetCurve;
 
 use crate::state::model_library::{
     DeviceModel, ModelLevel, ModelLibrary, ModelLibraryManager, ModelSourceAuthority,
-    ModelSubcircuitInterface, ModelType, validate_component_model_compatibility,
+    ModelSubcircuitInterface, ModelType, SUBCIRCUIT_CLASS, card_device, type_device,
+    validate_component_model_compatibility,
 };
 use crate::state::part_placement::{PartPlacement, plan_library_placement};
 use crate::state::{CellViewRef, ComponentType, FunctionalPartDescriptor};
@@ -21,8 +23,10 @@ use crate::state::{CellViewRef, ComponentType, FunctionalPartDescriptor};
 use super::cell_usage::{Drawing, DrawingStamps};
 use super::model::Model;
 
+mod search;
 mod users;
 
+pub use search::{Found, MatchRank, MatchTier, PartQuery, SearchTerms};
 pub use users::{DrawnIn, PartUser, by_drawing};
 
 /// Where parts come from, as the navigator lists it.
@@ -152,19 +156,55 @@ pub struct PartRow {
     pub read: bool,
     /// The components that name it, in every drawing of the project.
     pub used_by: Vec<PartUser>,
-    /// Ratings read off the card: (column, value).
-    pub ratings: Vec<(&'static str, String)>,
     /// The points the project keeps of the part's datasheet.
     pub datasheet: std::sync::Arc<[DatasheetCurve]>,
+    /// The ratings its card states.
+    pub ratings: Vec<Rating>,
+    /// The words parts of its kind are found by, beside what it is.
+    pub keywords: &'static [&'static str],
     /// The functional part the row is, for a part of the RSpice library
     /// placed from the Component shelf.
     pub functional: Option<&'static FunctionalPartDescriptor>,
     /// The project's placements of a functional part that keep older text
     /// than this build's library writes: a newer model is available.
     pub older: Vec<OlderKeptPlacement>,
-    /// What the search reads of the part, in lower case: its name, what it
-    /// is, what it says of itself and its file. Set as the index is built.
-    said: String,
+}
+
+/// A unit a rating is stated in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unit {
+    Volt,
+    Ampere,
+    Ohm,
+    Coulomb,
+}
+
+impl Unit {
+    const fn symbol(self) -> &'static str {
+        match self {
+            Self::Volt => "V",
+            Self::Ampere => "A",
+            Self::Ohm => "\u{03a9}",
+            Self::Coulomb => "C",
+        }
+    }
+}
+
+/// One rating a card states.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Rating {
+    /// The column it is listed under.
+    pub head: &'static str,
+    pub value: f64,
+    pub unit: Unit,
+}
+
+impl Rating {
+    /// The value as it is listed, `100 V`.
+    #[must_use]
+    pub fn shown(&self) -> String {
+        format!("{} {}", card_number(self.value), self.unit.symbol())
+    }
 }
 
 impl PartRow {
@@ -204,6 +244,8 @@ pub struct Catalog {
     /// Each part's place, by its key: the undefined names first, then the
     /// parts in lookup order.
     places: HashMap<String, usize>,
+    /// What a search reads of each part, in order of place.
+    search: search::PartsSearch,
     /// How many parts the design uses, the undefined names among them.
     in_design: usize,
 }
@@ -212,13 +254,7 @@ impl Catalog {
     /// Note every part's place and what a search reads of it, once the parts
     /// are listed.
     fn place_parts(&mut self) {
-        for part in self.undefined.iter_mut().chain(&mut self.parts) {
-            part.said = format!(
-                "{} {} {} {}",
-                part.name, part.kind, part.description, part.source_name
-            )
-            .to_lowercase();
-        }
+        self.search = search::PartsSearch::of(self.undefined.iter().chain(&self.parts));
         let rows = self.undefined.iter().chain(&self.parts);
         self.places = HashMap::with_capacity(self.undefined.len() + self.parts.len());
         for (place, part) in rows.enumerate() {
@@ -322,30 +358,15 @@ impl PartRow {
             used_by,
             ratings: Vec::new(),
             datasheet: Default::default(),
+            keywords: &[],
             functional: None,
             older: Vec::new(),
-            said: String::new(),
         }
     }
 
     /// Whether the row is a name the design gives that no source defines.
     pub fn is_undefined(&self) -> bool {
         self.source == SourceKey::UsedInDesign
-    }
-
-    /// Whether the part answers `filter`: every word typed is in its name,
-    /// what it is, its description or the source it comes from, in any
-    /// case. Nothing typed answers every part. The one search of every list
-    /// of parts.
-    pub fn matches(&self, filter: &str) -> bool {
-        filter
-            .split_whitespace()
-            .all(|word| self.said.contains(word.to_lowercase().as_str()))
-    }
-
-    /// What the search reads of the part, in lower case.
-    pub fn search_text(&self) -> &str {
-        &self.said
     }
 
     /// Whether a component of `kind` can take the part as its model: a card,
@@ -751,9 +772,11 @@ pub fn build(model: &Model) -> Catalog {
                 used_by: used.get(&upper).cloned().unwrap_or_default(),
                 ratings: Vec::new(),
                 datasheet: Default::default(),
+                keywords: device_class_keywords(&type_device(
+                    &family.model_type().to_ascii_lowercase(),
+                )),
                 functional: None,
                 older: Vec::new(),
-                said: String::new(),
             }
         })
         .collect::<Vec<_>>();
@@ -923,13 +946,13 @@ fn functional_parts(
                 used_by,
                 ratings: Vec::new(),
                 datasheet: Default::default(),
+                keywords: descriptor.keywords,
                 functional: Some(descriptor),
                 older: older
                     .iter()
                     .filter(|placement| placement.subcircuit.eq_ignore_ascii_case(&part.name))
                     .cloned()
                     .collect(),
-                said: String::new(),
             })
         })
         .collect()
@@ -1136,9 +1159,9 @@ fn library_parts(
             used_by: Vec::new(),
             ratings: ratings(card),
             datasheet,
+            keywords: device_class_keywords(&card_device(card)),
             functional: None,
             older: Vec::new(),
-            said: String::new(),
         });
     }
     let mut subcircuits = library.subcircuits.values().collect::<Vec<_>>();
@@ -1196,9 +1219,9 @@ fn library_parts(
             used_by: Vec::new(),
             ratings: Vec::new(),
             datasheet: library.datasheet(&interface.name).into(),
+            keywords: device_class_keywords(if op_amp { "opamp" } else { SUBCIRCUIT_CLASS }),
             functional: None,
             older: Vec::new(),
-            said: String::new(),
         });
     }
     parts
@@ -1286,7 +1309,7 @@ fn generic_kind(spice_type: &str, level: Option<u32>) -> String {
 }
 
 /// The ratings a card states, by the column they head.
-fn ratings(card: &DeviceModel) -> Vec<(&'static str, String)> {
+fn ratings(card: &DeviceModel) -> Vec<Rating> {
     let value = |names: &[&str]| {
         card.parameters.iter().find_map(|(name, value)| {
             names
@@ -1296,26 +1319,23 @@ fn ratings(card: &DeviceModel) -> Vec<(&'static str, String)> {
         })
     };
     let mut ratings = Vec::new();
-    let mut put = |head: &'static str, names: &[&str], unit: &str| {
-        if let Some(found) = value(names) {
-            ratings.push((
-                head,
-                format!("{} {unit}", card_number(found)).trim().to_owned(),
-            ));
+    let mut put = |head: &'static str, names: &[&str], unit: Unit| {
+        if let Some(value) = value(names) {
+            ratings.push(Rating { head, value, unit });
         }
     };
     match card_class(card) {
         DeviceClass::Diode => {
-            put("Vr", &["bv"], "V");
+            put("Vr", &["bv"], Unit::Volt);
         }
         DeviceClass::Bipolar => {
-            put("Vceo", &["vceo"], "V");
-            put("Ic", &["icrating"], "A");
+            put("Vceo", &["vceo"], Unit::Volt);
+            put("Ic", &["icrating"], Unit::Ampere);
         }
         DeviceClass::Mosfet => {
-            put("Vds", &["vds"], "V");
-            put("Rds(on)", &["ron"], "Ω");
-            put("Qg", &["qg"], "C");
+            put("Vds", &["vds"], Unit::Volt);
+            put("Rds(on)", &["ron"], Unit::Ohm);
+            put("Qg", &["qg"], Unit::Coulomb);
         }
         _ => {}
     }

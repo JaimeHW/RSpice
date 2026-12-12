@@ -304,16 +304,9 @@ fn a_supply_row_places_its_global_rail_on_every_click() {
         }
         let armed = ShelfEntry::Supply(name.to_owned());
         assert!(
-            shelf_hits(
-                &app.state.model,
-                &rspice_app_design::workbench::design::navigator::shelf::search::ShelfQuery::new(
-                    name
-                ),
-                &[],
-                &[],
-            )
-            .iter()
-            .any(|hit| hit.label == name && hit.selected),
+            shelf_hits(&app.state.model, name, &[],)
+                .iter()
+                .any(|hit| hit.label == name && hit.selected),
             "{name}: the armed rail's row reads as armed"
         );
         assert_eq!(

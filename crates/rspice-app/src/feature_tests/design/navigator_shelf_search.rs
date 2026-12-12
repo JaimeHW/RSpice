@@ -2,14 +2,12 @@
 //! what order.
 
 use crate::workbench::RSpiceApp;
-use rspice_app_design::workbench::design::navigator::shelf::search::{ShelfQuery, ShelfTerms};
 use rspice_app_design::workbench::design::navigator::shelf::*;
+use rspice_app_state::workbench::app_state::parts_index::{PartQuery, SearchTerms};
 
 fn hits(app: &RSpiceApp, raw: &str) -> Vec<ShelfHit> {
-    let query = ShelfQuery::new(raw);
-    let parts = library_part_rows(&app.state.model, raw);
     let cells = cell_candidates(&app.state.model);
-    shelf_hits(&app.state.model, &query, &parts, &cells)
+    shelf_hits(&app.state.model, raw, &cells)
 }
 
 /// The queries a reader types for the parts they mean, each with the rows
@@ -119,8 +117,8 @@ fn a_word_matches_from_its_start_and_never_from_inside() {
             hit.label
         );
     }
-    let led = ShelfQuery::new("led");
-    let words = |label| ShelfTerms {
+    let led = PartQuery::new("led");
+    let words = |label| SearchTerms {
         label,
         keywords: &[],
         part_numbers: &[],

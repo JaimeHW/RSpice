@@ -13,4 +13,5 @@ mod model_files;
 mod model_history;
 mod moved_project;
 mod parts_lists;
+mod search;
 mod studio;
