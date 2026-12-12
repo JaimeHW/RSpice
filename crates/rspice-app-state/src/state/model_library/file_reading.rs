@@ -529,13 +529,13 @@ mod tests {
         assert!(library.source_authority.uses_retained_bytes());
         assert!(library.subcircuits.contains_key("OPA_FAST"));
         assert_eq!(library.source_contents.len(), 2, "both files are kept");
-        let lookup = manager.find_definition(
-            &[],
-            &rspice_vocabulary::product::ModelSections::chosen(),
-            rspice_model_library::lookup::DefinitionKind::Subcircuit,
-            "OPA_FAST",
-            None,
-        );
+        let lookup = manager
+            .model_lookup(&[], &rspice_vocabulary::product::ModelSections::chosen())
+            .find(
+                rspice_model_library::lookup::DefinitionKind::Subcircuit,
+                "OPA_FAST",
+                None,
+            );
         let found = manager
             .library_found(&lookup)
             .expect("the copy defines the subcircuit");

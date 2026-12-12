@@ -21,7 +21,7 @@ use std::collections::{BTreeMap, HashMap};
 use rspice_vocabulary::stamped::Stamped;
 
 use rspice_model_library::ModelFileChoice;
-use rspice_model_library::lookup::{DefinitionKind, Lookup, ModelLookup, ModelSource};
+use rspice_model_library::lookup::{Lookup, ModelLookup, ModelSource};
 
 #[cfg(test)]
 use super::ModelSourceAuthority;
@@ -70,20 +70,6 @@ impl ModelLibraryManager {
         rows: &rspice_vocabulary::product::ModelSections,
     ) -> ModelLookup {
         ModelLookup::for_test(&self.catalog, choices, rows)
-    }
-
-    /// Where a test making `choices`, its rows reading `rows`, finds `name`
-    /// as a `kind`, for a component that names the source `named`, or none.
-    #[must_use]
-    pub fn find_definition(
-        &self,
-        choices: &[ModelFileChoice],
-        rows: &rspice_vocabulary::product::ModelSections,
-        kind: DefinitionKind,
-        name: &str,
-        named: Option<&str>,
-    ) -> Lookup {
-        self.model_lookup(choices, rows).find(kind, name, named)
     }
 
     /// The library a lookup found its definition in, when it was a library

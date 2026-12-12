@@ -470,16 +470,17 @@ pub(super) fn component_model_source_target(
 /// The model `component` names, where no model file of the project
 /// defines it: the name the Models page lists under Used in this design.
 pub fn undefined_model(model: &Model, component: &Component) -> Option<String> {
-    let name = crate::state::explicit_component_model(component)?;
-    let name = name.trim();
+    let name = component.named_definition()?.name;
     model
         .parts_index()
         .undefined
         .iter()
-        .find(|part| part.name.eq_ignore_ascii_case(name))
+        .find(|part| part.name.eq_ignore_ascii_case(&name))
         .map(|part| part.name.clone())
 }
 
+/// The model file that holds what `component` runs, and the card or
+/// subcircuit it is there, when one does.
 pub fn catalog_model_location(model: &Model, component: &Component) -> Option<(String, String)> {
     if let Some(binding) = component.library_cell.as_ref()
         && let Some(library) = model.model_library_manager.get_library(&binding.library)
@@ -501,22 +502,17 @@ pub fn catalog_model_location(model: &Model, component: &Component) -> Option<(S
 
     // The jump follows the copy a run would read, so a name two libraries
     // define still has a source to open: the first in lookup order.
-    let model_name = crate::state::explicit_component_model(component)?;
-    let named = crate::state::parse_params_string(&component.params)
-        .get("model_library")
-        .map(|library| library.trim().to_owned())
-        .filter(|library| !library.is_empty());
-    let lookup = model.model_library_manager.find_definition(
-        &model.sim_setup.model_file_choices,
-        &model.sim_setup.run_set.sections_named(),
-        crate::state::model_library::DefinitionKind::Model,
-        &model_name,
-        named.as_deref(),
-    );
-    let library = model.model_library_manager.library_found(&lookup)?;
+    let definition = model.part_definition(component)?;
+    let library = model.library_defining(&definition)?;
+    if let Some(subcircuit) = model.subcircuit_defining(&definition) {
+        return Some((library.name.clone(), subcircuit.name.clone()));
+    }
     // A binned family opens at its first bin; which bin runs is the
     // simulator's choice from the instance's geometry.
-    let model = library.executable_cards(&model_name).into_iter().next()?;
+    let model = library
+        .executable_cards(&definition.name)
+        .into_iter()
+        .next()?;
     Some((library.name.clone(), model.name.clone()))
 }
 

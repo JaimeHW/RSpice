@@ -44,6 +44,7 @@ impl Model {
             held_projection: Default::default(),
             stimulus_uses_memo: Default::default(),
             parts_index_memo: Default::default(),
+            model_lookup_memo: Default::default(),
             test_followers_memo: Default::default(),
             sections_in_effect_memo: Default::default(),
             shared_names_memo: Default::default(),

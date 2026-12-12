@@ -10,8 +10,8 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 
 use crate::state::model_library::{
-    DeviceModel, ModelLevel, ModelLibrary, ModelLibraryManager, ModelSourceAuthority, ModelType,
-    validate_component_model_compatibility,
+    DeviceModel, ModelLevel, ModelLibrary, ModelLibraryManager, ModelSourceAuthority,
+    ModelSubcircuitInterface, ModelType, validate_component_model_compatibility,
 };
 use crate::state::part_placement::{PartPlacement, plan_library_placement};
 use crate::state::{CellViewRef, ComponentType, FunctionalPartDescriptor};
@@ -365,6 +365,17 @@ impl PartRow {
         }
     }
 
+    /// The subcircuit the part is, in the model file it comes from: the one
+    /// of its name in its section.
+    fn interface<'a>(&self, library: &'a ModelLibrary) -> Option<&'a ModelSubcircuitInterface> {
+        library
+            .subcircuits
+            .get(&rspice_model_library::subcircuit_interface_key(
+                self.section.as_deref(),
+                &self.card,
+            ))
+    }
+
     /// What placing the part puts on the sheet, or why it cannot be
     /// placed; `None` for a bare device of the RSpice library, which has no
     /// file. A family of size bins is placed as its first bin's device
@@ -386,9 +397,7 @@ impl PartRow {
         // defines for a run.
         if self.form == PartForm::Subcircuit
             && !library.subcircuits.contains_key(&self.card)
-            && let Some(interface) = library.subcircuits.values().find(|interface| {
-                interface.name.eq_ignore_ascii_case(&self.card) && interface.section == self.section
-            })
+            && let Some(interface) = self.interface(library)
         {
             return Some(
                 crate::state::part_placement::cell_instance_over(
@@ -500,6 +509,9 @@ pub fn revision(model: &Model) -> u64 {
         model.sections_read(library).hash(&mut hasher);
     }
     model.workspace.content.project.path.hash(&mut hasher);
+    // The cells, which say whether a part is an instance of one or was
+    // placed from a model file, and what its symbol was made from.
+    model.library_manager.content_stamp().hash(&mut hasher);
     drawings_read(model).key.hash(&mut hasher);
     hasher.finish()
 }
@@ -548,12 +560,15 @@ impl DrawingRead {
             component.name.hash(&mut key);
             component.params.hash(&mut key);
             component.value.hash(&mut key);
-            component
-                .library_cell
-                .as_ref()
-                .and_then(|binding| binding.builtin_functional.as_ref())
-                .map(|contract| &contract.subcircuit)
-                .hash(&mut key);
+            if let Some(binding) = component.library_cell.as_ref() {
+                binding
+                    .builtin_functional
+                    .as_ref()
+                    .map(|contract| &contract.subcircuit)
+                    .hash(&mut key);
+                (&binding.library, &binding.cell, &binding.view).hash(&mut key);
+                (&binding.module_name, &binding.model_card).hash(&mut key);
+            }
         }
         let older = components
             .iter()
@@ -582,28 +597,37 @@ impl DrawingRead {
 pub fn build(model: &Model) -> Catalog {
     let drawings = model.drawings();
     let mut used: BTreeMap<String, Vec<PartUser>> = BTreeMap::new();
-    // The first spelling the design gives each name.
-    let mut spelled: BTreeMap<String, String> = BTreeMap::new();
+    // The first spelling the design gives each name a run can only look up
+    // among these files. A cell of the project brings its own file or text,
+    // so no name it gives is listed as undefined.
+    let mut looked_up: BTreeMap<String, String> = BTreeMap::new();
     // The file the first part naming one for each name names, as a run
     // takes it.
     let mut named: BTreeMap<String, String> = BTreeMap::new();
+    // The file each cell placed came from, read once for each cell.
+    let mut symbols: BTreeMap<[&str; 3], Option<String>> = BTreeMap::new();
     for (drawn_in, component) in users::components(&drawings) {
-        if let Some(name) = crate::state::explicit_component_model(component) {
-            let name = name.trim();
-            let upper = name.to_ascii_uppercase();
-            spelled
-                .entry(upper.clone())
-                .or_insert_with(|| name.to_owned());
-            if let Some(library) = crate::state::parse_params_string(&component.params)
-                .remove("model_library")
-                .map(|library| library.trim().to_owned())
-                .filter(|library| !library.is_empty())
-            {
-                named.entry(upper.clone()).or_insert(library);
-            }
-            used.entry(upper)
-                .or_default()
-                .push(PartUser::of(&drawn_in, component));
+        let Some(definition) = component.named_definition() else {
+            continue;
+        };
+        let upper = definition.name.to_ascii_uppercase();
+        let library = super::model::model_library_chosen(component).or_else(|| {
+            let binding = component.library_cell.as_ref()?;
+            symbols
+                .entry([&binding.library, &binding.cell, &binding.view])
+                .or_insert_with(|| model.model_file_of_cell(binding))
+                .clone()
+        });
+        if let Some(library) = library {
+            named.entry(upper.clone()).or_insert(library);
+        }
+        used.entry(upper.clone())
+            .or_default()
+            .push(PartUser::of(&drawn_in, component));
+        if component.library_cell.as_ref().is_none_or(|binding| {
+            binding.model_card.is_some() || model.placed_from_a_model_file(binding)
+        }) {
+            looked_up.entry(upper).or_insert(definition.name);
         }
     }
     let mut catalog = Catalog {
@@ -746,10 +770,7 @@ pub fn build(model: &Model) -> Catalog {
             !definitions.contains_key(name)
                 && !bin_base(name).is_some_and(|family| definitions.contains_key(family))
         })
-        .map(|(name, used_by)| {
-            let name = spelled.remove(&name).unwrap_or(name);
-            PartRow::undefined(name, used_by)
-        })
+        .filter_map(|(name, used_by)| Some(PartRow::undefined(looked_up.remove(&name)?, used_by)))
         .collect();
     users::in_order(&mut catalog);
     catalog.place_parts();
@@ -1697,6 +1718,105 @@ mod tests {
         assert!(!used_by(&second, "diodes", "fast").contains(&"D2 in bias".to_owned()));
         assert_eq!(second.undefined.len(), 1);
         assert_eq!(second.undefined[0].used_by[0].spoken(), "D2 in bias");
+    }
+
+    /// A kit's transistors, each a subcircuit around its card, with two
+    /// subcircuits that are not MOS transistors.
+    const KIT: &str = "\
+.subckt nfet_01v8 d g s b w=1u l=0.15u
+m0 d g s b nfet_core w={w} l={l}
+.model nfet_core nmos level=1
+.ends
+.subckt pfet_01v8 D G S B w=1u l=0.15u
+m0 D G S B pfet_core w={w} l={l}
+.model pfet_core pmos level=1
+.ends
+.subckt quad s b d g
+m0 d g s b nmos
+.ends
+.subckt bipolar c b e s
+q0 c b e npn
+.ends
+.subckt buffer in out vdd vss
+e1 out vss in vss 1
+.ends
+";
+
+    fn kit_project() -> Model {
+        let mut model = Model::session_start();
+        model.model_library_manager.clear();
+        model
+            .model_library_manager
+            .load_library_bytes("kit.lib", KIT.as_bytes().to_vec(), None)
+            .expect("the kit parses");
+        model
+    }
+
+    /// A model file's subcircuit is used by the built-in transistors that
+    /// name it and by the parts placed as instances of it, whose names are
+    /// defined, so neither is listed as a name nothing defines.
+    #[test]
+    fn a_subcircuits_users_are_the_parts_that_are_instances_of_it() {
+        let mut model = kit_project();
+        let transistor =
+            crate::state::Component::new(1, ComponentType::Nmos, crate::state::Point::new(40, 0))
+                .with_name_value("M1", "NFET_01V8");
+        let buffer = {
+            let catalog = build(&model);
+            let part = catalog
+                .parts
+                .iter()
+                .find(|part| part.name == "buffer")
+                .expect("the kit lists its buffer");
+            let Some(Ok(PartPlacement::CellInstance(binding))) =
+                part.placement(&model.model_library_manager)
+            else {
+                panic!("a subcircuit is placed as an instance");
+            };
+            crate::state::Component::new(
+                2,
+                ComponentType::CellInstance,
+                crate::state::Point::new(80, 0),
+            )
+            .with_library_cell(*binding)
+            .with_name_value("X1", "buffer")
+        };
+        model.schematic.document_mut_for_test().components = vec![transistor, buffer];
+
+        let catalog = build(&model);
+
+        assert_eq!(used_by(&catalog, "kit", "nfet_01v8"), ["M1"]);
+        assert_eq!(used_by(&catalog, "kit", "buffer"), ["X1"]);
+        assert!(catalog.undefined.is_empty(), "{:?}", catalog.undefined);
+        assert_eq!(catalog.sources[0].used, 2);
+
+        model.model_library_manager.clear();
+        let undefined = |model: &Model| {
+            let mut names = Vec::new();
+            for part in &model.parts_index().undefined {
+                let users = part.used_by.iter().map(PartUser::spoken).collect::<Vec<_>>();
+                names.push((part.name.clone(), users));
+            }
+            names
+        };
+        let transistor = ("NFET_01V8".to_owned(), vec!["M1".to_owned()]);
+        assert_eq!(
+            undefined(&model),
+            [
+                ("buffer".to_owned(), vec!["X1".to_owned()]),
+                transistor.clone(),
+            ],
+            "with the file gone, a run finds neither"
+        );
+
+        let mut cells = crate::state::Library::new("kit");
+        cells.add_cell(crate::state::Cell::new("buffer"));
+        model.library_manager.add_library(cells);
+        assert_eq!(
+            undefined(&model),
+            [transistor],
+            "a cell of the part's name is added to the project, and the part is an instance of it"
+        );
     }
 
     #[test]

@@ -23,6 +23,7 @@ mod library_files;
 mod model_file_status;
 mod model_files_on_disk;
 mod named_sources;
+mod part_definition;
 mod plan_model_files;
 mod plan_outcome;
 mod run_specifications;
@@ -55,6 +56,8 @@ pub use model_file_status::{ModelFileMark, ModelFileState, ModelFileStatus, Shar
 #[cfg(any(test, feature = "test-support"))]
 pub use model_files_on_disk::MODEL_FILE_HASHES;
 pub use model_files_on_disk::ModelFilesOnDisk;
+pub use part_definition::PartDefinition;
+pub(crate) use part_definition::model_library_chosen;
 pub use plan_model_files::PlanModelOrigin;
 pub use plan_outcome::AnalysisLifecycleOutcome;
 pub use rspice_project::UnsavedModelEdit;
@@ -150,6 +153,9 @@ pub struct Model {
     /// The parts index, as last built, and what it was built from. Runtime
     /// only.
     pub parts_index_memo: crate::workbench::app_state::parts_index::PartsIndexMemo,
+    /// The order the open test's runs look a model's name up in, as last
+    /// made, and what it was made from. Runtime only.
+    pub model_lookup_memo: part_definition::ModelLookupMemo,
     /// Which sources in the open test's design follow each stimulus, as
     /// last read, and what they were read from. Runtime only.
     pub test_followers_memo: crate::workbench::app_state::design_history::TestFollowersMemo,

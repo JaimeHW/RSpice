@@ -4,8 +4,9 @@ use rspice_app_state::workbench::app_state::parts_index::{Catalog, PartRow, Sour
 use rspice_ui_kit::panels::Problem;
 
 use crate::state::model_library::DefinitionKind;
-use crate::state::{CellViewRef, Component, explicit_component_model};
+use crate::state::{CellViewRef, Component, LibraryCellInstance};
 use crate::workbench::app_state::Model;
+use crate::workbench::app_state::model::PartDefinition;
 
 /// The model an instance runs, and what is wrong with that binding when
 /// something is. A binding that resolves says nothing beyond the model's name.
@@ -166,17 +167,17 @@ pub fn component_model_evidence(model: &Model, component: &Component) -> Compone
             }
         }
 
+        if let Some(evidence) = model
+            .part_definition(component)
+            .and_then(|definition| file_part_evidence(model, binding, definition))
+        {
+            return evidence;
+        }
+
         let name = binding
             .module_name
             .clone()
             .unwrap_or_else(|| binding.cell.clone());
-        if binding.source_path.is_some() {
-            // The deck includes the file the binding names; no loaded library
-            // vouches for what is in it.
-            let text = format!("Model {name} is not in a loaded library");
-            return ComponentModelEvidence::failed(name, Problem::Warning, text);
-        }
-
         let project_view_exists = model
             .library_manager
             .get_library(&binding.library)
@@ -194,58 +195,37 @@ pub fn component_model_evidence(model: &Model, component: &Component) -> Compone
         };
     }
 
-    if let Some(model_name) = explicit_component_model(component) {
-        // The copy a run reads is the first in lookup order, so a name two
-        // libraries define is not ambiguous: it reads as the first.
-        //
+    if let Some(definition) = model.part_definition(component) {
+        // The same four pins the netlister asks of it.
+        if let Some(subcircuit) = model
+            .subcircuit_defining(&definition)
+            .filter(|subcircuit| subcircuit.ports.len() != 4)
+        {
+            let text = format!(
+                "{} is a subcircuit with {} pins ({}), so the drain, gate, source and bulk of \
+                 {} cannot be connected to it. Choose a transistor whose subcircuit has those \
+                 four pins.",
+                subcircuit.name,
+                subcircuit.ports.len(),
+                subcircuit.ports.join(", "),
+                component.name
+            );
+            return ComponentModelEvidence::failed(&subcircuit.name, Problem::Failure, text);
+        }
+        if let Some(evidence) = found_evidence(model, &definition) {
+            return evidence;
+        }
         // A name no library defines is still sound when it is the device's
         // generic card, `NPN` on a bipolar: the engine runs the standard
         // defaults under it.
         let generic = component
             .generic_family()
-            .is_some_and(|family| family.model_name().eq_ignore_ascii_case(&model_name));
-        let named = crate::state::parse_params_string(&component.params)
-            .get("model_library")
-            .map(|library| library.trim().to_owned())
-            .filter(|library| !library.is_empty());
-        let not_found = |model_name: String| {
-            if generic {
-                return ComponentModelEvidence::resolved(model_name);
-            }
-            let text = unfound_model_text(model, &model_name, named.as_deref());
-            ComponentModelEvidence::failed(model_name, Problem::Failure, text)
-        };
-        let lookup = model.model_library_manager.find_definition(
-            &model.sim_setup.model_file_choices,
-            &model.sim_setup.run_set.sections_named(),
-            DefinitionKind::Model,
-            &model_name,
-            named.as_deref(),
-        );
-        return match model.model_library_manager.library_found(&lookup) {
-            Some(library) => library
-                .bindable_model(&model_name)
-                .map(|bindable| {
-                    let evidence = bindable_model_evidence(library, &bindable);
-                    match named.as_deref() {
-                        Some(named)
-                            if evidence.problem.is_none()
-                                && !named.eq_ignore_ascii_case(&library.name) =>
-                        {
-                            let text =
-                                read_elsewhere_text(model, &model_name, named, &library.name);
-                            ComponentModelEvidence::failed(
-                                bindable.name().to_owned(),
-                                Problem::Warning,
-                                text,
-                            )
-                        }
-                        _ => evidence,
-                    }
-                })
-                .unwrap_or_else(|| not_found(model_name)),
-            None => not_found(model_name),
-        };
+            .is_some_and(|family| family.model_name().eq_ignore_ascii_case(&definition.name));
+        if generic {
+            return ComponentModelEvidence::resolved(definition.name);
+        }
+        let text = unfound_model_text(model, &definition.name, definition.named.as_deref());
+        return ComponentModelEvidence::failed(definition.name, Problem::Failure, text);
     }
 
     // A device the standard defaults would misdescribe cannot run until a
@@ -266,6 +246,68 @@ pub fn component_model_evidence(model: &Model, component: &Component) -> Compone
         model: None,
         problem: None,
     }
+}
+
+/// What a run reads for `definition` from the project's model files, and
+/// what is wrong with it; `None` when it finds it in none of them.
+///
+/// The copy a run reads is the first in lookup order, so a name two
+/// libraries define is not ambiguous: it reads as the first.
+fn found_evidence(model: &Model, definition: &PartDefinition) -> Option<ComponentModelEvidence> {
+    let library = model.library_defining(definition)?;
+    let evidence = match definition.kind {
+        DefinitionKind::Model => {
+            bindable_model_evidence(library, &library.bindable_model(&definition.name)?)
+        }
+        DefinitionKind::Subcircuit => {
+            ComponentModelEvidence::resolved(&model.subcircuit_defining(definition)?.name)
+        }
+    };
+    Some(match definition.named.as_deref() {
+        Some(named) if evidence.problem.is_none() && !named.eq_ignore_ascii_case(&library.name) => {
+            let text = read_elsewhere_text(model, &definition.name, named, &library.name);
+            ComponentModelEvidence {
+                problem: Some((Problem::Warning, text)),
+                ..evidence
+            }
+        }
+        _ => evidence,
+    })
+}
+
+/// What a part that is an instance of a model file's subcircuit or card
+/// runs, as a subcircuit placed from its file and a symbol made for one are.
+/// `None` when no model file the test reads has the name but the part's own
+/// cell may: a cell of the project is written with the file it names, whose
+/// definitions outside every section a run reads, or with a drawing's text.
+fn file_part_evidence(
+    model: &Model,
+    binding: &LibraryCellInstance,
+    definition: PartDefinition,
+) -> Option<ComponentModelEvidence> {
+    if let Some(evidence) = found_evidence(model, &definition) {
+        return Some(evidence);
+    }
+    let name = &definition.name;
+    let named = definition.named.as_deref();
+    if !model.placed_from_a_model_file(binding) {
+        let catalog = model.parts_index();
+        match copy_spoken_of(&copies(&catalog, name), named) {
+            Some(copy) if copy.section.is_some() => {}
+            Some(_) => return None,
+            // Made for a subcircuit of a file the project has since dropped.
+            None if named.is_some() => {
+                let text = format!(
+                    "No model file of the project defines {name}. A run finds it only if the \
+                     file this part was made from still defines it outside every section."
+                );
+                return Some(ComponentModelEvidence::failed(name, Problem::Warning, text));
+            }
+            None => return None,
+        }
+    }
+    let text = unfound_model_text(model, name, named);
+    Some(ComponentModelEvidence::failed(name, Problem::Failure, text))
 }
 
 /// The parts index's copies of `name` in the project's model files, in
@@ -289,14 +331,10 @@ fn file_named(catalog: &Catalog, library: &str) -> String {
         .map_or_else(|| library.to_owned(), |source| source.name.clone())
 }
 
-/// Why a run finds no copy of `name` in what the test reads, in the words
-/// Choose model… uses: the section or the file that holds it is not read,
-/// or no model file of the project defines it. The copy in `named`, the
-/// file the part names, is the one spoken of when it has one.
-fn unfound_model_text(model: &Model, name: &str, named: Option<&str>) -> String {
-    let catalog = model.parts_index();
-    let copies = copies(&catalog, name);
-    let part = copies
+/// The one of `copies` a part that names the file `named` is told about:
+/// the copy in that file, else the first in lookup order.
+fn copy_spoken_of<'a>(copies: &[&'a PartRow], named: Option<&str>) -> Option<&'a PartRow> {
+    copies
         .iter()
         .find(|part| {
             named.is_some_and(|named| {
@@ -305,8 +343,17 @@ fn unfound_model_text(model: &Model, name: &str, named: Option<&str>) -> String 
                     .is_some_and(|library| library.eq_ignore_ascii_case(named))
             })
         })
-        .or_else(|| copies.first());
-    let Some(part) = part else {
+        .or_else(|| copies.first())
+        .copied()
+}
+
+/// Why a run finds no copy of `name` in what the test reads, in the words
+/// Choose model… uses: the section or the file that holds it is not read,
+/// or no model file of the project defines it. The copy in `named`, the
+/// file the part names, is the one spoken of when it has one.
+fn unfound_model_text(model: &Model, name: &str, named: Option<&str>) -> String {
+    let catalog = model.parts_index();
+    let Some(part) = copy_spoken_of(&copies(&catalog, name), named) else {
         return format!("No model file of the project defines {name}, so a run cannot find it.");
     };
     let library = part.library.as_deref().unwrap_or_default();

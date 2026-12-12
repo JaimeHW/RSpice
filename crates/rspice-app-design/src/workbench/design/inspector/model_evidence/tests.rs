@@ -136,6 +136,126 @@ fn a_part_naming_a_file_that_does_not_give_its_model_says_which_copy_runs() {
     );
 }
 
+/// A foundry kit's transistor, a subcircuit in a section of the kit, and a
+/// subcircuit with three pins.
+const KIT: &str = "\
+.lib tt
+.subckt nfet_01v8 d g s b w=1u l=0.15u
+m0 d g s b nfet_core w={w} l={l}
+.model nfet_core nmos level=1
+.ends
+.endl tt
+.subckt power_fet d g s
+m0 d g s s nmos
+.ends
+";
+
+/// A built-in NMOS that names `model`.
+fn built_in(model: &str) -> Component {
+    Component::new(11, ComponentType::Nmos, crate::state::Point::origin())
+        .with_name_value("M1", model)
+}
+
+/// A part placed from the kit's file.
+fn placed(subcircuit: &str) -> Component {
+    let mut binding = LibraryCellInstance::new("kit", subcircuit, "spice");
+    binding.module_name = Some(subcircuit.to_owned());
+    binding.source_path = Some("kit.lib".into());
+    binding.reference_prefix = Some("X".to_owned());
+    Component::new(
+        13,
+        ComponentType::CellInstance,
+        crate::state::Point::origin(),
+    )
+    .with_library_cell(binding)
+    .with_name_value("X2", subcircuit)
+}
+
+/// A part made by Symbol for subcircuit, in a design library of its own.
+fn made_for(subcircuit: &str) -> Component {
+    let mut binding = LibraryCellInstance::new("my_parts", "nfet_cell", "spice");
+    binding.module_name = Some(subcircuit.to_owned());
+    binding.source_path = Some("kit.lib".into());
+    binding.netlist_template = Some("X{name} {nodes} {model} {params}".to_owned());
+    binding.reference_prefix = Some("X".to_owned());
+    Component::new(
+        12,
+        ComponentType::CellInstance,
+        crate::state::Point::origin(),
+    )
+    .with_library_cell(binding)
+    .with_name_value("X1", "nfet_cell")
+}
+
+/// A kit's subcircuit is looked up in the project's model files, for a
+/// built-in NMOS that names it, a part placed from its file and a part made
+/// for it alike: found, it is the part's model with nothing wrong, and when
+/// a run cannot find it the row says why.
+#[test]
+fn a_kits_subcircuit_is_found_in_the_projects_model_files() {
+    let read = files(&[("kit.lib", KIT)], &[("kit", &["tt"])]);
+    let unread = files(&[("kit.lib", KIT)], &[("kit", &[])]);
+    let none = files(&[], &[]);
+    for part in [
+        built_in("NFET_01V8"),
+        placed("nfet_01v8"),
+        made_for("nfet_01v8"),
+    ] {
+        assert_eq!(
+            component_model_evidence(&read.model, &part),
+            ComponentModelEvidence::resolved("nfet_01v8"),
+            "{}",
+            part.name
+        );
+        assert_eq!(
+            crate::workbench::design::inspector::component::catalog_model_location(
+                &read.model,
+                &part
+            ),
+            Some(("kit".to_owned(), "nfet_01v8".to_owned())),
+            "Show in Models goes to it"
+        );
+        assert_eq!(
+            component_model_evidence(&unread.model, &part).problem,
+            Some((
+                Problem::Failure,
+                "The test does not read section tt, which holds nfet_01v8, so a run will not \
+                 find it until that section is chosen on Simulate."
+                    .to_owned()
+            ))
+        );
+    }
+    for part in [built_in("NFET_01V8"), placed("nfet_01v8")] {
+        let (problem, text) = component_model_evidence(&none.model, &part)
+            .problem
+            .expect("no model file defines it");
+        assert_eq!(problem, Problem::Failure);
+        assert!(
+            text.to_ascii_lowercase().starts_with(
+                "no model file of the project defines nfet_01v8, so a run cannot find it."
+            ),
+            "{text}"
+        );
+    }
+}
+
+/// A built-in NMOS cannot be an instance of a subcircuit with other than
+/// four pins, which the run refuses and its row says.
+#[test]
+fn a_subcircuit_without_a_transistors_four_pins_is_no_mosfets_model() {
+    let state = files(&[("kit.lib", KIT)], &[("kit", &["tt"])]);
+    assert_eq!(
+        component_model_evidence(&state.model, &built_in("power_fet")).problem,
+        Some((
+            Problem::Failure,
+            "power_fet is a subcircuit with 3 pins (d, g, s), so the drain, gate, source and \
+             bulk of M1 cannot be connected to it. Choose a transistor whose subcircuit has \
+             those four pins."
+                .to_owned()
+        ))
+    );
+}
+
 /// A bare diode or transistor runs the standard SPICE defaults: there is no
 /// model to name and nothing wrong. Naming its generic card outright is as
 /// sound, though no library defines it, since the engine runs the defaults

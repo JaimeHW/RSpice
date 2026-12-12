@@ -25,7 +25,7 @@ use std::sync::Arc;
 pub(crate) use include_paths::{IncludePathEdit, edit_include_paths};
 
 use super::*;
-use crate::state::model_library::{DefinitionKind, ModelSourceAuthority};
+use crate::state::model_library::ModelSourceAuthority;
 use crate::ui::widgets::table::{Cell, Column, DataTable, RowKey, SortKey, fitted_width};
 use crate::workbench::app_state::model::LibraryMode;
 use crate::workbench::project::dependency_status::{
@@ -1221,7 +1221,7 @@ fn copy_model_library_into_project(cx: &mut Cx<'_, ProjectFeature>, name: &str) 
 /// model or subcircuit from model library `name`. The open schematic is
 /// counted as it is drawn, edits not yet in its buffer included.
 fn components_using(model: &crate::workbench::app_state::model::Model, name: &str) -> usize {
-    let manager = &model.model_library_manager;
+    let lookup = model.model_lookup();
     let active = model.workspace.content.active_key();
     model
         .workspace
@@ -1237,27 +1237,10 @@ fn components_using(model: &crate::workbench::app_state::model::Model, name: &st
         })
         .flat_map(|document| document.components.iter())
         .filter(|component| {
-            let Some(definition) = crate::state::explicit_component_model(component) else {
-                return false;
-            };
-            let named = crate::state::parse_params_string(&component.params)
-                .get("model_library")
-                .map(|library| library.trim().to_owned())
-                .filter(|library| !library.is_empty());
-            [DefinitionKind::Model, DefinitionKind::Subcircuit]
-                .into_iter()
-                .any(|kind| {
-                    let lookup = manager.find_definition(
-                        &model.sim_setup.model_file_choices,
-                        &model.sim_setup.run_set.sections_named(),
-                        kind,
-                        &definition,
-                        named.as_deref(),
-                    );
-                    manager
-                        .library_found(&lookup)
-                        .is_some_and(|library| library.name.eq_ignore_ascii_case(name))
-                })
+            model
+                .part_definition_in(&lookup, component)
+                .and_then(|definition| model.library_defining(&definition))
+                .is_some_and(|library| library.name.eq_ignore_ascii_case(name))
         })
         .count()
 }
