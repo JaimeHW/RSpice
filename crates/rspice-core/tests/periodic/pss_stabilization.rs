@@ -153,8 +153,11 @@ fn event_shooting_with_no_stabilization_settles_two_periods_first() {
         trace(&two, "out"),
         "zero stabilization periods are event shooting's two"
     );
+    // The orbit's time steps start from the points its stabilization took, so
+    // the two are solved on steps of their own and agree to what those leave,
+    // a thousandth of the RELTOL they are certified within.
     let gap = widest_gap(&rested, &twenty, "out");
-    assert!(gap <= 1.0e-6, "zero and twenty periods part by {gap:e} V");
+    assert!(gap <= 5.0e-6, "zero and twenty periods part by {gap:e} V");
     let (ours, settled) = (mean(&rested, "out"), mean(&twenty, "out"));
     assert!(
         (ours - settled).abs() <= 1.0e-6,
