@@ -10,14 +10,37 @@ enum Bulk {
     Soi,
 }
 
+/// `sheet` for a transistor whose model is a subcircuit. SKY130's take a
+/// width of 1 for a micrometre and GF180's 1u, so a length or an area states
+/// no unit and has no range here: the kit's file says what it takes, and a
+/// size outside its bins is reported where the bin is read.
+fn sized_by_a_subcircuit(sheet: &PropertySheet) -> PropertySheet {
+    let mut sized = PropertySheet::new();
+    for definition in sheet.iter() {
+        let mut definition = definition.clone();
+        if matches!(definition.unit.as_deref(), Some("m" | "m²")) {
+            definition.unit = None;
+            definition.min_value = None;
+            definition.max_value = None;
+            definition.description = format!(
+                "{}, in the unit the model's subcircuit takes",
+                definition.description
+            );
+        }
+        sized.add(definition);
+    }
+    sized
+}
+
 impl PropertyCatalog {
     /// Register MOSFET (NMOS/PMOS) with all Spectre-compatible parameters
     pub(super) fn register_mosfet(&mut self) {
-        let nmos = self.create_mosfet_sheet("M1", Bulk::Bulk);
-        self.sheets.insert(ComponentType::Nmos, nmos);
-
-        let pmos = self.create_mosfet_sheet("M1", Bulk::Bulk);
-        self.sheets.insert(ComponentType::Pmos, pmos);
+        for kind in [ComponentType::Nmos, ComponentType::Pmos] {
+            let sheet = self.create_mosfet_sheet("M1", Bulk::Bulk);
+            self.subcircuit_sheets
+                .insert(kind, sized_by_a_subcircuit(&sheet));
+            self.sheets.insert(kind, sheet);
+        }
 
         // SOI devices run the bulk instance set plus the body and
         // self-heating terms only the B3SOI builder reads; the rest of the

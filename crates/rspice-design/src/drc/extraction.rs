@@ -28,7 +28,7 @@ use crate::schematic::document::SchematicDocument;
 use crate::schematic::port::{PortDirection, PortSpec};
 use rspice_design_model::cell_view::CellViewRef;
 use rspice_vocabulary::hierarchy_path::InstancePath;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 mod walk;
 use walk::{InstanceGraph, MAX_REPORTED_OCCURRENCE_PATHS, Occurrences, ReachedView, SUBJECT};
@@ -65,6 +65,7 @@ pub fn extract_checked_design(
         &ViewContext {
             plan_path: None,
             globals: &globals,
+            subcircuit_models: &Default::default(),
         },
     )
 }
@@ -76,6 +77,9 @@ struct ViewContext<'g> {
     plan_path: Option<&'g InstancePath>,
     /// The deck's global node names, folded.
     globals: &'g HashSet<String>,
+    /// The transistor models that are subcircuits, folded, as
+    /// [`DrcConfig::subcircuit_models`] says.
+    subcircuit_models: &'g BTreeSet<String>,
 }
 
 impl ViewContext<'_> {
@@ -370,6 +374,7 @@ pub fn run_live_check(
     let context = ViewContext {
         plan_path: follows_plan.then_some(&root),
         globals: &globals,
+        subcircuit_models: &config.subcircuit_models,
     };
     let (components, connectivity) = extract_view(schematic, hierarchy, &context);
     let live = DrcConfig {
@@ -522,6 +527,7 @@ fn check_subject(
         let context = ViewContext {
             plan_path: view.plan_path.as_ref(),
             globals: &globals,
+            subcircuit_models: &config.subcircuit_models,
         };
         let (components, connectivity) = extract_view(view.document, hierarchy, &context);
         if super::stopped() {
@@ -946,7 +952,7 @@ fn extract_components(
             is_interface_port: comp.port_spec().is_some(),
             component_known: component_known(comp, hierarchy, context),
             missing_parameters: missing_parameters(comp, &property_registry),
-            out_of_range_parameters: out_of_range_parameters(comp, &property_registry),
+            out_of_range_parameters: out_of_range_parameters(comp, &property_registry, context),
             broken_references: broken_references(comp, &schematic.components),
             model_required: match comp.unchosen_model() {
                 Some(UnchosenModel::MustBeChosen(requirement)) => Some(requirement),
@@ -1280,10 +1286,21 @@ fn property_value_is_missing(definition: &PropertyDefinition, value: &PropertyVa
 fn out_of_range_parameters(
     component: &Component,
     registry: &PropertyCatalog,
+    context: &ViewContext<'_>,
 ) -> Vec<ParameterRangeIssue> {
-    let Some((sheet, values)) = effective_component_properties(component, registry) else {
+    let Some((mut sheet, values)) = effective_component_properties(component, registry) else {
         return Vec::new();
     };
+    if !context.subcircuit_models.is_empty()
+        && component.named_definition().is_some_and(|definition| {
+            context
+                .subcircuit_models
+                .contains(&definition.name.to_ascii_lowercase())
+        })
+        && let Some(sized) = registry.get_for_subcircuit(component.kind)
+    {
+        sheet = sized;
+    }
     let mut issues = sheet
         .iter()
         .filter(|definition| definition.min_value.is_some() || definition.max_value.is_some())

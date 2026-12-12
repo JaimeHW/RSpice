@@ -13,6 +13,7 @@ impl PropertyCatalog {
     pub fn new() -> Self {
         let mut registry = Self {
             sheets: HashMap::new(),
+            subcircuit_sheets: HashMap::new(),
         };
         registry.register_defaults();
         registry
@@ -33,6 +34,16 @@ impl PropertyCatalog {
             return None;
         }
         self.sheets.get(&comp_type)
+    }
+
+    /// The property sheet of a part of `comp_type` whose model is a
+    /// subcircuit, as a transistor of a process kit's is: its sizes are the
+    /// subcircuit's parameters, in the unit the subcircuit takes, so they are
+    /// not held to a device's metres. Every other kind has its own sheet.
+    pub fn get_for_subcircuit(&self, comp_type: ComponentType) -> Option<&PropertySheet> {
+        self.subcircuit_sheets
+            .get(&comp_type)
+            .or_else(|| self.get(comp_type))
     }
 
     /// Register default property sheets for all standard components

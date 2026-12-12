@@ -44,6 +44,9 @@ pub use tones::{
 #[derive(Debug, Clone)]
 pub struct PropertyCatalog {
     sheets: HashMap<ComponentType, PropertySheet>,
+    /// The forms of the parts whose model is a subcircuit, where they differ
+    /// from the kind's own.
+    subcircuit_sheets: HashMap<ComponentType, PropertySheet>,
 }
 
 impl Default for PropertyCatalog {

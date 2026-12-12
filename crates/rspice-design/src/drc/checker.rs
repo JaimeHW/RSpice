@@ -93,6 +93,12 @@ pub struct DrcConfig {
     /// is another node.
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
     pub deck_reads: BTreeSet<String>,
+    /// The models of the design's transistors that its model files define as
+    /// subcircuits, folded. Such a transistor's sizes are the subcircuit's
+    /// parameters, in the unit it takes, so no range in metres is asked of
+    /// them.
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub subcircuit_models: BTreeSet<String>,
     /// The waivers the check states on the findings they cover, from the
     /// documents of the subject and of every cellview it instantiates.
     ///
@@ -116,6 +122,7 @@ impl Default for DrcConfig {
             min_connections: 2,
             severity_overrides: BTreeMap::new(),
             deck_reads: BTreeSet::new(),
+            subcircuit_models: BTreeSet::new(),
             waivers: super::CheckWaivers::default(),
         }
     }

@@ -1903,6 +1903,30 @@ fn a_net_the_deck_reads_is_connected_only_at_the_top() {
     );
 }
 
+/// A width of 1 is a metre to a device card, which no transistor is, and
+/// whatever its unit is to the subcircuit a process kit writes a transistor
+/// as, so only the card's width is out of range.
+#[test]
+fn a_transistor_sized_by_a_subcircuit_is_held_to_no_metres() {
+    let mut transistor = part(1, ComponentType::Nmos, "M1");
+    transistor.value = "nfet_01v8".to_owned();
+    transistor.params = "w=1 l=0.15 m=20000".to_owned();
+    let document = labelled(vec![(transistor, Vec::new())]);
+    let libraries = LibraryCatalog::default();
+    let views = buffers([]);
+    let hierarchy = HierarchySource::from_workspace(&libraries, &views);
+    let out_of_range = |config: DrcConfig| {
+        let result = run_check_with_hierarchy(&document, &hierarchy, config);
+        of_type(&result, DrcViolationType::ValueOutOfRange).len()
+    };
+    assert_eq!(out_of_range(DrcConfig::default()), 3, "w, l and m");
+    let kit = DrcConfig {
+        subcircuit_models: ["nfet_01v8".to_owned()].into(),
+        ..DrcConfig::default()
+    };
+    assert_eq!(out_of_range(kit), 1, "only m, which counts devices");
+}
+
 /// The instance whose one leg a floating stub's finding stands on.
 fn stands_on_stub(finding: &DrcViolation) -> &str {
     match finding.related.as_slice() {
