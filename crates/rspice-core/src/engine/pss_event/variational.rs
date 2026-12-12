@@ -35,17 +35,23 @@
 //!
 //! - `δQ_τ += C_τ·w·δτ`, `δQ̇_τ += (g/h_A·C_τ·w − (Q̇_τ + i₁·Q̇_{k−1})/h_A)·δτ`.
 //!
-//! The step leaving `τ`, of length `h_B = t_k − τ`, moves with its start, and
-//! its end follows by `s`: the order-one step's end a fixed interval after
-//! `τ` moves with it, `s = 1`, one halfway to its target by `s = 1/2`, and an
-//! end at the target stays, `s = 0`. Its right-hand side gains
+//! The steps leaving `τ` move with it. One whose start moves by `a·δτ` and
+//! whose end by `b·δτ`, of length `h = t_{k+1} − t_k`, gains in its
+//! right-hand side
 //!
-//! - `((s − 1)·(Q̇_k + i₁·Q̇_τ)/h_B + s·ḃ(t_k))·δτ`,
+//! - `((b − a)·(Q̇_{k+1} + i₁·Q̇_k)/h + b·ḃ(t_{k+1}))·δτ`,
 //!
-//! its charge derivative keeps the moved end's `s·ḃ(t_k)·δτ`, and the step
-//! after it, whose start moves by `s·δτ`, gains
+//! and its charge derivative keeps the moved end's `b·ḃ(t_{k+1})·δτ`. Gear's
+//! second-order formula holds the ratio `r = h/h_p` to the step before it
+//! too, so where either length moves it gains
 //!
-//! - `−s·(Q̇_{k+1} + i₁·Q̇_k)/h_{k+1}·δτ`.
+//! - `−(g′·ΔQ_{k+1} + v₂′·ΔQ_k)/h·δr`, `δr = (δh − r·δh_p)/h_p`,
+//!
+//! with `g′` and `v₂′` the coefficients' rates in `r`, on the step after the
+//! last one that moves as well. The first step has `a = 1`. The order-one
+//! step that ends a fixed interval after `τ` has `b = 1`, so its length
+//! stays, and the next one starts with `a = 1` too; an end at the mesh's
+//! target stays, `b = 0`, and the steps after it do not move.
 //!
 //! Those charge derivatives are the companions' own,
 //! `Q̇_k = (g·ΔQ_k + v₂·ΔQ_{k−1})/h − i₁·Q̇_{k−1}`, with the charge steps
@@ -68,10 +74,9 @@
 //! without its coefficients keeps the finite-difference columns, and a
 //! recurrence the orbit's seeded directions do not confirm gives way to
 //! them. A saltation is exact where the charges are linear, the
-//! source-driven residual is the independent sources', and the steps around
-//! the crossing are one-step formulas whose coefficients do not depend on
-//! the step ratio (backward Euler, the trapezoid); elsewhere it is the
-//! nearest the recurrence states, and the directions decide.
+//! source-driven residual is the independent sources' and the companions are
+//! backward Euler's, the trapezoid's or Gear's; elsewhere it is the nearest
+//! the recurrence states, and the directions decide.
 
 use std::cell::RefCell;
 
@@ -83,6 +88,7 @@ use crate::engine::SimulationError;
 use crate::engine::transient::state_capture::{
     AcceptedPointObserver, AcceptedStep, CapturedTransientState,
 };
+use crate::numerics::integration::CompanionCoefficients;
 use crate::solver::{FactorizationRequest, NumericFactorizationPolicy, StaticMatrix};
 use crate::{CircuitData, Value};
 
@@ -123,11 +129,15 @@ struct Point {
     noise: Vec<PointNoise>,
 }
 
-/// A switch change at the start of a step, whose instant `τ` the step into
-/// it ended at: with `δτ = −∇c·δx_τ / rate`, the step's start moves by
-/// `δQ_τ += charge·δτ` and `δQ̇_τ += history·δτ`, its right-hand side by
-/// `rhs·δτ` and its charge derivative by `end_rate·δτ`, and the next step's
-/// right-hand side by `next_rhs·δτ`.
+/// How many steps a landing's instant moves: the order-one step that leaves
+/// it, the step from there to the mesh, and the one after that, whose formula
+/// may read the length of the step before it.
+const MOVED_STEPS: usize = 3;
+
+/// A change at the start of a step, whose instant `τ` the step into it ended
+/// at: with `δτ = −∇c·δx_τ / rate`, the step's start moves by
+/// `δQ_τ += charge·δτ` and `δQ̇_τ += history·δτ`, and the step and each one
+/// after it that the instant moves by its own [`Move`].
 struct Saltation {
     gradient: Vec<(usize, Value)>,
     /// `∇c·w`.
@@ -138,13 +148,18 @@ struct Saltation {
     charge: Vec<Value>,
     /// `g/h_A·C_τ·w − (Q̇_τ + i₁·Q̇_{k−1})/h_A`.
     history: Vec<Value>,
-    /// `(s − 1)·(Q̇_k + i₁·Q̇_τ)/h_B + s·ḃ(t_k)`, with `s` how far the
-    /// step's end follows its start.
+    /// The step's own move, then those of the steps after it.
+    moves: Vec<Move>,
+}
+
+/// What an instant does to a step whose start moves by `a·δτ` and whose end
+/// by `b·δτ`: its right-hand side moves by `rhs·δτ` and its charge derivative
+/// by `end_rate·δτ`.
+struct Move {
+    /// What the step's lengths and its moved end add to its balance.
     rhs: Vec<Value>,
-    /// `s·ḃ(t_k)`; empty for an end that stays.
+    /// `b·ḃ(t_{k+1})`; empty for an end that stays.
     end_rate: Vec<Value>,
-    /// `−s·(Q̇_{k+1} + i₁·Q̇_k)/h_{k+1}`; empty for an end that stays.
-    next_rhs: Vec<Value>,
 }
 
 /// One step of the recurrence.
@@ -154,10 +169,10 @@ struct Step {
     c: Vec<Value>,
     /// `g/h`, `v₁/h`, `v₂/h` and `i₁`.
     weights: (Value, Value, Value, Value),
-    /// How far the step's end moves when its start does.
+    /// How far the step's end moves with the landing it follows.
     follows: Value,
-    /// The switch changes at the step's start.
-    saltations: Vec<Saltation>,
+    /// The change at the step's start.
+    saltation: Option<Saltation>,
 }
 
 fn row(node: usize) -> Option<usize> {
@@ -399,7 +414,7 @@ impl Orbit<'_> {
     }
 
     /// Each step's factored matrix, charge operator, weights and
-    /// saltations, or `None` for a step the recurrence cannot state.
+    /// saltation, or `None` for a step the recurrence cannot state.
     fn recurrence_steps(
         circuit: &CircuitData,
         points: &[Point],
@@ -428,6 +443,10 @@ impl Orbit<'_> {
         // instant. A circuit with no switch has none.
         let mut derivatives = Derivatives::new(if sites.is_empty() { 0 } else { n });
         let mut steps: Vec<Step> = Vec::with_capacity(points.len() - 1);
+        // The step whose change the steps after it still move with, and how
+        // much longer the latest step grows with it.
+        let mut landing: Option<usize> = None;
+        let mut grown = 0.0;
         for (index, pair) in points.windows(2).enumerate() {
             let (before, after) = (&pair[0], &pair[1]);
             let Some(step) = after.step else {
@@ -453,25 +472,39 @@ impl Orbit<'_> {
                 *value = weights.0 * c + g;
             }
             derivatives.advance(&positions, before, after, weights);
-            // The previous step's end followed a switch's instant, and this
+            let stretch = Stretch::of(&step, before.step.as_ref());
+            let move_from = |start: Value, grown: Value| -> Option<Move> {
+                let end = step.follows;
+                let end_rate: Vec<Value> = if end == 0.0 {
+                    Vec::new()
+                } else {
+                    let rates = source_rate(circuit, after.time, n)?;
+                    rates.into_iter().map(|rate| end * rate).collect()
+                };
+                let mut rhs = derivatives.stretched(0, &stretch, (end - start, grown));
+                for (rhs, rate) in rhs.iter_mut().zip(&end_rate) {
+                    *rhs += rate;
+                }
+                Some(Move { rhs, end_rate })
+            };
+            // The previous step's end followed a landing's instant, and this
             // step's start moves with it.
-            if let Some(follows) = before.step.map(|into| into.follows).filter(|s| *s != 0.0)
-                && let Some(previous) = steps.last_mut()
+            let start = before.step.map_or(0.0, |into| into.follows);
+            if start == 0.0 && (grown == 0.0 || stretch.one_step()) {
+                landing = None;
+            } else if let Some(saltation) =
+                landing.and_then(|landing: usize| steps[landing].saltation.as_mut())
             {
-                if step.follows != 0.0 {
+                if saltation.moves.len() == MOVED_STEPS {
                     return Ok(None);
                 }
-                let next_rhs: Vec<Value> = derivatives
-                    .at(0)
-                    .iter()
-                    .zip(derivatives.at(1))
-                    .map(|(now, then)| -follows * (now + weights.3 * then) / h)
-                    .collect();
-                for saltation in &mut previous.saltations {
-                    saltation.next_rhs.clone_from(&next_rhs);
-                }
+                let Some(moved) = move_from(start, grown) else {
+                    return Ok(None);
+                };
+                saltation.moves.push(moved);
             }
-            let mut saltations = Vec::new();
+            grown = landing.map_or(0.0, |_| step.follows - start);
+            let mut saltation = None;
             // The step's start moves once, with the switch whose crossing it
             // is, however many switches change there. A start no landing
             // dated lies within the search's resolution of the crossing.
@@ -489,15 +522,10 @@ impl Orbit<'_> {
                 let Some(into) = before.step else {
                     return Ok(None);
                 };
-                let (into_g, into_i1) = (into.coefficients.coeff_g, into.coefficients.coeff_i_n);
-                // `(Q̇_τ + i₁·Q̇_{k−1})/h_A`, the step into `τ`'s charge
-                // derivative moved with its end.
-                let reach: Vec<Value> = derivatives
-                    .at(1)
-                    .iter()
-                    .zip(derivatives.at(2))
-                    .map(|(now, then)| (now + into_i1 * then) / into.step)
-                    .collect();
+                let into_g = into.coefficients.coeff_g;
+                // The step into `τ`'s charge derivative moved with its end.
+                let earlier = points[previous].step.as_ref();
+                let reach = derivatives.stretched(1, &Stretch::of(&into, earlier), (1.0, 0.0));
                 let Some(sources) = source_rate(circuit, before.time, n) else {
                     return Ok(None);
                 };
@@ -529,53 +557,69 @@ impl Orbit<'_> {
                     .zip(&reach)
                     .map(|(q, reach)| into_g / into.step * q - reach)
                     .collect();
-                let follows = step.follows;
-                let end_rate: Vec<Value> = if follows == 0.0 {
-                    Vec::new()
-                } else {
-                    let Some(rates) = source_rate(circuit, after.time, n) else {
-                        return Ok(None);
-                    };
-                    rates.into_iter().map(|rate| follows * rate).collect()
+                let Some(restart) = move_from(1.0, 1.0) else {
+                    return Ok(None);
                 };
-                let rhs = derivatives
-                    .at(0)
-                    .iter()
-                    .zip(derivatives.at(1))
-                    .enumerate()
-                    .map(|(row, (now, then))| {
-                        (follows - 1.0) * (now + weights.3 * then) / h
-                            + end_rate.get(row).copied().unwrap_or(0.0)
-                    })
-                    .collect();
-                saltations.push(Saltation {
+                saltation = Some(Saltation {
                     gradient,
                     rate,
                     slope: w,
                     charge,
                     history,
-                    rhs,
-                    end_rate,
-                    next_rhs: Vec::new(),
+                    moves: vec![restart],
                 });
+                landing = Some(index);
+                grown = step.follows - 1.0;
             }
             steps.push(Step {
                 a: RefCell::new(a),
                 c: after.c.clone(),
                 weights,
                 follows: step.follows,
-                saltations,
+                saltation,
             });
         }
         Ok(Some(steps))
     }
 }
 
+/// How a step's charge derivative reads its own length and the one before.
+struct Stretch {
+    h: Value,
+    /// `i₁`.
+    carried: Value,
+    /// `r`, the step before's length, and the rates of `g` and `v₂` in `r`,
+    /// on a formula that reads it.
+    ratio: Option<(Value, Value, (Value, Value))>,
+}
+
+impl Stretch {
+    fn of(step: &AcceptedStep, previous: Option<&AcceptedStep>) -> Self {
+        let ratio = previous
+            .filter(|_| step.coefficients.coeff_v_n_minus_1 != 0.0)
+            .map(|previous| {
+                let ratio = step.step / previous.step;
+                let rates = CompanionCoefficients::gear2_ratio_rates(ratio);
+                (ratio, previous.step, rates)
+            });
+        Self {
+            h: step.step,
+            carried: step.coefficients.coeff_i_n,
+            ratio,
+        }
+    }
+
+    /// Whether the step's formula reads its own length alone.
+    fn one_step(&self) -> bool {
+        self.ratio.is_none()
+    }
+}
+
 /// The companions' charge derivatives along the traversal, newest first,
-/// and the latest two charge steps.
+/// and the latest three charge steps.
 struct Derivatives {
     rates: [Vec<Value>; 3],
-    changes: [Vec<Value>; 2],
+    changes: [Vec<Value>; 3],
 }
 
 impl Derivatives {
@@ -586,9 +630,32 @@ impl Derivatives {
         }
     }
 
-    /// `Q̇` at the newest point, `back` points ago.
-    fn at(&self, back: usize) -> &[Value] {
-        &self.rates[back]
+    /// What the step `back` steps ago loses of its charge derivative, its
+    /// charges held, when it grows by `own` and the one before it by
+    /// `before`.
+    fn stretched(
+        &self,
+        back: usize,
+        stretch: &Stretch,
+        (own, before): (Value, Value),
+    ) -> Vec<Value> {
+        let h = stretch.h;
+        let mut lost: Vec<Value> = self.rates[back]
+            .iter()
+            .zip(&self.rates[back + 1])
+            .map(|(now, then)| own * (now + stretch.carried * then) / h)
+            .collect();
+        if let Some((ratio, previous, (g, v2))) = stretch.ratio {
+            let moved = (own - ratio * before) / previous;
+            for ((lost, change), earlier) in lost
+                .iter_mut()
+                .zip(&self.changes[back])
+                .zip(&self.changes[back + 1])
+            {
+                *lost -= (g * change + v2 * earlier) / h * moved;
+            }
+        }
+        lost
     }
 
     /// Take the step from `before` to `after` on `weights`: `ΔQ_k` on the
@@ -606,7 +673,7 @@ impl Derivatives {
         if self.rates[0].is_empty() {
             return;
         }
-        self.changes.swap(0, 1);
+        self.changes.rotate_right(1);
         self.rates.rotate_right(1);
         let difference: Vec<Value> = after
             .solution
@@ -614,7 +681,7 @@ impl Derivatives {
             .zip(&before.solution)
             .map(|(a, b)| a - b)
             .collect();
-        let [change, earlier] = &mut self.changes;
+        let [change, earlier, _] = &mut self.changes;
         change.fill(0.0);
         multiply(positions, &after.c, &difference, change);
         multiply(positions, &before.c, &difference, change);
@@ -670,18 +737,17 @@ pub(super) struct Linearized {
 /// The variations at an accepted point are `δx` (at a switch's landing, the
 /// variation at a fixed end), the charges' `δQ` and their derivative `δQ̇`,
 /// the previous point's `δQ` that the next step's history reads, and the
-/// step into the point's switch instants' `δτ`. With `δτ_s = ℓ_s·δx_k`,
-/// `ℓ_s = −∇c_s/(∇c_s·w_s)`, for each switch change at the start of the step
-/// to `t_{k+1}`:
+/// latest steps' instants' `δτ`. With `δτ = ℓ·δx_k`, `ℓ = −∇c/(∇c·w)`, for a
+/// change at the start of the step to `t_{k+1}`:
 ///
-/// - `q = C_k·δx_k + Σ charge_s·δτ_s` and `r = δQ̇_k + Σ history_s·δτ_s`;
-/// - `rhs = v₁·q + v₂·δQ_{k−1} + i₁·r + Σ rhs_s·δτ_s + Σ next_rhs_p·δτ_p`,
-///   `p` the previous step's changes;
+/// - `q = C_k·δx_k + charge·δτ` and `r = δQ̇_k + history·δτ`;
+/// - `rhs = v₁·q + v₂·δQ_{k−1} + i₁·r + Σ rhs_p·δτ_p`, `p` this step and the
+///   ones before it whose change moves it;
 /// - `A_{k+1}·δx_{k+1} = rhs + f_{k+1}`, with `f` the forcing at the step's
 ///   end, which the charges' derivative does not see;
-/// - `δQ_k ← q` and `δQ̇_{k+1} = g/h·C_{k+1}·δx_{k+1} − rhs + Σ end_rate_s·δτ_s`.
+/// - `δQ_k ← q` and `δQ̇_{k+1} = g/h·C_{k+1}·δx_{k+1} − rhs + Σ end_rate_p·δτ_p`.
 ///
-/// Each switch change is the rank-one term `u_s·ℓ_sᵀ` of its step, so the
+/// Each change is the rank-one term `u·ℓᵀ` of its step, so the
 /// transposed step ([`Recurrence::retreat`]) is the same arithmetic in
 /// reverse. A period starts as a segment leaves its image, `δQ_{−1} = δQ_0 =
 /// C_0·δx_0` and `δQ̇_0 = 0`, so the period's map is `δx_0 → δx_N`.
@@ -704,10 +770,18 @@ pub(super) struct Variations {
     earlier: Vec<Value>,
     /// `δQ̇_k`.
     rate: Vec<Value>,
-    /// The `δτ` of the switch changes at the start of the step that reached
-    /// the point, change-major: change `s` of variation `j` at
-    /// `s·count + j`.
-    pub(super) delays: Vec<Value>,
+    /// Every variation's `δτ` of the change at the start of the step that
+    /// reached the point, and of the steps before it; empty for a step that
+    /// starts with none.
+    delays: [Vec<Value>; MOVED_STEPS],
+}
+
+impl Variations {
+    /// Every variation's `δτ` of the change at the start of the step that
+    /// reached the point; empty when there is none.
+    pub(super) fn delays(&self) -> &[Value] {
+        &self.delays[0]
+    }
 }
 
 /// A block of `count` adjoints at an accepted point: each the gradient of a
@@ -719,9 +793,17 @@ pub(super) struct Adjoints {
     pub(super) x: Vec<Value>,
     earlier: Vec<Value>,
     rate: Vec<Value>,
-    /// With respect to the `δτ` of the switch changes at the start of the
-    /// step that reached the point, laid out as [`Variations::delays`].
-    pub(super) delays: Vec<Value>,
+    /// With respect to the `δτ` of the changes [`Variations::delays`]
+    /// holds, zero for a step that starts with none.
+    delays: [Vec<Value>; MOVED_STEPS],
+}
+
+impl Adjoints {
+    /// With respect to the `δτ` of the change at the start of the step that
+    /// reached the point.
+    pub(super) fn delays_mut(&mut self) -> &mut [Value] {
+        &mut self.delays[0]
+    }
 }
 
 impl Adjoints {
@@ -736,7 +818,6 @@ impl Adjoints {
 pub(super) struct Work {
     rhs: Vec<Value>,
     total: Vec<Value>,
-    delays: Vec<Value>,
     /// The transposed step's own.
     charge: Vec<Value>,
     product: Vec<Value>,
@@ -752,16 +833,28 @@ impl Recurrence {
         self.steps.len()
     }
 
-    /// How many switch changes step `index` starts with.
-    pub(super) fn changes(&self, index: usize) -> usize {
-        self.steps[index].saltations.len()
+    /// The change at step `index`'s start, whose instant moves with the
+    /// state: `w = ∂x_τ/∂τ`, and how far the ends of the step and of those
+    /// after it follow the instant.
+    pub(super) fn change(
+        &self,
+        index: usize,
+    ) -> Option<(&[Value], impl Iterator<Item = Value> + '_)> {
+        let saltation = self.steps[index].saltation.as_ref()?;
+        let follows = self.steps[index..]
+            .iter()
+            .take(saltation.moves.len())
+            .map(|step| step.follows);
+        Some((&saltation.slope, follows))
     }
 
-    /// Change `change` at step `index`'s start: `w = ∂x_τ/∂τ`, and how far
-    /// the step's end follows the instant.
-    pub(super) fn change(&self, index: usize, change: usize) -> (&[Value], Value) {
-        let step = &self.steps[index];
-        (&step.saltations[change].slope, step.follows)
+    /// The changes that move step `index`, with which of their moves it is:
+    /// the one at its start, then the steps' before it.
+    fn movers(&self, index: usize) -> impl Iterator<Item = (usize, &Move)> + '_ {
+        (0..MOVED_STEPS.min(index + 1)).filter_map(move |back| {
+            let saltation = self.steps[index - back].saltation.as_ref()?;
+            Some((back, saltation.moves.get(back)?))
+        })
     }
 
     /// `C_k`, the charges' operator at point `point`.
@@ -785,7 +878,7 @@ impl Recurrence {
             earlier: charge.clone(),
             charge,
             rate: vec![0.0; n * count],
-            delays: Vec::new(),
+            delays: std::array::from_fn(|_| Vec::new()),
         }
     }
 
@@ -807,14 +900,14 @@ impl Recurrence {
             charge,
             earlier,
             rate,
-            delays: carried,
+            delays,
             ..
         } = variations;
-        // A switch's instant at the step's start moves the charges and
-        // their derivative there, and the step's own length.
-        let delays = &mut work.delays;
-        delays.clear();
-        for saltation in &step.saltations {
+        // An instant at the step's start moves the charges and their
+        // derivative there.
+        delays.rotate_right(1);
+        delays[0].clear();
+        if let Some(saltation) = &step.saltation {
             for j in 0..count {
                 let moved: Value = saltation
                     .gradient
@@ -822,7 +915,7 @@ impl Recurrence {
                     .map(|&(row, weight)| weight * x[j * n + row])
                     .sum();
                 let delay = -moved / saltation.rate;
-                delays.push(delay);
+                delays[0].push(delay);
                 let range = j * n..(j + 1) * n;
                 for ((q, qdot), (shift, history)) in charge[range.clone()]
                     .iter_mut()
@@ -843,21 +936,11 @@ impl Recurrence {
                 .zip(rate.iter())
                 .map(|((q1, q2), qdot)| v1 * q1 + v2 * q2 + i1 * qdot),
         );
-        for (saltation, delays) in step.saltations.iter().zip(delays.chunks(count)) {
-            for (j, delay) in delays.iter().enumerate() {
-                for (b, shift) in rhs[j * n..(j + 1) * n].iter_mut().zip(&saltation.rhs) {
-                    *b += shift * delay;
-                }
-            }
-        }
-        // An instant at the previous step's start moved its end, which is
-        // this step's start.
-        let previous = index
-            .checked_sub(1)
-            .map_or(&[][..], |p| &self.steps[p].saltations[..]);
-        for (saltation, delays) in previous.iter().zip(carried.chunks(count)) {
-            for (j, delay) in delays.iter().enumerate() {
-                for (b, shift) in rhs[j * n..(j + 1) * n].iter_mut().zip(&saltation.next_rhs) {
+        // It moves the step's length too, and an earlier one may move its
+        // start and its end.
+        for (back, moved) in self.movers(index) {
+            for (rhs, delay) in rhs.chunks_exact_mut(n).zip(&delays[back]) {
+                for (b, shift) in rhs.iter_mut().zip(&moved.rhs) {
                     *b += shift * delay;
                 }
             }
@@ -903,13 +986,14 @@ impl Recurrence {
             {
                 *qdot = g * q - b;
             }
-            for (saltation, delays) in step.saltations.iter().zip(delays.chunks(count)) {
-                for (qdot, shift) in rate[range.clone()].iter_mut().zip(&saltation.end_rate) {
-                    *qdot += shift * delays[j];
+        }
+        for (back, moved) in self.movers(index) {
+            for (rate, delay) in rate.chunks_exact_mut(n).zip(&delays[back]) {
+                for (qdot, shift) in rate.iter_mut().zip(&moved.end_rate) {
+                    *qdot += shift * delay;
                 }
             }
         }
-        std::mem::swap(carried, delays);
         Ok(())
     }
 
@@ -1008,13 +1092,12 @@ impl Recurrence {
     /// `n` values of `x`.
     pub(super) fn end_adjoints(&self, x: Vec<Value>, count: usize) -> Adjoints {
         let n = self.n;
-        let changes = self.steps.last().map_or(0, |step| step.saltations.len());
         Adjoints {
             count,
             x,
             earlier: vec![0.0; n * count],
             rate: vec![0.0; n * count],
-            delays: vec![0.0; changes * count],
+            delays: std::array::from_fn(|_| vec![0.0; count]),
         }
     }
 
@@ -1048,7 +1131,6 @@ impl Recurrence {
         let count = adjoints.count;
         let step = &self.steps[index];
         let (g, v1, v2, i1) = step.weights;
-        let changes = step.saltations.len();
         let Adjoints {
             x,
             earlier,
@@ -1057,10 +1139,14 @@ impl Recurrence {
             ..
         } = adjoints;
         let dot = |a: &[Value], b: &[Value]| -> Value { a.iter().zip(b).map(|(a, b)| a * b).sum() };
-        // `δτ` of this step's changes.
-        let mut delay = std::mem::take(delays);
-        delay.resize(changes * count, 0.0);
-        // `δQ̇_{k+1} = g/h·C_{k+1}·δx_{k+1} − rhs + Σ end_rate_s·δτ_s`.
+        // `δQ̇_{k+1} = g/h·C_{k+1}·δx_{k+1} − rhs + Σ end_rate_p·δτ_p`.
+        for (back, moved) in self.movers(index) {
+            if !moved.end_rate.is_empty() {
+                for (delay, rate) in delays[back].iter_mut().zip(rate.chunks_exact(n)) {
+                    *delay += dot(&moved.end_rate, rate);
+                }
+            }
+        }
         let total = &mut work.total;
         total.clone_from(x);
         for j in 0..count {
@@ -1071,11 +1157,6 @@ impl Recurrence {
             multiply_transposed(&self.positions, &step.c, &rate[range.clone()], product);
             for (value, added) in total[range.clone()].iter_mut().zip(product.iter()) {
                 *value += g * added;
-            }
-            for (s, saltation) in step.saltations.iter().enumerate() {
-                if !saltation.end_rate.is_empty() {
-                    delay[s * count + j] += dot(&saltation.end_rate, &rate[range.clone()]);
-                }
             }
         }
         let rhs = &mut work.rhs;
@@ -1102,7 +1183,12 @@ impl Recurrence {
         for (b, f) in rhs.iter_mut().zip(forcing.iter()) {
             *b += f;
         }
-        // `rhs = v₁·q + v₂·δQ_{k−1} + i₁·r + Σ rhs_s·δτ_s + Σ next_rhs_p·δτ_p`.
+        // `rhs = v₁·q + v₂·δQ_{k−1} + i₁·r + Σ rhs_p·δτ_p`.
+        for (back, moved) in self.movers(index) {
+            for (delay, rhs) in delays[back].iter_mut().zip(rhs.chunks_exact(n)) {
+                *delay += dot(&moved.rhs, rhs);
+            }
+        }
         for (q, b) in charge.iter_mut().zip(rhs.iter()) {
             *q += v1 * b;
         }
@@ -1110,43 +1196,27 @@ impl Recurrence {
         earlier.extend(rhs.iter().map(|b| v2 * b));
         rate.clear();
         rate.extend(rhs.iter().map(|b| i1 * b));
-        let previous = index
-            .checked_sub(1)
-            .map_or(&[][..], |p| &self.steps[p].saltations[..]);
-        delays.clear();
-        delays.resize(previous.len() * count, 0.0);
-        for j in 0..count {
-            let range = j * n..(j + 1) * n;
-            for (s, saltation) in step.saltations.iter().enumerate() {
-                delay[s * count + j] += dot(&saltation.rhs, &rhs[range.clone()]);
-            }
-            for (p, saltation) in previous.iter().enumerate() {
-                if !saltation.next_rhs.is_empty() {
-                    delays[p * count + j] = dot(&saltation.next_rhs, &rhs[range.clone()]);
-                }
-            }
-            // `r = δQ̇_k + Σ history_s·δτ_s` and
-            // `q = C_k·δx_k + Σ charge_s·δτ_s`.
-            for (s, saltation) in step.saltations.iter().enumerate() {
-                delay[s * count + j] += dot(&saltation.history, &rate[range.clone()])
-                    + dot(&saltation.charge, &charge[range.clone()]);
-            }
-        }
         x.clear();
         x.resize(n * count, 0.0);
         let charges = self.charges(index);
         for (charge, x) in charge.chunks_exact(n).zip(x.chunks_exact_mut(n)) {
             multiply_transposed(&self.positions, charges, charge, x);
         }
-        // `δτ_s = ℓ_s·δx_k`.
-        for (s, saltation) in step.saltations.iter().enumerate() {
-            for j in 0..count {
-                let delay = delay[s * count + j];
+        if let Some(saltation) = &step.saltation {
+            for (j, &delay) in delays[0].iter().enumerate() {
+                let range = j * n..(j + 1) * n;
+                // `r = δQ̇_k + history·δτ` and `q = C_k·δx_k + charge·δτ`.
+                let delay = delay
+                    + dot(&saltation.history, &rate[range.clone()])
+                    + dot(&saltation.charge, &charge[range.clone()]);
+                // `δτ = ℓ·δx_k`.
                 for &(row, weight) in &saltation.gradient {
                     x[j * n + row] -= weight / saltation.rate * delay;
                 }
             }
         }
+        delays[0].fill(0.0);
+        delays.rotate_left(1);
         Ok(())
     }
 }

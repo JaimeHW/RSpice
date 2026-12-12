@@ -550,10 +550,7 @@ impl ForcedPeriod {
         functional: &mut Functional,
     ) {
         if crossing.jump {
-            let changes = functional.delays[crossing.step].len();
-            for delay in &mut functional.delays[crossing.step] {
-                *delay += scale / changes as Value;
-            }
+            functional.delays[crossing.step] += scale;
         } else {
             let weight = -scale / crossing.slew;
             for (point, share) in [

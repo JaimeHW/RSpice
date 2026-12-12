@@ -1334,6 +1334,22 @@ fn buck(load: Value) -> String {
     )
 }
 
+/// The buck into 2 Ω with a second switch in the diode's place, which closes
+/// on the control that opens the first.
+fn synchronous_buck() -> String {
+    buck(2.0)
+        .replace("D1 0 sw dfw", "S2 sw 0 ramp vc swm")
+        .replace("Vh=1m", "Vh=0")
+        .replace("Rsn sw z 100\nCsn z 0 1n\n", "")
+}
+
+/// [`CLOSED_LOOP_BUCK`] with that second switch, and no snubber.
+fn closed_loop_synchronous_buck() -> String {
+    CLOSED_LOOP_BUCK
+        .replace("D1 0 sw dfw", "S2 sw 0 ramp comp swm")
+        .replace("Rsn sw z 100\nCsn z 0 1n\n", "")
+}
+
 fn boost(load: Value) -> String {
     pwm_converter(
         5.0,
@@ -1739,10 +1755,7 @@ fn event_pac_counts_one_edge_of_a_synchronous_buck_once() {
             "Einv gl 0 ramp vc 5\nS2 sw 0 gl 0 swm",
         ),
     ] {
-        let deck = buck(2.0)
-            .replace("D1 0 sw dfw", low_side)
-            .replace("Vh=1m", "Vh=0")
-            .replace("Rsn sw z 100\nCsn z 0 1n\n", "");
+        let deck = synchronous_buck().replace("S2 sw 0 ramp vc swm", low_side);
         let netlist = Netlist::parse(&deck).expect("the buck parses");
         let point = converter_orbit(&engine, &netlist, 100.0e-6);
         let control = converter_pac(&engine, &netlist, &point, "Vc");
@@ -1750,17 +1763,13 @@ fn event_pac_counts_one_edge_of_a_synchronous_buck_once() {
     }
 }
 
-/// The loop gain around the same edge: [`CLOSED_LOOP_BUCK`] with a second
-/// switch in the diode's place, without its snubber. QSPICE, measured as
+/// The loop gain around the same edge. QSPICE, measured as
 /// [`CLOSED_LOOP_GAIN`], gives -0.482 dB / -94.20° at 1 kHz and -21.997 dB /
 /// 131.81° at 10 kHz; one move for each switch gave 5.589 dB at 1 kHz.
 #[test]
 fn event_stb_counts_one_edge_of_a_synchronous_buck_once() {
-    let deck = CLOSED_LOOP_BUCK
-        .replace("D1 0 sw dfw", "S2 sw 0 ramp comp swm")
-        .replace("Rsn sw z 100\nCsn z 0 1n\n", "");
     let engine = Engine::new(SimulationConfig::default());
-    let netlist = Netlist::parse(&deck).expect("the closed loop parses");
+    let netlist = Netlist::parse(&closed_loop_synchronous_buck()).expect("the closed loop parses");
     let point = converter_orbit(&engine, &netlist, 300.0e-6);
     let mut config = crate::analysis::stb::StbConfig::new()
         .with_sweep(1.0e3, 10.0e3, 1)
@@ -1783,6 +1792,31 @@ fn event_stb_counts_one_edge_of_a_synchronous_buck_once() {
             off_gain.abs() <= 0.1 && off_phase.abs() <= 0.4,
             "loop gain at {frequency} Hz: {off_gain:+.4} dB, {off_phase:+.3}° from QSPICE"
         );
+    }
+}
+
+/// The recurrence carries an edge two switches share through every step it
+/// moves: around the closed loop, whose switching instant follows the error
+/// amplifier's output, it meets the map's central differences, with Gear's
+/// second-order formula too, which holds the ratio of each step to the one
+/// before it. The differences' own error falls with their step until roundoff
+/// takes over: Gear's misses are 4.56e-6, 1.01e-7, 1.39e-8 and 8.37e-8 at
+/// 3e-4, 1e-4, 3e-5 and 1e-5.
+#[test]
+fn the_recurrence_carries_an_edge_two_switches_share() {
+    let config = PssConfig::new(100.0e3).with_tstab(300.0e-6);
+    for method in ["trap", "gear"] {
+        let deck = closed_loop_synchronous_buck()
+            .replace(".end\n", &format!(".options method={method}\n.end\n"));
+        let monodromies = monodromies(&deck, &config, Some(3.0e-5));
+        let central = monodromies.central.as_ref().expect("central differences");
+        let (worst, (row, col)) = worst_relative(&monodromies.exact, central);
+        eprintln!(
+            "closed-loop synchronous buck, {method}: worst |recurrence - central| = {worst:.2e} \
+             of the largest entry at ({}, {})",
+            monodromies.names[row], monodromies.names[col]
+        );
+        assert!(worst <= 2.0e-7, "{method}: worst relative miss {worst:e}");
     }
 }
 
@@ -2069,7 +2103,7 @@ rl out 0 1k
             .expect("the recurrence runs")
             .expect("the recurrence is exact here");
         let into: Vec<Value> = (1..linearized.recurrence.len())
-            .filter(|&step| linearized.recurrence.changes(step) > 0)
+            .filter(|&step| linearized.recurrence.change(step).is_some())
             .map(|step| linearized.times[step] - linearized.times[step - 1])
             .collect();
         let got = read(&crowded);
@@ -2112,7 +2146,9 @@ c2 x 0 300p
         .expect("the recurrence is exact here");
     let recurrence = &linearized.recurrence;
     let (n, steps) = (recurrence.dimension(), recurrence.len());
-    let changes: usize = (0..steps).map(|index| recurrence.changes(index)).sum();
+    let changes = (0..steps)
+        .filter(|&index| recurrence.change(index).is_some())
+        .count();
     assert_eq!(changes, 2, "the sampler's switch closes and opens");
     let mut seed: u64 = 0x9e37_79b9_7f4a_7c15;
     let mut draw = || {
@@ -2134,7 +2170,10 @@ c2 x 0 300p
         recurrence
             .advance(index, &mut variations, Some(forcing), &mut work)
             .expect("a forward step");
-        moved = variations.delays.iter().fold(moved, |m, d| m.max(d.abs()));
+        moved = variations
+            .delays()
+            .iter()
+            .fold(moved, |m, d| m.max(d.abs()));
     }
     assert!(moved > 0.0, "the changes move with the start");
     let mut adjoints = recurrence.end_adjoints(functional.clone(), count);
@@ -2456,6 +2495,12 @@ fn every_noise_sources_transfer_through_a_converter_is_pacs() {
         ("buck CCM", buck(2.0), 100.0e-6, &["Vc"][..]),
         ("boost CCM", boost(12.0), 100.0e-6, &["Vc"][..]),
         ("boost DCM", boost(120.0), 100.0e-6, &["Vc"][..]),
+        (
+            "synchronous buck",
+            synchronous_buck(),
+            100.0e-6,
+            &["Vc"][..],
+        ),
         (
             "closed-loop buck",
             CLOSED_LOOP_BUCK.to_owned(),

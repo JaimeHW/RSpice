@@ -22,12 +22,11 @@
 //!   that leaves a landing is one, so the waveform's jump stays at the
 //!   instant, and the laws the steps solve, an inductor's volt-seconds and a
 //!   capacitor's charge, hold between the sidebands too. A signal that
-//!   jumps at a switch change `e` (the switch node, a branch current, an
-//!   output across a capacitor's series resistance) moves with the instant:
-//!   the read takes the derivative of that integral with respect to
-//!   the landing's time and the restart's end, which follows it by `s·δτ`,
-//!   and that tends to `−(1/T)·J_e·e^{−jΩ_m τ_e}·δτ_e`,
-//!   `J_e = x(τ_e+) − x(τ_e−)`, for every `s`.
+//!   jumps at a change `e` (the switch node, a branch current, an output
+//!   across a capacitor's series resistance) moves with the instant: the read
+//!   takes the derivative of that integral with respect to the landing's time
+//!   and the ends of the steps that follow it, and that tends to
+//!   `−(1/T)·J_e·e^{−jΩ_m τ_e}·δτ_e`, `J_e = x(τ_e+) − x(τ_e−)`.
 //!
 //! **Calling it.** [`ForcedPeriod::read`] takes any excitation vector, so one
 //! period serves several inputs: a periodic loop gain's two forced solves at
@@ -35,7 +34,7 @@
 //!
 //! **The transpose.** [`ForcedPeriod::transpose`] runs the same arithmetic
 //! backwards for a block of linear functionals of the periodic response,
-//! each given by its weights on every point's `δx` and every switch change's
+//! each given by its weights on every point's `δx` and every change's
 //! `δτ` ([`Functional`]; [`ForcedPeriod::sideband`] is the read's own): from
 //! the period's end, [`super::variational::Recurrence::retreat`] step by
 //! step with each point's and each change's weight injected where the
@@ -88,11 +87,11 @@ type StepVisit<'a> = dyn FnMut(usize, &[Complex64], &[Complex64]) + 'a;
 
 /// A linear functional of the periodic response: its weights on `δx` at
 /// every accepted point, as `(unknown, weight)` pairs, and on the `δτ` of
-/// every switch change, step by step in the recurrence's order of changes.
+/// the change each step starts with, zero for a step that starts with none.
 #[derive(Clone, Debug, Default)]
 pub(super) struct Functional {
     pub(super) points: Vec<Vec<(usize, Complex64)>>,
-    pub(super) delays: Vec<Vec<Complex64>>,
+    pub(super) delays: Vec<Complex64>,
 }
 
 impl Functional {
@@ -100,9 +99,7 @@ impl Functional {
     pub(super) fn empty(period: &ForcedPeriod) -> Self {
         Self {
             points: vec![Vec::new(); period.phases.len()],
-            delays: (0..period.recurrence.len())
-                .map(|index| vec![Complex64::new(0.0, 0.0); period.recurrence.changes(index)])
-                .collect(),
+            delays: vec![Complex64::new(0.0, 0.0); period.recurrence.len()],
         }
     }
 
@@ -313,7 +310,6 @@ impl ForcedPeriod {
                 return Err(SimulationError::Aborted);
             }
             let omegas: Vec<Value> = block.iter().map(|reading| reading.omega).collect();
-            let count = 2 * omegas.len();
             let start = self.periodic_starts(excitation, &omegas)?;
             let mut sums: Vec<Vec<Vec<Complex64>>> = block
                 .iter()
@@ -330,7 +326,6 @@ impl ForcedPeriod {
             };
             let entries: Vec<Vec<usize>> = block.iter().map(entries_of).collect();
             self.sweep(excitation, &omegas, &start, |index, before, after| {
-                let changes = self.recurrence.changes(index);
                 for (input, ((reading, sums), entries)) in
                     block.iter().zip(&mut sums).zip(&entries).enumerate()
                 {
@@ -343,18 +338,16 @@ impl ForcedPeriod {
                         for (entry, &row) in sum.iter_mut().zip(entries) {
                             *entry += column(before, row) * a + column(after.x.as_slice(), row) * b;
                         }
-                        for change in 0..changes {
-                            let delay = Complex64::new(
-                                after.delays[change * count + 2 * input],
-                                after.delays[change * count + 2 * input + 1],
-                            );
-                            if delay == Complex64::new(0.0, 0.0) {
-                                continue;
-                            }
-                            let moved = self.edge(index, change, frequency, entries, last);
-                            for (entry, value) in sum.iter_mut().zip(moved) {
-                                *entry += value * delay;
-                            }
+                        let Some(&[re, im]) = after.delays().chunks_exact(2).nth(input) else {
+                            continue;
+                        };
+                        let delay = Complex64::new(re, im);
+                        if delay == Complex64::new(0.0, 0.0) {
+                            continue;
+                        }
+                        let moved = self.edge(index, frequency, entries, last);
+                        for (entry, value) in sum.iter_mut().zip(moved) {
+                            *entry += value * delay;
                         }
                     }
                 }
@@ -420,9 +413,9 @@ impl ForcedPeriod {
         self.recurrence.carried_rate(index)
     }
 
-    /// Whether step `index` leaves a switch's landing.
+    /// Whether step `index` leaves a landing.
     pub(super) fn leaves_landing(&self, index: usize) -> bool {
-        self.recurrence.changes(index) != 0
+        self.recurrence.change(index).is_some()
     }
 
     /// The read's sideband at `frequency` (`Ω_m = ω + mω₀`) of `output` less
@@ -437,10 +430,10 @@ impl ForcedPeriod {
             let (start, end) = self.weights(index, frequency);
             functional.add_point(index, output, start / self.period);
             functional.add_point(index + 1, output, end / self.period);
-            for change in 0..self.recurrence.changes(index) {
-                let moved = self.edge(index, change, frequency, &entries, last);
+            if self.leaves_landing(index) {
+                let moved = self.edge(index, frequency, &entries, last);
                 let referred = moved.get(1).copied().unwrap_or(Complex64::new(0.0, 0.0));
-                functional.delays[index][change] = (moved[0] - referred) / self.period;
+                functional.delays[index] = (moved[0] - referred) / self.period;
             }
         }
         functional
@@ -473,10 +466,8 @@ impl ForcedPeriod {
         };
         let inject_delays = |index: usize, delays: &mut [Value]| {
             for (p, functional) in functionals.iter().enumerate() {
-                for (change, weight) in functional.delays[index].iter().enumerate() {
-                    delays[change * count + 2 * p] += weight.re;
-                    delays[change * count + 2 * p + 1] += weight.im;
-                }
+                delays[2 * p] += functional.delays[index].re;
+                delays[2 * p + 1] += functional.delays[index].im;
             }
         };
         let mut work = Work::default();
@@ -488,7 +479,7 @@ impl ForcedPeriod {
             let mut adjoints = self.recurrence.end_adjoints(end, count);
             inject_points(steps, &mut adjoints.x);
             if let Some(index) = steps.checked_sub(1) {
-                inject_delays(index, &mut adjoints.delays);
+                inject_delays(index, adjoints.delays_mut());
             }
             for index in (0..steps).rev() {
                 let rate = complex_columns(adjoints.rate(), n, inputs);
@@ -497,7 +488,7 @@ impl ForcedPeriod {
                 visit(index, &complex_columns(&forcing, n, inputs), &rate);
                 inject_points(index, &mut adjoints.x);
                 if let Some(previous) = index.checked_sub(1) {
-                    inject_delays(previous, &mut adjoints.delays);
+                    inject_delays(previous, adjoints.delays_mut());
                 }
             }
             let gradient = self.recurrence.start_gradient(&adjoints);
@@ -534,13 +525,13 @@ impl ForcedPeriod {
         }
     }
 
-    /// The read's derivative with respect to the instant of switch change
-    /// `change` at step `index`'s start, at frequency `frequency`, on
-    /// `entries`. The landing `L` is the step's start, and the restart's end
-    /// `L + 1` follows the instant by `s`. With `a_j` point `j`'s weight in
-    /// the integral `S`, it is `∂S/∂t_L + s·∂S/∂t_{L+1}`, each with its
-    /// samples held, and `a_L·w`, the landing's sample moving with its
-    /// instant. A step's end at `t` adds `x·e^{−jΩt}` of the value it carries
+    /// The read's derivative with respect to the instant of the change at
+    /// step `index`'s start, at frequency `frequency`, on `entries`. The
+    /// landing `L` is the step's start, and the ends `L + i` of the steps
+    /// that leave it follow the instant by `s_i`. With `a_j` point `j`'s
+    /// weight in the integral `S`, it is `∂S/∂t_L + Σ s_i·∂S/∂t_{L+i}`, each
+    /// with its samples held, and `a_L·w`, the landing's sample moving with
+    /// its instant. A step's end at `t` adds `x·e^{−jΩt}` of the value it carries
     /// there, its start takes it away, and the line between two samples held
     /// tilts by `−(x₁ − x₀)/h` times the weight of the end that moves. A
     /// signal on a line through the change adds nothing but what its own
@@ -549,12 +540,17 @@ impl ForcedPeriod {
     fn edge(
         &self,
         index: usize,
-        change: usize,
         frequency: Value,
         entries: &[usize],
         last: usize,
     ) -> Vec<Complex64> {
-        let (slope, follows) = self.recurrence.change(index, change);
+        let Some((slope, follows)) = self.recurrence.change(index) else {
+            return vec![Complex64::new(0.0, 0.0); entries.len()];
+        };
+        let ends: Vec<(usize, Value)> = (index + 1..)
+            .zip(follows)
+            .filter(|(_, follows)| *follows != 0.0)
+            .collect();
         let t = |point: usize| self.phases[point];
         let rotation = |point: usize| Complex64::from_polar(1.0, -frequency * t(point));
         // `∂S/∂t_j` with the samples held, and `a_j`.
@@ -586,8 +582,10 @@ impl ForcedPeriod {
             .iter()
             .map(|&row| {
                 let (landing, weight) = time_rate(index, row);
-                let (restart, _) = time_rate(index + 1, row);
-                landing + weight * slope[row] + restart * follows
+                let moved = landing + weight * slope[row];
+                ends.iter().fold(moved, |moved, &(point, follows)| {
+                    moved + time_rate(point, row).0 * follows
+                })
             })
             .collect()
     }

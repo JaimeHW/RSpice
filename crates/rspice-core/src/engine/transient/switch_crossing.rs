@@ -22,13 +22,13 @@
 //! map.
 //!
 //! The order-one step keeps its length as the crossing moves. Its error grows
-//! with its length, and one that ran on to the mesh's target, shorter as the
-//! crossing came later, carried that change into the period map's
-//! derivative, at nodes the switch never touches: 0.4% of an RC's decay on
-//! its own control. Where a tenth of the step does not fit twice before the
-//! target, the order-one step takes half of what is left, so its end moves
-//! with the crossing by half and the map stays continuous; where even that
-//! half would be a hundredth of the step, it takes all of it.
+//! with the square of its length, and one that ran on to the mesh's target,
+//! shorter as the crossing came later, carried that change into the period
+//! map's derivative, at nodes the switch never touches: 0.4% of an RC's
+//! decay on its own control. Where the tenth of the step does not leave room
+//! for a step after it before the target, it is halved until it does, and
+//! keeps that length; only where a thousandth does not fit either does the
+//! order-one step run on to the target.
 //!
 //! A cut once accepted every candidate that fell short of the crossing, each
 //! closer than the last: steps a solver floor long, whose trapezoid turned
@@ -47,6 +47,10 @@ const SEARCH_ENDS: usize = 64;
 /// across the crossing, as ngspice's `dctran.c` takes the first step after a
 /// breakpoint at a tenth of the step it saved.
 const RESTART_FRACTION: Value = 0.1;
+
+/// The shortest a step that leaves a landing is cut, as a share of the step
+/// the landing was found in.
+const SHORTEST_RESTART: Value = 1.0e-3;
 
 /// The `index`th ideal switch's control, voltage switches first, in circuit
 /// order: at a candidate as the crossing reads it, else as the solution
@@ -130,9 +134,9 @@ struct Landing {
     /// The switch whose crossing the landing is, which the others that
     /// change there follow.
     dated_by: Option<usize>,
-    /// The end of the order-one step from it, when that step is cut short
-    /// of its target, and how far that end moves when the landing does.
-    restart: Option<(Value, Value)>,
+    /// The interval the order-one step that leaves it takes, when that step
+    /// is cut short of its target.
+    restart: Option<Value>,
     /// The integration order the step after that one resumes.
     order: Option<u8>,
 }
@@ -216,35 +220,35 @@ impl SwitchCrossings {
     }
 
     /// The end of the order-one step from a landing at `t` toward `target`:
-    /// a tenth of the step from the landing step's start to `target`, or half
-    /// of what is left when that tenth does not fit twice, or `target` itself
-    /// when that half would be shorter than a hundredth of the step, rather
-    /// than leave a sliver of a trapezoid whose derivative history would be
-    /// roundoff.
+    /// a tenth of the step from the landing step's start to `target`, halved
+    /// until it and a step as long after it fit before `target`, down to a
+    /// thousandth: a sliver shorter than that would leave the next step a
+    /// derivative history made of roundoff. `None` when none of those fits
+    /// and the step runs on to `target`.
     pub(super) fn restart_target(&mut self, t: Value, target: Value) -> Option<Value> {
         let landing = self.landing.as_mut().filter(|landing| landing.time == t)?;
-        let (restart, remainder) = (RESTART_FRACTION * (target - landing.start), target - t);
-        landing.restart = if remainder >= 2.0 * restart {
-            Some((t + restart, 1.0))
-        } else if remainder >= 2.0 * RESTART_FRACTION * restart {
-            Some((t + 0.5 * remainder, 0.5))
-        } else {
-            None
-        };
-        landing.restart.map(|(end, _)| end)
+        let span = target - landing.start;
+        let room = 0.5 * (target - t);
+        let mut interval = RESTART_FRACTION * span;
+        while interval > room && interval >= SHORTEST_RESTART * span {
+            interval *= 0.5;
+        }
+        landing.restart = (interval >= SHORTEST_RESTART * span).then_some(interval);
+        landing.restart.map(|interval| t + interval)
     }
 
-    /// How far the end of the step from `from` to `to` moves when its start
-    /// does: an order-one step cut short from a landing ends a fixed interval
-    /// after it, or halfway to its target, and moves with it fully or by
-    /// half. Every other end is where the mesh put it.
+    /// How far the end of the step from `from` to `to` moves with the landing
+    /// before it: the order-one step from a landing, cut short of its target,
+    /// ends a fixed interval after it. Every other end is where the mesh put
+    /// it.
     pub(super) fn follows(&self, from: Value, to: Value) -> Value {
-        self.landing
+        let follows = self
+            .landing
             .as_ref()
             .filter(|landing| landing.time == from)
             .and_then(|landing| landing.restart)
-            .filter(|(end, _)| *end == to)
-            .map_or(0.0, |(_, follows)| follows)
+            .is_some_and(|interval| from + interval == to);
+        if follows { 1.0 } else { 0.0 }
     }
 
     /// Advance the search with the candidate `candidate` of the step from

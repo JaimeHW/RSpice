@@ -158,6 +158,16 @@ impl CompanionCoefficients {
         }
     }
 
+    /// `(a0', a2')`, the rates at which [`Self::gear2_variable_step`]'s
+    /// coefficients of the newest charge step and of the one before it move
+    /// with `r`: `a0' = 1/(1 + r)^2` and `a2' = -r(2 + r)/(1 + r)^2`.
+    #[inline]
+    #[doc(hidden)]
+    pub fn gear2_ratio_rates(ratio: Value) -> (Value, Value) {
+        let square = (1.0 + ratio) * (1.0 + ratio);
+        (1.0 / square, -ratio * (2.0 + ratio) / square)
+    }
+
     /// Get coefficients for the specified integration method
     #[inline]
     #[doc(hidden)]
