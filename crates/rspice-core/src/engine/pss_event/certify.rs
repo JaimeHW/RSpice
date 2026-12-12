@@ -15,8 +15,9 @@
 //!   ([`MeshConvergence`]): the observed order and the error it extrapolates
 //!   to the finer mesh decide, not a count.
 //! - **Linearization**: `Φ` predicts the map's central differences along
-//!   three seeded directions to 1e-4, once the differences' own second-order
-//!   error is extrapolated away.
+//!   three seeded directions to the run's relative tolerance, for one of a
+//!   few steps at least: over the longer ones they read the map's curvature
+//!   and the mesh's error too.
 //! - **Event margins**: no two state-dependent events of different sources
 //!   lie within the guard of each other, and no crossing grazes: neither a
 //!   crossing whose expression moves less than its tolerance across the
@@ -35,8 +36,11 @@ use crate::analysis::pss::RefinementTolerance;
 use crate::engine::transient::state_capture::CapturedTransientState;
 use crate::engine::{Engine, SimulationError};
 
-/// How far the linearization may miss the map along a seeded direction.
-const DIRECTION_AGREEMENT: Value = 1.0e-4;
+/// How closely the linearization can be told to meet the map along a seeded
+/// direction, however tight the run's tolerance.
+const DIRECTION_RESOLUTION: Value = 1.0e-4;
+/// The steps it is compared at, in turn, as shares of [`FD_STEP`].
+const DIRECTION_STEPS: [Value; 4] = [1.0, 0.25, 0.025, 0.0025];
 /// The relative tolerance of a `cross` expression, against the largest value
 /// the expression takes over the orbit.
 const EXPRESSION_TOLERANCE: Value = 1.0e-6;
@@ -389,13 +393,23 @@ impl Orbit<'_> {
     /// Check `Φ` against the map along three seeded directions; return the
     /// worst relative miss.
     ///
-    /// Each direction's derivative is the map's central difference, whose
-    /// error is second order in its step. Where it misses `Φ` by more than
-    /// [`DIRECTION_AGREEMENT`], a quarter of the step tells whose error the
-    /// miss is: the difference's falls sixteenfold, and Richardson's
-    /// extrapolation `(16·D(ε/4) − D(ε))/15` removes it. A miss the
-    /// extrapolation leaves is `Φ`'s own, and refuses the orbit at the
-    /// coordinate it is largest at.
+    /// Each direction's derivative is the map's central difference, which has
+    /// two errors of its own. Both fall with its step, where a miss of `Φ`
+    /// stays, so the miss is the least over [`DIRECTION_STEPS`], and the
+    /// orbit is refused only where that is more than the run's relative
+    /// tolerance, at the coordinate it is largest at:
+    ///
+    /// - The map's curvature, second order in the step: Richardson's
+    ///   extrapolation from each step and the one before it removes it.
+    /// - The mesh's. A change that the trials move past points of the mesh
+    ///   divides the steps beside it anew each time, and their errors with
+    ///   them, so a difference over several points reads how the error
+    ///   differs from one to the next. Within one interval there is none.
+    ///
+    /// The relative tolerance is what the orbit's states are certified
+    /// within, and `Φ`, which takes the mesh's error in with them, is no
+    /// better known: the largest multiplier of a ringing closed-loop buck
+    /// moves by 5e-4 of itself between one certified mesh and the next.
     pub(super) fn certify_linearization(
         &self,
         image: &CapturedTransientState,
@@ -415,6 +429,7 @@ impl Orbit<'_> {
             seed ^= seed << 17;
             (seed >> 11) as Value / (1u64 << 53) as Value * 2.0 - 1.0
         };
+        let agreement = DIRECTION_RESOLUTION.max(self.mesh_tolerance.0);
         let mut worst: Value = 0.0;
         for _ in 0..3 {
             let direction: Vec<Value> = (0..n)
@@ -432,21 +447,37 @@ impl Orbit<'_> {
                 self.central_difference(image, z, &direction, mesh, &base.events, epsilon)?
                     .ok_or_else(|| Refusal::grazing_under_perturbation(None))
             };
-            let (epsilon, coarse) = difference(FD_STEP)?;
-            let (_, mut miss) = worst_miss(&coarse, &predicted, floor);
-            if miss > DIRECTION_AGREEMENT {
-                let (finer_epsilon, finer) = difference(0.25 * epsilon)?;
-                let ratio = (epsilon / finer_epsilon).powi(2);
-                let extrapolated: Vec<Value> = finer
-                    .iter()
-                    .zip(&coarse)
-                    .map(|(finer, coarse)| (ratio * finer - coarse) / (ratio - 1.0))
-                    .collect();
-                let (row, remaining) = worst_miss(&extrapolated, &predicted, floor);
-                if remaining > DIRECTION_AGREEMENT {
-                    return Err(Refusal::linearization(self.basis.name(row), remaining));
+            let mut previous: Option<(Value, Vec<Value>)> = None;
+            let mut least = (0, Value::INFINITY);
+            for share in DIRECTION_STEPS {
+                let (epsilon, derivative) = difference(share * FD_STEP)?;
+                let longer = previous.as_ref().filter(|(longer, _)| *longer > epsilon);
+                let extrapolated = longer.map(|(longer, coarse)| {
+                    let ratio = (longer / epsilon).powi(2);
+                    derivative
+                        .iter()
+                        .zip(coarse)
+                        .map(|(fine, coarse)| fine + (fine - coarse) / (ratio - 1.0))
+                        .collect()
+                });
+                for measured in extrapolated.iter().chain([&derivative]) {
+                    let found = worst_miss(measured, &predicted, floor);
+                    if found.1 < least.1 {
+                        least = found;
+                    }
                 }
-                miss = remaining;
+                log::debug!(
+                    "event PSS: the linearization misses by {} on differences of {epsilon}",
+                    least.1
+                );
+                if least.1 <= agreement {
+                    break;
+                }
+                previous = Some((epsilon, derivative));
+            }
+            let (row, miss) = least;
+            if miss > agreement {
+                return Err(Refusal::linearization(self.basis.name(row), miss));
             }
             worst = worst.max(miss);
         }

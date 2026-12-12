@@ -1568,9 +1568,8 @@ fn event_shooting_meets_qspice_on_a_discontinuous_buck_whose_ramp_is_delayed() {
 }
 
 /// The boost into 120 Ω under tight tolerances. Its orbit's deviation from
-/// each bisection falls fourfold (142, 35.7, 8.9 and 2.3 tolerances on the
-/// switch node), a mesh converging at second order that a count of three
-/// bisections refused.
+/// each bisection falls from 161 tolerances to 5.5 and 1.03, the first two on
+/// the snubber's capacitor and the last at the diode's turn-off.
 #[test]
 fn event_shooting_meets_qspice_on_a_tight_tolerance_discontinuous_boost() {
     let deck = boost(120.0).replace(
@@ -1642,6 +1641,57 @@ fn a_buck_that_rings_meets_qspice() {
         (decibels - CONTROL.0).abs() <= 0.1 && (degrees - CONTROL.1).abs() <= 0.5,
         "{decibels:.3} dB, {degrees:.2} degrees against QSPICE's {CONTROL:?}"
     );
+}
+
+/// A 1 MHz buck in continuous conduction under a slow voltage loop, its
+/// diode's 300 pF at the switch node. The switch opens where the ramp meets
+/// the loop's own voltage, among time steps the edge after it makes
+/// picoseconds long, so a change of the start moves the opening past several
+/// of them. The check of the orbit's response took what that changes in the
+/// mesh's error for a response the search had missed, and refused this orbit
+/// at every number of points. V(comp), which sets the duty cycle, is what the
+/// loop does not hold to its reference: QSPICE's mean over the last 10 us of
+/// 400 us is 0.44107, 0.44111 and 0.44109 V at 0.1, 0.05 and 0.025 ns.
+#[test]
+fn a_ringing_buck_under_its_own_loop_meets_qspice() {
+    const MEAN_COMP: Value = 0.44109;
+    let deck = "ringing buck under a voltage loop
+Vin in 0 12
+Vramp ramp 0 PULSE(0 1 0 0.999u 1n 0 1u)
+Vref ref 0 PWL(0 0 20u 2.5)
+Rf1 out fb 10k
+Rf2 fb 0 10k
+G1 0 comp ref fb 0.1m
+Ccomp comp 0 10n
+Ro comp 0 10Meg
+S1 in sw comp ramp swm
+D1 0 sw dfw
+L1 sw x 2.2u
+RL x out 20m
+C1 out y 2.2u
+RC y 0 20m
+Rload out 0 2
+.model swm SW(Ron=20m Roff=1Meg Vt=0 Vh=1m)
+.model dfw D(Is=1e-6 N=1.05 Rs=10m Cjo=300p)
+.end
+";
+    let netlist = Netlist::parse(deck).expect("the buck parses");
+    let config = PssConfig::new(1.0e6)
+        .with_tstab(30.0e-6)
+        .with_points_per_period(64);
+    let event = Engine::new(SimulationConfig::default())
+        .run_event_pss(&netlist, None, &config, None, &NoAbort)
+        .expect("the closed loop's orbit certifies");
+    let got = mean(&event.analysis.result, "comp");
+    let off = got / MEAN_COMP - 1.0;
+    eprintln!(
+        "closed-loop ringing buck: {} steps, mean V(comp) {got:.6} V, {:+.4}%, the response \
+         within {:.1e}",
+        event.analysis.result.time.len(),
+        100.0 * off,
+        event.certification.linearization_miss
+    );
+    assert!(off.abs() <= 5.0e-4, "{:+.4}% from QSPICE", 100.0 * off);
 }
 
 /// The points a deck asks for bound the longest step from above, whatever
