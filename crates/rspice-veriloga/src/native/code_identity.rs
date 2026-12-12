@@ -186,6 +186,15 @@ const SHIPPED_CENSUS_MODELS: usize = 60;
 /// `ekv3_rf` went from 283,234 bytes to 265,366 and `ekv_va` from 119,699 to
 /// 116,914. The corpus went from 104,409,988 bytes to 104,024,273.
 ///
+/// `f5726f54…` is the census of `83ff10f066`, read from nightly 48893641333.
+/// Nightly 48658173475 (`d68dd93a61`) still measured `177152c6…`. Seven
+/// modules moved, at `823dbe937b`, in which `$vt` reads its k/q from the
+/// instance instead of a literal compiled into the model: `angelov`,
+/// `angelov_gan`, `ekv_va`, the three VBIC 1.3 builds and `vbic_4T_et_cf`.
+/// They are exactly the modules whose source calls `$vt`. Each keeps its
+/// length and its helper calls, a load from the context standing where the
+/// load of the literal stood, so the corpus is still 104,024,273 bytes.
+///
 /// # How it is re-baselined
 ///
 /// Only with evidence that names the modules that moved and why. The census
@@ -482,7 +491,7 @@ const SHIPPED_CENSUS_MODELS: usize = 60;
 /// `hicumL2va` `flicker_Pwr`, `r3_cmc` `gc`) — and the other thirty-five were
 /// digest identical (measured 2026-09-03 on `1ba20f27c`, peers idle, 893 s).
 const SHIPPED_CENSUS_DIGEST: &str =
-    "177152c681e691de465fd6eac5c458370e3bfe7fe10c1958809958d2d2c31fb9";
+    "f5726f5481e4a8ebe70b3d60e6349bd1df0d55fbb0187367be88c468a17e7931";
 
 /// One shipped module's compiled machine-code digest.
 struct ModelImageDigest {
