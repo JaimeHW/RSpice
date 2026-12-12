@@ -5,24 +5,28 @@ use crate::workbench::design_system::WorkbenchIcon;
 use crate::workbench::framework::command_registry::ids;
 use crate::workbench::framework::workbench_host::WorkbenchHost;
 use crate::workbench::layout::LayoutSpec;
+use crate::workbench::models::commands::ModelsCommand;
 
-use super::{context_separator, toolbar_icon_command, toolbar_text_command};
+use super::toolbar_text_command;
 
-/// Save, and Verilog-A's compile. Adding model files is the parts bar's.
-const MODELS_TOOLBAR_COMMANDS: [(CommandKey, WorkbenchIcon, Option<&str>); 2] = [
-    (ids::SAVE, WorkbenchIcon::Save, None),
-    (ids::COMPILE_VERILOG_A, WorkbenchIcon::Netlist, None),
+/// Bring model files into the project, and start a model of its own. Saving
+/// the project is the first tool of every workspace's toolbar, and saving
+/// the model being edited its editor's.
+const MODELS_TOOLBAR_COMMANDS: [(CommandKey, WorkbenchIcon, &str); 2] = [
+    (
+        ids::ADD_MODEL_FILE,
+        WorkbenchIcon::Add,
+        "Add model file\u{2026}",
+    ),
+    (
+        ModelsCommand::ModelNew.key(),
+        WorkbenchIcon::NewFile,
+        "New model\u{2026}",
+    ),
 ];
 
 pub fn models_tools(ui: &mut egui::Ui, app: &mut impl WorkbenchHost, layout: LayoutSpec) {
-    for (index, (key, icon, label)) in MODELS_TOOLBAR_COMMANDS.into_iter().enumerate() {
-        if index == 1 {
-            context_separator(ui, layout);
-        }
-        if let Some(label) = label {
-            toolbar_text_command(ui, app, key, icon, label, layout);
-        } else {
-            toolbar_icon_command(ui, app, key, icon, layout);
-        }
+    for (key, icon, label) in MODELS_TOOLBAR_COMMANDS {
+        toolbar_text_command(ui, app, key, icon, label, layout);
     }
 }

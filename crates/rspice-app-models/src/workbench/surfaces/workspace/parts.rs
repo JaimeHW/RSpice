@@ -7,9 +7,7 @@ use std::sync::Arc;
 use egui::{Rect, Ui, UiBuilder, pos2, vec2};
 
 use crate::ui::tokens::Tokens;
-use crate::ui::widgets::{
-    ActionPlace, PageBar, PageBarFilter, bar_actions, bar_button, page_bar_kind,
-};
+use crate::ui::widgets::{PageBar, PageBarFilter, page_bar_kind};
 use crate::workbench::design_system::{WorkbenchIcon, empty_state_with_actions};
 use crate::workbench::framework::feature::Cx;
 use crate::workbench::layout::LayoutSpec;
@@ -22,12 +20,6 @@ use super::{ModelsWorkspace, detail};
 
 /// The parts table, and the filter in the bar over it.
 pub(crate) const TABLE_ID: &str = "workbench.models.parts";
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum BarAction {
-    Add,
-    New,
-}
 
 pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Arc<Catalog>) {
     let t = Tokens::get(ui.ctx());
@@ -60,10 +52,9 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Arc<Ca
     }
     // The page splits from its top: the parts' bar stands over the parts
     // alone, and the head of the part or file in hand beside it, one bar's
-    // height each, so the table's column heads face the first facts. The
-    // parts take enough of the page that their bar keeps its commands out of
-    // the More menu at a 1600-point window. In a small window the parts are
-    // too narrow for it, and it stands across the page.
+    // height each, so the table's column heads face the first facts. In a
+    // small window the parts are too narrow for their bar, and it stands
+    // across the page.
     let mut page = ui.available_rect_before_wrap();
     let split = (page.right() - LayoutSpec::part_in_hand_width(page.width())).round();
     let across = split - page.left() < LayoutSpec::PARTS_NARROW;
@@ -153,8 +144,8 @@ fn shown(workspace: &mut ModelsWorkspace, catalog: &Arc<Catalog>) -> Arc<PartsLi
     list
 }
 
-/// The page's bar: where the parts come from and how many, the filter, the
-/// type, then Add model files and New model.
+/// The page's bar: where the parts come from and how many, the filter and
+/// the type.
 fn bar(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog, count: usize) {
     let workspace = &mut cx.state.workspace;
     let title = match &workspace.scope {
@@ -172,7 +163,6 @@ fn bar(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog, count: us
     let filter =
         PageBarFilter::new(TABLE_ID, "Filter parts").hint("Filter by name or description\u{2026}");
     let mut class = workspace.class;
-    let mut asked = None;
     PageBar::new()
         .height(super::top_bar_height(ui))
         .title(title)
@@ -192,31 +182,12 @@ fn bar(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog, count: us
             {
                 class = DeviceClass::FILTER[picked];
             }
-            bar_actions(
-                ui,
-                "workbench.models.bar",
-                &[BarAction::Add, BarAction::New],
-                |ui, action, place: ActionPlace| {
-                    let label = match action {
-                        BarAction::Add => "Add model file\u{2026}",
-                        BarAction::New => "New model\u{2026}",
-                    };
-                    if bar_button(ui, place, label, None).clicked() {
-                        asked = Some(action);
-                    }
-                },
-            );
         });
     let workspace = &mut cx.state.workspace;
     workspace.filter = query;
     if class != workspace.class {
         workspace.class = class;
         workspace.table = Default::default();
-    }
-    match asked {
-        Some(BarAction::Add) => crate::workbench::models::ModelsFeature::add_model_files(cx),
-        Some(BarAction::New) => super::editor::ask_new(workspace),
-        None => {}
     }
 }
 

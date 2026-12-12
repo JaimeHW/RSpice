@@ -1190,7 +1190,6 @@ pub(in crate::workbench) fn feature_command_icon(key: CommandKey) -> Option<Work
     if let Some(command) = SourceCommand::from_key(key) {
         return match command {
             SourceCommand::ManageSourceDocument => Some(WorkbenchIcon::Folder),
-            // The Models toolbar's button; the Verilog-A view's wears Run.
             SourceCommand::CompileVerilogA => Some(WorkbenchIcon::Netlist),
             SourceCommand::CancelVerilogACompile => Some(WorkbenchIcon::Stop),
             SourceCommand::VerilogABuildSettings => Some(WorkbenchIcon::Sliders),
@@ -1202,6 +1201,8 @@ pub(in crate::workbench) fn feature_command_icon(key: CommandKey) -> Option<Work
     }
     if let Some(command) = ModelsCommand::from_key(key) {
         return match command {
+            ModelsCommand::AddModelFile => Some(WorkbenchIcon::Add),
+            ModelsCommand::ModelNew => Some(WorkbenchIcon::NewFile),
             ModelsCommand::ModelSaveRevision => Some(WorkbenchIcon::Save),
             _ => None,
         };

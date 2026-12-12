@@ -81,7 +81,7 @@ fn painted(replay: &mut Replay) -> String {
 }
 
 /// A session on the Models workspace with the kit and `design.ngspice`
-/// added through the sheet Add model files opens, both picked at once and
+/// added through the sheet Add model file opens, both picked at once and
 /// added with its Add button.
 fn kit_added() -> Replay {
     let folder = kit_folder();

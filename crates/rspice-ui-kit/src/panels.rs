@@ -153,6 +153,8 @@ pub enum WorkbenchIcon {
     Warning,
     Success,
     File,
+    /// A document with a plus in it: one started from nothing.
+    NewFile,
     Sliders,
     Target,
     Export,
@@ -764,7 +766,7 @@ impl WorkbenchIcon {
                 line(&[(12.0, 8.0), (12.0, 14.0)]);
                 painter.circle_filled(p(12.0, 17.0), 1.0 * scale, color);
             }
-            Self::File => {
+            Self::File | Self::NewFile => {
                 closed(&[
                     (6.0, 3.0),
                     (15.0, 3.0),
@@ -773,6 +775,10 @@ impl WorkbenchIcon {
                     (6.0, 21.0),
                 ]);
                 line(&[(15.0, 3.0), (15.0, 8.0), (20.0, 8.0)]);
+                if matches!(self, Self::NewFile) {
+                    line(&[(13.0, 11.0), (13.0, 18.0)]);
+                    line(&[(9.5, 14.5), (16.5, 14.5)]);
+                }
             }
             Self::Target => {
                 painter.circle_stroke(p(12.0, 12.0), 8.0 * scale, stroke);
