@@ -58,14 +58,16 @@ fn undefined_detail(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, part: &PartRow)
             .clicked();
     });
     let defined = [Fact::new("Defined in", "No model file of the project")];
-    let pad = inset(ui);
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        super::users::facts(ui, cx, part, &[], &defined);
+    });
+    let pad = panel_inset(ui);
     ui.add_space(pad);
     ui.horizontal(|ui| {
         ui.add_space(pad);
         ui.vertical(|ui| {
             ui.set_width((ui.available_width() - pad).max(0.0));
-            super::users::facts(ui, cx, part, &[], &defined);
-            ui.add_space(pad);
             let (they, parts) = match part.used_by.as_slice() {
                 [user] => (format!("{} names", user.spoken()), "the part"),
                 users => (format!("{} parts name", users.len()), "the parts"),
@@ -100,22 +102,16 @@ fn undefined_detail(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, part: &PartRow)
     }
 }
 
-/// A block's inset from the pane's edges.
-fn inset(ui: &Ui) -> f32 {
-    panel_inset(ui).max(12.0)
-}
-
-/// The head of the pane: a name, the line under it, and its commands, on a
-/// band of the panel's second tone ruled off from the facts under it.
+/// The head of the pane: a name, what it is, and its commands, on a band
+/// ruled off from the facts under it.
 fn head(ui: &mut Ui, name: &str, mono: bool, line: &str, commands: impl FnOnce(&mut Ui)) {
     let t = Tokens::get(ui.ctx());
-    let pad = inset(ui);
-    // One row tall, as the page's bars are, so the bar over the parts and
-    // the head beside it stand one height; its commands at the compact
-    // height those bars give their controls.
-    let height = rspice_ui_kit::widgets::compact_page_bar_height(ui);
+    let pad = panel_inset(ui);
+    // As tall as the bar over the parts, on the ground that bar stands on,
+    // and its commands at the compact height that bar gives its controls.
+    let height = super::top_bar_height(ui);
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
-    ui.painter().rect_filled(rect, 0.0, t.color.bg_panel_2);
+    ui.painter().rect_filled(rect, 0.0, t.color.bg_panel);
     ui.painter().hline(
         rect.x_range(),
         rect.bottom() - 0.5,
@@ -181,7 +177,6 @@ fn head(ui: &mut Ui, name: &str, mono: bool, line: &str, commands: impl FnOnce(&
     );
     text.set_clip_rect(words.intersect(ui.clip_rect()));
     text.add(egui::Label::new(job).truncate());
-    ui.add_space(4.0);
 }
 
 /// `path` as a reader writes it: a file inside the project's folder from
@@ -315,7 +310,6 @@ fn part_detail(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog, p
         ui.spacing_mut().item_spacing.y = 0.0;
         super::users::facts(ui, cx, part, &where_written, &facts);
     });
-    ui.add_space(10.0);
     let parameters = match &part.text {
         Some(text) => card::parameter_rows(
             &card::read_card(text, part.form == PartForm::Subcircuit),
@@ -355,8 +349,12 @@ fn part_detail(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog, p
     if let Some(tab) = asked.and_then(|tab| views.get(tab)) {
         cx.state.workspace.tab = *tab;
     }
-    let body = ui.available_rect_before_wrap();
-    ui.painter().rect_filled(body, 0.0, t.color.bg_app);
+    // The curves stand on the pane's own ground, their benches a second row
+    // of it under the tabs; the rows of a table and of a text on the body's.
+    if cx.state.workspace.tab != DetailTab::Curves {
+        let body = ui.available_rect_before_wrap();
+        ui.painter().rect_filled(body, 0.0, t.color.bg_app);
+    }
     match cx.state.workspace.tab {
         DetailTab::Curves if part.functional.is_some() && part.class != DeviceClass::OpAmp => {
             rspice_ui_kit::panels::empty_state(
@@ -686,7 +684,6 @@ fn file_detail(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog, s
         ui.spacing_mut().item_spacing.y = 0.0;
         fact_rows(ui, &facts);
     });
-    ui.add_space(10.0);
     if !source.sections.is_empty() {
         let meta = source.sections.len().to_string();
         section_header(ui, "Sections", Some(&meta));

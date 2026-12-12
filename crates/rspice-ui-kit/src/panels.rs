@@ -9,6 +9,7 @@ mod captioned;
 mod fact_links;
 mod form_rows;
 pub mod inspector;
+mod row_grid;
 mod section;
 
 pub(crate) use body::end_flush_band;
@@ -26,6 +27,7 @@ pub use form_rows::{
     inspector_title, property_row_actions, property_row_switch, property_row_switch_labelled,
     property_row_switch_noted, remember_fold, title_menu, title_menu_button,
 };
+pub use row_grid::{grid_row, row_grid};
 pub use section::{
     code_inspector_section, section_band_fill, section_header, section_header_action,
     section_header_explained, section_header_folding, section_header_words, subsection_header,

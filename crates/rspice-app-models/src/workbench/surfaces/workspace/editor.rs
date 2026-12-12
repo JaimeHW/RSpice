@@ -420,7 +420,7 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalo
     let mut back = false;
     let to_design = cx.state.workspace.back_to_design;
     PageBar::new()
-        .compact()
+        .height(super::top_bar_height(ui))
         .report(said, problem)
         .show(ui, |ui| {
             back = if to_design {
@@ -500,9 +500,8 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalo
     let split = (body.right() - curves_width).round();
     let left = Rect::from_min_max(body.min, pos2(split, body.bottom()));
     let right = Rect::from_min_max(pos2(split + 1.0, body.top()), body.max);
-    ui.painter().rect_filled(left, 0.0, t.color.bg_app);
+    ui.painter().rect_filled(body, 0.0, t.color.bg_app);
     if curves_width > 0.0 {
-        ui.painter().rect_filled(right, 0.0, t.color.bg_panel);
         ui.painter().vline(
             split + 0.5,
             body.y_range(),

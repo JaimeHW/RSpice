@@ -21,7 +21,8 @@ use crate::widgets::{PROBLEM_MARK_ADVANCE, PROBLEM_MARK_GAP, PROBLEM_MARK_SIDE, 
 
 /// Every strip of page tabs stands this tall under a fine pointer: a dock's
 /// pages, a side panel's, a result's views. One height, so the strips beside
-/// and below one another read as one kind of row and their rules meet.
+/// and below one another read as one kind of row and their rules meet. On a
+/// [`row_grid`](crate::panels::row_grid) it is one row of the grid.
 pub const TAB_STRIP_H: f32 = 31.0;
 /// The open tab's underline.
 const UNDERLINE: f32 = 2.0;
@@ -259,7 +260,10 @@ impl<'a> DockStrip<'a> {
     /// Lay the strip across the available width.
     pub fn show(self, ui: &mut Ui) -> DockStripResponse {
         let t = Tokens::get(ui.ctx());
-        let height = self.height.unwrap_or(TAB_STRIP_H);
+        let height = self
+            .height
+            .or_else(|| crate::panels::grid_row(ui))
+            .unwrap_or(TAB_STRIP_H);
         let (strip, strip_response) =
             ui.allocate_exact_size(vec2(ui.available_width().max(1.0), height), Sense::hover());
         let name = self.name;

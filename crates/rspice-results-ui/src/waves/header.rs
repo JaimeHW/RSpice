@@ -1380,15 +1380,16 @@ const HIDDEN_INK: f32 = 0.38;
 /// swatch or its name hides or shows it: the curve pressed, if one was. The
 /// row names the entries that fit whole, the kept ones first to be given
 /// room; where some do not, it ends in the control a run's row ends in,
-/// whose list names every curve.
+/// whose list names every curve. On a row grid it is one row of the grid.
 pub fn curve_legend_row(
     ui: &mut Ui,
     tag: Option<&str>,
     curves: &[LegendCurve<'_>],
 ) -> Option<usize> {
     let c = Tokens::get(ui.ctx()).color;
+    let height = rspice_ui_kit::panels::grid_row(ui).unwrap_or(WAVE_PANE_HEADER_HEIGHT);
     let (rect, _) = ui.allocate_exact_size(
-        egui::vec2(ui.available_width(), WAVE_PANE_HEADER_HEIGHT),
+        egui::vec2(ui.available_width(), height),
         egui::Sense::hover(),
     );
     ui.painter().rect_filled(rect, 0.0, c.bg_panel);

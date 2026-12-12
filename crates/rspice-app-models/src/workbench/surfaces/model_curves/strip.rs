@@ -264,9 +264,10 @@ pub(super) fn bias_strip(
     let layout = Layout::of(&measured, room);
 
     let control = crate::ui::widgets::compact_height(&t.metrics);
-    let row_h = rspice_ui_kit::widgets::compact_page_bar_height(ui) - 1.0;
+    // Each row as tall as a bar, the last one's last point the strip's rule.
+    let row_h = rspice_ui_kit::widgets::compact_page_bar_height(ui);
     let refusal_rows = usize::from(drafts.refused.is_some());
-    let height = (layout.rows + refusal_rows) as f32 * row_h + 1.0;
+    let height = (layout.rows + refusal_rows) as f32 * row_h;
     let (rect, strip) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
     strip.widget_info(|| {
         egui::WidgetInfo::labeled(egui::WidgetType::Other, ui.is_enabled(), "Bench biases")
@@ -290,7 +291,7 @@ pub(super) fn bias_strip(
     let mut committed = false;
     for (index, bias) in biases.iter().enumerate() {
         let spot = layout.spots[index];
-        let centre = rect.top() + row_h * (spot.row as f32 + 0.5);
+        let centre = rect.top() + row_h * spot.row as f32 + (row_h - 1.0) * 0.5;
         let baseline = centre + baseline_below_centre;
         let mut x = rect.left() + STRIP_INSET + spot.left;
         let say = |ui: &Ui, x: f32, text: &str| {

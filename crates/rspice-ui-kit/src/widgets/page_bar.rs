@@ -86,6 +86,8 @@ pub struct PageBar<'a> {
     shorter: Option<Vec<String>>,
     /// The bar stands one row tall, its controls at the compact height.
     compact: bool,
+    /// The height the page gives the bar in place of its own.
+    height: Option<f32>,
 }
 
 impl<'a> PageBar<'a> {
@@ -98,6 +100,7 @@ impl<'a> PageBar<'a> {
             report: None,
             shorter: None,
             compact: false,
+            height: None,
         }
     }
 
@@ -107,6 +110,16 @@ impl<'a> PageBar<'a> {
     #[must_use]
     pub fn compact(mut self) -> Self {
         self.compact = true;
+        self
+    }
+
+    /// Stand the bar `height` tall, its controls as a compact bar's are: for
+    /// a page's top bar, which ends on the line the dock headers beside it
+    /// end on.
+    #[must_use]
+    pub fn height(mut self, height: f32) -> Self {
+        self.compact = true;
+        self.height = Some(height);
         self
     }
 
@@ -194,7 +207,9 @@ impl<'a> PageBar<'a> {
             .intersect(ui.clip_rect())
             .width()
             .max(1.0);
-        let height = if self.compact {
+        let height = if let Some(height) = self.height {
+            height
+        } else if self.compact {
             compact_page_bar_height(ui)
         } else {
             page_bar_height(ui)
@@ -254,6 +269,7 @@ impl<'a> PageBar<'a> {
             report,
             shorter,
             compact: _,
+            height: _,
         } = self;
         if let Some(title) = title {
             row.label(

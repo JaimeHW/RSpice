@@ -140,7 +140,9 @@ pub(super) fn show_panes(ui: &mut Ui, shown: &Shown<'_>) {
     } else {
         0.0
     };
-    let height = ((room - ruler) / count as f32).floor();
+    // Whole rows, so that every pane's legend row lies on the page's grid.
+    let row = rspice_ui_kit::panels::grid_row(ui).unwrap_or(1.0);
+    let height = ((room - ruler) / count as f32 / row).floor() * row;
     for (index, pane) in set.panes.iter().enumerate() {
         let sheet = datasheet
             .iter()

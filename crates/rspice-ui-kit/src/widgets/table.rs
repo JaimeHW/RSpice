@@ -2096,7 +2096,11 @@ impl<'a> DataTable<'a> {
             row: row_h,
             band: band_h,
         } = if self.kind == Kind::Grid && self.standard {
-            LineHeights::standard(&t)
+            let standard = LineHeights::standard(&t);
+            LineHeights {
+                head: crate::panels::grid_row(ui).unwrap_or(standard.head),
+                ..standard
+            }
         } else if self.kind == Kind::Grid {
             LineHeights::grid(&t)
         } else {

@@ -340,10 +340,11 @@ fn paint(ui: &mut Ui, header: Header<'_>) -> Option<Response> {
     let wraps = header.action.is_none()
         && header.fold.is_none()
         && section_header_wraps(content_width, title_width, trailing, has_trailing);
-    let height = if wraps {
-        PANEL_SECTION_WRAPPED_H
-    } else {
-        PANEL_SECTION_H
+    let height = match (super::grid_row(ui), wraps) {
+        (Some(row), true) => 2.0 * row,
+        (Some(row), false) => row,
+        (None, true) => PANEL_SECTION_WRAPPED_H,
+        (None, false) => PANEL_SECTION_H,
     };
     let sense = if header.fold.is_some() {
         Sense::click()

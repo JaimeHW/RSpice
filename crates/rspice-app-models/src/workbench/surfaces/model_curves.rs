@@ -568,7 +568,8 @@ fn bench_band(
     let height = rspice_ui_kit::widgets::compact_page_bar_height(ui);
     let (band, _) =
         ui.allocate_exact_size(vec2(ui.available_width(), height), egui::Sense::hover());
-    ui.painter().rect_filled(band, 0.0, t.color.bg_panel_2);
+    // It stands on its pane's ground, as the pane's tab strip does, so the
+    // two read as one band.
     ui.painter().hline(
         band.x_range(),
         band.bottom() - 0.5,

@@ -27,6 +27,7 @@ mod users;
 use std::sync::Arc;
 
 use egui::Ui;
+use rspice_ui_kit::panels::row_grid;
 
 use crate::ui::widgets::table::TableState;
 use crate::workbench::app_state::Model;
@@ -253,6 +254,14 @@ fn look_at_model_files(ctx: &egui::Context, model: &mut Model) {
     }
 }
 
+/// How tall the page's top bars stand: the dock headers beside them do, so
+/// the three end on one line. Every header row under it, in each column of
+/// the page and in the navigator, is one row of the [`row_grid`] tall.
+fn top_bar_height(ui: &Ui) -> f32 {
+    let viewport = ui.ctx().content_rect().size();
+    crate::workbench::layout::document_bar_height(viewport.x, viewport.y)
+}
+
 /// The workspace's stage: the model being edited, or the parts.
 pub(crate) fn show(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>) {
     look_at_model_files(ui.ctx(), cx.model);
@@ -260,11 +269,14 @@ pub(crate) fn show(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>) {
     let workspace = &mut cx.state.workspace;
     workspace.editor_shown &= workspace.editing.is_some();
     workspace.back_to_design &= workspace.editor_shown || workspace.switching.is_some();
-    if workspace.editor_shown {
-        editor::show(ui, cx, &catalog);
-    } else {
-        parts::show(ui, cx, &catalog);
-    }
+    let editing = workspace.editor_shown;
+    row_grid(ui, |ui| {
+        if editing {
+            editor::show(ui, cx, &catalog);
+        } else {
+            parts::show(ui, cx, &catalog);
+        }
+    });
     files::show_dialogs(ui.ctx(), cx, &catalog);
     update::show(ui.ctx(), cx, &catalog);
 }
@@ -272,7 +284,10 @@ pub(crate) fn show(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>) {
 /// The workspace's navigator: where parts come from.
 pub(crate) fn show_navigator(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>) {
     let catalog = catalog_of(cx);
-    if let Some(row) = navigator::show(ui, &mut cx.state.workspace, &catalog, cx.model) {
+    let row = row_grid(ui, |ui| {
+        navigator::show(ui, &mut cx.state.workspace, &catalog, cx.model)
+    });
+    if let Some(row) = row {
         menu::file_menu(cx, &row);
     }
 }

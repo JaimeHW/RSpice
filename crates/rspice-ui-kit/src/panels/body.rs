@@ -151,13 +151,16 @@ pub fn panel_bleed(ui: &Ui, rect: Rect) -> Rect {
 
 /// How tall one panel row is under the active density: [`PANEL_ROW_H`] when
 /// compact, the control height less the field padding a row gives up when
-/// relaxed, and the whole touch target laid out for a finger.
+/// relaxed, the whole touch target laid out for a finger, and the grid's row
+/// on a [`row_grid`](super::row_grid).
 ///
 /// A surface that lays rows into a grid has to know a row's height before it
 /// paints one, to size the band the grid sits in.
 pub fn property_row_height(ui: &Ui) -> f32 {
     let metrics = crate::tokens::Tokens::get(ui.ctx()).metrics;
-    if metrics.is_touch() {
+    if let Some(row) = super::grid_row(ui) {
+        row
+    } else if metrics.is_touch() {
         metrics.ctl_h
     } else {
         PANEL_ROW_H.max(metrics.ctl_h - PANEL_ROW_TRIM)
