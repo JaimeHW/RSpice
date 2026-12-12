@@ -553,14 +553,40 @@ impl CircuitData {
         self.transient_device_noise.as_deref_mut()
     }
 
-    /// Add the injected device-noise currents to a transient right-hand side.
+    /// Add `injection` to the circuit's sources at every instant of a
+    /// transient run: an amount per solution row, volts on a voltage source's
+    /// branch and amperes into a node.
     ///
-    /// A no-op for every run that did not ask for transient noise, which is
-    /// why each right-hand-side assembly path can call it unconditionally
-    /// beside its independent-source stamp.
-    pub(crate) fn stamp_transient_device_noise(&self, rhs: &mut [Value], time: Value) {
+    /// A voltage source takes its own, so a solution projected onto the
+    /// sources keeps it.
+    pub(crate) fn inject_steadily(&mut self, injection: impl Iterator<Item = (usize, Value)>) {
+        let first_branch = self.get_branch_matrix_index(0);
+        let mut elsewhere = Vec::new();
+        for (row, value) in injection {
+            let source = (row + 1).checked_sub(first_branch).and_then(|branch| {
+                let branches = &self.voltage_sources.branch_indices;
+                branches.iter().position(|ordinal| *ordinal == branch)
+            });
+            match source {
+                Some(index) => self.voltage_sources.offset_steadily(index, value),
+                None => elsewhere.push((row, value)),
+            }
+        }
+        self.steady_injection = Some(elsewhere.into_boxed_slice());
+    }
+
+    /// Add what a run injects beside its independent sources to a transient
+    /// right-hand side: its device-noise currents and its steady injection.
+    ///
+    /// A no-op for every run that asked for neither, which is why each
+    /// right-hand-side assembly path can call it unconditionally beside its
+    /// independent-source stamp.
+    pub(crate) fn stamp_transient_injections(&self, rhs: &mut [Value], time: Value) {
         if let Some(plan) = self.transient_device_noise.as_deref() {
             plan.stamp_transient_rhs(rhs, time);
+        }
+        for &(row, value) in self.steady_injection.iter().flatten() {
+            rhs[row] += value;
         }
     }
 }

@@ -177,6 +177,20 @@ enum SmallSignalPeriod {
 }
 
 impl SmallSignalPeriod {
+    /// Whether the period answers a steady `excitation` as the map does. Theta
+    /// steps move no edge and have none to get wrong.
+    fn confirmed(
+        &self,
+        orbit: &Orbit<'_>,
+        from: (&CapturedTransientState, &[Value]),
+        excitation: &[Value],
+    ) -> Result<bool, SimulationError> {
+        match self {
+            Self::Timed(period) => period.confirmed(orbit, from, excitation),
+            Self::Held(_) => Ok(true),
+        }
+    }
+
     fn read(
         &self,
         excitation: &[Value],
@@ -385,9 +399,16 @@ impl Engine {
                 },
             )
         };
-        let (fine, _) = match certified(orbit.admits_variational(start))? {
-            Some(fine) => fine,
-            None => certified(false)?.expect("the theta steps form on every mesh"),
+        // The PSS confirmed how the period answers its start. How the edges
+        // answer this input is the PAC's to confirm, or the theta steps', which
+        // refuse an input that moves one.
+        let fine = match certified(orbit.admits_variational(start))? {
+            Some((period, _)) if period.confirmed(&orbit, (start, z), &excitation)? => period,
+            _ => {
+                certified(false)?
+                    .expect("the theta steps form on every mesh")
+                    .0
+            }
         };
         // Theta steps hold every switch to its instant: an input that moves
         // one is refused there.

@@ -837,7 +837,7 @@ fn a_deck_without_noise_mechanisms_runs_deterministically() {
     );
     assert_eq!(runtime.source_count(), 0);
     let mut rhs = vec![0.0; circuit.matrix_size()];
-    circuit.stamp_transient_device_noise(&mut rhs, tstop / 2.0);
+    circuit.stamp_transient_injections(&mut rhs, tstop / 2.0);
     assert!(rhs.iter().all(|value| *value == 0.0));
 
     // And it must not pay for the sample breakpoints either: a run with

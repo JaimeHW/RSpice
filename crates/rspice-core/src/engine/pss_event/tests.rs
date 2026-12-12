@@ -1075,6 +1075,58 @@ c2 x 0 300p
     }
 }
 
+/// The map answers its start alone where its edges are set by an input, so
+/// each input is checked too. V(out) answers the input at `vc` through the
+/// instant the switch opens and nothing else. The recurrence's own response
+/// to it passes; with V(out)'s 1% off either way it does not, and nor does
+/// the response of an edge counted twice or not at all. An input that moves
+/// no edge, and a current, pass on the same terms.
+#[test]
+fn a_wrong_response_to_an_input_is_not_confirmed() {
+    let deck = "pwm switched rc
+vin in 0 dc 1
+vramp ramp 0 pulse(0 1 0 999n 1n 0 1u)
+vc vc 0 dc 0.4
+rc vc ctl 1k
+cc ctl 0 10p
+iadd 0 ctl dc 0
+s1 in out ctl ramp swm
+c1 out 0 1n
+rl out 0 1k
+.model swm sw vt=0 vh=1m ron=1k roff=1e9
+.end
+";
+    let config = PssConfig::new(1.0e6).with_tstab(5.0e-6);
+    let netlist = Netlist::parse(deck).unwrap();
+    let engine = Engine::new(SimulationConfig::default());
+    let prepared = engine
+        .prepare_event_orbit(&netlist, None, &config, None, &NoAbort)
+        .expect("the orbit stabilizes");
+    let orbit = prepared.orbit(&netlist, &config, &NoAbort);
+    let (image, mesh) = (&prepared.image, &prepared.mesh);
+    let z = prepared.basis.read(image).expect("coordinates");
+    let period = orbit
+        .forced_period(image, &z, mesh, None)
+        .expect("the recurrence runs")
+        .expect("the recurrence is exact here");
+    let out = image.circuit.get_node_by_name("out").expect("V(out)") - 1;
+    for input in ["vc", "iadd", "vin"] {
+        let excitation = super::pac::input_excitation(&image.circuit, input, "PAC").expect(input);
+        let response = period.driven_end(&excitation).expect("a sweep");
+        let confirmed = |factor: Value| {
+            let mut response = response.clone();
+            response[out] *= factor;
+            orbit
+                .confirms_response(image, &z, mesh, &excitation, &response)
+                .expect("the nudged periods are solved")
+        };
+        assert!(confirmed(1.0), "{input}: the right response");
+        for factor in [0.99, 1.01, 2.0, 0.0] {
+            assert!(!confirmed(factor), "{input}: V(out)'s times {factor}");
+        }
+    }
+}
+
 /// Where the period map did not confirm the recurrence, nothing that moves a
 /// switch's change is read from it. PAC refuses an input that reaches the
 /// switch's control, PNOISE refuses noise that does, and the loop gain, which

@@ -212,6 +212,9 @@ pub struct VoltageSources {
     csc_indices: Vec<[Option<CscIndex>; 4]>,
     /// Optional transient context used to resolve source defaults.
     transient_context: Option<TransientSourceContext>,
+    /// What a run adds to each source's waveform at every instant; empty in a
+    /// run that adds nothing.
+    steady_offsets: Vec<Value>,
     /// Validated independent-source topology and allocation-free projection
     /// scratch, finalized after circuit node identities are stable.
     constraint_projection: VoltageConstraintProjectionState,
@@ -1328,7 +1331,7 @@ impl VoltageSources {
         time: Value,
         side: SourceTimeSide,
     ) -> Value {
-        match &self.source_specs[index] {
+        let value = match &self.source_specs[index] {
             Some(spec) => Self::source_time_component_on_side::<false>(
                 spec,
                 time,
@@ -1337,7 +1340,18 @@ impl VoltageSources {
                 side,
             ),
             None => self.dc_values[index],
+        };
+        match self.steady_offsets.get(index) {
+            Some(offset) => value + offset,
+            None => value,
         }
+    }
+
+    /// Add `offset` to what source `index` gives at every instant of a
+    /// transient run.
+    pub(crate) fn offset_steadily(&mut self, index: usize, offset: Value) {
+        self.steady_offsets.resize(self.names.len(), 0.0);
+        self.steady_offsets[index] += offset;
     }
 
     pub(crate) fn time_derivative_at(
@@ -2149,20 +2163,8 @@ impl VoltageSources {
         side: SourceTimeSide,
     ) -> Result<bool, CircuitError> {
         self.project_constraint_components(solution, |source_index| {
-            let dc_value = self.dc_values.get(source_index).copied()?;
-            Some(match self.source_specs.get(source_index)? {
-                Some(spec) => Self::source_time_component_on_side::<false>(
-                    spec,
-                    time,
-                    self.transient_context,
-                    self.pwl_records
-                        .get(source_index)
-                        .map(PwlRecord::snapshot)
-                        .unwrap_or_default(),
-                    side,
-                ),
-                None => dc_value,
-            })
+            (source_index < self.names.len())
+                .then(|| self.transient_value_at_on_side(source_index, time, side))
         })
     }
 

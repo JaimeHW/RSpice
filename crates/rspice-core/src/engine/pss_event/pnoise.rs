@@ -1294,9 +1294,19 @@ impl Engine {
                 },
             )
         };
+        // The PSS confirmed how the period answers its start. How the edges
+        // answer the noise, and the input it is referred to, is the PNOISE's
+        // to confirm, or the theta steps', which refuse noise that moves one.
+        let confirmed = |period: &NoisePeriod| -> Result<bool, SimulationError> {
+            let NoisePeriod::Timed(period) = period else {
+                return Ok(true);
+            };
+            let confirms = |excitation: &[Value]| period.confirmed(&orbit, (start, z), excitation);
+            Ok(confirms(&every_source(period))? && (input.is_none() || confirms(&excitation)?))
+        };
         let (fine, fine_totals) = match certified(orbit.admits_variational(start))? {
-            Some(fine) => fine,
-            None => certified(false)?.expect("the theta steps form on every mesh"),
+            Some((period, totals)) if confirmed(&period)? => (period, totals),
+            _ => certified(false)?.expect("the theta steps form on every mesh"),
         };
         let first_total = fine_totals[0];
         // Theta steps hold every switch to its instant: noise that moves one
@@ -1397,6 +1407,35 @@ impl Engine {
             integrated_input_noise: None,
         })
     }
+}
+
+/// Every device noise source as one steady current, in the circuit's rows:
+/// each at the root of its mean density over the period, so that an edge counts
+/// for as much of the answer as it does of the noise, and with a drawn sign, so
+/// that no two sources cancel by design.
+fn every_source(period: &ForcedPeriod) -> Vec<Value> {
+    let phases = period.phases();
+    let mut currents = vec![0.0; period.dimension()];
+    let mut seed: u64 = 0x9e37_79b9_7f4a_7c15;
+    for source in 0..period.point_noise(0).len() {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        let sign = if seed >> 63 == 0 { 1.0 } else { -1.0 };
+        let energy: Value = phases
+            .windows(2)
+            .enumerate()
+            .map(|(step, pair)| (pair[1] - pair[0]) * period.point_noise(step + 1)[source].density)
+            .sum();
+        let current = sign * (energy / period.period()).sqrt();
+        let terminals = period.point_noise(0)[source];
+        for (unknown, current) in [(terminals.pos, -current), (terminals.neg, current)] {
+            if unknown > 0 {
+                currents[unknown - 1] += current;
+            }
+        }
+    }
+    currents
 }
 
 /// The sample the orbit holds at the sampling phase, and its slew.

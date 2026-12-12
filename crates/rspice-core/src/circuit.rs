@@ -856,6 +856,9 @@ pub struct CircuitData {
     /// every accepted step. Every other analysis leaves it absent and so
     /// stamps nothing.
     pub(crate) transient_device_noise: Option<Box<device_noise::TransientDeviceNoise>>,
+    /// What [`Self::inject_steadily`] adds to the right-hand side of each
+    /// solution row beside the independent sources.
+    pub(crate) steady_injection: Option<Box<[(usize, crate::Value)]>>,
 
     // Verilog-A devices (feature-gated)
     #[cfg(feature = "veriloga")]

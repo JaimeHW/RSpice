@@ -28,7 +28,7 @@
 
 use super::basis::CoordinateUnit;
 use super::boundary::ObservedEvent;
-use super::newton::{Accepted, FD_STEP, Orbit, Traversal};
+use super::newton::{Accepted, FD_STEP, Orbit, Traversal, signature};
 use super::pac::Linearizer;
 use super::{MeshFailure, Refusal};
 use crate::Value;
@@ -41,6 +41,10 @@ use crate::engine::{Engine, SimulationError};
 const DIRECTION_RESOLUTION: Value = 1.0e-4;
 /// The steps it is compared at, in turn, as shares of [`FD_STEP`].
 const DIRECTION_STEPS: [Value; 4] = [1.0, 0.25, 0.025, 0.0025];
+/// The least response to an input that is told from none, per unit of a
+/// volt or of a milliampere: two traversals repeat a state to some 1e-11, and
+/// the shorter steps divide that by 1e-6.
+const RESPONSE_RESOLUTION: Value = 1.0e-4;
 /// The relative tolerance of a `cross` expression, against the largest value
 /// the expression takes over the orbit.
 const EXPRESSION_TOLERANCE: Value = 1.0e-6;
@@ -429,7 +433,7 @@ impl Orbit<'_> {
             seed ^= seed << 17;
             (seed >> 11) as Value / (1u64 << 53) as Value * 2.0 - 1.0
         };
-        let agreement = DIRECTION_RESOLUTION.max(self.mesh_tolerance.0);
+        let agreement = self.response_tolerance();
         let mut worst: Value = 0.0;
         for _ in 0..3 {
             let direction: Vec<Value> = (0..n)
@@ -443,45 +447,130 @@ impl Orbit<'_> {
             // traversals' Newton tolerance leaves, not the map's: a map that
             // contracts it away (a clamped capacitor) has nothing to miss.
             let floor = 1.0e-6 * direction.iter().map(|d| d.abs()).fold(0.0, Value::max);
-            let difference = |epsilon: Value| {
-                self.central_difference(image, z, &direction, mesh, &base.events, epsilon)?
-                    .ok_or_else(|| Refusal::grazing_under_perturbation(None))
-            };
-            let mut previous: Option<(Value, Vec<Value>)> = None;
-            let mut least = (0, Value::INFINITY);
-            for share in DIRECTION_STEPS {
-                let (epsilon, derivative) = difference(share * FD_STEP)?;
-                let longer = previous.as_ref().filter(|(longer, _)| *longer > epsilon);
-                let extrapolated = longer.map(|(longer, coarse)| {
-                    let ratio = (longer / epsilon).powi(2);
-                    derivative
-                        .iter()
-                        .zip(coarse)
-                        .map(|(fine, coarse)| fine + (fine - coarse) / (ratio - 1.0))
-                        .collect()
-                });
-                for measured in extrapolated.iter().chain([&derivative]) {
-                    let found = worst_miss(measured, &predicted, floor);
-                    if found.1 < least.1 {
-                        least = found;
-                    }
-                }
-                log::debug!(
-                    "event PSS: the linearization misses by {} on differences of {epsilon}",
-                    least.1
-                );
-                if least.1 <= agreement {
-                    break;
-                }
-                previous = Some((epsilon, derivative));
-            }
-            let (row, miss) = least;
+            let (row, miss) = least_miss(
+                agreement,
+                |measured| worst_miss(measured, &predicted, floor),
+                |epsilon| {
+                    self.central_difference(image, z, &direction, mesh, &base.events, epsilon)?
+                        .ok_or_else(|| Refusal::grazing_under_perturbation(None))
+                        .map(Some)
+                },
+            )?
+            .expect("every step is measured or refused");
             if miss > agreement {
                 return Err(Refusal::linearization(self.basis.name(row), miss));
             }
             worst = worst.max(miss);
         }
         Ok(worst)
+    }
+
+    /// How closely a response the recurrence gives must meet the map's
+    /// difference.
+    fn response_tolerance(&self) -> Value {
+        DIRECTION_RESOLUTION.max(self.mesh_tolerance.0)
+    }
+
+    /// Whether the recurrence over `mesh` answers a steady `excitation` as
+    /// the map does: `response`, where it leaves every unknown with the
+    /// period's start held, against the map's central difference with the
+    /// excitation added to the circuit's sources.
+    ///
+    /// [`Orbit::certify_linearization`] says nothing of an edge that the
+    /// start does not move, which is every edge of an open-loop converter.
+    /// The input that does move it is checked here, over the same steps and
+    /// to the same tolerance. The states are held to the largest of their own
+    /// unit: an input of one volt is no measure of an inductor's current.
+    ///
+    /// A step whose two trials do not change the same switches in the same
+    /// order measures nothing and is passed over, as is one the period is not
+    /// solved with. Where every one is, the answer stands as the recurrence
+    /// gives it.
+    pub(super) fn confirms_response(
+        &self,
+        start: &CapturedTransientState,
+        z: &[Value],
+        mesh: &[Value],
+        excitation: &[Value],
+        response: &[Value],
+    ) -> Result<bool, SimulationError> {
+        let driven: Vec<(usize, Value)> = (0..).zip(excitation.iter().copied()).collect();
+        let nodes = start.circuit.num_nodes();
+        let peak = |rows: std::ops::Range<usize>| {
+            rows.filter_map(|row| start.solution.get(row))
+                .fold(0.0, |peak: Value, value| peak.max(value.abs()))
+        };
+        // The excitation grown until its largest entry is as large as the
+        // circuit's own voltages or currents.
+        let (volts, amperes) = (
+            CoordinateUnit::Volt.scale(peak(0..nodes)),
+            CoordinateUnit::Ampere.scale(peak(nodes..start.solution.len())),
+        );
+        let size = driven
+            .iter()
+            .filter(|(_, value)| *value != 0.0)
+            .map(|&(row, value)| if row < nodes { amperes } else { volts } / value.abs())
+            .fold(Value::INFINITY, Value::min);
+        if !size.is_finite() {
+            return Ok(true);
+        }
+        let predicted: Vec<Value> = response.iter().map(|value| size * value).collect();
+        // A nudge the period cannot be solved with measures nothing.
+        let end = |share: Value| -> Result<Option<Traversal>, SimulationError> {
+            let mut driving = start.clone();
+            driving.circuit.inject_steadily(
+                driven
+                    .iter()
+                    .filter(|(_, value)| *value != 0.0)
+                    .map(|&(row, value)| (row, share * size * value)),
+            );
+            match self.traverse(&driving, z, mesh) {
+                Err(error) if !self.abort.is_aborted() => {
+                    log::debug!("event orbit: a nudge of {share} is not solved: {error}");
+                    Ok(None)
+                }
+                traversal => traversal.map(Some),
+            }
+        };
+        let agreement = self.response_tolerance();
+        let miss = least_miss(
+            agreement,
+            |measured| ((), self.worst_state_miss(measured, &predicted)),
+            |epsilon| {
+                let (Some(after), Some(before)) = (end(epsilon)?, end(-epsilon)?) else {
+                    return Ok(None);
+                };
+                if signature(&after.events) != signature(&before.events) {
+                    return Ok(None);
+                }
+                let derivative = after
+                    .z_end
+                    .iter()
+                    .zip(&before.z_end)
+                    .map(|(after, before)| (after - before) / (2.0 * epsilon))
+                    .collect();
+                Ok(Some((epsilon, derivative)))
+            },
+        )?;
+        Ok(miss.is_none_or(|(_, miss)| miss <= agreement))
+    }
+
+    /// The largest miss of `measured` against `predicted` over the orbit's
+    /// states, each against the largest response of its own unit.
+    fn worst_state_miss(&self, measured: &[Value], predicted: &[Value]) -> Value {
+        let mut worst: Value = 0.0;
+        for unit in [CoordinateUnit::Volt, CoordinateUnit::Ampere] {
+            let of_unit = |values: &[Value]| -> Vec<Value> {
+                self.states
+                    .iter()
+                    .filter(|&&row| self.basis.unit(row) == unit)
+                    .map(|&row| values[row])
+                    .collect()
+            };
+            let floor = RESPONSE_RESOLUTION * unit.scale(0.0);
+            worst = worst.max(worst_miss(&of_unit(measured), &of_unit(predicted), floor).1);
+        }
+        worst
     }
 
     /// The smallest gap between state-dependent events of different sources
@@ -572,6 +661,47 @@ impl Orbit<'_> {
         }
         Ok((min_gap, min_slope))
     }
+}
+
+/// The least miss of a response over [`DIRECTION_STEPS`], with where it is:
+/// what `miss` finds between the recurrence's and each of `difference`'s, the
+/// map's central difference at a step and the step it took, or `None` where it
+/// has none to give. It stops at the first within `agreement`, and is `None`
+/// where no step was measured.
+fn least_miss<W: Copy>(
+    agreement: Value,
+    miss: impl Fn(&[Value]) -> (W, Value),
+    mut difference: impl FnMut(Value) -> Result<Option<(Value, Vec<Value>)>, SimulationError>,
+) -> Result<Option<(W, Value)>, SimulationError> {
+    let mut previous: Option<(Value, Vec<Value>)> = None;
+    let mut least: Option<(W, Value)> = None;
+    for share in DIRECTION_STEPS {
+        let Some((epsilon, derivative)) = difference(share * FD_STEP)? else {
+            continue;
+        };
+        let longer = previous.as_ref().filter(|(longer, _)| *longer > epsilon);
+        let extrapolated = longer.map(|(longer, coarse)| {
+            let ratio = (longer / epsilon).powi(2);
+            derivative
+                .iter()
+                .zip(coarse)
+                .map(|(fine, coarse)| fine + (fine - coarse) / (ratio - 1.0))
+                .collect::<Vec<Value>>()
+        });
+        for measured in extrapolated.iter().chain([&derivative]) {
+            let found = miss(measured);
+            if least.is_none_or(|(_, least)| found.1 < least) {
+                least = Some(found);
+            }
+        }
+        let reached = least.map_or(Value::INFINITY, |(_, miss)| miss);
+        log::debug!("event orbit: the response misses by {reached} on differences of {epsilon}");
+        if reached <= agreement {
+            break;
+        }
+        previous = Some((epsilon, derivative));
+    }
+    Ok(least)
 }
 
 /// The largest miss of `measured` against `predicted`, relative to the

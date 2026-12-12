@@ -73,6 +73,8 @@ pub(super) struct ForcedPeriod {
     /// Every accepted point's absolute time from the start of the period
     /// that holds the boundary.
     phases: Vec<Value>,
+    /// The mesh the period was traversed over.
+    mesh: Vec<Value>,
     /// Every accepted point's solution.
     solutions: Vec<Vec<Value>>,
     monodromy: Monodromy,
@@ -174,6 +176,7 @@ impl Orbit<'_> {
             recurrence,
             period,
             phases,
+            mesh: mesh.to_vec(),
             solutions: linearized.solutions,
             monodromy: Monodromy::reduce(flat, n),
             noise: linearized.noise,
@@ -369,6 +372,27 @@ impl ForcedPeriod {
             }
         }
         Ok(spectra)
+    }
+
+    /// Where a steady unit of `excitation` leaves every unknown at the
+    /// period's end, its start held.
+    pub(super) fn driven_end(&self, excitation: &[Value]) -> Result<Vec<Value>, SimulationError> {
+        let rest = vec![Complex64::new(0.0, 0.0); self.recurrence.dimension()];
+        let end = self.sweep(excitation, &[0.0], &rest, |_, _, _| {})?;
+        Ok(end.iter().map(|value| value.re).collect())
+    }
+
+    /// Whether the map of `orbit` from `start`, whose coordinates are `z`,
+    /// answers a steady `excitation` as this period does
+    /// ([`Orbit::confirms_response`]).
+    pub(super) fn confirmed(
+        &self,
+        orbit: &Orbit<'_>,
+        (start, z): (&CapturedTransientState, &[Value]),
+        excitation: &[Value],
+    ) -> Result<bool, SimulationError> {
+        let response = self.driven_end(excitation)?;
+        orbit.confirms_response(start, z, &self.mesh, excitation, &response)
     }
 
     /// How many unknowns a variation has.
