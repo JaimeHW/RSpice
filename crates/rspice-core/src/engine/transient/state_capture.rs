@@ -53,6 +53,9 @@ pub(in crate::engine) struct AcceptedStep {
     /// of a switch's crossing ends a fixed fraction of the way to its target,
     /// so its end follows the crossing by the rest of that fraction.
     pub(in crate::engine) follows: Value,
+    /// The switch whose crossing dated the step's start, voltage switches
+    /// first in circuit order, when the step leaves a landing.
+    pub(in crate::engine) dated_by: Option<usize>,
 }
 
 /// Offered every accepted point of a run, with the circuit and solution as

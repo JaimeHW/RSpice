@@ -1420,6 +1420,9 @@ fn assert_transfers(
 const BUCK_CCM_CONTROL: [(Value, Value); 2] = [(21.851, -4.26), (-7.622, -167.55)];
 const BOOST_CCM_CONTROL: [(Value, Value); 2] = [(29.235, -17.61), (-8.961, 108.97)];
 const BOOST_DCM_CONTROL: [(Value, Value); 2] = [(6.245, -83.00), (-20.551, -130.71)];
+/// The synchronous buck's into 2 Ω, with a second switch in the diode's place,
+/// after 4 ms.
+const SYNCHRONOUS_BUCK_CONTROL: [(Value, Value); 2] = [(21.562, -4.33), (-7.914, -167.82)];
 /// QSPICE's line-to-V(out) transfers, the same way with a 50 mV sine on Vin
 /// (10 mV, 30 ms settle for boost DCM).
 const BUCK_CCM_LINE: [(Value, Value); 2] = [(-6.956, -4.29), (-36.399, -167.50)];
@@ -1720,6 +1723,67 @@ fn event_stb_meets_qspice_on_a_closed_loop_bucks_loop_gain() {
         pstb.result.margins.phase_margin,
         stb.result.margins.phase_margin
     );
+}
+
+/// A synchronous buck: S2 closes as S1 opens, both on one control, so one
+/// instant moves with Vc, not two. Counting it once for each switch gave
+/// twice the transfer, 27.572 dB at 1 kHz. A driver that hands S2 an inverted
+/// copy of the control, on a node of its own, moves the same one instant.
+#[test]
+fn event_pac_counts_one_edge_of_a_synchronous_buck_once() {
+    let engine = Engine::new(SimulationConfig::default());
+    for (label, low_side) in [
+        ("synchronous buck control", "S2 sw 0 ramp vc swm"),
+        (
+            "synchronous buck control, inverted driver",
+            "Einv gl 0 ramp vc 5\nS2 sw 0 gl 0 swm",
+        ),
+    ] {
+        let deck = buck(2.0)
+            .replace("D1 0 sw dfw", low_side)
+            .replace("Vh=1m", "Vh=0")
+            .replace("Rsn sw z 100\nCsn z 0 1n\n", "");
+        let netlist = Netlist::parse(&deck).expect("the buck parses");
+        let point = converter_orbit(&engine, &netlist, 100.0e-6);
+        let control = converter_pac(&engine, &netlist, &point, "Vc");
+        assert_transfers(label, control, SYNCHRONOUS_BUCK_CONTROL, (0.05, 0.25));
+    }
+}
+
+/// The loop gain around the same edge: [`CLOSED_LOOP_BUCK`] with a second
+/// switch in the diode's place, without its snubber. QSPICE, measured as
+/// [`CLOSED_LOOP_GAIN`], gives -0.482 dB / -94.20° at 1 kHz and -21.997 dB /
+/// 131.81° at 10 kHz; one move for each switch gave 5.589 dB at 1 kHz.
+#[test]
+fn event_stb_counts_one_edge_of_a_synchronous_buck_once() {
+    let deck = CLOSED_LOOP_BUCK
+        .replace("D1 0 sw dfw", "S2 sw 0 ramp comp swm")
+        .replace("Rsn sw z 100\nCsn z 0 1n\n", "");
+    let engine = Engine::new(SimulationConfig::default());
+    let netlist = Netlist::parse(&deck).expect("the closed loop parses");
+    let point = converter_orbit(&engine, &netlist, 300.0e-6);
+    let mut config = crate::analysis::stb::StbConfig::new()
+        .with_sweep(1.0e3, 10.0e3, 1)
+        .with_sweep_type(crate::analysis::stb::StbSweepType::Decade)
+        .with_probe("Vprobe");
+    config.carrier = crate::netlist::StbCarrier::Shooting;
+    let stb = engine
+        .run_stb_from_pss_with_abort(&netlist, config, &point, &NoAbort)
+        .expect("STB runs on the converter's orbit");
+    assert_eq!(stb.frequencies.len(), 2);
+    let qspice = [(-0.482, -94.20), (-21.997, 131.81)];
+    for ((frequency, got), (gain, phase)) in stb.frequencies.iter().zip(&stb.loop_gains).zip(qspice)
+    {
+        let off_gain = 20.0 * got.norm().log10() - gain;
+        let off_phase = (got.arg().to_degrees() - phase + 540.0).rem_euclid(360.0) - 180.0;
+        eprintln!(
+            "synchronous loop gain {frequency} Hz: {off_gain:+.4} dB, {off_phase:+.3}° from QSPICE"
+        );
+        assert!(
+            off_gain.abs() <= 0.1 && off_phase.abs() <= 0.4,
+            "loop gain at {frequency} Hz: {off_gain:+.4} dB, {off_phase:+.3}° from QSPICE"
+        );
+    }
 }
 
 /// PXF reads its transfer from the PAC solve, so it inherits the moving edge:

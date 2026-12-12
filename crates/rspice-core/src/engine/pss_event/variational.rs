@@ -472,19 +472,20 @@ impl Orbit<'_> {
                 }
             }
             let mut saltations = Vec::new();
-            for (site, (from, to)) in sites
-                .iter()
-                .zip(before.switches.iter().zip(&after.switches))
-            {
-                if !site.is_ideal_change(from, to) {
-                    continue;
-                }
-                let gradient = site.gradient();
-                // A change on the step from the image has no step into its
-                // instant: the image is where it was dated.
-                let (Some(previous), false) = (index.checked_sub(1), gradient.is_empty()) else {
-                    continue;
-                };
+            // The step's start moves once, with the switch whose crossing it
+            // is, however many switches change there. A start no landing
+            // dated lies within the search's resolution of the crossing.
+            let changes = |site: &usize| {
+                sites[*site].is_ideal_change(&before.switches[*site], &after.switches[*site])
+            };
+            let gradient = step
+                .dated_by
+                .filter(changes)
+                .or_else(|| (0..sites.len()).find(changes))
+                .map_or_else(Vec::new, |site| sites[site].gradient());
+            // A change on the step from the image has no step into its
+            // instant: the image is where it was dated.
+            if let (Some(previous), false) = (index.checked_sub(1), gradient.is_empty()) {
                 let Some(into) = before.step else {
                     return Ok(None);
                 };

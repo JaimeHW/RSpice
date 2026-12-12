@@ -127,6 +127,9 @@ struct Landing {
     /// the step from it. The search leaves them out of that step: their
     /// crossing is its start.
     crossed: Vec<bool>,
+    /// The switch whose crossing the landing is, which the others that
+    /// change there follow.
+    dated_by: Option<usize>,
     /// The end of the order-one step from it, when that step is cut short
     /// of its target, and how far that end moves when the landing does.
     restart: Option<(Value, Value)>,
@@ -185,6 +188,15 @@ impl SwitchCrossings {
         self.landing
             .as_ref()
             .is_some_and(|landing| landing.time == t)
+    }
+
+    /// The switch whose crossing dated the start of the step from `from`,
+    /// when that point is a landing.
+    pub(super) fn dated_by(&self, from: Value) -> Option<usize> {
+        self.landing
+            .as_ref()
+            .filter(|landing| landing.time == from)
+            .and_then(|landing| landing.dated_by)
     }
 
     /// Hold `order`, the integration order at the landing at `t`, for the
@@ -336,15 +348,32 @@ impl SwitchCrossings {
         };
         let upper = current.after.time;
         if upper - step_time < 2.0 * current.resolution {
-            let crossed = (0..switch_count(circuit))
+            let crossed: Vec<bool> = (0..switch_count(circuit))
                 .map(|index| {
                     crossing(circuit, index, start(index), current.after.controls[index]).is_some()
                 })
                 .collect();
+            // Several switches change at one instant when they read one
+            // control, or when one of them changes the others' controls. The
+            // instant is the one's whose own path was about to reach its
+            // threshold: what another switch's change carries across is still
+            // far from it.
+            let dated_by = (0..switch_count(circuit))
+                .filter(|&index| crossed[index])
+                .map(|index| {
+                    let (from, now) = (start(index), before.controls[index]);
+                    let past = current.after.controls[index];
+                    let left = crossing(circuit, index, now, past).unwrap_or(0.0) * (past - now);
+                    let wait = left / (now - from) * (step_time - t);
+                    (if wait >= 0.0 { wait } else { Value::INFINITY }, index)
+                })
+                .min_by(|a, b| a.0.total_cmp(&b.0))
+                .map(|(_, index)| index);
             self.landing = Some(Landing {
                 time: step_time,
                 start: t,
                 crossed,
+                dated_by,
                 restart: None,
                 order: None,
             });
@@ -374,21 +403,27 @@ mod tests {
     use super::*;
     use crate::engine::{Engine, SimulationConfig};
 
-    /// Run the search over a step from 0 to `end` along which S1's control is
-    /// `control`, and return the accepted end and the switch's landing there.
-    fn land(end: Value, control: impl Fn(Value) -> Value) -> (Value, bool) {
+    /// Run the search over a step from 0 to `end` along which the controls
+    /// of S1 and S2 are `controls`, and return the accepted end, which of the
+    /// two change there and which one dates it.
+    fn land_two(
+        end: Value,
+        controls: impl Fn(Value) -> [Value; 2],
+    ) -> (Value, Vec<bool>, Option<usize>) {
         let netlist = crate::Netlist::parse(
-            "switch\nvc c 0 1\nvb b 0 1\ns1 b x c 0 swm on\nrx x 0 1k\n\
-             .model swm sw vt=0.5 vh=0.25 ron=1 roff=1meg\n.end\n",
+            "switches\nvc c 0 1\nvd d 0 1\nvb b 0 1\ns1 b x c 0 swm on\ns2 b x d 0 swm on\n\
+             rx x 0 1k\n.model swm sw vt=0.5 vh=0.25 ron=1 roff=1meg\n.end\n",
         )
         .expect("the deck parses");
         let circuit = Engine::new(SimulationConfig::default())
             .build_circuit(&netlist)
             .expect("the circuit builds");
-        let node = circuit.get_node_by_name("c").expect("node c") - 1;
+        let nodes = ["c", "d"].map(|name| circuit.get_node_by_name(name).expect("a node") - 1);
         let solution = |time: Value| {
             let mut solution = vec![0.0; circuit.matrix_size()];
-            solution[node] = control(time);
+            for (node, control) in nodes.into_iter().zip(controls(time)) {
+                solution[node] = control;
+            }
             solution
         };
         let accepted = solution(0.0);
@@ -398,16 +433,24 @@ mod tests {
             let candidate = solution(time);
             match search.advance(&circuit, (0.0, &accepted), (time, &candidate), 1.0e-9) {
                 SwitchCrossingStep::Accept => {
-                    let changes = search
+                    let crossed = search
                         .landing
                         .as_ref()
-                        .is_some_and(|landing| landing.time == time && landing.crossed[0]);
-                    return (time, changes);
+                        .filter(|landing| landing.time == time)
+                        .map_or_else(Vec::new, |landing| landing.crossed.clone());
+                    return (time, crossed, search.dated_by(time));
                 }
                 SwitchCrossingStep::Retry => time = search.target(0.0).unwrap_or(end),
             }
         }
         panic!("the search did not end");
+    }
+
+    /// [`land_two`] with S2 at rest: the accepted end, and whether S1 changes
+    /// there.
+    fn land(end: Value, control: impl Fn(Value) -> Value) -> (Value, bool) {
+        let (time, crossed, _) = land_two(end, |time| [control(time), 1.0]);
+        (time, crossed.first().copied().unwrap_or(false))
     }
 
     /// S1 opens where its control falls through 0.25.
@@ -417,6 +460,26 @@ mod tests {
         let crossing = 0.5 * (3.0_f64.sqrt() - 1.0);
         assert!(time <= crossing && crossing - time <= 2.0e-9, "{time}");
         assert!(changes);
+    }
+
+    /// S2 opens where its own control falls through 0.25, and that takes S1's
+    /// down with it. Both change at the landing, and S2 dates it, though S1
+    /// comes first in the circuit.
+    #[test]
+    fn a_landing_is_dated_by_the_switch_that_crosses_by_itself() {
+        let (time, crossed, dated_by) = land_two(1.0, |time| {
+            let control = 0.3 - 0.1 * time;
+            [
+                if control < 0.25 {
+                    0.0
+                } else {
+                    0.9 + 0.1 * control
+                },
+                control,
+            ]
+        });
+        assert!(time <= 0.5 && 0.5 - time <= 2.0e-9, "{time}");
+        assert_eq!((crossed, dated_by), (vec![true, true], Some(1)));
     }
 
     /// The control rests on the threshold over an interval wider than the
