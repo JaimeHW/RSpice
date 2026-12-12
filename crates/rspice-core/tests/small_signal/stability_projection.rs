@@ -112,13 +112,15 @@ fn unity_and_negative_real_plateaus_keep_the_smallest_margin() {
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 #[cfg_attr(not(target_arch = "wasm32"), test)]
 fn phase_margin_uses_the_closest_crossover_and_retains_its_sign() {
-    // Each decade crosses unity halfway in log frequency. The three phase
-    // margins are 100, 50 and -10 degrees, so the last crossing binds.
+    // The samples lie on a cubic gain and a quadratic phase in log
+    // frequency, which four samples determine. Each decade crosses unity
+    // halfway; the three phase margins are 100, 50 and -10 degrees, so the
+    // last crossing binds.
     let samples = [
-        gain(6.0, -60.0),
-        gain(-6.0, -100.0),
-        gain(6.0, -160.0),
-        gain(-6.0, -220.0),
+        gain(15.0, -58.75),
+        gain(-3.0, -103.75),
+        gain(3.0, -158.75),
+        gain(-15.0, -223.75),
     ];
     let result = StbAnalyzer::new(StbConfig::default())
         .analyze_with_abort(&[1.0, 10.0, 100.0, 1000.0], &samples, &NoAbort)
@@ -167,15 +169,16 @@ fn phase_margin_uses_the_closest_crossover_and_retains_its_sign() {
 #[cfg_attr(not(target_arch = "wasm32"), test)]
 fn gain_margin_searches_all_phase_crossings_even_without_unity_gain() {
     for sign in [-1.0, 1.0] {
-        // Both crossings are at -180 degrees; their gain margins are
-        // -sign*12 and -sign*7 dB. Neither sweep crosses unity.
+        // A quadratic phase in log frequency reaches -180 degrees halfway
+        // through each decade, where the gain margins are -sign*12 and
+        // -sign*7 dB. Neither sweep crosses unity.
         let result = StbAnalyzer::new(StbConfig::default())
             .analyze_with_abort(
                 &[1.0, 10.0, 100.0],
                 &[
-                    gain(sign * 12.0, -160.0),
-                    gain(sign * 12.0, -200.0),
-                    gain(sign * 2.0, -160.0),
+                    gain(sign * 14.5, -120.0),
+                    gain(sign * 9.5, -200.0),
+                    gain(sign * 4.5, -120.0),
                 ],
                 &NoAbort,
             )
@@ -191,16 +194,19 @@ fn gain_margin_searches_all_phase_crossings_even_without_unity_gain() {
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 #[cfg_attr(not(target_arch = "wasm32"), test)]
 fn margins_use_each_odd_half_turn_without_losing_phase_winding() {
+    // 16 dB and 120 degrees a decade: -180 and -540 degrees are sampled, at
+    // 52 and 4 dB, and unity is crossed a quarter of a decade after the
+    // second, at -570 degrees.
     let result = StbAnalyzer::new(StbConfig::default())
         .analyze_with_abort(
             &[1.0, 10.0, 100.0, 1000.0, 1e4, 1e5],
             &[
-                gain(12.0, -60.0),
-                gain(10.0, -180.0),
-                gain(8.0, -300.0),
-                gain(6.0, -420.0),
+                gain(68.0, -60.0),
+                gain(52.0, -180.0),
+                gain(36.0, -300.0),
+                gain(20.0, -420.0),
                 gain(4.0, -540.0),
-                gain(-4.0, -600.0),
+                gain(-12.0, -660.0),
             ],
             &NoAbort,
         )
@@ -208,7 +214,7 @@ fn margins_use_each_odd_half_turn_without_losing_phase_winding() {
     assert!((result.margins.phase_margin.unwrap().value + 30.0).abs() < 1e-10);
     assert!((result.margins.gain_margin.unwrap().value + 4.0).abs() < 1e-10);
     assert!((result.margins.gain_margin.unwrap().frequency / 1e4 - 1.0).abs() < 1e-12);
-    assert!((result.bode_points.last().unwrap().phase_deg.unwrap() + 600.0).abs() < 1e-10);
+    assert!((result.bode_points.last().unwrap().phase_deg.unwrap() + 660.0).abs() < 1e-10);
 
     // A sweep starting on the positive branch must find the same critical
     // negative-real axis as one starting on the negative branch.
