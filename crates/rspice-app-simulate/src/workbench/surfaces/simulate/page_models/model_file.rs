@@ -8,12 +8,13 @@
 //! every test reads it. A file with `.lib` sections reads the section its
 //! import selects (`tt`, or the first), which the row's Section cell
 //! changes. Files are read through the same reader as Add model file….
-//! Locate… is the Models workspace's, so it is not here.
+//! Locate… is the Models workspace's, so it is not here. A browser's picker
+//! hands over the files themselves, and the project keeps a copy of them.
 //!
 //! A file that is not added says why, by name, where a refused plan edit
 //! says it: the plan's status, the log and a toast.
 
-use std::path::PathBuf;
+use std::path::Path;
 
 use egui::{Context, Id};
 
@@ -22,6 +23,8 @@ use crate::state::model_library::ModelLibrary;
 use crate::state::model_library::file_reading::ModelFileReading;
 use crate::workbench::framework::feature::Cx;
 use crate::workbench::simulate::SimulateFeature;
+#[cfg(target_arch = "wasm32")]
+use rspice_app_services::workbench::browser::model_files::ModelFilePick;
 
 /// The one read in flight, between the press that starts it and the frame
 /// that finishes it. Session state of this page's picker, never the
@@ -36,6 +39,20 @@ fn slot() -> Id {
     Id::new("simulation.models.from-file")
 }
 
+/// A browser's picker, until it hands the files over, and the project they
+/// were asked for.
+#[cfg(target_arch = "wasm32")]
+#[derive(Clone)]
+struct Picking {
+    project: ProjectId,
+    pick: ModelFilePick,
+}
+
+#[cfg(target_arch = "wasm32")]
+fn picking_slot() -> Id {
+    Id::new("simulation.models.from-browser")
+}
+
 fn current(ctx: &Context) -> Option<Reading> {
     ctx.data(|data| data.get_temp::<Reading>(slot()))
 }
@@ -46,6 +63,7 @@ pub(super) fn unavailable(ctx: &Context) -> Option<&'static str> {
 }
 
 /// What the picker offers.
+#[cfg(not(target_arch = "wasm32"))]
 const MODEL_SOURCE: crate::io::file_exchange::FileKind = crate::io::file_exchange::FileKind {
     label: "Model file",
     extensions: rspice_core::netlist::MODEL_SOURCE_EXTENSIONS,
@@ -54,35 +72,78 @@ const MODEL_SOURCE: crate::io::file_exchange::FileKind = crate::io::file_exchang
 };
 
 /// Ask for model files, as many as the reader picks, and start reading them.
+/// A browser hands them over once its own file picker closes.
 pub(super) fn start_add(ctx: &Context, cx: &mut Cx<'_, SimulateFeature>) {
-    let paths = crate::io::file_exchange::pick_source_paths(MODEL_SOURCE);
-    start(ctx, cx, paths);
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let paths = crate::io::file_exchange::pick_source_paths(MODEL_SOURCE);
+        if paths.is_empty() {
+            return;
+        }
+        let catalog = cx.model.model_library_manager.clone();
+        let repaint = ctx.clone();
+        let reading = ModelFileReading::start(paths, catalog, move || repaint.request_repaint());
+        keep(ctx, cx, reading);
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let picking = Picking {
+            project: cx.model.workspace.content.project.id(),
+            pick: ModelFilePick::files(rspice_core::netlist::MODEL_SOURCE_EXTENSIONS),
+        };
+        ctx.data_mut(|data| data.insert_temp(picking_slot(), picking));
+    }
 }
 
-fn start(ctx: &Context, cx: &mut Cx<'_, SimulateFeature>, paths: Vec<PathBuf>) {
-    if paths.is_empty() {
+/// Start reading what the browser's picker handed over, once it has.
+#[cfg(target_arch = "wasm32")]
+fn read_picked(ctx: &Context, cx: &mut Cx<'_, SimulateFeature>) {
+    let Some(picking) = ctx.data(|data| data.get_temp::<Picking>(picking_slot())) else {
         return;
-    }
-    let catalog = cx.model.model_library_manager.clone();
-    let repaint = ctx.clone();
-    let reader = ModelFileReading::start(paths, catalog, move || repaint.request_repaint());
-    match reader {
-        Ok(files) => {
-            let reading = Reading {
-                project: cx.model.workspace.content.project.id(),
-                files,
-            };
-            ctx.data_mut(|data| data.insert_temp(slot(), reading));
+    };
+    let Some(picked) = picking.pick.take() else {
+        return;
+    };
+    ctx.data_mut(|data| data.remove::<Picking>(picking_slot()));
+    match picked {
+        Ok(None) => {}
+        Ok(Some(_)) if picking.project != cx.model.workspace.content.project.id() => {
+            cx.model.report_failure(
+                "Model files not added",
+                "The project changed while the files were chosen. Choose them again.",
+            );
         }
-        Err(error) => cx
-            .model
-            .report_failure("Model files not read", error.to_string()),
+        Ok(Some(handed)) => {
+            let catalog = cx.model.model_library_manager.clone();
+            let repaint = ctx.clone();
+            let reading = ModelFileReading::start_handed(handed, catalog, move || {
+                repaint.request_repaint();
+            });
+            keep(ctx, cx, reading);
+        }
+        Err(error) => cx.model.report_failure("Model files not read", error),
+    }
+}
+
+fn keep(
+    ctx: &Context,
+    cx: &mut Cx<'_, SimulateFeature>,
+    reading: Result<ModelFileReading, String>,
+) {
+    match reading {
+        Ok(files) => {
+            let project = cx.model.workspace.content.project.id();
+            ctx.data_mut(|data| data.insert_temp(slot(), Reading { project, files }));
+        }
+        Err(error) => cx.model.report_failure("Model files not read", error),
     }
 }
 
 /// Add what a finished read produced, and say why each file it could not
 /// add was not added.
 pub(super) fn finish_read(ctx: &Context, cx: &mut Cx<'_, SimulateFeature>) {
+    #[cfg(target_arch = "wasm32")]
+    read_picked(ctx, cx);
     let Some(reading) = current(ctx) else {
         return;
     };
@@ -104,7 +165,7 @@ pub(super) fn finish_read(ctx: &Context, cx: &mut Cx<'_, SimulateFeature>) {
             |name| name.to_string_lossy().into_owned(),
         );
         let added = if same_project {
-            read.and_then(|library| add(cx, library))
+            read.and_then(|library| add(cx, library, &path))
         } else {
             Err("the project changed while it was read".to_owned())
         };
@@ -126,9 +187,9 @@ pub(super) fn finish_read(ctx: &Context, cx: &mut Cx<'_, SimulateFeature>) {
     }
 }
 
-/// Put `library` in the project, after the other files, where every test
-/// reads it.
-fn add(cx: &mut Cx<'_, SimulateFeature>, library: ModelLibrary) -> Result<(), String> {
+/// Put `library`, read from the file at `path`, in the project, after the
+/// other files, where every test reads it.
+fn add(cx: &mut Cx<'_, SimulateFeature>, library: ModelLibrary, path: &Path) -> Result<(), String> {
     let name = library.name.clone();
     let manager = &cx.model.model_library_manager;
     if let Some(held) = manager.get_library(&name) {
@@ -138,18 +199,13 @@ fn add(cx: &mut Cx<'_, SimulateFeature>, library: ModelLibrary) -> Result<(), St
             format!("a file named {name} is already in the project")
         });
     }
-    let path = library
-        .root_path
-        .as_deref()
-        .map(|path| path.display().to_string())
-        .unwrap_or_default();
     let mut candidate = manager.clone();
     candidate.add_library(library);
     crate::workbench::app_state::design_history::publish_model_library_candidate(
         cx.model,
         candidate,
         &name,
-        format!("add model file {path}"),
+        format!("add model file {}", path.display()),
     )?;
     cx.state.models.show_library(name);
     Ok(())

@@ -16,7 +16,6 @@
 //! A file is read off the interface thread through `model_file`, the same
 //! import the Models workspace runs.
 
-#[cfg(not(target_arch = "wasm32"))]
 mod model_file;
 
 use egui::{Key, Modifiers, Ui};
@@ -296,7 +295,6 @@ fn columns(widths: &[f32; 4]) -> Vec<Column> {
 }
 
 pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
-    #[cfg(not(target_arch = "wasm32"))]
     model_file::finish_read(ui.ctx(), cx);
     // What each file holds on disk is looked at on events, never on a
     // frame: opening the page is one, as is a change to the project or its
@@ -341,7 +339,7 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
         apply_model_file_action(cx, ModelFileAction::Remove(selected));
     }
     if pressed.add {
-        add_files(ui.ctx(), cx);
+        model_file::start_add(ui.ctx(), cx);
     }
     if let Some(library) = pressed.locate {
         locate_file(cx, &library);
@@ -380,7 +378,7 @@ pub(super) fn bar(ui: &mut Ui, cx: &Cx<'_, SimulateFeature>) -> BarPresses {
     let listed = cx.model.model_library_manager.lookup_order();
     let count = listed.len();
     let selected = selected_rows(&cx.state.models.table, count);
-    let reading = add_unavailable(ui.ctx());
+    let reading = model_file::unavailable(ui.ctx());
     let locked = files_locked(cx.model);
     let add = Button::new("Add file\u{2026}")
         .unavailable(locked.or(reading))
@@ -472,26 +470,6 @@ fn removal_refusal(model: &Model, rows: &[usize]) -> Option<String> {
 /// this frame.
 pub(super) fn hold_presses(cx: &mut Cx<'_, SimulateFeature>, presses: BarPresses) {
     cx.state.models.pressed = presses;
-}
-
-/// Why Add file… cannot be taken now, if it cannot.
-fn add_unavailable(ctx: &egui::Context) -> Option<&'static str> {
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        model_file::unavailable(ctx)
-    }
-    #[cfg(target_arch = "wasm32")]
-    {
-        let _ = ctx;
-        Some("A browser session reads model files in the Models workspace.")
-    }
-}
-
-fn add_files(ctx: &egui::Context, cx: &mut Cx<'_, SimulateFeature>) {
-    #[cfg(not(target_arch = "wasm32"))]
-    model_file::start_add(ctx, cx);
-    #[cfg(target_arch = "wasm32")]
-    let _ = (ctx, cx);
 }
 
 /// What the reader did in the table, applied once it has been drawn.
