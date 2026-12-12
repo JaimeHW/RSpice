@@ -345,23 +345,30 @@ impl PartRow {
 
     /// Whether a component of `kind` can take the part as its model: a card,
     /// or every bin of a family of size bins, of a device family `kind`
-    /// accepts. A subcircuit, and a bare device of the RSpice library, is
-    /// no model a component binds.
+    /// accepts; or, for an NMOS or a PMOS, a subcircuit that is a transistor
+    /// of its channel, as a foundry kit's are. Any other subcircuit, and a
+    /// bare device of the RSpice library, is no model a component binds.
     pub fn fits(&self, kind: ComponentType, manager: &ModelLibraryManager) -> bool {
-        let Some(library) = (self.form == PartForm::Card)
-            .then_some(self.library.as_deref())
-            .flatten()
+        let Some(library) = self
+            .library
+            .as_deref()
             .and_then(|name| manager.get_library(name))
         else {
             return false;
         };
         let accepts =
             |card: &DeviceModel| validate_component_model_compatibility(kind, card).is_ok();
-        match library.get_model(&self.name) {
-            Some(card) => accepts(card),
-            None => library
-                .bin_family(&self.name)
-                .is_some_and(|family| family.bins.into_iter().all(accepts)),
+        match self.form {
+            PartForm::Card => match library.get_model(&self.name) {
+                Some(card) => accepts(card),
+                None => library
+                    .bin_family(&self.name)
+                    .is_some_and(|family| family.bins.into_iter().all(accepts)),
+            },
+            PartForm::Subcircuit => self
+                .interface(library)
+                .is_some_and(|interface| is_transistor_of(interface, kind)),
+            PartForm::Generic => false,
         }
     }
 
@@ -425,6 +432,22 @@ impl PartRow {
             }),
         )
     }
+}
+
+/// Whether `interface` is a transistor a built-in NMOS or PMOS of `kind` can
+/// be an instance of: its pins are a drain, a gate, a source and a bulk, and
+/// its name states `kind`'s channel or none.
+fn is_transistor_of(interface: &ModelSubcircuitInterface, kind: ComponentType) -> bool {
+    use rspice_design::symbol_generation::Channel;
+    let channel = match kind {
+        ComponentType::Nmos => Channel::N,
+        ComponentType::Pmos => Channel::P,
+        _ => return false,
+    };
+    let roles = rspice_design::pin_roles::infer_pin_roles(&interface.ports, None);
+    rspice_design::symbol_generation::is_transistor_pin_set(&roles)
+        && rspice_design::pin_roles::stated_channel(&interface.name)
+            .is_none_or(|stated| stated == channel)
 }
 
 /// The parts index a model last built, kept beside it so that every list of
@@ -1750,6 +1773,30 @@ e1 out vss in vss 1
             .load_library_bytes("kit.lib", KIT.as_bytes().to_vec(), None)
             .expect("the kit parses");
         model
+    }
+
+    /// An NMOS or a PMOS can be given a kit's transistor of its channel, or
+    /// one whose name states none, whatever order its pins are in; no other
+    /// part can, and no other subcircuit fits one.
+    #[test]
+    fn a_built_in_mosfet_can_take_a_kits_transistor_of_its_channel() {
+        let model = kit_project();
+        let catalog = build(&model);
+        let taken = |kind| {
+            let mut names = catalog
+                .parts
+                .iter()
+                .filter(|part| part.form == PartForm::Subcircuit)
+                .filter(|part| part.fits(kind, &model.model_library_manager))
+                .map(|part| part.name.as_str())
+                .collect::<Vec<_>>();
+            names.sort_unstable();
+            names
+        };
+        assert_eq!(taken(ComponentType::Nmos), ["nfet_01v8", "quad"]);
+        assert_eq!(taken(ComponentType::Pmos), ["pfet_01v8", "quad"]);
+        assert!(taken(ComponentType::NVdmos).is_empty());
+        assert!(taken(ComponentType::NpnBjt).is_empty());
     }
 
     /// A model file's subcircuit is used by the built-in transistors that

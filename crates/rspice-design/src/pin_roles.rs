@@ -75,17 +75,24 @@ fn transistor_roles(pins: &[String]) -> Option<Vec<PinRole>> {
 
 /// The channel a transistor's name states: P for a name holding `pmos`,
 /// `pfet` or `pch`, as GF180's `pmos_3p3`, SKY130's
-/// `sky130_fd_pr__pfet_01v8` and IHP's `sg13_lv_pmos` do; N otherwise.
-pub fn transistor_channel(name: &str) -> Channel {
+/// `sky130_fd_pr__pfet_01v8` and IHP's `sg13_lv_pmos` do, N for one holding
+/// `nmos`, `nfet` or `nch`, and none for any other.
+pub fn stated_channel(name: &str) -> Option<Channel> {
     let lower = name.to_ascii_lowercase();
-    if ["pmos", "pfet", "pch"]
-        .iter()
-        .any(|word| lower.contains(word))
-    {
-        Channel::P
+    let holds = |words: [&str; 3]| words.iter().any(|word| lower.contains(word));
+    if holds(["pmos", "pfet", "pch"]) {
+        Some(Channel::P)
+    } else if holds(["nmos", "nfet", "nch"]) {
+        Some(Channel::N)
     } else {
-        Channel::N
+        None
     }
+}
+
+/// The channel a transistor of this name is drawn with: the one its name
+/// states, and N for a name that states none.
+pub fn transistor_channel(name: &str) -> Channel {
+    stated_channel(name).unwrap_or(Channel::N)
 }
 
 /// The roles a vendor pin-order list states, when it states one for every
@@ -394,6 +401,7 @@ mod tests {
             "PCH_CORE",
         ] {
             assert_eq!(transistor_channel(name), Channel::P, "{name}");
+            assert_eq!(stated_channel(name), Some(Channel::P), "{name}");
         }
         for name in [
             "nmos_3p3",
