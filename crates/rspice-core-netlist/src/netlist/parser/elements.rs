@@ -216,7 +216,11 @@ pub(super) fn parse_resistor(
             }
             TokenKind::Ident(s) => {
                 let ident = s.clone();
-                if params.get(&ident).is_some() {
+                // A word before `=` starts an assignment, whatever a
+                // parameter of the same name holds: IHP's
+                // `R1 1 2 R=r*res_rpara TC1=TC1 TC2=TC2`.
+                if matches!(stream.peek_n(1).kind, TokenKind::Equals) {
+                } else if params.get(&ident).is_some() {
                     stream.advance();
                     if defer_simple_param_refs {
                         value_expr = Some(ident);
@@ -231,7 +235,7 @@ pub(super) fn parse_resistor(
                 } else if let Ok(v) = crate::netlist::lexer::parse_spice_value(&ident) {
                     stream.advance();
                     value = Some(v);
-                } else if !matches!(stream.peek_n(1).kind, TokenKind::Equals) {
+                } else {
                     model = Some(ident);
                     stream.advance();
                 }

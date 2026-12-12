@@ -12651,6 +12651,39 @@ mod tests {
     }
 
     #[test]
+    fn a_resistor_assignment_named_like_a_parameter_stays_an_assignment() {
+        // IHP SG13G2's Rparasitic: the subcircuit's own TC1 and TC2 set the
+        // resistor's, after an unbraced product for its value.
+        let netlist = Netlist::parse(
+            "parameter-named assignments\n\
+             .param r=100 k=2 tc1=1e-3 tc2=2e-6\n\
+             R1 1 0 R=r*k TC1=TC1 TC2=TC2\n\
+             R2 1 0 TC1=TC1 R=r*k\n\
+             .end\n",
+        )
+        .expect("both resistors read");
+        for name in ["R1", "R2"] {
+            let element = netlist
+                .elements
+                .iter()
+                .find(|element| element.name == name)
+                .expect("the resistor");
+            assert!(
+                matches!(&element.kind, ElementKind::Resistor { value_expr: Some(value), .. } if value.eq_ignore_ascii_case("r*k")),
+                "{name}'s value: {:?}",
+                element.kind
+            );
+            let (_, params, _) = passive_test_state(&netlist.elements, name);
+            assert!(
+                params
+                    .iter()
+                    .any(|(param, value)| param == "TC1" && (*value - 1e-3).abs() < 1e-15),
+                "{name}'s TC1: {params:?}"
+            );
+        }
+    }
+
+    #[test]
     fn resistor_value_followed_by_model_without_instance_params_parse() {
         let netlist = Netlist::parse(
             "modeled resistor without instance params\n\
@@ -15957,8 +15990,7 @@ mod tests {
         )
         .expect("the deck parses");
         assert_eq!(
-            unresolved_device_model_references(&netlist)
-                .expect("the deck flattens"),
+            unresolved_device_model_references(&netlist).expect("the deck flattens"),
             Vec::new()
         );
         let flattened = flatten_netlist_with_models(&netlist).expect("the deck flattens");
@@ -15978,9 +16010,16 @@ mod tests {
         assert_ne!(x1, x2, "each instance reads the family in its own scope");
         for (family, area) in [(&x1, 1e-12), (&x2, 3e-12)] {
             for (bin, base) in [("0", 3e-9), ("1", 4e-9)] {
-                let toxe = scoped_model_param(&flattened.scoped_models, &format!("{family}.{bin}"), "TOXE")
-                    .unwrap_or_else(|| panic!("{family}.{bin} carries TOXE"));
-                assert!((toxe - (base + area * 1e9)).abs() < 1e-21, "{family}.{bin}: {toxe}");
+                let toxe = scoped_model_param(
+                    &flattened.scoped_models,
+                    &format!("{family}.{bin}"),
+                    "TOXE",
+                )
+                .unwrap_or_else(|| panic!("{family}.{bin} carries TOXE"));
+                assert!(
+                    (toxe - (base + area * 1e9)).abs() < 1e-21,
+                    "{family}.{bin}: {toxe}"
+                );
             }
         }
     }
