@@ -544,18 +544,18 @@ fn tasks_solving_together_each_read_running_and_stop_together() {
 }
 
 /// Two tasks solving at once each read their own percent, as far as each has
-/// gone: the first, half as long, ahead of the second. The toolbar's chip
+/// gone: the first, a fifth as long, ahead of the second. The toolbar's chip
 /// still follows the first, the task the run follows.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn tasks_solving_together_each_read_their_own_percent() {
-    const SHORT_AND_LONG: &str = "* a task and one twice as long\n\
+    const SHORT_AND_LONG: &str = "* a task and one five times as long\n\
         V1 in 0 DC 0 SIN(0 1 1k)\n\
         R1 in out 1k\n\
         C1 out 0 100n\n\
         R2 out 0 1k\n\
         .tran 10u 200m\n\
-        .tran 10u 400m\n\
+        .tran 10u 1\n\
         .end\n";
     let percent = |row: &TaskRow| match row.state {
         TaskState::Running(percent) => percent,
@@ -568,11 +568,11 @@ fn tasks_solving_together_each_read_their_own_percent() {
     frames_until(&mut host, &mut controller, |host, controller| {
         let rows = runs::task_rows(&host.model);
         let shares: Vec<u8> = rows.iter().filter_map(percent).collect();
-        // Read once the leader is well on, where the long task trails by
-        // about half: just past the start, a thread scheduled a moment
-        // sooner can put either a point ahead.
+        // Read once the leader is well on, where the long task trails far
+        // behind: a busy machine can give either task's thread twice the
+        // other's time, and just past the start either can be a point ahead.
         if shares.len() == 2
-            && shares.iter().all(|share| *share >= 10)
+            && shares.iter().all(|share| *share >= 5)
             && shares.iter().any(|share| *share >= 40)
         {
             seen = Some((rows, host.model.simulation.execution.task_progress.clone()));
@@ -581,7 +581,7 @@ fn tasks_solving_together_each_read_their_own_percent() {
         ended(host, controller)
     });
     let (rows, chip) =
-        seen.expect("both tasks were seen solving at once, each a tenth of the way or more");
+        seen.expect("both tasks were seen solving at once, each a twentieth of the way or more");
     let share_of = |task: usize| {
         rows.iter()
             .find(|row| row.task.task == task)
