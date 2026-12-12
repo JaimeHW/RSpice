@@ -37,17 +37,19 @@ pub enum ShortcutEditorContext {
     Simulation,
     Results,
     Verification,
+    Models,
     SourceEditor,
 }
 
 impl ShortcutEditorContext {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::All,
         Self::Global,
         Self::Schematic,
         Self::Simulation,
         Self::Results,
         Self::Verification,
+        Self::Models,
         Self::SourceEditor,
     ];
 
@@ -59,6 +61,7 @@ impl ShortcutEditorContext {
             Self::Simulation => "Simulation",
             Self::Results => "Results",
             Self::Verification => "Verification",
+            Self::Models => "Models",
             Self::SourceEditor => "Source editor",
         }
     }
@@ -919,6 +922,7 @@ pub fn editor_context(command: CommandKey, registry: &Registry) -> ShortcutEdito
         Some(ShortcutContext::VerificationWorkspace | ShortcutContext::ViolationNavigation) => {
             ShortcutEditorContext::Verification
         }
+        Some(ShortcutContext::ModelsWorkspace) => ShortcutEditorContext::Models,
         Some(
             ShortcutContext::Global
             | ShortcutContext::ApplicationChrome

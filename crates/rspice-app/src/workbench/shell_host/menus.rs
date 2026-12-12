@@ -958,14 +958,31 @@ const VERIFY_MENU: &[MenuEntry] = &[
     simulate(SimulateCommand::Verify(VerificationPage::Reference)).access('R'),
 ];
 
-/// Tools: the libraries and models a design draws on, then the netlist.
+/// Tools: the models a design draws on, the part and the model file in hand
+/// there, then the netlist.
 const TOOLS_MENU: &[MenuEntry] = &[
-    models(ModelsCommand::Workspace).access('O'),
+    command_as(ShellCommand::OpenWorkspace(Workspace::Models), "Models").access('O'),
+    models(ModelsCommand::FindPart).access('F'),
+    models(ModelsCommand::PlacePart).access('P'),
     models(ModelsCommand::ModelNew).access('W'),
     models(ModelsCommand::ModelEditor).access('E'),
     models(ModelsCommand::ModelCreateProjectCopy).access('C'),
+    models(ModelsCommand::ModelSaveRevision).access('S'),
+    MenuEntry::submenu("Model file", MODEL_FILE_MENU).access('M'),
     Separator,
     command_as(ShellCommand::OpenWorkspace(Workspace::Netlist), "Netlist").access('N'),
+];
+
+/// What is done to the model file chosen in the Models workspace.
+const MODEL_FILE_MENU: &[MenuEntry] = &[
+    MenuEntry::command_as(ModelsCommand::LocateModelFile.key(), "Locate\u{2026}").access('L'),
+    MenuEntry::command_as(ModelsCommand::ReloadModelFile.key(), "Reload").access('R'),
+    MenuEntry::command_as(
+        ModelsCommand::CopyModelFileIntoProject.key(),
+        "Copy into project",
+    )
+    .access('C'),
+    MenuEntry::command_as(ModelsCommand::RemoveModelFile.key(), "Remove\u{2026}").access('M'),
 ];
 
 /// Window: the application's windows and the document in front, the

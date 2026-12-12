@@ -97,6 +97,7 @@ pub enum ShortcutContext {
     SimulationWorkspace,
     ResultsWorkspace,
     VerificationWorkspace,
+    ModelsWorkspace,
     ViolationNavigation,
     RunnableProject,
     /// The source editor a page shows as its document. Its keys act only
@@ -105,7 +106,7 @@ pub enum ShortcutContext {
 }
 
 impl ShortcutContext {
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 14] = [
         Self::Global,
         Self::ApplicationChrome,
         Self::EditContext,
@@ -116,6 +117,7 @@ impl ShortcutContext {
         Self::SimulationWorkspace,
         Self::ResultsWorkspace,
         Self::VerificationWorkspace,
+        Self::ModelsWorkspace,
         Self::ViolationNavigation,
         Self::RunnableProject,
         Self::SourceEditor,
@@ -133,6 +135,7 @@ impl ShortcutContext {
             Self::SimulationWorkspace => "simulation-workspace",
             Self::ResultsWorkspace => "results-workspace",
             Self::VerificationWorkspace => "verification-workspace",
+            Self::ModelsWorkspace => "models-workspace",
             Self::ViolationNavigation => "violation-navigation",
             Self::RunnableProject => "runnable-project",
             Self::SourceEditor => "source-editor",

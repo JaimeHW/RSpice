@@ -74,6 +74,7 @@ pub(super) const MODEL_FILE: crate::io::file_exchange::FileKind =
 pub struct ModelFilesState {
     /// Add model file… was taken in a browser: its file picker opens at the
     /// next dialog step, which has the context it reads through.
+    #[cfg(target_arch = "wasm32")]
     pub(super) pick_requested: bool,
     reading: Option<ModelFileReading>,
     read: Option<Vec<ModelFileRead>>,
@@ -173,6 +174,7 @@ impl ModelsFeature {
         cx: &mut Cx<'_, ModelsFeature>,
         ctx: &Context,
     ) {
+        #[cfg(target_arch = "wasm32")]
         if std::mem::take(&mut cx.state.model_files.pick_requested) {
             Self::start_model_source_import(cx, ctx);
         }

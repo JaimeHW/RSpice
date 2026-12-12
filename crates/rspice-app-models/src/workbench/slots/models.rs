@@ -20,9 +20,26 @@ pub struct ModelsState {
     /// The Models workspace: where its parts come from, the part in hand,
     /// the model open for editing and its dialogs.
     pub workspace: crate::workbench::surfaces::workspace::ModelsWorkspace,
+    /// The parts' filter takes the keyboard when the parts next draw, as
+    /// Find part… asks.
+    pub(crate) find_part: bool,
+    /// The schematic takes the keyboard at the next dialog step, as Place
+    /// part asks: the part is on the pointer, and its keys are the canvas's.
+    pub(crate) focus_schematic: bool,
+    /// The model file read again at the next dialog step, as Reload asks, by
+    /// its library.
+    pub(crate) reload: Option<String>,
 }
 
 impl ModelsState {
+    /// Whether model files are being read, or wait on the sheet that lists
+    /// them: one read at a time changes the project.
+    pub(crate) fn reading_model_files(&self) -> bool {
+        self.locate.is_reading()
+            || self.models_view.model_import_in_progress
+            || self.model_files.is_open()
+    }
+
     /// The model being edited has changes the project does not hold yet.
     #[must_use]
     pub(crate) fn model_editor_has_unsaved_changes(&self) -> bool {
@@ -57,6 +74,9 @@ impl ModelsState {
     pub fn on_project_changed(&mut self) {
         self.workspace = crate::workbench::surfaces::workspace::ModelsWorkspace::default();
         self.locate = crate::workbench::models::locate::LocateState::default();
+        self.find_part = false;
+        self.focus_schematic = false;
+        self.reload = None;
     }
 }
 

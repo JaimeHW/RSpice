@@ -544,6 +544,7 @@ fn context_is_active(context: ShortcutContext, environment: ShortcutEnvironment)
         ShortcutContext::SimulationWorkspace => environment.workspace == Workspace::Simulate,
         ShortcutContext::ResultsWorkspace => environment.workspace == Workspace::Results,
         ShortcutContext::VerificationWorkspace => environment.workspace == Workspace::Verify,
+        ShortcutContext::ModelsWorkspace => environment.workspace == Workspace::Models,
         ShortcutContext::ViolationNavigation => {
             matches!(environment.workspace, Workspace::Design | Workspace::Verify)
         }

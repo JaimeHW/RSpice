@@ -227,16 +227,7 @@ fn part_detail(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog, p
     let mut place = false;
     let mut edit = false;
     let mut update = false;
-    let placement = part.placement(&cx.model.model_library_manager);
-    let runs_from = (!part.runs)
-        .then(|| {
-            catalog
-                .parts
-                .iter()
-                .find(|other| other.runs && other.name.eq_ignore_ascii_case(&part.name))
-        })
-        .flatten()
-        .map(|other| other.source_name.clone());
+    let placement = super::in_hand::placement(part, catalog, &cx.model.model_library_manager);
     let line = match part.bins {
         1 => format!("{} \u{b7} {}", part.kind, written_at(part)),
         bins => format!(
@@ -252,17 +243,7 @@ fn part_detail(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog, p
             "Edit a copy in this project"
         };
         edit = Button::new(edit_label).show(ui).clicked();
-        let refusal = match &placement {
-            _ if !part.runs => Some(format!(
-                "A run reads the copy in {}, so the design places that one.",
-                runs_from.as_deref().unwrap_or("a file read earlier")
-            )),
-            Some(Ok(_)) => None,
-            Some(Err(why)) => Some(why.clone()),
-            None => {
-                Some("A bare device is placed from the Design workspace's part picker.".to_owned())
-            }
-        };
+        let refusal = placement.as_ref().err().cloned();
         let mut button = Button::new("Place");
         // The accent marks the page's one action while it can be taken; a
         // refused Place is the kit's disabled button, whatever its accent.
@@ -316,7 +297,7 @@ fn part_detail(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog, p
     } else {
         Some(format!(
             "{}, read first, so a run uses that copy and not this one",
-            runs_from.as_deref().unwrap_or("another file")
+            super::in_hand::copy_read(part, catalog).unwrap_or("another file")
         ))
     };
     if let Some(also) = also.as_deref() {
@@ -428,7 +409,7 @@ fn part_detail(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog, p
             card_text(ui, &text, part.line.unwrap_or(0));
         }
     }
-    if place && let Some(Ok(placement)) = placement {
+    if place && let Ok(placement) = placement {
         cx.wb
             .outbox
             .push(crate::workbench::framework::requests::ArmPartPlacement(
@@ -643,7 +624,11 @@ fn file_detail(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog, s
                         .clicked();
                 }
                 Some(ModelFileState::Changed { .. }) => {
-                    reread = Button::new("Read it again").accent().show(ui).clicked();
+                    reread = Button::new("Reload")
+                        .accent()
+                        .show(ui)
+                        .on_hover_text("Read the file again as it is now.")
+                        .clicked();
                 }
                 _ => {}
             }
@@ -745,13 +730,8 @@ fn file_detail(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog, s
     if locate && let SourceKey::File(name) = &source.key {
         crate::workbench::models::ModelsFeature::locate_model_file(cx, name);
     }
-    #[cfg(not(target_arch = "wasm32"))]
     if reread && let SourceKey::File(name) = &source.key {
-        crate::workbench::models::ModelsFeature::start_model_library_refresh(
-            cx,
-            ui.ctx(),
-            name.clone(),
-        );
+        cx.state.reload = Some(name.clone());
     }
 }
 

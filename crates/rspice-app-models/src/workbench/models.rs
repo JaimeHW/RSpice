@@ -11,13 +11,16 @@ pub mod model_files;
 pub mod pdk_workflow;
 pub mod workspace_state;
 
+use crate::diagnostics::{LogSeverity, LogSource};
+use crate::state::command_catalog::CommandKey;
 use crate::workbench::app_state::{Model, PlatformState};
-use crate::workbench::framework::command_registry::{CommandAvailability, CommandSpec};
+use crate::workbench::framework::command_registry::{CommandAvailability, CommandSpec, ids};
 use crate::workbench::framework::dialogs::DialogKey;
 use crate::workbench::framework::feature::{
     CommandSet, Cx, Feature, FeatureDialog, FeatureNavigator, FeatureRegistry, FeatureSurface,
-    NoHandles, Reads,
+    NoHandles, Reads, RoutedCommand,
 };
+use crate::workbench::framework::requests::ArmPartPlacement;
 use crate::workbench::slots::ModelsState;
 use crate::workbench::state::{WorkbenchSession, Workspace};
 use crate::workbench::surfaces::workspace;
@@ -30,9 +33,25 @@ impl Feature for ModelsFeature {
     type State = ModelsState;
     type Session = WorkbenchSession;
     type Handles = NoHandles;
+    /// The right-click menus of the workspace's parts and model files offer
+    /// these, each greyed while the dispatcher would not run it.
+    const MENU_AVAILABILITY: &'static [CommandKey] = &[
+        ModelsCommand::AddModelFile.key(),
+        ModelsCommand::FindPart.key(),
+        ModelsCommand::PlacePart.key(),
+        ModelsCommand::ModelNew.key(),
+        ModelsCommand::ModelEditor.key(),
+        ModelsCommand::ModelCreateProjectCopy.key(),
+        ModelsCommand::ModelSaveRevision.key(),
+        ModelsCommand::LocateModelFile.key(),
+        ModelsCommand::ReloadModelFile.key(),
+        ModelsCommand::CopyModelFileIntoProject.key(),
+        ModelsCommand::RemoveModelFile.key(),
+    ];
 
     fn register(registry: &mut FeatureRegistry<Self>) {
         registry.commands::<ModelsCommand>();
+        registry.routed(ROUTED);
         registry.dialogs(DIALOGS);
         registry.surface(FeatureSurface {
             show: ModelsFeature::show_workspace,
@@ -42,6 +61,14 @@ impl Feature for ModelsFeature {
         });
     }
 }
+
+/// Edit > Find… in the Models workspace is Find part….
+const ROUTED: &[RoutedCommand<ModelsFeature>] = &[RoutedCommand {
+    key: ids::FIND_IN_DESIGN,
+    takes: |reads| reads.wb.workspace == Workspace::Models,
+    enabled: |_| true,
+    execute: find_part,
+}];
 
 /// The dialogs the feature draws, each under the key the shell lists it by.
 /// The dialog order takes the model operations that finished since the last
@@ -54,6 +81,7 @@ const DIALOGS: &[FeatureDialog<ModelsFeature>] = &[
         key: DialogKey("models.model_files"),
         is_open: |models| models.model_files.is_open(),
         render: |cx, ctx| {
+            carry_out_asked(cx, ctx);
             ModelsFeature::pump_model_catalog_operations(cx, ctx);
             ModelsFeature::show_model_file_sheet(cx, ctx);
         },
@@ -120,6 +148,25 @@ fn show_navigator(cx: &mut Cx<'_, ModelsFeature>, ui: &mut egui::Ui) {
     crate::workbench::surfaces::workspace::show_navigator(ui, cx);
 }
 
+/// Show the parts, with the keyboard in their filter and what it holds
+/// selected. A model written from nothing and not saved asks first.
+fn find_part(cx: &mut Cx<'_, ModelsFeature>) {
+    cx.wb.activate(Workspace::Models);
+    cx.state.workspace.show_parts();
+    cx.state.find_part = true;
+}
+
+/// Carry out what a command asked for that needs the window: a command runs
+/// before the frame it changes is drawn.
+fn carry_out_asked(cx: &mut Cx<'_, ModelsFeature>, ctx: &egui::Context) {
+    if std::mem::take(&mut cx.state.focus_schematic) {
+        rspice_schematic_editor::view::canvas::request_focus(ctx);
+    }
+    if let Some(library) = cx.state.reload.take() {
+        ModelsFeature::reload_model_file(cx, ctx, library);
+    }
+}
+
 /// What the model commands' rules read: the feature's state, the model and
 /// the platform state.
 struct CommandReads<'a> {
@@ -128,26 +175,74 @@ struct CommandReads<'a> {
     platform: &'a PlatformState,
 }
 
+/// Nothing in the workspace is chosen for a command that acts on a part.
+const NO_PART: &str = "no part is chosen in the Models workspace";
+
+/// A refusal said as a sentence, as a command's reason: menus and the
+/// palette say it after words of their own.
+fn refused(sentence: &str) -> CommandAvailability {
+    let reason = sentence.trim_end_matches('.');
+    for word in ["The ", "A ", "No "] {
+        if let Some(rest) = reason.strip_prefix(word) {
+            return CommandAvailability::refused(format!("{}{rest}", word.to_lowercase()));
+        }
+    }
+    CommandAvailability::refused(reason)
+}
+
+/// Whether the command can act on the model file the workspace shows, which
+/// `refusal` answers for its library.
+fn file_availability(
+    reads: &CommandReads<'_>,
+    refusal: impl FnOnce(&str) -> Option<String>,
+) -> CommandAvailability {
+    let Some(library) = reads.state.workspace.file_shown() else {
+        return CommandAvailability::Disabled("no model file is chosen in the Models workspace");
+    };
+    if reads.state.reading_model_files() {
+        return CommandAvailability::Disabled("a model file is being read");
+    }
+    refusal(library).map_or(CommandAvailability::Available, |refusal| refused(&refusal))
+}
+
 /// Whether `command` can run, and why not, once the shell's guards (a
 /// project operation in flight, no project open) have passed.
 fn rule_availability(command: ModelsCommand, reads: &CommandReads<'_>) -> CommandAvailability {
     let read_only = reads.model.safe_mode.project_read_only();
     let workspace = &reads.state.workspace;
     let refusal = match command {
-        ModelsCommand::Workspace => None,
+        ModelsCommand::FindPart => None,
+        ModelsCommand::PlacePart => {
+            return match workspace.part_in_hand_placement(&reads.model.model_library_manager) {
+                None => CommandAvailability::Disabled(NO_PART),
+                Some(Ok(_)) => CommandAvailability::Available,
+                Some(Err(why)) => refused(&why),
+            };
+        }
+        ModelsCommand::LocateModelFile => {
+            return file_availability(reads, |file| reads.model.model_file_locate_refusal(file));
+        }
+        ModelsCommand::ReloadModelFile => {
+            return file_availability(reads, |file| reads.model.model_file_reload_refusal(file));
+        }
+        ModelsCommand::CopyModelFileIntoProject => {
+            return file_availability(reads, |file| reads.model.model_file_copy_refusal(file));
+        }
+        ModelsCommand::RemoveModelFile => {
+            return file_availability(reads, |_| {
+                read_only.then(|| "The project is open read-only.".to_owned())
+            });
+        }
         ModelsCommand::ModelNew | ModelsCommand::AddModelFile => {
             read_only.then_some("the project is open read-only")
         }
         ModelsCommand::ModelCreateProjectCopy => match workspace.part_in_hand_owned() {
             _ if read_only => Some("the project is open read-only"),
-            None => Some("no part is chosen in the Models workspace"),
+            None => Some(NO_PART),
             Some(true) => Some("the project already owns the chosen part"),
             Some(false) => None,
         },
-        ModelsCommand::ModelEditor => workspace
-            .part_in_hand_owned()
-            .is_none()
-            .then_some("no part is chosen in the Models workspace"),
+        ModelsCommand::ModelEditor => workspace.part_in_hand_owned().is_none().then_some(NO_PART),
         ModelsCommand::ModelSaveRevision => match workspace.editing.as_ref() {
             _ if read_only => Some("the project is open read-only"),
             _ if !reads.platform.project_lifecycle.is_open() => Some("no project is open"),
@@ -170,10 +265,11 @@ impl CommandSet for ModelsCommand {
         self.declared_spec()
     }
 
-    /// Opening the workspace runs whenever the shell lets it through, and
-    /// adding or starting a model whenever the project can change. Editing
-    /// needs a part in hand, a copy one the project does not own, and Save
-    /// a model being edited with changes.
+    /// Finding runs whenever the shell lets it through, and adding or
+    /// starting a model whenever the project can change. Placing and editing
+    /// need a part in hand, a copy one the project does not own, Save a
+    /// model being edited with changes, and what is done to a model file the
+    /// file the navigator shows.
     fn availability(self, reads: &Reads<'_, ModelsFeature>) -> CommandAvailability {
         rule_availability(
             self,
@@ -187,8 +283,36 @@ impl CommandSet for ModelsCommand {
 
     fn execute(self, cx: &mut Cx<'_, ModelsFeature>) {
         match self {
-            Self::Workspace => cx.wb.activate(Workspace::Models),
             Self::AddModelFile => ModelsFeature::add_model_files(cx),
+            Self::FindPart => find_part(cx),
+            Self::PlacePart => {
+                if let Some(Ok(placement)) = cx
+                    .state
+                    .workspace
+                    .part_in_hand_placement(&cx.model.model_library_manager)
+                {
+                    cx.wb.outbox.push(ArmPartPlacement(placement));
+                    cx.state.focus_schematic = true;
+                }
+            }
+            Self::LocateModelFile => {
+                if let Some(library) = cx.state.workspace.file_shown().map(str::to_owned) {
+                    ModelsFeature::locate_model_file(cx, &library);
+                }
+            }
+            Self::ReloadModelFile => {
+                cx.state.reload = cx.state.workspace.file_shown().map(str::to_owned);
+            }
+            Self::CopyModelFileIntoProject => {
+                if let Some(library) = cx.state.workspace.file_shown().map(str::to_owned) {
+                    copy_model_file_into_project(cx, &library);
+                }
+            }
+            // The workspace asks first, saying what the design loses.
+            Self::RemoveModelFile => {
+                cx.wb.activate(Workspace::Models);
+                cx.state.workspace.removing = cx.state.workspace.file_shown().map(str::to_owned);
+            }
             // The Models workspace draws its own dialogs.
             Self::ModelNew => {
                 cx.wb.activate(Workspace::Models);
@@ -209,6 +333,19 @@ impl CommandSet for ModelsCommand {
                 cx.wb.prompt(said);
             }
         }
+    }
+}
+
+/// Copy the linked model file `library` into the project, saying on the
+/// status bar and in the log that a run reads the copy now.
+fn copy_model_file_into_project(cx: &mut Cx<'_, ModelsFeature>, library: &str) {
+    match cx.model.copy_model_file_into_project(library) {
+        Ok(message) => {
+            cx.wb.prompt(message.clone());
+            cx.model
+                .record(LogSeverity::Info, LogSource::Studio, message);
+        }
+        Err(error) => cx.model.report_failure("Model file not copied", error),
     }
 }
 

@@ -1,0 +1,61 @@
+//! What the workspace's commands act on: the part in hand, and the model
+//! file the navigator shows.
+
+use crate::state::model_library::ModelLibraryManager;
+use crate::state::part_placement::PartPlacement;
+
+use super::ModelsWorkspace;
+use super::catalog::{Catalog, PartRow, SourceKey};
+
+impl ModelsWorkspace {
+    /// The model file whose parts the page lists, by its library.
+    pub(crate) fn file_shown(&self) -> Option<&str> {
+        match &self.scope {
+            SourceKey::File(library) => Some(library),
+            _ => None,
+        }
+    }
+
+    /// How the part in hand is placed, or why the design cannot place it;
+    /// none while no part is in hand.
+    pub(crate) fn part_in_hand_placement(
+        &self,
+        manager: &ModelLibraryManager,
+    ) -> Option<Result<PartPlacement, String>> {
+        let catalog = self.catalog.as_ref()?;
+        let part = catalog.part(self.selected.as_deref()?)?;
+        Some(placement(part, catalog, manager))
+    }
+}
+
+/// How `part` is placed, or why the design cannot place it.
+pub(super) fn placement(
+    part: &PartRow,
+    catalog: &Catalog,
+    manager: &ModelLibraryManager,
+) -> Result<PartPlacement, String> {
+    if part.is_undefined() {
+        return Err(format!(
+            "No model file of the project defines {}.",
+            part.name
+        ));
+    }
+    if !part.runs {
+        return Err(format!(
+            "A run reads the copy in {}, so the design places that one.",
+            copy_read(part, catalog).unwrap_or("a file read earlier")
+        ));
+    }
+    part.placement(manager).unwrap_or_else(|| {
+        Err("A bare device is placed from the Design workspace's part picker.".to_owned())
+    })
+}
+
+/// The name of the file whose copy of `part` a run reads.
+pub(super) fn copy_read<'a>(part: &PartRow, catalog: &'a Catalog) -> Option<&'a str> {
+    catalog
+        .parts
+        .iter()
+        .find(|other| other.runs && other.name.eq_ignore_ascii_case(&part.name))
+        .map(|other| other.source_name.as_str())
+}

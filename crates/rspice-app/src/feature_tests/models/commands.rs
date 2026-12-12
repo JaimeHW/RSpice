@@ -32,6 +32,10 @@ fn every_model_command_is_reachable_through_the_registry() {
         ModelsCommand::ModelNew,
         ModelsCommand::ModelCreateProjectCopy,
         ModelsCommand::ModelSaveRevision,
+        ModelsCommand::LocateModelFile,
+        ModelsCommand::ReloadModelFile,
+        ModelsCommand::CopyModelFileIntoProject,
+        ModelsCommand::RemoveModelFile,
     ] {
         assert!(
             command
@@ -41,6 +45,73 @@ fn every_model_command_is_reachable_through_the_registry() {
             "{command:?} writes the project"
         );
     }
+}
+
+/// Every model command is reachable three ways: a menu of the menu bar, the
+/// command palette and a right-click menu of the workspace, whose answers the
+/// shell lends.
+#[test]
+fn every_model_command_stands_in_a_menu_the_palette_and_a_context_menu() {
+    use rspice_app_models::workbench::models::ModelsFeature;
+    use rspice_app_models::workbench::surfaces::workspace::{FILE_MENU, PART_MENU};
+    use rspice_app_workbench::workbench::chrome::title_bar::menu_entries::menu_keys;
+    use rspice_app_workbench::workbench::framework::feature::Feature;
+    use rspice_app_workbench::workbench::framework::host::Host;
+
+    let app = RSpiceApp::test_instance();
+    let mut offered = Vec::new();
+    menu_keys(PART_MENU, &mut offered);
+    menu_keys(FILE_MENU, &mut offered);
+    for command in ModelsCommand::ALL {
+        let key = command.key();
+        assert!(app.menu_place(key).is_some(), "{command:?} is in no menu");
+        assert!(
+            command
+                .declared_spec()
+                .flags
+                .contains(CommandFlags::PALETTE_VISIBLE),
+            "{command:?} is not in the command palette"
+        );
+        assert!(
+            offered.contains(&key),
+            "{command:?} is in no right-click menu"
+        );
+    }
+    for key in offered {
+        assert!(
+            ModelsFeature::MENU_AVAILABILITY.contains(&key),
+            "the right-click menus offer {key:?}, whose answer the shell does not lend"
+        );
+    }
+}
+
+/// Edit > Find… and its key find a part while the Models workspace is in
+/// front: the keyboard goes to the parts' filter, which the next letters
+/// typed fill.
+#[test]
+fn find_in_the_models_workspace_types_into_the_parts_filter() {
+    use crate::feature_tests::replay::{PRIMARY, Replay};
+
+    let mut replay = Replay::new();
+    replay.app.state.workbench.activate(Workspace::Models);
+    replay.frame(Vec::new());
+    let find = |pressed| egui::Event::Key {
+        key: egui::Key::F,
+        physical_key: Some(egui::Key::F),
+        pressed,
+        repeat: false,
+        modifiers: PRIMARY,
+    };
+    replay.frame(vec![find(true), find(false)]);
+    replay.frame(vec![egui::Event::Text("diode".to_owned())]);
+    assert_eq!(replay.app.state.workbench.workspace, Workspace::Models);
+    assert_eq!(replay.app.state.models.workspace.filter, "diode");
+
+    // What the filter holds is selected, so the next word starts again.
+    replay.app.execute_command_key(ids::FIND_IN_DESIGN);
+    replay.frame(Vec::new());
+    replay.frame(vec![egui::Event::Text("npn".to_owned())]);
+    assert_eq!(replay.app.state.models.workspace.filter, "npn");
 }
 
 /// Save model writes the model being edited into the project's own models
@@ -174,13 +245,13 @@ fn model_commands_raised_by_key_run_behind_the_shared_prologue() {
     let workspace = app.state.workbench.workspace;
     assert_ne!(workspace, Workspace::Models);
     assert_eq!(
-        app.command_availability(ids::MODELS_CATALOG),
+        app.command_availability(ids::MODELS_WORKSPACE),
         CommandAvailability::Disabled("no project is open")
     );
-    app.execute_command_key(ids::MODELS_CATALOG);
+    app.execute_command_key(ids::MODELS_WORKSPACE);
     assert_eq!(app.state.workbench.workspace, workspace);
 
     app.state.open_project_session();
-    app.execute_command_key(ids::MODELS_CATALOG);
+    app.execute_command_key(ids::MODELS_WORKSPACE);
     assert_eq!(app.state.workbench.workspace, Workspace::Models);
 }

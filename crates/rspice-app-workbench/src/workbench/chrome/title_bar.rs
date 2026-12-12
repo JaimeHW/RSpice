@@ -24,7 +24,7 @@ use application_menus::{
     shortcut_for_occurrence,
 };
 pub use application_menus::{
-    context_menu_below, context_menu_over, source_editor_context_menu_over,
+    context_menu_below, context_menu_over, context_menu_under_row, source_editor_context_menu_over,
 };
 use keyboard::{
     InitialMenuFocus, MENU_RENDER_STATE_ID, MenuRenderState, MenuRowRecord, RowActivation,

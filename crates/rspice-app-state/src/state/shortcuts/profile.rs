@@ -674,6 +674,7 @@ const fn context_workspace_mask(context: ShortcutContext) -> u8 {
         ShortcutContext::SimulationWorkspace => 0b0_0010,
         ShortcutContext::ResultsWorkspace => 0b0_0100,
         ShortcutContext::VerificationWorkspace => 0b0_1000,
+        ShortcutContext::ModelsWorkspace => 0b1_0000,
         ShortcutContext::ViolationNavigation => 0b0_1001,
         // A Verilog-A view is a Design document. The Netlist workspace's
         // pages have no bit of their own; the global contexts that share
@@ -703,6 +704,7 @@ const fn context_view_mask(context: ShortcutContext) -> u8 {
         | ShortcutContext::SimulationWorkspace
         | ShortcutContext::ResultsWorkspace
         | ShortcutContext::VerificationWorkspace
+        | ShortcutContext::ModelsWorkspace
         | ShortcutContext::RunnableProject => 0b1111,
     }
 }

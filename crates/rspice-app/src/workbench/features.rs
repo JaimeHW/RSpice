@@ -503,6 +503,24 @@ pub(super) fn show_surface<F: Registered>(app: &mut RSpiceApp, ui: &mut egui::Ui
 }
 
 /// [`show_surface`], in a context holding the dispatcher's answers for the
+/// commands `F`'s right-click menus offer while `menu_open` says one is open
+/// or opening this frame.
+pub(super) fn show_surface_with_menus<F: Registered>(
+    app: &mut RSpiceApp,
+    ui: &mut egui::Ui,
+    menu_open: bool,
+) {
+    let dialog_modal = app.state.dialog_modal_open();
+    let application_modal = app.state.application_modal_open();
+    if let Some(surface) = F::registry().surface_section() {
+        let mut cx = cx_with_menu_answers::<F>(app, |_| menu_open)
+            .with_dialog_modal(dialog_modal)
+            .with_application_modal(application_modal);
+        (surface.show)(&mut cx, ui);
+    }
+}
+
+/// [`show_surface`], in a context holding the dispatcher's answers for the
 /// commands `F` reads when `reads(app)` says the stage reads them, and both
 /// modal facts.
 pub(super) fn show_surface_reading<F: Registered>(
@@ -532,6 +550,19 @@ pub(super) fn show_inspector_reading<F: Registered>(
 pub(super) fn show_navigator<F: Registered>(app: &mut RSpiceApp, ui: &mut egui::Ui) {
     if let Some(navigator) = F::registry().navigator_section() {
         (navigator.show)(&mut cx::<F>(app), ui);
+    }
+}
+
+/// [`show_navigator`], in a context holding the dispatcher's answers for the
+/// commands `F`'s right-click menus offer while `menu_open` says one is open
+/// or opening this frame.
+pub(super) fn show_navigator_with_menus<F: Registered>(
+    app: &mut RSpiceApp,
+    ui: &mut egui::Ui,
+    menu_open: bool,
+) {
+    if let Some(navigator) = F::registry().navigator_section() {
+        (navigator.show)(&mut cx_with_menu_answers::<F>(app, |_| menu_open), ui);
     }
 }
 

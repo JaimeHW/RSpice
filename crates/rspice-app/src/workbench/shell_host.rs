@@ -25,6 +25,7 @@ use menus::{APPLICATION_MENU, COMPACT_MENU, application_menu_entries};
 use rspice_app_cloud::workbench::cloud::CloudFeature;
 use rspice_app_code::workbench::code::{SOURCE_EDITOR_MENU, SourceFeature};
 use rspice_app_models::workbench::models::ModelsFeature;
+use rspice_app_models::workbench::surfaces::workspace::menu_may_show as models_menu_may_show;
 use rspice_app_project::workbench::project::ProjectFeature;
 use rspice_app_project::workbench::project::workspace_state::ProjectPage;
 use rspice_app_results::workbench::results::ResultsFeature;
@@ -207,7 +208,10 @@ impl Host for RSpiceApp {
                         features::show_surface_reading::<ResultsFeature>(app, ui, |_| true);
                     }
                     Workspace::Verify => verify::show(ui, &mut features::cx(app)),
-                    Workspace::Models => features::show_surface::<ModelsFeature>(app, ui),
+                    Workspace::Models => {
+                        let menu_open = models_menu_may_show(ui.ctx());
+                        features::show_surface_with_menus::<ModelsFeature>(app, ui, menu_open);
+                    }
                     Workspace::Netlist => {
                         netlist::prepare_workspace(&mut features::cx(app));
                         // The page's context holds its menu's answers only
@@ -285,7 +289,11 @@ impl Host for RSpiceApp {
                     }
                     Workspace::Stimulus => stimulus::show(ui, &mut features::cx(app)),
                     Workspace::Verify => features::show_navigator::<SimulateFeature>(app, ui),
-                    Workspace::Models => features::show_navigator::<ModelsFeature>(app, ui),
+                    Workspace::Models => {
+                        let menu_open = models_menu_may_show(ui.ctx());
+                        features::show_navigator_with_menus::<ModelsFeature>(app, ui, menu_open);
+                        app.after_contribution();
+                    }
                 }
             }
             Point::Inspector(InspectorScope::AnyWorkspace) => {

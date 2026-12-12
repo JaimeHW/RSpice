@@ -642,7 +642,6 @@ pub mod ids {
         HELP_CENTER = "help-center";
         LEGAL_PRIVACY = "legal-privacy-center";
         MEASUREMENT_LIBRARY = "measurement-library";
-        MODELS_CATALOG = "models-catalog";
         MODELS_WORKSPACE = "models";
         NETLIST_WORKSPACE = "netlist";
         NEW_CELL = "new-cell";

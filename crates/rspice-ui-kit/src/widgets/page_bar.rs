@@ -487,6 +487,21 @@ impl<'a> PageBarFilter<'a> {
     }
 }
 
+/// Give the filter a page bar draws under `id_salt` the keyboard, with what it
+/// holds selected, so the next word typed starts a new filter.
+pub fn focus_page_bar_filter(ctx: &egui::Context, id_salt: impl Hash + std::fmt::Debug) {
+    let id = Id::new(("page-bar.filter", id_salt));
+    ctx.memory_mut(|memory| memory.request_focus(id));
+    let mut state = egui::TextEdit::load_state(ctx, id).unwrap_or_default();
+    state
+        .cursor
+        .set_char_range(Some(egui::text::CCursorRange::two(
+            egui::text::CCursor::new(0),
+            egui::text::CCursor::new(usize::MAX),
+        )));
+    egui::TextEdit::store_state(ctx, id, state);
+}
+
 /// A page bar's kind select: the page's "any" choice first, then each kind,
 /// wide enough to say its longest choice whole. Returns the index picked.
 pub fn page_bar_kind(

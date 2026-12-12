@@ -16,6 +16,8 @@ pub(crate) use rspice_app_state::workbench::app_state::parts_index as catalog;
 mod detail;
 mod editor;
 mod files;
+mod in_hand;
+mod menu;
 mod navigator;
 mod parts;
 mod save;
@@ -34,6 +36,8 @@ use crate::workbench::models::ModelsFeature;
 pub use catalog::{Catalog, DeviceClass, SourceKey};
 pub(crate) use editor::ask_new;
 pub use editor::{ModelEdit, open_new_card};
+pub use menu::{FILE_MENU, PART_MENU, menu_may_show};
+pub(crate) use parts::TABLE_ID as PARTS_FILTER;
 pub use save::save_edit;
 
 /// The page the part in hand shows under its facts.
@@ -252,5 +256,7 @@ pub(crate) fn show(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>) {
 /// The workspace's navigator: where parts come from.
 pub(crate) fn show_navigator(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>) {
     let catalog = catalog_of(cx);
-    navigator::show(ui, &mut cx.state.workspace, &catalog, cx.model);
+    if let Some(row) = navigator::show(ui, &mut cx.state.workspace, &catalog, cx.model) {
+        menu::file_menu(cx, &row);
+    }
 }

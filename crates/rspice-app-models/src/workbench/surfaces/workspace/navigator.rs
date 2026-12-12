@@ -12,8 +12,16 @@ use rspice_app_state::workbench::app_state::model::ModelFileMark;
 use super::ModelsWorkspace;
 use super::catalog::{Catalog, SourceKey};
 
-pub(super) fn show(ui: &mut Ui, workspace: &mut ModelsWorkspace, catalog: &Catalog, model: &Model) {
+/// Draw the sources, and return the row of the model file shown, which its
+/// menu opens under.
+pub(super) fn show(
+    ui: &mut Ui,
+    workspace: &mut ModelsWorkspace,
+    catalog: &Catalog,
+    model: &Model,
+) -> Option<egui::Response> {
     let mut asked = None;
+    let mut file_row = None;
     section_header(ui, "Parts", None);
     let every = catalog.parts.len().to_string();
     // The parts the design uses, and the names it gives that nothing
@@ -61,8 +69,14 @@ pub(super) fn show(ui: &mut Ui, workspace: &mut ModelsWorkspace, catalog: &Catal
             .problem(problem)
             .open(workspace.scope == source.key && !workspace.editor_shown)
             .show(ui);
-        if row.response.clicked() {
+        // A right-click chooses the file its menu acts on.
+        let file = matches!(source.key, SourceKey::File(_));
+        let menu = file && super::menu::asks_for_file_menu(&row.response);
+        if row.response.clicked() || menu {
             asked = Some(source.key.clone());
+        }
+        if menu || (file && workspace.scope == source.key && file_row.is_none()) {
+            file_row = Some(row.response);
         }
     }
     if let Some(key) = asked {
@@ -73,4 +87,5 @@ pub(super) fn show(ui: &mut Ui, workspace: &mut ModelsWorkspace, catalog: &Catal
         workspace.scope = key;
         workspace.show_parts();
     }
+    file_row
 }

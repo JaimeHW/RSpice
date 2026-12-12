@@ -135,6 +135,17 @@ pub fn context_menu_over(
     show_context_menu(response, popup, label, rows)
 }
 
+/// [`context_menu_over`] for a list's row, whose menu opens under the row: a
+/// right-click never covers the name of what the menu acts on.
+pub fn context_menu_under_row(
+    row: &Response,
+    label: &str,
+    rows: impl FnOnce(&Context) -> Vec<MenuRow>,
+) -> Option<MenuChoice> {
+    let popup = crate::ui::widgets::row_menu_popup(row);
+    show_context_menu(row, popup, label, rows)
+}
+
 /// [`context_menu_over`] for a control whose menu hangs from it as a menu
 /// of the menu bar hangs from its name: below its bottom-left corner,
 /// whether a right-click, Shift+F10 or the Menu key opened it, so it never

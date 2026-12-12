@@ -134,7 +134,7 @@ pub use ordered_chips::{
 pub use overflow_button::{overflow_button, overflow_button_width};
 pub use page_bar::{
     ActionPlace, PAGE_BAR_GAP, PageBar, PageBarFilter, bar_actions, bar_button, bar_menu,
-    compact_page_bar_height, page_bar_height, page_bar_kind,
+    compact_page_bar_height, focus_page_bar_filter, page_bar_height, page_bar_kind,
 };
 pub use pane::{
     PANE_FOOTER_H, PANE_HEADER_H, PANE_INSET, PANE_RAIL_W, PaneSide, pane_footer,

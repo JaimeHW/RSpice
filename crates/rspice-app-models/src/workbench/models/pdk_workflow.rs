@@ -1,5 +1,7 @@
-//! Reading model files into the project's catalog, off the interface thread.
+//! Reading one of the project's model files again, and a browser's own files
+//! for the first time, off the interface thread.
 
+#[cfg(target_arch = "wasm32")]
 use std::path::Path;
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -10,13 +12,15 @@ use std::sync::{Mutex, OnceLock};
 use egui::Context;
 
 use crate::diagnostics::{LogSeverity, LogSource};
+#[cfg(target_arch = "wasm32")]
 use crate::workbench::app_state::design_history::publish_model_library_candidate;
 use crate::workbench::app_state::{Model, PlatformState};
 use crate::workbench::framework::feature::Cx;
 use crate::workbench::models::ModelsFeature;
 
-/// The refusal every model operation gives while another one is running.
-pub(super) const MODEL_OPERATION_RUNNING: &str = "A model import or refresh is already running.";
+/// The refusal every read of a model file gives while another is under way.
+pub(super) const MODEL_OPERATION_RUNNING: &str =
+    "Another model file is being read. Try again once it is in.";
 
 #[cfg(target_arch = "wasm32")]
 struct BrowserModelImport {
@@ -39,7 +43,6 @@ struct BrowserModelImportAuthority {
     project_id: Option<String>,
     project_revision: u64,
     catalog_revision: u64,
-    replace_library: Option<String>,
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -63,46 +66,20 @@ struct NativeModelImportAuthority {
     catalog_revision: u64,
 }
 
+/// The model file being read again: its library, and the file itself.
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Debug, Clone)]
-enum NativeModelCatalogOperation {
-    ImportFile {
-        path: std::path::PathBuf,
-    },
-    // Reached from the page drawn before the redesign, unrouted for review.
-    #[allow(dead_code)]
-    RefreshLibrary {
-        library: String,
-        root: std::path::PathBuf,
-        section: Option<String>,
-    },
+struct NativeModelReload {
+    library: String,
+    root: std::path::PathBuf,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-impl NativeModelCatalogOperation {
-    fn description(&self) -> String {
-        match self {
-            Self::ImportFile { path } => format!("model import from '{}'", path.display()),
-            Self::RefreshLibrary { library, .. } => {
-                format!("model-library refresh for '{library}'")
-            }
-        }
-    }
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-enum NativeModelCatalogOutput {
-    Library {
-        candidate: Box<crate::state::model_library::ModelLibraryManager>,
-        library_name: String,
-        library_stats: Option<(usize, usize)>,
-    },
-}
 #[cfg(not(target_arch = "wasm32"))]
 struct NativeModelImport {
     authority: NativeModelImportAuthority,
-    operation: NativeModelCatalogOperation,
-    result: Result<NativeModelCatalogOutput, Vec<String>>,
+    reload: NativeModelReload,
+    /// The project's model files with the one read again, or why it was not.
+    result: Result<Box<crate::state::model_library::ModelLibraryManager>, String>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -121,8 +98,7 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
-/// A directory holding one model source file, for a PDK configuration to
-/// name.
+/// A directory holding one model file.
 #[cfg(any(test, feature = "test-support"))]
 pub fn configured_root(label: &str, file_name: &str, model_name: &str) -> std::path::PathBuf {
     let root = std::env::temp_dir().join(format!(
@@ -138,58 +114,21 @@ pub fn configured_root(label: &str, file_name: &str, model_name: &str) -> std::p
     root
 }
 
-fn emit_model_file_load_success_message(
-    model: &mut Model,
-    path: &Path,
-    library_name: &str,
-    library_stats: Option<(usize, usize)>,
-) {
-    let contents = library_stats.map_or_else(String::new, |(models, corners)| {
-        format!(": {models} models, {corners} corners")
-    });
-    model.record(
-        LogSeverity::Info,
-        LogSource::Studio,
-        format!(
-            "Loaded library '{library_name}' from {}{contents}",
-            path.display()
-        ),
-    );
-}
-
 impl ModelsFeature {
+    /// Ask the browser for model files and read them.
+    #[cfg(target_arch = "wasm32")]
     pub(in crate::workbench) fn start_model_source_import(
         cx: &mut Cx<'_, ModelsFeature>,
-        _ctx: &Context,
+        ctx: &Context,
     ) {
         if cx.state.models_view.model_import_in_progress {
             cx.wb.prompt(MODEL_OPERATION_RUNNING);
             return;
         }
-        #[cfg(target_arch = "wasm32")]
-        {
-            cx.state.models_view.model_import_in_progress = true;
-            if let Err(error) = start_browser_model_import(_ctx, cx.model, cx.platform, None) {
-                cx.state.models_view.model_import_in_progress = false;
-                cx.model.record(
-                    LogSeverity::Error,
-                    LogSource::Studio,
-                    format!("Model import could not start: {error}"),
-                );
-            }
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            let picked = crate::io::native_window::FileDialog::new()
-                .add_filter(
-                    "SPICE model source",
-                    rspice_core::netlist::MODEL_SOURCE_EXTENSIONS,
-                )
-                .add_filter("All files", &["*"])
-                .pick_file();
-            if let Some(path) = picked {
-                Self::start_native_model_source_parse(cx, _ctx, path);
-            }
+        cx.state.models_view.model_import_in_progress = true;
+        if let Err(error) = start_browser_model_import(ctx, cx.model, cx.platform) {
+            cx.state.models_view.model_import_in_progress = false;
+            cx.model.report_failure("Model file not added", error);
         }
     }
 
@@ -202,7 +141,7 @@ impl ModelsFeature {
         let pending = BROWSER_PENDING_MODEL_ROOT.with(|pending| pending.borrow_mut().take());
         let Some(pending) = pending else {
             cx.wb
-                .prompt("The model source selection is gone; choose the files again.");
+                .prompt("The files chosen are no longer held. Choose them again.");
             cx.state.models_view.dialog = None;
             return;
         };
@@ -233,11 +172,7 @@ impl ModelsFeature {
             browser_model_import_worker::start(metadata, buffers, authority, ctx.clone())
         {
             BROWSER_PENDING_MODEL_ROOT.with(|slot| *slot.borrow_mut() = Some(pending));
-            cx.model.record(
-                LogSeverity::Error,
-                LogSource::Studio,
-                format!("Model import could not start: {error}"),
-            );
+            cx.model.report_failure("Model file not added", error);
             return;
         }
         cx.state.models_view.dialog = None;
@@ -320,69 +255,36 @@ impl ModelsFeature {
         cx.state.models_view.dialog = None;
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(in crate::workbench) fn start_native_model_source_parse(
+    /// Read the project's model file `library` from its disk again, off the
+    /// interface thread: the library changes as one step of Undo once it is
+    /// in. Why it cannot be read is said on the status bar.
+    pub(in crate::workbench) fn reload_model_file(
         cx: &mut Cx<'_, ModelsFeature>,
         ctx: &Context,
-        path: std::path::PathBuf,
+        library: String,
     ) {
-        Self::start_native_model_catalog_operation(
-            cx,
-            ctx,
-            NativeModelCatalogOperation::ImportFile { path },
-        );
-    }
-
-    pub(in crate::workbench) fn start_model_library_refresh(
-        cx: &mut Cx<'_, ModelsFeature>,
-        ctx: &Context,
-        library_name: String,
-    ) {
-        let Some(library) = cx
-            .model
-            .model_library_manager
-            .get_library(&library_name)
-            .cloned()
-        else {
-            cx.wb
-                .prompt(format!("Model library '{library_name}' no longer exists."));
+        if let Some(refusal) = cx.model.model_file_reload_refusal(&library) {
+            cx.wb.prompt(refusal);
             return;
-        };
-        let Some(root) = library.root_path.clone() else {
-            cx.wb.prompt(format!(
-                "Model library '{library_name}' was not read from source files, so it cannot be refreshed."
-            ));
-            return;
-        };
+        }
         #[cfg(not(target_arch = "wasm32"))]
-        Self::start_native_model_catalog_operation(
-            cx,
-            ctx,
-            NativeModelCatalogOperation::RefreshLibrary {
-                library: library_name,
-                root,
-                section: None,
-            },
-        );
-        #[cfg(target_arch = "wasm32")]
         {
-            if cx.state.models_view.model_import_in_progress {
+            if cx.state.reading_model_files() {
                 cx.wb.prompt(MODEL_OPERATION_RUNNING);
                 return;
             }
-            cx.state.models_view.model_import_in_progress = true;
-            if let Err(error) =
-                start_browser_model_import(ctx, cx.model, cx.platform, Some(library_name))
-            {
-                cx.state.models_view.model_import_in_progress = false;
-                cx.model.record(
-                    LogSeverity::Error,
-                    LogSource::Studio,
-                    format!("Model library refresh could not start: {error}"),
-                );
-            }
-            let _ = root;
+            let Some(root) = cx
+                .model
+                .model_library_manager
+                .get_library(&library)
+                .and_then(|held| held.root_path.clone())
+            else {
+                return;
+            };
+            Self::start_native_model_reload(cx, ctx, NativeModelReload { library, root });
         }
+        #[cfg(target_arch = "wasm32")]
+        let _ = ctx;
     }
 
     /// Drains completed model-catalog work and republishes live progress.
@@ -392,7 +294,10 @@ impl ModelsFeature {
     /// from the Models workspace.
     pub fn pump_model_catalog_operations(cx: &mut Cx<'_, ModelsFeature>, ctx: &Context) {
         #[cfg(not(target_arch = "wasm32"))]
-        poll_native_model_imports(ctx, cx);
+        {
+            let _ = ctx;
+            poll_native_model_imports(cx);
+        }
         #[cfg(target_arch = "wasm32")]
         {
             let _ = ctx;
@@ -401,35 +306,30 @@ impl ModelsFeature {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    fn start_native_model_catalog_operation(
+    fn start_native_model_reload(
         cx: &mut Cx<'_, ModelsFeature>,
         ctx: &Context,
-        operation: NativeModelCatalogOperation,
+        reload: NativeModelReload,
     ) {
-        if cx.state.models_view.model_import_in_progress {
-            cx.wb.prompt(MODEL_OPERATION_RUNNING);
-            return;
-        }
         let authority = capture_native_model_import_authority(cx.model, cx.platform);
         let candidate = cx.model.model_library_manager.clone();
         cx.state.models_view.model_import_in_progress = true;
         let repaint = ctx.clone();
-        let worker_operation = operation.clone();
         let spawn = std::thread::Builder::new()
             .name("rspice-model-import".to_owned())
             .spawn(move || {
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    run_native_model_catalog_operation(candidate, &worker_operation)
+                    read_again(candidate, &reload)
                 }))
                 .unwrap_or_else(|_| {
-                    Err(vec![
-                        "The model parser terminated unexpectedly; no catalog state was published."
-                            .to_owned(),
-                    ])
+                    Err(format!(
+                        "Reading '{}' stopped unexpectedly, so the project keeps it as it was.",
+                        reload.library
+                    ))
                 });
                 let completion = NativeModelImport {
                     authority,
-                    operation: worker_operation,
+                    reload,
                     result,
                 };
                 match native_model_imports().lock() {
@@ -440,9 +340,7 @@ impl ModelsFeature {
             });
         if let Err(error) = spawn {
             cx.state.models_view.model_import_in_progress = false;
-            let message = format!("Could not start the background model-source operation: {error}");
-            cx.model
-                .record(LogSeverity::Error, LogSource::Studio, message);
+            cx.model.report_failure(NOT_RELOADED, error.to_string());
         }
     }
 }
@@ -477,138 +375,55 @@ fn native_model_import_authority_is_current(
         && authority.catalog_revision == model.model_library_manager.content_stamp()
 }
 
+/// The title of the notice a reload that did not go in raises.
 #[cfg(not(target_arch = "wasm32"))]
-fn run_native_model_catalog_operation(
+const NOT_RELOADED: &str = "Model file not reloaded";
+
+/// `candidate` with the model file `reload` names read again. A library
+/// keeps its name, whatever its file is called: a located file need not be
+/// named as the library is.
+#[cfg(not(target_arch = "wasm32"))]
+fn read_again(
     mut candidate: crate::state::model_library::ModelLibraryManager,
-    operation: &NativeModelCatalogOperation,
-) -> Result<NativeModelCatalogOutput, Vec<String>> {
-    let library = match operation {
-        NativeModelCatalogOperation::ImportFile { path } => candidate
-            .load_library_file(path, None)
-            .map_err(|error| vec![error])?,
-        // A library keeps its name, whatever its file is called: a located
-        // file need not be named as the library is.
-        NativeModelCatalogOperation::RefreshLibrary {
-            library,
-            root,
-            section,
-        } => {
-            candidate
-                .read_library_file_as(library, root, section.as_deref())
-                .map_err(|error| vec![error])?;
-            library.clone()
-        }
-    };
-    let library_stats = candidate
-        .get_library(&library)
-        .map(|library| (library.model_count(), library.corner_count()));
-    Ok(NativeModelCatalogOutput::Library {
-        candidate: Box::new(candidate),
-        library_name: library,
-        library_stats,
-    })
+    reload: &NativeModelReload,
+) -> Result<Box<crate::state::model_library::ModelLibraryManager>, String> {
+    candidate.read_library_file_as(&reload.library, &reload.root, None)?;
+    Ok(Box::new(candidate))
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn publish_native_model_catalog_library(
-    cx: &mut Cx<'_, ModelsFeature>,
-    operation: &NativeModelCatalogOperation,
-    candidate: crate::state::model_library::ModelLibraryManager,
-    library_name: &str,
-    library_stats: Option<(usize, usize)>,
-) -> Result<String, Vec<String>> {
-    let reason = match operation {
-        NativeModelCatalogOperation::ImportFile { path } => {
-            format!("import model source {}", path.display())
-        }
-        NativeModelCatalogOperation::RefreshLibrary { library, .. } => {
-            format!("refresh model library {library}")
-        }
-    };
-    let revision = if cx.platform.project_lifecycle.is_open() {
-        Some(
-            publish_model_library_candidate(cx.model, candidate, library_name, reason)
-                .map_err(|error| vec![error])?,
-        )
-    } else {
-        cx.model.model_library_manager = candidate;
-        None
-    };
-    let location = revision.map_or_else(
-        || "in the session catalog".to_owned(),
-        |revision| format!("at project revision {}", revision.get()),
-    );
-    let message = match operation {
-        NativeModelCatalogOperation::ImportFile { path } => {
-            emit_model_file_load_success_message(
-                cx.model,
-                path.as_path(),
-                library_name,
-                library_stats,
-            );
-            format!("Imported model library '{library_name}' and its included files {location}.")
-        }
-        NativeModelCatalogOperation::RefreshLibrary { .. } => {
-            format!("Read model library '{library_name}' again {location}.")
-        }
-    };
-    Ok(message)
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn poll_native_model_imports(ctx: &Context, cx: &mut Cx<'_, ModelsFeature>) {
+fn poll_native_model_imports(cx: &mut Cx<'_, ModelsFeature>) {
     let completions = match native_model_imports().lock() {
         Ok(mut queue) => queue.drain(..).collect::<Vec<_>>(),
         Err(poisoned) => poisoned.into_inner().drain(..).collect::<Vec<_>>(),
     };
     for completion in completions {
         cx.state.models_view.model_import_in_progress = false;
-        // The authority recheck stops a candidate parsed against an older
-        // project from being published over a newer one.
+        let library = &completion.reload.library;
+        // The recheck stops a file read against an older project from going
+        // into a newer one.
         if !native_model_import_authority_is_current(&completion.authority, cx.model, cx.platform) {
-            let error = format!(
-                "The {} finished after the project or model catalog changed, so its result was discarded and nothing changed. Run it again against the current project.",
-                completion.operation.description()
+            cx.model.report_failure(
+                NOT_RELOADED,
+                format!("The project changed while '{library}' was read; nothing was changed."),
             );
-            cx.model
-                .record(LogSeverity::Warning, LogSource::Studio, error.clone());
-            cx.wb
-                .toasts
-                .warn_with_title(ctx, "Stale model import discarded", error);
             continue;
         }
-        match completion.result {
-            Ok(NativeModelCatalogOutput::Library {
-                candidate,
-                library_name,
-                library_stats,
-            }) => match publish_native_model_catalog_library(
-                cx,
-                &completion.operation,
-                *candidate,
-                &library_name,
-                library_stats,
-            ) {
-                Ok(receipt) => {
-                    cx.model
-                        .record(LogSeverity::Info, LogSource::Studio, receipt);
-                }
-                Err(errors) => {
-                    emit_native_model_catalog_errors(cx, errors);
-                }
-            },
-            Err(errors) => {
-                emit_native_model_catalog_errors(cx, errors);
+        let file = completion.reload.root.file_name().map_or_else(
+            || completion.reload.root.display().to_string(),
+            |file| file.to_string_lossy().into_owned(),
+        );
+        match completion.result.and_then(|candidate| {
+            cx.model
+                .take_reloaded_model_file(*candidate, library, &file)
+        }) {
+            Ok(message) => {
+                cx.wb.prompt(message.clone());
+                cx.model
+                    .record(LogSeverity::Info, LogSource::Studio, message);
             }
+            Err(error) => cx.model.report_failure(NOT_RELOADED, error),
         }
-    }
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn emit_native_model_catalog_errors(cx: &mut Cx<'_, ModelsFeature>, errors: Vec<String>) {
-    for error in &errors {
-        cx.model
-            .record(LogSeverity::Error, LogSource::Studio, error.clone());
     }
 }
 
@@ -823,7 +638,6 @@ fn start_browser_model_import(
     ctx: &Context,
     model: &Model,
     platform: &PlatformState,
-    replace_library: Option<String>,
 ) -> Result<(), String> {
     let authority = BrowserModelImportAuthority {
         project_id: platform
@@ -832,7 +646,6 @@ fn start_browser_model_import(
             .then(|| model.workspace.content.project.id().to_string()),
         project_revision: model.workspace.content.project.revision().get(),
         catalog_revision: model.model_library_manager.content_stamp(),
-        replace_library: replace_library.clone(),
     };
     let repaint = ctx.clone();
     wasm_bindgen_futures::spawn_local(async move {
@@ -842,8 +655,6 @@ fn start_browser_model_import(
                 let file_count = files.len();
                 let display_name = if file_count == 1 {
                     files[0].0.clone()
-                } else if let Some(replace_library) = replace_library.as_deref() {
-                    format!("{replace_library}.lib")
                 } else {
                     let first_stem = Path::new(&files[0].0)
                         .file_stem()
@@ -859,7 +670,7 @@ fn start_browser_model_import(
                         queue_browser_model_import(BrowserModelImport {
                             authority,
                             result: Err(
-                                "The selected source tree contains no supported SPICE or Spectre entry file."
+                                "None of the files chosen is a SPICE or Spectre model file."
                                     .to_owned(),
                             ),
                             root_candidates: None,
@@ -965,7 +776,6 @@ fn poll_browser_model_imports(cx: &mut Cx<'_, ModelsFeature>) {
                 == cx.model.workspace.content.project.revision().get()
             && completion.authority.catalog_revision
                 == cx.model.model_library_manager.content_stamp();
-        let replace_library = completion.authority.replace_library.clone();
         if let Some(candidates) = completion.root_candidates {
             if authority_current {
                 cx.state.models_view.dialog = Some(
@@ -978,10 +788,10 @@ fn poll_browser_model_imports(cx: &mut Cx<'_, ModelsFeature>) {
                 BROWSER_PENDING_MODEL_ROOT.with(|pending| {
                     pending.borrow_mut().take();
                 });
-                let error = "The project or model catalog changed while browser model sources were being selected; the pending selection was discarded."
-                    .to_owned();
-                cx.model
-                    .record(LogSeverity::Error, LogSource::Studio, error);
+                cx.model.report_failure(
+                    "Model files not added",
+                    "The project changed while the files were chosen. Choose them again.",
+                );
             }
             continue;
         }
@@ -991,28 +801,18 @@ fn poll_browser_model_imports(cx: &mut Cx<'_, ModelsFeature>) {
             };
             if !authority_current {
                 return Err(
-                    "The project or model catalog changed while the browser worker was parsing; the stale candidate was discarded without mutation."
-                        .to_owned(),
+                    "The project changed while the files were read; nothing was added.".to_owned(),
                 );
             }
             let library_name = parsed.library.name.clone();
-            if let Some(expected) = replace_library.as_deref() {
-                if !library_name.eq_ignore_ascii_case(expected) {
-                    return Err(format!(
-                        "Replacement sources resolved library '{library_name}' instead of expected '{expected}'; the candidate was discarded."
-                    ));
-                }
-                if cx.model.model_library_manager.get_library(expected).is_none() {
-                    return Err(format!(
-                        "Model library '{expected}' was removed while replacement sources were parsing."
-                    ));
-                }
-            } else if cx.model.model_library_manager
+            if cx
+                .model
+                .model_library_manager
                 .get_library(&library_name)
                 .is_some()
             {
                 return Err(format!(
-                    "Model library '{library_name}' was added while the worker was parsing; the candidate was discarded."
+                    "The project already holds a model file named '{library_name}'."
                 ));
             }
             let mut candidate = cx.model.model_library_manager.clone();
@@ -1022,26 +822,17 @@ fn poll_browser_model_imports(cx: &mut Cx<'_, ModelsFeature>) {
                     cx.model,
                     candidate,
                     &library_name,
-                    if replace_library.is_some() {
-                        format!("refresh browser model source bundle {}", parsed.display_name)
-                    } else {
-                        format!("import browser model source bundle {}", parsed.display_name)
-                    },
+                    format!("add the model file {}", parsed.display_name),
                 )?;
             } else {
                 cx.model.model_library_manager = candidate;
             }
-            Ok(Some((
-                library_name,
-                parsed.file_count,
-                replace_library.is_some(),
-            )))
+            Ok(Some((library_name, parsed.file_count)))
         });
         match result {
-            Ok(Some((library, file_count, replaced))) => {
+            Ok(Some((library, file_count))) => {
                 let message = format!(
-                    "{} model library '{library}' from {file_count} source file{}",
-                    if replaced { "Refreshed" } else { "Imported" },
+                    "Added the model file '{library}', read from {file_count} file{}.",
                     if file_count == 1 { "" } else { "s" }
                 );
                 cx.model
@@ -1049,10 +840,7 @@ fn poll_browser_model_imports(cx: &mut Cx<'_, ModelsFeature>) {
             }
             // The engineer closed the browser's file chooser.
             Ok(None) => {}
-            Err(error) => {
-                cx.model
-                    .record(LogSeverity::Error, LogSource::Studio, error);
-            }
+            Err(error) => cx.model.report_failure("Model files not added", error),
         }
     }
 }
@@ -1096,7 +884,7 @@ mod browser_model_import_worker {
         repaint: egui::Context,
     ) -> Result<(), String> {
         if ACTIVE_WORKER.with(|active| active.borrow().is_some()) {
-            return Err("A browser model parser worker is already active.".to_owned());
+            return Err(MODEL_OPERATION_RUNNING.to_owned());
         }
         if metadata.file_names.len() != buffers.len() {
             return Err("Browser model import metadata does not match its buffers.".to_owned());
@@ -1368,12 +1156,18 @@ mod tests {
     }
 
     #[test]
-    fn background_catalog_candidate_is_isolated_and_rejected_after_authority_drift() {
+    fn a_file_read_again_waits_for_the_project_it_was_read_for() {
         let root = configured_root("background", "background.lib", "background_n");
         let path = root.join("background.lib");
         let mut state = harness();
         state.open_project_session();
         state.model.model_library_manager.clear();
+        state
+            .model
+            .model_library_manager
+            .load_library_file(&path, None)
+            .expect("the model file loads");
+        std::fs::write(&path, ".model background_b nmos\n").expect("the file changes on disk");
         let authority = capture_native_model_import_authority(&state.model, &state.platform);
         assert!(native_model_import_authority_is_current(
             &authority,
@@ -1381,25 +1175,21 @@ mod tests {
             &state.platform
         ));
 
-        let output = run_native_model_catalog_operation(
+        let read = read_again(
             state.model.model_library_manager.clone(),
-            &NativeModelCatalogOperation::ImportFile { path: path.clone() },
+            &NativeModelReload {
+                library: "background".to_owned(),
+                root: path,
+            },
         )
-        .expect("background candidate parses");
-        let NativeModelCatalogOutput::Library {
-            candidate,
-            library_name,
-            ..
-        } = output;
-        assert_eq!(library_name, "background");
-        assert!(candidate.get_library("background").is_some());
-        assert!(
-            state
-                .model
-                .model_library_manager
+        .expect("the file reads again");
+        let holds = |manager: &crate::state::model_library::ModelLibraryManager| {
+            manager
                 .get_library("background")
-                .is_none()
-        );
+                .is_some_and(|library| library.models.contains_key("background_b"))
+        };
+        assert!(holds(&read));
+        assert!(!holds(&state.model.model_library_manager));
 
         state.model.model_library_manager.add_library(
             crate::state::model_library::ModelLibrary::new("concurrent-change"),
@@ -1409,13 +1199,6 @@ mod tests {
             &state.model,
             &state.platform
         ));
-        assert!(
-            state
-                .model
-                .model_library_manager
-                .get_library("background")
-                .is_none()
-        );
 
         std::fs::remove_dir_all(root).expect("remove background source root");
     }

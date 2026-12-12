@@ -23,8 +23,9 @@ use crate::ui::icons::Icon;
 use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Mode, Tokens};
 use crate::ui::widgets::focus_is_within_modal;
-use crate::workbench::framework::command_registry::CommandAvailability;
-use crate::workbench::framework::command_registry::{CommandFlags, CommandSpec};
+use crate::workbench::framework::command_registry::{
+    CommandAvailability, CommandFlags, CommandSpec, ids,
+};
 use crate::workbench::framework::host::{Host, MenuPlace};
 
 use crate::workbench::framework::workbench_host::WorkbenchHost;
@@ -392,6 +393,16 @@ pub enum PaletteEntry {
     Signal(SignalEntry),
 }
 
+/// Other words a reader types for `key`'s command, which no label shows: a
+/// foundry's model files are its PDK.
+fn also_called(key: CommandKey) -> &'static str {
+    if key == ids::MODELS_WORKSPACE || key == ids::ADD_MODEL_FILE {
+        "PDK foundry library"
+    } else {
+        ""
+    }
+}
+
 impl PaletteEntry {
     /// The tab the entry is found under.
     pub fn scope(&self) -> PaletteScope {
@@ -456,11 +467,12 @@ impl PaletteEntry {
                 let spec = command.spec;
                 let place = command.place.map(|place| place.to_string());
                 format!(
-                    "{} {} {} {}",
+                    "{} {} {} {} {}",
                     spec.key.as_str(),
                     spec.group,
                     command.scope().label(),
-                    place.unwrap_or_default()
+                    place.unwrap_or_default(),
+                    also_called(spec.key)
                 )
             }
             Self::CellView(entry) => format!(

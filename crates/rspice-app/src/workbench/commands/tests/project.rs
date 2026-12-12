@@ -187,7 +187,7 @@ fn project_owned_subcommands_cannot_bypass_the_closed_project_boundary() {
             "missing closed-project boundary: {command:?}"
         );
     }
-    for command in [ModelsCommand::Workspace, ModelsCommand::ModelEditor] {
+    for command in [ModelsCommand::PlacePart, ModelsCommand::ModelEditor] {
         assert!(
             command
                 .declared_spec()

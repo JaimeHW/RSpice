@@ -20,7 +20,8 @@ use rspice_app_workbench::workbench::app::parts_table::{PartsList, PartsTable};
 use super::catalog::{Catalog, DeviceClass, SourceKey};
 use super::{ModelsWorkspace, detail};
 
-const TABLE_ID: &str = "workbench.models.parts";
+/// The parts table, and the filter in the bar over it.
+pub(crate) const TABLE_ID: &str = "workbench.models.parts";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum BarAction {
@@ -260,6 +261,9 @@ fn table(
     {
         super::editor::open_part(workspace, catalog, part, false);
     }
+    // A right-click selected its row, so the menu acts on the part in hand.
+    let asked = response.context_menu.map(|asked| asked.position);
+    super::menu::part_menu(ui, cx, asked);
 }
 
 /// The table's place when nothing is left to show: why, and the way back.

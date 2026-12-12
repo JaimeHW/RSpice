@@ -66,6 +66,7 @@ impl ShortcutContextMatch for ShortcutContext {
             Self::SimulationWorkspace => workbench.workspace == Workspace::Simulate,
             Self::ResultsWorkspace => workbench.workspace == Workspace::Results,
             Self::VerificationWorkspace => workbench.workspace == Workspace::Verify,
+            Self::ModelsWorkspace => workbench.workspace == Workspace::Models,
             Self::ViolationNavigation => {
                 matches!(workbench.workspace, Workspace::Design | Workspace::Verify)
             }

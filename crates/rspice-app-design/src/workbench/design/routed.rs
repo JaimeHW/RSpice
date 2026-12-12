@@ -727,8 +727,12 @@ fn deselect_all(cx: &mut Cx<'_, DesignFeature>) {
 /// the Design workspace, which has no instances or nets to find. The shell
 /// gives the netlist page's find to code before it routes the command.
 fn finds_in_design(reads: &Reads<'_, DesignFeature>) -> bool {
-    reads.wb.workspace != Workspace::Design
-        || !reads.model.workspace.content.active_view_is_hdl_source()
+    match reads.wb.workspace {
+        Workspace::Design => !reads.model.workspace.content.active_view_is_hdl_source(),
+        // The Models workspace finds its own parts.
+        Workspace::Models => false,
+        _ => true,
+    }
 }
 
 /// Bring the Navigator forward on the Design workspace and focus its search
@@ -737,14 +741,11 @@ fn finds_in_design(reads: &Reads<'_, DesignFeature>) -> bool {
 /// has none.
 ///
 /// A workspace whose navigator draws a search box of its own (the Stimulus
-/// Library's, the Models browser's and the Verify views') finds in that box
-/// and stays where it is: Find there means find here.
+/// Library's and the Verify views') finds in that box and stays where it is:
+/// Find there means find here.
 fn find_in_design(cx: &mut Cx<'_, DesignFeature>) {
     cx.state.find_replace.replacing = false;
-    let searches_its_own = matches!(
-        cx.wb.workspace,
-        Workspace::Stimulus | Workspace::Models | Workspace::Verify
-    );
+    let searches_its_own = matches!(cx.wb.workspace, Workspace::Stimulus | Workspace::Verify);
     if !searches_its_own {
         cx.wb.activate(Workspace::Design);
         cx.state.show_navigator();

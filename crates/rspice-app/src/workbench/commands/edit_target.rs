@@ -5,16 +5,18 @@
 //! front with a step to take, and the design feature's everywhere else. The
 //! edit and view commands go to the part in front that takes them: Results
 //! first, then the design feature. Find opens the netlist page's find bar
-//! there, the Navigator's search anywhere else, and in a Verilog-A cell view
-//! the source find. Cancel lets go of what the design workspace holds first,
-//! then of Results' cursors, and last steps the schematic's interaction
-//! back. While the plot holds the keyboard, these commands are the plot's.
+//! there, the parts' filter in Models, the Navigator's search anywhere else,
+//! and in a Verilog-A cell view the source find. Cancel lets go of what the
+//! design workspace holds first, then of Results' cursors, and last steps
+//! the schematic's interaction back. While the plot holds the keyboard,
+//! these commands are the plot's.
 
 use crate::workbench::RSpiceApp;
 use rspice_app_code::workbench::code::SourceFeature;
 use rspice_app_code::workbench::code::commands::SourceCommand;
 use rspice_app_design::workbench::app::actions::workspace::HistoryDirection;
 use rspice_app_design::workbench::design::DesignFeature;
+use rspice_app_models::workbench::models::ModelsFeature;
 use rspice_app_results::workbench::results::ResultsFeature;
 use rspice_app_workbench::workbench::framework::command_registry::{
     CommandAvailability, WorkbenchCommand,
@@ -230,6 +232,7 @@ impl RSpiceApp {
             // Find searches its source bundle there.
             WorkbenchCommand::FindInDesign => {
                 if !self.route_command_key_to::<SourceFeature>(key)
+                    && !self.route_command_key_to::<ModelsFeature>(key)
                     && !self.route_command_key_to::<DesignFeature>(key)
                 {
                     self.execute_command_key(SourceCommand::FindCodeDocument.key());
