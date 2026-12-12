@@ -39,6 +39,8 @@ impl Feature for ModelsFeature {
         ModelsCommand::AddModelFile.key(),
         ModelsCommand::FindPart.key(),
         ModelsCommand::PlacePart.key(),
+        ModelsCommand::ReplaceModel.key(),
+        ModelsCommand::UpdatePart.key(),
         ModelsCommand::ModelNew.key(),
         ModelsCommand::ModelEditor.key(),
         ModelsCommand::ModelCreateProjectCopy.key(),
@@ -219,6 +221,31 @@ fn rule_availability(command: ModelsCommand, reads: &CommandReads<'_>) -> Comman
                 Some(Err(why)) => refused(&why),
             };
         }
+        ModelsCommand::ReplaceModel => {
+            let Some(part) = workspace.part_in_hand() else {
+                return CommandAvailability::Disabled(NO_PART);
+            };
+            if part.used_by.is_empty() {
+                return CommandAvailability::Disabled(
+                    "nothing in this design uses the chosen part",
+                );
+            }
+            return match workspace::replaceable(reads.model, &part.used_by) {
+                None => CommandAvailability::Disabled(
+                    "a placed subcircuit runs the model its symbol was made for",
+                ),
+                Some(Ok(())) => CommandAvailability::Available,
+                Some(Err(why)) => refused(&why),
+            };
+        }
+        ModelsCommand::UpdatePart => match workspace.part_in_hand() {
+            _ if read_only => Some("the project is open read-only"),
+            None => Some(NO_PART),
+            Some(part) if part.older.is_empty() => {
+                Some("no copy of the chosen part in this design has a newer model")
+            }
+            Some(_) => None,
+        },
         ModelsCommand::LocateModelFile => {
             return file_availability(reads, |file| reads.model.model_file_locate_refusal(file));
         }
@@ -267,9 +294,10 @@ impl CommandSet for ModelsCommand {
 
     /// Finding runs whenever the shell lets it through, and adding or
     /// starting a model whenever the project can change. Placing and editing
-    /// need a part in hand, a copy one the project does not own, Save a
-    /// model being edited with changes, and what is done to a model file the
-    /// file the navigator shows.
+    /// need a part in hand, replacing its model one the design uses, updating
+    /// it one the design has an older copy of, a copy one the project does not
+    /// own, Save a model being edited with changes, and what is done to a
+    /// model file the file the navigator shows.
     fn availability(self, reads: &Reads<'_, ModelsFeature>) -> CommandAvailability {
         rule_availability(
             self,
@@ -294,6 +322,15 @@ impl CommandSet for ModelsCommand {
                     cx.wb.outbox.push(ArmPartPlacement(placement));
                     cx.state.focus_schematic = true;
                 }
+            }
+            Self::ReplaceModel => workspace::replace_model_in_hand(cx),
+            Self::UpdatePart => {
+                cx.wb.activate(Workspace::Models);
+                cx.state.workspace.updating = cx
+                    .state
+                    .workspace
+                    .part_in_hand()
+                    .map(|part| part.key.clone());
             }
             Self::LocateModelFile => {
                 if let Some(library) = cx.state.workspace.file_shown().map(str::to_owned) {

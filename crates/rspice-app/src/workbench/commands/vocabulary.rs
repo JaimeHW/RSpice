@@ -441,6 +441,8 @@ static COMMAND_ORDER: &[CommandKey] = &[
     ModelsCommand::AddModelFile.key(),
     ModelsCommand::FindPart.key(),
     ModelsCommand::PlacePart.key(),
+    ModelsCommand::ReplaceModel.key(),
+    ModelsCommand::UpdatePart.key(),
     ModelsCommand::ModelNew.key(),
     ModelsCommand::ModelEditor.key(),
     ModelsCommand::ModelCreateProjectCopy.key(),

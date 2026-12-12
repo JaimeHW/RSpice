@@ -23,6 +23,11 @@ pub enum ModelsCommand {
     FindPart,
     /// Go to the schematic with the part in hand on the pointer.
     PlacePart,
+    /// Give every part of the design that uses the part in hand another
+    /// model.
+    ReplaceModel,
+    /// See what the newer model of the part in hand changes, and take it.
+    UpdatePart,
     /// Start a new model: its name and device type first, then its card in
     /// the workspace's editor.
     ModelNew,
@@ -92,10 +97,12 @@ const ADD_MODEL_FILE: &[ShortcutBinding] = &[everywhere(ShortcutChord::new(
 
 impl ModelsCommand {
     /// Every command of the feature.
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 13] = [
         Self::AddModelFile,
         Self::FindPart,
         Self::PlacePart,
+        Self::ReplaceModel,
+        Self::UpdatePart,
         Self::ModelNew,
         Self::ModelEditor,
         Self::ModelCreateProjectCopy,
@@ -112,6 +119,8 @@ impl ModelsCommand {
             Self::AddModelFile => ids::ADD_MODEL_FILE,
             Self::FindPart => CommandKey::new("find-part"),
             Self::PlacePart => CommandKey::new("place-model-part"),
+            Self::ReplaceModel => CommandKey::new("replace-model"),
+            Self::UpdatePart => CommandKey::new("update-part"),
             Self::ModelNew => CommandKey::new("model-new"),
             Self::ModelEditor => CommandKey::new("model-editor"),
             Self::ModelCreateProjectCopy => CommandKey::new("model-create-project-copy"),
@@ -141,6 +150,8 @@ impl ModelsCommand {
             Self::AddModelFile => ("Add model file…", writes, ADD_MODEL_FILE),
             Self::FindPart => ("Find part…", open, FIND_PART),
             Self::PlacePart => ("Place part", writes, PLACE_PART),
+            Self::ReplaceModel => ("Replace model with…", writes, NONE),
+            Self::UpdatePart => ("Update part to newer model…", writes, NONE),
             Self::ModelNew => ("New model…", writes, NONE),
             Self::ModelEditor => ("Edit model…", open, EDIT_MODEL),
             Self::ModelCreateProjectCopy => ("Edit a copy in this project", writes, NONE),

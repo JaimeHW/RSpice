@@ -199,7 +199,7 @@ fn list(
 /// Whether every one of `users` can be given another model: `None` where one
 /// of them names none, as a placed subcircuit runs what its symbol was made
 /// for, and why not where they can, but not now.
-pub(super) fn replaceable(model: &Model, users: &[PartUser]) -> Option<Result<(), String>> {
+pub(crate) fn replaceable(model: &Model, users: &[PartUser]) -> Option<Result<(), String>> {
     if users.is_empty() || !users.iter().all(PartUser::takes_a_model) {
         return None;
     }

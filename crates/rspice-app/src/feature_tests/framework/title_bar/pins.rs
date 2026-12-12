@@ -653,6 +653,8 @@ const PINNED_MENUS: [(ApplicationMenu, &[&str]); 10] = [
             "Models | models | Alt+7 | on",
             "Find part… | find-part | Ctrl+F | on",
             "Place part | place-model-part | Alt+P | off: no part is chosen in the Models workspace",
+            "Replace model with… | replace-model |  | off: no part is chosen in the Models workspace",
+            "Update part to newer model… | update-part |  | off: no part is chosen in the Models workspace",
             "New model… | model-new |  | on",
             "Edit model… | model-editor | Ctrl+E | off: no part is chosen in the Models workspace",
             "Edit a copy in this project | model-create-project-copy |  | off: no part is chosen in the Models workspace",

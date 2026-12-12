@@ -31,6 +31,7 @@ use egui::Ui;
 use crate::ui::widgets::table::TableState;
 use crate::workbench::app_state::Model;
 use crate::workbench::framework::feature::Cx;
+use crate::workbench::framework::requests::ReplaceModel;
 use crate::workbench::models::ModelsFeature;
 
 pub use catalog::{Catalog, DeviceClass, SourceKey};
@@ -39,6 +40,7 @@ pub use editor::{ModelEdit, open_new_card};
 pub use menu::{FILE_MENU, PART_MENU, menu_may_show};
 pub(crate) use parts::TABLE_ID as PARTS_FILTER;
 pub use save::save_edit;
+pub(crate) use users::replaceable;
 
 /// The page the part in hand shows under its facts.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -203,6 +205,20 @@ pub(crate) fn keep_unsaved_model_edit(workspace: &mut ModelsWorkspace, model: &m
         editor::recover(workspace, &catalog, recovered);
     }
     editor::keep_unsaved(workspace.editing.as_ref(), &mut model.unsaved_model_edit);
+}
+
+/// Open Choose model… over every part that uses the part in hand, read as
+/// the design stands.
+pub(crate) fn replace_model_in_hand(cx: &mut Cx<'_, ModelsFeature>) {
+    let _ = catalog_of(cx);
+    let Some(part) = cx.state.workspace.part_in_hand() else {
+        return;
+    };
+    if matches!(replaceable(cx.model, &part.used_by), Some(Ok(()))) {
+        cx.wb.outbox.push(ReplaceModel {
+            users: part.used_by.clone(),
+        });
+    }
 }
 
 /// The catalog as the project stands, read again only when it changed.

@@ -95,16 +95,25 @@ fn a_user_in_another_cell_view_is_gone_to_by_its_name() {
 }
 
 /// Replace with… gives every user another model, whichever cell view it is
-/// drawn in, and one Undo, taken on the Models page, gives each its own back.
+/// drawn in, from its button or its command, and one Undo, taken on the
+/// Models page, gives each its own back.
 #[test]
 fn one_undo_takes_a_replacement_back_in_every_cell_view() {
+    use rspice_app_models::workbench::models::commands::ModelsCommand;
+
     let (mut studio, amp) = two_cell_views();
     let top = studio.app.state.model.workspace.content.active_view.clone();
     studio.click(|label| label == "Replace with\u{2026}");
+    let picker = &mut studio.app.state.design.selection_model.picker;
+    assert!(picker.open, "Choose model… opens over the parts");
+    picker.open = false;
+    studio
+        .app
+        .execute_command_key(ModelsCommand::ReplaceModel.key());
     let state = &mut studio.app.state;
     assert!(
         state.design.selection_model.picker.open,
-        "Choose model… opens over the parts"
+        "the command opens it over the same parts"
     );
 
     let changed = apply_model_to_instances(

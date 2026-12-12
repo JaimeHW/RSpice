@@ -964,6 +964,8 @@ const TOOLS_MENU: &[MenuEntry] = &[
     command_as(ShellCommand::OpenWorkspace(Workspace::Models), "Models").access('O'),
     models(ModelsCommand::FindPart).access('F'),
     models(ModelsCommand::PlacePart).access('P'),
+    models(ModelsCommand::ReplaceModel).access('R'),
+    models(ModelsCommand::UpdatePart).access('U'),
     models(ModelsCommand::ModelNew).access('W'),
     models(ModelsCommand::ModelEditor).access('E'),
     models(ModelsCommand::ModelCreateProjectCopy).access('C'),

@@ -23,9 +23,9 @@ const fn row(command: ModelsCommand) -> MenuEntry {
     MenuEntry::command(command.key())
 }
 
-/// A file's command under the label its menu gives it: the menu is the
-/// file's, so its rows need not say which thing they act on.
-const fn file_row(command: ModelsCommand, label: &'static str) -> MenuEntry {
+/// A command under the label its menu gives it: the menu is the part's or
+/// the file's, so its rows need not say which thing they act on.
+const fn row_as(command: ModelsCommand, label: &'static str) -> MenuEntry {
     MenuEntry::command_as(command.key(), label)
 }
 
@@ -33,6 +33,9 @@ const fn file_row(command: ModelsCommand, label: &'static str) -> MenuEntry {
 /// bringing more in.
 pub const PART_MENU: &[MenuEntry] = &[
     row(ModelsCommand::PlacePart),
+    row_as(ModelsCommand::ReplaceModel, "Replace with\u{2026}"),
+    row_as(ModelsCommand::UpdatePart, "Update\u{2026}"),
+    MenuEntry::Separator,
     row(ModelsCommand::ModelEditor),
     row(ModelsCommand::ModelCreateProjectCopy),
     row(ModelsCommand::ModelSaveRevision),
@@ -44,10 +47,10 @@ pub const PART_MENU: &[MenuEntry] = &[
 
 /// What a model file's row offers: the file first, then bringing more in.
 pub const FILE_MENU: &[MenuEntry] = &[
-    file_row(ModelsCommand::LocateModelFile, "Locate\u{2026}"),
-    file_row(ModelsCommand::ReloadModelFile, "Reload"),
-    file_row(ModelsCommand::CopyModelFileIntoProject, "Copy into project"),
-    file_row(ModelsCommand::RemoveModelFile, "Remove\u{2026}"),
+    row_as(ModelsCommand::LocateModelFile, "Locate\u{2026}"),
+    row_as(ModelsCommand::ReloadModelFile, "Reload"),
+    row_as(ModelsCommand::CopyModelFileIntoProject, "Copy into project"),
+    row_as(ModelsCommand::RemoveModelFile, "Remove\u{2026}"),
     MenuEntry::Separator,
     row(ModelsCommand::ModelNew),
     row(ModelsCommand::AddModelFile),

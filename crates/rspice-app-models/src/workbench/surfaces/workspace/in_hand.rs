@@ -16,15 +16,22 @@ impl ModelsWorkspace {
         }
     }
 
+    /// The part in hand, as the catalog last drawn lists it.
+    pub(crate) fn part_in_hand(&self) -> Option<&PartRow> {
+        self.catalog.as_ref()?.part(self.selected.as_deref()?)
+    }
+
     /// How the part in hand is placed, or why the design cannot place it;
     /// none while no part is in hand.
     pub(crate) fn part_in_hand_placement(
         &self,
         manager: &ModelLibraryManager,
     ) -> Option<Result<PartPlacement, String>> {
-        let catalog = self.catalog.as_ref()?;
-        let part = catalog.part(self.selected.as_deref()?)?;
-        Some(placement(part, catalog, manager))
+        Some(placement(
+            self.part_in_hand()?,
+            self.catalog.as_ref()?,
+            manager,
+        ))
     }
 }
 
