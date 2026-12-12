@@ -1524,15 +1524,16 @@ impl<'a> NetlistGenerator<'a> {
     /// subcircuit of the test's model files, as a foundry kit's transistors
     /// are, or `None` when it is not one and the transistor is an `M` card.
     ///
-    /// The drain, gate, source and bulk go to the subcircuit's four pins in
-    /// that order. The width, length, fingers and every other parameter the
-    /// part sets go on the line as the subcircuit's own parameters; fingers
-    /// go as `ng` to a subcircuit that names them so (IHP's) and has no
-    /// `nf`. The multiplicity ends the line, meaning what the subcircuit
-    /// makes of it, as on every other `X` line. A subcircuit with other than
-    /// four pins, or a parameter the subcircuit does not take, refuses the
-    /// part by name (`Some(None)`) rather than write a line the engine would
-    /// read another way.
+    /// The drain, gate, source and bulk go to the subcircuit's pins of those
+    /// names, in whatever order it lists them, and in that order to four pins
+    /// whose names say nothing. The width, length, fingers and every other
+    /// parameter the part sets go on the line as the subcircuit's own
+    /// parameters; fingers go as `ng` to a subcircuit that names them so
+    /// (IHP's) and has no `nf`. The multiplicity ends the line, meaning what
+    /// the subcircuit makes of it, as on every other `X` line. A subcircuit
+    /// with other than four pins, or a parameter the subcircuit does not
+    /// take, refuses the part by name (`Some(None)`) rather than write a
+    /// line the engine would read another way.
     fn transistor_subcircuit_card(
         &mut self,
         component: &Component,
@@ -1559,6 +1560,28 @@ impl<'a> NetlistGenerator<'a> {
             ));
             return Some(None);
         }
+        use rspice_design_model::port::PinRole;
+        let roles = rspice_design::pin_roles::infer_pin_roles(&subcircuit.ports, None);
+        let nodes = if rspice_design::symbol_generation::is_transistor_pin_set(&roles) {
+            let drawn = nodes.split_whitespace().collect::<Vec<_>>();
+            roles
+                .iter()
+                .filter_map(|role| {
+                    let place = [
+                        PinRole::Drain,
+                        PinRole::Gate,
+                        PinRole::Source,
+                        PinRole::Bulk,
+                    ]
+                    .iter()
+                    .position(|known| known == role)?;
+                    drawn.get(place).copied()
+                })
+                .collect::<Vec<_>>()
+                .join(" ")
+        } else {
+            nodes.to_owned()
+        };
         let takes = |parameter: &str| {
             subcircuit
                 .parameter_defaults

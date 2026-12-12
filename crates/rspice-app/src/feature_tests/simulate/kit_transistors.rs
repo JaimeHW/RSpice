@@ -24,6 +24,57 @@ use rspice_app_state::state::ComponentType;
 
 use crate::feature_tests::engineer::Engineer;
 
+/// Transistors whose subcircuits list their pins in three orders: bulk
+/// first, the usual one, and under names that say nothing.
+const PIN_ORDERS: &str = "\
+.subckt nfet_bulk_first b s g d w=1u l=0.15u
+m0 d g s b nch w={w} l={l}
+.model nch nmos level=1
+.ends
+.subckt pfet_usual d g s b w=1u l=0.15u
+m0 d g s b pch w={w} l={l}
+.model pch pmos level=1
+.ends
+.subckt nfet_numbered 1 2 3 4 w=1u l=0.15u
+m0 1 2 3 4 nch w={w} l={l}
+.model nch nmos level=1
+.ends
+";
+
+/// A built-in transistor's drain, gate, source and bulk go to the pins of
+/// those names in the subcircuit it is an instance of, in whatever order the
+/// kit lists them, and in that order to pins whose names do not say.
+#[test]
+fn a_built_in_transistor_is_connected_to_its_subcircuits_pins_by_name() {
+    let folder = std::env::temp_dir().join(format!("rspice-pins-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&folder).expect("the fixture folder is made");
+    let file = folder.join("orders.lib");
+    std::fs::write(&file, PIN_ORDERS).expect("the kit is written");
+    for (nmos, line) in [
+        ("nfet_bulk_first", "xmn 0 0 in out nfet_bulk_first"),
+        ("nfet_numbered", "xmn out in 0 0 nfet_numbered"),
+    ] {
+        let mut engineer = Engineer::new_project("pin-orders");
+        engineer
+            .add_model_file(&file)
+            .expect("the model file is added");
+        inverter_naming(
+            &mut engineer,
+            [nmos, "pfet_usual"],
+            ["w=1u l=0.15u", "w=2u l=0.15u"],
+            1.8,
+            0.9,
+        );
+        let deck = design_deck(&engineer).to_lowercase();
+        assert!(deck.lines().any(|card| card.starts_with(line)), "{deck}");
+        assert!(
+            deck.lines()
+                .any(|card| card.starts_with("xmp out in ") && card.contains(" pfet_usual")),
+            "{deck}"
+        );
+    }
+}
+
 /// The volare release of SKY130 the references were taken at.
 const SKY130_RELEASE: &str = "sky130-fa87f8f4bbcc7255b6f0c0fb506960f531ae2392";
 
