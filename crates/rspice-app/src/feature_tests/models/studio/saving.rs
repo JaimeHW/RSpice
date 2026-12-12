@@ -214,6 +214,16 @@ fn a_copy_edited_in_this_project_is_saved_there_and_discard_reverts_it() {
         .get("nch")
         .and_then(|card| card.parameters.get("vto"));
     assert_eq!(vto, Some(&0.55), "the second Save revised the copy");
+    let listed = state
+        .model
+        .parts_index()
+        .part_named("nch project", "nch")
+        .and_then(|part| part.text.clone())
+        .expect("the page lists the copy");
+    assert!(
+        listed.contains("0.55"),
+        "and the page shows it as saved: {listed}"
+    );
     assert_eq!(
         state
             .model

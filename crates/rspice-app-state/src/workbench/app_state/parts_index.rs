@@ -423,12 +423,13 @@ impl Model {
 pub fn revision(model: &Model) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    // The model files and what each says: a card edited in place moves it
+    // as a file added does.
+    model
+        .model_library_manager
+        .content_stamp()
+        .hash(&mut hasher);
     for library in model.model_library_manager.lookup_order() {
-        library.name.hash(&mut hasher);
-        library.source_closure.len().hash(&mut hasher);
-        library.models.len().hash(&mut hasher);
-        library.subcircuits.len().hash(&mut hasher);
-        library.root_path.hash(&mut hasher);
         model.sections_read(library).hash(&mut hasher);
     }
     model.workspace.content.project.path.hash(&mut hasher);
