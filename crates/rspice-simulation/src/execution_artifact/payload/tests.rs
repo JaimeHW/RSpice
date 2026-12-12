@@ -181,6 +181,7 @@ fn periodic_result() -> SimulationResult {
         period: 1.0,
         monodromy: vec![vec![0.9]],
         mesh: vec![0.25, 1.0],
+        recurrence_confirmed: true,
         floquet_multipliers: vec![num_complex::Complex64::new(0.9, 0.0)],
         is_stable: true,
     };

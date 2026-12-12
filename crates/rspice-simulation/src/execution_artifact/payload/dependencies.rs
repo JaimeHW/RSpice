@@ -430,6 +430,7 @@ impl ResolvedExecutionDependencies {
                                 analysis_period: analysis.period,
                                 monodromy,
                                 mesh,
+                                recurrence_confirmed: analysis.recurrence_confirmed,
                                 analysis_floquet_real,
                                 analysis_floquet_imag,
                                 is_stable: analysis.is_stable,
@@ -743,6 +744,7 @@ impl ResolvedExecutionDependencies {
                             period: metadata.analysis_period,
                             monodromy,
                             mesh,
+                            recurrence_confirmed: metadata.recurrence_confirmed,
                             floquet_multipliers: analysis_floquet_multipliers,
                             is_stable: metadata.is_stable,
                         };

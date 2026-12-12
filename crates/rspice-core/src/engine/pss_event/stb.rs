@@ -142,7 +142,7 @@ impl Engine {
                 None,
             ));
         }
-        let retained = &operating_point.analysis().monodromy;
+        let retained = Some(operating_point.analysis());
         let period_on = |mesh: &[Value]| -> Result<ForcedPeriod, SimulationError> {
             orbit
                 .forced_period(start, z, mesh, retained)?

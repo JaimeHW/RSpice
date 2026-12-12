@@ -473,6 +473,11 @@ fn pss_retained_state_identity(
     }
     pss_identity_field(
         &mut hasher,
+        "analysis.recurrence_confirmed",
+        &[u8::from(analysis.recurrence_confirmed)],
+    );
+    pss_identity_field(
+        &mut hasher,
         "analysis.floquet.count",
         &(analysis.floquet_multipliers.len() as u64).to_le_bytes(),
     );
@@ -942,6 +947,11 @@ pub struct PssAnalysisResult {
     /// it. Empty for an orbit native shooting solved.
     #[cfg_attr(feature = "veriloga", serde(default))]
     pub mesh: Vec<Value>,
+    /// Whether the monodromy is the variational recurrence's own and the PSS
+    /// confirmed it against the period map. PAC, PXF, PNOISE and the loop gain
+    /// move a switch's changes by that recurrence, and only where it was
+    /// confirmed. `false` for an orbit native shooting solved, which has none.
+    pub recurrence_confirmed: bool,
     /// Floquet multipliers (for stability analysis)
     pub floquet_multipliers: Vec<num_complex::Complex64>,
     /// Whether the shared PSS stability verdict is [`PssStabilityVerdict::Stable`](crate::analysis::PssStabilityVerdict::Stable).
@@ -1259,6 +1269,22 @@ impl PssOperatingPoint {
     /// identityless artifact.
     pub fn producer_identity(&self) -> Option<&PssOperatingPointIdentity> {
         self.producer_identity.as_ref()
+    }
+
+    /// This point as the PSS retains it where the period map did not confirm
+    /// the recurrence, its identity bound to it anew.
+    #[cfg(test)]
+    pub(in crate::engine) fn with_rejected_recurrence(mut self) -> Self {
+        self.analysis.recurrence_confirmed = false;
+        if let Some(identity) = &mut self.producer_identity {
+            identity.retained_state_identity = pss_retained_state_identity(
+                &self.config,
+                &self.analysis,
+                &self.shooting_state_basis,
+                &self.shooting_state,
+            );
+        }
+        self
     }
 
     /// Whether event shooting solved the orbit: its coordinates are the
@@ -2935,6 +2961,7 @@ impl Engine {
                 period: detected_period,
                 monodromy,
                 mesh: Vec::new(),
+                recurrence_confirmed: false,
                 floquet_multipliers,
                 is_stable,
             },
@@ -6372,6 +6399,7 @@ mod tests {
                 period: 1.0,
                 monodromy: Vec::new(),
                 mesh: Vec::new(),
+                recurrence_confirmed: false,
                 floquet_multipliers: Vec::new(),
                 is_stable: true,
             },

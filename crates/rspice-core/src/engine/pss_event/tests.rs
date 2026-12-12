@@ -1075,6 +1075,90 @@ c2 x 0 300p
     }
 }
 
+/// Where the period map did not confirm the recurrence, nothing that moves a
+/// switch's change is read from it. PAC refuses an input that reaches the
+/// switch's control, PNOISE refuses noise that does, and the loop gain, which
+/// has no other way to follow an edge, refuses. An input that moves no change
+/// is answered as before: the steps that hold every change to its instant
+/// meet the recurrence there.
+#[test]
+fn a_rejected_recurrence_answers_nothing_that_moves_a_switch() {
+    let deck = "pwm switched rc
+vin in 0 dc 1
+vramp ramp 0 pulse(0 1 0 999n 1n 0 1u)
+vc vc 0 dc 0.4
+rc vc ctl 1k
+cc ctl 0 10p
+s1 in a ctl ramp swm
+vprobe a out 0
+c1 out 0 1n
+rl out 0 1k
+.model swm sw vt=0 vh=1m ron=1k roff=1e9
+.end
+";
+    let netlist = Netlist::parse(deck).expect("the deck parses");
+    let engine = Engine::new(SimulationConfig::default());
+    let point = engine
+        .run_pss_operating_point_with_abort(
+            &netlist,
+            PssConfig::new(1.0e6).with_tstab(5.0e-6),
+            &NoAbort,
+        )
+        .expect("the orbit certifies");
+    assert!(point.analysis().recurrence_confirmed);
+    let rejected = point.clone().with_rejected_recurrence();
+    let pac = |point: &crate::engine::PssOperatingPoint, input: &str| {
+        let config = crate::analysis::PacConfig::new()
+            .with_sweep(1.0e4, 2.0e4, 2)
+            .with_sweep_type(crate::analysis::PacSweepType::Linear)
+            .with_sidebands(0, 0)
+            .with_input_source(input)
+            .with_output_node("out");
+        engine
+            .run_pac_from_pss_with_abort(&netlist, config, point, &NoAbort)
+            .map(|pac| {
+                let out = pac.result.node_index("out").expect("v(out)");
+                pac.result
+                    .get_sideband_data(0, 0)
+                    .expect("the base band")
+                    .node_voltages[out]
+            })
+    };
+    let refused = |refusal: crate::engine::SimulationError| {
+        let refusal = refusal.to_string();
+        assert!(
+            refusal.contains("cannot follow switch") || refusal.contains("could not be followed"),
+            "{refusal}"
+        );
+    };
+    pac(&point, "vc").expect("the recurrence moves the change with the input");
+    refused(pac(&rejected, "vc").expect_err("the input moves the change"));
+    let (moved, held) = (pac(&point, "vin"), pac(&rejected, "vin"));
+    let (moved, held) = (moved.expect("vin"), held.expect("vin moves no change"));
+    assert!(
+        (moved - held).norm() <= 2.0e-3 * moved.norm(),
+        "{moved} with the recurrence, {held} without"
+    );
+    let noise = engine.run_pnoise_from_pss_with_abort(
+        &netlist,
+        &[1.0e4],
+        "out",
+        None,
+        None,
+        5,
+        &rejected,
+        &NoAbort,
+    );
+    refused(noise.expect_err("rc's noise moves the change"));
+    let mut config = crate::analysis::stb::StbConfig::new()
+        .with_sweep(1.0e4, 2.0e4, 2)
+        .with_sweep_type(crate::analysis::stb::StbSweepType::Linear)
+        .with_probe("vprobe");
+    config.carrier = crate::netlist::StbCarrier::Shooting;
+    let gain = engine.run_stb_from_pss_with_abort(&netlist, config, &rejected, &NoAbort);
+    refused(gain.expect_err("the loop gain has no other way"));
+}
+
 /// A switch across its own control node: `s1 a 0 a 0` closes where the RC
 /// at `a` rises through VT + VH = 1.2 V and, closed, holds `a` inside its band
 /// until it falls below VT − VH = 0.8 V. Its iterates once alternated between
@@ -2282,7 +2366,7 @@ rl out 0 1k
             entries: Some((out, None)),
         };
         orbit
-            .forced_period(start, &z, mesh, &[])
+            .forced_period(start, &z, mesh, None)
             .expect("the recurrence runs")
             .expect("the recurrence is exact here")
             .read(
@@ -2527,7 +2611,7 @@ fn noisy_period(deck: &str, frequency: Value, tstab: Value, inputs: &[&str]) -> 
             &start,
             &event.state,
             &mesh,
-            &event.analysis.monodromy,
+            Some(&event.analysis),
             Some(&catalog),
         )
         .expect("the recurrence runs")

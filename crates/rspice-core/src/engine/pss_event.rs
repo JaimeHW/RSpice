@@ -1256,7 +1256,8 @@ impl Orbit<'_> {
             // A recurrence the seeded directions do not confirm gives way to
             // central differences, which must pass the same check. One they
             // confirm is never replaced.
-            Err(_) if fine.exact => {
+            Err(refusal) if fine.exact => {
+                log::debug!("event PSS: the recurrence gives way to differences: {refusal}");
                 fine.jacobian =
                     self.central_difference_jacobian(image, &fine.z, &fine.traversal, &fine_mesh)?;
                 fine.exact = false;
@@ -1391,6 +1392,7 @@ impl Certified {
             period,
             monodromy: solved.jacobian,
             mesh: self.mesh.iter().map(|time| time - t0).collect(),
+            recurrence_confirmed: solved.exact,
             floquet_multipliers: self.multipliers,
             is_stable,
         };

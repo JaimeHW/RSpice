@@ -1219,7 +1219,7 @@ impl Engine {
         let start = &rebuilt.start;
         let reltol = prepared.mesh_tolerance.0;
         let catalog = NoiseCatalog::new(self.config.spice_dialect, self.config.temperature);
-        let retained = &operating_point.analysis().monodromy;
+        let retained = Some(operating_point.analysis());
         let totals =
             |period: &NoisePeriod, offsets: &[Value]| -> Result<Vec<Value>, SimulationError> {
                 let probes: Vec<NoiseProbe> = offsets

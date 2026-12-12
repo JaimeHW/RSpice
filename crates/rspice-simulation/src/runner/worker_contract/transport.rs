@@ -397,6 +397,7 @@ pub(crate) struct WorkerPssOperatingPointTransport {
     analysis_period: f64,
     analysis_monodromy: Vec<WorkerF64Series>,
     analysis_mesh: WorkerF64Series,
+    analysis_recurrence_confirmed: bool,
     analysis_floquet_real: WorkerF64Series,
     analysis_floquet_imag: WorkerF64Series,
     analysis_is_stable: bool,
@@ -474,6 +475,7 @@ impl WorkerPssOperatingPointTransport {
                 .map(|row| WorkerF64Series::from_vec(row, buffers))
                 .collect(),
             analysis_mesh: WorkerF64Series::from_vec(analysis.mesh.clone(), buffers),
+            analysis_recurrence_confirmed: analysis.recurrence_confirmed,
             analysis_floquet_real: WorkerF64Series::from_vec(analysis_floquet_real, buffers),
             analysis_floquet_imag: WorkerF64Series::from_vec(analysis_floquet_imag, buffers),
             analysis_is_stable: analysis.is_stable,
@@ -568,6 +570,7 @@ impl WorkerPssOperatingPointTransport {
             period: self.analysis_period,
             monodromy,
             mesh,
+            recurrence_confirmed: self.analysis_recurrence_confirmed,
             floquet_multipliers: analysis_floquet_multipliers,
             is_stable: self.analysis_is_stable,
         };

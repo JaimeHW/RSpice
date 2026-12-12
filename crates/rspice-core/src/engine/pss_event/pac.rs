@@ -322,7 +322,7 @@ impl Engine {
             .into_iter()
             .map(every_unknown)
             .collect();
-        let retained = &operating_point.analysis().monodromy;
+        let retained = Some(operating_point.analysis());
         // The period on `mesh`: the map's recurrence, which carries the
         // switches' timing, when `timed` and it is the map's derivative
         // there; else the theta steps.

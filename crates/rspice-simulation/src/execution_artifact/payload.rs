@@ -1105,6 +1105,7 @@ impl PeriodicStateArtifact {
         for value in &analysis.mesh {
             writer.f64(*value);
         }
+        writer.bool(analysis.recurrence_confirmed);
         encode_complex_values(&mut writer, &analysis.floquet_multipliers);
         writer.bool(analysis.is_stable);
         writer.bool(self.analysis_is_stable);
@@ -1901,6 +1902,7 @@ struct PeriodicStateTransferMetadata {
     analysis_period: f64,
     monodromy: Vec<TransferBufferRef>,
     mesh: TransferBufferRef,
+    recurrence_confirmed: bool,
     analysis_floquet_real: TransferBufferRef,
     analysis_floquet_imag: TransferBufferRef,
     is_stable: bool,

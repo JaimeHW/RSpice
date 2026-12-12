@@ -52,8 +52,8 @@ use super::pac::{Reading, singular_refusal};
 use super::pnoise::{NoiseCatalog, PointNoise};
 use super::variational::{Recurrence, Variations, Work};
 use crate::abort_signal::AbortSignal;
-use crate::engine::SimulationError;
 use crate::engine::transient::state_capture::CapturedTransientState;
+use crate::engine::{PssAnalysisResult, SimulationError};
 use crate::{Complex64, Value};
 
 /// How closely a probe through this mesh's recurrence must meet the
@@ -119,14 +119,15 @@ impl Functional {
 
 impl Orbit<'_> {
     /// The forced period from `image`, whose coordinates are `z`, over
-    /// `mesh`, with `retained` the monodromy the PSS certified; `None` where
-    /// the recurrence is not the period map's derivative.
+    /// `mesh`, with `retained` the orbit the PSS certified; `None` where the
+    /// recurrence is not the period map's derivative, by its own scope or
+    /// because the PSS measured the map and found it was not.
     pub(super) fn forced_period(
         &self,
         image: &CapturedTransientState,
         z: &[Value],
         mesh: &[Value],
-        retained: &[Vec<Value>],
+        retained: Option<&PssAnalysisResult>,
     ) -> Result<Option<ForcedPeriod>, SimulationError> {
         self.forced_period_with_noise(image, z, mesh, retained, None)
     }
@@ -138,9 +139,13 @@ impl Orbit<'_> {
         image: &CapturedTransientState,
         z: &[Value],
         mesh: &[Value],
-        retained: &[Vec<Value>],
+        retained: Option<&PssAnalysisResult>,
         noise: Option<&NoiseCatalog>,
     ) -> Result<Option<ForcedPeriod>, SimulationError> {
+        if retained.is_some_and(|orbit| !orbit.recurrence_confirmed) {
+            return Ok(None);
+        }
+        let retained = retained.map_or(&[][..], |orbit| &orbit.monodromy);
         let Some(linearized) = self.linearize_with_noise(image, z, mesh, noise)? else {
             return Ok(None);
         };
