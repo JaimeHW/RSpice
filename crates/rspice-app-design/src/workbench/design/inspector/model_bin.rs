@@ -218,7 +218,7 @@ pub(super) fn bin_rows(
     match component_bin(cx.model, bins, component) {
         None => {}
         Some(ComponentBin::Runs(card)) => {
-            property_row(ui, "Bin", &card.model);
+            crate::workbench::design_system::property_row_name(ui, "Bin", &card.model);
             for (label, range, unit) in [
                 ("Bin length", card.geometry.length, Some("\u{b5}m")),
                 ("Bin width", card.geometry.width, Some("\u{b5}m")),
@@ -230,7 +230,11 @@ pub(super) fn bin_rows(
             }
         }
         Some(ComponentBin::Differs(names)) => {
-            property_row(ui, "Bin", &format!("{}, by placement", names.join(" or ")));
+            crate::workbench::design_system::property_row_whole(
+                ui,
+                "Bin",
+                &format!("{}, by placement", names.join(" or ")),
+            );
         }
         Some(ComponentBin::Outside(gap)) => {
             crate::workbench::design_system::property_row_problem_explained(

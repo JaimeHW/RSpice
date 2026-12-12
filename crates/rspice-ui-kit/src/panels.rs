@@ -1096,6 +1096,25 @@ pub fn property_row_path(ui: &mut Ui, label: &str, path: &str) -> Response {
     property_row_with_tone(ui, label, path, t.color.text, None, elide_path, face, None)
 }
 
+/// A read-only property row whose value is one name, such as a foundry's
+/// model: a name too long for its column is cut in the middle, as a typed
+/// name's field cuts it, so the end that tells it from its neighbours stays
+/// in view. Its hover says it whole.
+pub fn property_row_name(ui: &mut Ui, label: &str, name: &str) -> Response {
+    let t = Tokens::get(ui.ctx());
+    let face = value_face(name);
+    property_row_with_tone(
+        ui,
+        label,
+        name,
+        t.color.text,
+        None,
+        elide_middle,
+        face,
+        None,
+    )
+}
+
 /// A read-only property row whose value is a list of links, such as the
 /// pages a signal continues on: each item reads as [`property_row`]'s value
 /// does, the items parted by commas, and each is a link whose hover says

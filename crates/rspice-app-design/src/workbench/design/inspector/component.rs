@@ -1317,7 +1317,7 @@ fn model_binding(
     {
         // A schematic block runs its own drawing, which its Library cell and
         // View rows name; it has no model.
-        property_row(ui, "Model", model);
+        crate::workbench::design_system::property_row_name(ui, "Model", model);
     }
     if let Some((problem, text)) = evidence.problem.as_ref() {
         crate::workbench::design_system::problem_line(ui, *problem, text);
