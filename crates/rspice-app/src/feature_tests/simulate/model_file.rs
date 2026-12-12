@@ -407,7 +407,7 @@ fn several_files_are_added_at_once_and_one_already_listed_is_refused() {
 }
 
 /// A listed file moved elsewhere is not found, as every place that lists it
-/// says, once the page opens again. Locate file… on the bar, with its row
+/// says, once the page opens again. Locate… on the bar, with its row
 /// selected, is the Models page's Locate…: it points the row at the file
 /// where it now is, whatever the file is called, and the row reads it from
 /// there under the name it had.
@@ -441,12 +441,12 @@ fn locate_file_repoints_a_row_at_the_file_where_it_now_is() {
     let was = read_from(&e);
 
     // The row is selected when the page next draws, and the bar, drawn
-    // before the table, offers Locate file… for it the frame after.
+    // before the table, offers Locate… for it the frame after.
     e.replay.app.state.simulate.models.show_library(&library);
     e.step(Vec::new());
     e.step(Vec::new());
     script_next_choice(ScriptedChoice::Chose(moved.0.clone()));
-    e.press("Locate file\u{2026}", Role::Button);
+    e.press("Locate\u{2026}", Role::Button);
 
     let started = std::time::Instant::now();
     while read_from(&e) == was {
@@ -642,7 +642,7 @@ fn an_imported_library_is_listed_and_runs() {
 
 /// A model definition written in the Models workspace is listed with no
 /// other step: its row names it as written in Models and never by the place
-/// the project keeps it, its row menu offers no Locate file…, the bar's
+/// the project keeps it, its row menu offers no Locate…, the bar's
 /// greyed one says why when pressed, and the run reads its card.
 #[test]
 fn a_definition_written_in_models_is_listed_and_runs() {
@@ -697,18 +697,18 @@ fn a_definition_written_in_models_is_listed_and_runs() {
     );
     assert_eq!(
         menu.iter()
-            .filter(|control| control.label == "Locate file\u{2026}")
+            .filter(|control| control.label == "Locate\u{2026}")
             .count(),
         1,
-        "a library with no file offers no Locate file\u{2026} in its menu, only the bar's"
+        "a library with no file offers no Locate\u{2026} in its menu, only the bar's"
     );
     e.escape();
 
-    // The bar's Locate file…, greyed for it, says why when pressed.
+    // The bar's Locate…, greyed for it, says why when pressed.
     e.replay.app.state.simulate.models.show_library(&library);
     e.step(Vec::new());
     e.step(Vec::new());
-    e.press("Locate file\u{2026}", Role::Button);
+    e.press("Locate\u{2026}", Role::Button);
     // The status bar, drawn before the page, takes the reason a frame on.
     e.step(Vec::new());
     assert_eq!(

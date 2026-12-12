@@ -722,9 +722,9 @@ impl Request for ImportVerilogAFiles {
 }
 
 /// Point the project's model file `library` at the file where it now is,
-/// the one way the Models page's Locate… does. Raised by Simulate's Locate
-/// file… and Project > Dependencies' Change…, and taken straight after the
-/// call that raised it.
+/// the one way the Models workspace's Locate… does. Raised by Locate… on
+/// Simulate's Models page and in Project > Dependencies, and taken straight
+/// after the call that raised it.
 #[derive(Clone, Debug)]
 pub struct LocateModelFile {
     pub library: String,

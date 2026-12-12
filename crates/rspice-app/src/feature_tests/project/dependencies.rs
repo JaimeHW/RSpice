@@ -583,7 +583,7 @@ fn a_model_library_opens_in_models_from_its_row() {
             &[
                 "Open in Models",
                 "Show in folder",
-                "Change\u{2026}",
+                "Locate\u{2026}",
                 "Reload",
                 "Remove\u{2026}"
             ]
@@ -636,12 +636,12 @@ fn a_model_library_states_its_authority_models_and_files_in_the_inspector() {
         .get_library(&name)
         .expect("the library is attached")
         .clone();
-    let authority = match library.source_authority {
-        ModelSourceAuthority::External => "Linked to its file",
+    let kept = match library.source_authority {
+        ModelSourceAuthority::External => "Linked where it is",
         ModelSourceAuthority::RetainedImport { .. } => "Copied into the project",
-        ModelSourceAuthority::ProjectOwned { .. } => "Project-owned",
+        ModelSourceAuthority::ProjectOwned { .. } => "Written in this project",
     };
-    assert_eq!(value("Authority"), authority);
+    assert_eq!(value("Kept"), kept);
     assert_eq!(value("Access"), "Read-only");
     let pin = library
         .source_closure
@@ -769,7 +769,7 @@ fn a_changed_model_library_is_reloaded_from_its_row() {
     paint_until_recorded(
         &ctx,
         &mut libraries.app,
-        &format!("Reloaded model library '{name}'"),
+        &format!("Reloaded the model file '{name}'"),
     );
     assert_said(
         &mut libraries.app,
@@ -799,7 +799,7 @@ fn painted_elsewhere(app: &mut RSpiceApp, name: &str) -> (String, String) {
 
 /// A model file moved elsewhere is not found in every place that lists it,
 /// in the same words: Project > Dependencies, Simulate's Models card and the
-/// Models page. Change… on its row is the Models page's Locate…: the file
+/// Models page. Locate… on its row is the Models workspace's own: the file
 /// chosen, whatever it is called, is read as the library, which keeps its
 /// name and its place in the project's order, and every place finds it.
 #[test]
@@ -837,7 +837,7 @@ fn a_moved_model_file_is_not_found_in_every_place_until_change_locates_it() {
     script_next_choice(ScriptedChoice::Chose(file.clone()));
     let ctx = offscreen();
     let menu = open_menu(&ctx, &mut libraries.app, &name, "Model library");
-    app_frame(&ctx, &mut libraries.app, click_on(&menu, "Change\u{2026}"));
+    app_frame(&ctx, &mut libraries.app, click_on(&menu, "Locate\u{2026}"));
     paint_until_recorded(&ctx, &mut libraries.app, &format!("Located {name} at "));
 
     let manager = &libraries.app.state.model.model_library_manager;
@@ -921,7 +921,7 @@ fn a_model_library_removed_from_its_row_comes_back_with_undo() {
             .entries()
             .any(|entry| entry.message
                 == format!(
-                    "Removed model library '{name}'. 2 components used it; Undo puts it back."
+                    "Removed the model file '{name}'. 2 components used it; Undo puts it back."
                 )),
         "the Console records it with the components of both cells"
     );

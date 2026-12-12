@@ -8,7 +8,7 @@
 //! every test reads it. A file with `.lib` sections reads the section its
 //! import selects (`tt`, or the first), which the row's Section cell
 //! changes. Files are read through the same reader as Add model file….
-//! Locate file… is the Models page's Locate…, so it is not here.
+//! Locate… is the Models workspace's, so it is not here.
 //!
 //! A file that is not added says why, by name, where a refused plan edit
 //! says it: the plan's status, the log and a toast.
@@ -47,7 +47,7 @@ pub(super) fn unavailable(ctx: &Context) -> Option<&'static str> {
 
 /// What the picker offers.
 const MODEL_SOURCE: crate::io::file_exchange::FileKind = crate::io::file_exchange::FileKind {
-    label: "SPICE model source",
+    label: "Model file",
     extensions: rspice_core::netlist::MODEL_SOURCE_EXTENSIONS,
     subject: "The model file",
     fallback_name: "model file",
@@ -149,7 +149,7 @@ fn add(cx: &mut Cx<'_, SimulateFeature>, library: ModelLibrary) -> Result<(), St
         cx.model,
         candidate,
         &name,
-        format!("import model source {path}"),
+        format!("add model file {path}"),
     )?;
     cx.state.models.show_library(name);
     Ok(())

@@ -182,12 +182,12 @@ fn model_facts(ui: &mut Ui, model: &Model, row: &DependencyRow) {
     let Some(library) = model.model_library_manager.get_library(&row.library.name) else {
         return;
     };
-    let authority = match library.source_authority {
-        ModelSourceAuthority::External => "Linked to its file",
+    let kept = match library.source_authority {
+        ModelSourceAuthority::External => "Linked where it is",
         ModelSourceAuthority::RetainedImport { .. } => "Copied into the project",
-        ModelSourceAuthority::ProjectOwned { .. } => "Project-owned",
+        ModelSourceAuthority::ProjectOwned { .. } => "Written in this project",
     };
-    property_row(ui, "Authority", authority);
+    property_row(ui, "Kept", kept);
     property_row(ui, "Models", &library.defined_model_count().to_string());
     let mut sections = library.section_models.keys().collect::<Vec<_>>();
     sections.sort_unstable_by_key(|section| section.to_ascii_lowercase());

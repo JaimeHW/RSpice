@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 
 use egui::{Context, RichText, Ui};
 
+use crate::diagnostics::{LogSeverity, LogSource};
 use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
 use crate::ui::widgets::{Dialog, DialogChoice, DialogSize};
@@ -162,13 +163,14 @@ fn remove_file(ctx: &Context, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog)
         .secondary("Cancel")
         .show(ctx, |ui| {
             if used.is_empty() {
+                let leave = match source.parts {
+                    0 => "It holds no parts.".to_owned(),
+                    1 => "Its one part leaves the list.".to_owned(),
+                    parts => format!("Its {parts} parts leave the list."),
+                };
                 words(
                     ui,
-                    &format!(
-                        "No part of this design uses a model from it. Its {} parts leave the \
-                         list.",
-                        source.parts
-                    ),
+                    &format!("No part of this design uses a model from it. {leave}"),
                 );
             } else {
                 // The parts left without a model first, then those another
@@ -218,7 +220,14 @@ fn remove_file(ctx: &Context, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog)
         });
     match choice {
         DialogChoice::Primary => {
-            cx.model.model_library_manager.remove_library(&library);
+            match cx.model.remove_model_file(&library) {
+                Ok(message) => {
+                    cx.wb.prompt(message.clone());
+                    cx.model
+                        .record(LogSeverity::Info, LogSource::Studio, message);
+                }
+                Err(error) => cx.model.report_failure("Model file not removed", error),
+            }
             cx.state.workspace.removing = None;
             cx.state.workspace.scope = SourceKey::All;
             cx.state.workspace.selected = None;

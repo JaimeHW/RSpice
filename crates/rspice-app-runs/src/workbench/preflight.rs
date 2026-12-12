@@ -1200,7 +1200,8 @@ fn model_file_findings(
         let (words, required) = match (&status, section) {
             (Some(status), _) => (
                 format!("{} ({})", status.label(), status.detail()),
-                "Point the row at the file with Locate file\u{2026}, or untick the row",
+                "Choose the file with the Locate\u{2026} button on the test's Models page, or untick \
+                 its row",
             ),
             (None, Some(section)) => (
                 format!("Section {section} is not in this file"),

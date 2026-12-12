@@ -1,8 +1,8 @@
 //! Locate…: one of the project's model files pointed at the file where it
 //! now is.
 //!
-//! The Models page's Locate…, Simulate's Locate file… and Project >
-//! Dependencies' Change… all come here, so a file is located the same way
+//! Locate… in the Models workspace, on Simulate's Models page and in
+//! Project > Dependencies all come here, so a file is located the same way
 //! whichever of them is pressed. The file chosen is read off the interface
 //! thread under the library's own name and in its place in the project's
 //! order, whatever the file is called, so every model a part binds to it and

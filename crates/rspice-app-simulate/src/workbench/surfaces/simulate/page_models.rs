@@ -116,7 +116,7 @@ pub(super) struct BarPresses {
     up: bool,
     down: bool,
     remove: bool,
-    /// The library whose file Locate file… looks for.
+    /// The library whose file Locate… looks for.
     locate: Option<String>,
 }
 
@@ -373,7 +373,7 @@ fn can_move(selected: &[usize], count: usize, step: Step) -> bool {
 }
 
 /// The page's buttons in Simulate's bar: Add file…, then Move up, Move down
-/// and Remove, which act on the selected rows, and Locate file…, which points
+/// and Remove, which act on the selected rows, and Locate…, which points
 /// the one selected row at its file. Returns what was pressed, which
 /// [`hold_presses`] keeps for the page to apply after its table.
 pub(super) fn bar(ui: &mut Ui, cx: &Cx<'_, SimulateFeature>) -> BarPresses {
@@ -423,7 +423,7 @@ pub(super) fn bar(ui: &mut Ui, cx: &Cx<'_, SimulateFeature>) -> BarPresses {
         None => Some("Select one model file first.".to_owned()),
         Some(library) => cx.model.model_file_locate_refusal(library),
     };
-    let locate = Button::new("Locate file\u{2026}")
+    let locate = Button::new("Locate\u{2026}")
         .unavailable(unlocatable)
         .show(ui)
         .on_hover_text("Point the selected row at its file where it is now.")
@@ -443,9 +443,9 @@ pub(super) fn bar(ui: &mut Ui, cx: &Cx<'_, SimulateFeature>) -> BarPresses {
 /// it is read-only. The same words the change would be refused in.
 fn files_locked(model: &Model) -> Option<&'static str> {
     if !model.project_open.is_open() {
-        Some("Model libraries require an open project.")
+        Some("Open a project before changing its model files.")
     } else if model.safe_mode.project_read_only() {
-        Some("Model libraries cannot change while the project is read-only.")
+        Some("The project is open read-only, so its model files cannot change.")
     } else {
         None
     }
@@ -612,10 +612,10 @@ fn row_menu_id() -> egui::Id {
     egui::Id::new((TABLE_ID, "menu"))
 }
 
-/// The row menu: Locate file…, Copy path, Move up, Move down and Remove, on
+/// The row menu: Locate…, Copy path, Move up, Move down and Remove, on
 /// the selected rows when the row is one of them, else on it alone. A
 /// library held without a file on disk has no file to locate, so its row
-/// offers no Locate file…, and Copy path copies only the rows that have a
+/// offers no Locate…, and Copy path copies only the rows that have a
 /// path.
 fn row_menu(ui: &Ui, cx: &mut Cx<'_, SimulateFeature>, rows: &[Row]) {
     let Some((row, position)) = cx.state.models.menu else {
@@ -664,10 +664,7 @@ fn row_menu(ui: &Ui, cx: &mut Cx<'_, SimulateFeature>, rows: &[Row]) {
         // A model written in Models has no file to locate, so its menu
         // offers none; any other row's is greyed with why it cannot.
         if shown.origin != Some(PlanModelOrigin::WrittenInModels) {
-            let locate = ui.add_enabled(
-                unlocatable.is_none(),
-                egui::Button::new("Locate file\u{2026}"),
-            );
+            let locate = ui.add_enabled(unlocatable.is_none(), egui::Button::new("Locate\u{2026}"));
             if let Some(refusal) = &unlocatable {
                 locate.menu_row_reason(refusal.clone());
             } else if locate.clicked() {
@@ -738,7 +735,7 @@ fn row_menu(ui: &Ui, cx: &mut Cx<'_, SimulateFeature>, rows: &[Row]) {
     }
 }
 
-/// Locate file…: the Models page's Locate…, which every door to it calls,
+/// Locate…: the Models workspace's own, which every door to it calls,
 /// so the row is repaired the way the Models page repairs it.
 fn locate_file(cx: &mut Cx<'_, SimulateFeature>, library: &str) {
     cx.wb

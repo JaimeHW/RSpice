@@ -20,6 +20,7 @@ mod gesture_hold;
 mod in_place_layout;
 mod library_catalog;
 mod library_files;
+mod model_file_edits;
 mod model_file_status;
 mod model_files_on_disk;
 mod named_sources;

@@ -746,7 +746,7 @@ impl Engineer {
         self.press("Add file\u{2026}", Role::Button);
         assert_eq!(
             take_pickers_opened(),
-            ["SPICE model source"],
+            ["Model file"],
             "Add file\u{2026} asks for model files"
         );
         let started = Instant::now();

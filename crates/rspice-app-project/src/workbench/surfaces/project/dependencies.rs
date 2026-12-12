@@ -9,10 +9,10 @@
 //! reads.
 //!
 //! One bar over the table holds what the page does: the filter and the kind
-//! it lists, Add, and Change… and Remove… on the selected row; the row's
-//! context menu holds the same two with the same enablement, beside what
-//! only that kind of row offers. Enter takes the row's first action and
-//! Delete removes it.
+//! it lists, Add, and Change… (Locate… for a model file) and Remove… on the
+//! selected row; the row's context menu holds the same two with the same
+//! enablement, beside what only that kind of row offers. Enter takes the
+//! row's first action and Delete removes it.
 //!
 //! The table is the kit's row list: a head click sorts it, a head edge
 //! sizes its column, and only the rows in view are drawn, so a site install
@@ -154,8 +154,8 @@ pub fn dependencies(ui: &mut Ui, cx: &mut Cx<'_, ProjectFeature>) {
 }
 
 /// The page's one bar: the filter and the kind on the left, then Add, the
-/// selected row's Change… and Remove…, and Refresh; how
-/// many dependencies there are and whether all are found on the right.
+/// selected row's Change… or Locate…, and Remove…, and Refresh; how many
+/// dependencies there are and whether all are found on the right.
 fn dependency_bar(
     ui: &mut Ui,
     cx: &mut Cx<'_, ProjectFeature>,
@@ -205,14 +205,19 @@ fn dependency_bar(
                 }
             }
         });
-        let (change, remove) = match &selected {
-            Some(row) => (change_refusal(cx, row), remove_refusal(cx, row)),
+        let (label, change, remove) = match &selected {
+            Some(row) => (
+                change_label(row.library.kind),
+                change_refusal(cx, row),
+                remove_refusal(cx, row),
+            ),
             None => (
+                CHANGE,
                 Some(NOTHING_SELECTED.to_owned()),
                 Some(NOTHING_SELECTED.to_owned()),
             ),
         };
-        if bar_button(ui, CHANGE, change.as_deref())
+        if bar_button(ui, label, change.as_deref())
             && let Some(row) = &selected
         {
             asked = Some(Asked::Change(row.library.clone()));
@@ -231,6 +236,7 @@ fn dependency_bar(
 
 const ANY_KIND: &str = "Any kind";
 const CHANGE: &str = "Change\u{2026}";
+const LOCATE: &str = "Locate\u{2026}";
 const REMOVE: &str = "Remove\u{2026}";
 const NOTHING_SELECTED: &str = "Select a dependency first.";
 
@@ -738,8 +744,9 @@ impl MenuItem {
     }
 }
 
-/// What a row's menu offers, in order: where it is edited, Change… and
-/// Remove… as the bar offers them, then what only its kind offers.
+/// What a row's menu offers, in order: where it is edited, Change… or
+/// Locate… and Remove… as the bar offers them, then what only its kind
+/// offers.
 fn menu_items(cx: &Cx<'_, ProjectFeature>, row: &DependencyRow) -> Vec<MenuItem> {
     let library = &row.library;
     let mut items = Vec::new();
@@ -757,7 +764,7 @@ fn menu_items(cx: &Cx<'_, ProjectFeature>, row: &DependencyRow) -> Vec<MenuItem>
         items.push(if enter_opens { item.key("Enter") } else { item });
     }
     let change = MenuItem::action(
-        CHANGE,
+        change_label(library.kind),
         Asked::Change(library.clone()),
         change_refusal(cx, row),
     );
@@ -879,7 +886,16 @@ fn relink_intent(name: &str) -> LibraryFileIntent {
     }
 }
 
-/// Why Change… cannot act on `row` now, if it cannot.
+/// What the command that points a row of `kind` elsewhere is called: a model
+/// file's is the Models workspace's Locate….
+const fn change_label(kind: DependencyKind) -> &'static str {
+    match kind {
+        DependencyKind::Model => LOCATE,
+        _ => CHANGE,
+    }
+}
+
+/// Why Change… or Locate… cannot act on `row` now, if it cannot.
 fn change_refusal(cx: &Cx<'_, ProjectFeature>, row: &DependencyRow) -> Option<String> {
     let name = &row.library.name;
     match row.library.kind {
@@ -892,7 +908,7 @@ fn change_refusal(cx: &Cx<'_, ProjectFeature>, row: &DependencyRow) -> Option<St
                 )
             }
         }
-        // Change… is the Models page's Locate…, refused in its words.
+        // Refused in the words the Models workspace gives.
         DependencyKind::Model => cx
             .model
             .model_file_locate_refusal(name)
@@ -1027,14 +1043,20 @@ fn run(ctx: &Context, cx: &mut Cx<'_, ProjectFeature>, view: &LedgerView, asked:
                 cx.wb.prompt(refusal);
                 return;
             }
-            copy_model_library_into_project(cx, &name);
+            match cx.model.copy_model_file_into_project(&name) {
+                Ok(message) => {
+                    cx.model
+                        .record(LogSeverity::Info, LogSource::Studio, message);
+                }
+                Err(error) => cx.model.report_failure("Model file not copied", error),
+            }
         }
     }
 }
 
-/// Change… on `row`: a library relinked, a model file located where it now
-/// is by the Models page's Locate…, which every door to it calls, an include
-/// search path pointed at another folder.
+/// Change… on `row`, a library relinked or an include search path pointed at
+/// another folder, or Locate…, a model file found where it now is as the
+/// Models workspace finds it.
 fn change(cx: &mut Cx<'_, ProjectFeature>, row: &DependencyRow) {
     let name = row.library.name.clone();
     match row.library.kind {
@@ -1073,7 +1095,14 @@ fn remove(cx: &mut Cx<'_, ProjectFeature>, row: &DependencyRow) {
                 cx.wb.prompt(refusal);
             }
         }
-        DependencyKind::Model => remove_model_library(cx, &name),
+        DependencyKind::Model => match cx.model.remove_model_file(&name) {
+            Ok(message) => {
+                cx.wb.prompt(message.clone());
+                cx.model
+                    .record(LogSeverity::Info, LogSource::Studio, message);
+            }
+            Err(error) => cx.model.report_failure("Model file not removed", error),
+        },
         DependencyKind::IncludePath => {
             edit_include_path(cx, IncludePathEdit::Remove(name));
         }
@@ -1185,107 +1214,9 @@ fn open_model_library(cx: &mut Cx<'_, ProjectFeature>, name: &str) {
                 model,
             }),
         None => match cx.model.model_library_manager.select_library(name) {
-            Ok(()) => cx.execute(ids::MODELS_CATALOG),
+            Ok(()) => cx.execute(ids::MODELS_WORKSPACE),
             Err(refusal) => cx.wb.prompt(refusal),
         },
-    }
-}
-
-/// Keep linked model library `name` in the project from the bytes it read,
-/// as one step of Undo.
-fn copy_model_library_into_project(cx: &mut Cx<'_, ProjectFeature>, name: &str) {
-    let mut candidate = cx.model.model_library_manager.clone();
-    let copied = candidate.copy_library_into_project(name).and_then(|()| {
-        crate::workbench::app_state::design_history::publish_model_library_candidate(
-            cx.model,
-            candidate,
-            name,
-            format!("copy model library {name} into the project"),
-        )
-    });
-    match copied {
-        Ok(_) => {
-            cx.model.record(
-                LogSeverity::Info,
-                LogSource::Studio,
-                format!(
-                    "Model library '{name}' is kept in the project now; a run reads the copy wherever its files go."
-                ),
-            );
-        }
-        Err(error) => cx.model.report_failure("Model library not copied", error),
-    }
-}
-
-/// How many components, across every schematic of the project, read a
-/// model or subcircuit from model library `name`. The open schematic is
-/// counted as it is drawn, edits not yet in its buffer included.
-fn components_using(model: &crate::workbench::app_state::model::Model, name: &str) -> usize {
-    let lookup = model.model_lookup();
-    let active = model.workspace.content.active_key();
-    model
-        .workspace
-        .content
-        .schematic_buffers
-        .iter()
-        .map(|(key, schematic)| {
-            if *key == active {
-                model.schematic.document()
-            } else {
-                schematic.document()
-            }
-        })
-        .flat_map(|document| document.components.iter())
-        .filter(|component| {
-            model
-                .part_definition_in(&lookup, component)
-                .and_then(|definition| model.library_defining(&definition))
-                .is_some_and(|library| library.name.eq_ignore_ascii_case(name))
-        })
-        .count()
-}
-
-/// What Remove… says it did to model library `name`, which `used` components
-/// of the project read.
-fn removed_model_library(name: &str, used: usize) -> String {
-    match used {
-        0 => format!("Removed model library '{name}'. No component used it."),
-        1 => format!("Removed model library '{name}'. One component used it; Undo puts it back."),
-        _ => {
-            format!("Removed model library '{name}'. {used} components used it; Undo puts it back.")
-        }
-    }
-}
-
-/// Take model library `name` out of the project, as one step of Undo, and
-/// say how many components used it.
-fn remove_model_library(cx: &mut Cx<'_, ProjectFeature>, name: &str) {
-    let used = components_using(cx.model, name);
-    let mut candidate = cx.model.model_library_manager.clone();
-    if candidate.remove_library(name).is_none() {
-        cx.wb.prompt(format!(
-            "Model library '{name}' is no longer in the project."
-        ));
-        return;
-    }
-    let result = if cx.platform.project_lifecycle.is_open() {
-        crate::workbench::app_state::design_history::publish_model_library_set_candidate(
-            cx.model,
-            candidate,
-            format!("remove model library {name}"),
-        )
-        .map(|_| removed_model_library(name, used))
-    } else {
-        cx.model.model_library_manager = candidate;
-        Ok(removed_model_library(name, used))
-    };
-    match result {
-        Ok(message) => {
-            cx.wb.prompt(message.clone());
-            cx.model
-                .record(LogSeverity::Info, LogSource::Studio, message);
-        }
-        Err(error) => cx.model.report_failure("Model library not removed", error),
     }
 }
 
@@ -1301,7 +1232,7 @@ fn show_folder(folder: &std::path::Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Read model library `name` again from where it was read, on a
+/// Read the model file `name` again from where it was read, on a
 /// background thread. The library keeps its name, whatever its file is
 /// called. The page states the one read in progress; the library changes as
 /// one step of Undo when it is in.
@@ -1349,7 +1280,7 @@ pub(super) fn take_model_library_read(cx: &mut Cx<'_, ProjectFeature>) {
         return;
     };
     let name = read.library;
-    let failure = "Model library not reloaded";
+    let failure = "Model file not reloaded";
     if cx.model.workspace.content.project.revision().get() != read.project_revision {
         cx.model.report_failure(
             failure,
@@ -1357,52 +1288,10 @@ pub(super) fn take_model_library_read(cx: &mut Cx<'_, ProjectFeature>) {
         );
         return;
     }
-    let candidate = match answer {
-        Ok(candidate) => candidate,
-        Err(error) => {
-            cx.model.report_failure(failure, error);
-            return;
-        }
-    };
-    let unchanged = cx
-        .model
-        .model_library_manager
-        .get_library(&name)
-        .zip(candidate.get_library(&name))
-        .is_some_and(|(before, after)| {
-            before.root_path == after.root_path
-                && before.source_closure == after.source_closure
-                && before.source_authority == after.source_authority
-        });
-    if unchanged {
-        cx.model.record(
-            LogSeverity::Info,
-            LogSource::Studio,
-            format!("Model library '{name}' already matches its files."),
-        );
-        return;
-    }
-    let result = if cx.platform.project_lifecycle.is_open() {
-        crate::workbench::app_state::design_history::publish_model_library_candidate(
-            cx.model,
-            candidate,
-            &name,
-            format!("reloaded model library {name}"),
-        )
-        .map(|revision| {
-            format!(
-                "Reloaded model library '{name}' from {} at project revision {}.",
-                read.file,
-                revision.get()
-            )
-        })
-    } else {
-        cx.model.model_library_manager = candidate;
-        Ok(format!(
-            "Reloaded model library '{name}' from {}.",
-            read.file
-        ))
-    };
+    let result = answer.and_then(|candidate| {
+        cx.model
+            .take_reloaded_model_file(candidate, &name, &read.file)
+    });
     match result {
         Ok(message) => {
             cx.model
