@@ -173,6 +173,7 @@ fn a_long_list_draws_only_the_rows_in_view() {
                     let output = egui::ScrollArea::vertical().show(ui, |ui| {
                         virtual_rows::<()>(ui, "rows", 10_000, |ui, index| {
                             drawn.push(index);
+                            // accessibility-pointer-shim: a stand-in for a drawn row.
                             let (_, response) = ui
                                 .allocate_exact_size(egui::vec2(100.0, 24.0), egui::Sense::click());
                             (response, None)
