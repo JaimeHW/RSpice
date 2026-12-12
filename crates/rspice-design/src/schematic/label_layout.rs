@@ -590,7 +590,9 @@ fn instance_origin(component: &Component) -> LayoutPoint {
 /// and its justification turns with the instance, so the run still grows
 /// away from the body. A run turned to grow vertically, which upright text
 /// cannot, hangs below or stands above its anchor, and starts or ends on the
-/// side of the body the anchor is on.
+/// side of the body the anchor is on. An anchor over the body counts as on a
+/// side from halfway out, where a triangle leaves room beside its slopes;
+/// nearer the middle the run is centred on it.
 pub fn symbol_label_placement(
     component: &Component,
     document: &SymbolDocument,
@@ -615,9 +617,11 @@ pub fn symbol_label_placement(
         .drawn_body_bounds()
         .map_or(TextEdge::Center, |(min, max)| {
             let (min, max) = (place(min), place(max));
-            if local.x > min.x.max(max.x) {
+            // Twice the anchor's distance right of the middle, and the body's width.
+            let (offset, width) = (2 * local.x - min.x - max.x, (max.x - min.x).abs());
+            if 2 * offset > width {
                 TextEdge::Start
-            } else if local.x < min.x.min(max.x) {
+            } else if 2 * offset < -width {
                 TextEdge::End
             } else {
                 TextEdge::Center

@@ -364,11 +364,14 @@ impl GeneratedSymbol {
 
     /// Where the instance name goes: on the body's left edge, the line it is
     /// centred on far enough up that its letters end a gutter above the
-    /// topmost thing the symbol draws. A MOSFET letters it beside its body
-    /// instead, as [`Self::mosfet_label_anchors`] says.
+    /// topmost thing the symbol draws. An amplifier and a MOSFET letter it
+    /// beside their bodies instead, as [`Self::amplifier_label_anchors`] and
+    /// [`Self::mosfet_label_anchors`] say.
     pub fn name_anchor(&self) -> Point {
-        if let GeneratedBody::Mosfet(_) = self.body {
-            return self.mosfet_label_anchors().0;
+        match self.body {
+            GeneratedBody::Block => {}
+            GeneratedBody::Amplifier => return self.amplifier_label_anchors().0,
+            GeneratedBody::Mosfet(_) => return self.mosfet_label_anchors().0,
         }
         let (min, _) = self.body_extent;
         let top = self
@@ -385,12 +388,15 @@ impl GeneratedSymbol {
     }
 
     /// Where the cell name goes: on the body's left edge, its letters
-    /// starting a gutter below the lowest terminal or body edge. A MOSFET
-    /// letters it beside its body instead, as [`Self::mosfet_label_anchors`]
-    /// says.
+    /// starting a gutter below the lowest terminal or body edge. An amplifier
+    /// and a MOSFET letter it beside their bodies instead, as
+    /// [`Self::amplifier_label_anchors`] and [`Self::mosfet_label_anchors`]
+    /// say.
     pub fn value_anchor(&self) -> Point {
-        if let GeneratedBody::Mosfet(_) = self.body {
-            return self.mosfet_label_anchors().1;
+        match self.body {
+            GeneratedBody::Block => {}
+            GeneratedBody::Amplifier => return self.amplifier_label_anchors().1,
+            GeneratedBody::Mosfet(_) => return self.mosfet_label_anchors().1,
         }
         let (min, max) = self.body_extent;
         let bottom = self
@@ -403,6 +409,22 @@ impl GeneratedSymbol {
         Point::new(
             min.x,
             bottom + GENERATED_LABEL_GUTTER + INSTANCE_LABEL_HALF_HEIGHT,
+        )
+    }
+
+    /// Where an amplifier letters its name and its value: right of the two
+    /// rail leads, the name between the upper sloped edge and the line of the
+    /// positive rail's terminal, the value between the lower edge and the
+    /// negative rail's. Lettered on the body's left edge above and below, as
+    /// a block is, a cell name of a few letters ran across the negative rail
+    /// and what it ties to; here a rail's wire or ground leaves away from
+    /// both lines.
+    fn amplifier_label_anchors(&self) -> (Point, Point) {
+        let (min, max) = self.body_extent;
+        let inset = GENERATED_LABEL_GUTTER + INSTANCE_LABEL_HALF_HEIGHT;
+        (
+            Point::new(GENERATED_LABEL_GUTTER, min.y + inset),
+            Point::new(GENERATED_LABEL_GUTTER, max.y - inset),
         )
     }
 
