@@ -1457,8 +1457,11 @@ impl LibParser {
             Self::parse_model_parameters(parameter_text, &mut model)?;
         }
 
-        // Extract level and version
-        if model.string_params.contains_key("level") {
+        // Extract level and version. A type that names no device family is a
+        // Verilog-A module's, and LEVEL there is a parameter of the module:
+        // IHP SG13G2's PSP 103 cards set `level = 103.60`.
+        let names_a_module = model.model_type == ModelType::Other;
+        if model.string_params.contains_key("level") && !names_a_module {
             return Err(format!(
                 ".model '{}' LEVEL must be a non-negative integer",
                 model.name
@@ -1468,6 +1471,7 @@ impl LibParser {
             Some(level) if level >= 0.0 && level.fract() == 0.0 && level <= f64::from(u32::MAX) => {
                 Some(level as u32)
             }
+            Some(_) if names_a_module => None,
             Some(_) => {
                 return Err(format!(
                     ".model '{}' LEVEL must be a non-negative integer in the u32 range",
@@ -2680,6 +2684,21 @@ mod tests {
             );
             assert!(result.top_level_models.is_empty());
         }
+    }
+
+    /// IHP SG13G2's `sg13g2_moslv_parm.lib` writes its PSP 103 cards so; the
+    /// level is the Verilog-A module's parameter, not a SPICE device level.
+    #[test]
+    fn a_verilog_a_models_card_keeps_a_fractional_level_as_its_modules_parameter() {
+        let mut parser = LibParser::new(".");
+        let result = parser.parse_string(
+            ".model sg13g2_lv_nmos_psp psp103va type = +1\n+ level = 103.60 tr = 27\n",
+        );
+
+        assert!(result.is_ok(), "{:?}", result.errors);
+        let model = result.top_level_models.first().expect("the PSP 103 card");
+        assert_eq!(model.level, None);
+        assert_eq!(model.get_param("level"), Some(103.6));
     }
 
     #[test]
