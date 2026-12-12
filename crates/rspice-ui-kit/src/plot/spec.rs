@@ -579,7 +579,8 @@ pub struct Band {
     pub x1: f64,
 }
 
-/// Data→screen mapping handed to [`PlotSpec::underlay`] hooks.
+/// Data→screen mapping handed to [`PlotSpec::underlay`] and
+/// [`PlotSpec::overlay`] hooks.
 pub struct PlotMapper {
     /// The inner plot rectangle.
     pub rect: egui::Rect,
@@ -608,7 +609,8 @@ pub const PLOT_GUTTER: f32 = 64.0;
 
 pub use super::scale::{FIT_HEADROOM, padded_fit};
 
-/// Custom drawing under the traces (histogram bars, eye acquisitions).
+/// Custom drawing under the traces (histogram bars, eye acquisitions) or
+/// over them (measured points).
 /// Receives a painter clipped to the plot area and the data→screen mapper.
 pub type Underlay<'a> = Box<dyn Fn(&egui::Painter, &PlotMapper) + 'a>;
 
@@ -681,6 +683,9 @@ pub struct PlotSpec<'a> {
     pub bands: Vec<Band>,
     /// Custom content drawn after the grid, under the traces.
     pub underlay: Option<Underlay<'a>>,
+    /// Custom content drawn over the traces, under the markers and the
+    /// readout: measured points that have to show on the curve they are of.
+    pub overlay: Option<Underlay<'a>>,
     /// The least left gutter, in points: the waveform stack's, so a plot
     /// standing on its own keeps the stack's left edge. The renderer widens
     /// it to the widest Y label, its unit included, so no label is clipped.
@@ -754,6 +759,7 @@ impl<'a> PlotSpec<'a> {
             cursor_tabs: CursorTabs::Always,
             bands: Vec::new(),
             underlay: None,
+            overlay: None,
             left_margin: PLOT_GUTTER,
             right_margin: None,
             x_axis_chrome: true,

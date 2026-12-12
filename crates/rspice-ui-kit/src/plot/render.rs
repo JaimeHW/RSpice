@@ -1630,19 +1630,18 @@ pub fn show(
     }
 
     // ---- custom underlay (histogram bars, eye acquisitions)
+    let mapper = super::spec::PlotMapper {
+        rect: plot_rect,
+        x0: spec.x.min,
+        x1: spec.x.max,
+        x_scale: spec.x_scale,
+        y0: spec.y.min,
+        y1: spec.y.max,
+    };
     if let Some(underlay) = &spec.underlay {
-        let mapper = super::spec::PlotMapper {
-            rect: plot_rect,
-            x0: spec.x.min,
-            x1: spec.x.max,
-            x_scale: spec.x_scale,
-            y0: spec.y.min,
-            y1: spec.y.max,
-        };
         // To the plot area and not a pixel past it: an envelope an underlay
         // draws is a signal, and stops at the axis as a curve does.
-        let clipped = ui.painter_at(plot_rect);
-        underlay(&clipped, &mapper);
+        underlay(&ui.painter_at(plot_rect), &mapper);
     }
 
     // ---- frame, under the curves: a curve lying on an axis is drawn on
@@ -1684,6 +1683,9 @@ pub fn show(
             t.color_safe_traces,
         )
     };
+    if let Some(overlay) = &spec.overlay {
+        overlay(&ui.painter_at(plot_rect), &mapper);
+    }
     if updating {
         paint_updating(ui, plot_rect, &t);
     }
