@@ -656,8 +656,8 @@ impl LibParser {
                 }
             };
 
-        let mut files = HashMap::<PathBuf, Arc<Path>>::new();
-        let mut top_level_lines = HashSet::<(Option<Arc<Path>>, usize)>::new();
+        let mut files = SourceFiles::default();
+        let mut top_level_lines = HashSet::<(Option<usize>, usize)>::new();
         let mut top_level_failure = None;
         let mut veriloga = Vec::<(PathBuf, usize, String)>::new();
         for (section, read) in reading.selections {
@@ -689,17 +689,11 @@ impl LibParser {
                 let ExpandedSourceItem::Line { text, origin } = item else {
                     continue;
                 };
-                let file = origin.path.and_then(|path| {
-                    if path == root.path && root.attribution.is_none() {
-                        return None;
-                    }
-                    Some(Arc::clone(
-                        files
-                            .entry(path)
-                            .or_insert_with_key(|path| Arc::from(path.as_path())),
-                    ))
+                let number = origin.path.map(|path| files.number(path)).filter(|number| {
+                    root.attribution.is_some() || **files.path(*number) != *root.path
                 });
-                let key = (file.clone(), origin.line);
+                let file = number.map(|number| Arc::clone(files.path(number)));
+                let key = (number, origin.line);
                 if section.is_none() {
                     top_level_lines.insert(key);
                 } else if top_level_lines.contains(&key) {
@@ -908,6 +902,38 @@ impl LibParser {
 
 fn cancelled() -> io::Error {
     io::Error::new(io::ErrorKind::Interrupted, LIBRARY_READ_CANCELLED)
+}
+
+/// The files a reading's lines come from, numbered as they are first met. A
+/// file's lines come in runs, so a line's file is nearly always the last
+/// line's, and is found by that.
+#[derive(Default)]
+struct SourceFiles {
+    paths: Vec<Arc<Path>>,
+    numbers: HashMap<PathBuf, usize>,
+    last: usize,
+}
+
+impl SourceFiles {
+    fn number(&mut self, path: PathBuf) -> usize {
+        // Compared as written: reading a path's parts costs more than the line.
+        if self
+            .paths
+            .get(self.last)
+            .is_none_or(|last| last.as_os_str() != path.as_os_str())
+        {
+            let next = self.paths.len();
+            self.last = *self.numbers.entry(path).or_insert_with_key(|path| {
+                self.paths.push(Arc::from(path.as_path()));
+                next
+            });
+        }
+        self.last
+    }
+
+    fn path(&self, number: usize) -> &Arc<Path> {
+        &self.paths[number]
+    }
 }
 
 /// One physical line a reading read, with the file and line it came from.
