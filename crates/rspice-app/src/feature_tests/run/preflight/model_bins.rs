@@ -9,7 +9,8 @@ use rspice_app_design::workbench::design::inspector::model_bin::{
     WORKING_OUT_THE_BIN, wait_for_design_bins,
 };
 use rspice_app_design::workbench::design::inspector::sheet_connectivity;
-use rspice_app_state::state::{CellViewRef, ComponentType};
+use rspice_app_state::state::part_placement::PartPlacement;
+use rspice_app_state::state::{CellViewRef, ComponentType, Point};
 use rspice_simulation_contract::run_set::RunSetDimensionKind;
 
 /// The id of the open drawing's transistor `name`.
@@ -256,9 +257,10 @@ fn kit_of_binned_transistors() -> Vec<u8> {
     kit.into_bytes()
 }
 
-/// A built-in transistor that is an instance of a kit's subcircuit runs a
-/// bin of the family inside it, and the inspector and the run check say so
-/// on the transistor drawn, in the names the kit's file writes.
+/// A transistor that is an instance of a kit's subcircuit, a built-in one or
+/// a part placed from the kit's file, runs a bin of the family inside it, and
+/// the inspector and the run check say so on the transistor drawn, in the
+/// names the kit's file writes.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn a_kits_transistor_is_binned_and_checked_at_the_part_that_is_an_instance_of_it() {
@@ -282,6 +284,27 @@ fn a_kits_transistor_is_binned_and_checked_at_the_part_that_is_an_instance_of_it
         Some("1\u{2013}2 \u{b5}m"),
         "{painted}"
     );
+
+    let model = &mut app.state.model;
+    let catalog = model.parts_index();
+    let Some(Ok(PartPlacement::CellInstance(binding))) = catalog
+        .parts
+        .iter()
+        .find(|part| part.name == "kit_nch")
+        .expect("the kit's transistors are listed")
+        .placement(&model.model_library_manager)
+    else {
+        panic!("a subcircuit is placed as an instance");
+    };
+    model
+        .schematic
+        .add_library_cell_component(Point::new(800, 100), *binding);
+    app.state.sync_active_schematic_to_workspace();
+    let placed = drawn(&app, "X1");
+    let painted = inspected(&mut app, placed);
+    assert_eq!(row(&painted, "Bin"), Some("nch.3"), "{painted}");
+    let components = &mut app.state.model.schematic.document_mut_for_test().components;
+    components.retain(|component| component.id != placed);
 
     size(&mut app, "MN", "w=1u l=0.1u");
     let painted = inspected(&mut app, pull_down);

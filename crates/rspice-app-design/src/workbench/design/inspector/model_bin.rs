@@ -164,6 +164,22 @@ fn names_a_binned_family(model: &Model, name: &str) -> bool {
         .any(|library| library.bin_family(name).is_some())
 }
 
+/// Whether `component` is a placed part whose subcircuit is a transistor, as
+/// a process kit writes one: its pins are a drain, a gate, a source and a
+/// bulk.
+fn is_a_kits_transistor(model: &Model, component: &Component) -> bool {
+    let definition = model.part_definition(component);
+    definition
+        .and_then(|definition| {
+            let subcircuit = model.subcircuit_defining(&definition)?;
+            let roles = rspice_design::pin_roles::infer_pin_roles(&subcircuit.ports, None);
+            Some(rspice_design::symbol_generation::is_transistor_pin_set(
+                &roles,
+            ))
+        })
+        .unwrap_or(false)
+}
+
 /// What the Bin row says until the design's bins are first worked out.
 pub const WORKING_OUT_THE_BIN: &str = "Working out the bin\u{2026}";
 
@@ -181,7 +197,7 @@ pub(super) fn bin_rows(
     component: &Component,
     model: &str,
 ) {
-    if component.kind.spice_prefix() != "M" {
+    if component.kind.spice_prefix() != "M" && !is_a_kits_transistor(cx.model, component) {
         return;
     }
     let Some(bins) = design_bins(ui, cx.model) else {
