@@ -24,6 +24,7 @@ mod parts;
 mod save;
 mod update;
 mod users;
+mod veriloga;
 
 use std::sync::Arc;
 
@@ -33,7 +34,7 @@ use rspice_ui_kit::panels::row_grid;
 use crate::ui::widgets::table::TableState;
 use crate::workbench::app_state::Model;
 use crate::workbench::framework::feature::Cx;
-use crate::workbench::framework::requests::ReplaceModel;
+use crate::workbench::framework::requests::{CopyVerilogAModel, ReplaceModel};
 use crate::workbench::models::ModelsFeature;
 
 pub use catalog::{Catalog, DeviceClass, SourceKey};
@@ -90,6 +91,8 @@ pub struct ModelsWorkspace {
     catalog: Option<Arc<Catalog>>,
     /// The parts the table last listed.
     shown: Option<parts::Shown>,
+    /// The source of the Verilog-A model in hand.
+    source: Option<veriloga::ReadSource>,
 }
 
 /// Where the page goes once the model being edited is saved or let go.
@@ -148,8 +151,10 @@ impl ModelsWorkspace {
     }
 }
 
-/// Edit the part in hand: as a copy in this project when `copy`.
-pub(crate) fn edit_part_in_hand(workspace: &mut ModelsWorkspace, copy: bool) {
+/// Edit the part in hand: as a copy in this project when `copy`. A copy of
+/// a Verilog-A model is a cell of the project.
+pub(crate) fn edit_part_in_hand(cx: &mut Cx<'_, ModelsFeature>, copy: bool) {
+    let workspace = &mut cx.state.workspace;
     let Some(catalog) = workspace.catalog.clone() else {
         return;
     };
@@ -160,7 +165,13 @@ pub(crate) fn edit_part_in_hand(workspace: &mut ModelsWorkspace, copy: bool) {
     else {
         return;
     };
-    editor::open_part(workspace, &catalog, part, copy);
+    match part.built_in_veriloga() {
+        Some(model) if copy => cx.wb.outbox.push(CopyVerilogAModel {
+            registry_name: model.registry_name,
+        }),
+        Some(_) => {}
+        None => editor::open_part(workspace, &catalog, part, copy),
+    }
 }
 
 /// Show the part `model` of the model file `library` in hand, among the

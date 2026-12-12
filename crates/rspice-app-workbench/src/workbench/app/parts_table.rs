@@ -211,9 +211,9 @@ impl PartsTable<'_> {
                 let Some(part) = shown.get(index) else {
                     return Vec::new();
                 };
-                // A functional part goes by its name in words, as the
-                // Component shelf names it; a card by its name in code.
-                let mut name = if part.functional.is_some() {
+                // A part placed from the Component shelf goes by its name in
+                // words, as the shelf names it; a card by its name in code.
+                let mut name = if part.named_in_words() {
                     Cell::text(&part.name)
                 } else {
                     Cell::code(&part.name)

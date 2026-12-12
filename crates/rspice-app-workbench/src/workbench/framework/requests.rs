@@ -721,6 +721,18 @@ impl Request for ImportVerilogAFiles {
     const DRAIN: Drain = Drain::AfterContribution;
 }
 
+/// Ask where to copy the Verilog-A model `registry_name`, one RSpice is
+/// built with, in the Copy cell dialog of the Library page. Raised by the
+/// Models workspace, and taken straight after the call that raised it.
+#[derive(Clone, Copy, Debug)]
+pub struct CopyVerilogAModel {
+    pub registry_name: &'static str,
+}
+
+impl Request for CopyVerilogAModel {
+    const DRAIN: Drain = Drain::AfterContribution;
+}
+
 /// Point the project's model file `library` at the file where it now is,
 /// the one way the Models workspace's Locate… does. Raised by Locate… on
 /// Simulate's Models page and in Project > Dependencies, and taken straight

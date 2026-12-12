@@ -297,7 +297,13 @@ fn rule_availability(command: ModelsCommand, reads: &CommandReads<'_>) -> Comman
             Some(true) => Some("the project already owns the chosen part"),
             Some(false) => None,
         },
-        ModelsCommand::ModelEditor => workspace.part_in_hand_owned().is_none().then_some(NO_PART),
+        ModelsCommand::ModelEditor => match workspace.part_in_hand() {
+            None => Some(NO_PART),
+            Some(part) if part.built_in_veriloga().is_some() => {
+                Some("a Verilog-A model is edited as a copy in the project")
+            }
+            Some(_) => None,
+        },
         ModelsCommand::ModelSaveRevision => match workspace.editing.as_ref() {
             _ if read_only => Some("the project is open read-only"),
             _ if !reads.platform.project_lifecycle.is_open() => Some("no project is open"),
@@ -382,11 +388,11 @@ impl CommandSet for ModelsCommand {
             // Disabled, with the reason, while there is nothing to open.
             Self::ModelCreateProjectCopy => {
                 cx.wb.activate(Workspace::Models);
-                workspace::edit_part_in_hand(&mut cx.state.workspace, true);
+                workspace::edit_part_in_hand(cx, true);
             }
             Self::ModelEditor => {
                 cx.wb.activate(Workspace::Models);
-                workspace::edit_part_in_hand(&mut cx.state.workspace, false);
+                workspace::edit_part_in_hand(cx, false);
             }
             Self::ModelSaveRevision => {
                 let said = workspace::save_edit(&mut cx.state.workspace, cx.model, cx.platform)

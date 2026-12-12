@@ -100,8 +100,8 @@ pub use functional_catalog::{
     older_kept_text, pin_change, validate_builtin_functional_binding,
 };
 pub use generated_veriloga_catalog::{
-    generated_veriloga_devices, generated_veriloga_library_binding,
-    validate_generated_veriloga_binding,
+    GeneratedVerilogAModelDescriptor, generated_veriloga_devices,
+    generated_veriloga_library_binding, validate_generated_veriloga_binding,
 };
 pub use hierarchy::SheetMoveConnectivityPlan;
 pub use hierarchy::{

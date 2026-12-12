@@ -71,7 +71,7 @@ impl ProjectState {
 
     /// Open Copy Cell on a built-in model: the same form, into the design's
     /// library when it can be written.
-    pub(crate) fn open_copy_builtin_model_dialog(
+    pub fn open_copy_builtin_model_dialog(
         &mut self,
         model: &Model,
         registry_name: &'static str,

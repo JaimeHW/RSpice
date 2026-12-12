@@ -25,9 +25,13 @@ use super::model::Model;
 
 mod search;
 mod users;
+mod veriloga;
 
 pub use search::{Found, MatchRank, MatchTier, PartQuery, SearchTerms};
 pub use users::{DrawnIn, PartUser, by_drawing};
+
+/// What a list calls the source of the parts that ship with RSpice.
+const RSPICE_LIBRARY: &str = "RSpice library";
 
 /// Where parts come from, as the navigator lists it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
@@ -83,6 +87,8 @@ pub enum PartForm {
     Subcircuit,
     /// A bare device: SPICE's defaults, no file.
     Generic,
+    /// A device compiled from its Verilog-A source: no card and no block.
+    VerilogA,
 }
 
 /// The device classes the type filter offers.
@@ -94,11 +100,12 @@ pub enum DeviceClass {
     Jfet,
     OpAmp,
     Subcircuit,
+    VerilogA,
     Other,
 }
 
 impl DeviceClass {
-    pub const FILTER: [Option<Self>; 8] = [
+    pub const FILTER: [Option<Self>; 9] = [
         None,
         Some(Self::Diode),
         Some(Self::Bipolar),
@@ -106,6 +113,7 @@ impl DeviceClass {
         Some(Self::Jfet),
         Some(Self::OpAmp),
         Some(Self::Subcircuit),
+        Some(Self::VerilogA),
         Some(Self::Other),
     ];
 
@@ -118,6 +126,7 @@ impl DeviceClass {
             Some(Self::Jfet) => "JFETs and MESFETs",
             Some(Self::OpAmp) => "Op-amps",
             Some(Self::Subcircuit) => "Other subcircuits",
+            Some(Self::VerilogA) => "Verilog-A models",
             Some(Self::Other) => "Passives and other",
         }
     }
@@ -130,7 +139,8 @@ pub struct PartRow {
     pub key: String,
     pub name: String,
     /// The card a run reads for it: its own name, or for a part a foundry
-    /// writes as size bins, its first bin's.
+    /// writes as size bins, its first bin's. For a Verilog-A model, the name
+    /// its device is compiled under.
     pub card: String,
     /// How many size bins the part is written as; one for most parts.
     pub bins: usize,
@@ -208,6 +218,13 @@ impl Rating {
 }
 
 impl PartRow {
+    /// Whether its name is the Component shelf's, in words, and not one a
+    /// deck could give.
+    #[must_use]
+    pub fn named_in_words(&self) -> bool {
+        self.functional.is_some() || self.form == PartForm::VerilogA
+    }
+
     /// The name a run looks the part up by: its subcircuit for a
     /// functional part, which the table calls by its own name.
     fn looked_up_as(&self) -> &str {
@@ -394,7 +411,7 @@ impl PartRow {
             PartForm::Subcircuit => self
                 .interface(library)
                 .is_some_and(|interface| is_transistor_of(interface, kind)),
-            PartForm::Generic => false,
+            PartForm::Generic | PartForm::VerilogA => false,
         }
     }
 
@@ -423,6 +440,9 @@ impl PartRow {
             return Some(Ok(PartPlacement::CellInstance(Box::new(
                 crate::state::functional_library_binding(descriptor),
             ))));
+        }
+        if let Some(model) = self.built_in_veriloga() {
+            return Some(veriloga::placement(model));
         }
         let library = manager.get_library(self.library.as_deref()?)?;
         // A subcircuit written inside a `.lib` section is kept under its
@@ -609,6 +629,11 @@ impl DrawingRead {
                     .as_ref()
                     .map(|contract| &contract.subcircuit)
                     .hash(&mut key);
+                binding
+                    .generated_veriloga
+                    .as_ref()
+                    .map(|contract| &contract.model_name)
+                    .hash(&mut key);
                 (&binding.library, &binding.cell, &binding.view).hash(&mut key);
                 (&binding.module_name, &binding.model_card).hash(&mut key);
             }
@@ -736,10 +761,10 @@ pub fn build(model: &Model) -> Catalog {
         catalog.parts.extend(parts);
     }
     give_users(&mut catalog, &used, &named, model);
-    // The RSpice library: the functional parts, then each bare device, run
-    // at SPICE's defaults.
-    let placed = users::functional_placements(&drawings);
-    let mut library = functional_parts(model, &placed, &first_source, &mut definitions);
+    // The RSpice library: the functional parts, each bare device, run at
+    // SPICE's defaults, then the Verilog-A models.
+    let placed = users::BuiltInPlacements::of(&drawings);
+    let mut library = functional_parts(model, &placed.functional, &first_source, &mut definitions);
     let generic = rspice_core::library::GenericDeviceFamily::ALL
         .iter()
         .map(|family| {
@@ -749,7 +774,7 @@ pub fn build(model: &Model) -> Catalog {
             definitions
                 .entry(upper.clone())
                 .or_default()
-                .push("RSpice library".to_owned());
+                .push(RSPICE_LIBRARY.to_owned());
             PartRow {
                 key: format!("rspice\u{1f}{name}"),
                 card: name.clone(),
@@ -757,7 +782,7 @@ pub fn build(model: &Model) -> Catalog {
                 name: name.clone(),
                 library: None,
                 source: SourceKey::RSpiceLibrary,
-                source_name: "RSpice library".to_owned(),
+                source_name: RSPICE_LIBRARY.to_owned(),
                 form: PartForm::Generic,
                 class: class_of_type(family.model_type()),
                 kind: generic_kind(family.model_type(), family.level()),
@@ -781,22 +806,25 @@ pub fn build(model: &Model) -> Catalog {
         })
         .collect::<Vec<_>>();
     library.extend(generic);
+    library.extend(veriloga::parts(&placed.veriloga));
     catalog.sources.push(SourceRow {
         key: SourceKey::RSpiceLibrary,
-        name: "RSpice library".to_owned(),
+        name: RSPICE_LIBRARY.to_owned(),
         order: Some(libraries.len() + 1),
         parts: library.len(),
         kept: Kept::Library,
         path: None,
         sections: Vec::new(),
         includes: Vec::new(),
-        about: "The functional parts placed from the Component shelf, and the devices SPICE \
-                defines, each at the engine's defaults, for a part no model file defines."
+        about: "The functional parts placed from the Component shelf; the devices SPICE \
+                defines, each at the engine's defaults, for a part no model file defines; and \
+                the compact models RSpice compiles from their Verilog-A source."
             .to_owned(),
         used: library.iter().map(|part| part.used_by.len()).sum(),
     });
     catalog.parts.extend(library);
-    for part in &mut catalog.parts {
+    // No run looks a Verilog-A model up by name, so no file defines it too.
+    for part in (catalog.parts.iter_mut()).filter(|part| part.form != PartForm::VerilogA) {
         let upper = part.looked_up_as().to_ascii_uppercase();
         part.also_in = definitions
             .get(&upper)
@@ -917,7 +945,7 @@ fn functional_parts(
             definitions
                 .entry(upper.clone())
                 .or_default()
-                .push("RSpice library".to_owned());
+                .push(RSPICE_LIBRARY.to_owned());
             let op_amp = functional_op_amp(part);
             let used_by = placed.get(&upper).cloned().unwrap_or_default();
             Some(PartRow {
@@ -927,7 +955,7 @@ fn functional_parts(
                 bins: 1,
                 library: None,
                 source: SourceKey::RSpiceLibrary,
-                source_name: "RSpice library".to_owned(),
+                source_name: RSPICE_LIBRARY.to_owned(),
                 form: PartForm::Subcircuit,
                 class: if op_amp {
                     DeviceClass::OpAmp

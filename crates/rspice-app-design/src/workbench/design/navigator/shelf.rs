@@ -2325,18 +2325,6 @@ fn answers(
             }
         }
     }
-    for descriptor in generated_veriloga_devices() {
-        let rank = query.rank(&SearchTerms {
-            label: builtin_label(descriptor.model_name),
-            keywords: &[descriptor.model_name],
-            part_numbers: &[descriptor.module_name, descriptor.source_digest],
-        });
-        offer(
-            &mut others,
-            rank,
-            ShelfEntry::GeneratedVerilogA(descriptor.model_name.to_owned()),
-        );
-    }
     let pending_stimulus = model
         .schematic
         .session
@@ -2416,7 +2404,13 @@ fn library_hits(model: &Model, parts: &LibraryParts) -> BTreeMap<usize, ShelfHit
     parts
         .found()
         .filter_map(|(place, part)| {
-            let entry = ShelfEntry::Functional(part.functional?.stable_id.to_owned());
+            let entry = match (part.functional, part.built_in_veriloga()) {
+                (Some(functional), _) => ShelfEntry::Functional(functional.stable_id.to_owned()),
+                (None, Some(model)) => {
+                    ShelfEntry::GeneratedVerilogA(model.registry_name.to_owned())
+                }
+                (None, None) => return None,
+            };
             let row = resolve_shelf_entry(model, &[], &[], &entry)?;
             Some((place, ShelfHit::of(row)))
         })

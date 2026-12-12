@@ -32,6 +32,8 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalo
     if let Some(part) = selected {
         if part.is_undefined() {
             undefined_detail(ui, cx, &part);
+        } else if let Some(model) = part.built_in_veriloga() {
+            super::veriloga::show(ui, cx, catalog, &part, model);
         } else {
             part_detail(ui, cx, catalog, &part);
         }
@@ -104,7 +106,13 @@ fn undefined_detail(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, part: &PartRow)
 
 /// The head of the pane: a name, what it is, and its commands, on a band
 /// ruled off from the facts under it.
-fn head(ui: &mut Ui, name: &str, mono: bool, line: &str, commands: impl FnOnce(&mut Ui)) {
+pub(super) fn head(
+    ui: &mut Ui,
+    name: &str,
+    mono: bool,
+    line: &str,
+    commands: impl FnOnce(&mut Ui),
+) {
     let t = Tokens::get(ui.ctx());
     let pad = panel_inset(ui);
     // As tall as the bar over the parts, on the ground that bar stands on,

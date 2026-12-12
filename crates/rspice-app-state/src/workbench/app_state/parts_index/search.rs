@@ -21,7 +21,7 @@
 
 use std::collections::HashMap;
 
-use super::{Catalog, DeviceClass, PartRow, Rating, SourceKey, Unit};
+use super::{Catalog, DeviceClass, PartForm, PartRow, Rating, SourceKey, Unit};
 
 /// What was typed to find a part.
 #[derive(Debug, Clone, PartialEq)]
@@ -400,6 +400,9 @@ pub(super) struct PartsSearch {
 #[derive(Debug, Clone)]
 struct PartTerms {
     name: Folded,
+    /// The other name a design gives it, where the table shows it by its
+    /// own: the module of a Verilog-A model.
+    module: Option<Box<Folded>>,
     /// Its kind's words, in [`PartsSearch::kinds`].
     kind: usize,
     /// Its file's name, in [`PartsSearch::files`].
@@ -431,6 +434,8 @@ impl PartsSearch {
             });
             search.parts.push(PartTerms {
                 name: Folded::new(&part.name),
+                module: (part.form == PartForm::VerilogA)
+                    .then(|| Box::new(Folded::new(&part.card))),
                 kind,
                 file,
                 description,
@@ -507,7 +512,7 @@ impl Asked<'_> {
         let terms = self.parts.parts.get(at)?;
         let word_rank = |of: usize, word: &Word| {
             let known = self.kinds[of][terms.kind];
-            let named = rank_of_name(&terms.name, known, word);
+            let named = terms.rank_of_name(known, word);
             if named == Some(WordRank::EXACT) {
                 return named;
             }
@@ -535,10 +540,27 @@ impl Asked<'_> {
         }
         let whole = self
             .query
-            .as_one(|word| rank_of_name(&terms.name, self.joined[terms.kind], word));
+            .as_one(|word| terms.rank_of_name(self.joined[terms.kind], word));
         whole
             .into_iter()
             .chain(self.query.each_word(word_rank))
+            .min()
+    }
+}
+
+impl PartTerms {
+    /// The rank `word` gives the part by either of its names, or by its
+    /// kind, whose words answer it in `kind`.
+    fn rank_of_name(&self, kind: Option<MatchTier>, word: &Word) -> Option<WordRank> {
+        let by_module = (self.module.as_deref())
+            .and_then(|module| rank_of_name(module, None, word))
+            .map(|rank| WordRank {
+                by_keyword: true,
+                ..rank
+            });
+        rank_of_name(&self.name, kind, word)
+            .into_iter()
+            .chain(by_module)
             .min()
     }
 }

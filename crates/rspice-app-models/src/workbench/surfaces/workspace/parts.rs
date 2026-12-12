@@ -230,7 +230,12 @@ fn table(
         && let Some(part) = shown.get(row)
         && !part.is_undefined()
     {
-        super::editor::open_part(workspace, catalog, part, false);
+        // A Verilog-A model has no card to open: its source is beside it.
+        if part.built_in_veriloga().is_some() {
+            workspace.tab = super::DetailTab::Text;
+        } else {
+            super::editor::open_part(workspace, catalog, part, false);
+        }
     }
     // A right-click selected its row, so the menu acts on the part in hand.
     let asked = response.context_menu.map(|asked| asked.position);

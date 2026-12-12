@@ -70,13 +70,14 @@ use rspice_app_workbench::workbench::framework::feature::{Execute, held_back};
 use rspice_app_workbench::workbench::framework::host::{Host, InspectorScope};
 use rspice_app_workbench::workbench::framework::requests::{
     self, AddMeasurementToTest, AddToOutputs, ApplyPathVariables, ApplyWaveformDefaults,
-    ArmPartPlacement, CellHousekeeping, ClearSelectedModel, CloseForLiveMirror, EditModel,
-    ExportDataset, FollowSchematicGrid, ImportVerilogAFiles, LocateModelFile, MarkFailureSites,
-    OpenInDesign, OpenInVerify, OpenPropertyEditor, OpenRunSetup, OpenStimulusDefinition,
-    OpenTestAt, PrintActiveView, ProjectFileAction, PromptAfterCommands, ReplaceModel,
-    RevealExecutedDeck, RevealModel, RevealUndefinedModel, RunPlanAnyway, SaveTraceAsStimulus,
-    SetFamilyFilter, SheetRequest, ShowOnSchematic, ShowPlacedInstance, ShowProjectDeck,
-    ShowSchematicAnnotations, ShowSweepOutput, ShowWaveforms, StateFile, VoidVerilogAEvidence,
+    ArmPartPlacement, CellHousekeeping, ClearSelectedModel, CloseForLiveMirror, CopyVerilogAModel,
+    EditModel, ExportDataset, FollowSchematicGrid, ImportVerilogAFiles, LocateModelFile,
+    MarkFailureSites, OpenInDesign, OpenInVerify, OpenPropertyEditor, OpenRunSetup,
+    OpenStimulusDefinition, OpenTestAt, PrintActiveView, ProjectFileAction, PromptAfterCommands,
+    ReplaceModel, RevealExecutedDeck, RevealModel, RevealUndefinedModel, RunPlanAnyway,
+    SaveTraceAsStimulus, SetFamilyFilter, SheetRequest, ShowOnSchematic, ShowPlacedInstance,
+    ShowProjectDeck, ShowSchematicAnnotations, ShowSweepOutput, ShowWaveforms, StateFile,
+    VoidVerilogAEvidence,
 };
 
 /// The run Sweep value asked for, started in the next frame's preparation:
@@ -556,6 +557,18 @@ impl RSpiceApp {
             self,
             |app| &mut app.state.workbench.outbox,
             |app, ImportVerilogAFiles { files }| app.import_veriloga_files(files),
+        );
+        requests::drain(
+            self,
+            |app| &mut app.state.workbench.outbox,
+            |app, CopyVerilogAModel { registry_name }| {
+                let state = &mut app.state;
+                if let Err(refusal) =
+                    (state.project).open_copy_builtin_model_dialog(&state.model, registry_name)
+                {
+                    state.workbench.prompt(refusal);
+                }
+            },
         );
         requests::drain(
             self,

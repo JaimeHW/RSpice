@@ -101,22 +101,34 @@ pub(super) fn components<'a>(
         })
 }
 
-/// The placements of each functional part, by its subcircuit in upper case.
-pub(super) fn functional_placements(drawings: &[Drawing<'_>]) -> BTreeMap<String, Vec<PartUser>> {
-    let mut placed: BTreeMap<String, Vec<PartUser>> = BTreeMap::new();
-    for (drawn_in, component) in components(drawings) {
-        if let Some(contract) = component
-            .library_cell
-            .as_ref()
-            .and_then(|binding| binding.builtin_functional.as_ref())
-        {
-            placed
-                .entry(contract.subcircuit.to_ascii_uppercase())
-                .or_default()
-                .push(PartUser::of(&drawn_in, component));
+/// The placements of the parts that ship with RSpice and are placed as
+/// cells of their own.
+#[derive(Default)]
+pub(super) struct BuiltInPlacements {
+    /// Of each functional part, by its subcircuit in upper case.
+    pub functional: BTreeMap<String, Vec<PartUser>>,
+    /// Of each Verilog-A model, by the name its device is compiled under.
+    pub veriloga: BTreeMap<String, Vec<PartUser>>,
+}
+
+impl BuiltInPlacements {
+    pub fn of(drawings: &[Drawing<'_>]) -> Self {
+        let mut placed = Self::default();
+        for (drawn_in, component) in components(drawings) {
+            let Some(binding) = component.library_cell.as_ref() else {
+                continue;
+            };
+            let users = if let Some(contract) = &binding.builtin_functional {
+                (placed.functional).entry(contract.subcircuit.to_ascii_uppercase())
+            } else if let Some(contract) = &binding.generated_veriloga {
+                placed.veriloga.entry(contract.model_name.clone())
+            } else {
+                continue;
+            };
+            users.or_default().push(PartUser::of(&drawn_in, component));
         }
+        placed
     }
-    placed
 }
 
 /// Put each part's users in the order of their drawings and, in each, in
