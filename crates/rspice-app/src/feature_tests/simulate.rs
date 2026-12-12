@@ -34,6 +34,8 @@ mod page_navigation;
 mod page_runset_parity;
 mod pages;
 mod participation;
+#[cfg(not(target_arch = "wasm32"))]
+mod placed_subcircuits;
 mod plan_create;
 mod plan_removal;
 mod press_sweep;

@@ -401,17 +401,36 @@ fn a_foundry_transistor_is_drawn_as_a_mosfet_and_its_line_carries_its_multiplici
         "{line}"
     );
     assert!(!line.contains(" m="), "{line}");
-    let state = &mut replay.app.state;
-    let placed = state
-        .model
-        .schematic
-        .document_mut_for_test()
+    // The part's property sheet offers it, as a built-in part's does.
+    let schematic = &mut replay.app.state.model.schematic;
+    let placed = schematic
+        .document()
         .components
-        .iter_mut()
+        .iter()
         .find(|component| component.name == "X1")
-        .expect("the placed transistor");
-    placed.multiplicity = Some(InstanceMultiplicity::new(4.0).expect("a multiplicity"));
-    state.sync_active_schematic_to_workspace();
+        .expect("the placed transistor")
+        .id;
+    schematic
+        .session
+        .editor
+        .selection
+        .select_only_component(placed);
+    replay.frames(Vec::new());
+    replay.click("Multiplicity (m)", Role::TextInput);
+    replay.key(egui::Key::A, egui::Modifiers::COMMAND);
+    replay.type_text("4\n");
+    let state = &replay.app.state;
+    assert_eq!(
+        state
+            .model
+            .schematic
+            .document()
+            .components
+            .iter()
+            .find(|component| component.id == placed)
+            .and_then(|component| component.multiplicity),
+        Some(InstanceMultiplicity::new(4.0).expect("a multiplicity"))
+    );
     let deck = rspice_app_code::workbench::menu_bar::netlist_export::build_menu_netlist_in(
         &replay.app.state.model,
         replay.app.state.workbench.messages(),

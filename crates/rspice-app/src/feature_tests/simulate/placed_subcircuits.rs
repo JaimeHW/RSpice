@@ -1,0 +1,270 @@
+//! A subcircuit put on the sheet from a model file with Place: an instance
+//! of the subcircuit the test's model files define, and of no cell of the
+//! project. The run reads the file once, the sections the test chooses, and
+//! finds the subcircuit there or refuses the part by its name.
+
+use std::time::{Duration, Instant};
+
+use egui::accesskit::Role;
+use rspice_app_runs::simulation::controller::SimulationController;
+use rspice_app_services::io::file_exchange::{ScriptedChoice, script_next_choice};
+use rspice_app_state::state::model_library::ModelFileChoice;
+use rspice_app_state::state::part_placement::PartPlacement;
+use rspice_app_state::state::{ComponentType, Point};
+use rspice_app_state::workbench::workspace::Workspace;
+
+use crate::feature_tests::engineer::Engineer;
+
+/// Two dividers: `half` outside every section, and `third` in `tt`.
+const DIVIDERS: &str = "\
+.subckt half in out
+r1 in out 1k
+r2 out 0 1k
+.ends
+.lib tt
+.subckt third in out r=2k
+r1 in out {r}
+r2 out 0 1k
+.ends
+.endl
+";
+
+/// A project reading `parts.lib` with its section `tt`, the divider `part`
+/// placed from it between 6 V and the net `b`, and `b` measured.
+fn divider_placed(part: &str) -> Engineer {
+    let folder = std::env::temp_dir().join(format!("rspice-dividers-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&folder).expect("the fixture folder is made");
+    let file = folder.join("parts.lib");
+    std::fs::write(&file, DIVIDERS).expect("the model file is written");
+
+    let mut e = Engineer::new_project("placed-subcircuit");
+    let library = e.add_model_file(&file).expect("the model file is added");
+    e.top_sheet();
+    let model = &mut e.replay.app.state.model;
+    model.sim_setup.model_file_choices = vec![ModelFileChoice {
+        file: library,
+        enabled: true,
+        sections: vec!["tt".to_owned()],
+    }];
+    let catalog = model.parts_index();
+    let Some(Ok(PartPlacement::CellInstance(binding))) = catalog
+        .parts
+        .iter()
+        .find(|row| row.name == part)
+        .expect("the file's parts are listed")
+        .placement(&model.model_library_manager)
+    else {
+        panic!("{part} is placed as an instance");
+    };
+    model
+        .schematic
+        .add_library_cell_component(Point::new(300, 100), *binding);
+    e.replay.app.state.sync_active_schematic_to_workspace();
+    e.step(Vec::new());
+    let pins = e.pins_of(&e.last_part());
+    e.connect(&pins, &["a", "b"]);
+    let pins = e.place(
+        "voltage source",
+        "Voltage Source",
+        (100, 100),
+        &[("Name", "V1")],
+    );
+    let document = e.replay.app.state.model.schematic.document_mut_for_test();
+    for component in &mut document.components {
+        if component.kind == ComponentType::VoltageSource {
+            component.value = "6".to_owned();
+        }
+    }
+    e.replay.app.state.sync_active_schematic_to_workspace();
+    e.connect(&pins, &["a", "0"]);
+    e.transient("1u", "10u");
+    e.plan_measurement("vb", ".meas tran vb find v(b) at=10u");
+    e
+}
+
+/// Each divider gives its share of the 6 V, whether its file defines it in
+/// a section or outside every one, and the deck defines it once.
+#[test]
+fn a_subcircuit_placed_from_a_model_file_runs_as_the_file_defines_it() {
+    for (part, volts) in [("half", 3.0), ("third", 2.0)] {
+        let mut e = divider_placed(part);
+        let deck =
+            SimulationController::prepare_design_netlist_for_inspection(&e.replay.app.state.model)
+                .expect("the design netlists");
+        let defined = deck
+            .lines()
+            .filter(|line| line.starts_with(&format!(".subckt {part} ")))
+            .count();
+        assert_eq!(defined, 1, "{deck}");
+        assert!(
+            deck.lines().any(|line| line == format!("X1 a b {part}")),
+            "{deck}"
+        );
+
+        let vb = measured(&mut e, "vb");
+        assert!((vb - volts).abs() < 1e-6, "{part}: {vb} V");
+    }
+}
+
+/// What a run of the design measures as `name`.
+fn measured(e: &mut Engineer, name: &str) -> f64 {
+    e.run();
+    let sheet = e
+        .replay
+        .app
+        .state
+        .model
+        .simulation
+        .verification_sheet()
+        .expect("the run is judged");
+    sheet
+        .rows
+        .iter()
+        .find(|row| row.measurement.eq_ignore_ascii_case(name))
+        .and_then(|row| row.cells.first())
+        .and_then(|cell| cell.value)
+        .expect("the output is measured")
+}
+
+/// A vendor's op-amp, added to the project with Add model files, placed
+/// from its row on Models and wired as a follower, settles at its input.
+#[test]
+fn an_op_amp_placed_from_the_models_page_follows_its_input() {
+    let folder = std::env::temp_dir().join(format!("rspice-op-amp-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&folder).expect("the fixture folder is made");
+    let file = folder.join("opa_vendor.lib");
+    std::fs::write(
+        &file,
+        "* Vendor op-amp macromodels\n\
+         .subckt OPA_FAST INP INN VCC VEE OUT\n\
+         RIN INP INN 10MEG\n\
+         E1 N1 0 INP INN 100k\n\
+         R1 N1 OUT 75\n\
+         RS VCC VEE 1MEG\n\
+         .ends OPA_FAST\n",
+    )
+    .expect("the vendor's file is written");
+
+    let mut e = Engineer::new_project("follower");
+    let input = e.place(
+        "voltage source",
+        "Voltage Source",
+        (100, 100),
+        &[("Name", "vin"), ("DC voltage, V", "1.5")],
+    );
+    e.connect(&input, &["in", "0"]);
+
+    e.replay.app.state.workbench.activate(Workspace::Models);
+    e.step(Vec::new());
+    script_next_choice(ScriptedChoice::ChoseSeveral(vec![file]));
+    let add = e
+        .step(Vec::new())
+        .iter()
+        .find(|control| control.role == Role::Button && control.label == "Add model files\u{2026}")
+        .expect("Add model files is on the bar")
+        .center;
+    e.replay.press_at(add);
+    let started = Instant::now();
+    while !e.replay.app.state.models.model_files.is_read() {
+        assert!(
+            started.elapsed() < Duration::from_secs(60),
+            "the file is read"
+        );
+        e.step(Vec::new());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    e.press("Add", Role::Button);
+    e.step(Vec::new());
+    // The project keeps the text, so the part needs no file on disk.
+    std::fs::remove_dir_all(&folder).expect("the vendor's folder is removed");
+    if e.replay.app.state.models.workspace.selected.is_none() {
+        let row = e
+            .step(Vec::new())
+            .iter()
+            .find(|control| control.label.starts_with("Name: OPA_FAST,"))
+            .map(|control| (control.label.clone(), control.role))
+            .expect("the op-amp is listed");
+        e.press(&row.0, row.1);
+    }
+    e.press("Place", Role::Button);
+    e.replay.app.state.workbench.activate(Workspace::Design);
+    e.step(Vec::new());
+    e.tap(Point::new(500, 300));
+    e.escape();
+    e.escape();
+    let placed = e.last_part();
+    assert_eq!(
+        placed.library_cell.as_ref().map(|cell| cell.cell.as_str()),
+        Some("OPA_FAST")
+    );
+    let pins = e.pins_of(&placed);
+    let nets = pins
+        .iter()
+        .map(|(pin, _)| match pin.as_str() {
+            "INP" => "in",
+            "INN" | "OUT" => "out",
+            _ => "0",
+        })
+        .collect::<Vec<_>>();
+    e.connect(&pins, &nets);
+
+    e.transient("1u", "1m");
+    e.plan_measurement("vout", ".meas tran vout find v(out) at=1m");
+    let vout = measured(&mut e, "vout");
+    assert!((vout - 1.5).abs() < 1e-3, "{vout} V");
+}
+
+/// Its property sheet offers its multiplicity and the parameters its
+/// subcircuit declares, and what is typed there goes on its line.
+#[test]
+fn a_placed_subcircuits_parameters_and_multiplicity_are_typed_in_the_inspector() {
+    let mut e = divider_placed("third");
+    e.top_sheet();
+    let schematic = &mut e.replay.app.state.model.schematic;
+    let part = schematic
+        .document()
+        .components
+        .iter()
+        .find(|component| component.kind == ComponentType::CellInstance)
+        .expect("the divider is placed")
+        .id;
+    schematic
+        .session
+        .editor
+        .selection
+        .select_only_component(part);
+    e.step(Vec::new());
+    for (field, value) in [("Multiplicity (m)", "2\n"), ("r", "5k\n")] {
+        e.replay.click(field, Role::TextInput);
+        e.replay.key(egui::Key::A, egui::Modifiers::COMMAND);
+        e.replay.type_text(value);
+    }
+    let deck =
+        SimulationController::prepare_design_netlist_for_inspection(&e.replay.app.state.model)
+            .expect("the design netlists");
+    assert!(
+        deck.lines().any(|line| line == "X1 a b third r=5k m=2"),
+        "{deck}"
+    );
+}
+
+/// With its file no longer read by the test, a part placed from it is
+/// refused by the name of the subcircuit it needs: the file is not read for
+/// the part alone.
+#[test]
+fn a_placed_subcircuit_whose_file_the_test_does_not_read_is_refused_by_name() {
+    let mut e = divider_placed("half");
+    let model = &mut e.replay.app.state.model;
+    model.sim_setup.model_file_choices[0].enabled = false;
+    let deck = SimulationController::prepare_design_netlist_for_inspection(model)
+        .expect("the design netlists");
+    assert!(!deck.to_lowercase().contains(".subckt"), "{deck}");
+    let netlist = rspice_core::netlist::Netlist::parse(&deck).expect("the deck reads");
+    let error = rspice_core::engine::Engine::new(rspice_core::engine::SimulationConfig::default())
+        .run_dc_op(&netlist)
+        .expect_err("the subcircuit is not defined");
+    assert!(
+        error.to_string().to_lowercase().contains("subcircuit half"),
+        "{error}"
+    );
+}

@@ -8,9 +8,9 @@
 //! so it is drawn as a cell instance whose pins *are* the subcircuit's ports,
 //! in the subcircuit's own order.
 
-use std::path::Path;
-
-use crate::state::model_library::{ModelLibrary, placement_component_for_model};
+use crate::state::model_library::{
+    ModelLibrary, ModelSubcircuitInterface, placement_component_for_model,
+};
 use crate::state::schematic::{ComponentType, LibraryCellInstance, PortSpec};
 
 /// The role of each of a subcircuit's pins, read from the pin names and the
@@ -56,13 +56,9 @@ impl PartPlacement {
 /// schematic device is refused rather than drawn as something else.
 pub fn plan_library_placement(library: &ModelLibrary, part: &str) -> Result<PartPlacement, String> {
     if let Some(interface) = library.subcircuits.get(part) {
-        return Ok(PartPlacement::CellInstance(Box::new(cell_instance_over(
-            part,
-            &interface.ports,
-            interface.description.as_deref(),
-            &library.name,
-            library.root_path.as_deref(),
-        )?)));
+        return Ok(PartPlacement::CellInstance(Box::new(
+            instance_of_subcircuit(library, interface)?,
+        )));
     }
     let card = library
         .models
@@ -114,18 +110,19 @@ pub fn refusal_sentence(reason: String) -> String {
     sentence
 }
 
-/// The generic instance binding over one ordered terminal contract.
+/// An instance of `interface`, a subcircuit of the model file `library`.
 ///
 /// Terminal order is netlist order. Pin roles come from the terminal names and
 /// the vendor's pin-order comment; a pin neither states stays bidirectional
-/// rather than drawn with a role the source never claimed.
-pub(crate) fn cell_instance_over(
-    id: &str,
-    terminals: &[String],
-    description: Option<&str>,
-    library: &str,
-    source: Option<&Path>,
+/// rather than drawn with a role the source never claimed. The parameters its
+/// `.subckt` line declares are the ones the instance can set; a subcircuit
+/// whose line declares none may still take some, which its body declares.
+pub(crate) fn instance_of_subcircuit(
+    library: &ModelLibrary,
+    interface: &ModelSubcircuitInterface,
 ) -> Result<LibraryCellInstance, String> {
+    let id = interface.name.as_str();
+    let terminals = interface.ports.as_slice();
     if terminals.is_empty() {
         return Err(format!(
             "part '{id}' publishes no ordered terminal contract, so it has no placeable interface"
@@ -134,8 +131,9 @@ pub(crate) fn cell_instance_over(
     // `spice` is the implementation view a retained source-backed cell already
     // uses, so a placed part and a placed imported subcircuit are the same
     // kind of object to everything downstream.
-    let mut binding = LibraryCellInstance::new(library, id, "spice");
-    let roles = rspice_design::pin_roles::infer_pin_roles(terminals, description);
+    let mut binding = LibraryCellInstance::new(&library.name, id, "spice");
+    let roles =
+        rspice_design::pin_roles::infer_pin_roles(terminals, interface.description.as_deref());
     binding.bind_interface_with_roles(
         &terminals
             .iter()
@@ -147,9 +145,17 @@ pub(crate) fn cell_instance_over(
             .collect::<Vec<_>>(),
         &roles,
     );
-    binding.source_path = source.map(Path::to_path_buf);
+    binding.source_path.clone_from(&library.root_path);
     binding.module_name = Some(id.to_owned());
     binding.reference_prefix = Some("X".to_owned());
+    // `m` is the instance's own multiplicity, which ends its line.
+    let declared = interface.parameter_defaults.keys();
+    binding.declare_parameters((declared.len() > 0).then(|| {
+        declared
+            .filter(|parameter| !parameter.eq_ignore_ascii_case("m"))
+            .cloned()
+            .collect()
+    }));
     Ok(binding)
 }
 

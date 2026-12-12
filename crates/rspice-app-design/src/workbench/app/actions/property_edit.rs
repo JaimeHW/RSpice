@@ -41,6 +41,9 @@ fn authoritative_cell_instance_sheet(
     if binding.is_generated_veriloga() {
         return generated_veriloga_property_sheet(binding).map(Some);
     }
+    if model.placed_from_a_model_file(binding) {
+        return Ok(Some(model_file_part_sheet(model, component, binding)));
+    }
     let Some(cell) = model
         .library_manager
         .get_library(&binding.library)
@@ -110,6 +113,7 @@ fn authoritative_cell_instance_sheet(
             .with_category("Identity")
             .required(),
     );
+    sheet.add(instance_multiplicity_definition());
     Ok(Some(sheet))
 }
 
@@ -135,21 +139,56 @@ fn cell_contract_property_sheet(
         if !parameter.aliases.is_empty() {
             description.push_str(&format!(" Aliases: {}.", parameter.aliases.join(", ")));
         }
-        let mut definition = PropertyDefinition::new(&parameter.name)
-            .with_description(description)
-            .with_type(PropertyType::Expression)
-            .with_default(PropertyValue::expression(
-                parameter.default_value.unwrap_or_default(),
-            ))
-            .with_max_length(512)
-            .with_order(index as i32)
-            .with_category("Cell parameters");
+        let mut definition = cell_parameter_definition(
+            &parameter.name,
+            &parameter.default_value.unwrap_or_default(),
+            index,
+        )
+        .with_description(description);
         if parameter.required {
             definition = definition.required();
         }
         sheet.add(definition);
     }
     Ok(sheet)
+}
+
+/// Property contract for a part placed from a model file: its multiplicity
+/// and the parameters its subcircuit declares, each with the default the
+/// subcircuit gives it, where the test reads the file.
+fn model_file_part_sheet(
+    model: &Model,
+    component: &Component,
+    binding: &crate::state::LibraryCellInstance,
+) -> PropertySheet {
+    let definition = model.part_definition(component);
+    let subcircuit = definition
+        .as_ref()
+        .and_then(|definition| model.subcircuit_defining(definition));
+    let mut sheet = cell_instance_identity_sheet();
+    sheet.add(instance_multiplicity_definition());
+    for (index, name) in binding.parameter_order.iter().enumerate() {
+        let default = subcircuit
+            .and_then(|subcircuit| subcircuit.parameter_defaults.get(name))
+            .map_or("", String::as_str);
+        sheet.add(
+            cell_parameter_definition(name, default, index)
+                .with_description(format!("The parameter {name} of {}.", binding.cell))
+                .with_category("Parameters"),
+        );
+    }
+    sheet
+}
+
+/// The field of one parameter a placed cell or subcircuit declares, the
+/// `index`th it declares.
+fn cell_parameter_definition(name: &str, default: &str, index: usize) -> PropertyDefinition {
+    PropertyDefinition::new(name)
+        .with_type(PropertyType::Expression)
+        .with_default(PropertyValue::expression(default))
+        .with_max_length(512)
+        .with_order(index as i32)
+        .with_category("Cell parameters")
 }
 
 /// Exact property contract used by both the modal editor and inline

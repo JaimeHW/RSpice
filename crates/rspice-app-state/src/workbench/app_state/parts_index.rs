@@ -407,14 +407,8 @@ impl PartRow {
             && let Some(interface) = self.interface(library)
         {
             return Some(
-                crate::state::part_placement::cell_instance_over(
-                    &interface.name,
-                    &interface.ports,
-                    interface.description.as_deref(),
-                    &library.name,
-                    library.root_path.as_deref(),
-                )
-                .map(|binding| PartPlacement::CellInstance(Box::new(binding))),
+                crate::state::part_placement::instance_of_subcircuit(library, interface)
+                    .map(|binding| PartPlacement::CellInstance(Box::new(binding))),
             );
         }
         Some(
