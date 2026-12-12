@@ -82,6 +82,56 @@ fn place_puts_down_every_kind_of_part() {
     assert_eq!(cell, Some("amp"), "Place armed the subcircuit's instance");
 }
 
+/// Place waits for a schematic to go to, and says so, while the project has
+/// none; the same project with one offers it.
+#[test]
+fn place_waits_for_a_schematic_to_place_on() {
+    use rspice_app_models::workbench::models::commands::ModelsCommand;
+    use rspice_app_state::state::{View, ViewType};
+    use rspice_app_workbench::workbench::framework::command_registry::CommandAvailability;
+
+    let mut app = RSpiceApp::test_instance();
+    app.state.open_project_session();
+    app.state.model.model_library_manager.clear();
+    let mut library = ModelLibrary::new("diodes");
+    let mut model = DeviceModel::new("d1n4148", ModelType::Diode);
+    model.file_path = Some(PathBuf::from("diodes.lib"));
+    library.add_model(model);
+    app.state.model.model_library_manager.add_library(library);
+    let top = app.state.model.workspace.content.active_view.clone();
+    let mut studio = ModelsStudio::open(app);
+    studio.click(|label| label.starts_with("Name: d1n4148,"));
+    let place = ModelsCommand::PlacePart.key();
+
+    let cell = studio
+        .app
+        .state
+        .model
+        .library_manager
+        .get_library_mut(&top.library)
+        .and_then(|library| library.get_cell_mut(&top.cell))
+        .expect("the project's top cell");
+    cell.remove_view(&top.view);
+    assert_eq!(
+        studio.app.command_availability(place),
+        CommandAvailability::Disabled("open a schematic to place this part")
+    );
+
+    studio
+        .app
+        .state
+        .model
+        .library_manager
+        .get_library_mut(&top.library)
+        .and_then(|library| library.get_cell_mut(&top.cell))
+        .expect("the project's top cell")
+        .add_view(View::new(&top.view, ViewType::Schematic));
+    assert_eq!(
+        studio.app.command_availability(place),
+        CommandAvailability::Available
+    );
+}
+
 /// With a symbol in front, Place goes to the schematic that was last in
 /// front, not to the project's top one, and arms the part there.
 #[test]

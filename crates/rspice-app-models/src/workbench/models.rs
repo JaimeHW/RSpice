@@ -184,7 +184,7 @@ const NO_PART: &str = "no part is chosen in the Models workspace";
 /// palette say it after words of their own.
 fn refused(sentence: &str) -> CommandAvailability {
     let reason = sentence.trim_end_matches('.');
-    for word in ["The ", "A ", "No "] {
+    for word in ["The ", "A ", "No ", "Open "] {
         if let Some(rest) = reason.strip_prefix(word) {
             return CommandAvailability::refused(format!("{}{rest}", word.to_lowercase()));
         }
@@ -215,7 +215,7 @@ fn rule_availability(command: ModelsCommand, reads: &CommandReads<'_>) -> Comman
     let refusal = match command {
         ModelsCommand::FindPart => None,
         ModelsCommand::PlacePart => {
-            return match workspace.part_in_hand_placement(&reads.model.model_library_manager) {
+            return match workspace.part_in_hand_placement(reads.model) {
                 None => CommandAvailability::Disabled(NO_PART),
                 Some(Ok(_)) => CommandAvailability::Available,
                 Some(Err(why)) => refused(&why),
@@ -314,11 +314,7 @@ impl CommandSet for ModelsCommand {
             Self::AddModelFile => ModelsFeature::add_model_files(cx),
             Self::FindPart => find_part(cx),
             Self::PlacePart => {
-                if let Some(Ok(placement)) = cx
-                    .state
-                    .workspace
-                    .part_in_hand_placement(&cx.model.model_library_manager)
-                {
+                if let Some(Ok(placement)) = cx.state.workspace.part_in_hand_placement(cx.model) {
                     cx.wb.outbox.push(ArmPartPlacement(placement));
                     cx.state.focus_schematic = true;
                 }

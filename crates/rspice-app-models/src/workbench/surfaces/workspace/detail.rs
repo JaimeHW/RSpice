@@ -227,7 +227,7 @@ fn part_detail(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog, p
     let mut place = false;
     let mut edit = false;
     let mut update = false;
-    let placement = super::in_hand::placement(part, catalog, &cx.model.model_library_manager);
+    let placement = super::in_hand::placement(part, catalog, cx.model);
     let line = match part.bins {
         1 => format!("{} \u{b7} {}", part.kind, written_at(part)),
         bins => format!(
