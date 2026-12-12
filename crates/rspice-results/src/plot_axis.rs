@@ -501,13 +501,26 @@ pub fn minor_grid_values(scale: XScale, ticks: &[(f64, String)], min: f64, max: 
             }
             values
         }
-        XScale::Linear => ticks
-            .windows(2)
-            .flat_map(|pair| {
-                let (a, b) = (pair[0].0, pair[1].0);
-                (1..4).map(move |step| a + (b - a) * f64::from(step) / 4.0)
-            })
-            .collect(),
+        XScale::Linear => {
+            let at = ticks.iter().map(|(value, _)| *value).collect::<Vec<_>>();
+            let ([first, second, ..], [.., before_last, last]) = (&at[..], &at[..]) else {
+                return Vec::new();
+            };
+            // A window seldom starts or ends on a tick, so the subdivisions
+            // run on past the first and the last one to its edges.
+            let mut stops = vec![2.0 * first - second];
+            stops.extend(&at);
+            stops.push(2.0 * last - before_last);
+            let (low, high) = (min.min(max), min.max(max));
+            stops
+                .windows(2)
+                .flat_map(|pair| {
+                    let (a, b) = (pair[0], pair[1]);
+                    (1..4).map(move |step| a + (b - a) * f64::from(step) / 4.0)
+                })
+                .filter(|value| *value > low && *value < high)
+                .collect()
+        }
     }
 }
 
