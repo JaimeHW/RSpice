@@ -99,7 +99,7 @@ pub fn validate_component_model_compatibility(
 ) -> Result<(), String> {
     let Some(actual) = model_device_family(model) else {
         return Err(format!(
-            "Model '{}' declares type '{}', which has no schematic binding contract.",
+            "Model '{}' is of type '{}', which no part in the schematic uses.",
             model.name,
             model_type_label(model)
         ));
@@ -110,7 +110,7 @@ pub fn validate_component_model_compatibility(
 
     let family = actual.label();
     Err(format!(
-        "Model '{}' is {} {family}, which is incompatible with the selected {} instance.",
+        "Model '{}' is {} {family}, so the selected {} cannot use it.",
         model.name,
         rspice_design::schematic::component_palette::indefinite_article(family),
         rspice_design::schematic::component_palette::primitive_name(component)

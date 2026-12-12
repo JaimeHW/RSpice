@@ -745,7 +745,7 @@ fn an_imported_schematic_is_project_content_a_run_reads() {
 /// A file the drawing includes that also holds a part's subcircuit is bound
 /// once. Binding it again for the part changed nothing, and the import
 /// listed "buffers.lib could not be bound as a model library: The
-/// model-library transaction has no changes to publish." among what did not
+/// model file is as it was, so nothing changed." among what did not
 /// come across, though the library was bound and the part ran from it.
 #[test]
 fn a_model_file_a_part_reads_is_bound_once_and_nothing_is_said_against_it() {

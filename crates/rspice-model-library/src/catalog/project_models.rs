@@ -50,7 +50,7 @@ impl ModelCatalog {
         let source_library = self
             .get_library(source_library_name)
             .cloned()
-            .ok_or_else(|| format!("Model library '{source_library_name}' does not exist"))?;
+            .ok_or_else(|| format!("There is no model file named '{source_library_name}'"))?;
         match source_library.source_authority {
             // A retained import is pinned bytes the project kept, not a
             // project-owned definition, so copying one into the project is
@@ -58,7 +58,7 @@ impl ModelCatalog {
             ModelSourceAuthority::External | ModelSourceAuthority::RetainedImport { .. } => {}
             ModelSourceAuthority::ProjectOwned { .. } => {
                 return Err(format!(
-                    "Model '{source_model_name}' in library '{source_library_name}' is already project-owned"
+                    "The project already owns the model '{source_model_name}' in '{source_library_name}'"
                 ));
             }
         }
@@ -66,9 +66,7 @@ impl ModelCatalog {
             .models
             .get(source_model_name)
             .ok_or_else(|| {
-                format!(
-                    "Model '{source_model_name}' does not exist in library '{source_library_name}'"
-                )
+                format!("'{source_library_name}' holds no model named '{source_model_name}'")
             })?;
         let base = ProjectModelDefinition::editable_copy_from_device_model(source_model);
         let mut metadata = base.reconcile_metadata(
@@ -115,7 +113,7 @@ impl ModelCatalog {
             .find(|existing| existing.eq_ignore_ascii_case(library_name))
         {
             return Err(format!(
-                "Model library '{library_name}' conflicts with existing library '{existing}'"
+                "The project already has a model file named '{existing}', so '{library_name}' needs another name"
             ));
         }
 
@@ -163,7 +161,7 @@ impl ModelCatalog {
             .libraries
             .get(library_name)
             .cloned()
-            .ok_or_else(|| format!("Model library '{library_name}' does not exist"))?;
+            .ok_or_else(|| format!("There is no model file named '{library_name}'"))?;
         let ModelSourceAuthority::ProjectOwned {
             source_id,
             revision,
@@ -171,24 +169,24 @@ impl ModelCatalog {
         } = before.source_authority
         else {
             return Err(format!(
-                "Model library '{library_name}' is not project-owned; create an editable project copy before changing it"
+                "The project does not own '{library_name}'; edit a copy of the model in the project instead"
             ));
         };
         if source_id != expected_source_id || revision != expected_library_revision {
             return Err(format!(
-                "Model library '{library_name}' changed after this candidate was opened; reload or compare before saving"
+                "'{library_name}' changed after the model was opened; open the model again before saving"
             ));
         }
         before.validate_project_owned_retained_closure()?;
         let old_model = before.models.get(expected_model_name).ok_or_else(|| {
-            format!("Model '{expected_model_name}' no longer exists in library '{library_name}'")
+            format!("'{library_name}' no longer holds the model '{expected_model_name}'")
         })?;
         let old_metadata = before
             .model_definition_metadata
             .get(expected_model_name)
             .ok_or_else(|| {
                 format!(
-                    "Model '{expected_model_name}' has no typed project-owned definition metadata"
+                    "The project keeps no details of model '{expected_model_name}', so it cannot be saved"
                 )
             })?;
         let old_definition = ProjectModelRevisionDefinition::new(
@@ -197,12 +195,12 @@ impl ModelCatalog {
         );
         let old_source = old_definition
             .canonical_source()
-            .map_err(|error| format!("Retained model revision is invalid: {error}"))?;
+            .map_err(|error| format!("The saved text of the model cannot be read: {error}"))?;
         let actual_model_digest =
             ContentDigest::from_bytes(Sha256::digest(old_source.as_bytes()).into());
         let old_identity = old_definition
             .project_source_identity()
-            .map_err(|error| format!("Project model source identity is invalid: {error}"))?;
+            .map_err(|error| format!("The model cannot be matched to its saved text: {error}"))?;
         let actual_model_revision = old_identity
             .as_ref()
             .map_or(revision, |identity| identity.revision);
@@ -213,11 +211,13 @@ impl ModelCatalog {
             || actual_model_digest != expected_model_digest
         {
             return Err(format!(
-                "Model '{expected_model_name}' changed after this candidate was opened; reload or compare before saving"
+                "Model '{expected_model_name}' changed after it was opened; open it again before saving"
             ));
         }
         let source_path = old_model.file_path.as_ref().ok_or_else(|| {
-            format!("Model '{expected_model_name}' has no retained source-file projection")
+            format!(
+                "The project does not say which file model '{expected_model_name}' is written in"
+            )
         })?;
         let content_index = before
             .source_contents
@@ -225,7 +225,7 @@ impl ModelCatalog {
             .position(|content| content.path == *source_path)
             .ok_or_else(|| {
                 format!(
-                    "Model '{expected_model_name}' points outside the retained source closure at '{}'",
+                    "Model '{expected_model_name}' is written in '{}', which the project does not keep",
                     source_path.display()
                 )
             })?;
@@ -235,7 +235,7 @@ impl ModelCatalog {
             .position(|pin| pin.path == *source_path)
             .ok_or_else(|| {
                 format!(
-                    "Retained model source '{}' has no authenticated pin",
+                    "The project's model files do not list '{}'",
                     source_path.display()
                 )
             })?;
@@ -243,7 +243,7 @@ impl ModelCatalog {
         let offsets = exact_subslice_offsets(old_bytes, old_source.as_bytes());
         let [offset] = offsets.as_slice() else {
             return Err(format!(
-                "Model '{expected_model_name}' canonical revision must occur exactly once in retained source '{}' (found {})",
+                "The text of model '{expected_model_name}' should be in '{}' once, and it is there {} times",
                 source_path.display(),
                 offsets.len()
             ));
@@ -251,10 +251,10 @@ impl ModelCatalog {
 
         let next_library_revision = revision
             .next()
-            .map_err(|error| format!("Cannot revise model library '{library_name}': {error}"))?;
+            .map_err(|error| format!("'{library_name}' cannot be saved: {error}"))?;
         let next_model_revision = actual_model_revision
             .next()
-            .map_err(|error| format!("Cannot revise model '{expected_model_name}': {error}"))?;
+            .map_err(|error| format!("Model '{expected_model_name}' cannot be saved: {error}"))?;
         let display_name = old_metadata
             .sections
             .first()
@@ -270,20 +270,20 @@ impl ModelCatalog {
         let bound = definition
             .clone()
             .bind_project_source_identity(source_id, next_model_revision, display_name)
-            .map_err(|error| format!("Project model revision is invalid: {error}"))?;
+            .map_err(|error| format!("The model cannot be saved: {error}"))?;
         let new_source = bound
             .canonical_source()
-            .map_err(|error| format!("Project model source is invalid: {error}"))?;
+            .map_err(|error| format!("The model cannot be written as text: {error}"))?;
         bound
             .verify_source_round_trip(&new_source)
-            .map_err(|error| format!("Project model source is invalid: {error}"))?;
+            .map_err(|error| format!("The model cannot be written as text: {error}"))?;
         bound
             .project_source_identity()
-            .map_err(|error| format!("Project model source identity is invalid: {error}"))?
-            .ok_or_else(|| "Project model source identity was not bound".to_owned())?;
+            .map_err(|error| format!("The model cannot be matched to its saved text: {error}"))?
+            .ok_or_else(|| "The model cannot be matched to its saved text".to_owned())?;
         if bound.base.name != expected_model_name && before.models.contains_key(&bound.base.name) {
             return Err(format!(
-                "Model '{}' already exists in library '{library_name}'",
+                "'{library_name}' already holds a model named '{}'",
                 bound.base.name
             ));
         }
@@ -294,7 +294,7 @@ impl ModelCatalog {
         let parsed = parser.parse_string(&new_source);
         if !parsed.is_ok() || parsed.top_level_models.len() != 1 {
             return Err(format!(
-                "Project model source could not be projected: {}",
+                "The model's text cannot be read back: {}",
                 parsed
                     .errors
                     .iter()
@@ -363,17 +363,17 @@ impl ModelCatalog {
         let bound = definition
             .clone()
             .bind_project_source_identity(source_id, revision, format!("{library_name}.model"))
-            .map_err(|error| format!("Project model revision is invalid: {error}"))?;
+            .map_err(|error| format!("The model cannot be saved: {error}"))?;
         let source = bound
             .canonical_source()
-            .map_err(|error| format!("Project model source is invalid: {error}"))?;
+            .map_err(|error| format!("The model cannot be written as text: {error}"))?;
         bound
             .verify_source_round_trip(&source)
-            .map_err(|error| format!("Project model source is invalid: {error}"))?;
+            .map_err(|error| format!("The model cannot be written as text: {error}"))?;
         let identity = bound
             .project_source_identity()
-            .map_err(|error| format!("Project model source identity is invalid: {error}"))?
-            .ok_or_else(|| "Project model source identity was not bound".to_owned())?;
+            .map_err(|error| format!("The model cannot be matched to its saved text: {error}"))?
+            .ok_or_else(|| "The model cannot be matched to its saved text".to_owned())?;
         let bytes = source.into_bytes();
 
         let mut parser = rspice_core_netlist::library::LibParser::new(
@@ -381,7 +381,7 @@ impl ModelCatalog {
         );
         let parsed = parser.parse_string(
             rspice_core_netlist::netlist::decode_source_bytes(&bytes)
-                .map_err(|error| format!("Project model source cannot be decoded: {error}"))?
+                .map_err(|error| format!("The model's text cannot be read back: {error}"))?
                 .as_str(),
         );
         if !parsed.is_ok() || parsed.top_level_models.len() != 1 {
@@ -392,9 +392,9 @@ impl ModelCatalog {
                 .collect::<Vec<_>>()
                 .join("; ");
             return Err(if details.is_empty() {
-                "Project model source did not produce one top-level model".to_owned()
+                "The model's text does not read back as one model".to_owned()
             } else {
-                format!("Project model source could not be projected: {details}")
+                format!("The model's text cannot be read back: {details}")
             });
         }
 
@@ -461,8 +461,7 @@ impl ModelCatalog {
 fn validate_project_library_name(name: &str) -> Result<(), String> {
     if name.is_empty() || name.trim() != name || name.len() > 128 {
         return Err(
-            "Project model library name must contain 1 to 128 characters without outer whitespace"
-                .to_owned(),
+            "A model file's name needs 1 to 128 characters and no space at either end".to_owned(),
         );
     }
     if name
@@ -470,7 +469,7 @@ fn validate_project_library_name(name: &str) -> Result<(), String> {
         .any(|character| character.is_control() || matches!(character, '/' | '\\'))
     {
         return Err(format!(
-            "Project model library name '{name}' contains an invalid path or control character"
+            "The name '{name}' has a character a file name cannot hold"
         ));
     }
     Ok(())

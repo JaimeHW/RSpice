@@ -104,14 +104,14 @@ impl ProjectModelRevisionDefinition {
         let Some(bound_identity) = self.source_identity.as_mut() else {
             return invalid(
                 "source_identity",
-                "project source identity was not retained during binding",
+                "the model cannot be matched to its saved text",
             );
         };
         bound_identity.content_digest.clone_from(&digest);
         let Some(metadata_identity) = self.metadata.source_identity.as_mut() else {
             return invalid(
                 "metadata.source_identity",
-                "project source identity was not retained in model metadata",
+                "the model's details cannot be matched to its saved text",
             );
         };
         metadata_identity.content_digest.clone_from(&digest);

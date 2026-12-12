@@ -925,7 +925,7 @@ fn project_model_publication_rejects_closed_or_read_only_projects_without_mutati
         .model
         .publish_project_model_candidate(candidate.clone(), commit.clone(), "create project model")
         .expect_err("closed project must reject publication");
-    assert!(error.contains("open project"));
+    assert!(error.contains("Open a project"));
     assert_eq!(state.model.workspace.content.project.revision(), revision);
     assert!(
         state

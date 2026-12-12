@@ -60,7 +60,7 @@ fn retained_graphics_and_electrical_contracts_survive_json_without_losing_valida
     assert_eq!(
         changed.validate(),
         Err(SymbolDefinitionError::Import(
-            "retained typed graphic does not match its source".to_owned(),
+            "the symbol's drawing does not match the file it was imported from".to_owned(),
         ))
     );
     let mut changed = restored;

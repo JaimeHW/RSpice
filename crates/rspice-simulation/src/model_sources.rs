@@ -123,7 +123,7 @@ impl SealedModelExecutionSources {
     ) -> Result<rspice_core::netlist::SealedSourceBundle, String> {
         if !is_portable_absolute_path(root_path) {
             return Err(format!(
-                "Authenticated browser source root must have an absolute portable identity: {}",
+                "The netlist's own path is not a full path: {}",
                 root_path.display()
             ));
         }
@@ -136,7 +136,7 @@ impl SealedModelExecutionSources {
             .collect::<Vec<_>>();
         if matching_roots.len() > 1 {
             return Err(format!(
-                "Authenticated model sources contain an ambiguous root identity '{}'",
+                "Two of this run's model files are both read from '{}'",
                 root_path.display()
             ));
         }
@@ -146,7 +146,7 @@ impl SealedModelExecutionSources {
         if let Some((accepted_path, accepted_source)) = matching_roots.first().copied() {
             if accepted_source != root_source {
                 return Err(format!(
-                    "Active source '{}' conflicts with an authenticated model-source member",
+                    "The netlist '{}' is also one of this run's model files, with different text",
                     root_path.display()
                 ));
             }
@@ -176,7 +176,7 @@ impl SealedModelExecutionSources {
             )
             .map_err(|error| {
                 format!(
-                    "Source '{}' has an invalid external dependency path: {error}",
+                    "'{}' includes a file by a path that cannot be read: {error}",
                     root_path.display()
                 )
             })?;
@@ -200,14 +200,14 @@ impl SealedModelExecutionSources {
                 [target] => (*target).clone(),
                 [] => {
                     return Err(format!(
-                        "Dependency '{}' referenced by '{}' is not present in the authenticated model-source closure",
+                        "The file '{}' that '{}' reads is not among this run's model files",
                         requested_path,
                         root_path.display()
                     ));
                 }
                 _ => {
                     return Err(format!(
-                        "Dependency '{}' referenced by '{}' has an ambiguous authenticated source identity",
+                        "The file '{}' that '{}' reads matches more than one of this run's model files",
                         requested_path,
                         root_path.display()
                     ));
@@ -221,7 +221,7 @@ impl SealedModelExecutionSources {
         }
 
         rspice_core::netlist::SealedSourceBundle::try_new_with_edges(sources, edges)
-            .map_err(|error| format!("Failed to authorize active source dependencies: {error}"))
+            .map_err(|error| format!("The files the netlist reads cannot be put together: {error}"))
     }
 
     /// The model sources and `files`, the deck the project keeps as text
@@ -253,7 +253,7 @@ impl SealedModelExecutionSources {
             .expand_content_with_abort(root_source, root_path, abort)
             .map_err(|error| {
                 format!(
-                    "Could not expand authenticated dependencies for '{}': {error}",
+                    "The files '{}' reads cannot be put together: {error}",
                     root_path.display()
                 )
             })?;
@@ -287,7 +287,7 @@ impl SealedModelExecutionSources {
             )
             .map_err(|error| {
                 format!(
-                    "Could not expand authenticated dependencies for '{}': {error}",
+                    "The files '{}' reads cannot be put together: {error}",
                     root_path.display()
                 )
             })?;
@@ -444,7 +444,7 @@ impl SealedModelExecutionSources {
                             .process_sealed_root_reading_veriloga(&library.root_path, None)
                             .map_err(|error| {
                                 format!(
-                                    "Failed to materialize sealed model library '{}' from '{}': {error}",
+                                    "Model file '{}' cannot be read from '{}': {error}",
                                     library.name,
                                     library.root_path.display()
                                 )
@@ -486,7 +486,7 @@ impl SealedModelExecutionSources {
     > {
         if let Err(errors) = corner.validate_contract() {
             return Err(format!(
-                "Model library '{}' corner '{}' has an invalid section contract: {}",
+                "Model file '{}' has a corner '{}' whose sections do not go together: {}",
                 library.name,
                 corner.name,
                 errors.join("; ")
@@ -499,7 +499,7 @@ impl SealedModelExecutionSources {
         let bindings = corner.effective_section_bindings();
         if bindings.is_empty() {
             return Err(format!(
-                "Model library '{}' corner '{}' has no executable section binding",
+                "Model file '{}' has a corner '{}' that names no section",
                 library.name, corner.name
             ));
         }
@@ -525,7 +525,7 @@ impl SealedModelExecutionSources {
                 .process_sealed_root_reading_veriloga(&path, Some(&section))
                 .map_err(|error| {
                     format!(
-                        "Failed to materialize {} section '{}' for model library '{}' corner '{}' from '{}': {error}",
+                        "The {} section '{}' of model file '{}' cannot be read for corner '{}' from '{}': {error}",
                         domains
                             .iter()
                             .map(|domain| domain.label())
@@ -652,7 +652,7 @@ where
     for (library, section_chosen) in libraries {
         let root_path = library.root_path.as_ref().ok_or_else(|| {
             format!(
-                "Model library '{}' declares source authority but has no root identity",
+                "Model file '{}' does not say where it is read from; add the file again",
                 library.name
             )
         })?;
@@ -680,7 +680,7 @@ where
             .any(|source| source.path == *root_path)
         {
             return Err(format!(
-                "Model library '{}' has a corrupt source closure that does not contain its root '{}'; refresh or re-import it before simulation",
+                "The files kept for model file '{}' do not include the file itself, '{}'; add the file again",
                 library.name,
                 root_path.display()
             ));
@@ -696,14 +696,14 @@ where
             #[cfg(not(target_arch = "wasm32"))]
             if !retained && is_foreign_platform_absolute_path(&source.path) {
                 return Err(format!(
-                    "Model library '{}' retains foreign-platform dependency '{}', which is unavailable on this host; re-import or repair the binding before simulation",
+                    "Model file '{}' reads '{}', a path of another operating system; locate the file on this computer before running",
                     library.name,
                     source.path.display()
                 ));
             }
             if !is_portable_absolute_path(&source.path) {
                 return Err(format!(
-                    "Model library '{}' has a non-canonical dependency path '{}'; refresh or re-import it before simulation",
+                    "Model file '{}' reads '{}', which is not a full path; add the file again",
                     library.name,
                     source.path.display()
                 ));
@@ -717,13 +717,13 @@ where
                     // the bytes each read when it was added do not matter.
                     if retained && entry.get().0.is_some_and(|digest| digest != source.digest) {
                         return Err(format!(
-                            "Model libraries disagree on the accepted SHA-256 for shared dependency '{}'",
+                            "Two model files of the project keep different copies of '{}'; add them again",
                             source.path.display()
                         ));
                     }
                     if entry.get().2 != retained {
                         return Err(format!(
-                            "Model libraries disagree on source authority for shared dependency '{}'",
+                            "'{}' is read by one model file that is copied into the project and by another that is linked; keep both the same way",
                             source.path.display()
                         ));
                     }
@@ -738,7 +738,7 @@ where
                 .find(|source| source.path != *root_path)
         {
             return Err(format!(
-                "Model library '{}' dependency '{}' has no authenticated resolution edge; refresh or re-import the library before simulation",
+                "Model file '{}' was read with '{}', but does not say which of its files includes it; add the file again",
                 library.name,
                 unresolved.path.display()
             ));
@@ -748,7 +748,7 @@ where
                 first_unreachable_source(root_path, &library.source_closure, &library.source_edges)
         {
             return Err(format!(
-                "Model library '{}' dependency '{}' is not reachable from root '{}' by authenticated resolution edges; refresh or re-import the library before simulation",
+                "Model file '{}' was read with '{}', which neither '{}' nor any file it reads includes; add the file again",
                 library.name,
                 unreachable.display(),
                 root_path.display()
@@ -757,7 +757,7 @@ where
         for edge in &library.source_edges {
             if !source_paths.contains(&edge.owner) || !source_paths.contains(&edge.target) {
                 return Err(format!(
-                    "Model library '{}' source edge '{}' -> '{}' references a source outside that library's pinned closure",
+                    "Model file '{}' says that '{}' includes '{}', and one of the two was not kept; add the file again",
                     library.name,
                     edge.owner.display(),
                     edge.target.display()
@@ -768,7 +768,7 @@ where
             )
             .map_err(|error| {
                 format!(
-                    "Model library '{}' has an invalid source edge: {error}",
+                    "Model file '{}' includes a file by a path that cannot be read: {error}",
                     library.name
                 )
             })?;
@@ -776,7 +776,7 @@ where
             if let Some(existing) = expected_edges.get(&key) {
                 if existing != &edge.target {
                     return Err(format!(
-                        "Model libraries disagree on dependency resolution for '{}' in '{}'",
+                        "Two model files read different files for '{}' in '{}'; add them again",
                         key.1,
                         key.0.display()
                     ));
@@ -788,14 +788,14 @@ where
         if !library.source_contents.is_empty() {
             if library.source_contents.len() != library.source_closure.len() {
                 return Err(format!(
-                    "Model library '{}' does not retain exact bytes for every pinned source; refresh or re-import it",
+                    "The project does not keep the text of every file that model file '{}' reads; add the file again",
                     library.name
                 ));
             }
             for (pin, content) in library.source_closure.iter().zip(&library.source_contents) {
                 if pin.path != content.path {
                     return Err(format!(
-                        "Model library '{}' retained source-byte identity does not match '{}'",
+                        "The text kept for model file '{}' is not listed in the same order as its files, at '{}'; add the file again",
                         library.name,
                         pin.path.display()
                     ));
@@ -803,7 +803,7 @@ where
                 let actual = ContentDigest::from_bytes(Sha256::digest(&content.bytes).into());
                 if actual != pin.digest {
                     return Err(format!(
-                        "Model library '{}' retained bytes for '{}' do not match the accepted digest",
+                        "The text model file '{}' keeps of '{}' is damaged; add the file again",
                         library.name,
                         pin.path.display()
                     ));
@@ -816,7 +816,7 @@ where
                         if entry.get() != &content.bytes =>
                     {
                         return Err(format!(
-                            "Model libraries retain different bytes for shared dependency '{}'",
+                            "Two model files of the project keep different copies of '{}'; add them again",
                             content.path.display()
                         ));
                     }
@@ -830,7 +830,7 @@ where
             };
             if library.source_contents.len() != library.source_closure.len() {
                 return Err(format!(
-                    "Model library '{}' retains its bytes and must hold exact content for every authenticated source member",
+                    "The project does not keep the text of every file that model file '{}' reads; add the file again",
                     library.name
                 ));
             }
@@ -841,7 +841,7 @@ where
                 .is_none_or(|source| source.digest != digest)
             {
                 return Err(format!(
-                    "Project-owned model library '{}' root source digest does not match its revision authority",
+                    "The text the project keeps of model file '{}' is not its latest version; add the file again",
                     library.name
                 ));
             }
@@ -863,7 +863,7 @@ where
             .find(|pair| pair[0].name.eq_ignore_ascii_case(&pair[1].name))
         {
             return Err(format!(
-                "Model library '{}' defines case-insensitive duplicate corners '{}' and '{}'",
+                "Model file '{}' has two corners that differ only in capital letters, '{}' and '{}'",
                 library.name, pair[0].name, pair[1].name
             ));
         }
@@ -873,7 +873,7 @@ where
             };
             if !source_paths.contains(source_path) {
                 return Err(format!(
-                    "Model library '{}' corner '{}' binds source '{}' outside its authenticated closure",
+                    "Model file '{}' has a corner '{}' that reads '{}', which is not one of its files",
                     library.name,
                     corner.name,
                     source_path.display()
@@ -896,7 +896,7 @@ where
     for ((owner, requested_path), target) in &expected_edges {
         if !expected_sources.contains_key(owner) || !expected_sources.contains_key(target) {
             return Err(format!(
-                "Model source edge '{}' -> '{}' for '{}' references a source outside the pinned closure",
+                "'{}' includes '{}' as '{}', and one of the two files was not kept; add the model file again",
                 owner.display(),
                 target.display(),
                 requested_path
@@ -910,7 +910,7 @@ where
         let bytes = if retained {
             retained_sources.remove(&path).ok_or_else(|| {
                 format!(
-                    "Project-owned model dependency '{}' (used by {}) has no retained source bytes",
+                    "The project keeps no text for '{}' (used by {}); add the file again",
                     path.display(),
                     owners.join(", ")
                 )
@@ -918,7 +918,7 @@ where
         } else {
             read_external(&path).map_err(|error| {
                 format!(
-                    "Model library dependency is unavailable at '{}' (used by {}): {error}",
+                    "The model file '{}' (used by {}) cannot be read: {error}",
                     path.display(),
                     owners.join(", ")
                 )
@@ -933,14 +933,14 @@ where
                 changed_files.push(path.clone());
             } else {
                 return Err(format!(
-                    "Project-owned model dependency changed at '{}'; the retained bytes no longer match the accepted SHA-256 identity",
+                    "The project's copy of '{}' is damaged; add the file again",
                     path.display()
                 ));
             }
         }
         let content = rspice_core::netlist::decode_source_bytes(&bytes).map_err(|error| {
             format!(
-                "Pinned model dependency '{}' cannot be decoded with the supported source encoding policy: {error}",
+                "The model file '{}' is not text RSpice can read: {error}",
                 path.display(),
             )
         })?;
@@ -961,7 +961,7 @@ where
         authenticated_sources.clone(),
         edges.clone(),
     )
-    .map_err(|error| format!("Failed to seal model source bundle: {error}"))?;
+    .map_err(|error| format!("The run's model files cannot be put together: {error}"))?;
     Ok(SealedModelExecutionSources {
         bundle,
         model_library_source_paths: authenticated_sources
@@ -1045,7 +1045,7 @@ impl SealedModelExecutionSources {
         for include in veriloga {
             let Some(owner) = include.origin.path.as_deref() else {
                 return Err(format!(
-                    "Authenticated Verilog-A dependency '{}' has no owning model source",
+                    "No model file says where it reads the Verilog-A file '{}'",
                     include.file_path.display()
                 ));
             };
@@ -1054,7 +1054,7 @@ impl SealedModelExecutionSources {
             )
             .map_err(|error| {
                 format!(
-                    "Authenticated Verilog-A dependency in '{}' is invalid: {error}",
+                    "'{}' names a Verilog-A file that cannot be read: {error}",
                     owner.display()
                 )
             })?;
@@ -1069,7 +1069,7 @@ impl SealedModelExecutionSources {
                 .collect::<Vec<_>>();
             let [edge] = matches.as_slice() else {
                 return Err(format!(
-                    "Authenticated Verilog-A dependency '{}' in '{}' has {} exact resolution edges; refresh or re-import the model library",
+                    "The Verilog-A file '{}' that '{}' reads was found in {} places instead of one; add the model file again",
                     requested,
                     owner.display(),
                     matches.len()
@@ -1077,7 +1077,7 @@ impl SealedModelExecutionSources {
             };
             if !model_paths.contains(&portable_path_key(&edge.target)) {
                 return Err(format!(
-                    "Authenticated Verilog-A dependency '{}' resolves outside the sealed model-library authority",
+                    "The Verilog-A file '{}' is not among the run's model files; add the model file again",
                     requested
                 ));
             }
@@ -1105,7 +1105,7 @@ impl SealedModelExecutionSources {
                 && pair[0].netlist_alias != pair[1].netlist_alias
             {
                 return Err(format!(
-                    "Verilog-A source '{}' is included with conflicting model aliases",
+                    "The Verilog-A file '{}' is included under two different model names",
                     pair[1].path.display()
                 ));
             }
@@ -1123,7 +1123,7 @@ impl SealedModelExecutionSources {
                     || bound.selected_module != root.selected_module)
             {
                 return Err(format!(
-                    "Verilog-A model alias '{alias}' is bound to both '{}' and '{}' by the model sections one run selects",
+                    "The model name '{alias}' stands for both '{}' and '{}' in the sections this run reads",
                     bound.path.display(),
                     root.path.display()
                 ));

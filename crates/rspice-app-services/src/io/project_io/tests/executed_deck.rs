@@ -13,9 +13,9 @@ use super::*;
 
 use crate::state::{ExecutedDeck, ExecutedDeckPoint, sealed_model_sources};
 
-const NOMINAL: &str = "sweep deck\n* RSpice sealed model source: pack rspice-cmos 3.0.0\n\
+const NOMINAL: &str = "sweep deck\n* RSpice model source: pack rspice-cmos 3.0.0\n\
                        V1 out 0 1\n.op\n.end\n";
-const HOT: &str = "sweep deck\n* RSpice sealed model source: pack rspice-cmos 3.0.0\n\
+const HOT: &str = "sweep deck\n* RSpice model source: pack rspice-cmos 3.0.0\n\
                    .OPTIONS TEMP=125\nV1 out 0 1\n.op\n.end\n";
 
 fn point(label: &str, deck: &std::sync::Arc<str>) -> ExecutedDeckPoint {

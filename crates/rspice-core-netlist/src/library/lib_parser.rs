@@ -555,17 +555,14 @@ impl LibParser {
             )
             .map_err(|error| error.to_string())?;
             let text = crate::netlist::decode_source_bytes(&bytes).map_err(|error| {
-                format!(
-                    "authenticated source '{}' cannot be decoded: {error}",
-                    path.display()
-                )
+                format!("'{}' is not text RSpice can read: {error}", path.display())
             })?;
             if retained
                 .insert(path.clone(), Arc::<[u8]>::from(bytes))
                 .is_some()
             {
                 return Err(format!(
-                    "authenticated library closure repeats source '{}'",
+                    "the model file lists '{}' twice among the files it reads",
                     path.display()
                 ));
             }
@@ -573,7 +570,7 @@ impl LibParser {
         }
         let root_bytes = retained.get(&root).cloned().ok_or_else(|| {
             format!(
-                "authenticated library closure does not contain root '{}'",
+                "the files read do not include the model file itself, '{}'",
                 root.display()
             )
         })?;

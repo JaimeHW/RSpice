@@ -70,7 +70,7 @@ fn model_source_warnings(libraries: &[ProjectModelLibrary]) -> Vec<String> {
                 .any(|source| is_foreign_platform_absolute_path(&source.path))
         {
             warnings.push(format!(
-                "Model library '{}' retains a foreign-platform source binding rooted at '{}'; it is unavailable on this host and simulations that require it remain blocked until it is re-imported or repaired",
+                "Model file '{}' is read from '{}', a path of another operating system. Locate the file on this computer before a run that reads it.",
                 library.name,
                 path.display()
             ));
@@ -78,7 +78,7 @@ fn model_source_warnings(libraries: &[ProjectModelLibrary]) -> Vec<String> {
         }
         if library.source_closure.len() > 1 && library.source_edges.is_empty() {
             warnings.push(format!(
-                "Model library '{}' was saved in an older format that does not record how its files include each other; refresh or re-import '{}' before simulation",
+                "Model file '{}' was saved without saying which of its files includes which. Reload '{}' before a run that reads it.",
                 library.name,
                 path.display()
             ));
@@ -89,7 +89,7 @@ fn model_source_warnings(libraries: &[ProjectModelLibrary]) -> Vec<String> {
                 first_unreachable_source(path, &library.source_closure, &library.source_edges)
         {
             warnings.push(format!(
-                "Model library '{}' has source '{}' that is not included from its root file; simulations remain blocked until the library is refreshed or re-imported",
+                "Model file '{}' was saved with '{}', which none of its files includes. Reload the file before a run that reads it.",
                 library.name,
                 unreachable.display()
             ));
@@ -98,7 +98,7 @@ fn model_source_warnings(libraries: &[ProjectModelLibrary]) -> Vec<String> {
         for source in &library.source_closure {
             if !source.path.is_file() {
                 warnings.push(format!(
-                    "Model library '{}' was restored with its saved source files, but dependency '{}' is unavailable; simulations that require it remain blocked",
+                    "Model file '{}' reads '{}', which was not found. Locate the file before a run that reads it.",
                     library.name,
                     source.path.display()
                 ));
@@ -116,7 +116,7 @@ fn model_source_warnings(libraries: &[ProjectModelLibrary]) -> Vec<String> {
                 }
                 Err(error) => {
                     warnings.push(format!(
-                        "Model library '{}' was restored with its persisted catalog, but dependency '{}' could not be verified ({error}); simulation remains blocked",
+                        "Model file '{}' reads '{}', which cannot be read ({error}). Locate the file before a run that reads it.",
                         library.name,
                         source.path.display()
                     ));
@@ -136,7 +136,7 @@ fn model_source_warnings(libraries: &[ProjectModelLibrary]) -> Vec<String> {
         .filter_map(|library| {
             library.root_path.as_ref().map(|path| {
                 format!(
-                    "Model library '{}' keeps its persisted source closure rooted at '{}', but browser builds cannot verify desktop file paths; simulations that require it remain blocked until the source is re-imported through an available browser workflow",
+                    "Model file '{}' is linked to '{}', which a browser cannot read. Add the file again here before a run that reads it.",
                     library.name,
                     path.display()
                 )

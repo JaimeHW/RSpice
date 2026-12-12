@@ -7,7 +7,7 @@ pub(super) fn validate_imported_graphic(
 ) -> Result<(), SymbolDefinitionError> {
     if imported.source.len() > MAX_IMPORTED_GRAPHIC_BYTES {
         return Err(SymbolDefinitionError::Import(
-            "retained graphic source exceeds the supported limit".to_owned(),
+            "the symbol's imported drawing is too large".to_owned(),
         ));
     }
     let ImportedGraphicFormat::LtspiceAsy = imported.format;
@@ -18,7 +18,7 @@ pub(super) fn validate_imported_graphic(
         || observed.shapes.len() != imported.primitive_count
     {
         return Err(SymbolDefinitionError::Import(
-            "retained typed graphic does not match its source".to_owned(),
+            "the symbol's drawing does not match the file it was imported from".to_owned(),
         ));
     }
     Ok(())

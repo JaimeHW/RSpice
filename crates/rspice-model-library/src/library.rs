@@ -25,7 +25,7 @@ use rspice_vocabulary::product::{ContentDigest, ModelSourceId, ObjectRevision};
 /// It lives beside the authority it labels rather than beside either writer,
 /// so both writers and the reader can name it without any of them reaching
 /// across a layer for it.
-pub const SEALED_MODEL_SOURCE_MARKER: &str = "* RSpice sealed model source: ";
+pub const SEALED_MODEL_SOURCE_MARKER: &str = "* RSpice model source: ";
 
 /// The names a file's typical section goes by, the one preferred first: the
 /// section adding a file chooses for every test.
@@ -328,20 +328,20 @@ impl ModelLibrary {
         } = self.source_authority
         else {
             return Err(format!(
-                "Model library '{}' is not project-owned",
+                "Model file '{}' is not kept in the project",
                 self.name
             ));
         };
         let root = self.root_path.as_ref().ok_or_else(|| {
             format!(
-                "Project-owned model library '{}' has no retained root identity",
+                "The project's model file '{}' does not say which file it was read from; add it again",
                 self.name
             )
         })?;
         if self.source_closure.is_empty() || self.source_closure.len() != self.source_contents.len()
         {
             return Err(format!(
-                "Project-owned model library '{}' has an incomplete retained source closure",
+                "The project does not keep every file its model file '{}' reads; add the file again",
                 self.name
             ));
         }
@@ -349,7 +349,7 @@ impl ModelLibrary {
         for pin in &self.source_closure {
             if pins.insert(pin.path.clone(), pin.digest).is_some() {
                 return Err(format!(
-                    "Project-owned model library '{}' repeats retained source '{}'",
+                    "The project's model file '{}' lists '{}' twice; add the file again",
                     self.name,
                     pin.path.display()
                 ));
@@ -362,7 +362,7 @@ impl ModelLibrary {
                 .is_some()
             {
                 return Err(format!(
-                    "Project-owned model library '{}' repeats retained bytes for '{}'",
+                    "The project's model file '{}' keeps the text of '{}' twice; add the file again",
                     self.name,
                     content.path.display()
                 ));
@@ -370,7 +370,7 @@ impl ModelLibrary {
         }
         if pins.keys().ne(contents.keys()) {
             return Err(format!(
-                "Project-owned model library '{}' retained pins and bytes do not describe the same closure",
+                "The files the project's model file '{}' reads and the text kept of them are not the same files; add the file again",
                 self.name
             ));
         }
@@ -381,14 +381,14 @@ impl ModelLibrary {
             let actual = ContentDigest::from_bytes(Sha256::digest(bytes).into());
             if actual != *expected {
                 return Err(format!(
-                    "Project-owned model source '{}' fails its retained content digest",
+                    "The text the project keeps of '{}' is damaged; add the file again",
                     path.display()
                 ));
             }
         }
         if pins.get(root) != Some(&root_digest) {
             return Err(format!(
-                "Project-owned model library '{}' root digest is inconsistent with its revision authority",
+                "The text the project keeps of the model file '{}' is not its latest version; add the file again",
                 self.name
             ));
         }
@@ -399,7 +399,7 @@ impl ModelLibrary {
             || first_unreachable_source(root, &self.source_closure, &self.source_edges).is_some()
         {
             return Err(format!(
-                "Project-owned model library '{}' has an invalid retained include graph",
+                "The project's model file '{}' does not say which of its files includes which; add the file again",
                 self.name
             ));
         }
@@ -419,7 +419,7 @@ impl ModelLibrary {
     pub fn provenance_label(&self) -> String {
         let origin = match self.source_authority {
             ModelSourceAuthority::ProjectOwned { .. } => "authored in this project",
-            ModelSourceAuthority::RetainedImport { .. } => "retained into this project",
+            ModelSourceAuthority::RetainedImport { .. } => "copied into this project",
             ModelSourceAuthority::External => {
                 return self
                     .root_path
@@ -702,14 +702,14 @@ mod tests {
     #[test]
     fn the_sealed_comments_name_the_model_sources_the_engine_was_given() {
         let deck = format!(
-            "run deck\n{SEALED_MODEL_SOURCE_MARKER}retained into this project · opamps\n.model X D\n\
+            "run deck\n{SEALED_MODEL_SOURCE_MARKER}copied into this project · opamps\n.model X D\n\
              * an ordinary comment\n  {SEALED_MODEL_SOURCE_MARKER}built into RSpice · functional \n\
              .end\n"
         );
         assert_eq!(
             sealed_model_sources(&deck),
             vec![
-                "retained into this project · opamps".to_owned(),
+                "copied into this project · opamps".to_owned(),
                 "built into RSpice · functional".to_owned(),
             ]
         );
@@ -804,7 +804,7 @@ mod tests {
             library
                 .validate_project_owned_retained_closure()
                 .expect_err("only project-owned sources can be edited")
-                .contains("not project-owned")
+                .contains("is not kept in the project")
         );
         let source_id = ModelSourceId::new();
         let root = project_owned_source_path(source_id);
@@ -834,7 +834,7 @@ mod tests {
             tampered
                 .validate_project_owned_retained_closure()
                 .expect_err("retained bytes must match their pin")
-                .contains("fails its retained content digest")
+                .contains("is damaged")
         );
 
         let child = root.with_file_name("child.model");
@@ -850,7 +850,7 @@ mod tests {
             library
                 .validate_project_owned_retained_closure()
                 .expect_err("authenticated but disconnected members must fail")
-                .contains("invalid retained include graph")
+                .contains("which of its files includes which")
         );
         library.source_edges.push(ModelSourceEdge {
             owner: root,
@@ -922,7 +922,7 @@ mod tests {
         ));
         assert_eq!(
             library.provenance_label(),
-            "retained into this project · proving"
+            "copied into this project · proving"
         );
     }
 }

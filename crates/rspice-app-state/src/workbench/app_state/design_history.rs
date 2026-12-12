@@ -228,28 +228,30 @@ pub(crate) fn publish_model_definition_candidate(
     description: impl Into<String>,
 ) -> Result<ObjectRevision, String> {
     if !state.project_open.is_open() {
-        return Err("Model definitions require an open project.".to_owned());
+        return Err("Open a project before changing a model.".to_owned());
     }
     if state.safe_mode.project_read_only() {
-        return Err("Model definitions cannot change while the project is read-only.".to_owned());
+        return Err("The project is open read-only, so its models cannot change.".to_owned());
     }
     let observed = state
         .model_library_manager
         .get_library(&commit.library_name);
     if !model_library_semantics_match(observed, commit.before.as_ref()) {
         return Err(format!(
-            "Model library '{}' changed before the candidate could be published.",
+            "'{}' changed while the model was being saved. Save it again.",
             commit.library_name
         ));
     }
     let candidate_library = candidate.get_library(&commit.library_name).ok_or_else(|| {
         format!(
-            "Candidate model library '{}' is unavailable.",
+            "The change to '{}' is incomplete, so it was not saved.",
             commit.library_name
         )
     })?;
     if !model_library_semantics_match(Some(candidate_library), Some(&commit.after)) {
-        return Err("Candidate model manager does not contain the validated commit.".to_owned());
+        return Err(
+            "The change does not match the model that was checked, so it was not saved.".to_owned(),
+        );
     }
     let before_set = state.model_library_manager.library_snapshot();
     let after_set = candidate.library_snapshot();
@@ -265,7 +267,7 @@ pub(crate) fn publish_model_definition_candidate(
         .collect::<Vec<_>>();
     if !model_library_snapshots_match(&unrelated_before, &unrelated_after) {
         return Err(format!(
-            "Candidate model manager changes libraries outside '{}'",
+            "The change reaches model files besides '{}', so it was not saved.",
             commit.library_name
         ));
     }
@@ -273,10 +275,13 @@ pub(crate) fn publish_model_definition_candidate(
         commit.after.source_authority,
         ModelSourceAuthority::ProjectOwned { .. }
     ) {
-        return Err("Only project-owned model definitions can be published.".to_owned());
+        return Err(
+            "Only a model the project owns can be saved. Edit a copy in the project instead."
+                .to_owned(),
+        );
     }
     if model_library_semantics_match(commit.before.as_ref(), Some(&commit.after)) {
-        return Err("The model definition has no changes to publish.".to_owned());
+        return Err("The model has no changes to save.".to_owned());
     }
 
     let expected_revision = state
@@ -321,10 +326,10 @@ pub fn publish_model_library_candidate(
     description: impl Into<String>,
 ) -> Result<ObjectRevision, String> {
     if !state.project_open.is_open() {
-        return Err("Model libraries require an open project.".to_owned());
+        return Err("Open a project before changing its model files.".to_owned());
     }
     if state.safe_mode.project_read_only() {
-        return Err("Model libraries cannot change while the project is read-only.".to_owned());
+        return Err("The project is open read-only, so its model files cannot change.".to_owned());
     }
     let before = state
         .model_library_manager
@@ -332,7 +337,7 @@ pub fn publish_model_library_candidate(
         .cloned();
     let after = candidate.get_library(library_name).cloned();
     if model_library_semantics_match(before.as_ref(), after.as_ref()) {
-        return Err("The model-library transaction has no changes to publish.".to_owned());
+        return Err("The model file is as it was, so nothing changed.".to_owned());
     }
     let before_set = state.model_library_manager.library_snapshot();
     let after_set = candidate.library_snapshot();
@@ -348,7 +353,7 @@ pub fn publish_model_library_candidate(
         .collect::<Vec<_>>();
     if !model_library_snapshots_match(&unrelated_before, &unrelated_after) {
         return Err(format!(
-            "Candidate model manager changes libraries outside '{library_name}'"
+            "The change reaches model files besides '{library_name}', so nothing changed."
         ));
     }
     let committed_revision = state
@@ -381,10 +386,10 @@ pub fn publish_model_library_set_candidate(
     description: impl Into<String>,
 ) -> Result<Option<ObjectRevision>, String> {
     if !state.project_open.is_open() {
-        return Err("Model libraries require an open project.".to_owned());
+        return Err("Open a project before changing its model files.".to_owned());
     }
     if state.safe_mode.project_read_only() {
-        return Err("Model libraries cannot change while the project is read-only.".to_owned());
+        return Err("The project is open read-only, so its model files cannot change.".to_owned());
     }
     let before = state.model_library_manager.library_snapshot();
     let after = candidate.library_snapshot();
@@ -436,22 +441,26 @@ pub fn publish_symbol_definition_candidate(
     if source_library.read_only {
         return Err(format!("Library '{library_name}' is read-only."));
     }
-    let candidate_library = candidate
-        .get_library(library_name)
-        .ok_or_else(|| format!("Candidate library '{library_name}' is unavailable."))?;
+    let candidate_library = candidate.get_library(library_name).ok_or_else(|| {
+        format!(
+            "The change to the library '{library_name}' is incomplete, so the symbol was not saved."
+        )
+    })?;
     if candidate_library.read_only {
-        return Err(format!("Candidate library '{library_name}' is read-only."));
+        return Err(format!(
+            "The library '{library_name}' became read-only, so the symbol was not saved."
+        ));
     }
 
     let before = source_library.get_cell(cell_name).cloned();
     let after = candidate_library.get_cell(cell_name).cloned();
     if after.is_none() {
         return Err(format!(
-            "Candidate symbol cell '{library_name}/{cell_name}' is unavailable."
+            "The cell '{library_name}/{cell_name}' is missing from the change, so the symbol was not saved."
         ));
     }
     if cell_semantics_match(before.as_ref(), after.as_ref()) {
-        return Err("The symbol definition has no changes to publish.".to_owned());
+        return Err("The symbol has no changes to save.".to_owned());
     }
 
     // `next_revision` proves the only fallible mutation before either live
@@ -1520,12 +1529,12 @@ impl ModelLibrariesRecord {
     fn validate_mutation(&self, state: &Model, operation: &str) -> Result<(), String> {
         if !state.project_open.is_open() {
             return Err(format!(
-                "Model libraries cannot be {operation} without an open project."
+                "The change to the model files cannot be {operation} without an open project."
             ));
         }
         if state.safe_mode.project_read_only() {
             return Err(format!(
-                "Model libraries cannot be {operation} while the project is read-only."
+                "The change to the model files cannot be {operation} while the project is read-only."
             ));
         }
         Ok(())
@@ -1534,8 +1543,7 @@ impl ModelLibrariesRecord {
     fn apply_before(&mut self, state: &mut Model) -> Result<(), String> {
         if !self.after_design_matches(state) {
             return Err(
-                "Model libraries cannot be undone because their sources or project revision changed."
-                    .to_owned(),
+                "The model files changed since, so the change to them cannot be undone.".to_owned(),
             );
         }
         self.validate_mutation(state, "undone")?;
@@ -1546,8 +1554,7 @@ impl ModelLibrariesRecord {
     fn apply_after(&mut self, state: &mut Model) -> Result<(), String> {
         if !self.before_design_matches(state) {
             return Err(
-                "Model libraries cannot be redone because their sources or project revision changed."
-                    .to_owned(),
+                "The model files changed since, so the change to them cannot be redone.".to_owned(),
             );
         }
         self.validate_mutation(state, "redone")?;
@@ -1576,12 +1583,12 @@ impl ModelDefinitionRecord {
     fn validate_mutation(&self, state: &Model, operation: &str) -> Result<(), String> {
         if !state.project_open.is_open() {
             return Err(format!(
-                "Model definition cannot be {operation} without an open project."
+                "The model's edit cannot be {operation} without an open project."
             ));
         }
         if state.safe_mode.project_read_only() {
             return Err(format!(
-                "Model definition cannot be {operation} while the project is read-only."
+                "The model's edit cannot be {operation} while the project is read-only."
             ));
         }
         Ok(())
@@ -1595,7 +1602,7 @@ impl ModelDefinitionRecord {
     ) -> Result<(), String> {
         if !self.after_design_matches(state) {
             return Err(format!(
-                "Model '{}' cannot be undone because its source or project revision changed.",
+                "The model '{}' changed since, so its edit cannot be undone.",
                 self.model
             ));
         }
@@ -1618,7 +1625,7 @@ impl ModelDefinitionRecord {
     ) -> Result<(), String> {
         if !self.before_design_matches(state) {
             return Err(format!(
-                "Model '{}' cannot be redone because its source or project revision changed.",
+                "The model '{}' changed since, so its edit cannot be redone.",
                 self.model
             ));
         }
@@ -1729,7 +1736,9 @@ fn replace_model_library(
                 .remove_library(library_name)
                 .is_none()
             {
-                return Err(format!("Model library '{library_name}' no longer exists."));
+                return Err(format!(
+                    "The project no longer has the model file '{library_name}'."
+                ));
             }
             if state.model_library_manager.selected_library.as_deref() == Some(library_name) {
                 state.model_library_manager.selected_library = None;

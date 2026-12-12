@@ -436,7 +436,7 @@ fn captured_source_bundle(
         if let Some(source) = sources.get(path) {
             if source != dependency.source() {
                 return Err(source_error(format!(
-                    "Source {} changed while capturing the dependency closure",
+                    "The file {} changed while it was read",
                     path.display()
                 )));
             }

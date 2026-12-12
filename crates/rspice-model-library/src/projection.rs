@@ -273,7 +273,7 @@ impl ModelLibrary {
             && !has_authenticated_veriloga_sources(result)?
         {
             return Err(format!(
-                "Model library '{}' contains no supported device models, parameters, addressable subcircuits or authenticated Verilog-A/AMS sources",
+                "'{}' holds no model, parameter, subcircuit or Verilog-A module RSpice can use",
                 diagnostic_name
             ));
         }

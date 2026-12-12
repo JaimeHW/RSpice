@@ -483,7 +483,7 @@ fn either_desktop_binding_syntax_keeps_an_absolute_source_identity() {
             "{} is an absolute source identity: {diagnostic}",
             source_path.display()
         );
-        if diagnostic.contains("foreign-platform source identity") {
+        if diagnostic.contains("a path of another operating system") {
             foreign_diagnostics += 1;
         } else {
             assert!(

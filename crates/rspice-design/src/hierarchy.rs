@@ -2054,7 +2054,7 @@ impl<'a, D: HierarchyDocuments, F: HierarchySourceFiles> HierarchyResolver<'a, D
             || rspice_model_library::is_foreign_platform_absolute_path(authoritative_path)
         {
             return Err(format!(
-                "source-backed binding {}/{}/{} retains a foreign-platform source identity '{}' that is unavailable on this host; re-import or repair the binding",
+                "{}/{}/{} reads '{}', a path of another operating system; locate the file on this computer",
                 binding.library,
                 binding.cell,
                 binding.view,

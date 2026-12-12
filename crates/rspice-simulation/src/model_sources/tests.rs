@@ -135,10 +135,7 @@ fn project_model_tamper_fails_before_any_external_read() {
         )
     })
     .expect_err("tampered retained bytes must fail");
-    assert!(
-        error.contains("do not match the accepted digest"),
-        "{error}"
-    );
+    assert!(error.contains("is damaged"), "{error}");
 }
 
 /// A foundry file whose sections are `typical`, `ff` and `ss`: none is named

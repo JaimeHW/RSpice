@@ -307,7 +307,7 @@ impl ProcessCorner {
             }
         }
         if !bindings.is_empty() && self.file_path.is_none() {
-            errors.push("section bindings require an authenticated source file".to_owned());
+            errors.push("the sections name no file to read them from".to_owned());
         }
 
         if errors.is_empty() {

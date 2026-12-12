@@ -56,7 +56,7 @@ fn read_external_model_source(path: &Path) -> Result<Vec<u8>, String> {
 #[cfg(target_arch = "wasm32")]
 fn read_external_model_source(path: &Path) -> Result<Vec<u8>, String> {
     Err(format!(
-        "browser execution cannot authenticate external model path '{}'",
+        "a browser cannot read '{}' from your computer; add the model file to the project",
         path.display()
     ))
 }

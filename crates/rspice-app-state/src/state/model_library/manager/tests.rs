@@ -148,10 +148,7 @@ fn ambiguous_browser_bundle_requires_an_explicit_root() {
             None,
         )
         .expect_err("independent roots cannot be silently joined");
-    assert!(
-        error.contains("select the entry file explicitly"),
-        "{error}"
-    );
+    assert!(error.contains("could be the one to start from"), "{error}");
     assert_eq!(manager.library_count(), 0);
 }
 
@@ -222,10 +219,7 @@ fn browser_bundle_rejects_dependencies_that_escape_the_selected_tree() {
             None,
         )
         .expect_err("a nested dependency cannot traverse above the selected source root");
-    assert!(
-        error.contains("escapes the selected source tree"),
-        "{error}"
-    );
+    assert!(error.contains("is outside the folder chosen"), "{error}");
     assert_eq!(manager.library_count(), 0);
 }
 
@@ -248,7 +242,7 @@ fn browser_bundle_rejects_case_colliding_nested_member_identities() {
             None,
         )
         .expect_err("portable bundle identities cannot collide by case");
-    assert!(error.contains("ignoring case"), "{error}");
+    assert!(error.contains("apart from capital letters"), "{error}");
     assert_eq!(manager.library_count(), 0);
 }
 
@@ -396,10 +390,7 @@ fn browser_bundle_rejects_missing_dependencies_without_partial_publication() {
             None,
         )
         .expect_err("an incomplete browser closure must fail closed");
-    assert!(
-        error.contains("missing from the selected browser bundle"),
-        "{error}"
-    );
+    assert!(error.contains("is not among the files chosen"), "{error}");
     assert_eq!(manager.library_count(), 0);
 }
 
@@ -583,10 +574,7 @@ fn authenticated_root_rejects_missing_or_tampered_retained_sources() {
     let tamper = manager
         .seal_execution_sources()
         .expect_err("retained byte tamper must fail closed");
-    assert!(
-        tamper.contains("do not match the accepted digest"),
-        "{tamper}"
-    );
+    assert!(tamper.contains("is damaged"), "{tamper}");
 
     let mut manager = ModelLibraryManager::new();
     manager
@@ -600,7 +588,7 @@ fn authenticated_root_rejects_missing_or_tampered_retained_sources() {
         )
         .expect_err("unretained dependency must fail closed");
     assert!(
-        missing.contains("not present in the authenticated"),
+        missing.contains("is not among this run's model files"),
         "{missing}"
     );
 
@@ -626,7 +614,7 @@ fn loaded_sections_resolve_to_exact_reference_and_corner_bindings() {
         .expect("TT and FF bindings exist");
 
     assert_eq!(reference.len(), 1);
-    assert!(reference[0].contains("RSpice sealed model source"));
+    assert!(reference[0].contains("RSpice model source"));
     assert!(reference[0].contains("KP=1e-3"));
     assert!(reference[0].lines().all(|line| {
         rspice_core::netlist::parse_lib_directive(line).is_none()
@@ -1163,7 +1151,7 @@ fn sealed_snapshot_survives_mutation_and_deletion_without_reopening_sources() {
         .reference_model_cards()
         .expect_err("a new run snapshot must reject the changed/deleted closure");
     assert!(
-        fresh_error.contains("changed") || fresh_error.contains("unavailable"),
+        fresh_error.contains("changed") || fresh_error.contains("cannot be read"),
         "{fresh_error}"
     );
 
@@ -1190,10 +1178,7 @@ fn existing_dependency_without_authenticated_edge_is_rejected() {
     let error = manager
         .reference_model_cards()
         .expect_err("filesystem presence must not substitute for a missing edge");
-    assert!(
-        error.contains("no authenticated resolution edge"),
-        "{error}"
-    );
+    assert!(error.contains("which of its files includes it"), "{error}");
     assert!(dependency.is_file(), "dependency remains tempting on disk");
 
     fs::remove_dir_all(directory).expect("remove edge fixture directory");
@@ -1223,7 +1208,7 @@ fn disconnected_pinned_member_is_rejected_before_any_filesystem_probe() {
     let error = manager
         .seal_execution_sources()
         .expect_err("a disconnected authenticated subgraph must fail closed");
-    assert!(error.contains("not reachable from root"), "{error}");
+    assert!(error.contains("nor any file it reads includes"), "{error}");
     assert!(
         !error.contains("unavailable"),
         "reachability must be checked before filesystem availability: {error}"
@@ -1418,7 +1403,7 @@ fn editable_project_copy_rejects_owned_sources_and_name_collisions_atomically() 
     let owned_error = manager
         .create_editable_project_copy("owned source", "owned_nch", "owned copy")
         .expect_err("owned sources are already editable");
-    assert!(owned_error.contains("already project-owned"));
+    assert!(owned_error.contains("already owns the model"));
     assert!(manager.get_library("owned copy").is_none());
 
     let mut built_in = ModelLibrary::new("built-in source");
@@ -1427,7 +1412,7 @@ fn editable_project_copy_rejects_owned_sources_and_name_collisions_atomically() 
     let collision = manager
         .create_editable_project_copy("built-in source", "copy_nch", "owned source")
         .expect_err("target collision fails before mutation");
-    assert!(collision.contains("conflicts with existing library"));
+    assert!(collision.contains("already has a model file named"));
     assert_eq!(
         manager.get_library("owned source"),
         Some(&before),
@@ -1576,7 +1561,7 @@ fn browser_selected_sources_remain_generic_project_imports() {
             None,
         )
         .expect_err("an existing import cannot be overwritten implicitly");
-    assert!(collision.contains("already exists"));
+    assert!(collision.contains("already has a model file named"));
     assert!(
         manager.get_library(&library).is_some(),
         "a rejected import must leave the prior generic snapshot intact"

@@ -821,7 +821,7 @@ fn unavailable_or_changed_model_source_is_retained_warned_and_run_blocked() {
     let (_, retained, warnings) = crate::io::restore_execution_context(context.clone())
         .expect("missing source is retained for repair");
     assert_eq!(warnings.len(), 1);
-    assert!(warnings[0].contains("is unavailable"));
+    assert!(warnings[0].contains("was not found"));
     assert_eq!(
         retained
             .get_library("foundry")
@@ -834,7 +834,7 @@ fn unavailable_or_changed_model_source_is_retained_warned_and_run_blocked() {
         .seal_execution_sources()
         .and_then(|sealed| sealed.reference_model_cards())
         .expect_err("missing source must block binding");
-    assert!(unavailable.contains("is unavailable"));
+    assert!(unavailable.contains("cannot be read"));
 
     std::fs::write(
             &path,
@@ -903,13 +903,17 @@ fn foreign_platform_source_binding_is_retained_without_filesystem_probe() {
     let (_, manager, warnings) = crate::io::restore_execution_context(context)
         .expect("foreign binding remains retained for repair");
     assert_eq!(warnings.len(), 1);
-    assert!(warnings[0].contains("foreign-platform"), "{:?}", warnings);
+    assert!(
+        warnings[0].contains("another operating system"),
+        "{:?}",
+        warnings
+    );
 
     let blocked = manager
         .seal_execution_sources()
         .expect_err("execution must fail before probing a foreign path");
     assert!(
-        blocked.contains("foreign-platform") || blocked.contains("non-canonical"),
+        blocked.contains("another operating system") || blocked.contains("not a full path"),
         "{blocked}"
     );
 }

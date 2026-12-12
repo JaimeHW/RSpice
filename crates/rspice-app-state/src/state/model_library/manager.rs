@@ -130,7 +130,7 @@ impl ModelLibraryManager {
     pub fn select_library(&mut self, name: &str) -> Result<(), String> {
         if !self.catalog.contains_library(name) {
             return Err(format!(
-                "Model library '{name}' is not loaded in this project, so the selection was not \
+                "The project has no model file '{name}', so the selection was not \
                  changed."
             ));
         }
@@ -296,37 +296,51 @@ impl ModelLibraryManager {
     /// Keep the linked library `name` in the project: the bytes of every
     /// file it read, under their paths from the folder that holds them all.
     /// A run reads the copy wherever the files go later. The library keeps
-    /// its name; on an error it is left linked.
+    /// its name and its place in the order; on an error it is left linked.
     pub fn copy_library_into_project(&mut self, name: &str) -> Result<(), String> {
         let library = self
             .get_library(name)
             .cloned()
-            .ok_or_else(|| format!("There is no model library '{name}'."))?;
+            .ok_or_else(|| format!("The project has no model file '{name}'."))?;
         if library.source_authority != super::ModelSourceAuthority::External {
             return Err(format!(
-                "Model library '{name}' is already kept in the project."
+                "The model file '{name}' is already copied into the project."
             ));
         }
-        let root = library
-            .root_path
-            .clone()
-            .ok_or_else(|| format!("Model library '{name}' names no file."))?;
+        let root = library.root_path.clone().ok_or_else(|| {
+            format!("The model file '{name}' does not say where it is read from.")
+        })?;
         let (root_member, files) = copied_members(&root, &library.source_contents)?;
+        let place = self
+            .catalog
+            .library_order()
+            .iter()
+            .position(|listed| listed == name);
         self.catalog.remove_library(name);
-        match self.load_library_bundle_from_root(&root_member, &root_member, files, None) {
+        let result = match self.load_library_bundle_from_root(
+            &root_member,
+            &root_member,
+            files,
+            None,
+        ) {
             Ok(copied) if copied == name => Ok(()),
             Ok(copied) => {
                 self.catalog.remove_library(&copied);
                 self.catalog.add_library(library);
                 Err(format!(
-                    "Model library '{name}' would be kept as '{copied}', so it was left linked."
+                    "The copy of the model file '{name}' would be named '{copied}', so it was left linked."
                 ))
             }
             Err(error) => {
                 self.catalog.add_library(library);
                 Err(error)
             }
+        };
+        // A run looks a name up in the same order as before.
+        if let Some(place) = place {
+            self.catalog.move_library(name, place)?;
         }
+        result
     }
 
     fn import_read_model_file(
@@ -392,7 +406,7 @@ impl ModelLibraryManager {
         let (lib_name, library) = source_bundle::build(display_name, root_member, files, section)?;
         if self.catalog.contains_library(&lib_name) {
             return Err(format!(
-                "Model library '{lib_name}' already exists; remove it before importing replacement bytes"
+                "The project already has a model file named '{lib_name}'; remove it before adding another"
             ));
         }
         self.catalog.add_library(library);
@@ -473,12 +487,8 @@ fn read_model_file_closure(
     path: &std::path::Path,
     cancel: &std::sync::Arc<std::sync::atomic::AtomicBool>,
 ) -> Result<(std::path::PathBuf, rspice_core::library::LibParseResult), String> {
-    let path = std::fs::canonicalize(path).map_err(|error| {
-        format!(
-            "Failed to resolve model library '{}': {error}",
-            path.display()
-        )
-    })?;
+    let path = std::fs::canonicalize(path)
+        .map_err(|error| format!("The model file '{}' was not found: {error}", path.display()))?;
     let base_dir = path.parent().unwrap_or(std::path::Path::new("."));
     let result = rspice_core::library::LibParser::new(base_dir)
         .parse_file_with_abort(&path, cancel)
@@ -487,7 +497,7 @@ fn read_model_file_closure(
                 "The reading was cancelled.".to_owned()
             } else {
                 format!(
-                    "Failed to parse model library '{}': {error}",
+                    "The model file '{}' could not be read: {error}",
                     path.display()
                 )
             }

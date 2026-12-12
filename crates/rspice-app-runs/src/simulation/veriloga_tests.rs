@@ -69,7 +69,7 @@ mod tests {
             standalone_connection_authority_with_directive(".va \"rules.vams\" ui_driver\n")
                 .expect_err("one alias bound to two sources is refused");
         assert!(
-            error.contains("'ui_driver' is bound to both")
+            error.contains("'ui_driver' stands for both")
                 && error.contains("driver.vams")
                 && error.contains("rules.vams"),
             "{error}"

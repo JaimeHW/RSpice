@@ -42,7 +42,7 @@ fn a_file_of_parameters_alone_is_a_library() {
     let refused = catalog
         .import_external_library(notes, parsed, None, limits, |_| panic!("no HDL root"))
         .expect_err("a file that defines nothing is refused");
-    assert!(refused.contains("contains no supported"), "{refused}");
+    assert!(refused.contains("holds no model"), "{refused}");
 }
 
 #[test]
@@ -86,7 +86,7 @@ fn external_refresh_keeps_the_catalog_on_projection_limits_or_name_failure() {
         catalog
             .import_external_library(other, other_parse, None, limits, |_| panic!("no HDL root"))
             .unwrap_err()
-            .contains("already owned by a different model source")
+            .contains("already has a model file named")
     );
     assert_eq!(serde_json::to_value(&catalog).unwrap(), before);
 }
@@ -132,7 +132,7 @@ fn hdl_capture_rejection_does_not_publish_a_partial_import() {
             })
         })
         .unwrap_err();
-    assert!(error.contains("changed while its closure was captured"));
+    assert!(error.contains("changed while it was read"));
     assert_eq!(serde_json::to_value(&catalog).unwrap(), before);
 }
 

@@ -515,9 +515,9 @@ pub fn seed_veriloga_view(
                 reference.cell, reference.library
             )
         })?;
-    sources
-        .insert_bundle(bundle)
-        .map_err(|error| format!("The Verilog-A source could not be retained: {error}"))?;
+    sources.insert_bundle(bundle).map_err(|error| {
+        format!("The Verilog-A source could not be kept in the project: {error}")
+    })?;
     apply_receipt_interface(
         libraries,
         &model.workspace.content.schematic_buffers,

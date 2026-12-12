@@ -40,7 +40,7 @@ impl ModelCatalog {
             .unwrap_or("unnamed")
             .to_string();
 
-        refuse_unimportable_parse(&result, &format!("Model library '{}'", path.display()))?;
+        refuse_unimportable_parse(&result, &format!("'{}'", path.display()))?;
         extend_hdl_closure(&mut result, &mut capture_hdl)?;
         result
             .resolved_sources
@@ -53,7 +53,9 @@ impl ModelCatalog {
             .try_fold(0usize, |total, source| {
                 total.checked_add(source.bytes.len())
             })
-            .ok_or_else(|| "Model source closure size overflowed".to_owned())?;
+            .ok_or_else(|| {
+                "The model file and the files it includes are too large to add".to_owned()
+            })?;
         if total_bytes > limits.max_total_bytes {
             return Err(format!(
                 "The model file and the files it includes come to {total_bytes} bytes, over the project limit of {} bytes",
@@ -82,7 +84,7 @@ impl ModelCatalog {
             let source = rspice_core_netlist::netlist::decode_source_bytes(&content.bytes)
                 .map_err(|error| {
                     format!(
-                        "Model source '{}' cannot be decoded for dialect validation: {error}",
+                        "The model file '{}' is not text RSpice can read: {error}",
                         content.path.display()
                     )
                 })?;
@@ -90,7 +92,7 @@ impl ModelCatalog {
         }
         if source_closure.is_empty() {
             return Err(format!(
-                "Model library '{}' produced an empty source dependency closure",
+                "Nothing could be read from the model file '{}'",
                 path.display()
             ));
         }
@@ -107,7 +109,7 @@ impl ModelCatalog {
         source_edges.dedup();
         if let Some(unreachable) = first_unreachable_source(path, &source_closure, &source_edges) {
             return Err(format!(
-                "Model library '{}' captured dependency '{}' that is not reachable from its root by authenticated resolution edges",
+                "The model file '{}' was read with '{}', which none of its files includes",
                 path.display(),
                 unreachable.display()
             ));
@@ -117,7 +119,7 @@ impl ModelCatalog {
             && existing.root_path.as_deref() != Some(path)
         {
             return Err(format!(
-                "Cannot load '{}': library name '{}' is already owned by a different model source",
+                "Cannot add '{}': the project already has a model file named '{}', read from another place",
                 path.display(),
                 lib_name
             ));
@@ -152,7 +154,7 @@ impl ModelCatalog {
             .map(|_| ())
             .map_err(|error| {
                 format!(
-                    "{}:{} cannot be imported as an executable model library: {}",
+                    "{}:{} cannot be read as a model file: {}",
                     path.display(),
                     error.line,
                     error.message
@@ -176,7 +178,7 @@ pub(crate) fn refuse_unimportable_parse(
         .collect::<Vec<_>>();
     if !file_errors.is_empty() {
         return Err(format!(
-            "{subject} contains parse or dependency errors: {}",
+            "{subject} cannot be read: {}",
             file_errors.join("; ")
         ));
     }
@@ -208,7 +210,7 @@ fn extend_hdl_closure(
         )
         .map_err(|error| {
             format!(
-                "{}:{} cannot authenticate AHDL dependencies: {}",
+                "{}:{} names Verilog-A files that cannot be found: {}",
                 resolved.path.display(),
                 error.line,
                 error.message
@@ -224,7 +226,7 @@ fn extend_hdl_closure(
             )
             .map_err(|error| {
                 format!(
-                    "{} has an invalid Verilog-A dependency: {error}",
+                    "{} names a Verilog-A file that cannot be read: {error}",
                     resolved.path.display()
                 )
             })?;
@@ -241,7 +243,7 @@ fn extend_hdl_closure(
                 .collect::<Vec<_>>();
             let [dependency] = matches.as_slice() else {
                 return Err(format!(
-                    "{} Verilog-A dependency '{}' has {} resolution edges",
+                    "{} includes the Verilog-A file '{}', which was found in {} places instead of one",
                     resolved.path.display(),
                     requested,
                     matches.len()
@@ -266,7 +268,7 @@ fn extend_hdl_closure(
             {
                 if existing.content.as_ref() != source.as_str() {
                     return Err(format!(
-                        "Verilog-A dependency '{}' changed while its closure was captured",
+                        "The Verilog-A file '{}' changed while it was read; add the model file again",
                         path.display()
                     ));
                 }
@@ -288,7 +290,7 @@ fn extend_hdl_closure(
             }) {
                 if existing.target != dependency.target {
                     return Err(format!(
-                        "Verilog-A dependency '{}' in '{}' resolved inconsistently",
+                        "The Verilog-A file '{}' that '{}' includes was found in two different places",
                         dependency.requested_path,
                         dependency.owner.display()
                     ));

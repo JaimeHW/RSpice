@@ -149,7 +149,7 @@ fn hash_plan_field(hasher: &mut Sha256, value: &[u8]) {
 fn materialized_definitions(binding_index: usize, cards: &str) -> Vec<MaterializedDefinition> {
     // The editor source map deliberately treats the first line as a SPICE
     // title. Prefix one title so the first actual model card is inspected.
-    let prefix = "RSpice materialized provider\n";
+    let prefix = "RSpice model cards\n";
     let wrapped = format!("{prefix}{cards}");
     let map = rspice_core_netlist::netlist::source_map_for_editor(&wrapped);
     let definition = |kind, definition: rspice_core_netlist::netlist::NetlistDefinition| {

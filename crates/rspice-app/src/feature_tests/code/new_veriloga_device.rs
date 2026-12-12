@@ -325,9 +325,12 @@ fn a_failure_after_the_cell_is_made_creates_nothing() {
 
     let error = app
         .commit_new_veriloga_device()
-        .expect_err("the source cannot be retained");
+        .expect_err("the source cannot be kept");
 
-    assert!(error.contains("could not be retained"), "{error}");
+    assert!(
+        error.contains("could not be kept in the project"),
+        "{error}"
+    );
     assert!(view(&app, "opamp", "veriloga").is_none());
     assert!(
         app.state

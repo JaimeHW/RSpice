@@ -173,7 +173,7 @@ impl ModelCatalog {
                     .cloned()
                     .ok_or_else(|| {
                         format!(
-                            "Project model '{}/{}' has no typed definition metadata",
+                            "The project keeps no details of model '{1}' of '{0}', so a run cannot read it",
                             library.name, model_name
                         )
                     })?;
@@ -183,14 +183,14 @@ impl ModelCatalog {
                 );
                 let canonical = definition.canonical_source().map_err(|error| {
                     format!(
-                        "Project model '{}/{}' cannot be authenticated for execution: {error}",
+                        "Model '{1}' of the project's '{0}' cannot be read for a run: {error}",
                         library.name, model_name
                     )
                 })?;
                 let definition_identity =
                     definition.project_source_identity().map_err(|error| {
                         format!(
-                            "Project model '{}/{}' has invalid source identity: {error}",
+                            "Model '{1}' of the project's '{0}' cannot be matched to its saved text: {error}",
                             library.name, model_name
                         )
                     })?;
@@ -202,7 +202,7 @@ impl ModelCatalog {
                     && (identity.source_id != source_id || identity.content_digest != digest)
                 {
                     return Err(format!(
-                        "Project model '{}/{}' definition identity does not match its retained source",
+                        "Model '{1}' of the project's '{0}' differs from its saved text; save the model again",
                         library.name, model_name
                     ));
                 }

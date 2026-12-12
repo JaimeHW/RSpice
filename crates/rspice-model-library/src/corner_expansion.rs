@@ -100,7 +100,7 @@ impl RetainedClosure<'_> {
                 return Ok(Vec::new());
             }
             return Err(format!(
-                "corner '{}' has no executable section bindings",
+                "corner '{}' names no section for a run to read",
                 corner.name
             ));
         }
@@ -123,7 +123,7 @@ impl RetainedClosure<'_> {
         missing.sort();
         missing.dedup();
         Some(format!(
-            "the retained closure carries no section named {}",
+            "the model file has no section named {}",
             missing
                 .iter()
                 .map(|section| format!("'{section}'"))

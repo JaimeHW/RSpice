@@ -84,13 +84,13 @@ pub fn normalize_member_path(path: &str) -> Result<String, String> {
     let mut components = Vec::new();
     for component in normalized.split('/') {
         if component.is_empty() {
-            return Err("empty path components are not allowed".to_owned());
+            return Err("a path with an empty part is not allowed".to_owned());
         }
         if matches!(component, "." | "..") {
-            return Err("'.' and '..' components are not allowed in member identities".to_owned());
+            return Err("'.' and '..' are not allowed in a file's path".to_owned());
         }
         if component.contains(':') {
-            return Err("':' is not allowed in a portable member identity".to_owned());
+            return Err("':' is not allowed in a file's path".to_owned());
         }
         components.push(component);
     }
@@ -107,28 +107,28 @@ fn resolve_browser_bundle_dependency(owner: &str, requested_path: &str) -> Resul
     let mut components = owner.split('/').collect::<Vec<_>>();
     let owner_file = components
         .pop()
-        .ok_or_else(|| "the owning source has no file name".to_owned())?;
+        .ok_or_else(|| "the file that includes it has no name".to_owned())?;
     if owner_file.is_empty() {
-        return Err("the owning source has no file name".to_owned());
+        return Err("the file that includes it has no name".to_owned());
     }
 
     for component in requested.split('/') {
         match component {
-            "" => return Err("empty path components are not allowed".to_owned()),
+            "" => return Err("a path with an empty part is not allowed".to_owned()),
             "." => {}
             ".." => {
                 if components.pop().is_none() {
-                    return Err("the dependency escapes the selected source tree".to_owned());
+                    return Err("it is outside the folder chosen".to_owned());
                 }
             }
             component if component.contains(':') => {
-                return Err("':' is not allowed in a portable dependency path".to_owned());
+                return Err("':' is not allowed in an included file's path".to_owned());
             }
             component => components.push(component),
         }
     }
     if components.is_empty() {
-        return Err("the dependency does not identify a source file".to_owned());
+        return Err("it names no file".to_owned());
     }
     Ok(components.join("/"))
 }
@@ -169,7 +169,7 @@ fn browser_bundle_direct_dependencies(
     bytes: &[u8],
 ) -> Result<Vec<(usize, String)>, String> {
     let source = rspice_core_netlist::netlist::decode_source_bytes(bytes)
-        .map_err(|error| format!("Uploaded model source '{owner}' cannot be decoded: {error}"))?;
+        .map_err(|error| format!("'{owner}' is not text RSpice can read: {error}"))?;
     if browser_bundle_veriloga_member(owner) {
         return Ok(source
             .lines()
@@ -184,7 +184,7 @@ fn browser_bundle_direct_dependencies(
         rspice_core_netlist::library::adapt_spectre_model_library(Path::new(owner), &source)
             .map_err(|error| {
                 format!(
-                    "{owner}:{} cannot be imported as an executable model library: {}",
+                    "{owner}:{} cannot be read as a model file: {}",
                     error.line, error.message
                 )
             })?;
@@ -252,17 +252,17 @@ fn reachable_browser_bundle_members(
         }
         let bytes = members
             .get(&owner)
-            .ok_or_else(|| format!("Selected model source root '{owner}' disappeared"))?;
+            .ok_or_else(|| format!("The model file '{owner}' is not among the files chosen"))?;
         for (line, requested) in browser_bundle_direct_dependencies(&owner, bytes)? {
             let normalized =
                 resolve_browser_bundle_dependency(&owner, &requested).map_err(|error| {
-                    format!("{owner}:{line} has an invalid dependency path '{requested}': {error}")
+                    format!("{owner}:{line} includes '{requested}', which is not a path that can be read: {error}")
                 })?;
             let target = case_folded
                 .get(&normalized.to_ascii_lowercase())
                 .ok_or_else(|| {
                     format!(
-                        "{owner}:{line} dependency '{requested}' is missing from the selected browser bundle"
+                        "{owner}:{line} includes '{requested}', which is not among the files chosen"
                     )
                 })?
                 .clone();
@@ -289,16 +289,16 @@ pub fn prepare<'a>(
     limits: ImportLimits,
 ) -> Result<SourceBundlePreparation<'a>, String> {
     if files.is_empty() {
-        return Err("Model source bundle contains no files".to_owned());
+        return Err("No files were chosen".to_owned());
     }
     let total_bytes = files.iter().try_fold(0usize, |total, (_, bytes)| {
         total
             .checked_add(bytes.len())
-            .ok_or_else(|| "Model source bundle size overflowed".to_owned())
+            .ok_or_else(|| "The files chosen are too large to add".to_owned())
     })?;
     if total_bytes > limits.max_total_bytes {
         return Err(format!(
-            "Model source bundle contains {total_bytes} bytes; the limit is {}",
+            "The files chosen come to {total_bytes} bytes, over the project limit of {} bytes",
             limits.max_total_bytes
         ));
     }
@@ -307,13 +307,13 @@ pub fn prepare<'a>(
     let mut case_folded = HashMap::<String, String>::new();
     for (name, bytes) in files {
         let safe_name = normalize_member_path(&name)
-            .map_err(|error| format!("Model source bundle member '{name}' is invalid: {error}"))?;
+            .map_err(|error| format!("The file '{name}' cannot be added: {error}"))?;
         if case_folded
             .insert(safe_name.to_ascii_lowercase(), safe_name.clone())
             .is_some()
         {
             return Err(format!(
-                "Model source bundle repeats portable path '{safe_name}' ignoring case"
+                "Two of the files chosen have the same name, '{safe_name}', apart from capital letters; rename one of them"
             ));
         }
         members.insert(safe_name, bytes);
@@ -322,13 +322,13 @@ pub fn prepare<'a>(
     let requested_root = root_member
         .map(normalize_member_path)
         .transpose()
-        .map_err(|error| format!("Model source bundle root is invalid: {error}"))?;
+        .map_err(|error| format!("The file to start from cannot be read: {error}"))?;
     let selected_root = if let Some(requested_root) = requested_root {
         case_folded
             .get(&requested_root.to_ascii_lowercase())
             .cloned()
             .ok_or_else(|| {
-                format!("Model source bundle does not contain selected root '{requested_root}'")
+                format!("The file to start from, '{requested_root}', is not among the files chosen")
             })?
     } else {
         let display_root = normalize_member_path(display_name)
@@ -341,7 +341,7 @@ pub fn prepare<'a>(
         display_root
             .or(infer_browser_bundle_root(&members, &case_folded)?)
             .ok_or_else(|| {
-            "Model source bundle has more than one possible executable root; select the entry file explicitly"
+            "More than one of the files chosen could be the one to start from; choose it yourself"
                 .to_owned()
             })?
     };
@@ -372,16 +372,15 @@ pub fn prepare<'a>(
     let mut decoded_members = BTreeMap::<String, String>::new();
     let mut veriloga_roots = BTreeSet::<String>::new();
     for (owner_name, bytes) in &members {
-        let source = rspice_core_netlist::netlist::decode_source_bytes(bytes).map_err(|error| {
-            format!("Uploaded model source '{owner_name}' cannot be decoded: {error}")
-        })?;
+        let source = rspice_core_netlist::netlist::decode_source_bytes(bytes)
+            .map_err(|error| format!("'{owner_name}' is not text RSpice can read: {error}"))?;
         let dependency_projection = rspice_core_netlist::library::adapt_spectre_model_library(
             Path::new(owner_name),
             &source,
         )
         .map_err(|error| {
             format!(
-                "{owner_name}:{} cannot be imported as an executable model library: {}",
+                "{owner_name}:{} cannot be read as a model file: {}",
                 error.line, error.message
             )
         })?;
@@ -407,7 +406,7 @@ pub fn prepare<'a>(
             let normalized = resolve_browser_bundle_dependency(owner_name, &requested_path)
                 .map_err(|error| {
                 format!(
-                    "{owner_name}:{} has an invalid dependency path '{requested_path}': {error}",
+                    "{owner_name}:{} includes '{requested_path}', which is not a path that can be read: {error}",
                     line_index + 1
                 )
             })?;
@@ -415,7 +414,7 @@ pub fn prepare<'a>(
                 .get(&normalized.to_ascii_lowercase())
                 .ok_or_else(|| {
                 format!(
-                    "{owner_name}:{} dependency '{requested_path}' is missing from the selected browser bundle",
+                    "{owner_name}:{} includes '{requested_path}', which is not among the files chosen",
                     line_index + 1
                 )
             })?;
@@ -518,10 +517,8 @@ impl SourceBundlePreparation<'_> {
         let mut parser = LibParser::new(root.parent().unwrap_or(Path::new("/")));
         let result = parser
             .parse_authenticated_closure(root.clone(), sources.clone(), dependencies)
-            .map_err(|error| {
-                format!("Uploaded model bundle could not be authenticated: {error}")
-            })?;
-        crate::catalog::refuse_unimportable_parse(&result, "Uploaded model bundle")?;
+            .map_err(|error| format!("The files chosen could not be read together: {error}"))?;
+        crate::catalog::refuse_unimportable_parse(&result, "The model file")?;
 
         let mut library = ModelLibrary::new(&lib_name);
         library.root_path = Some(root.clone());

@@ -21,11 +21,10 @@ use std::collections::{BTreeMap, HashSet};
 impl Model {
     /// The refusal of a sheet operation where the open cell view has no
     /// catalog.
-    pub const NO_SHEET_CATALOG: &'static str =
-        "The active cell view has no governed sheet catalog.";
+    pub const NO_SHEET_CATALOG: &'static str = "The open cell view has no sheets.";
     /// The refusal of a sheet operation naming a sheet the catalog has
     /// dropped.
-    pub const NO_SUCH_SHEET: &'static str = "That sheet is no longer part of the governed catalog.";
+    pub const NO_SUCH_SHEET: &'static str = "The cell view no longer has that sheet.";
 
     /// The sheet catalog of the cell view the editor has open, if it has one.
     pub fn active_sheet_catalog(&self) -> Option<&SheetCatalog> {
