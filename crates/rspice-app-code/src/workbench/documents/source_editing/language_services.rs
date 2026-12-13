@@ -679,9 +679,7 @@ impl LanguageServiceIndex {
         replacement: &str,
     ) -> Result<Vec<(String, String)>, String> {
         let refused = |id, name: &str| messages.format(id, &[("name", name)]);
-        if language_word(replacement)
-            || rspice_veriloga::language_catalog::is_reserved_word(replacement)
-        {
+        if rspice_veriloga::language_catalog::is_reserved_word(replacement) {
             return Err(refused(MessageId::SourceRenameReservedWord, replacement));
         }
         if !valid_identifier(replacement) {
@@ -693,7 +691,7 @@ impl LanguageServiceIndex {
         }
         let read = self.read();
         let Some(target) = self.target(logical_path, char_index, name) else {
-            if catalog.reserves(name) || language_word(name) {
+            if catalog.reserves(name) || rspice_veriloga::language_catalog::is_reserved_word(name) {
                 return Err(refused(MessageId::SourceRenamePartOfLanguage, name));
             }
             if let Some(stop) = read
@@ -1063,22 +1061,6 @@ fn valid_identifier(value: &str) -> bool {
                 tokens.as_slice(),
                 [token, end] if token.kind == rspice_veriloga::TokenKind::Identifier
                     && token.span.start == 0
-                    && token.span.end as usize == value.len()
-                    && end.kind == rspice_veriloga::TokenKind::Eof
-            )
-        })
-}
-
-/// Whether the compiler's lexer reads `value` as one of the language's
-/// words.
-fn language_word(value: &str) -> bool {
-    let source = rspice_veriloga::SourceMap::new().add_source("name", String::new());
-    rspice_veriloga::Lexer::new(value, source)
-        .collect_tokens()
-        .is_ok_and(|tokens| {
-            matches!(
-                tokens.as_slice(),
-                [token, end] if token.kind.is_keyword()
                     && token.span.end as usize == value.len()
                     && end.kind == rspice_veriloga::TokenKind::Eof
             )
