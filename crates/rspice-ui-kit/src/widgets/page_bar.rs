@@ -25,7 +25,7 @@
 
 mod actions;
 
-pub use actions::{ActionPlace, bar_actions, bar_button, bar_menu};
+pub use actions::{ActionPlace, bar_actions, bar_actions_least, bar_button, bar_menu};
 
 use std::hash::Hash;
 

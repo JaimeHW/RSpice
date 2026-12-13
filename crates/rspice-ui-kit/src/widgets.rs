@@ -126,15 +126,15 @@ pub use menu::{
     menu_separator, menu_style, raise_context_menu, row_menu_popup, say_menu_row_reason,
 };
 pub use menu_button::menu_button;
-pub use menu_row::{MenuMark, MenuRow, menu_radio_rows};
+pub use menu_row::{MenuMark, MenuRow, figure_end, menu_radio_rows};
 pub use ordered_chips::{
     OrderedChipsEdit, ordered_chips, ordered_chips_width, required_ordered_chips,
     search_order_chips, search_order_chips_width,
 };
 pub use overflow_button::{overflow_button, overflow_button_width};
 pub use page_bar::{
-    ActionPlace, PAGE_BAR_GAP, PageBar, PageBarFilter, bar_actions, bar_button, bar_menu,
-    compact_page_bar_height, focus_page_bar_filter, page_bar_height, page_bar_kind,
+    ActionPlace, PAGE_BAR_GAP, PageBar, PageBarFilter, bar_actions, bar_actions_least, bar_button,
+    bar_menu, compact_page_bar_height, focus_page_bar_filter, page_bar_height, page_bar_kind,
 };
 pub use pane::{
     PANE_FOOTER_H, PANE_HEADER_H, PANE_INSET, PANE_RAIL_W, PaneSide, pane_footer,

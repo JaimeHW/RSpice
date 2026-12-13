@@ -31,6 +31,12 @@ pub enum ActionPlace {
     Menu,
 }
 
+/// The least room a bar's actions take: their More button alone, which
+/// holds every one of them where nothing more fits.
+pub fn bar_actions_least(ui: &Ui) -> f32 {
+    Button::new(MORE_LABEL).menu().measured_width(ui)
+}
+
 /// Lay `actions` out after a bar's controls, each drawn by `show` where it
 /// stands this frame: on the bar while there is room for it, otherwise as a
 /// row of the More menu at the bar's end.

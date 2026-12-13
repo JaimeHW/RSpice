@@ -27,6 +27,8 @@ const MARK_SLOT: f32 = 17.0;
 const WORDS_LEFT: f32 = 31.0;
 /// From the row's right edge to its shortcut.
 const TRAILING_INSET: f32 = 7.0;
+/// From a row's name to its figure, and from the figure to its note.
+const FIGURE_GAP: f32 = 12.0;
 
 /// What a row's mark is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -47,6 +49,10 @@ pub struct MenuRow<'a> {
     shortcut: &'a str,
     enabled: bool,
     stays_open: bool,
+    /// A figure whose right edge stands this far past where the words
+    /// start, and the note after it.
+    figure: Option<(&'a str, f32)>,
+    note: &'a str,
 }
 
 impl<'a> MenuRow<'a> {
@@ -76,7 +82,20 @@ impl<'a> MenuRow<'a> {
             shortcut: "",
             enabled: true,
             stays_open: false,
+            figure: None,
+            note: "",
         }
+    }
+
+    /// A row that names a quantity: its name and `figure` in the code face,
+    /// the figure's right edge `figure_end` past where the words start so
+    /// the figures of a menu's rows end on one line, and `note`, what it
+    /// is, dim after them. [`figure_end`] finds that line for the rows.
+    #[must_use]
+    pub const fn figure(mut self, figure: &'a str, figure_end: f32, note: &'a str) -> Self {
+        self.figure = Some((figure, figure_end));
+        self.note = note;
+        self
     }
 
     /// The keys that do the same, faint at the row's right end.
@@ -111,7 +130,13 @@ impl<'a> MenuRow<'a> {
                 .size()
                 .x
         };
-        let words = measure(self.label, theme::sans(tokens::FS_0, FontWeight::Regular));
+        let words = match self.figure {
+            Some((_, end)) => {
+                end + FIGURE_GAP
+                    + measure(self.note, theme::sans(tokens::FS_0, FontWeight::Regular))
+            }
+            None => measure(self.label, theme::sans(tokens::FS_0, FontWeight::Regular)),
+        };
         let shortcut = if self.shortcut.is_empty() {
             0.0
         } else {
@@ -217,14 +242,47 @@ impl<'a> MenuRow<'a> {
             let words_left = rect.left() + WORDS_LEFT;
             let words_right = (rect.right() - TRAILING_INSET - shortcut_width).max(words_left);
             let font = theme::sans(tokens::FS_0, FontWeight::Regular);
-            let shown = crate::panels::elide_text(ui, self.label, &font, words_right - words_left);
-            ui.painter().text(
-                pos2(words_left, rect.center().y),
-                egui::Align2::LEFT_CENTER,
-                shown,
-                font,
-                ink,
-            );
+            if let Some((figure, end)) = self.figure {
+                let code = theme::mono(tokens::FS_0, FontWeight::Regular);
+                let painter = ui.painter();
+                painter.text(
+                    pos2(words_left, rect.center().y),
+                    egui::Align2::LEFT_CENTER,
+                    self.label,
+                    code.clone(),
+                    ink,
+                );
+                painter.text(
+                    pos2(words_left + end, rect.center().y),
+                    egui::Align2::RIGHT_CENTER,
+                    figure,
+                    code,
+                    ink,
+                );
+                let note_left = words_left + end + FIGURE_GAP;
+                let note = crate::panels::elide_text(ui, self.note, &font, words_right - note_left);
+                ui.painter().text(
+                    pos2(note_left, rect.center().y),
+                    egui::Align2::LEFT_CENTER,
+                    note,
+                    font,
+                    if self.enabled {
+                        t.color.text_faint
+                    } else {
+                        t.color.text_faint.gamma_multiply(0.4)
+                    },
+                );
+            } else {
+                let shown =
+                    crate::panels::elide_text(ui, self.label, &font, words_right - words_left);
+                ui.painter().text(
+                    pos2(words_left, rect.center().y),
+                    egui::Align2::LEFT_CENTER,
+                    shown,
+                    font,
+                    ink,
+                );
+            }
         }
         theme::paint_focus_ring_outset(ui, &response, rect);
         if self.enabled && response.clicked() && !self.stays_open {
@@ -245,6 +303,25 @@ impl<'a> MenuRow<'a> {
             response
         }
     }
+}
+
+/// How far past where a menu's words start the figures of rows given as
+/// `(name, figure)` end: past the widest name, a gap, and the widest
+/// figure, so each row's figure ends on one line.
+pub fn figure_end<'a>(ui: &Ui, rows: impl IntoIterator<Item = (&'a str, &'a str)>) -> f32 {
+    let code = theme::mono(tokens::FS_0, FontWeight::Regular);
+    let measure = |text: &str| {
+        ui.painter()
+            .layout_no_wrap(text.to_owned(), code.clone(), egui::Color32::PLACEHOLDER)
+            .size()
+            .x
+    };
+    let (names, figures) = rows
+        .into_iter()
+        .fold((0.0_f32, 0.0_f32), |(names, figures), (name, figure)| {
+            (names.max(measure(name)), figures.max(measure(figure)))
+        });
+    names + FIGURE_GAP + figures
 }
 
 /// A group of radio rows, `options` in order with `chosen` filled. Returns
