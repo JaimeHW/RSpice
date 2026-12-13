@@ -79,7 +79,9 @@ fn print_cli_error(error: &cli::CliError, format: cli::ErrorFormat) {
             if !identity.is_empty() {
                 crate::console::diagnostic_line(format_args!("  in {}", identity.join(", ")));
             }
-            if let Some(capability) = details.capability {
+            if let Some(capability) = details.capability
+                && !details.sentence_only
+            {
                 crate::console::diagnostic_line(format_args!(
                     "  unsupported capability: {capability}"
                 ));

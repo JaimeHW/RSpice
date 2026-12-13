@@ -43,6 +43,10 @@ pub struct ErrorDetails {
     /// Dotted token naming a refused capability boundary.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub capability: Option<&'static str>,
+    /// The refusal's message is its whole sentence, so the text form shows
+    /// no token beside it; the JSON form still carries `capability`.
+    #[serde(skip)]
+    pub sentence_only: bool,
     /// What the refusal says to write instead, such as a deck line.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub suggestion: Option<String>,
@@ -85,6 +89,7 @@ impl ErrorDetails {
             line: None,
             path: None,
             capability: None,
+            sentence_only: false,
             suggestion: None,
             iterations: None,
             resource: None,
@@ -604,6 +609,7 @@ impl CliError {
                     // the CLI ran one, stays the analysis it reports.
                     rspice_core::SimulationError::UnsupportedCapability(refusal) => {
                         details.capability = Some(refusal.capability);
+                        details.sentence_only = refusal.whole_message;
                         details.suggestion = refusal.suggestion.clone();
                         details.instance_name = refusal.instance.clone();
                         if details.analysis.is_none() {

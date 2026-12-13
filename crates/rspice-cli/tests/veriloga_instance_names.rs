@@ -422,6 +422,55 @@ fn a_name_that_names_nothing_inside_is_refused_before_the_solve() {
 }
 
 #[test]
+fn a_refused_name_is_its_sentence_and_only_json_carries_the_capability() {
+    let dir = test_dir("va_refusal_sentence");
+    std::fs::write(dir.join("module.va"), VAVIS).expect("write module");
+    let deck_path = dir.join("input.cir");
+    std::fs::write(
+        &deck_path,
+        "* one current of three terminals\n.hdl \"module.va\"\n\
+         Vd d 0 1\nVg g 0 1\nX1 d g 0 vavis\n.op\n.print op I(X1)\n.end\n",
+    )
+    .expect("write deck");
+    let refuse = |format: &str| {
+        let output = Command::new(env!("CARGO_BIN_EXE_rspice"))
+            .args([
+                "--quiet",
+                "--error-format",
+                format,
+                "run",
+                deck_path.to_str().expect("UTF-8 deck path"),
+                "--no-store",
+            ])
+            .output()
+            .expect("run rspice");
+        assert!(
+            !output.status.success(),
+            "the run was expected to be refused"
+        );
+        String::from_utf8_lossy(&output.stderr).into_owned()
+    };
+    let sentence = "`I(X1)` names the Verilog-A instance 'X1' of 'vavis', which has 3 \
+                    terminals and so no single current; save one terminal's current instead: \
+                    X1:d, X1:g or X1:s.";
+    let text = refuse("text");
+    assert!(text.contains(&format!("Error: {sentence}")), "{text}");
+    assert!(!text.contains("unsupported capability"), "{text}");
+    let json: serde_json::Value = serde_json::from_str(
+        refuse("json")
+            .lines()
+            .find(|line| line.trim_start().starts_with('{'))
+            .expect("a JSON error document"),
+    )
+    .expect("the error is JSON");
+    assert_eq!(json["error"]["message"], sentence, "{json}");
+    assert_eq!(
+        json["error"]["capability"], "output.veriloga.terminal_current",
+        "{json}"
+    );
+}
+
+#[test]
 fn ac_lists_no_unknown_the_build_or_the_compiler_made() {
     let run = run(
         "va_names_ac_unknowns",

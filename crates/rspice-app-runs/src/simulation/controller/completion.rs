@@ -797,12 +797,14 @@ impl SimulationController {
         else {
             return None;
         };
-        // The core rendering is `unsupported capability [token] ...: reason`.
-        let reason = message
-            .split_once(&format!("[{capability}]"))
+        // The core rendering is `unsupported capability [token] ...: reason`,
+        // or the reason alone where the engine wrote it as the whole message.
+        let tokened = message.split_once(&format!("[{capability}]"));
+        let reason = tokened
             .and_then(|(_, rest)| rest.split_once(": "))
             .map_or(message.as_str(), |(_, reason)| reason);
-        let sentences = reason.starts_with(|c: char| c.is_uppercase()) && reason.ends_with('.');
+        let sentences = tokened.is_none()
+            || (reason.starts_with(|c: char| c.is_uppercase()) && reason.ends_with('.'));
         if sentences {
             let named = reason
                 .get(..label.len())

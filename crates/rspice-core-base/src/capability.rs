@@ -48,6 +48,10 @@ pub struct UnsupportedCapabilityError {
     pub suggestion: Option<String>,
     /// Netlist location that authored the refused construct, when known.
     pub location: Option<NetlistSourceLocation>,
+    /// The detail is the whole message a person reads: its sentences name
+    /// the instance and say what to do, so the rendering leaves out the
+    /// token and the instance, which stay typed fields for automation.
+    pub whole_message: bool,
 }
 
 impl UnsupportedCapabilityError {
@@ -61,7 +65,16 @@ impl UnsupportedCapabilityError {
             detail: detail.into(),
             suggestion: None,
             location: None,
+            whole_message: false,
         }
+    }
+
+    /// Render the detail alone: it is written as sentences that already
+    /// name what was refused and say what to write instead.
+    #[must_use]
+    pub fn as_whole_message(mut self) -> Self {
+        self.whole_message = true;
+        self
     }
 
     /// Record what to write instead.
@@ -109,6 +122,9 @@ impl std::fmt::Display for UnsupportedCapabilityError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         if let Some(location) = &self.location {
             write!(formatter, "{location}: ")?;
+        }
+        if self.whole_message {
+            return formatter.write_str(&self.detail);
         }
         write!(formatter, "unsupported capability [{}]", self.capability)?;
         if let Some(analysis) = self.analysis {

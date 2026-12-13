@@ -867,6 +867,7 @@ fn refusal(instance: &str, module: &str, detail: String) -> SimulationError {
     UnsupportedCapabilityError::new(CAPABILITY, detail)
         .for_instance(instance.to_owned())
         .for_module(module.to_owned())
+        .as_whole_message()
         .into()
 }
 
