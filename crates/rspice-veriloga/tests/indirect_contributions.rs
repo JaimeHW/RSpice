@@ -78,7 +78,7 @@ fn indirect_validation_requires_analysis_constant_controls() {
         "!enabled",
         "analysis(\"ac\")",
         "analysis(\"tran\",\"noise\")",
-        "analysis(\"unknown_analysis\")",
+        "analysis(\"pss\")",
     ] {
         let source = format!(
             "module allowed(p,n,q); inout p,n,q; electrical p,n,q;

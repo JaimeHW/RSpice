@@ -364,7 +364,7 @@ module step_events(p, n);
     real event_value;
     analog begin
         event_value = 0.0;
-        @(initial_step("tran", "vendor_extension")) event_value = event_value + 1.0;
+        @(initial_step("tran", "pss")) event_value = event_value + 1.0;
         @(final_step("tran")) event_value = event_value + 2.0;
         I(p, n) <+ event_value;
     end

@@ -2,16 +2,18 @@ mod support;
 
 use support::DeviceFixture;
 
+/// A list is true in any analysis it names, and a name only another
+/// simulator answers (Spectre's `pss`, `hb`) is false in every one here.
 #[test]
-fn analysis_accepts_multiple_names_and_unknown_extensions() {
+fn analysis_accepts_multiple_names_and_other_simulators_names() {
     let model = DeviceFixture::compile(
         r#"
 `include "disciplines.vams"
 module analysis_query_list(p, n);
     inout p, n;
     electrical p, n;
-    analog I(p, n) <+ analysis("dc", "tran", "vendor_private")
-                     + 10.0 * analysis("unknown_vendor_mode");
+    analog I(p, n) <+ analysis("dc", "tran", "pss")
+                     + 10.0 * analysis("hb");
 endmodule
 "#,
     );

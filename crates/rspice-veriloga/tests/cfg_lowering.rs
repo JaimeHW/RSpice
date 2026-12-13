@@ -1103,7 +1103,7 @@ endmodule
 }
 
 #[test]
-fn analysis_lists_are_static_but_lifecycle_event_topology_remains_dynamic() {
+fn analysis_lists_are_static_and_lifecycle_events_hold_no_contribution() {
     let analysis_artifact = artifact(
         r#"
 module analysis_list_topology(p, n);
@@ -1135,8 +1135,11 @@ endmodule
         Some(1.0)
     );
 
-    let lifecycle_artifact = artifact(
-        r#"
+    // A lifecycle event holds no contribution (VAMS-2023 section 5.10), so a
+    // branch switched by one never reaches the lowering: the source is refused.
+    let error = VerilogACompiler::default()
+        .compile_canonical_ir(
+            r#"
 module lifecycle_event_topology(p, n);
     inout p, n;
     electrical p, n;
@@ -1145,17 +1148,13 @@ module lifecycle_event_topology(p, n);
     end
 endmodule
 "#,
-    );
-    let lifecycle_event = CfgModel::from_hir(&lifecycle_artifact.hir, &lifecycle_artifact.mir)
-        .expect("lifecycle-event fixture must lower");
-    let lifecycle_bias = bias_point(&lifecycle_artifact);
-    let lifecycle_inputs = cfg_inputs(&lifecycle_bias);
-    let before_final = evaluate_cfg(&lifecycle_event.function, &lifecycle_inputs)
-        .expect("pre-final lifecycle evaluation");
-    assert_eq!(
-        before_final.value(lifecycle_event.activations[0].expect("potential activation")),
-        Some(1.0),
-        "final-step topology is runtime-dependent, so its physical branch must stay closed before the event"
+        )
+        .expect_err("a contribution inside @(final_step) is refused");
+    assert!(
+        error
+            .to_string()
+            .contains("a contribution cannot be inside an event statement"),
+        "{error}"
     );
 }
 

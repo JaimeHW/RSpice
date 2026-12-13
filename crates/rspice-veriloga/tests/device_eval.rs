@@ -3423,7 +3423,7 @@ analog begin
     I(p,n)<+analysis("dc") + 2*analysis("ac") + 4*analysis("tran")
         + 8*analysis("noise") + 16*analysis("ic") + 32*analysis("static")
         + 64*analysis("smallsig") + 512*analysis("nodeset")
-        + 1024*event_scope + 8192*analysis("unknown_analysis");
+        + 1024*event_scope + 8192*analysis("pss");
 end
 endmodule"#,
     );
@@ -3438,12 +3438,20 @@ endmodule"#,
             device.try_set_analysis_phase(phase).unwrap();
             device.try_set_analysis_step(true, false).unwrap();
             device.update_voltages(&[0.0]);
-            let expected = (analysis_query_mask(analysis, phase, false, false) & 0x3ff)
-                + match analysis {
-                    2 => 1024,
-                    4 => 2048,
+            let mask = analysis_query_mask(analysis, phase, false, false);
+            // The step events run in source order, so the last whose analysis
+            // holds writes `event_scope`: "static" holds wherever the
+            // equilibrium does, "tran" and "ic" in every phase of their own.
+            let event_scope = if mask & (1 << 5) != 0 {
+                4
+            } else {
+                match analysis {
+                    2 => 1,
+                    4 => 2,
                     _ => 0,
-                };
+                }
+            };
+            let expected = (mask & 0x3ff) + 1024 * event_scope;
             assert_eq!(
                 device.evaluate()[0],
                 f64::from(expected),
