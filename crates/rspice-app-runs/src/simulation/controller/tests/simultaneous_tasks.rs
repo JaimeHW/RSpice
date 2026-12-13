@@ -12,14 +12,15 @@ use rspice_simulation::execution::run_memory::{
 };
 use std::time::{Duration, Instant};
 
-/// Six tasks, the first by far the longest, so at a width above one the
-/// later ones finish before it.
+/// Six tasks, the first by far the longest, its step held to a microsecond
+/// for twenty thousand steps, so at a width above one the later ones finish
+/// before it.
 const UNEVEN: &str = "* tasks of uneven length\n\
     V1 in 0 DC 1 SIN(0 1 1k)\n\
     R1 in out 1k\n\
     C1 out 0 100n\n\
     R2 out 0 1k\n\
-    .tran 1u 20m\n\
+    .tran 1u 20m 0 1u\n\
     .op\n\
     .dc V1 0 1 0.05\n\
     .ac dec 20 1 1meg\n\
@@ -157,8 +158,15 @@ fn steady(message: &str) -> String {
         .join(" ")
 }
 
+/// Whether the engine wrote `message` because time passed, as it states
+/// where a long transient has got to every two seconds: a slower machine,
+/// or one busy with other work, writes more of them.
+fn paced(message: &str) -> bool {
+    message.starts_with("Transient progress: ")
+}
+
 /// What a run left that a reader reads: its results, its run log and the
-/// Console, in order.
+/// Console, in order, each line as it reads however fast the machine is.
 #[derive(Debug, PartialEq)]
 struct RunReading {
     lifecycle: SimulationRunLifecycle,
@@ -203,12 +211,14 @@ fn reading(state: &RunTestHost) -> RunReading {
             .log
             .lines()
             .iter()
+            .filter(|line| !paced(&line.message))
             .map(|line| format!("{:?} {}", line.source, steady(&line.message)))
             .collect(),
         console: state
             .model
             .log_buffer
             .entries()
+            .filter(|entry| !paced(&entry.message))
             .map(|entry| {
                 format!(
                     "{:?} {:?} {}",
@@ -235,8 +245,23 @@ fn a_run_reads_the_same_one_task_at_a_time_and_several_at_once() {
     assert_eq!(one_record.len(), 6, "every task started once");
     assert_eq!(most_at_once(&one_record), 1, "{one_record:?}");
 
+    // Whether a frame found a later task finished while the first still
+    // solved: one that started after the first and ended before it, so the
+    // two solved at once. One task at a time, no later task starts until the
+    // first has ended.
+    let mut overtaken = false;
     let mut several = deck_host(UNEVEN, 0);
-    run_to_end(&mut several, &mut SimulationController::new());
+    let mut controller = SimulationController::new();
+    press_run(&mut several, &mut controller);
+    frames_until(&mut several, &mut controller, |state, controller| {
+        if let Some((first, later)) = state.model.simulation.execution.started_tasks.split_first()
+            && first.finished.is_none()
+            && later.iter().any(|task| task.finished.is_some())
+        {
+            overtaken = true;
+        }
+        !controller.has_active_batch()
+    });
     let record = several.model.simulation.execution.started_tasks.clone();
     assert_eq!(record.len(), 6, "every task started once");
 
@@ -264,13 +289,10 @@ fn a_run_reads_the_same_one_task_at_a_time_and_several_at_once() {
     if cores() < 2 {
         return;
     }
-    assert!(most_at_once(&record) >= 2, "{record:?}");
-    let first_finished = record[0].finished.expect("the first task finished");
     assert!(
-        record[1..].iter().any(|task| task
-            .finished
-            .is_some_and(|finished| finished < first_finished)),
-        "a later task finished before the first, and its result still entered after: {record:?}"
+        overtaken,
+        "a later task finished while the first still solved, and its result still entered \
+         after: {record:?}"
     );
 }
 
