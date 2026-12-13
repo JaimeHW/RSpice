@@ -74,7 +74,7 @@ fn site(name: &str, kind: BuiltinKind, arguments: &str) -> Option<String> {
     match kind {
         BuiltinKind::SystemTask => Some(format!("{call};")),
         BuiltinKind::Constant => None,
-        BuiltinKind::Function => Some(format!("I(a, b) <+ {call};")),
+        BuiltinKind::Function | BuiltinKind::AnalogOperator => Some(format!("I(a, b) <+ {call};")),
         BuiltinKind::SystemFunction => Some(format!("x = {call};")),
     }
 }
