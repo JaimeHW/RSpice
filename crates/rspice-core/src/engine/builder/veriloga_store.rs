@@ -17,6 +17,17 @@
 //! compile's report beside it, and the names of the module's card terminals,
 //! which a run checks against the instance it binds.
 //!
+//! A deck run from the command line names its sources by their files. Its
+//! modules are filed under the name and text of the file the deck names, the
+//! module, and what the deck gives the compile; every file the compile read
+//! is kept beside the module by where it lies from that file's folder, and a
+//! run that finds the module reads them again to check them. A deck moved
+//! with its sources finds what its first run filed.
+//!
+//! Beside the modules the store keeps which modules each source declares, so
+//! a run that finds the modules it needs does not parse the source to learn
+//! their names.
+//!
 //! The browser keeps the memo and no disk.
 
 use super::veriloga_record;
@@ -108,6 +119,33 @@ impl CompiledModuleKey {
         frame(&mut hash, format!("{wreal_resolution:?}").as_bytes());
         frame(&mut hash, format!("{delay_select:?}").as_bytes());
         frame(&mut hash, module.as_bytes());
+        Self(*hash.finalize().as_bytes())
+    }
+
+    /// A key over `fields`, each framed apart, under `domain`: for a route
+    /// whose compile is decided by fields of its own.
+    pub(super) fn of_fields<'a>(domain: &str, fields: impl IntoIterator<Item = &'a [u8]>) -> Self {
+        let mut hash = blake3::Hasher::new();
+        frame(&mut hash, domain.as_bytes());
+        let mut count = 0_u64;
+        for field in fields {
+            frame(&mut hash, field);
+            count += 1;
+        }
+        frame(&mut hash, &count.to_le_bytes());
+        Self(*hash.finalize().as_bytes())
+    }
+
+    /// This key for a compile that `context`, named `label`, also decides:
+    /// which files of the closure a compilation unit reads as its roots,
+    /// for one.
+    #[must_use]
+    pub fn with_context(self, label: &str, context: &[u8]) -> Self {
+        let mut hash = blake3::Hasher::new();
+        frame(&mut hash, b"rspice.compiled-module.context/v1");
+        frame(&mut hash, &self.0);
+        frame(&mut hash, label.as_bytes());
+        frame(&mut hash, context);
         Self(*hash.finalize().as_bytes())
     }
 
@@ -399,25 +437,160 @@ fn store_in(
     Ok(remember(key, Arc::new(module), memory))
 }
 
-/// Forget every module this session remembers. The disk keeps them.
+/// Forget every module, and every source's declared modules, this session
+/// remembers. The disk keeps them.
 pub fn forget_remembered_compiled_modules() {
     memo()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .clear();
+    declaration_memo()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clear();
 }
 
-/// The disk side: one file a module, in the directory the native images and
-/// deck records share, under the same room rule
+/// The modules each root of a source declares, in root order.
+pub type DeclaredModules = Arc<[Vec<String>]>;
+
+type DeclarationMemo = crate::resource::BoundedCache<CompiledModuleKey, DeclaredModules>;
+
+fn declaration_memo() -> &'static Mutex<DeclarationMemo> {
+    static MEMO: OnceLock<Mutex<DeclarationMemo>> = OnceLock::new();
+    MEMO.get_or_init(Default::default)
+}
+
+/// Where the modules a source declares are filed: apart from every compile
+/// of it, the one that names no module included.
+fn declarations_key(key: CompiledModuleKey) -> CompiledModuleKey {
+    key.with_context("declared modules", &[])
+}
+
+fn remember_declarations(
+    key: CompiledModuleKey,
+    modules: DeclaredModules,
+    memory: usize,
+) -> DeclaredModules {
+    let bytes = modules
+        .iter()
+        .flatten()
+        .map(|module| module.len() + std::mem::size_of::<String>())
+        .sum::<usize>()
+        + modules.len() * std::mem::size_of::<Vec<String>>();
+    declaration_memo()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert_or_get(key, modules, bytes, memory)
+}
+
+/// The modules each root of a source declares, in root order, as
+/// [`file_declared_modules`] filed them under `key`, the key a compile of
+/// the source that names no module (`""`) is filed under: from this
+/// session's memo, else from the disk, and then remembered while `memory`
+/// bytes hold them.
+pub fn declared_modules(key: CompiledModuleKey, memory: usize) -> Option<DeclaredModules> {
+    declared_in(store_root().as_deref(), key, memory)
+}
+
+fn declared_in(
+    root: Option<&std::path::Path>,
+    key: CompiledModuleKey,
+    memory: usize,
+) -> Option<DeclaredModules> {
+    let key = declarations_key(key);
+    if let Some(modules) = declaration_memo()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get_cloned(&key)
+    {
+        return Some(modules);
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(modules) = root.and_then(|root| disk::load_declarations(root, key)) {
+        return Some(remember_declarations(key, modules.into(), memory));
+    }
+    // The browser keeps no disk to read from.
+    let _ = (root, memory);
+    None
+}
+
+/// File `modules`, those each root of a source declares in root order,
+/// under `key` as [`declared_modules`] reads them.
+pub fn file_declared_modules(
+    key: CompiledModuleKey,
+    modules: Vec<Vec<String>>,
+    memory: usize,
+) -> DeclaredModules {
+    file_declared_in(store_root().as_deref(), key, modules, memory)
+}
+
+fn file_declared_in(
+    root: Option<&std::path::Path>,
+    key: CompiledModuleKey,
+    modules: Vec<Vec<String>>,
+    memory: usize,
+) -> DeclaredModules {
+    let key = declarations_key(key);
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(root) = root {
+        disk::save_declarations(root, key, &modules);
+    }
+    let _ = root;
+    remember_declarations(key, modules.into(), memory)
+}
+
+/// A file a deck's compile read from disk: its name, with its length and a
+/// digest of its bytes. The name is where the file lies from the folder of
+/// the file the deck names, `./` then `/`-separated, or its full path when
+/// it lies outside that folder.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct StoredSourceFile {
+    pub(super) name: String,
+    pub(super) byte_len: u64,
+    pub(super) content_hash: [u8; 32],
+}
+
+/// What a module a deck compiled keeps beside its sealed artifact.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(super) struct DeckParts {
+    pub(super) module_name: String,
+    /// The fingerprint the artifact was sealed with.
+    pub(super) fingerprint: [u8; 32],
+    /// Every file the compile read.
+    pub(super) files: Vec<StoredSourceFile>,
+    /// What the compile found, each naming its file as `files` do.
+    pub(super) diagnostics: Vec<rspice_veriloga::SourceCompileDiagnostic>,
+}
+
+/// A module a deck compiled from files on disk, as the store keeps it: the
+/// model and canonical IR sealed as a run installs them, and its parts.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Debug)]
+pub(super) struct StoredDeckModule<'a> {
+    pub(super) sealed: &'a [u8],
+    pub(super) parts: DeckParts,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) use disk::{deck_module_path, open_deck_module, store_deck_module};
+
+/// The disk side: one file a module, and one a source's declared modules, in
+/// the directory the native images share, under the same room rule
 /// ([`super::veriloga_cache::make_room`]).
 #[cfg(not(target_arch = "wasm32"))]
 mod disk {
     use super::super::veriloga_cache::{
-        MODULE_MAGIC, RECORD_HEADER_BYTES, VERILOGA_CACHE_MODULE_EXTENSION, make_room,
-        read_store_file, remove_cache_file, sealing_header, touch_cache_file,
-        veriloga_compiler_identity, write_cache_file_atomically,
+        DECK_MODULE_MAGIC, DECLARATIONS_MAGIC, MODULE_MAGIC, RECORD_HEADER_BYTES,
+        VERILOGA_CACHE_MODULE_EXTENSION, make_room, read_store_file, remove_cache_file,
+        sealed_payload, sealing_header, touch_cache_file, veriloga_compiler_identity,
+        write_cache_file_atomically,
     };
-    use super::{CompiledModuleKey, StoredModule, StoredParts, veriloga_record};
+    use super::{
+        CompiledModuleKey, DeckParts, StoredDeckModule, StoredModule, StoredParts,
+        StoredSourceFile, veriloga_record,
+    };
     use std::path::{Path, PathBuf};
 
     /// Where the module filed under `key` lives: the name carries the
@@ -434,18 +607,24 @@ mod disk {
         ))
     }
 
-    /// The payload: the sealed artifact's length and bytes, then its parts.
-    fn payload(module: &StoredModule) -> Result<Vec<u8>, String> {
-        let parts = veriloga_record::encode(&module.parts)
+    /// Where the module a deck compiled, filed under `key`, lives.
+    pub(in super::super) fn deck_module_path(root: &Path, key: CompiledModuleKey) -> PathBuf {
+        path(root, key)
+    }
+
+    /// The payload: the sealed artifact's length and bytes, then `parts`.
+    fn payload(sealed: &[u8], parts: &impl serde::Serialize) -> Result<Vec<u8>, String> {
+        let parts = veriloga_record::encode(parts)
             .map_err(|error| format!("failed to encode a stored Verilog-A module: {error}"))?;
-        let mut payload = Vec::with_capacity(8 + module.sealed.len() + parts.len());
-        payload.extend_from_slice(&(module.sealed.len() as u64).to_le_bytes());
-        payload.extend_from_slice(&module.sealed);
+        let mut payload = Vec::with_capacity(8 + sealed.len() + parts.len());
+        payload.extend_from_slice(&(sealed.len() as u64).to_le_bytes());
+        payload.extend_from_slice(sealed);
         payload.extend_from_slice(&parts);
         Ok(payload)
     }
 
-    fn open(payload: &[u8]) -> Result<StoredModule, String> {
+    /// A payload's sealed artifact and parts.
+    fn split<P: serde::de::DeserializeOwned>(payload: &[u8]) -> Result<(&[u8], P), String> {
         let truncated = || "it is truncated".to_owned();
         let length = payload
             .get(..8)
@@ -455,21 +634,31 @@ mod disk {
             .ok_or_else(truncated)?;
         let end = length.checked_add(8).ok_or_else(truncated)?;
         let sealed = payload.get(8..end).ok_or_else(truncated)?;
-        let parts = veriloga_record::decode::<StoredParts>(&payload[end..])
-            .map_err(|error| error.to_string())?;
-        Ok(StoredModule {
-            sealed: sealed.into(),
-            parts,
-        })
+        let parts =
+            veriloga_record::decode::<P>(&payload[end..]).map_err(|error| error.to_string())?;
+        Ok((sealed, parts))
+    }
+
+    /// Write `payload` sealed as `magic` at `path`, once the store has room
+    /// for it; a store that cannot make room keeps nothing, and says why.
+    fn write(root: &Path, path: &Path, magic: [u8; 8], payload: &[u8]) -> Result<(), String> {
+        let header = sealing_header(magic, payload.len(), &blake3::hash(payload));
+        if make_room(root, (header.len() + payload.len()) as u64)? {
+            write_cache_file_atomically(path, &[&header, payload])?;
+        }
+        Ok(())
     }
 
     pub(super) fn load(root: &Path, key: CompiledModuleKey) -> Option<StoredModule> {
         let path = path(root, key);
         let file = read_store_file(&path, MODULE_MAGIC)?;
-        match open(&file[RECORD_HEADER_BYTES..]) {
-            Ok(module) => {
+        match split::<StoredParts>(&file[RECORD_HEADER_BYTES..]) {
+            Ok((sealed, parts)) => {
                 touch_cache_file(&path);
-                Some(module)
+                Some(StoredModule {
+                    sealed: sealed.into(),
+                    parts,
+                })
             }
             Err(reason) => {
                 log::warn!(
@@ -488,11 +677,82 @@ mod disk {
             touch_cache_file(&path);
             return;
         }
-        let written = payload(module).and_then(|payload| {
-            let header = sealing_header(MODULE_MAGIC, payload.len(), &blake3::hash(&payload));
-            make_room(root, (header.len() + payload.len()) as u64)?;
-            write_cache_file_atomically(&path, &[&header, &payload])
-        });
+        let written = payload(&module.sealed, &module.parts)
+            .and_then(|payload| write(root, &path, MODULE_MAGIC, &payload));
+        if let Err(error) = written {
+            log::debug!("{error}");
+        }
+    }
+
+    /// File the module `model` and `canonical_ir` a deck compiled from
+    /// `files` under `key`, with what its compile found. A file the run
+    /// could not read back within `max_bytes` is not written.
+    pub(in super::super) fn store_deck_module(
+        root: &Path,
+        key: CompiledModuleKey,
+        model: &rspice_veriloga::CompiledModel,
+        canonical_ir: &rspice_veriloga::canonical_ir::CanonicalIrArtifact,
+        files: Vec<StoredSourceFile>,
+        diagnostics: Vec<rspice_veriloga::SourceCompileDiagnostic>,
+        max_bytes: usize,
+    ) -> Result<(), String> {
+        let sealed = super::super::seal_veriloga_artifact(model, canonical_ir)?;
+        let parts = DeckParts {
+            module_name: model.name.to_string(),
+            fingerprint: sealed.fingerprint,
+            files,
+            diagnostics,
+        };
+        let payload = payload(&sealed.bytes, &parts)?;
+        // A module the run reads back must fit the memory it reads it into.
+        crate::ResourceLimitError::ensure(
+            crate::ResourceKind::SharedCacheBytes,
+            RECORD_HEADER_BYTES + payload.len(),
+            max_bytes,
+        )
+        .map_err(|error| error.to_string())?;
+        write(root, &path(root, key), DECK_MODULE_MAGIC, &payload)
+    }
+
+    /// The module a deck compiled, from the whole file `bytes` it was filed
+    /// in, once its seal holds.
+    pub(in super::super) fn open_deck_module(bytes: &[u8]) -> Result<StoredDeckModule<'_>, String> {
+        let payload = sealed_payload(DECK_MODULE_MAGIC, bytes)?;
+        let (sealed, parts) = split::<DeckParts>(payload)?;
+        Ok(StoredDeckModule { sealed, parts })
+    }
+
+    pub(super) fn load_declarations(
+        root: &Path,
+        key: CompiledModuleKey,
+    ) -> Option<Vec<Vec<String>>> {
+        let path = path(root, key);
+        let file = read_store_file(&path, DECLARATIONS_MAGIC)?;
+        match veriloga_record::decode::<Vec<Vec<String>>>(&file[RECORD_HEADER_BYTES..]) {
+            Ok(modules) => {
+                touch_cache_file(&path);
+                Some(modules)
+            }
+            Err(reason) => {
+                log::warn!(
+                    "discarding a Verilog-A source's declared modules '{}': {reason}",
+                    path.display()
+                );
+                remove_cache_file(&path);
+                None
+            }
+        }
+    }
+
+    pub(super) fn save_declarations(root: &Path, key: CompiledModuleKey, modules: &[Vec<String>]) {
+        let path = path(root, key);
+        if path.is_file() {
+            touch_cache_file(&path);
+            return;
+        }
+        let written = veriloga_record::encode(modules)
+            .map_err(|error| format!("failed to encode a source's declared modules: {error}"))
+            .and_then(|payload| write(root, &path, DECLARATIONS_MAGIC, &payload));
         if let Err(error) = written {
             log::debug!("{error}");
         }
@@ -681,6 +941,35 @@ endmodule
         assert!(filed.is_ok(), "the run keeps what it compiled");
         assert!(!disk::path(&root, key).exists(), "the disk takes nothing");
         assert!(stored_in(Some(&root), key, None, MEMORY).is_some());
+        std::fs::remove_dir_all(root).expect("remove the store");
+    }
+
+    /// What a source's files declare reads back from the memo and from the
+    /// disk, filed apart from every module compiled from the source.
+    #[test]
+    fn declared_modules_read_back_apart_from_the_modules() {
+        let root = test_root("declared");
+        std::fs::create_dir_all(&root).expect("create the store");
+        let key = key_of(
+            &SOURCE.replace("1000.0", "1004.0"),
+            &CompilerOptions::default(),
+        );
+        assert!(declared_in(Some(&root), key, MEMORY).is_none());
+        let modules = vec![vec!["one".to_owned(), "two".to_owned()], Vec::new()];
+        file_declared_in(Some(&root), key, modules.clone(), MEMORY);
+        assert_eq!(
+            &*declared_in(Some(&root), key, MEMORY).expect("remembered"),
+            modules.as_slice()
+        );
+        assert_eq!(
+            disk::load_declarations(&root, declarations_key(key)),
+            Some(modules),
+            "and on disk"
+        );
+        assert!(
+            disk::load(&root, key).is_none(),
+            "no module is filed under the source's key"
+        );
         std::fs::remove_dir_all(root).expect("remove the store");
     }
 

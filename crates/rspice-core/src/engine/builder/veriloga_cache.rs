@@ -596,8 +596,6 @@ use super::*;
 // programs as a constant.
 pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 190;
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
-pub(super) const VERILOGA_CACHE_RECORD_EXTENSION: &str = "record";
-#[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
 pub(super) const VERILOGA_CACHE_NATIVE_EXTENSION: &str = "native";
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
 pub(super) const VERILOGA_CACHE_MODULE_EXTENSION: &str = "module";
@@ -606,16 +604,6 @@ pub(super) const VERILOGA_CACHE_TEMPORARY_EXTENSION: &str = "tmp";
 /// A temporary file this old is a crashed writer's, never a write in progress.
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
 pub(super) const VERILOGA_CACHE_ABANDONED_TEMPORARY: Duration = Duration::from_secs(3600);
-/// The fields of a compiled model its record sets apart in chunks: the
-/// assignment passes, which are nearly all of a large model's record.
-#[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
-const DETACHED_MODEL_FIELDS: [&str; 2] = ["assignment_steps", "noise_assignment_steps"];
-/// Small enough that a large model's passes spread over every core.
-#[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
-const RECORD_CHUNK_BYTES: usize = 8 * 1024 * 1024;
-/// Decoding threads beyond this many stop paying for their memory traffic.
-#[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
-const RECORD_DECODE_THREADS: usize = 16;
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
 pub(super) const VERILOGA_CACHE_RENAME_RETRIES: u32 = 20;
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
@@ -780,28 +768,6 @@ pub(super) struct VerilogADependencyFingerprint {
     pub(super) content_hash: [u8; 32],
 }
 
-#[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub(super) struct VerilogADiskCacheRecord {
-    pub(super) version: u32,
-    pub(super) source_path: PathBuf,
-    pub(super) selected_module: Option<String>,
-    pub(super) configuration: Option<[u8; 32]>,
-    pub(super) unit: Option<[u8; 32]>,
-    pub(super) wreal_resolution: rspice_veriloga::canonical_ir::digital::DigitalRealResolution,
-    #[serde(default)]
-    pub(super) external_cells: Option<[u8; 32]>,
-    #[serde(default)]
-    pub(super) delay_select: rspice_veriloga::canonical_ir::digital::DigitalDelaySelect,
-    /// Absent from a record compiled without a line's macros.
-    #[serde(default)]
-    pub(super) defines: Option<[u8; 32]>,
-    pub(super) dependencies: Vec<VerilogADependencyFingerprint>,
-    pub(super) model: rspice_veriloga::CompiledModel,
-    pub(super) canonical_ir: Option<rspice_veriloga::canonical_ir::CanonicalIrArtifact>,
-    pub(super) diagnostics: Vec<rspice_veriloga::SourceCompileDiagnostic>,
-}
-
 #[cfg(feature = "veriloga")]
 #[derive(Debug, Clone)]
 pub(super) struct CachedVerilogAModel {
@@ -937,20 +903,11 @@ impl From<PathBuf> for VerilogASourceKey {
     }
 }
 
+/// What the shared memory cache measures an entry by: what it holds, in the
+/// compact encoding.
 #[cfg(feature = "veriloga")]
 #[derive(Serialize)]
-struct BorrowedVerilogACacheRecord<'a> {
-    version: u32,
-    source_path: &'a Path,
-    selected_module: Option<&'a str>,
-    configuration: Option<[u8; 32]>,
-    unit: Option<[u8; 32]>,
-    wreal_resolution: rspice_veriloga::canonical_ir::digital::DigitalRealResolution,
-    external_cells: Option<[u8; 32]>,
-    delay_select: rspice_veriloga::canonical_ir::digital::DigitalDelaySelect,
-    // A record compiled without a line's macros is written as it always was.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    defines: Option<[u8; 32]>,
+struct MeasuredEntry<'a> {
     dependencies: &'a [VerilogADependencyFingerprint],
     model: &'a rspice_veriloga::CompiledModel,
     canonical_ir: Option<&'a rspice_veriloga::canonical_ir::CanonicalIrArtifact>,
@@ -958,18 +915,9 @@ struct BorrowedVerilogACacheRecord<'a> {
 }
 
 #[cfg(feature = "veriloga")]
-impl<'a> BorrowedVerilogACacheRecord<'a> {
-    fn new(source: &'a VerilogASourceKey, entry: &'a CachedVerilogAModel) -> Self {
+impl<'a> MeasuredEntry<'a> {
+    fn new(entry: &'a CachedVerilogAModel) -> Self {
         Self {
-            version: VERILOGA_CACHE_RECORD_VERSION,
-            source_path: &source.source_path,
-            selected_module: source.selected_module.as_deref(),
-            configuration: source.configuration,
-            unit: source.unit,
-            wreal_resolution: source.wreal_resolution,
-            external_cells: source.external_cells,
-            delay_select: source.delay_select,
-            defines: source.defines,
             dependencies: &entry.dependencies,
             model: entry.model.as_ref(),
             canonical_ir: entry.canonical_ir.as_deref(),
@@ -1001,13 +949,13 @@ fn veriloga_model_cache_entry_bytes(
     key: &VerilogASourceKey,
     entry: &CachedVerilogAModel,
 ) -> Result<usize, String> {
-    let encoded_bytes = veriloga_record::encoded_len(&BorrowedVerilogACacheRecord::new(key, entry))
+    let encoded_bytes = veriloga_record::encoded_len(&MeasuredEntry::new(entry))
         .map_err(|error| format!("failed to size Verilog-A cache entry: {error}"))?;
     Ok(veriloga_retained_entry_bytes(key, encoded_bytes))
 }
 
-/// What the shared memory cache charges for an entry whose record encodes to
-/// `encoded_bytes`: the record is the compact measure of everything it holds.
+/// What the shared memory cache charges for an entry that encodes to
+/// `encoded_bytes`: the compact measure of everything it holds.
 #[cfg(feature = "veriloga")]
 fn veriloga_retained_entry_bytes(key: &VerilogASourceKey, encoded_bytes: usize) -> usize {
     let key_bytes = key
@@ -1405,49 +1353,99 @@ pub(super) fn veriloga_cache_root() -> PathBuf {
     std::env::temp_dir().join("rspice-veriloga-cache")
 }
 
+/// What the module a deck compiles from `source` is filed under in the
+/// compiled-module store: the name of the file the deck names and a digest of
+/// its bytes (`content`), the module it selects, and everything the deck
+/// gives the compile beyond its sources. The file's folder is not part of it,
+/// so a deck moved with its sources finds what its first run filed; the other
+/// files the compile read are kept with the module and checked when it is
+/// found. The compiler build names the file the store keeps it in.
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
-pub(super) fn cache_record_path_with_root(
+fn deck_store_key(
     source: &VerilogASourceKey,
-    cache_root: &Path,
-) -> PathBuf {
-    let mut hasher = blake3::Hasher::new();
-    // Another compiler build writes its records under other names, so builds
-    // sharing one cache directory never read or replace each other's.
-    hasher.update(veriloga_compiler_identity());
-    hasher.update(b"\0source\0");
-    hasher.update(source.source_path.to_string_lossy().as_bytes());
-    if let Some(module) = &source.selected_module {
-        // The zero delimiter cannot occur in a filesystem path. Module names
-        // retain Verilog's case sensitivity, independently of SPICE aliases.
-        hasher.update(b"\0module\0");
-        hasher.update(module.as_bytes());
+    file_name: &str,
+    content: &[u8; 32],
+) -> super::veriloga_store::CompiledModuleKey {
+    let identity = |identity: &Option<[u8; 32]>| -> Vec<u8> {
+        identity.map_or_else(Vec::new, |identity| identity.to_vec())
+    };
+    let fields: [Vec<u8>; 9] = [
+        file_name.as_bytes().to_vec(),
+        content.to_vec(),
+        // Module names retain Verilog's case sensitivity, independently of
+        // SPICE aliases; none selects the file's only module.
+        source
+            .selected_module
+            .as_deref()
+            .unwrap_or_default()
+            .as_bytes()
+            .to_vec(),
+        identity(&source.configuration),
+        identity(&source.unit),
+        format!("{:?}", source.wreal_resolution).into_bytes(),
+        identity(&source.external_cells),
+        format!("{:?}", source.delay_select).into_bytes(),
+        identity(&source.defines),
+    ];
+    super::veriloga_store::CompiledModuleKey::of_fields(
+        "rspice.deck-module/v1",
+        fields.iter().map(Vec::as_slice),
+    )
+}
+
+/// `path` without the verbatim prefix a canonical Windows path carries
+/// (`\\?\C:\`), so it compares with the spelling the compiler displays.
+#[cfg(feature = "veriloga")]
+fn plain_path(path: &Path) -> PathBuf {
+    use std::path::{Component, Prefix};
+    let mut components = path.components();
+    match components.next() {
+        Some(Component::Prefix(prefix)) => match prefix.kind() {
+            Prefix::VerbatimDisk(letter) => {
+                let mut plain = PathBuf::from(format!("{}:\\", char::from(letter)));
+                plain.extend(components.filter(|component| *component != Component::RootDir));
+                plain
+            }
+            _ => path.to_path_buf(),
+        },
+        _ => path.to_path_buf(),
     }
-    if let Some(configuration) = source.configuration {
-        hasher.update(b"\0configuration\0");
-        hasher.update(&configuration);
+}
+
+/// How the store names `path`, a file read by a compile of a source in
+/// `folder`: `./` and where it lies from that folder, `/`-separated, or its
+/// full path when it lies outside it.
+#[cfg(feature = "veriloga")]
+fn stored_file_name(folder: &Path, path: &Path) -> String {
+    let path = plain_path(path);
+    let relative = path
+        .strip_prefix(plain_path(folder))
+        .ok()
+        .and_then(|relative| {
+            relative
+                .components()
+                .map(|component| match component {
+                    std::path::Component::Normal(part) => part.to_str(),
+                    _ => None,
+                })
+                .collect::<Option<Vec<_>>>()
+        });
+    match relative {
+        Some(parts) if !parts.is_empty() => format!("./{}", parts.join("/")),
+        _ => path.to_string_lossy().into_owned(),
     }
-    if let Some(unit) = source.unit {
-        hasher.update(b"\0unit\0");
-        hasher.update(&unit);
+}
+
+/// Where the file the store names `name` ([`stored_file_name`]) lies for a
+/// source in `folder`.
+#[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
+fn stored_file_path(folder: &Path, name: &str) -> PathBuf {
+    match name.strip_prefix("./") {
+        Some(relative) => relative
+            .split('/')
+            .fold(plain_path(folder), |path, part| path.join(part)),
+        None => PathBuf::from(name),
     }
-    if source.wreal_resolution != Default::default() {
-        hasher.update(b"\0wreal\0");
-        hasher.update(source.wreal_resolution.keyword().as_bytes());
-    }
-    if let Some(cells) = source.external_cells {
-        hasher.update(b"\0external-cells\0");
-        hasher.update(&cells);
-    }
-    if let Some(defines) = source.defines {
-        hasher.update(b"\0defines\0");
-        hasher.update(&defines);
-    }
-    if source.delay_select != Default::default() {
-        hasher.update(b"\0delay-select\0");
-        hasher.update(source.delay_select.keyword().as_bytes());
-    }
-    let key = hasher.finalize().to_hex().to_string();
-    cache_root.join(format!("{key}.{VERILOGA_CACHE_RECORD_EXTENSION}"))
 }
 
 /// The Verilog-A compiler this build links: a digest of its sources, its
@@ -1469,8 +1467,8 @@ pub(super) struct VerilogACacheFileInfo {
     temporary: bool,
 }
 
-/// Cache files this build manages: records, native images, compiled
-/// modules, and the temporaries they are written through. Anything else in the directory is
+/// Cache files this build manages: native images, compiled modules, and the
+/// temporaries they are written through. Anything else in the directory is
 /// left alone.
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
 pub(super) fn list_cache_files(cache_root: &Path) -> Result<Vec<VerilogACacheFileInfo>, String> {
@@ -1489,11 +1487,7 @@ pub(super) fn list_cache_files(cache_root: &Path) -> Result<Vec<VerilogACacheFil
         let entry = entry.map_err(|e| format!("failed to read cache directory entry: {}", e))?;
         let path = entry.path();
         let temporary = match path.extension().and_then(|e| e.to_str()) {
-            Some(
-                VERILOGA_CACHE_RECORD_EXTENSION
-                | VERILOGA_CACHE_NATIVE_EXTENSION
-                | VERILOGA_CACHE_MODULE_EXTENSION,
-            ) => false,
+            Some(VERILOGA_CACHE_NATIVE_EXTENSION | VERILOGA_CACHE_MODULE_EXTENSION) => false,
             Some(VERILOGA_CACHE_TEMPORARY_EXTENSION) => true,
             _ => continue,
         };
@@ -1526,14 +1520,20 @@ enum VerilogACacheRecordReadError {
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
 const CACHE_RECORD_READ: &str = "Verilog-A cache record";
 
-/// What every record file starts with.
-#[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
-const RECORD_MAGIC: [u8; 8] = *b"RSPVAREC";
-
 /// What every compiled module file starts with
 /// ([`super::veriloga_store`]).
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
 pub(super) const MODULE_MAGIC: [u8; 8] = *b"RSPVAMOD";
+
+/// What every file of a module a deck compiled from files on disk starts
+/// with ([`super::veriloga_store`]).
+#[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
+pub(super) const DECK_MODULE_MAGIC: [u8; 8] = *b"RSPVADEK";
+
+/// What every file of a source's declared modules starts with
+/// ([`super::veriloga_store`]).
+#[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
+pub(super) const DECLARATIONS_MAGIC: [u8; 8] = *b"RSPVADCL";
 
 /// What every native image file starts with.
 #[cfg(all(feature = "veriloga-native", not(target_arch = "wasm32")))]
@@ -1561,13 +1561,10 @@ pub(super) fn sealing_header(
     header
 }
 
-/// A sealed file's payload and the digest its header declares for it, once
-/// the header names this kind of file, record version and compiler build.
+/// The payload of a sealed file, once its header names this kind of file,
+/// record version and compiler build and the payload matches its checksum.
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
-fn sealed_payload_and_digest(
-    magic: [u8; 8],
-    bytes: &[u8],
-) -> Result<(&[u8], [u8; 32]), &'static str> {
+pub(super) fn sealed_payload(magic: [u8; 8], bytes: &[u8]) -> Result<&[u8], &'static str> {
     if bytes.len() < RECORD_HEADER_BYTES || bytes[..8] != magic {
         return Err("it is not that kind of Verilog-A cache file");
     }
@@ -1581,279 +1578,10 @@ fn sealed_payload_and_digest(
     if bytes[44..52] != (payload.len() as u64).to_le_bytes() {
         return Err("it is truncated");
     }
-    let mut digest = [0_u8; 32];
-    digest.copy_from_slice(&bytes[52..RECORD_HEADER_BYTES]);
-    Ok((payload, digest))
-}
-
-/// The payload of a sealed file whose digest covers the whole payload.
-#[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
-fn sealed_payload(magic: [u8; 8], bytes: &[u8]) -> Result<&[u8], &'static str> {
-    let (payload, digest) = sealed_payload_and_digest(magic, bytes)?;
-    if *blake3::hash(payload).as_bytes() != digest {
+    if blake3::hash(payload).as_bytes()[..] != bytes[52..RECORD_HEADER_BYTES] {
         return Err("its contents do not match their checksum");
     }
     Ok(payload)
-}
-
-/// A record payload: a table, then the sections it lists.
-///
-/// The first section is the record with its detached fields empty; each
-/// detached field follows as its chunks, in [`DETACHED_MODEL_FIELDS`] order.
-/// The header's digest covers the table, and the table carries a digest for
-/// every section, so the sections are verified where they are decoded, side
-/// by side, and nothing is decoded before its bytes are vouched for.
-#[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
-struct RecordSections<'a> {
-    chunk_counts: [usize; DETACHED_MODEL_FIELDS.len()],
-    sections: Vec<(&'a [u8], [u8; 32])>,
-}
-
-#[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
-const SECTION_ENTRY_BYTES: usize = 8 + 32;
-
-#[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
-fn record_section_table(encoded: &veriloga_record::DetachedEncoding) -> Vec<u8> {
-    let sections: Vec<&[u8]> = std::iter::once(&encoded.main)
-        .chain(encoded.chunks.iter().flatten())
-        .map(Vec::as_slice)
-        .collect();
-    let mut table = Vec::with_capacity(8 + 4 * encoded.chunks.len() + 40 * sections.len());
-    for chunks in &encoded.chunks {
-        table.extend_from_slice(&(chunks.len() as u32).to_le_bytes());
-    }
-    table.extend_from_slice(&(sections.len() as u32).to_le_bytes());
-    for section in sections {
-        table.extend_from_slice(&(section.len() as u64).to_le_bytes());
-        table.extend_from_slice(blake3::hash(section).as_bytes());
-    }
-    table
-}
-
-#[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
-impl<'a> RecordSections<'a> {
-    fn parse(payload: &'a [u8], digest: &[u8; 32]) -> Result<Self, String> {
-        fn take<'p>(payload: &'p [u8], at: &mut usize, len: usize) -> Result<&'p [u8], String> {
-            let bytes = at
-                .checked_add(len)
-                .and_then(|end| payload.get(*at..end))
-                .ok_or_else(|| "its section table is truncated".to_string())?;
-            *at += len;
-            Ok(bytes)
-        }
-        fn count(bytes: &[u8]) -> usize {
-            u32::from_le_bytes(bytes.try_into().expect("four bytes")) as usize
-        }
-
-        let mut at = 0;
-        let mut chunk_counts = [0; DETACHED_MODEL_FIELDS.len()];
-        for chunks in &mut chunk_counts {
-            *chunks = count(take(payload, &mut at, 4)?);
-        }
-        let section_count = count(take(payload, &mut at, 4)?);
-        let detached = chunk_counts
-            .iter()
-            .try_fold(1_usize, |sum, chunks| sum.checked_add(*chunks));
-        if detached != Some(section_count) {
-            return Err(format!(
-                "its table lists {section_count} sections for {chunk_counts:?} chunks"
-            ));
-        }
-        let entries = take(
-            payload,
-            &mut at,
-            section_count
-                .checked_mul(SECTION_ENTRY_BYTES)
-                .ok_or_else(|| "its section table is truncated".to_string())?,
-        )?;
-        if *blake3::hash(&payload[..at]).as_bytes() != *digest {
-            return Err("its contents do not match their checksum".into());
-        }
-        let mut sections = Vec::with_capacity(section_count);
-        for entry in entries.chunks_exact(SECTION_ENTRY_BYTES) {
-            let len = usize::try_from(u64::from_le_bytes(
-                entry[..8].try_into().expect("eight bytes"),
-            ))
-            .map_err(|_| "a section is longer than memory".to_string())?;
-            let mut section_digest = [0_u8; 32];
-            section_digest.copy_from_slice(&entry[8..]);
-            sections.push((take(payload, &mut at, len)?, section_digest));
-        }
-        if at != payload.len() {
-            return Err(format!(
-                "{} bytes follow its last section",
-                payload.len() - at
-            ));
-        }
-        Ok(Self {
-            chunk_counts,
-            sections,
-        })
-    }
-
-    /// Verify and decode every section on several threads, then join the
-    /// detached chunks back into the record.
-    fn decode(self) -> Result<VerilogADiskCacheRecord, String> {
-        use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
-
-        enum Decoded {
-            Record(Box<VerilogADiskCacheRecord>),
-            Steps(Vec<rspice_veriloga::codegen::AssignmentStep>),
-        }
-
-        let sections = &self.sections;
-        let next = AtomicUsize::new(0);
-        let decode_section = |index: usize| -> Result<Decoded, String> {
-            let (bytes, digest) = sections[index];
-            if *blake3::hash(bytes).as_bytes() != digest {
-                return Err("its contents do not match their checksum".into());
-            }
-            let decoded = if index == 0 {
-                veriloga_record::decode(bytes).map(|record| Decoded::Record(Box::new(record)))
-            } else {
-                veriloga_record::decode(bytes).map(Decoded::Steps)
-            };
-            decoded.map_err(|error| error.to_string())
-        };
-        let threads = std::thread::available_parallelism()
-            .map_or(1, |threads| threads.get())
-            .min(RECORD_DECODE_THREADS)
-            .min(sections.len());
-        let mut decoded: Vec<Option<Decoded>> = (0..sections.len()).map(|_| None).collect();
-        let finished = std::thread::scope(|scope| {
-            let workers: Vec<_> = (0..threads)
-                .map(|_| {
-                    scope.spawn(|| {
-                        let mut finished = Vec::new();
-                        loop {
-                            let index = next.fetch_add(1, Relaxed);
-                            if index >= sections.len() {
-                                return finished;
-                            }
-                            finished.push((index, decode_section(index)));
-                        }
-                    })
-                })
-                .collect();
-            workers
-                .into_iter()
-                .flat_map(|worker| {
-                    worker
-                        .join()
-                        .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
-                })
-                .collect::<Vec<_>>()
-        });
-        for (index, section) in finished {
-            decoded[index] = Some(section?);
-        }
-
-        let mut decoded = decoded
-            .into_iter()
-            .map(|section| section.expect("every section"));
-        let Some(Decoded::Record(mut record)) = decoded.next() else {
-            return Err("its first section is not a record".into());
-        };
-        let model = &mut record.model;
-        let fields = [
-            &mut model.assignment_steps,
-            &mut model.noise_assignment_steps,
-        ];
-        for ((field, chunks), steps) in DETACHED_MODEL_FIELDS
-            .iter()
-            .zip(self.chunk_counts)
-            .zip(fields)
-        {
-            if chunks == 0 {
-                continue;
-            }
-            if !steps.is_empty() {
-                return Err(format!("its {field} are both inline and detached"));
-            }
-            for _ in 0..chunks {
-                match decoded.next() {
-                    Some(Decoded::Steps(chunk)) => steps.extend(chunk),
-                    _ => return Err(format!("a chunk of its {field} is not a pass")),
-                }
-            }
-        }
-        Ok(*record)
-    }
-}
-
-/// Read and decode one record, returning it with its encoded size.
-#[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
-fn read_cache_record_with_limits_and_abort(
-    path: &Path,
-    limits: ResourceLimits,
-    abort: &dyn AbortSignal,
-) -> Result<(VerilogADiskCacheRecord, usize), VerilogACacheRecordReadError> {
-    let bytes = read_cache_file_with_limits_and_abort(path, limits, abort)?;
-    unseal_record(&bytes).map_err(|reason| {
-        VerilogACacheRecordReadError::Invalid(format!(
-            "discarding Verilog-A cache record '{}': {reason}",
-            path.display()
-        ))
-    })
-}
-
-/// Decode a sealed record file, returning the record with its payload size.
-#[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
-fn unseal_record(bytes: &[u8]) -> Result<(VerilogADiskCacheRecord, usize), String> {
-    let (payload, digest) = sealed_payload_and_digest(RECORD_MAGIC, bytes)?;
-    let record = RecordSections::parse(payload, &digest)?.decode()?;
-    Ok((record, payload.len()))
-}
-
-/// A record encoded and sealed for the disk: its header, section table and
-/// sections, written one after another.
-#[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
-struct SealedRecord {
-    header: [u8; RECORD_HEADER_BYTES],
-    table: Vec<u8>,
-    sections: veriloga_record::DetachedEncoding,
-}
-
-#[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
-impl SealedRecord {
-    fn new<T: serde::Serialize + ?Sized>(record: &T) -> Result<Self, String> {
-        let sections = veriloga_record::encode_detached(
-            record,
-            "model",
-            &DETACHED_MODEL_FIELDS,
-            RECORD_CHUNK_BYTES,
-        )
-        .map_err(|error| format!("failed to encode Verilog-A cache record: {error}"))?;
-        let table = record_section_table(&sections);
-        let mut sealed = Self {
-            header: [0; RECORD_HEADER_BYTES],
-            table,
-            sections,
-        };
-        sealed.header = sealing_header(
-            RECORD_MAGIC,
-            sealed.payload_len(),
-            &blake3::hash(&sealed.table),
-        );
-        Ok(sealed)
-    }
-
-    fn parts(&self) -> impl Iterator<Item = &[u8]> {
-        [&self.table, &self.sections.main]
-            .into_iter()
-            .chain(self.sections.chunks.iter().flatten())
-            .map(Vec::as_slice)
-    }
-
-    fn payload_len(&self) -> usize {
-        self.parts().map(<[u8]>::len).sum()
-    }
-
-    fn file_parts(&self) -> Vec<&[u8]> {
-        std::iter::once(&self.header[..])
-            .chain(self.parts())
-            .collect()
-    }
 }
 
 /// Read one whole cache file within the shared cache budget.
@@ -1980,31 +1708,6 @@ pub(super) fn write_cache_file_atomically(path: &Path, parts: &[&[u8]]) -> Resul
     }
 }
 
-#[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
-fn persist_model_to_disk_at_with_limits(
-    source_path: &VerilogASourceKey,
-    entry: &CachedVerilogAModel,
-    cache_root: &Path,
-    limits: ResourceLimits,
-) -> Result<(), String> {
-    let sealed = SealedRecord::new(&BorrowedVerilogACacheRecord::new(source_path, entry))?;
-    // A record the run reads back must fit the memory it reads it into.
-    ResourceLimitError::ensure(
-        ResourceKind::SharedCacheBytes,
-        RECORD_HEADER_BYTES + sealed.payload_len(),
-        limits.max_shared_cache_bytes,
-    )
-    .map_err(|error| error.to_string())?;
-    make_room(
-        cache_root,
-        (RECORD_HEADER_BYTES + sealed.payload_len()) as u64,
-    )?;
-    write_cache_file_atomically(
-        &cache_record_path_with_root(source_path, cache_root),
-        &sealed.file_parts(),
-    )
-}
-
 /// Where the native image filed under `key` lives. Like a record's, the name
 /// carries the compiler build, which is what keeps one build's machine code
 /// from another's.
@@ -2026,7 +1729,9 @@ fn persist_native_image_at(
 ) -> Result<(), String> {
     let payload = veriloga_record::encode(image)
         .map_err(|error| format!("failed to encode native Verilog-A image: {error}"))?;
-    make_room(cache_root, (RECORD_HEADER_BYTES + payload.len()) as u64)?;
+    if !make_room(cache_root, (RECORD_HEADER_BYTES + payload.len()) as u64)? {
+        return Ok(());
+    }
     write_cache_file_atomically(
         &native_image_path_with_root(key, cache_root),
         &[
@@ -2098,20 +1803,6 @@ fn install_disk_native_image_store() {
     rspice_veriloga::native::install_native_image_store(&STORE);
 }
 
-#[cfg(all(test, feature = "veriloga", not(target_arch = "wasm32")))]
-pub(super) fn persist_model_to_disk_at(
-    source_path: &Path,
-    entry: &CachedVerilogAModel,
-    cache_root: &Path,
-) -> Result<(), String> {
-    persist_model_to_disk_at_with_limits(
-        &VerilogASourceKey::new(source_path, None),
-        entry,
-        cache_root,
-        ResourceLimits::default(),
-    )
-}
-
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
 pub(super) fn remove_cache_file(path: &Path) {
     if let Err(err) = std::fs::remove_file(path)
@@ -2140,22 +1831,22 @@ pub(super) fn touch_cache_file(path: &Path) {
     }
 }
 
-/// Make room on disk for a store file of `bytes`.
+/// Make room on disk for a store file of `bytes`: whether there is room.
 ///
 /// The store grows while its volume keeps a [`VOLUME_RESERVE_SHARE`]th of
 /// itself free, and past that gives up its least recently used files first:
 /// a hit refreshes its file's modification time, so the oldest files are the
 /// ones no run has read for longest. With nothing left to give up the file
-/// is refused, and the run goes on with what it compiled in memory. Where the
-/// host cannot say how much is free, the operating system's refusal of the
-/// write is the stop.
+/// is refused, which this says, and the run goes on with what it compiled in
+/// memory. Where the host cannot say how much is free, the operating
+/// system's refusal of the write is the stop.
 ///
 /// A temporary file is someone's write in progress until it has been
 /// abandoned long enough to be a crashed writer's. Several processes may
 /// make room at once: each removes the same oldest files, and one already
 /// gone is not an error.
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
-pub(super) fn make_room(cache_root: &Path, bytes: u64) -> Result<(), String> {
+pub(super) fn make_room(cache_root: &Path, bytes: u64) -> Result<bool, String> {
     let now_ns = metadata_now_ns();
     let (temporaries, mut files): (Vec<_>, Vec<_>) = list_cache_files(cache_root)?
         .into_iter()
@@ -2169,12 +1860,12 @@ pub(super) fn make_room(cache_root: &Path, bytes: u64) -> Result<(), String> {
         }
     }
     let Some(space) = volume_space(cache_root) else {
-        return Ok(());
+        return Ok(true);
     };
     let needed = bytes.saturating_add(space.reserve());
     let mut available = space.available;
     if available >= needed {
-        return Ok(());
+        return Ok(true);
     }
     files.sort_by(|a, b| {
         let left = a.modified_ns.unwrap_or(0);
@@ -2195,14 +1886,15 @@ pub(super) fn make_room(cache_root: &Path, bytes: u64) -> Result<(), String> {
         }
     }
     if available >= needed {
-        return Ok(());
+        return Ok(true);
     }
-    Err(format!(
+    log::debug!(
         "Verilog-A store '{}' refused a {bytes} byte file: {available} bytes are free and it \
          leaves {} free",
         cache_root.display(),
         space.reserve()
-    ))
+    );
+    Ok(false)
 }
 
 /// How much of a volume is free, and how large it is.
@@ -2344,39 +2036,88 @@ fn metadata_now_ns() -> u128 {
         .map_or(0, |elapsed| elapsed.as_nanos())
 }
 
+/// File `entry`, the module a deck compiled from `source`, in the
+/// compiled-module store at `store`. A module the run could not read back
+/// within `limits` is not filed, and neither is one without canonical IR,
+/// which no compile here makes.
+#[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
+fn persist_model_to_store(
+    source: &VerilogASourceKey,
+    entry: &CachedVerilogAModel,
+    store: &Path,
+    limits: ResourceLimits,
+) -> Result<(), String> {
+    let Some(canonical_ir) = entry.canonical_ir.as_deref() else {
+        return Ok(());
+    };
+    let path = source.source_path.as_path();
+    let (Some(folder), Some(file_name)) = (
+        path.parent(),
+        path.file_name().and_then(std::ffi::OsStr::to_str),
+    ) else {
+        return Ok(());
+    };
+    let content = entry
+        .dependencies
+        .iter()
+        .find(|dependency| dependency.canonical_path == path)
+        .map(|dependency| dependency.content_hash)
+        .ok_or_else(|| {
+            format!(
+                "'{}' is not among the files its compile read",
+                path.display()
+            )
+        })?;
+    let files = entry
+        .dependencies
+        .iter()
+        .map(|dependency| super::veriloga_store::StoredSourceFile {
+            name: stored_file_name(folder, &dependency.canonical_path),
+            byte_len: dependency.file_len,
+            content_hash: dependency.content_hash,
+        })
+        .collect();
+    let diagnostics = entry
+        .diagnostics
+        .iter()
+        .cloned()
+        .map(|mut diagnostic| {
+            diagnostic.path = diagnostic
+                .path
+                .map(|named| stored_file_name(folder, Path::new(&named)));
+            diagnostic
+        })
+        .collect();
+    super::veriloga_store::store_deck_module(
+        store,
+        deck_store_key(source, file_name, &content),
+        &entry.model,
+        canonical_ir,
+        files,
+        diagnostics,
+        limits.max_shared_cache_bytes,
+    )
+}
+
 #[cfg(feature = "veriloga")]
-fn persist_model_to_disk_with_limits(
-    source_path: &VerilogASourceKey,
+fn persist_model_to_store_with_limits(
+    source: &VerilogASourceKey,
     entry: &CachedVerilogAModel,
     limits: ResourceLimits,
 ) -> Result<(), String> {
     // No disk in the browser build: the in-memory cache is the cache.
     #[cfg(target_arch = "wasm32")]
     {
-        let _ = source_path;
-        let _ = entry.canonical_ir.as_ref();
-        let _ = limits;
+        let _ = (source, entry, limits);
         Ok(())
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
-        persist_model_to_disk_at_with_limits(source_path, entry, &veriloga_cache_root(), limits)
+        persist_model_to_store(source, entry, &veriloga_cache_root(), limits)
     }
 }
 
-#[cfg(feature = "veriloga")]
-pub(super) fn persist_model_to_disk(
-    source_path: &Path,
-    entry: &CachedVerilogAModel,
-) -> Result<(), String> {
-    persist_model_to_disk_with_limits(
-        &VerilogASourceKey::new(source_path, None),
-        entry,
-        ResourceLimits::default(),
-    )
-}
-
-/// A record read back from disk, with the size of its encoding, which is
+/// A module read back from the store, with the size of its file, which is
 /// what the shared memory cache charges for it.
 #[cfg(feature = "veriloga")]
 #[derive(Debug)]
@@ -2385,127 +2126,141 @@ struct DiskCacheHit {
     encoded_bytes: usize,
 }
 
+/// The module a deck compiles from `source`, as the compiled-module store at
+/// `store` holds it, once every file its compile read is, where it lies from
+/// the source now, the file it read; `None` when the store holds none, or
+/// one whose files changed, which the compile that follows files again.
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
-fn load_model_from_disk_at_with_limits(
-    source_path: &VerilogASourceKey,
-    cache_root: &Path,
+fn load_model_from_store(
+    source: &VerilogASourceKey,
+    store: &Path,
     limits: ResourceLimits,
     abort: &dyn AbortSignal,
 ) -> Result<Option<DiskCacheHit>, SimulationError> {
     if abort.is_aborted() {
         return Err(SimulationError::Aborted);
     }
-    let cache_path = cache_record_path_with_root(source_path, cache_root);
-    let (record, encoded_bytes) =
-        match read_cache_record_with_limits_and_abort(&cache_path, limits, abort) {
-            Ok(read) => read,
-            Err(VerilogACacheRecordReadError::Missing) => return Ok(None),
-            Err(VerilogACacheRecordReadError::Invalid(error)) => {
-                log::warn!("{}", error);
-                remove_cache_file(&cache_path);
-                return Ok(None);
-            }
-            Err(VerilogACacheRecordReadError::ResourceLimit(error)) => {
-                log::debug!(
-                    "skipping Verilog-A cache record '{}' under the active resource policy: {}",
-                    cache_path.display(),
-                    error
-                );
-                return Ok(None);
-            }
-            Err(VerilogACacheRecordReadError::Cancelled) => {
-                return Err(SimulationError::Aborted);
-            }
-        };
-
-    let requested_source = &source_path.source_path;
-    let record_source = canonicalize_for_cache(&record.source_path);
-    if *requested_source != record_source
-        || source_path.selected_module != record.selected_module
-        || source_path.configuration != record.configuration
-        || source_path.unit != record.unit
-        || source_path.wreal_resolution != record.wreal_resolution
-        || source_path.external_cells != record.external_cells
-        || source_path.delay_select != record.delay_select
-        || source_path.defines != record.defines
-        || record.configuration.is_some_and(|identity| {
-            record.canonical_ir.as_ref().and_then(|artifact| {
-                artifact.connections.configuration().map(|configuration| {
-                    configuration_identity(artifact.runtime_source_identity(), configuration)
-                })
-            }) != Some(identity)
-        })
-        || source_path
-            .selected_module
-            .as_ref()
-            .is_some_and(|module| record.model.name.as_str() != module)
-    {
-        remove_cache_file(&cache_path);
+    let path = source.source_path.as_path();
+    let (Some(folder), Some(file_name)) = (
+        path.parent(),
+        path.file_name().and_then(std::ffi::OsStr::to_str),
+    ) else {
         return Ok(None);
+    };
+    let content = match hash_dependency_file_with_limits(path, 0, limits, abort) {
+        Ok((content, _, _)) => content,
+        // The compile that follows says why the source cannot be read.
+        Err(VerilogADependencyReadError::Io(_)) => return Ok(None),
+        Err(VerilogADependencyReadError::ResourceLimit(error)) => return Err(error.into()),
+        Err(VerilogADependencyReadError::Cancelled) => return Err(SimulationError::Aborted),
+    };
+    let file =
+        super::veriloga_store::deck_module_path(store, deck_store_key(source, file_name, &content));
+    let bytes = match read_cache_file_with_limits_and_abort(&file, limits, abort) {
+        Ok(bytes) => bytes,
+        Err(VerilogACacheRecordReadError::Missing) => return Ok(None),
+        Err(VerilogACacheRecordReadError::Invalid(error)) => {
+            log::warn!("{error}");
+            remove_cache_file(&file);
+            return Ok(None);
+        }
+        Err(VerilogACacheRecordReadError::ResourceLimit(error)) => {
+            log::debug!(
+                "skipping stored Verilog-A module '{}' under the active resource policy: {error}",
+                file.display(),
+            );
+            return Ok(None);
+        }
+        Err(VerilogACacheRecordReadError::Cancelled) => return Err(SimulationError::Aborted),
+    };
+    let discard = |reason: &str| {
+        log::warn!(
+            "discarding stored Verilog-A module '{}': {reason}",
+            file.display()
+        );
+        remove_cache_file(&file);
+        Ok(None)
+    };
+    let stored = match super::veriloga_store::open_deck_module(&bytes) {
+        Ok(stored) => stored,
+        Err(reason) => return discard(&reason),
+    };
+    if source
+        .selected_module
+        .as_ref()
+        .is_some_and(|module| *module != stored.parts.module_name)
+    {
+        return discard("it holds another module");
     }
-
+    let mut dependencies = Vec::with_capacity(stored.parts.files.len());
+    let mut dependency_bytes = 0_usize;
+    for read in &stored.parts.files {
+        let at = canonicalize_for_cache(&stored_file_path(folder, &read.name));
+        match hash_dependency_file_with_limits(&at, dependency_bytes, limits, abort) {
+            Ok((content_hash, metadata, bytes_read)) if content_hash == read.content_hash => {
+                dependency_bytes = dependency_bytes.saturating_add(bytes_read);
+                dependencies.push(VerilogADependencyFingerprint {
+                    canonical_path: at,
+                    modified_ns: metadata_modified_ns(&metadata),
+                    file_len: metadata.len(),
+                    content_hash,
+                });
+            }
+            Ok(_) | Err(VerilogADependencyReadError::Io(_)) => return Ok(None),
+            Err(VerilogADependencyReadError::ResourceLimit(error)) => return Err(error.into()),
+            Err(VerilogADependencyReadError::Cancelled) => return Err(SimulationError::Aborted),
+        }
+    }
     if abort.is_aborted() {
         return Err(SimulationError::Aborted);
     }
-    if !dependencies_are_fresh_with_limits_and_abort(&record.dependencies, limits, abort)? {
-        remove_cache_file(&cache_path);
-        return Ok(None);
+    let (model, canonical_ir) = match open_sealed_veriloga_artifact(stored.sealed) {
+        Ok(opened) => opened,
+        Err(reason) => return discard(&reason),
+    };
+    if let Err(reason) = validate_cached_artifact_pair(&model, Some(&canonical_ir)) {
+        return discard(&reason);
     }
-
-    if let Err(error) = validate_cached_artifact_pair(&record.model, record.canonical_ir.as_ref()) {
-        log::warn!(
-            "discarding invalid Verilog-A cache record '{}': {}",
-            cache_path.display(),
-            error
-        );
-        remove_cache_file(&cache_path);
-        return Ok(None);
-    }
-    touch_cache_file(&cache_path);
-
+    touch_cache_file(&file);
+    let diagnostics: Vec<_> = stored
+        .parts
+        .diagnostics
+        .into_iter()
+        .map(|mut diagnostic| {
+            diagnostic.path = diagnostic.path.map(|named| {
+                stored_file_path(folder, &named)
+                    .to_string_lossy()
+                    .into_owned()
+            });
+            diagnostic
+        })
+        .collect();
     Ok(Some(DiskCacheHit {
         entry: CachedVerilogAModel {
-            dependencies: record.dependencies,
-            model: std::sync::Arc::new(record.model),
-            canonical_ir: record.canonical_ir.map(std::sync::Arc::new),
-            diagnostics: record.diagnostics.into(),
-            artifact_fingerprint: Default::default(),
+            dependencies,
+            model: std::sync::Arc::new(model),
+            canonical_ir: Some(std::sync::Arc::new(canonical_ir)),
+            diagnostics: diagnostics.into(),
+            artifact_fingerprint: std::sync::OnceLock::from(stored.parts.fingerprint),
         },
-        encoded_bytes,
+        encoded_bytes: bytes.len(),
     }))
 }
 
 #[cfg(feature = "veriloga")]
-fn load_model_from_disk_with_limits_and_abort(
-    source_path: &VerilogASourceKey,
+fn load_model_from_store_with_limits_and_abort(
+    source: &VerilogASourceKey,
     limits: ResourceLimits,
     abort: &dyn AbortSignal,
 ) -> Result<Option<DiskCacheHit>, SimulationError> {
     // No disk in the browser build: only the in-memory cache can hit.
     #[cfg(target_arch = "wasm32")]
     {
-        let _ = source_path;
-        let _ = limits;
-        let _ = abort;
+        let _ = (source, limits, abort);
         Ok(None)
     }
     #[cfg(not(target_arch = "wasm32"))]
-    load_model_from_disk_at_with_limits(source_path, &veriloga_cache_root(), limits, abort)
-}
-
-#[cfg(all(test, feature = "veriloga", not(target_arch = "wasm32")))]
-pub(super) fn load_model_from_disk_at(
-    source_path: &Path,
-    cache_root: &Path,
-) -> Result<Option<CachedVerilogAModel>, String> {
-    load_model_from_disk_at_with_limits(
-        &VerilogASourceKey::new(source_path, None),
-        cache_root,
-        ResourceLimits::default(),
-        &NoAbort,
-    )
-    .map(|hit| hit.map(|hit| hit.entry))
-    .map_err(|error| error.to_string())
+    load_model_from_store(source, &veriloga_cache_root(), limits, abort)
 }
 
 #[cfg(all(test, feature = "veriloga"))]
@@ -2775,7 +2530,7 @@ fn lookup_veriloga_key_with_limits_and_abort(
     if let Some(DiskCacheHit {
         entry,
         encoded_bytes,
-    }) = load_model_from_disk_with_limits_and_abort(canonical, limits, abort)?
+    }) = load_model_from_store_with_limits_and_abort(canonical, limits, abort)?
     {
         VERILOGA_CACHE_TELEMETRY.disk_hits.fetch_add(1, Relaxed);
         if let Err(error) = retain_veriloga_model_sized(
@@ -3195,8 +2950,10 @@ pub(super) fn lookup_configured_veriloga(
 }
 
 /// The identity of a compilation unit of several files: the files, in the
-/// order they are read. Their contents are the record's dependencies, so the
-/// identity names only which files and in what order.
+/// order they are read, each by where it lies from the first's folder, so a
+/// unit moved whole keeps it. Their contents are what its modules were
+/// compiled from, kept and checked with each, so the identity names only
+/// which files and in what order.
 #[cfg(feature = "veriloga")]
 pub(super) fn unit_identity<'a>(
     paths: impl IntoIterator<Item = &'a Path>,
@@ -3207,10 +2964,15 @@ pub(super) fn unit_identity<'a>(
         hash.update(text.as_bytes());
     }
     let mut hash = blake3::Hasher::new();
-    hash.update(b"rspice.hdl-unit\0");
+    hash.update(b"rspice.hdl-unit/v2\0");
+    let mut paths = paths.into_iter().map(canonicalize_for_cache).peekable();
+    let folder = paths
+        .peek()
+        .and_then(|first| first.parent())
+        .map(Path::to_path_buf)
+        .unwrap_or_default();
     for path in paths {
-        let path = canonicalize_for_cache(path);
-        text(&mut hash, &path.to_string_lossy());
+        text(&mut hash, &stored_file_name(&folder, &path));
     }
     // A library map's placement, search order and configurations decide what
     // each module binds, so a unit is keyed by them as by its files.
@@ -3221,7 +2983,7 @@ pub(super) fn unit_identity<'a>(
         }
         hash.update(&(libraries.declared.len() as u64).to_le_bytes());
         for config in &libraries.configs {
-            text(&mut hash, &config.path.to_string_lossy());
+            text(&mut hash, &stored_file_name(&folder, &config.path));
             hash.update(&(config.line as u64).to_le_bytes());
             text(&mut hash, &config.text);
         }
@@ -3406,7 +3168,7 @@ pub(super) fn compile_and_cache_prepared_with_connections(
     }
 
     if !is_sealed_veriloga_virtual_path(path)
-        && let Err(err) = persist_model_to_disk_with_limits(&canonical, &entry, limits)
+        && let Err(err) = persist_model_to_store_with_limits(&canonical, &entry, limits)
     {
         VERILOGA_CACHE_TELEMETRY
             .persistence_failures
@@ -3466,20 +3228,14 @@ fn register_precompiled_veriloga_entry_with_dependencies(
         artifact_fingerprint: Default::default(),
     };
 
+    // A registration is this session's: the store files only what a compile
+    // here made, under the options it was made with.
     retain_veriloga_model(
-        canonical_source.clone(),
-        entry.clone(),
+        canonical_source,
+        entry,
         ResourceLimits::default().max_shared_cache_bytes,
         true,
     )?;
-
-    if let Err(err) = persist_model_to_disk(&canonical_source, &entry) {
-        log::warn!(
-            "Failed to persist precompiled Verilog-A cache for '{}': {}",
-            canonical_source.display(),
-            err
-        );
-    }
 
     Ok(())
 }
@@ -4092,26 +3848,6 @@ endmodule
         )
     }
 
-    /// A model with assignment passes, which a record sets apart.
-    fn compiled_assigning_entry(source_path: &Path) -> CachedVerilogAModel {
-        compiled_entry_from(
-            source_path,
-            r#"
-`include "disciplines.vams"
-module cached_conductance(p, n);
-    inout p, n;
-    electrical p, n;
-    parameter real r = 1000.0 from (0:inf);
-    real current;
-    analog begin
-        current = V(p, n) / r;
-        I(p, n) <+ current;
-    end
-endmodule
-"#,
-        )
-    }
-
     fn compiled_entry_from(source_path: &Path, source: &str) -> CachedVerilogAModel {
         std::fs::write(source_path, source).expect("write temporary Verilog-A source");
 
@@ -4132,15 +3868,32 @@ endmodule
         }
     }
 
-    /// Rewrite a record file after `edit`, sealed as record `version` would
-    /// have sealed it.
-    fn reseal_record(path: &Path, version: u32, edit: impl FnOnce(&mut VerilogADiskCacheRecord)) {
-        let bytes = std::fs::read(path).expect("read cache record");
-        let (mut record, _) = unseal_record(&bytes).expect("a valid record");
-        edit(&mut record);
-        let mut sealed = SealedRecord::new(&record).expect("encode record");
-        sealed.header[8..12].copy_from_slice(&version.to_le_bytes());
-        std::fs::write(path, sealed.file_parts().concat()).expect("write record");
+    /// File `entry` in the store at `store` as the module a deck compiled
+    /// from `source`.
+    fn file_in_store(source: &VerilogASourceKey, entry: &CachedVerilogAModel, store: &Path) {
+        persist_model_to_store(source, entry, store, ResourceLimits::default())
+            .expect("file the module");
+    }
+
+    /// The module a deck compiling `source` finds in the store at `store`.
+    fn read_from_store(source: &VerilogASourceKey, store: &Path) -> Option<CachedVerilogAModel> {
+        load_model_from_store(source, store, ResourceLimits::default(), &NoAbort)
+            .expect("a store read is a hit or a miss")
+            .map(|hit| hit.entry)
+    }
+
+    /// The file the module a deck compiles from `source` is filed in.
+    fn store_file(source: &VerilogASourceKey, store: &Path) -> PathBuf {
+        let path = source.source_path.as_path();
+        let content = blake3::hash(&std::fs::read(path).expect("read the source"));
+        super::super::veriloga_store::deck_module_path(
+            store,
+            deck_store_key(
+                source,
+                path.file_name().and_then(|name| name.to_str()).unwrap(),
+                content.as_bytes(),
+            ),
+        )
     }
 
     #[test]
@@ -4201,7 +3954,7 @@ endmodule
     }
 
     #[test]
-    fn a_design_with_only_timing_checks_survives_the_disk_record() {
+    fn a_design_with_only_timing_checks_survives_the_store() {
         let root = unique_test_root("digital-checks");
         std::fs::create_dir_all(&root).unwrap();
         let source = root.join("stamp.va");
@@ -4242,41 +3995,49 @@ endmodule
             diagnostics: report.diagnostics.into(),
             artifact_fingerprint: Default::default(),
         };
-        persist_model_to_disk_at_with_limits(&key, &entry, &root, ResourceLimits::default())
-            .unwrap();
-        let load = || {
-            load_model_from_disk_at_with_limits(&key, &root, ResourceLimits::default(), &NoAbort)
-                .unwrap()
-        };
-        let hit = load().expect("a whole record is a hit").entry;
+        let store = root.join("store");
+        file_in_store(&key, &entry, &store);
+        let hit = read_from_store(&key, &store).expect("a whole module is a hit");
         assert_eq!(hit.canonical_ir.unwrap().digital, plan);
 
-        let cache_path = cache_record_path_with_root(&key, &root);
-        reseal_record(&cache_path, VERILOGA_CACHE_RECORD_VERSION, |record| {
-            let artifact = record.canonical_ir.as_mut().unwrap();
-            artifact.digital.delays.checks.clear();
-        });
-        assert!(load().is_none(), "a plan that lost content is a miss");
-        assert!(!cache_path.exists(), "and its record is discarded");
+        // A module whose plan lost content since its identity was taken.
+        let mut damaged = entry.canonical_ir.as_deref().unwrap().clone();
+        damaged.digital.delays.checks.clear();
+        let file = store_file(&key, &store);
+        let content = blake3::hash(&std::fs::read(&source).unwrap());
+        super::super::veriloga_store::store_deck_module(
+            &store,
+            deck_store_key(&key, "stamp.va", content.as_bytes()),
+            &entry.model,
+            &damaged,
+            vec![super::super::veriloga_store::StoredSourceFile {
+                name: "./stamp.va".to_owned(),
+                byte_len: entry.dependencies[0].file_len,
+                content_hash: *content.as_bytes(),
+            }],
+            Vec::new(),
+            usize::MAX,
+        )
+        .unwrap();
+        assert!(
+            read_from_store(&key, &store).is_none(),
+            "a plan that lost content is a miss"
+        );
+        assert!(!file.exists(), "and its file is discarded");
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
-    fn selected_modules_have_distinct_validated_disk_cache_entries() {
+    fn selected_modules_are_filed_apart() {
         let root = unique_test_root("module-selection");
-        assert!(
-            root.is_absolute()
-                && root.starts_with(std::env::temp_dir())
-                && root != std::env::temp_dir()
-        );
         std::fs::create_dir_all(&root).unwrap();
         let source = root.join("modules.va");
         std::fs::write(&source, "module one(p,n); inout p,n; electrical p,n; analog I(p,n)<+V(p,n); endmodule\nmodule two(p,n); inout p,n; electrical p,n; analog I(p,n)<+2*V(p,n); endmodule\n").unwrap();
+        let store = root.join("store");
         let compiler = rspice_veriloga::VerilogACompiler::default();
         let keys = ["one", "two"].map(|name| VerilogASourceKey::new(&source, Some(name)));
-        assert_ne!(
-            cache_record_path_with_root(&keys[0], &root),
-            cache_record_path_with_root(&keys[1], &root)
-        );
+        assert_ne!(store_file(&keys[0], &store), store_file(&keys[1], &store));
+        let mut entries = Vec::new();
         for key in &keys {
             let report = compiler
                 .compile_file_runtime_with_metadata_and_control(
@@ -4292,19 +4053,11 @@ endmodule
                 diagnostics: report.diagnostics.into(),
                 artifact_fingerprint: Default::default(),
             };
-            persist_model_to_disk_at_with_limits(key, &entry, &root, ResourceLimits::default())
-                .unwrap();
+            file_in_store(key, &entry, &store);
+            entries.push(entry);
         }
         for key in keys.iter().rev() {
-            let entry = load_model_from_disk_at_with_limits(
-                key,
-                &root,
-                ResourceLimits::default(),
-                &NoAbort,
-            )
-            .unwrap()
-            .unwrap()
-            .entry;
+            let entry = read_from_store(key, &store).unwrap();
             assert_eq!(
                 Some(entry.model.name.as_str()),
                 key.selected_module.as_deref()
@@ -4312,44 +4065,21 @@ endmodule
         }
         for selection in [None, Some("ONE"), Some("missing")] {
             let key = VerilogASourceKey::new(&source, selection);
-            assert!(
-                load_model_from_disk_at_with_limits(
-                    &key,
-                    &root,
-                    ResourceLimits::default(),
-                    &NoAbort
-                )
-                .unwrap()
-                .is_none()
-            );
+            assert!(read_from_store(&key, &store).is_none());
         }
-        let cache_path = cache_record_path_with_root(&keys[0], &root);
-        reseal_record(&cache_path, VERILOGA_CACHE_RECORD_VERSION, |record| {
-            record.selected_module = Some("two".into());
-        });
-        assert!(
-            load_model_from_disk_at_with_limits(
-                &keys[0],
-                &root,
-                ResourceLimits::default(),
-                &NoAbort
-            )
-            .unwrap()
-            .is_none()
-        );
-        assert!(
-            !cache_path.exists(),
-            "a mismatched module identity is discarded"
-        );
+        // A file that holds another module than its key names is discarded.
+        let file = store_file(&keys[0], &store);
+        std::fs::copy(store_file(&keys[1], &store), &file).unwrap();
+        assert!(read_from_store(&keys[0], &store).is_none());
+        assert!(!file.exists(), "a mismatched module is discarded");
         std::fs::remove_dir_all(root).unwrap();
     }
 
-    /// A deck line's `define=` macros key its source's disk record: the same
-    /// file compiled under other macros is another record, a record answers
-    /// only the macros it was compiled under, and a line without defines keys
-    /// and writes its record exactly as before.
+    /// A deck line's `define=` macros key its source's module in the store:
+    /// the same file compiled under other macros is another module, and each
+    /// set of macros finds its own.
     #[test]
-    fn deck_defines_have_distinct_validated_disk_cache_entries() {
+    fn deck_defines_file_their_modules_apart() {
         let root = unique_test_root("deck-defines");
         std::fs::create_dir_all(&root).unwrap();
         let source = root.join("defined.va");
@@ -4359,19 +4089,13 @@ endmodule
         };
         assert_eq!(DeckHdl::default().defines_identity(), None);
         assert_ne!(gain("3").defines_identity(), gain("4").defines_identity());
-        assert_eq!(
-            VerilogASourceKey::new(&source, None).under(&DeckHdl::default()),
-            VerilogASourceKey::new(&source, None),
-            "no defines keys the source as it was keyed before"
-        );
+        let store = root.join("store");
         let decks = [DeckHdl::default(), gain("3"), gain("4")];
         let keys = decks
             .each_ref()
             .map(|deck| VerilogASourceKey::new(&source, None).under(deck));
-        let paths = keys
-            .each_ref()
-            .map(|key| cache_record_path_with_root(key, &root));
-        assert!(paths[0] != paths[1] && paths[1] != paths[2] && paths[0] != paths[2]);
+        let files = keys.each_ref().map(|key| store_file(key, &store));
+        assert!(files[0] != files[1] && files[1] != files[2] && files[0] != files[2]);
         let mut fingerprints = Vec::new();
         for (key, deck) in keys.iter().zip(&decks) {
             let report =
@@ -4389,54 +4113,110 @@ endmodule
                 diagnostics: report.diagnostics.into(),
                 artifact_fingerprint: Default::default(),
             };
-            fingerprints.push(
-                runtime_artifact_fingerprint(&entry.model, entry.canonical_ir.as_deref()).unwrap(),
-            );
-            persist_model_to_disk_at_with_limits(key, &entry, &root, ResourceLimits::default())
-                .unwrap();
+            fingerprints.push(entry.artifact_fingerprint().unwrap());
+            file_in_store(key, &entry, &store);
         }
         assert!(
             fingerprints[0] != fingerprints[1] && fingerprints[1] != fingerprints[2],
             "the macros change what the source compiles to"
         );
         for (key, fingerprint) in keys.iter().zip(&fingerprints).rev() {
-            let entry = load_model_from_disk_at_with_limits(
-                key,
-                &root,
-                ResourceLimits::default(),
-                &NoAbort,
-            )
-            .unwrap()
-            .expect("each set of macros finds its own record");
+            let entry = read_from_store(key, &store).expect("each set of macros finds its own");
+            assert_eq!(&entry.artifact_fingerprint().unwrap(), fingerprint);
             assert_eq!(
-                &runtime_artifact_fingerprint(
-                    &entry.entry.model,
-                    entry.entry.canonical_ir.as_deref()
-                )
-                .unwrap(),
-                fingerprint
+                &runtime_artifact_fingerprint(&entry.model, entry.canonical_ir.as_deref()).unwrap(),
+                fingerprint,
+                "the fingerprint a hit carries is the pair's"
             );
         }
-        // A record that claims other macros than its key's is discarded.
-        let other = gain("4").defines_identity();
-        reseal_record(&paths[1], VERILOGA_CACHE_RECORD_VERSION, |record| {
-            record.defines = other;
-        });
-        assert!(
-            load_model_from_disk_at_with_limits(
-                &keys[1],
-                &root,
-                ResourceLimits::default(),
-                &NoAbort
-            )
-            .unwrap()
-            .is_none()
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// A deck moved with its sources finds the module its first run filed,
+    /// with its files and what its compile found where they lie now; a
+    /// header that changed since is compiled again.
+    #[test]
+    fn a_moved_deck_finds_what_its_first_run_filed() {
+        let root = unique_test_root("moved");
+        let first = root.join("first");
+        std::fs::create_dir_all(first.join("inc")).unwrap();
+        std::fs::write(
+            first.join("model.va"),
+            "`include \"disciplines.vams\"\n`include \"inc/gain.vams\"\nmodule moved(p, n);\ninout p, n;\nelectrical p, n;\nreal held;\nanalog begin\n  I(p, n) <+ `GAIN * held * V(p, n) / 1000.0;\n  held = 1.0;\nend\nendmodule\n",
+        )
+        .unwrap();
+        std::fs::write(first.join("inc").join("gain.vams"), "`define GAIN 2.0\n").unwrap();
+        let store = root.join("store");
+        let source = first.join("model.va");
+        let entry = compiled_entry_from(&source, &std::fs::read_to_string(&source).unwrap());
+        assert_eq!(entry.dependencies.len(), 2, "{:?}", entry.dependencies);
+        let key = VerilogASourceKey::new(&source, None);
+        file_in_store(&key, &entry, &store);
+
+        let second = root.join("second");
+        std::fs::create_dir_all(second.join("inc")).unwrap();
+        for name in ["model.va", "inc/gain.vams"] {
+            std::fs::copy(first.join(name), second.join(name)).unwrap();
+        }
+        std::fs::remove_dir_all(&first).unwrap();
+        let moved = VerilogASourceKey::new(&second.join("model.va"), None);
+        let hit = read_from_store(&moved, &store).expect("a moved deck finds its module");
+        assert_eq!(hit.model.name, entry.model.name);
+        assert_eq!(
+            hit.artifact_fingerprint().unwrap(),
+            entry.artifact_fingerprint().unwrap()
         );
+        let folder = canonicalize_for_cache(&second);
         assert!(
-            !paths[1].exists(),
-            "a mismatched define identity is discarded"
+            hit.dependencies
+                .iter()
+                .all(|dependency| dependency.canonical_path.starts_with(&folder)),
+            "{:?}",
+            hit.dependencies
+        );
+        for (found, compiled) in hit.diagnostics.iter().zip(entry.diagnostics.iter()) {
+            assert_eq!(found.message, compiled.message);
+            if let Some(path) = &found.path {
+                assert!(
+                    plain_path(Path::new(path)).starts_with(plain_path(&second)),
+                    "{path}"
+                );
+            }
+        }
+
+        std::fs::write(second.join("inc").join("gain.vams"), "`define GAIN 3.0\n").unwrap();
+        assert!(
+            read_from_store(&moved, &store).is_none(),
+            "a changed header is compiled again"
         );
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// The store names a file by where it lies from the source's folder, or
+    /// by its full path outside it, and finds it again from either.
+    #[test]
+    fn a_stored_file_name_is_found_from_the_source_folder() {
+        let folder = std::env::temp_dir().join("rspice-names").join("deck");
+        let inside = folder.join("inc").join("a.vams");
+        let outside = std::env::temp_dir()
+            .join("rspice-names")
+            .join("shared.vams");
+        assert_eq!(stored_file_name(&folder, &inside), "./inc/a.vams");
+        assert_eq!(
+            stored_file_path(&folder, &stored_file_name(&folder, &inside)),
+            plain_path(&inside)
+        );
+        let outside_name = stored_file_name(&folder, &outside);
+        assert!(Path::new(&outside_name).is_absolute(), "{outside_name}");
+        assert_eq!(
+            stored_file_path(&folder, &outside_name),
+            plain_path(&outside)
+        );
+        #[cfg(windows)]
+        assert_eq!(
+            plain_path(Path::new(r"\\?\C:\Users\deck\a.va")),
+            PathBuf::from(r"C:\Users\deck\a.va")
+        );
     }
 
     fn project_registration(
@@ -4588,18 +4368,16 @@ endmodule
     }
 
     #[test]
-    fn disk_cache_loads_a_valid_paired_runtime_artifact() {
+    fn the_store_reads_back_a_module_a_deck_compiled() {
         let root = unique_test_root("valid");
         let source_path = root.join("model.va");
         std::fs::create_dir_all(&root).expect("create temporary cache root");
         let entry = compiled_entry(&source_path);
-        let cache_root = root.join("cache");
+        let store = root.join("store");
+        let key = VerilogASourceKey::new(&source_path, None);
 
-        persist_model_to_disk_at(&source_path, &entry, &cache_root)
-            .expect("persist valid cache record");
-        let loaded = load_model_from_disk_at(&source_path, &cache_root)
-            .expect("load valid cache record")
-            .expect("valid cache record is retained");
+        file_in_store(&key, &entry, &store);
+        let loaded = read_from_store(&key, &store).expect("a filed module is found");
 
         assert_eq!(loaded.model.name, entry.model.name);
         assert_eq!(
@@ -4614,50 +4392,39 @@ endmodule
                 .expect("canonical IR")
                 .hir_digest
         );
+        assert_eq!(loaded.dependencies, entry.dependencies);
 
         std::fs::remove_dir_all(root).expect("remove temporary cache root");
     }
 
     #[test]
-    fn cancelled_disk_cache_read_preserves_the_valid_record() {
+    fn a_cancelled_store_read_keeps_the_module() {
         let root = unique_test_root("cancelled-read");
         let source_path = root.join("model.va");
         std::fs::create_dir_all(&root).expect("create temporary cache root");
         let entry = compiled_entry(&source_path);
-        let cache_root = root.join("cache");
-        persist_model_to_disk_at(&source_path, &entry, &cache_root)
-            .expect("persist valid cache record");
-        let source_key = VerilogASourceKey::new(&source_path, None);
-        let cache_path = cache_record_path_with_root(&source_key, &cache_root);
-        let original = std::fs::read(&cache_path).expect("read cache fixture");
-        // The first poll admits the lookup; the second is the record read's.
+        let store = root.join("store");
+        let key = VerilogASourceKey::new(&source_path, None);
+        file_in_store(&key, &entry, &store);
+        let file = store_file(&key, &store);
+        let original = std::fs::read(&file).expect("read the stored module");
+        // The first poll admits the lookup; the second is the source read's.
         let abort = crate::abort_signal::CountingAbort::new(1);
 
-        let error = load_model_from_disk_at_with_limits(
-            &source_key,
-            &cache_root,
-            ResourceLimits::default(),
-            &abort,
-        )
-        .expect_err("partial cache decoding must return cancellation");
+        let error = load_model_from_store(&key, &store, ResourceLimits::default(), &abort)
+            .expect_err("a cancelled read is a cancellation");
 
         assert!(matches!(error, SimulationError::Aborted));
         assert_eq!(abort.observed_at(), Some(2));
         assert_eq!(abort.polls_after_abort(), 0);
-        assert_eq!(
-            std::fs::read(&cache_path).expect("cache retained"),
-            original
-        );
-        assert!(
-            load_model_from_disk_at(&source_path, &cache_root)
-                .expect("read the retained record")
-                .is_some()
-        );
+        assert_eq!(std::fs::read(&file).expect("module kept"), original);
+        assert!(read_from_store(&key, &store).is_some());
         std::fs::remove_dir_all(root).expect("remove temporary cache root");
     }
 
-    /// A native image is a cache file like a record: listed, so it is evicted
-    /// with them, and refused and removed when its seal or its contents fail.
+    /// A native image is a store file like a module: listed, so it is
+    /// evicted with them, and refused and removed when its seal or its
+    /// contents fail.
     #[cfg(feature = "veriloga-native")]
     #[test]
     fn disk_cache_refuses_and_removes_a_damaged_native_image() {
@@ -4678,7 +4445,7 @@ endmodule
         assert_eq!(listed.len(), 1);
         assert!(
             !listed[0].temporary,
-            "a native image is evicted like a record"
+            "a native image is evicted like a module"
         );
         assert!(
             load_native_image_at(&key, &root).is_none(),
@@ -4686,200 +4453,109 @@ endmodule
         );
         assert!(!path.exists(), "an undecodable image is removed");
 
-        let sealed_as_record = [
-            &sealing_header(RECORD_MAGIC, payload.len(), &blake3::hash(&payload))[..],
+        let sealed_as_module = [
+            &sealing_header(DECK_MODULE_MAGIC, payload.len(), &blake3::hash(&payload))[..],
             &payload,
         ]
         .concat();
-        std::fs::write(&path, &sealed_as_record).expect("write record under an image name");
+        std::fs::write(&path, &sealed_as_module).expect("write a module under an image name");
         assert!(load_native_image_at(&key, &root).is_none());
-        assert!(!path.exists(), "a record is never read as an image");
+        assert!(!path.exists(), "a module is never read as an image");
 
         std::fs::remove_dir_all(root).expect("remove temporary cache root");
     }
 
-    /// A record's assignment passes are written apart from the rest, in
-    /// sections the reader verifies and decodes side by side, and they read
-    /// back as the record that was written.
+    /// Any byte of a stored module changed on disk, by a crash, a full disk
+    /// or bad memory, is caught by its checksum before anything it vouches
+    /// for is decoded, and the file is removed.
     #[test]
-    fn disk_cache_record_sets_its_passes_apart_and_reads_them_back() {
-        let root = unique_test_root("record-sections");
-        let source_path = root.join("model.va");
-        std::fs::create_dir_all(&root).expect("create temporary cache root");
-        let entry = compiled_assigning_entry(&source_path);
-        assert!(!entry.model.assignment_steps.is_empty());
-        let key = VerilogASourceKey::new(&source_path, None);
-        let sealed =
-            SealedRecord::new(&BorrowedVerilogACacheRecord::new(&key, &entry)).expect("seal");
-        assert_eq!(
-            sealed.sections.chunks.len(),
-            DETACHED_MODEL_FIELDS.len(),
-            "every detached field has its chunks"
-        );
-        assert!(!sealed.sections.chunks[0].is_empty());
-
-        let (record, payload_len) =
-            unseal_record(&sealed.file_parts().concat()).expect("unseal record");
-        assert_eq!(payload_len, sealed.payload_len());
-        assert_eq!(
-            serde_json::to_value(&record.model).expect("serialize read model"),
-            serde_json::to_value(&*entry.model).expect("serialize written model"),
-        );
-        std::fs::remove_dir_all(root).expect("remove temporary cache root");
-    }
-
-    /// Any byte of a record changed on disk, by a crash, a full disk or bad
-    /// memory, is caught by a checksum before any value it vouches for is
-    /// decoded: the table's in the header, each section's in the table.
-    #[test]
-    fn disk_cache_discards_a_damaged_record() {
-        let root = unique_test_root("damaged-record");
-        let source_path = root.join("model.va");
-        std::fs::create_dir_all(&root).expect("create temporary cache root");
-        let entry = compiled_assigning_entry(&source_path);
-        let cache_root = root.join("cache");
-        let cache_path =
-            cache_record_path_with_root(&VerilogASourceKey::new(&source_path, None), &cache_root);
-        persist_model_to_disk_at(&source_path, &entry, &cache_root).expect("persist cache record");
-        let record_len = std::fs::read(&cache_path).expect("read cache record").len();
-
-        for damage in [
-            3,
-            RECORD_HEADER_BYTES - 1,
-            RECORD_HEADER_BYTES + 7,
-            record_len / 2,
-            record_len - 1,
-        ] {
-            persist_model_to_disk_at(&source_path, &entry, &cache_root)
-                .expect("persist cache record");
-            let mut bytes = std::fs::read(&cache_path).expect("read cache record");
-            bytes[damage] ^= 0x10;
-            std::fs::write(&cache_path, &bytes).expect("damage cache record");
-            assert!(
-                load_model_from_disk_at(&source_path, &cache_root)
-                    .expect("a damaged record is a recoverable miss")
-                    .is_none(),
-                "a record damaged at byte {damage} must not load"
-            );
-            assert!(
-                !cache_path.exists(),
-                "a damaged record must be removed to prevent repeated failures"
-            );
-        }
-
-        persist_model_to_disk_at(&source_path, &entry, &cache_root).expect("persist cache record");
-        let bytes = std::fs::read(&cache_path).expect("read cache record");
-        std::fs::write(&cache_path, &bytes[..bytes.len() - 1]).expect("truncate cache record");
-        assert!(
-            load_model_from_disk_at(&source_path, &cache_root)
-                .expect("a truncated record is a recoverable miss")
-                .is_none()
-        );
-
-        std::fs::remove_dir_all(root).expect("remove temporary cache root");
-    }
-
-    #[test]
-    fn disk_cache_discards_records_from_older_semantic_contracts() {
-        let root = unique_test_root("stale-event-state-version");
+    fn a_damaged_stored_module_is_discarded() {
+        let root = unique_test_root("damaged-module");
         let source_path = root.join("model.va");
         std::fs::create_dir_all(&root).expect("create temporary cache root");
         let entry = compiled_entry(&source_path);
-        let cache_root = root.join("cache");
-        let cache_path =
-            cache_record_path_with_root(&VerilogASourceKey::new(&source_path, None), &cache_root);
+        let store = root.join("store");
+        let key = VerilogASourceKey::new(&source_path, None);
+        file_in_store(&key, &entry, &store);
+        let file = store_file(&key, &store);
+        let length = std::fs::read(&file).expect("read the stored module").len();
 
-        for (version, omit_canonical) in [
-            (19_u32, false),
-            (57, false),
-            (57, true),
-            (VERILOGA_CACHE_RECORD_VERSION - 1, false),
-            (VERILOGA_CACHE_RECORD_VERSION - 1, true),
-            (VERILOGA_CACHE_RECORD_VERSION + 1, false),
+        // The magic, the record version, the compiler build, the length, the
+        // checksum, and the payload.
+        for damage in [
+            3,
+            9,
+            20,
+            47,
+            RECORD_HEADER_BYTES - 1,
+            length / 2,
+            length - 1,
         ] {
-            persist_model_to_disk_at(&source_path, &entry, &cache_root)
-                .expect("persist current cache record");
-            reseal_record(&cache_path, version, |record| {
-                record.version = version;
-                if omit_canonical {
-                    record.canonical_ir = None;
-                }
-            });
-
+            file_in_store(&key, &entry, &store);
+            let mut bytes = std::fs::read(&file).expect("read the stored module");
+            bytes[damage] ^= 0x10;
+            std::fs::write(&file, &bytes).expect("damage the stored module");
             assert!(
-                load_model_from_disk_at(&source_path, &cache_root)
-                    .expect("stale-version cache load is recoverable")
-                    .is_none(),
-                "old semantic contracts must force a miss, including portable records without IR"
+                read_from_store(&key, &store).is_none(),
+                "a module damaged at byte {damage} must not load"
             );
             assert!(
-                !cache_path.exists(),
-                "stale-version cache record must be removed"
+                !file.exists(),
+                "a damaged module is removed, so it fails only once"
             );
         }
+
+        file_in_store(&key, &entry, &store);
+        let bytes = std::fs::read(&file).expect("read the stored module");
+        std::fs::write(&file, &bytes[..bytes.len() - 1]).expect("truncate the stored module");
+        assert!(read_from_store(&key, &store).is_none());
 
         std::fs::remove_dir_all(root).expect("remove temporary cache root");
     }
 
     #[test]
-    fn oversized_disk_cache_read_becomes_a_miss_without_deleting_the_record() {
+    fn an_oversized_store_read_is_a_miss_that_keeps_the_module() {
         let root = unique_test_root("bounded-read");
         let source_path = root.join("model.va");
         std::fs::create_dir_all(&root).expect("create temporary cache root");
         let entry = compiled_entry(&source_path);
-        let cache_root = root.join("cache");
-        persist_model_to_disk_at(&source_path, &entry, &cache_root)
-            .expect("persist valid cache record");
-        let cache_path =
-            cache_record_path_with_root(&VerilogASourceKey::new(&source_path, None), &cache_root);
-        let cache_bytes = usize::try_from(
-            std::fs::metadata(&cache_path)
-                .expect("cache metadata")
-                .len(),
-        )
-        .expect("cache record fits usize");
+        let store = root.join("store");
+        let key = VerilogASourceKey::new(&source_path, None);
+        file_in_store(&key, &entry, &store);
+        let file = store_file(&key, &store);
+        let bytes = usize::try_from(std::fs::metadata(&file).expect("module metadata").len())
+            .expect("the module fits usize");
         let limits = ResourceLimits::default()
-            .with(|limits| limits.max_shared_cache_bytes = cache_bytes.saturating_sub(1));
+            .with(|limits| limits.max_shared_cache_bytes = bytes.saturating_sub(1));
 
         assert!(
-            load_model_from_disk_at_with_limits(
-                &VerilogASourceKey::new(&source_path, None),
-                &cache_root,
-                limits,
-                &NoAbort,
-            )
-            .expect("an oversized optimization is a recoverable cache miss")
-            .is_none()
+            load_model_from_store(&key, &store, limits, &NoAbort)
+                .expect("an oversized module is a recoverable miss")
+                .is_none()
         );
         assert!(
-            cache_path.is_file(),
-            "a caller-specific limit must not destroy a valid shared record"
+            file.is_file(),
+            "a caller-specific limit must not destroy a valid stored module"
         );
 
         std::fs::remove_dir_all(root).expect("remove temporary cache root");
     }
 
     #[test]
-    fn disk_cache_write_streams_within_the_resource_budget() {
+    fn a_module_the_run_could_not_read_back_is_not_stored() {
         let root = unique_test_root("bounded-write");
         let source_path = root.join("model.va");
         std::fs::create_dir_all(&root).expect("create temporary cache root");
         let entry = compiled_entry(&source_path);
-        let cache_root = root.join("cache");
-        let cache_path =
-            cache_record_path_with_root(&VerilogASourceKey::new(&source_path, None), &cache_root);
+        let store = root.join("store");
+        let key = VerilogASourceKey::new(&source_path, None);
         let limits = ResourceLimits::default().with(|limits| limits.max_shared_cache_bytes = 1);
 
-        persist_model_to_disk_at_with_limits(
-            &VerilogASourceKey::new(&source_path, None),
-            &entry,
-            &cache_root,
-            limits,
-        )
-        .expect_err("a record the run could not read back must not be persisted");
-        assert!(!cache_path.exists());
+        persist_model_to_store(&key, &entry, &store, limits)
+            .expect_err("a module the run could not read back must not be stored");
+        assert!(!store_file(&key, &store).exists());
         assert!(
-            list_cache_files(&cache_root)
+            list_cache_files(&store)
                 .expect("list cache files")
                 .is_empty(),
             "a refused write leaves no file behind"
@@ -4909,7 +4585,7 @@ endmodule
             path
         };
         let oldest = file("a.module", 300);
-        let middle = file("b.record", 200);
+        let middle = file("b.module", 200);
         let newest = file("c.native", 100);
         // A volume of 160 MiB leaves 10 MiB free.
         let volume = |available| VolumeSpace {
@@ -4918,17 +4594,22 @@ endmodule
         };
 
         pretend_volume_space_here(volume(20 * MIB));
-        make_room(&root, MIB).expect("room above the reserve");
+        assert!(make_room(&root, MIB).unwrap(), "room above the reserve");
         assert!(oldest.exists() && middle.exists() && newest.exists());
 
         pretend_volume_space_here(volume(10 * MIB));
-        make_room(&root, MIB).expect("room once the oldest file is given up");
+        assert!(
+            make_room(&root, MIB).unwrap(),
+            "room once the oldest file is given up"
+        );
         assert!(!oldest.exists(), "the least recently used file goes first");
         assert!(middle.exists() && newest.exists());
 
         pretend_volume_space_here(volume(MIB));
-        let refused = make_room(&root, 20 * MIB).expect_err("no room even with the store empty");
-        assert!(refused.contains("refused"), "{refused}");
+        assert!(
+            !make_room(&root, 20 * MIB).unwrap(),
+            "no room even with the store empty"
+        );
         forget_volume_space_here();
         std::fs::remove_dir_all(root).expect("remove temporary cache root");
     }
@@ -5493,12 +5174,12 @@ endmodule
             .expect("remove adversarial ambient path");
     }
 
-    /// The record key is the file, not the words the deck used to name it.
+    /// The memory key is the file, not the words the deck used to name it.
     ///
     /// Two decks in two directories both write `.va "d.va"`; one file reached
     /// from two directories is written two ways. The netlist parser resolves
     /// each spelling against the file that wrote it before the key is taken,
-    /// which is what makes the first pair two records and the second pair one.
+    /// which is what makes the first pair two entries and the second pair one.
     #[test]
     fn a_cache_key_follows_the_resolved_source_path_not_its_spelling() {
         let root = unique_test_root("resolved-key");
@@ -5515,27 +5196,17 @@ endmodule
         let second_key = VerilogASourceKey::new(&second, None);
         assert_ne!(
             first_key, second_key,
-            "two files of one name in two directories are two records"
-        );
-        assert_ne!(
-            cache_record_path_with_root(&first_key, &root),
-            cache_record_path_with_root(&second_key, &root),
-            "two keys must address two record files"
+            "two files of one name in two directories are two entries"
         );
 
         let detour = second_directory.join("..").join("first").join("d.va");
         let detour_key = VerilogASourceKey::new(&detour, None);
         assert_eq!(
             detour_key, first_key,
-            "one file written two ways is one record"
-        );
-        assert_eq!(
-            cache_record_path_with_root(&detour_key, &root),
-            cache_record_path_with_root(&first_key, &root),
-            "one key must address one record file"
+            "one file written two ways is one entry"
         );
 
-        // A module selection still separates records taken from one file.
+        // A module selection still separates entries taken from one file.
         assert_ne!(
             VerilogASourceKey::new(&first, Some("one")),
             VerilogASourceKey::new(&first, Some("two")),
@@ -5544,7 +5215,7 @@ endmodule
 
         // And the reason resolution has to happen first: an unresolved
         // relative spelling has nothing to canonicalize against, so it becomes
-        // its own key and every deck that wrote it would share one record.
+        // its own key and every deck that wrote it would share one entry.
         assert_eq!(
             canonicalize_for_cache(Path::new("no-such-relative-source.va")),
             PathBuf::from("no-such-relative-source.va"),
