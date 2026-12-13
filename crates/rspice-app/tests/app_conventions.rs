@@ -1326,7 +1326,6 @@ const PUBLIC_MODULES: &[(&str, &[(&str, &str)])] = &[
             ("workbench/design/navigator.rs", "stimulus"),
             ("workbench/design/navigator.rs", "symbol"),
             ("workbench/design/navigator.rs", "tests"),
-            ("workbench/design/navigator/shelf.rs", "search"),
             ("workbench/design/navigator/stimulus.rs", "tests"),
             ("workbench/design/navigator/tests.rs", "shelf"),
             ("workbench/design/surface.rs", "tests"),
