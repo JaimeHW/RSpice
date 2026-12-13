@@ -1173,6 +1173,7 @@ mod tests {
             dependencies,
             NativeRequiredStorage::default(),
             crate::jit::model_plan::NativeAssignmentCoverage::ObservableVariables,
+            crate::native::model::NativeNoiseEntries::default(),
         )?;
 
         let mut currents = [-1.0_f64];

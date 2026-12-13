@@ -98,6 +98,7 @@ mod emitted {
                 layout.current_dependencies,
                 NativeRequiredStorage::for_model(model).with_prelude_slots(layout.prelude_slots),
                 layout.assignment_coverage,
+                layout.noise,
             )
             .map(|native| native.with_one_step_dae_split_safe(layout.one_step_dae_split_safe))
         }

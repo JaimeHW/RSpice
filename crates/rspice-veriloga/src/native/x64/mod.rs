@@ -28,8 +28,14 @@ pub(super) use super::ssa as ir;
 #[cfg(all(test, feature = "native", target_arch = "x86_64"))]
 use super::assignment::MAX_ASSIGNMENT_CHUNK_OPERATIONS;
 use super::assignment::{NativeAssignment, chunk_ranges as assignment_chunk_ranges};
-use super::model::{CodeOffset, NativeCurrentDependencies, NativeEntryOffsets, NativeModel};
-use super::model_plan::{NativeAssignmentCoverage, NativeModelPlan, NativeObservationPlan};
+use super::model::{
+    CodeOffset, NativeCurrentDependencies, NativeEntryOffsets, NativeModel, NativeNoiseEntries,
+    NativeNoiseMetadataEntry,
+};
+use super::model_plan::{
+    NativeAssignmentCoverage, NativeModelPlan, NativeNoiseMetadataPlan, NativeNoisePlan,
+    NativeObservationPlan,
+};
 use super::plan_program::PlanProgramRef;
 #[cfg(all(windows, target_arch = "x86_64"))]
 use super::runtime::WindowsX64RuntimeFunction;
@@ -366,6 +372,13 @@ fn emit_model_plan(model: &CompiledModel, plan: &NativeModelPlan) -> JitResult<X
                 .transpose()?,
         );
     }
+    let noise = append_noise_entries(
+        &plan.noise,
+        &mut image,
+        &mut entry_starts,
+        &mut windows_unwind_functions,
+        &mut value_entries,
+    )?;
     let value_entries_image_end = image.len();
 
     let evaluation_kernel = align_image_for_entry(&mut image, &mut entry_starts);
@@ -444,8 +457,63 @@ fn emit_model_plan(model: &CompiledModel, plan: &NativeModelPlan) -> JitResult<X
             prelude_slots: plan.prelude_slot_count(),
             assignment_coverage: plan.assignment_coverage,
             one_step_dae_split_safe: plan.one_step_dae_split_safe,
+            noise,
         },
     )
+}
+
+/// Emit what measuring the module's noise runs: the replay as an assignment
+/// pass, each gain and the metadata as value entries.
+fn append_noise_entries(
+    plan: &NativeNoisePlan,
+    image: &mut Vec<u8>,
+    entry_starts: &mut Vec<CodeOffset>,
+    windows_unwind_functions: &mut Vec<PendingWindowsX64UnwindFunction>,
+    value_entries: &mut ValueEntryCache<CodeOffset>,
+) -> JitResult<NativeNoiseEntries> {
+    let replay =
+        append_assignment_pass(&plan.replay, image, entry_starts, windows_unwind_functions)?;
+    let gains = plan
+        .gains
+        .iter()
+        .map(|row| {
+            row.iter()
+                .map(|program| {
+                    append_value_entry(
+                        image,
+                        entry_starts,
+                        windows_unwind_functions,
+                        value_entries,
+                        program.borrow(),
+                    )
+                })
+                .collect::<JitResult<Vec<_>>>()
+        })
+        .collect::<JitResult<Vec<_>>>()?;
+    let metadata = match &plan.metadata {
+        NativeNoiseMetadataPlan::Absent => NativeNoiseMetadataEntry::Absent,
+        NativeNoiseMetadataPlan::Compiled { program, outputs } => {
+            NativeNoiseMetadataEntry::Compiled {
+                entry: append_value_entry(
+                    image,
+                    entry_starts,
+                    windows_unwind_functions,
+                    value_entries,
+                    program.borrow(),
+                )?,
+                outputs: *outputs,
+            }
+        }
+        NativeNoiseMetadataPlan::Refused(detail) => {
+            NativeNoiseMetadataEntry::Refused(detail.clone())
+        }
+    };
+    Ok(NativeNoiseEntries {
+        replay,
+        gains,
+        metadata,
+        reads: plan.reads.clone(),
+    })
 }
 
 /// Emit the observation pass on its own: two functions, no entries, no kernels.
@@ -504,6 +572,7 @@ pub(crate) fn emit_observation_image(
             prelude_slots: 0,
             assignment_coverage: NativeAssignmentCoverage::ObservableVariables,
             one_step_dae_split_safe: false,
+            noise: NativeNoiseEntries::default(),
         },
     )
 }

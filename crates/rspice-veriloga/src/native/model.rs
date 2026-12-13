@@ -14,7 +14,7 @@ use super::runtime::ExecutableMemory;
 use super::{EvalContext, JitError, JitResult};
 use crate::codegen::{AssignmentStep, BytecodeProgram, CompiledModel, Instruction};
 pub(crate) use crate::jit::current_dependencies::JitCurrentDependencies as NativeCurrentDependencies;
-use crate::jit::model_plan::NativeAssignmentCoverage;
+use crate::jit::model_plan::{NativeAssignmentCoverage, NativeNoiseReads, NoiseEntryReads};
 use crate::vm::terminal_pair_current_endpoints;
 
 type AssignmentEntry = unsafe extern "C" fn(*const EvalContext, *mut f64);
@@ -119,6 +119,35 @@ pub(crate) struct NativeEntryOffsets {
     pub reactive_jacobians: Vec<Vec<CodeOffset>>,
     pub noise_psd: Vec<CodeOffset>,
     pub noise_exponents: Vec<Option<CodeOffset>>,
+}
+
+/// The entries measuring the module's noise processes, and what each reads.
+///
+/// Apart from [`NativeEntryOffsets`] because nothing about an evaluation
+/// reaches them: they run once per operating point of a noise analysis.
+#[derive(Debug, Default, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct NativeNoiseEntries {
+    /// The noise replay, an assignment pass; `None` when no gain reads a
+    /// variable.
+    pub replay: Option<CodeOffset>,
+    /// Each source's injection gains, in injection order.
+    pub gains: Vec<Vec<CodeOffset>>,
+    pub metadata: NativeNoiseMetadataEntry,
+    pub reads: NativeNoiseReads,
+}
+
+/// The grouped-noise metadata entry of an image.
+#[derive(Debug, Default, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) enum NativeNoiseMetadataEntry {
+    /// The module has no grouped noise process.
+    #[default]
+    Absent,
+    /// A value entry publishing output `i` into variable `num_variables + i`
+    /// of the array it is handed, which therefore holds `num_variables +
+    /// outputs` values.
+    Compiled { entry: CodeOffset, outputs: usize },
+    /// Why the metadata could not be compiled: what a noise analysis reports.
+    Refused(String),
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -360,6 +389,7 @@ pub struct NativeModel {
     stamp_kernel_current_order_safe: bool,
     required_storage: NativeRequiredStorage,
     assignment_coverage: NativeAssignmentCoverage,
+    noise: NativeNoiseEntries,
     stats: PlanStats,
 }
 
@@ -414,6 +444,7 @@ impl NativeModel {
             current_dependencies,
             NativeRequiredStorage::default(),
             NativeAssignmentCoverage::ObservableVariables,
+            NativeNoiseEntries::default(),
         )
     }
 
@@ -430,8 +461,17 @@ impl NativeModel {
         current_dependencies: NativeCurrentDependencies,
         required_storage: NativeRequiredStorage,
         assignment_coverage: NativeAssignmentCoverage,
+        noise: NativeNoiseEntries,
     ) -> JitResult<Self> {
         Self::validate_entry_offsets(&entries, &entry_starts, image.len(), num_parameters)?;
+        Self::validate_noise_entries(
+            &noise,
+            &entry_starts,
+            image.len(),
+            num_terminals,
+            num_branch_unknowns,
+            num_contribution_currents,
+        )?;
         Self::validate_current_dependencies(
             &entries,
             &current_dependencies,
@@ -503,6 +543,7 @@ impl NativeModel {
             one_step_dae_split_safe: false,
             required_storage,
             assignment_coverage,
+            noise,
             stats,
         })
     }
@@ -585,6 +626,7 @@ impl NativeModel {
             current_dependencies,
             NativeRequiredStorage::default(),
             NativeAssignmentCoverage::ObservableVariables,
+            NativeNoiseEntries::default(),
         )
         .expect("publish native test model")
     }
@@ -683,6 +725,62 @@ impl NativeModel {
         }
         for offset in entries.noise_exponents.iter().flatten() {
             Self::validate_entry_offset(*offset, entry_starts, image_len)?;
+        }
+        Ok(())
+    }
+
+    /// Refuse noise entries outside the image or reading outside the module,
+    /// as [`Self::validate_entry_offsets`] and
+    /// [`Self::validate_current_dependencies`] refuse the evaluation's.
+    fn validate_noise_entries(
+        noise: &NativeNoiseEntries,
+        entry_starts: &NativeEntryStarts,
+        image_len: usize,
+        num_terminals: usize,
+        num_branch_unknowns: usize,
+        num_contribution_currents: usize,
+    ) -> JitResult<()> {
+        if let Some(offset) = noise.replay {
+            Self::validate_entry_offset(offset, entry_starts, image_len)?;
+        }
+        for offset in noise.gains.iter().flatten() {
+            Self::validate_entry_offset(*offset, entry_starts, image_len)?;
+        }
+        if let NativeNoiseMetadataEntry::Compiled { entry, .. } = &noise.metadata {
+            Self::validate_entry_offset(*entry, entry_starts, image_len)?;
+        }
+        if noise.reads.gains.len() != noise.gains.len()
+            || noise
+                .reads
+                .gains
+                .iter()
+                .zip(&noise.gains)
+                .any(|(reads, entries)| reads.len() != entries.len())
+        {
+            return Err(JitError::InternalCompilerError {
+                model: "native-model".into(),
+                detail: "noise gain dependency shape does not match its entries".into(),
+            });
+        }
+        let validate = |name: &str, reads: &NoiseEntryReads| -> JitResult<()> {
+            Self::validate_current_pair_dependency_list(name, &reads.current_pairs, num_terminals)?;
+            Self::validate_prior_current_dependency_list(
+                name,
+                &reads.prior_currents,
+                num_contribution_currents,
+            )?;
+            Self::validate_branch_unknown_dependency_list(
+                name,
+                &reads.branch_unknowns,
+                num_branch_unknowns,
+            )
+        };
+        validate("noise replay", &noise.reads.replay)?;
+        validate("noise metadata", &noise.reads.metadata)?;
+        for (source, row) in noise.reads.gains.iter().enumerate() {
+            for (injection, reads) in row.iter().enumerate() {
+                validate(&format!("noise gain {source}.{injection}"), reads)?;
+            }
         }
         Ok(())
     }
@@ -1603,8 +1701,8 @@ mod tests {
     use super::super::runtime::ExecutableMemory;
     use super::{
         CodeOffset, EvalContext, JitResult, NativeAssignmentCoverage, NativeCurrentDependencies,
-        NativeEntryOffsets, NativeEntryStarts, NativeModel, NativeRequiredStorage,
-        append_test_value_stub,
+        NativeEntryOffsets, NativeEntryStarts, NativeModel, NativeNoiseEntries,
+        NativeRequiredStorage, append_test_value_stub,
     };
     use std::sync::{Arc, Barrier};
 
@@ -1846,6 +1944,7 @@ mod tests {
             dependencies,
             NativeRequiredStorage::default(),
             NativeAssignmentCoverage::ObservableVariables,
+            NativeNoiseEntries::default(),
         )
         .expect_err("entry inside image but outside recorded function starts must be rejected");
 
@@ -2015,6 +2114,7 @@ mod tests {
             dependencies,
             NativeRequiredStorage::default(),
             NativeAssignmentCoverage::ObservableVariables,
+            NativeNoiseEntries::default(),
         )
     }
 

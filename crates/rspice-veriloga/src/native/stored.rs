@@ -8,7 +8,7 @@
 
 use super::abi::call_helper_addresses;
 use super::cache::{NativeCompileCacheKey, NativeCompileRole};
-use super::model::{CodeOffset, NativeCurrentDependencies, NativeEntryOffsets};
+use super::model::{CodeOffset, NativeCurrentDependencies, NativeEntryOffsets, NativeNoiseEntries};
 use super::model_plan::NativeAssignmentCoverage;
 use super::{JitResult, NativeModel};
 use crate::codegen::CompiledModel;
@@ -25,8 +25,9 @@ use std::sync::OnceLock;
 /// Jacobian entries, and a 3 would carry an entry nothing reads. 5 holds one
 /// equation per branch, where a 4 holds one per contribution statement.
 /// 6 reads `$vt`'s k/q from the evaluation context, where a 5 holds CODATA
-/// 2018's as a literal and a context without the field.
-const STORED_IMAGE_FORMAT: u32 = 6;
+/// 2018's as a literal and a context without the field. 7 carries the noise
+/// replay, the injection gains and the grouped-noise metadata as entries.
+const STORED_IMAGE_FORMAT: u32 = 7;
 
 /// A compiled native image another process can install.
 ///
@@ -74,6 +75,7 @@ pub(crate) struct StoredImageLayout {
     pub(crate) prelude_slots: usize,
     pub(crate) assignment_coverage: NativeAssignmentCoverage,
     pub(crate) one_step_dae_split_safe: bool,
+    pub(crate) noise: NativeNoiseEntries,
 }
 
 /// An emitted and verified image that is not executable yet, in the form a

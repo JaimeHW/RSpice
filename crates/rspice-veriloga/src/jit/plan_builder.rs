@@ -579,6 +579,7 @@ fn build_model_plan_inner(
             #[cfg(all(test, feature = "native", target_arch = "x86_64"))]
             AssignmentRootPolicy::ObservationPass => NativeAssignmentCoverage::ObservableVariables,
         },
+        noise: Default::default(),
     };
     // The CFG caller installs every deferred entry before validating the
     // completed plan. Empty entry vectors cannot be executed as a valid plan.

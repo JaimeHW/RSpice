@@ -55,6 +55,62 @@ pub(crate) struct NativeModelPlan {
     /// plan's entries and not its assignment pass, so this is the postfix
     /// builder's answer and travels with the pass it describes.
     pub(crate) assignment_coverage: NativeAssignmentCoverage,
+    /// What measuring the module's noise processes runs.
+    pub(crate) noise: NativeNoisePlan,
+}
+
+/// What measuring a module's noise processes compiles to, beside its
+/// evaluation.
+///
+/// Three things, each run once per operating point and never inside a solve:
+/// the noise replay (the assignments an injection gain reads, carrying the
+/// noise shadows the module's noise pass adds), each injection's gain, and the
+/// grouped-noise metadata (each process's activation, power and exponent).
+/// The replay and the gains run under the small-signal tape, as the bytecode
+/// they replace ran under it.
+#[derive(Debug, Default)]
+pub(crate) struct NativeNoisePlan {
+    /// The live noise replay, in source order; empty when no gain reads a
+    /// variable.
+    pub(crate) replay: Vec<NativeAssignment>,
+    /// Each source's injection gains, in injection order.
+    pub(crate) gains: Vec<Vec<PlanProgram>>,
+    pub(crate) metadata: NativeNoiseMetadataPlan,
+    pub(crate) reads: NativeNoiseReads,
+}
+
+/// The grouped-noise metadata of a module, as the plan carries it.
+#[derive(Debug, Default)]
+pub(crate) enum NativeNoiseMetadataPlan {
+    /// The module has no grouped noise process.
+    #[default]
+    Absent,
+    /// One program publishing metadata output `i` into variable
+    /// `num_variables + i`, from the variables of the evaluation it follows.
+    Compiled {
+        program: PlanProgram,
+        outputs: usize,
+    },
+    /// Why the metadata could not be compiled, which is what a noise analysis
+    /// of the module reports. Every other analysis is unaffected.
+    Refused(String),
+}
+
+/// What one noise entry reads besides parameters, voltages and variables.
+#[derive(Debug, Default, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct NoiseEntryReads {
+    pub(crate) current_pairs: Vec<usize>,
+    pub(crate) prior_currents: Vec<usize>,
+    pub(crate) branch_unknowns: Vec<usize>,
+}
+
+/// What each noise entry of a plan reads, so the runtime can refuse a read of
+/// a current the operating point did not publish before the entry runs.
+#[derive(Debug, Default, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct NativeNoiseReads {
+    pub(crate) replay: NoiseEntryReads,
+    pub(crate) metadata: NoiseEntryReads,
+    pub(crate) gains: Vec<Vec<NoiseEntryReads>>,
 }
 
 /// What an image's assignment pass was rooted on, and therefore whether a
@@ -138,6 +194,29 @@ impl NativeModelPlan {
                 return Err(shape_error(format!(
                     "native plan has {actual} {name} for {noise_count} noise sources"
                 )));
+            }
+        }
+        if !self.noise.gains.is_empty() {
+            if self.noise.gains.len() != noise_count {
+                return Err(shape_error(format!(
+                    "native plan has gains for {} noise sources of {noise_count}",
+                    self.noise.gains.len()
+                )));
+            }
+            for (source_index, (planned, compiled)) in self
+                .noise
+                .gains
+                .iter()
+                .zip(&model.noise_sources)
+                .enumerate()
+            {
+                if planned.len() != compiled.injections.len() {
+                    return Err(shape_error(format!(
+                        "native plan noise source {source_index} has {} gains for {} injections",
+                        planned.len(),
+                        compiled.injections.len()
+                    )));
+                }
             }
         }
         for (stamp_index, (planned, compiled)) in

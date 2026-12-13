@@ -30,9 +30,12 @@ use self::stored::A64Image;
 #[cfg(target_arch = "aarch64")]
 use super::JitResult;
 #[cfg(target_arch = "aarch64")]
-use super::model::{NativeEntryOffsets, NativeModel};
+use super::model::{NativeEntryOffsets, NativeModel, NativeNoiseEntries, NativeNoiseMetadataEntry};
 #[cfg(target_arch = "aarch64")]
-use super::model_plan::{NativeAssignmentCoverage, NativeModelPlan, NativeObservationPlan};
+use super::model_plan::{
+    NativeAssignmentCoverage, NativeModelPlan, NativeNoiseMetadataPlan, NativeNoisePlan,
+    NativeObservationPlan,
+};
 #[cfg(target_arch = "aarch64")]
 use super::stored::{StorableImage, StoredImageLayout};
 #[cfg(target_arch = "aarch64")]
@@ -166,6 +169,7 @@ pub(super) fn emit_model_plan(
                 .transpose()
         })
         .collect::<JitResult<Vec<_>>>()?;
+    let noise = append_noise_entries(&mut image, &plan.noise)?;
     let evaluation_kernel = image.append_fused_evaluation_kernel(
         assignment,
         prelude,
@@ -206,8 +210,54 @@ pub(super) fn emit_model_plan(
             prelude_slots: plan.prelude_slot_count(),
             assignment_coverage: plan.assignment_coverage,
             one_step_dae_split_safe: plan.one_step_dae_split_safe,
+            noise,
         },
     ))
+}
+
+/// Emit what measuring the module's noise runs: the replay as an assignment
+/// pass, each gain and the metadata as value entries. The x64 counterpart is
+/// `crate::native::x64`'s `append_noise_entries`.
+#[cfg(target_arch = "aarch64")]
+fn append_noise_entries(
+    image: &mut A64ImageBuilder,
+    plan: &NativeNoisePlan,
+) -> JitResult<NativeNoiseEntries> {
+    let replay = image.append_assignment_pass(&plan.replay, "noise replay")?;
+    let gains = plan
+        .gains
+        .iter()
+        .enumerate()
+        .map(|(source, row)| {
+            row.iter()
+                .enumerate()
+                .map(|(injection, program)| {
+                    image.append_value(
+                        program.borrow(),
+                        &format!("noise gain {source}.{injection}"),
+                    )
+                })
+                .collect::<JitResult<Vec<_>>>()
+        })
+        .collect::<JitResult<Vec<_>>>()?;
+    let metadata = match &plan.metadata {
+        NativeNoiseMetadataPlan::Absent => NativeNoiseMetadataEntry::Absent,
+        NativeNoiseMetadataPlan::Compiled { program, outputs } => {
+            NativeNoiseMetadataEntry::Compiled {
+                entry: image.append_value(program.borrow(), "noise metadata")?,
+                outputs: *outputs,
+            }
+        }
+        NativeNoiseMetadataPlan::Refused(detail) => {
+            NativeNoiseMetadataEntry::Refused(detail.clone())
+        }
+    };
+    Ok(NativeNoiseEntries {
+        replay,
+        gains,
+        metadata,
+        reads: plan.reads.clone(),
+    })
 }
 
 /// Emit the observation pass on its own: two functions, no entries, no kernels.
@@ -256,6 +306,7 @@ pub(super) fn emit_observation_image(
             prelude_slots: 0,
             assignment_coverage: NativeAssignmentCoverage::ObservableVariables,
             one_step_dae_split_safe: false,
+            noise: NativeNoiseEntries::default(),
         },
     ))
 }
@@ -330,6 +381,7 @@ mod tests {
             // prelude, and a pass rooted on the observable set.
             prelude: None,
             assignment_coverage: NativeAssignmentCoverage::ObservableVariables,
+            noise: Default::default(),
             assignments: vec![NativeAssignment::Direct {
                 var_index: 0,
                 program: constant(3.0),
