@@ -813,7 +813,7 @@ fn new_view_and_new_veriloga_device_are_palette_commands_that_open_their_dialogs
 }
 
 /// Build settings is a palette row while a Verilog-A view is in front, which
-/// is how a phone reaches it: its toolbar keeps Compile and Generated netlist.
+/// is how a phone reaches it: its toolbar keeps only Compile.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn veriloga_build_settings_is_a_palette_command_that_opens_its_form() {

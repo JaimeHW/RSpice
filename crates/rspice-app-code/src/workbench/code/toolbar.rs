@@ -14,7 +14,7 @@ use crate::workbench::design_system::{WorkbenchIcon, icon_button, labeled_icon_b
 use crate::workbench::documents::netlist_document::NetlistTab;
 use crate::workbench::framework::command_registry::ids;
 use crate::workbench::framework::feature::{
-    Cx, Reads, ToolbarAction, ToolbarControl, ToolbarEntry, ToolbarIcon, ToolbarId, ToolbarTool,
+    Cx, Reads, ToolbarControl, ToolbarEntry, ToolbarIcon, ToolbarId, ToolbarTool,
 };
 use crate::workbench::layout::LayoutSpec;
 
@@ -54,14 +54,12 @@ const fn icon(key: CommandKey, icon: WorkbenchIcon) -> ToolbarEntry<SourceFeatur
 
 /// Toolbar of an open Verilog-A cell view.
 ///
-/// Compile and the cross-links to the generated deck and the cell's symbol,
-/// then the build settings Compile reads, then the source tools, Format first.
-/// The toolbar is the only
-/// place the first two actions live, so they come first: on a phone, Compile
-/// is the one tool the row keeps, and the deck heads More tools. Build settings, Format
-/// and every source tool are in the command palette as well, and Format in the
-/// editor's own menu. A schematic's placement and transform tools have nothing
-/// to act on here.
+/// Compile and the way to the cell's symbol, then the build settings Compile
+/// reads, then the source tools, Format first. Compile comes first: on a
+/// phone it is the one tool the row keeps, and the symbol heads More tools.
+/// Build settings, Format and every source tool are in the command palette
+/// as well, and Format in the editor's own menu. A schematic's placement and
+/// transform tools have nothing to act on here.
 const VERILOGA: &[ToolbarEntry<SourceFeature>] = &[
     // The control is Cancel until the compile finishes, as Run is Stop.
     // Compile is asked first: Cancel ends the compile as it is pressed, and
@@ -82,15 +80,6 @@ const VERILOGA: &[ToolbarEntry<SourceFeature>] = &[
             "Cancel Verilog-A/AMS compile",
         )],
     ),
-    // The generated deck, in the Netlist workspace: what the design this
-    // module is placed in netlists to. The overflow row and the button take
-    // the reader to the same place.
-    ToolbarEntry::Action(ToolbarAction {
-        show: generated_netlist_tool,
-        icon: WorkbenchIcon::Netlist,
-        label: crate::workbench::MessageId::CodeGeneratedNetlist,
-        run: show_generated_deck,
-    }),
     labelled(
         SourceCommand::VerilogAOpenSymbol.key(),
         WorkbenchIcon::Instance,
@@ -116,41 +105,6 @@ fn compile_pending(reads: &Reads<'_, SourceFeature>) -> bool {
 
 fn no_compile_pending(reads: &Reads<'_, SourceFeature>) -> bool {
     !compile_pending(reads)
-}
-
-/// Take the reader to the generated deck: the Netlist workspace, with the
-/// generated primary in front.
-fn show_generated_deck(cx: &mut Cx<'_, SourceFeature>) {
-    crate::workbench::surfaces::netlist::generation::show_generated_netlist(cx);
-}
-
-/// The generated deck's button, in the slot the toolbar took for it.
-fn generated_netlist_tool(cx: &mut Cx<'_, SourceFeature>, ui: &mut egui::Ui, layout: LayoutSpec) {
-    let label = cx
-        .wb
-        .messages()
-        .text(crate::workbench::MessageId::CodeGeneratedNetlist);
-    let response = if layout.toolbar_labels {
-        labeled_icon_button_sized(
-            ui,
-            WorkbenchIcon::Netlist,
-            &label,
-            false,
-            explicit_label_width(ui, &label, false),
-            layout.toolbar_control_height,
-        )
-    } else {
-        icon_button(
-            ui,
-            WorkbenchIcon::Netlist,
-            &label,
-            false,
-            toolbar_icon_button_size(layout),
-        )
-    };
-    if response.clicked() {
-        show_generated_deck(cx);
-    }
 }
 
 /// Format the source the editor is showing.
