@@ -5878,26 +5878,20 @@ fn vbic13_reach_through_recombination_kink_and_shared_exponents_match_xyce710() 
 /// running some other VBIC.
 #[test]
 fn a_vbic13_card_without_its_generated_module_is_refused_by_name() {
-    for (cards, level, module, feature, built) in [
+    for (cards, level, built) in [
         (
             "Q1 c b 0 qmod\n.model qmod NPN LEVEL=11",
             11,
-            "vbic13",
-            "veriloga-model-vbic13",
             cfg!(feature = "veriloga-model-vbic13"),
         ),
         (
             "Q1 c b 0 th qmod\n.model qmod NPN LEVEL=11",
             11,
-            "vbic13_3t_et",
-            "veriloga-model-vbic13-3t-et",
             cfg!(feature = "veriloga-model-vbic13-3t-et"),
         ),
         (
             "Q1 c b 0 s qmod\n.model qmod NPN LEVEL=12",
             12,
-            "vbic13_4t",
-            "veriloga-model-vbic13-4t",
             cfg!(feature = "veriloga-model-vbic13-4t"),
         ),
     ] {
@@ -5918,9 +5912,8 @@ fn a_vbic13_card_without_its_generated_module_is_refused_by_name() {
                 .expect_err("a VBIC 1.3 card cannot run without its generated module")
                 .to_string();
             let expected = format!(
-                "BJT 'Q1': model 'QMOD' is VBIC 1.3 (LEVEL={level}), which runs on the generated \
-                 {module} module, and this build does not include it. Build with the {feature} \
-                 feature."
+                "BJT 'Q1': model 'QMOD' is VBIC 1.3 (LEVEL={level}), a compact model RSpice \
+                 ships, but this build was made without it; a release build includes it"
             );
             assert!(error.contains(&expected), "{dialect:?}: {error}");
         }

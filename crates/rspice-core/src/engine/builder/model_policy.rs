@@ -483,31 +483,14 @@ pub(super) fn missing_advanced_mos_builtin_error(
     ))
 }
 
-/// The generated module, and the feature that compiles it in, that a `Q` card
-/// selecting VBIC 1.3 by LEVEL needs, in any dialect: 11 (`vbic13`, or
-/// `vbic13_3t_et` with a thermal terminal) and 12 (`vbic13_4t`). The card runs
-/// there where the module is compiled in; a card that reaches the native BJT
-/// builder instead is one this build cannot run.
-pub(super) fn generated_module_for_vbic13_bjt(
-    model_type: &str,
-    level: Option<f64>,
-    terminals: usize,
-) -> Option<(&'static str, &'static str)> {
-    if is_lpnp_bjt_model_type(model_type) || resolve_bjt_type_from_model(model_type).is_none() {
-        return None;
-    }
-    let level = level?;
-    if bjt_level_matches(level, 11.0) {
-        Some(if terminals >= 4 {
-            ("vbic13_3t_et", "veriloga-model-vbic13-3t-et")
-        } else {
-            ("vbic13", "veriloga-model-vbic13")
-        })
-    } else if bjt_level_matches(level, 12.0) {
-        Some(("vbic13_4t", "veriloga-model-vbic13-4t"))
-    } else {
-        None
-    }
+/// Whether a `Q` card selects VBIC 1.3 by LEVEL, in any dialect: 11 or 12.
+/// The card runs on its generated module where the build includes it; a card
+/// that reaches the native BJT builder instead is one this build cannot run.
+pub(super) fn selects_generated_vbic13_bjt(model_type: &str, level: Option<f64>) -> bool {
+    !is_lpnp_bjt_model_type(model_type)
+        && resolve_bjt_type_from_model(model_type).is_some()
+        && level
+            .is_some_and(|level| bjt_level_matches(level, 11.0) || bjt_level_matches(level, 12.0))
 }
 
 /// The refusal for a VBIC 1.3 card (LEVEL=11 or 12) in a build that does not
@@ -516,12 +499,10 @@ pub(super) fn missing_generated_vbic13_error(
     element_name: &str,
     model_name: &str,
     level: f64,
-    (module, feature): (&str, &str),
 ) -> SimulationError {
     SimulationError::Circuit(format!(
-        "BJT '{element_name}': model '{model_name}' is VBIC 1.3 (LEVEL={level}), which runs on \
-         the generated {module} module, and this build does not include it. Build with the \
-         {feature} feature."
+        "BJT '{element_name}': model '{model_name}' is VBIC 1.3 (LEVEL={level}), a compact model \
+         RSpice ships, but this build was made without it; a release build includes it"
     ))
 }
 

@@ -1285,10 +1285,10 @@ fn a_generated_model_output_is_read_at_every_accepted_time_point() {
 /// Every compact model the catalog README documents has one of two outcomes
 /// on an X line that names it by its registry name: a build that compiles it
 /// in binds it, and any other build, the browser's without the catalog
-/// among them, refuses the instance by that name and names the feature that
-/// would supply it, never "Subcircuit ... has not been defined".
+/// among them, refuses the instance by that name as a model this build was
+/// made without, never "Subcircuit ... has not been defined".
 #[test]
-fn every_shipped_model_binds_or_is_refused_by_its_name_and_feature() {
+fn every_shipped_model_binds_or_is_refused_by_its_name() {
     let readme = include_str!("../../../rspice-veriloga-models/README.md");
     let shipped: Vec<(&str, &str)> = readme
         .lines()
@@ -1308,7 +1308,7 @@ fn every_shipped_model_binds_or_is_refused_by_its_name_and_feature() {
         "the catalog README lists every shipped model"
     );
     let mut failures = Vec::new();
-    for (name, feature) in shipped {
+    for (name, _) in shipped {
         let compiled = module_is_compiled(name);
         #[cfg(feature = "veriloga-builtins-base")]
         let terminals = if compiled {
@@ -1342,8 +1342,8 @@ fn every_shipped_model_binds_or_is_refused_by_its_name_and_feature() {
                 let message = error.to_string();
                 if !typed
                     || !message.contains(&format!(
-                        "{name} is a shipped compact model that this build does not include \
-                         (feature {feature})"
+                        "{name} is a compact model RSpice ships, but this build was made without \
+                         it; a release build includes it"
                     ))
                 {
                     failures.push(format!("{name}: {message}"));

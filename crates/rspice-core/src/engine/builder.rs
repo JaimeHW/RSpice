@@ -8820,16 +8820,14 @@ impl Engine {
                             .or_insert(effective_tnom);
                         // VBIC 1.3 runs only on its generated module, which a
                         // card reaches before this point where it is built in.
-                        if let Some(generated) = generated_module_for_vbic13_bjt(
+                        if selects_generated_vbic13_bjt(
                             &device_model.model_type,
                             params_map.get("LEVEL").copied(),
-                            element.nodes.len(),
                         ) {
                             return Err(missing_generated_vbic13_error(
                                 &element.name,
                                 model,
                                 params_map.get("LEVEL").copied().unwrap_or_default(),
-                                generated,
                             ));
                         }
                         validate_bjt_model_level(
@@ -10649,7 +10647,14 @@ impl Engine {
                                     &element.name,
                                     subckt_name,
                                     veriloga_construction_kind(&err),
-                                    format!("construction failed: {err}"),
+                                    match err {
+                                        // The refusal names the parameter, its
+                                        // value and the range it left.
+                                        rspice_veriloga::vm::VmError::ParameterValue(message) => {
+                                            message
+                                        }
+                                        other => other.to_string(),
+                                    },
                                 )
                             })?;
 
@@ -10807,18 +10812,15 @@ impl Engine {
                     //
                     // A shipped compact model this build does not compile in
                     // (its feature off, or a build without the catalog) is
-                    // no authoring mistake: it is refused by its name, with
-                    // the feature that would supply it.
-                    if let Some(feature) =
-                        rspice_core_base::family_features::shipped_compact_model_feature(
-                            subckt_name,
-                        )
+                    // no authoring mistake: it is refused by its name.
+                    if rspice_core_base::family_features::shipped_compact_model_feature(subckt_name)
+                        .is_some()
                     {
                         return Err(crate::ElaborationError::new(
                             crate::ElaborationErrorKind::UnknownModule,
                             format!(
-                                "{subckt_name} is a shipped compact model that this build does \
-                                 not include (feature {feature})"
+                                "{subckt_name} is a compact model RSpice ships, but this build \
+                                 was made without it; a release build includes it"
                             ),
                         )
                         .instance(&element.name)
