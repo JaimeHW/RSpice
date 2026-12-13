@@ -127,6 +127,12 @@ impl HandedModelFiles {
         names
     }
 
+    /// Every file's name, in the order the files were handed over.
+    #[must_use]
+    pub fn names(&self) -> Vec<String> {
+        self.files.iter().map(|(name, _)| name.clone()).collect()
+    }
+
     /// Read these files of the folder, with the files they include.
     #[must_use]
     pub fn reading(mut self, entries: Vec<String>) -> Self {

@@ -28,7 +28,7 @@ use egui::{Context, Rect, Sense, Ui, Vec2, WidgetInfo, WidgetType, pos2, vec2};
 
 use crate::diagnostics::{LogSeverity, LogSource};
 use crate::state::model_library::file_reading::{
-    HandedModelFiles, ModelFileRead, ModelFileReading, ReadModelFile,
+    HandedModelFiles, ModelFileRead, ModelFileReading, ReadModelFile, SkippedDefinition,
 };
 use crate::state::model_library::{ModelLibrary, ModelSourceAuthority};
 use crate::ui::panels::elide_text;
@@ -77,6 +77,8 @@ const LIST_PAD: f32 = tokens::SP_2;
 /// the wider, whichever of them shows.
 const KEEP_LABEL: &str = "Keep files";
 const LIBRARY_LABEL: &str = "Library";
+/// The label of the tick for every file of a folder at once.
+const ALL_FILES: &str = "All files";
 
 /// The extensions a model file is written under, for the picker: SPICE and
 /// Spectre model sources, and Verilog-A. The picker offers every file too.
@@ -202,10 +204,11 @@ impl ModelsFeature {
     }
 
     /// Read the files handed over for the sheet, as a browser's picker and a
-    /// drop that names no path hand them over. One dropped while the sheet
-    /// lists others so joins them, so an include left out can follow. Of a
-    /// folder's model files the engineer ticks the ones to add, unless it
-    /// holds one alone.
+    /// drop that names no path hand them over: each one on its own, as a file
+    /// chosen on this computer is, so the sheet lists every file handed over.
+    /// One dropped while the sheet lists others so joins them, so an include
+    /// left out can follow. Of a folder's model files the engineer ticks the
+    /// ones to add, unless it holds one alone.
     pub fn add_handed_files(cx: &mut Cx<'_, ModelsFeature>, handed: HandedModelFiles) {
         if handed.is_folder() {
             if !Self::cannot_add(cx) {
@@ -231,7 +234,8 @@ impl ModelsFeature {
             None => handed,
         };
         cx.state.model_files.handed = Some(handed.clone());
-        Self::read_handed(cx, handed);
+        let every = handed.names();
+        Self::read_handed(cx, handed.reading(every));
     }
 
     fn add_folder(cx: &mut Cx<'_, ModelsFeature>, folder: HandedModelFiles) {
@@ -470,6 +474,56 @@ fn folder_body(ui: &mut Ui, choice: &mut FolderChoice) {
     {
         *tick = !*tick;
     }
+    // A kit's folder can hold dozens of model files.
+    let ticked = choice.ticked.iter().filter(|on| **on).count();
+    let all = CheckState::of(ticked, choice.ticked.len());
+    if all_files(ui, all).clicked() {
+        choice.ticked.fill(all.pressed());
+    }
+}
+
+/// The tick for every file of a folder at once, under the list at its left:
+/// ticked when every file is, mixed when some are.
+fn all_files(ui: &mut Ui, all: CheckState) -> egui::Response {
+    let t = Tokens::get(ui.ctx());
+    let (rect, response) = ui.allocate_exact_size(
+        vec2(ui.available_width().max(1.0), list_row_height(&t, false)),
+        Sense::click(),
+    );
+    response.widget_info(|| {
+        WidgetInfo::selected(
+            WidgetType::Checkbox,
+            ui.is_enabled(),
+            all == CheckState::On,
+            ALL_FILES,
+        )
+    });
+    if ui.is_rect_visible(rect) {
+        let painter = ui.painter();
+        if response.hovered() {
+            painter.rect_filled(rect, 0.0, t.color.bg_hover);
+        }
+        let left = rect.left() + DIALOG_BODY_INSET;
+        paint_check_box(
+            painter,
+            Rect::from_center_size(
+                pos2(left + LEAD_SIDE * 0.5, rect.center().y),
+                Vec2::splat(CHECK_BOX_SIDE),
+            ),
+            all,
+            ui.is_enabled(),
+            response.hovered(),
+        );
+        painter.text(
+            pos2(left + LEAD_SIDE + LEAD_GAP, rect.center().y),
+            egui::Align2::LEFT_CENTER,
+            ALL_FILES,
+            name_font(),
+            t.color.text,
+        );
+    }
+    theme::paint_focus_ring(ui, &response, rect);
+    response
 }
 
 /// The design libraries a cell can be made in, by name.
@@ -675,24 +729,36 @@ fn icon_of(path: &Path) -> WorkbenchIcon {
 /// of them that includes it names it, from that file's folder; by its path
 /// in the folder it was handed over from; or by its name.
 fn listed_name(read: &[ModelFileRead], file: &ModelFileRead) -> String {
-    if file.path.is_relative() {
-        return file.path.to_string_lossy().replace('\\', "/");
-    }
     let plain = |path: &Path| display_source_path(path).replace('\\', "/");
     let own = plain(&file.path);
-    let reader = read.iter().find(|reader| {
-        !std::ptr::eq(*reader, file)
-            && reader.outcome.as_ref().is_ok_and(|read| {
-                read.contents
-                    .includes
-                    .iter()
-                    .any(|(_, path)| plain(path).eq_ignore_ascii_case(&own))
-            })
+    // A file handed over by its name alone is the one an include of that
+    // name finds, in whatever folder the include names.
+    let by_name = file.path.is_relative() && !own.contains('/');
+    let names_it = |path: &Path| {
+        plain(path).eq_ignore_ascii_case(&own)
+            || (by_name
+                && path
+                    .file_name()
+                    .is_some_and(|name| name.to_string_lossy().eq_ignore_ascii_case(&own)))
+    };
+    let included = read.iter().find_map(|reader| {
+        if std::ptr::eq(reader, file) {
+            return None;
+        }
+        let read = reader.outcome.as_ref().ok()?;
+        let (_, path) = read
+            .contents
+            .includes
+            .iter()
+            .find(|(_, path)| names_it(path))?;
+        Some((reader, path))
     });
-    reader.map_or_else(
-        || file_name(&file.path),
-        |reader| as_named(reader.path.parent(), &file.path),
-    )
+    match included {
+        Some((reader, _)) if file.path.is_absolute() => as_named(reader.path.parent(), &file.path),
+        Some((reader, path)) => as_named(reader.path.parent(), path),
+        None if file.path.is_relative() => own,
+        None => file_name(&file.path),
+    }
 }
 
 /// `path` as the file in `folder` that reads it names it: from that
@@ -1143,7 +1209,13 @@ fn add_read_files(cx: &mut Cx<'_, ModelsFeature>) {
             Ok(())
         };
         match published {
-            Ok(()) => added.push(name),
+            Ok(()) => {
+                for line in passed_over(&name, &read.contents.skipped) {
+                    cx.model
+                        .record(LogSeverity::Warning, LogSource::Studio, line);
+                }
+                added.push(name);
+            }
             Err(error) => {
                 cx.model.record(
                     LogSeverity::Warning,
@@ -1162,4 +1234,27 @@ fn add_read_files(cx: &mut Cx<'_, ModelsFeature>) {
             .record(LogSeverity::Info, LogSource::Studio, receipt.clone());
         cx.wb.prompt(receipt);
     }
+}
+
+/// What the Console says of each definition a run passes over in the file
+/// `name`, once it is added: which, where, and why.
+fn passed_over<'a>(
+    name: &'a str,
+    skipped: &'a [SkippedDefinition],
+) -> impl Iterator<Item = String> + 'a {
+    skipped.iter().map(move |skipped| {
+        let file = skipped
+            .file
+            .as_deref()
+            .map_or_else(|| name.to_owned(), file_name);
+        let place = match skipped.line {
+            Some(line) => format!("{file}:{line}"),
+            None => file,
+        };
+        let what = skipped.name.as_deref().unwrap_or("a definition");
+        format!(
+            "A run passes over {what} at {place}: {}.",
+            skipped.reason.trim().trim_end_matches('.')
+        )
+    })
 }

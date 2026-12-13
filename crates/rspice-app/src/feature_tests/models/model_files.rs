@@ -160,6 +160,21 @@ fn an_op_amp_file_and_a_veriloga_file_join_the_project_through_one_sheet() {
         said.starts_with("Added opa_vendor.lib. Imported gain_stage.va as "),
         "the status line says what was added and made: {said}"
     );
+    let logged = app
+        .state
+        .model
+        .log_buffer
+        .entries()
+        .map(|entry| entry.message.clone())
+        .collect::<Vec<_>>();
+    assert!(
+        logged.iter().any(|line| {
+            line.starts_with("A run passes over OPA_SEALED at opa_vendor.lib:")
+                && line.contains("encrypted")
+        }),
+        "the Console says where the sealed subcircuit is and why a run passes over it: \
+         {logged:?}"
+    );
 }
 
 fn on_models() -> Replay {

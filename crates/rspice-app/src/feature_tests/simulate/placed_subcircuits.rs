@@ -131,7 +131,7 @@ fn a_file_whose_include_sits_in_a_subfolder_handed_over_flat_places_and_runs() {
         e.step(Vec::new());
         std::thread::sleep(Duration::from_millis(20));
     }
-    e.press("Add file", Role::Button);
+    e.press("Add 2 files", Role::Button);
     e.step(Vec::new());
     e.replay.app.state.workbench.activate(Workspace::Design);
     placed_between_six_volts_and_b(&mut e, "dividers".to_owned(), &[], "halves");
