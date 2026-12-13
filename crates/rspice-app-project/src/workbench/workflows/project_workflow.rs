@@ -5,6 +5,8 @@
 //! makes a reopened project resume where it left off. The whole-app
 //! sequences that run them are the shell's, in `session::project_transactions`.
 
+#[cfg(not(target_arch = "wasm32"))]
+use crate::diagnostics::display_source_path;
 #[cfg(target_arch = "wasm32")]
 use rspice_project::lifecycle::SaveContinuationEvent;
 use std::path::Path;
@@ -628,7 +630,7 @@ pub fn save_native_scope(
             model.record(
                 LogSeverity::Info,
                 LogSource::Studio,
-                format!("Saved project: {}", canonical.display()),
+                format!("Saved project: {}", display_source_path(&canonical)),
             );
             Ok(())
         }
@@ -647,7 +649,7 @@ pub fn save_native_scope(
                     LogSource::Studio,
                     format!(
                         "Not saved: {} changed on disk after this window opened it.",
-                        path.display()
+                        display_source_path(path)
                     ),
                 );
                 parts.lifecycle.platform.project_lifecycle.save_conflict = Some(conflict);

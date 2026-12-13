@@ -7,6 +7,7 @@
 //! and refuses any two that differ only in case before a card is lowered. One
 //! spelling used consistently is accepted as written; nothing is renamed.
 
+use crate::source_location::display_source_path;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -349,8 +350,8 @@ fn clash(
         later_line,
         format!(
             "Spectre {noun} names '{earlier}' ({}:{earlier_line}) and '{later}' ({}:{later_line}) differ only in case{within}; Spectre names are case-sensitive, so they are two different {noun}s, but RSpice reads names without case and would merge them; spell one {noun} one way, and give different {noun}s different names",
-            earlier_path.display(),
-            later_path.display(),
+            display_source_path(earlier_path),
+            display_source_path(later_path),
         ),
     )
 }

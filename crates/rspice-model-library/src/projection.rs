@@ -4,6 +4,7 @@ use crate::{
     DeviceModel, ModelLevel, ModelLibrary, ModelSubcircuitInterface, ModelType, ProcessCorner,
     SkippedDefinition, subcircuit_interface_key,
 };
+use rspice_core_base::source_location::display_source_path;
 use std::{collections::HashMap, path::Path};
 
 impl DeviceModel {
@@ -386,7 +387,7 @@ fn has_authenticated_veriloga_sources(
         .map_err(|error| {
             format!(
                 "{}:{}: {}",
-                source.path.display(),
+                display_source_path(&source.path),
                 error.line,
                 error.message
             )

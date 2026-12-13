@@ -14,6 +14,7 @@
 //! drawn, the design's Added lines. A card with no project place stays on the
 //! sheet as text. Every notice is written to the log.
 
+use rspice_app_state::diagnostics::display_source_path;
 mod plan;
 mod sheet;
 #[cfg(test)]
@@ -1314,7 +1315,7 @@ fn add_model_libraries(
                 ForeignNoticeSeverity::Refusal,
                 format!(
                     "{} could not be added as a model file: {error}",
-                    path.display()
+                    display_source_path(path)
                 ),
             )),
         }

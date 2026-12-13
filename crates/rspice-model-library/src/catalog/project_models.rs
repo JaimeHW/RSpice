@@ -9,6 +9,7 @@ use crate::{
     DeviceModel, ModelLibrary, ModelSourceAuthority, ModelSourceContent, ModelSourcePin,
     ProcessCorner, ProjectModelDefinition, ProjectModelRevisionDefinition,
 };
+use rspice_core_base::source_location::display_source_path;
 use rspice_vocabulary::product::{ContentDigest, ModelSourceId, ObjectRevision};
 use sha2::{Digest as _, Sha256};
 use std::path::{Path, PathBuf};
@@ -226,7 +227,7 @@ impl ModelCatalog {
             .ok_or_else(|| {
                 format!(
                     "Model '{expected_model_name}' is written in '{}', which the project does not keep",
-                    source_path.display()
+                    display_source_path(source_path)
                 )
             })?;
         let pin_index = before
@@ -236,7 +237,7 @@ impl ModelCatalog {
             .ok_or_else(|| {
                 format!(
                     "The project's model files do not list '{}'",
-                    source_path.display()
+                    display_source_path(source_path)
                 )
             })?;
         let old_bytes = &before.source_contents[content_index].bytes;
@@ -244,7 +245,7 @@ impl ModelCatalog {
         let [offset] = offsets.as_slice() else {
             return Err(format!(
                 "The text of model '{expected_model_name}' should be in '{}' once, and it is there {} times",
-                source_path.display(),
+                display_source_path(source_path),
                 offsets.len()
             ));
         };

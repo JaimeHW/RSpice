@@ -41,7 +41,7 @@ pub(crate) fn log_findings(result: &TransientResult, stop: Value) {
 pub(crate) fn log_written(path: &std::path::Path) {
     log::info!(
         "Saved the WAV file to {}",
-        crate::run_report::shown_path(path)
+        rspice_core::display_source_path(path)
     );
 }
 

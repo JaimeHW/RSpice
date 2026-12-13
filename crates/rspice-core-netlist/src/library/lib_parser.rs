@@ -23,6 +23,7 @@
 //! .endl shared
 //! ```
 
+use crate::source_location::display_source_path;
 use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -335,9 +336,15 @@ impl std::fmt::Display for ParseError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match (&self.file, self.line) {
             (Some(file), Some(line)) => {
-                write!(f, "{}:{}: {}", file.display(), line, self.message)
+                write!(
+                    f,
+                    "{}:{}: {}",
+                    display_source_path(file),
+                    line,
+                    self.message
+                )
             }
-            (Some(file), None) => write!(f, "{}: {}", file.display(), self.message),
+            (Some(file), None) => write!(f, "{}: {}", display_source_path(file), self.message),
             _ => write!(f, "{}", self.message),
         }
     }
@@ -377,14 +384,16 @@ impl RetainedBytes<'_> {
                     *limit,
                     &NoAbort,
                 )
-                .map_err(|error| format!("Failed to read '{}': {error}", path.display()))?;
+                .map_err(|error| {
+                    format!("Failed to read '{}': {error}", display_source_path(path))
+                })?;
                 if crate::netlist::decode_source_bytes(&bytes).is_ok_and(|decoded| decoded == text)
                 {
                     Ok(Arc::from(bytes))
                 } else {
                     Err(format!(
                         "'{}' changed while it was read; read the file again",
-                        path.display()
+                        display_source_path(path)
                     ))
                 }
             }
@@ -555,7 +564,10 @@ impl LibParser {
             )
             .map_err(|error| error.to_string())?;
             let text = crate::netlist::decode_source_bytes(&bytes).map_err(|error| {
-                format!("'{}' is not text RSpice can read: {error}", path.display())
+                format!(
+                    "'{}' is not text RSpice can read: {error}",
+                    display_source_path(&path)
+                )
             })?;
             if retained
                 .insert(path.clone(), Arc::<[u8]>::from(bytes))
@@ -563,7 +575,7 @@ impl LibParser {
             {
                 return Err(format!(
                     "the model file lists '{}' twice among the files it reads",
-                    path.display()
+                    display_source_path(&path)
                 ));
             }
             texts.push((path, text));
@@ -571,7 +583,7 @@ impl LibParser {
         let root_bytes = retained.get(&root).cloned().ok_or_else(|| {
             format!(
                 "the files read do not include the model file itself, '{}'",
-                root.display()
+                display_source_path(&root)
             )
         })?;
         let root_text = texts
@@ -879,9 +891,9 @@ impl LibParser {
                 return Err(format!(
                     "Conflicting dependency resolution for normalized path '{}' in '{}': '{}' and '{}'",
                     requested_path,
-                    owner.display(),
-                    existing.display(),
-                    target.display()
+                    display_source_path(&owner),
+                    display_source_path(existing),
+                    display_source_path(&target)
                 ));
             }
             return Ok(());
@@ -1180,7 +1192,7 @@ impl CardReader {
                                     format!("line {line}")
                                 }
                                 (Some(file), Some(line)) => {
-                                    format!("{}:{line}", file.display())
+                                    format!("{}:{line}", display_source_path(file))
                                 }
                                 _ => "an earlier line".to_owned(),
                             }

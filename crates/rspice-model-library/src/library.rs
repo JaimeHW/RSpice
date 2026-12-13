@@ -5,6 +5,7 @@
 //! cannot seal a run. The authority is carried with the model rather than
 //! inferred from its path.
 
+use rspice_core_base::source_location::display_source_path;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -356,7 +357,7 @@ impl ModelLibrary {
                 return Err(format!(
                     "The project's model file '{}' lists '{}' twice; add the file again",
                     self.name,
-                    pin.path.display()
+                    display_source_path(&pin.path)
                 ));
             }
         }
@@ -369,7 +370,7 @@ impl ModelLibrary {
                 return Err(format!(
                     "The project's model file '{}' keeps the text of '{}' twice; add the file again",
                     self.name,
-                    content.path.display()
+                    display_source_path(&content.path)
                 ));
             }
         }
@@ -387,7 +388,7 @@ impl ModelLibrary {
             if actual != *expected {
                 return Err(format!(
                     "The text the project keeps of '{}' is damaged; add the file again",
-                    path.display()
+                    display_source_path(path)
                 ));
             }
         }

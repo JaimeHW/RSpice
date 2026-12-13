@@ -15,6 +15,7 @@
 //! built here, once per change of what a status reads, so the two list one
 //! set of dependencies in one order and say the same thing about each.
 
+use crate::diagnostics::display_source_path;
 mod files;
 
 use std::path::{Path, PathBuf};
@@ -398,30 +399,13 @@ fn model_library_status(model: &Model, library: &str) -> LibraryStatus {
 /// a path.
 pub const PROJECT_FILE_SOURCE: &str = "Project file";
 
-/// A path as the reader knows it. Canonicalising a Windows drive path adds
-/// the verbatim `\\?\` prefix, which is no part of the name they gave it.
-pub(crate) fn shown_path(path: &Path) -> String {
-    let text = path.display().to_string();
-    let Some(rest) = text.strip_prefix(r"\\?\") else {
-        return text;
-    };
-    if let Some(share) = rest.strip_prefix(r"UNC\") {
-        return format!(r"\\{share}");
-    }
-    let drive = rest.as_bytes();
-    if drive.first().is_some_and(u8::is_ascii_alphabetic) && drive.get(1) == Some(&b':') {
-        return rest.to_owned();
-    }
-    text
-}
-
 /// `path` as it is found from the project: from the project folder when it
 /// is inside it, or inside the folder that holds it, where a project keeps
 /// the libraries and models beside it; else the whole path, since a climb
 /// out of the project's neighbourhood names nothing the reader knows it by.
 pub(crate) fn project_relative(path: &Path, project_folder: Option<&Path>) -> String {
-    let whole = shown_path(&lexical(path));
-    let Some(folder) = project_folder.map(|folder| shown_path(&lexical(folder))) else {
+    let whole = display_source_path(&lexical(path));
+    let Some(folder) = project_folder.map(|folder| display_source_path(&lexical(folder))) else {
         return whole;
     };
     let path = Path::new(&whole);
@@ -676,7 +660,7 @@ fn build_rows(model: &Model) -> Vec<DependencyRow> {
                 version: UNSET.to_owned(),
                 location: source.clone(),
                 source,
-                resolved: model.library_folder(&library.name).map(shown_path),
+                resolved: model.library_folder(&library.name).map(display_source_path),
                 access: if library.read_only {
                     LibraryMode::ReadOnly.label()
                 } else {
@@ -711,9 +695,9 @@ fn build_rows(model: &Model) -> Vec<DependencyRow> {
                 status,
                 library: key,
                 version: nonempty_or_unset(&library.version),
-                source: root.map_or_else(unplaced, shown_path),
+                source: root.map_or_else(unplaced, display_source_path),
                 location: root.map_or_else(unplaced, |root| project_relative(root, project_folder)),
-                resolved: root.map(shown_path),
+                resolved: root.map(display_source_path),
                 // RSpice reads a model file and never writes one.
                 access: LibraryMode::ReadOnly.label(),
             }

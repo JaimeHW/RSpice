@@ -22,6 +22,7 @@
 //! says which design library its cells are made in and which cells, and its
 //! includes. Add puts every file that can be added into the project.
 
+use crate::diagnostics::display_source_path;
 use std::path::{Path, PathBuf};
 
 use egui::{Context, Ui};
@@ -987,7 +988,7 @@ fn text_width(ui: &Ui, text: &str, font: &egui::FontId) -> f32 {
 /// the front when the column cannot hold it; whole on hover.
 fn location(ui: &mut Ui, path: &Path) {
     let t = Tokens::get(ui.ctx());
-    let whole = path.display().to_string();
+    let whole = display_source_path(path);
     let shown = elide_path_front(ui, &whole, &sans(), ui.available_width());
     let name = file_name(path);
     let folder = shown.strip_suffix(&name).unwrap_or(&shown).to_owned();
@@ -1094,7 +1095,7 @@ fn include_tree(ui: &mut Ui, includes: &[(usize, PathBuf)]) {
                 painter.text(
                     egui::pos2(drawn.right() + NOTE_GAP, middle),
                     egui::Align2::LEFT_CENTER,
-                    elide_path_front(ui, &folder.display().to_string(), &note_font(), room),
+                    elide_path_front(ui, &display_source_path(folder), &note_font(), room),
                     note_font(),
                     t.color.text_dim,
                 );
@@ -1234,7 +1235,7 @@ fn add_read_files(cx: &mut Cx<'_, ModelsFeature>) {
                 cx.model,
                 candidate,
                 &library_name,
-                format!("add model file {}", file.path.display()),
+                format!("add model file {}", display_source_path(&file.path)),
             )
             .map(|_| ())
         } else {

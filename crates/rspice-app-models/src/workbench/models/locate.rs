@@ -13,6 +13,7 @@
 //! find where it read them are where the same move puts them, a question
 //! offers to locate them too, as one more step of Undo.
 
+use crate::diagnostics::display_source_path;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -224,7 +225,11 @@ fn take_read(cx: &mut Cx<'_, ModelsFeature>, ctx: &Context) {
     };
     let (said, step) = match reading.moves.as_slice() {
         [one] => (
-            format!("Located {} at {}.", one.library, shown(&one.to)),
+            format!(
+                "Located {} at {}.",
+                one.library,
+                display_source_path(&one.to)
+            ),
             format!("locate model file {}", one.library),
         ),
         many => (
@@ -336,15 +341,15 @@ fn show_offer(cx: &mut Cx<'_, ModelsFeature>, ctx: &Context) {
     };
     // The move first, then each file and where it is now.
     let found = [
-        ("From".to_owned(), shown(&offer.from)),
-        ("To".to_owned(), shown(&offer.to)),
+        ("From".to_owned(), display_source_path(&offer.from)),
+        ("To".to_owned(), display_source_path(&offer.to)),
     ]
     .into_iter()
     .chain(
         offer
             .moves
             .iter()
-            .map(|each| (each.library.clone(), shown(&each.to))),
+            .map(|each| (each.library.clone(), display_source_path(&each.to))),
     )
     .collect::<Vec<_>>();
     let choice = Dialog::new(title, primary)
@@ -380,18 +385,6 @@ fn offer_body(ui: &mut Ui, description: &str, found: &[(String, String)]) {
         .map(|(library, path)| Fact::path(library, path))
         .collect::<Vec<_>>();
     fact_rows(ui, &facts);
-}
-
-/// `path` as a reader writes it, without the `\\?\` a Windows path read
-/// back from the system carries.
-fn shown(path: &Path) -> String {
-    let whole = path.display().to_string();
-    if let Some(share) = whole.strip_prefix(r"\\?\UNC\") {
-        return format!(r"\\{share}");
-    }
-    whole
-        .strip_prefix(r"\\?\")
-        .map_or_else(|| whole.clone(), str::to_owned)
 }
 
 /// The last part of `path`, or all of it when it has none.

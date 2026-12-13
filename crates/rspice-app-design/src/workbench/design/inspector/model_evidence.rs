@@ -1,5 +1,6 @@
 //! The model an instance runs, as the component inspector states it.
 
+use crate::diagnostics::display_source_path;
 use rspice_app_state::workbench::app_state::parts_index::{Catalog, PartRow, SourceKey};
 use rspice_ui_kit::panels::Problem;
 
@@ -466,7 +467,7 @@ fn catalog_model_evidence(
         (Some(source), None) => {
             let text = format!(
                 "Model file {} is not one of library {}'s files",
-                source.display(),
+                display_source_path(source),
                 library.name
             );
             ComponentModelEvidence::failed(model.name.clone(), Problem::Failure, text)

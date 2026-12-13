@@ -9,6 +9,7 @@
 //! include lines read, and an include search path is listed in its order
 //! with nothing said of a folder it cannot see.
 
+use crate::diagnostics::display_source_path;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 
@@ -16,7 +17,7 @@ use rspice_simulation::netlist_preparation::IncludeSearchChain;
 
 use super::{
     DependencyKind, DependencyLibrary, DependencyRow, LibraryStatus, PROJECT_FILE_SOURCE, UNSET,
-    project_relative, shown_path,
+    project_relative,
 };
 use crate::state::{DeckSource, ProjectDeck, StoredDeck};
 use crate::workbench::app_state::Model;
@@ -143,7 +144,10 @@ fn include_path_rows(authored: &[PathBuf], folder: Option<&Path>) -> Vec<Depende
             } else if entry.exists() {
                 found(None)
             } else if placed {
-                not_found(format!("No folder at {}", shown_path(entry.resolved())))
+                not_found(format!(
+                    "No folder at {}",
+                    display_source_path(entry.resolved())
+                ))
             } else {
                 not_found(
                     "The project is not saved, so a path relative to its folder names no folder"
@@ -162,7 +166,7 @@ fn include_path_rows(authored: &[PathBuf], folder: Option<&Path>) -> Vec<Depende
                 version: UNSET.to_owned(),
                 location,
                 source: written,
-                resolved: placed.then(|| shown_path(entry.resolved())),
+                resolved: placed.then(|| display_source_path(entry.resolved())),
                 access: UNSET,
                 contents: None,
                 status,
@@ -211,7 +215,7 @@ fn deck_rows(
             };
             let (status, includes) = read_deck(model, &name, &file);
             (
-                row(written, location, Some(shown_path(&file)), status),
+                row(written, location, Some(display_source_path(&file)), status),
                 includes,
             )
         }
@@ -273,7 +277,7 @@ fn include_row(
 fn read_deck(model: &Model, deck: &str, file: &Path) -> (LibraryStatus, Vec<DependencyRow>) {
     let Ok(text) = std::fs::read_to_string(file) else {
         return (
-            not_found(format!("No file at {}", shown_path(file))),
+            not_found(format!("No file at {}", display_source_path(file))),
             Vec::new(),
         );
     };
@@ -302,7 +306,7 @@ fn read_deck(model: &Model, deck: &str, file: &Path) -> (LibraryStatus, Vec<Depe
                 Some(at) => include_row(
                     locator,
                     project_relative(&at, folder),
-                    Some(shown_path(&at)),
+                    Some(display_source_path(&at)),
                     found(Some(where_named)),
                 ),
                 None => include_row(

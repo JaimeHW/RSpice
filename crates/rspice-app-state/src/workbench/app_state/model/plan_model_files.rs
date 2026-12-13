@@ -3,6 +3,7 @@
 //! section the test picks that the file does not declare. Where each file
 //! stands is the one status every place gives it.
 
+use crate::diagnostics::display_source_path;
 use std::path::Path;
 
 use crate::state::model_library::{ModelFileChoice, ModelSourceAuthority};
@@ -119,25 +120,14 @@ impl Model {
     }
 }
 
-fn written(path: &Path) -> String {
-    let shown = path.display().to_string();
-    if let Some(share) = shown.strip_prefix(r"\\?\UNC\") {
-        return format!(r"\\{share}");
-    }
-    match shown.strip_prefix(r"\\?\") {
-        Some(local) => local.to_owned(),
-        None => shown,
-    }
-}
-
 /// `path` as a model file's row shows it: under the folder of
 /// `project_file`, relative to that folder with forward slashes, as
 /// `models/cmos180.lib`; anywhere else, or with no project file, whole.
 fn shown_path(path: &Path, project_file: Option<&Path>) -> String {
-    let whole = written(path);
+    let whole = display_source_path(path);
     let Some(folder) = project_file
         .and_then(Path::parent)
-        .map(written)
+        .map(display_source_path)
         .filter(|folder| !folder.is_empty())
     else {
         return whole;

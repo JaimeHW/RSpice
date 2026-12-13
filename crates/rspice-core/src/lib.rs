@@ -132,6 +132,9 @@ use rspice_core_base::result_scalar;
 /// Physical units carried by result schemas and control-expression vectors.
 use rspice_core_base::signal_unit;
 pub use rspice_core_base::solver;
+/// A path as a reader is shown it: a canonical Windows path without the
+/// verbatim prefix it was resolved with. A path compared or stored keeps it.
+pub use rspice_core_base::source_location::display_source_path;
 use rspice_core_base::spice_number;
 /// What each Monte Carlo trial drew, recorded where the draw is made.
 pub use rspice_core_base::statistical_draws;

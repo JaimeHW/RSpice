@@ -9,6 +9,7 @@ use crate::{
     ModelLibrary, ModelSourceAuthority, ModelSourceContent, ModelSourceEdge, ModelSourcePin,
     first_unreachable_source,
 };
+use rspice_core_base::source_location::display_source_path;
 use rspice_core_netlist::library::{LibParseResult, ResolvedLibDependency, ResolvedLibSource};
 use rspice_vocabulary::product::ContentDigest;
 use sha2::{Digest as _, Sha256};
@@ -40,7 +41,7 @@ impl ModelCatalog {
             .unwrap_or("unnamed")
             .to_string();
 
-        refuse_unimportable_parse(&result, &format!("'{}'", path.display()))?;
+        refuse_unimportable_parse(&result, &format!("'{}'", display_source_path(path)))?;
         extend_hdl_closure(&mut result, &mut capture_hdl)?;
         result
             .resolved_sources
@@ -85,7 +86,7 @@ impl ModelCatalog {
                 .map_err(|error| {
                     format!(
                         "The model file '{}' is not text RSpice can read: {error}",
-                        content.path.display()
+                        display_source_path(&content.path)
                     )
                 })?;
             Self::validate_model_source_dialect(&content.path, &source)?;
@@ -93,7 +94,7 @@ impl ModelCatalog {
         if source_closure.is_empty() {
             return Err(format!(
                 "Nothing could be read from the model file '{}'",
-                path.display()
+                display_source_path(path)
             ));
         }
         let mut source_edges = result
@@ -110,8 +111,8 @@ impl ModelCatalog {
         if let Some(unreachable) = first_unreachable_source(path, &source_closure, &source_edges) {
             return Err(format!(
                 "The model file '{}' was read with '{}', which none of its files includes",
-                path.display(),
-                unreachable.display()
+                display_source_path(path),
+                display_source_path(unreachable)
             ));
         }
 
@@ -120,7 +121,7 @@ impl ModelCatalog {
         {
             return Err(format!(
                 "Cannot add '{}': the project already has a model file named '{}', read from another place",
-                path.display(),
+                display_source_path(path),
                 lib_name
             ));
         }
@@ -155,7 +156,7 @@ impl ModelCatalog {
             .map_err(|error| {
                 format!(
                     "{}:{} cannot be read as a model file: {}",
-                    path.display(),
+                    display_source_path(path),
                     error.line,
                     error.message
                 )
@@ -211,7 +212,7 @@ fn extend_hdl_closure(
         .map_err(|error| {
             format!(
                 "{}:{} names Verilog-A files that cannot be found: {}",
-                resolved.path.display(),
+                display_source_path(&resolved.path),
                 error.line,
                 error.message
             )
@@ -227,7 +228,7 @@ fn extend_hdl_closure(
             .map_err(|error| {
                 format!(
                     "{} names a Verilog-A file that cannot be read: {error}",
-                    resolved.path.display()
+                    display_source_path(&resolved.path)
                 )
             })?;
             let matches = result
@@ -244,7 +245,7 @@ fn extend_hdl_closure(
             let [dependency] = matches.as_slice() else {
                 return Err(format!(
                     "{} includes the Verilog-A file '{}', which was found in {} places instead of one",
-                    resolved.path.display(),
+                    display_source_path(&resolved.path),
                     requested,
                     matches.len()
                 ));
@@ -269,7 +270,7 @@ fn extend_hdl_closure(
                 if existing.content.as_ref() != source.as_str() {
                     return Err(format!(
                         "The Verilog-A file '{}' changed while it was read; add the model file again",
-                        path.display()
+                        display_source_path(&path)
                     ));
                 }
                 continue;
@@ -292,7 +293,7 @@ fn extend_hdl_closure(
                     return Err(format!(
                         "The Verilog-A file '{}' that '{}' includes was found in two different places",
                         dependency.requested_path,
-                        dependency.owner.display()
+                        display_source_path(&dependency.owner)
                     ));
                 }
             } else {

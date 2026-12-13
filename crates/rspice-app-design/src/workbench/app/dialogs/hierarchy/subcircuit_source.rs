@@ -2,6 +2,7 @@
 //! holds, not a drawing, so descending reads that text, as Virtuoso descends
 //! into a text view read-only.
 
+use crate::diagnostics::display_source_path;
 use egui::{Context, RichText, ScrollArea};
 use rspice_model_library::{ModelLibrary, ModelSubcircuitInterface};
 
@@ -95,15 +96,15 @@ pub fn open_subcircuit_source(
     {
         Some(content) => String::from_utf8_lossy(&content.bytes).into_owned(),
         None => std::fs::read_to_string(path)
-            .map_err(|error| format!("Could not read {}: {error}", path.display()))?,
+            .map_err(|error| format!("Could not read {}: {error}", display_source_path(path)))?,
     };
     let (line, source) = definition(&text, &interface.name, interface.source_line);
     *dialog = SubcircuitSourceDialogState {
         open: true,
         title: interface.name.clone(),
         location: match line {
-            Some(line) => format!("{}:{line}", path.display()),
-            None => path.display().to_string(),
+            Some(line) => format!("{}:{line}", display_source_path(path)),
+            None => display_source_path(path),
         },
         source,
     };
@@ -284,12 +285,11 @@ pub(crate) mod tests {
         });
         host.model.model_library_manager.add_library(library);
         for (section, gain) in [("slow", "E1 out 0 in 0 1"), ("fast", "E1 out 0 in 0 2")] {
-            host.model.sim_setup.model_file_choices =
-                vec![rspice_model_library::ModelFileChoice {
-                    file: "opamps".to_owned(),
-                    enabled: true,
-                    sections: vec![section.to_owned()],
-                }];
+            host.model.sim_setup.model_file_choices = vec![rspice_model_library::ModelFileChoice {
+                file: "opamps".to_owned(),
+                enabled: true,
+                sections: vec![section.to_owned()],
+            }];
             let mut dialog = super::SubcircuitSourceDialogState::default();
             super::open_subcircuit_source(&mut dialog, &host.model, instance).expect("it opens");
             assert!(dialog.source.contains(gain), "{section}: {}", dialog.source);

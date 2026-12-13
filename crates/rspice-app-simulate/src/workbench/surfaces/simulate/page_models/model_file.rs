@@ -14,6 +14,7 @@
 //! A file that is not added says why, by name, where a refused plan edit
 //! says it: the plan's status, the log and a toast.
 
+use crate::diagnostics::display_source_path;
 use std::path::Path;
 
 use egui::{Context, Id};
@@ -205,7 +206,7 @@ fn add(cx: &mut Cx<'_, SimulateFeature>, library: ModelLibrary, path: &Path) -> 
         cx.model,
         candidate,
         &name,
-        format!("add model file {}", path.display()),
+        format!("add model file {}", display_source_path(path)),
     )?;
     cx.state.models.show_library(name);
     Ok(())

@@ -351,7 +351,7 @@ impl EngineBridge {
             .map_err(|error| {
                 SimulationError::InvalidConfig(format!(
                     ".WAVE could not write {}: {error}",
-                    crate::run_report::shown_path(&destination)
+                    rspice_core::display_source_path(&destination)
                 ))
             })?;
             if published {

@@ -10,6 +10,7 @@
 //! and the band write it too, so each list follows it, and what the reader
 //! selects in a list is written back to it.
 
+use crate::diagnostics::display_source_path;
 use rspice_app_state::veriloga_library::{
     BUILTIN_VERILOGA_LIBRARY, BUILTIN_VERILOGA_MODELS, BuiltinVerilogAModel,
 };
@@ -415,7 +416,7 @@ pub(super) fn view_rows(ctx: &Context, manager: &LibraryManager, find: &Find) ->
                             path: view
                                 .file_path
                                 .as_ref()
-                                .map(|path| path.display().to_string()),
+                                .map(|path| display_source_path(path)),
                         })
                         .collect()
                 })

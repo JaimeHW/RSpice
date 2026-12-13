@@ -5,6 +5,7 @@
 //! library that changes underneath a completed run is detectable rather
 //! than silently assumed identical.
 
+use crate::diagnostics::display_source_path;
 mod catalog_identity;
 mod project_models;
 mod sealing;
@@ -496,7 +497,12 @@ fn copied_members(
     };
     let root_member = member(root)
         .filter(|member| !member.is_empty())
-        .ok_or_else(|| format!("'{}' cannot be copied into the project.", root.display()))?;
+        .ok_or_else(|| {
+            format!(
+                "'{}' cannot be copied into the project.",
+                display_source_path(root)
+            )
+        })?;
     let files = contents
         .iter()
         .map(|content| {
@@ -506,7 +512,7 @@ fn copied_members(
                 .ok_or_else(|| {
                     format!(
                         "'{}' cannot be copied into the project.",
-                        content.path.display()
+                        display_source_path(&content.path)
                     )
                 })
         })
@@ -520,8 +526,12 @@ fn read_model_file_closure(
     path: &std::path::Path,
     cancel: &std::sync::Arc<std::sync::atomic::AtomicBool>,
 ) -> Result<(std::path::PathBuf, rspice_core::library::LibParseResult), String> {
-    let path = std::fs::canonicalize(path)
-        .map_err(|error| format!("The model file '{}' was not found: {error}", path.display()))?;
+    let path = std::fs::canonicalize(path).map_err(|error| {
+        format!(
+            "The model file '{}' was not found: {error}",
+            display_source_path(path)
+        )
+    })?;
     let base_dir = path.parent().unwrap_or(std::path::Path::new("."));
     let result = rspice_core::library::LibParser::new(base_dir)
         .parse_file_with_abort(&path, cancel)
@@ -531,7 +541,7 @@ fn read_model_file_closure(
             } else {
                 format!(
                     "The model file '{}' could not be read: {error}",
-                    path.display()
+                    display_source_path(&path)
                 )
             }
         })?;

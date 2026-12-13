@@ -16,13 +16,13 @@
 //! derived is kept in the frame context beside the identity it was derived
 //! from, as the Project pages keep theirs.
 
+use crate::diagnostics::display_source_path;
 use crate::state::SimulationRunLifecycle;
 use crate::ui::accessibility::{counted, finding_counts_and_notes};
 use crate::workbench::app_state::{DesignCheckStatus, Model, PlatformState, SlotFacts};
 use crate::workbench::lifecycle::project_lifecycle::{
     LifecycleView, ProjectDocumentId, dirty_documents,
 };
-use crate::workbench::project::dependency_status::shown_path;
 use crate::workbench::surfaces::project::derived::derived;
 use crate::workbench::surfaces::project::overview::Tone;
 
@@ -365,12 +365,12 @@ pub fn location(model: &Model, platform: &PlatformState) -> Option<String> {
             .project
             .path
             .as_deref()
-            .map(shown_path);
+            .map(display_source_path);
     };
 
     #[cfg(not(target_arch = "wasm32"))]
     {
-        Some(shown_path(&binding.canonical_path))
+        Some(display_source_path(&binding.canonical_path))
     }
     #[cfg(target_arch = "wasm32")]
     {

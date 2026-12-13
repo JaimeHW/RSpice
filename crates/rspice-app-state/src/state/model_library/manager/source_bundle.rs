@@ -1,5 +1,6 @@
 //! Host acquisition of external model-source files.
 
+use crate::diagnostics::display_source_path;
 pub(super) use rspice_simulation::model_import::{
     import_project_source_bundle as build, project_import_limits as limits,
 };
@@ -23,7 +24,7 @@ pub(super) fn capture_external_hdl_sources(
         .map_err(|error| {
             format!(
                 "Could not read the Verilog-A source '{}' and its includes: {error}",
-                root.display()
+                display_source_path(root)
             )
         })?;
     let sources = preprocessor
@@ -53,6 +54,6 @@ pub(super) fn capture_external_hdl_sources(
 ) -> Result<rspice_model_library::CapturedHdlSources, String> {
     Err(format!(
         "Browser cannot acquire external Verilog-A source '{}'",
-        root.display()
+        display_source_path(&root)
     ))
 }

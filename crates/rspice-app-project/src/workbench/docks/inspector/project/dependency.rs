@@ -3,6 +3,7 @@
 //! has no room for. A design library kept in a folder of its own takes its
 //! access here, as a choice.
 
+use crate::diagnostics::display_source_path;
 use egui::Ui;
 use rspice_ui_kit::panels::{elide_path_front, panel_inset, property_row_combo, section_header};
 
@@ -14,7 +15,6 @@ use crate::workbench::app_state::model::LibraryMode;
 use crate::workbench::design_system::{property_row, property_row_path, property_row_problem};
 use crate::workbench::project::dependency_status::{
     DependencyKind, DependencyRow, LibraryStatus, PROJECT_FILE_SOURCE, UNSET, dependency_rows,
-    shown_path,
 };
 use crate::workbench::project::library_dialogs::library_files::{
     LibraryFileIntent, library_file_blocker,
@@ -144,7 +144,7 @@ pub(super) fn design_facts(ui: &mut Ui, model: &Model, name: &str) {
         return;
     };
     if let Some(folder) = model.library_folder(name) {
-        property_row_path(ui, "Resolves to", &shown_path(folder));
+        property_row_path(ui, "Resolves to", &display_source_path(folder));
     }
     property_row(
         ui,
@@ -213,7 +213,7 @@ fn model_facts(ui: &mut Ui, model: &Model, row: &DependencyRow) {
             Some(name) if copied => {
                 detail_text(ui, &format!("{indent}{}", name.to_string_lossy()));
             }
-            _ => detail_path(ui, &indent, &shown_path(path)),
+            _ => detail_path(ui, &indent, &display_source_path(path)),
         }
     }
 }

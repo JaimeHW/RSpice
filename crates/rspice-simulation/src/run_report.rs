@@ -261,50 +261,12 @@ fn sentence(text: &str) -> String {
     })
 }
 
-/// `path` as a person reads it: without the `\\?\` prefix a canonical Windows
-/// path carries, wherever the path has a plain spelling. A device path keeps
-/// it, since it has no other.
-pub fn shown_path(path: &std::path::Path) -> String {
-    let text = path.display().to_string();
-    if let Some(share) = text.strip_prefix(r"\\?\UNC\") {
-        return format!(r"\\{share}");
-    }
-    match text.strip_prefix(r"\\?\") {
-        Some(drive)
-            if drive
-                .as_bytes()
-                .first()
-                .is_some_and(u8::is_ascii_alphabetic)
-                && drive.get(1..3) == Some(":\\") =>
-        {
-            drive.to_owned()
-        }
-        _ => text,
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{AppReadings, Finding, efficiency_summary, shown_path, steady_state_lines};
+    use super::{AppReadings, Finding, efficiency_summary, steady_state_lines};
     use rspice_core::engine::{
         EfficiencyPick, EfficiencyReport, EfficiencyWindow, SteadyStateClock, TransientSteadyState,
     };
-    use std::path::Path;
-
-    /// A canonical drive or share path reads as it is typed; a device path,
-    /// which has no other spelling, and a plain path stay as they are.
-    #[test]
-    fn a_shown_path_drops_the_verbatim_prefix_where_it_has_a_plain_spelling() {
-        let cases = [
-            (r"\\?\C:\work\out.wav", r"C:\work\out.wav"),
-            (r"\\?\UNC\server\share\out.wav", r"\\server\share\out.wav"),
-            (r"\\?\Volume{1}\out.wav", r"\\?\Volume{1}\out.wav"),
-            ("/home/work/out.wav", "/home/work/out.wav"),
-        ];
-        for (path, shown) in cases {
-            assert_eq!(shown_path(Path::new(path)), shown, "{path}");
-        }
-    }
 
     fn device(name: &str) -> EfficiencyPick {
         EfficiencyPick::Device(name.to_owned())

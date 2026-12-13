@@ -12,3 +12,6 @@ mod redaction;
 
 pub use log::{LogAnchor, LogBuffer, LogEntry, LogSeverity, LogSource};
 pub use redaction::{home_directory, redact_log_message};
+/// A path as a reader is shown it, in every message and on every page: never
+/// for a path that is compared or stored.
+pub use rspice_core::display_source_path;

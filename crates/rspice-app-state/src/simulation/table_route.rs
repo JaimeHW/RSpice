@@ -22,6 +22,8 @@
 //! [`project_source_data`], so the run, the previews and the exported deck
 //! read the same tables.
 
+#[cfg(not(target_arch = "wasm32"))]
+use crate::diagnostics::display_source_path;
 use std::collections::HashMap;
 #[cfg(not(target_arch = "wasm32"))]
 use std::collections::HashSet;
@@ -333,7 +335,7 @@ fn materialized(table: &StoredDataFile) -> Result<PathBuf, String> {
             format!(
                 "the stored copy of '{}' could not be written to '{}': {error}",
                 table.file_name(),
-                path.display()
+                display_source_path(&path)
             )
         })?;
     }

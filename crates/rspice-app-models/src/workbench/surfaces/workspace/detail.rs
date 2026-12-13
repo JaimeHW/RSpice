@@ -197,8 +197,7 @@ pub(super) fn head(
 /// `\\?\` a canonical Windows path carries.
 pub(super) fn shown_path(path: &std::path::Path, project: Option<&std::path::Path>) -> String {
     let plain = |path: &std::path::Path| {
-        let shown = path.display().to_string();
-        std::path::PathBuf::from(shown.strip_prefix(r"\\?\").unwrap_or(&shown))
+        std::path::PathBuf::from(crate::diagnostics::display_source_path(path))
     };
     let full = plain(path);
     if let Some(folder) = project.map(plain)
