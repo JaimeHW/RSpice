@@ -1,11 +1,11 @@
 //! Project source compilation with typed failures for host diagnostic adapters.
 
-use rspice_design::project_sources::ProjectSourceBundle;
-use rspice_veriloga::canonical_ir::digital::DigitalDelaySelect;
 use rspice_core::veriloga_store::{
     CompiledModuleKey, StoredModule, remembered_compiled_module, store_compiled_module,
     stored_compiled_module,
 };
+use rspice_design::project_sources::ProjectSourceBundle;
+use rspice_veriloga::canonical_ir::digital::DigitalDelaySelect;
 use rspice_veriloga::{
     ExternalCell, NoPipelineControl, PipelineControl, RuntimeCompileReport,
     RuntimeQualificationOptions, VerilogACompiler,

@@ -871,10 +871,9 @@ pub fn compile_model_library_source_runtimes(
     // through the unified engine. Mixed reports are safe on this host path.
     let options = unified_runtime_compiler_options();
     let compiler = rspice_veriloga::VerilogACompiler::new(options.clone());
-    let memory = crate::execution::run_memory::deck_limits(
-        crate::execution::run_memory::machine_memory(),
-    )
-    .max_shared_cache_bytes;
+    let memory =
+        crate::execution::run_memory::deck_limits(crate::execution::run_memory::machine_memory())
+            .max_shared_cache_bytes;
     let mut runtimes = Vec::new();
     let mut connections = Vec::new();
     for root in ModelLibraryRootPath::of(authority)? {

@@ -477,17 +477,15 @@ fn ten_runs_of_one_design_compile_it_once_wherever_it_lives() {
             .expect("the design prepares")
         })
         .collect::<Vec<_>>();
-    assert_eq!(crate::veriloga::thread_compiles::take(), ["stored_ten_runs"]);
+    assert_eq!(
+        crate::veriloga::thread_compiles::take(),
+        ["stored_ten_runs"]
+    );
     assert!(runs.windows(2).all(|pair| pair[0] == pair[1]));
 
-    let moved = ProjectSourceBundle::try_new(
-        ProjectSourceOwner::ProjectWide,
-        "top.va",
-        &source,
-        [],
-        [],
-    )
-    .expect("the same design in another project");
+    let moved =
+        ProjectSourceBundle::try_new(ProjectSourceOwner::ProjectWide, "top.va", &source, [], [])
+            .expect("the same design in another project");
     let elsewhere = crate::project_veriloga::compile_project_source_bundle_runtime(
         ProjectId::new(),
         &moved,

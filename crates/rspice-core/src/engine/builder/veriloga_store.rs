@@ -75,7 +75,10 @@ impl CompiledModuleKey {
         for path in include_paths {
             frame(&mut hash, path.as_bytes());
         }
-        frame(&mut hash, &(option_include_paths.len() as u64).to_le_bytes());
+        frame(
+            &mut hash,
+            &(option_include_paths.len() as u64).to_le_bytes(),
+        );
         for path in option_include_paths {
             frame(&mut hash, path.to_string_lossy().as_bytes());
         }
@@ -233,9 +236,9 @@ impl StoredModule {
     }
 
     fn retained_bytes(&self) -> usize {
-        self.sealed.len().saturating_add(
-            veriloga_record::encoded_len(&self.parts).unwrap_or(0),
-        )
+        self.sealed
+            .len()
+            .saturating_add(veriloga_record::encoded_len(&self.parts).unwrap_or(0))
     }
 }
 
@@ -649,7 +652,10 @@ endmodule
         assert!(!Arc::ptr_eq(&filed, &read));
         assert_eq!(read.sealed_bytes(), filed.sealed_bytes());
         assert_eq!(read.fingerprint(), filed.fingerprint());
-        assert_eq!(read.payload_hash(), sealed_payload_hash(read.sealed_bytes()));
+        assert_eq!(
+            read.payload_hash(),
+            sealed_payload_hash(read.sealed_bytes())
+        );
         assert_eq!(read.card_terminal_names(), ["p", "n"]);
         let reopened = read.report().expect("open the stored report");
         assert_eq!(reopened.model.name, report.model.name);

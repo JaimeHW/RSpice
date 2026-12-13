@@ -1995,7 +1995,10 @@ fn persist_model_to_disk_at_with_limits(
         limits.max_shared_cache_bytes,
     )
     .map_err(|error| error.to_string())?;
-    make_room(cache_root, (RECORD_HEADER_BYTES + sealed.payload_len()) as u64)?;
+    make_room(
+        cache_root,
+        (RECORD_HEADER_BYTES + sealed.payload_len()) as u64,
+    )?;
     write_cache_file_atomically(
         &cache_record_path_with_root(source_path, cache_root),
         &sealed.file_parts(),
@@ -2042,11 +2045,10 @@ fn load_native_image_at(
 ) -> Option<rspice_veriloga::native::StoredNativeImage> {
     let path = native_image_path_with_root(key, cache_root);
     let bytes = read_store_file(&path, NATIVE_IMAGE_MAGIC)?;
-    let decoded =
-        veriloga_record::decode::<rspice_veriloga::native::StoredNativeImage>(
-            &bytes[RECORD_HEADER_BYTES..],
-        )
-        .map_err(|error| error.to_string());
+    let decoded = veriloga_record::decode::<rspice_veriloga::native::StoredNativeImage>(
+        &bytes[RECORD_HEADER_BYTES..],
+    )
+    .map_err(|error| error.to_string());
     match decoded {
         Ok(image) => {
             touch_cache_file(&path);
@@ -2083,8 +2085,7 @@ impl rspice_veriloga::native::NativeImageStore for DiskNativeImageStore {
         key: &rspice_veriloga::native::NativeImageKey,
         image: &rspice_veriloga::native::StoredNativeImage,
     ) {
-        if let Err(error) = persist_native_image_at(key.as_bytes(), image, &veriloga_cache_root())
-        {
+        if let Err(error) = persist_native_image_at(key.as_bytes(), image, &veriloga_cache_root()) {
             log::debug!("{error}");
         }
     }
@@ -2317,12 +2318,18 @@ pub(super) fn read_store_file(path: &Path, magic: [u8; 8]) -> Option<Vec<u8>> {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
         Err(error) => {
-            log::debug!("failed to read Verilog-A store file '{}': {error}", path.display());
+            log::debug!(
+                "failed to read Verilog-A store file '{}': {error}",
+                path.display()
+            );
             return None;
         }
     };
     if let Err(reason) = sealed_payload(magic, &bytes) {
-        log::warn!("discarding Verilog-A store file '{}': {reason}", path.display());
+        log::warn!(
+            "discarding Verilog-A store file '{}': {reason}",
+            path.display()
+        );
         remove_cache_file(path);
         return None;
     }
@@ -2623,7 +2630,9 @@ impl DeckHdl {
 
 /// [`DeckHdl::cells_identity`] of a deck offering `cells`.
 #[cfg(feature = "veriloga")]
-pub(super) fn cells_table_identity(cells: Option<&[rspice_veriloga::ExternalCell]>) -> Option<[u8; 32]> {
+pub(super) fn cells_table_identity(
+    cells: Option<&[rspice_veriloga::ExternalCell]>,
+) -> Option<[u8; 32]> {
     let cells = cells.filter(|cells| !cells.is_empty())?;
     let mut hasher = blake3::Hasher::new();
     let mut field = |text: &str| {

@@ -195,17 +195,15 @@ fn prepared_project_veriloga_runtime(
     // compile after project/session restore.
     crate::project_veriloga::project_bundle_runtime(project_id, bundle, cells, delay_select)
         .map_err(|error| {
-            let detail = crate::project_veriloga::diagnostics::project_compile_outcome(
-                bundle,
-                Err(error),
-            )
-            .err()
-            .and_then(|diagnostics| {
-                diagnostics
-                    .first()
-                    .map(|diagnostic| format!("{}: {}", diagnostic.message, diagnostic.detail))
-            })
-            .unwrap_or_else(|| "the compiler returned no diagnostic".to_owned());
+            let detail =
+                crate::project_veriloga::diagnostics::project_compile_outcome(bundle, Err(error))
+                    .err()
+                    .and_then(|diagnostics| {
+                        diagnostics.first().map(|diagnostic| {
+                            format!("{}: {}", diagnostic.message, diagnostic.detail)
+                        })
+                    })
+                    .unwrap_or_else(|| "the compiler returned no diagnostic".to_owned());
             PreparationError::new(
                 PreparationStage::ModelBindings,
                 format!(

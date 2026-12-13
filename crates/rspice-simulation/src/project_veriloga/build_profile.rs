@@ -573,7 +573,12 @@ endmodule
             .cell_bindings
             .insert("outer/inner".to_owned(), "leaf".to_owned());
 
-        validate_profile_cell_bindings(&report.specialist, report.abi.module_name.as_str(), &profile).unwrap();
+        validate_profile_cell_bindings(
+            &report.specialist,
+            report.abi.module_name.as_str(),
+            &profile,
+        )
+        .unwrap();
     }
 
     #[test]
@@ -583,14 +588,24 @@ endmodule
         profile
             .cell_bindings
             .insert("outer/inner".to_owned(), "wrong".to_owned());
-        let mismatch = validate_profile_cell_bindings(&report.specialist, report.abi.module_name.as_str(), &profile).unwrap_err();
+        let mismatch = validate_profile_cell_bindings(
+            &report.specialist,
+            report.abi.module_name.as_str(),
+            &profile,
+        )
+        .unwrap_err();
         assert!(mismatch.contains("expects module 'wrong'"));
 
         profile.cell_bindings.clear();
         profile
             .cell_bindings
             .insert("inner".to_owned(), "leaf".to_owned());
-        let missing = validate_profile_cell_bindings(&report.specialist, report.abi.module_name.as_str(), &profile).unwrap_err();
+        let missing = validate_profile_cell_bindings(
+            &report.specialist,
+            report.abi.module_name.as_str(),
+            &profile,
+        )
+        .unwrap_err();
         assert!(missing.contains("not present in the elaboration graph"));
     }
 }
