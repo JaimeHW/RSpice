@@ -134,7 +134,13 @@ pub struct VerilogAWorkbenchState {
     /// The file the editor shows, seen through `reading`, for the revision
     /// it was built for.
     pub(crate) file_reading: Option<Arc<super::veriloga_reading::FileReading>>,
+    /// The text of the file the editor shows, by bundle, revision and path.
+    pub(crate) shown_text: Option<ShownText>,
 }
+
+/// A file's text as the editor shows it, with the bundle, the bundle's
+/// revision and the path it is the text of.
+pub(crate) type ShownText = ((crate::state::ProjectSourceId, u64, String), String);
 
 /// The source is checked, short of generating code, once its writer pauses:
 /// what the check finds is kept with the module as its findings until the

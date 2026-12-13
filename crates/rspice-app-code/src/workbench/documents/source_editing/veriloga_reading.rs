@@ -331,6 +331,32 @@ impl FileReading {
     }
 }
 
+/// The file `path` of `bundle` as the editor shows it now (`now`), seen
+/// through the last reading of the bundle: kept in `state` for the revision
+/// it was built for, so a frame builds nothing.
+pub(crate) fn file_reading_for(
+    state: &mut super::VerilogAWorkbenchState,
+    bundle: &ProjectSourceBundle,
+    path: &str,
+    now: &str,
+) -> Option<Arc<FileReading>> {
+    let reading = state
+        .reading
+        .as_ref()
+        .filter(|reading| reading.bundle().id() == bundle.id())?;
+    let revision = bundle.revision().get();
+    if let Some(held) = state
+        .file_reading
+        .as_ref()
+        .filter(|held| held.is_of(reading, path, revision))
+    {
+        return Some(Arc::clone(held));
+    }
+    let built = Arc::new(FileReading::new(Arc::clone(reading), path, revision, now)?);
+    state.file_reading = Some(Arc::clone(&built));
+    Some(built)
+}
+
 #[cfg(test)]
 mod tests {
     use super::TextShift;

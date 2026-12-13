@@ -23,7 +23,6 @@ mod veriloga_interface;
 mod veriloga_library;
 mod veriloga_live_check;
 mod veriloga_reading;
-mod veriloga_symbols;
 use rspice_simulation::project_veriloga::build_profile as veriloga_profile;
 
 pub use super::SourceFileAction;
@@ -92,6 +91,7 @@ pub use veriloga_library::{
     persist_global_veriloga_library, restore_global_veriloga_library, save_global_veriloga_library,
 };
 pub(crate) use veriloga_live_check::drive_veriloga_live_check;
+pub(crate) use veriloga_reading::file_reading_for;
 
 /// What the source feature holds beside its state: the project its state
 /// was built for, so a project replaced under it is noticed.

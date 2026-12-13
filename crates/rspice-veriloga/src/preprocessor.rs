@@ -1608,6 +1608,7 @@ impl Preprocessor {
                             expanded: 0..line.len(),
                             logical: 0,
                         }]),
+                        stand_ins: Vec::new(),
                     });
                 }
                 output.push_source(line, &current_path, line_num + 1);
@@ -2304,10 +2305,21 @@ impl Preprocessor {
                 macros.contains_key(name) || PREDEFINED_MACROS.contains(&name)
             });
         }
+        // A use of a macro nothing defines reads as nothing where a
+        // statement or a declaration could start, and as a number inside an
+        // expression, so the code around it still reads.
+        let mut stand_ins = Vec::new();
         while let Some((offset, name)) = self.first_undefined_macro(logical) {
             let end = invocation_end(logical, offset + 1 + name.len());
-            let blank = " ".repeat(end - offset);
-            logical.replace_range(offset..end, &blank);
+            stand_ins.push(offset..end);
+            let in_expression = logical[..offset]
+                .trim_end()
+                .ends_with(['=', '(', ',', '+', '-', '*', '/', '<', '>', '!', '?', ':', '&', '|', '^', '~', '%', '[']);
+            let mut stand_in = " ".repeat(end - offset);
+            if in_expression {
+                stand_in.replace_range(0..1, "1");
+            }
+            logical.replace_range(offset..end, &stand_in);
         }
         let mut trace = reading::ExpansionTrace::default();
         let Ok(expanded) =
@@ -2323,6 +2335,7 @@ impl Preprocessor {
                 logical: logical.clone(),
                 expanded_len: expanded.len(),
                 pieces,
+                stand_ins,
             });
         }
         expanded

@@ -412,7 +412,7 @@ fn show_rail(ui: &mut Ui, parts: &mut SourceRail<'_>, rail: Rail) -> Option<Rail
     let bundle_id = bundle.map(crate::state::ProjectSourceBundle::id);
     let navigation = match (rail.active.as_deref(), bundle) {
         (Some(path), Some(bundle)) => document_navigation(
-            parts.model.workspace.content.project.id(),
+            parts.source_editing.veriloga.reading.as_ref(),
             bundle,
             &mut parts.source_editing.source_index_cache,
             path,
@@ -443,11 +443,11 @@ fn show_rail(ui: &mut Ui, parts: &mut SourceRail<'_>, rail: Rail) -> Option<Rail
                     break 'rows;
                 }
                 files_section(ui, &rail, header, messages, &mut request);
-                let Some(active) = rail.active.as_deref() else {
+                if rail.active.is_none() {
                     break 'rows;
-                };
+                }
                 includes_section(ui, &navigation, &importers, header, messages, &mut request);
-                outline_section(ui, &navigation, active, messages, &mut request);
+                outline_section(ui, &navigation, messages, &mut request);
                 if let Some(used_in) = &rail.used_in {
                     used_in_section(ui, used_in, messages, &mut request);
                 }
@@ -724,7 +724,6 @@ fn includes_section(
 fn outline_section(
     ui: &mut Ui,
     navigation: &SourceNavigation,
-    active: &str,
     messages: MessageCatalog,
     request: &mut Option<RailRequest>,
 ) {
@@ -774,7 +773,7 @@ fn outline_section(
         };
         if clicked {
             *request = Some(RailRequest::Reveal {
-                path: active.to_owned(),
+                path: row.path.clone(),
                 line: row.line,
             });
         }

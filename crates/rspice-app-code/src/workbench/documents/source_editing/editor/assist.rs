@@ -20,10 +20,15 @@ use crate::workbench::text_editor::virtual_text_editor::{
 use crate::workbench::{MessageCatalog, MessageId};
 
 use super::super::veriloga_assist::{
-    CallContext, Candidate, CompletionQuery, NameInformation, QueryKind, SignatureHelp, call_at,
-    candidates, completion_query, information_at, is_callable, signature_help,
+    CallContext, Candidate, CompletionQuery, NameInformation, QueryKind, SignatureHelp,
+    SourceLines, call_at, candidates, completion_query, information_at, is_callable,
+    signature_help,
 };
-use super::super::veriloga_symbols::VerilogASymbols;
+use super::super::veriloga_reading::FileReading;
+use crate::workbench::text_editor::text_editor_commands::veriloga_syntax::{
+    SyntaxSpan, VerilogAHighlighter,
+};
+use crate::state::TextSnapshot;
 use super::POPUP_FONT_SIZE;
 use crate::workbench::text_editor::editor_font;
 
@@ -61,13 +66,29 @@ struct Popup {
     prefix: String,
 }
 
-/// The file's symbols as last read, and the last reading that succeeded.
-#[derive(Clone, Default)]
-struct Reading {
-    serial: u64,
-    forgiven: Option<usize>,
-    symbols: Option<Arc<VerilogASymbols>>,
-    last_good: Option<Arc<VerilogASymbols>>,
+/// The editor's document read through its highlighter, which keeps every
+/// line's classified spans between frames: an answer reads the lines it
+/// needs, never the text from its top.
+pub(super) struct HighlightedLines<'a> {
+    pub text: &'a TextSnapshot,
+    pub highlighter: &'a mut VerilogAHighlighter,
+}
+
+impl SourceLines for HighlightedLines<'_> {
+    fn line_of(&self, offset: usize) -> usize {
+        let rope = self.text.rope();
+        rope.byte_to_line(offset.min(rope.len_bytes()))
+    }
+
+    fn line_start(&self, line: usize) -> usize {
+        let rope = self.text.rope();
+        rope.line_to_byte(line.min(rope.len_lines()))
+    }
+
+    fn spans(&mut self, line: usize) -> (Arc<[SyntaxSpan]>, String) {
+        self.highlighter
+            .line_of(self.text.rope(), self.text.revision(), line)
+    }
 }
 
 #[derive(Clone, Default)]
@@ -76,7 +97,6 @@ struct AssistState {
     /// Counts every change to the text, from the editor or from outside it.
     serial: u64,
     length: usize,
-    reading: Reading,
     popup: Option<Popup>,
     dismissed_at: Option<u64>,
     signature_open: bool,
@@ -89,6 +109,12 @@ struct AssistState {
     hover: Option<(u64, usize, Option<NameInformation>)>,
     /// What the caret was last said to be on, by text and character.
     spoken: Option<(u64, usize, Option<NameInformation>)>,
+}
+
+/// The byte character `index` of `text` starts at, or the text's end.
+fn char_to_byte(text: &TextSnapshot, index: usize) -> usize {
+    let rope = text.rope();
+    rope.char_to_byte(index.min(rope.len_chars()))
 }
 
 fn state_id(editor_id: egui::Id) -> egui::Id {
@@ -140,6 +166,10 @@ pub(super) fn consume_keys(ui: &Ui, editor_id: egui::Id, editable: bool) -> Assi
 /// What one frame's text and editor reported.
 pub(super) struct AssistFrame<'a> {
     pub source: &'a str,
+    /// The editor's text, `source` as a rope.
+    pub text: &'a TextSnapshot,
+    /// The editor's reading of the source, once there is one.
+    pub reading: Option<&'a FileReading>,
     pub source_revision: u64,
     pub editable: bool,
     pub include_files: &'a [String],
@@ -167,50 +197,6 @@ impl AssistState {
         grew
     }
 
-    /// The file's symbols for this text, or `None` when neither it nor it
-    /// without the caret's line can be read.
-    fn symbols(&mut self, source: &str, line: usize) -> Option<Arc<VerilogASymbols>> {
-        let reading = &self.reading;
-        if reading.serial == self.serial
-            && reading.symbols.is_some()
-            && reading.forgiven.is_none_or(|forgiven| forgiven == line)
-        {
-            return reading.symbols.clone();
-        }
-        let plain = VerilogASymbols::read(source);
-        let (symbols, forgiven) = if plain.unreadable_line().is_none() {
-            (Some(plain), None)
-        } else {
-            let forgiving = VerilogASymbols::read_forgiving(source, Some(line));
-            (
-                forgiving.unreadable_line().is_none().then_some(forgiving),
-                Some(line),
-            )
-        };
-        let symbols = symbols.map(Arc::new);
-        self.reading.serial = self.serial;
-        self.reading.forgiven = forgiven;
-        self.reading.symbols.clone_from(&symbols);
-        if symbols.is_some() {
-            self.reading.last_good.clone_from(&symbols);
-        }
-        symbols
-    }
-
-    /// The symbols a list may offer from: this text's, or, while it cannot
-    /// be read, the last that could. Declarations hardly move in a few
-    /// keystrokes, so an approximate scope beats an empty list.
-    fn offered_symbols(&mut self, source: &str, line: usize) -> Option<Arc<VerilogASymbols>> {
-        self.symbols(source, line)
-            .or_else(|| self.reading.last_good.clone())
-    }
-}
-
-fn byte_at(source: &str, char_index: usize) -> usize {
-    source
-        .char_indices()
-        .nth(char_index)
-        .map_or(source.len(), |(byte, _)| byte)
 }
 
 /// Run the list and the cards for this frame.
@@ -220,6 +206,7 @@ pub(super) fn show(
     frame: &AssistFrame<'_>,
     output: &VirtualEditorOutput,
     keys: AssistKeys,
+    lines: &mut dyn SourceLines,
 ) -> AssistAnswer {
     let context = ui.ctx().clone();
     let id = state_id(editor_id);
@@ -229,8 +216,7 @@ pub(super) fn show(
     let source = frame.source;
     let grew = state.note_text(frame.source_revision, output.changed, source.len());
     let caret_char = output.cursor_char_index;
-    let caret = byte_at(source, caret_char);
-    let caret_line = source[..caret].matches('\n').count() + 1;
+    let caret = char_to_byte(frame.text, caret_char);
     let focused = output.response.has_focus();
     let mut answer = AssistAnswer::default();
 
@@ -262,7 +248,8 @@ pub(super) fn show(
             output,
             keys,
             &mut state,
-            (caret, caret_line, grew),
+            (caret, grew),
+            lines,
         );
     } else {
         state.popup = None;
@@ -277,17 +264,13 @@ pub(super) fn show(
         .filter(|place| *place == (state.serial, caret_char) && focused);
     let typed_into_call = grew && matches!(source[..caret].chars().next_back(), Some('(' | ','));
     let wants_call = typed_into_call || state.signature_open || state.card.is_some();
-    let symbols = if wants_call || keys.ask_information {
-        state.symbols(source, caret_line)
-    } else {
-        None
-    };
+    let reading = frame.reading;
     let call = wants_call
-        .then(|| call_at(source, caret, |name| is_callable(name, symbols.as_deref())))
+        .then(|| call_at(caret, |name| is_callable(name, reading), lines))
         .flatten();
     let help = call
         .as_ref()
-        .and_then(|call| signature_help(call, symbols.as_deref()));
+        .and_then(|call| signature_help(call, reading));
     if typed_into_call || keys.ask_information {
         state.signature_open = help.is_some();
     }
@@ -297,7 +280,7 @@ pub(super) fn show(
     let card_information = state
         .card
         .is_some()
-        .then(|| information_at(source, caret, symbols.as_deref()))
+        .then(|| information_at(source, caret, reading, lines))
         .flatten();
     if keys.ask_information && help.is_none() && card_information.is_none() {
         state.card = None;
@@ -318,8 +301,8 @@ pub(super) fn show(
             .filter(|(serial, at, _)| *serial == state.serial && *at == index)
             .map(|(_, _, information)| information.clone());
         let information = cached.unwrap_or_else(|| {
-            let symbols = state.symbols(source, caret_line);
-            let information = information_at(source, byte_at(source, index), symbols.as_deref());
+            let at = char_to_byte(frame.text, index);
+            let information = information_at(source, at, reading, lines);
             state.hover = Some((state.serial, index, information.clone()));
             information
         });
@@ -328,7 +311,7 @@ pub(super) fn show(
 
     // What a screen reader is told about the caret.
     if context.accesskit_node_builder(editor_id, |_| ()).is_some() {
-        let sentences = caret_sentences(&mut state, frame, output, caret, caret_line);
+        let sentences = caret_sentences(&mut state, frame, output, caret, lines);
         if !sentences.is_empty() {
             context.accesskit_node_builder(editor_id, |node| {
                 let mut description = node.description().unwrap_or_default().to_owned();
@@ -354,10 +337,11 @@ fn run_completion(
     output: &VirtualEditorOutput,
     keys: AssistKeys,
     state: &mut AssistState,
-    (caret, caret_line, grew): (usize, usize, bool),
+    (caret, grew): (usize, bool),
+    lines: &mut dyn SourceLines,
 ) {
     let source = frame.source;
-    let query = completion_query(source, caret);
+    let query = completion_query(source, caret, lines);
     // The text just taken from the list is not more typing for it to answer.
     let took_a_row = std::mem::take(&mut state.took_a_row);
     if keys.ask_completion {
@@ -394,11 +378,10 @@ fn run_completion(
     let Some(anchor) = output.caret_anchor else {
         return;
     };
-    let symbols = state.offered_symbols(source, caret_line);
     let offered = candidates(
         &query,
         source,
-        symbols.as_deref(),
+        frame.reading,
         frame.include_files,
         popup.asked_for,
     );
@@ -426,7 +409,7 @@ fn run_completion(
     };
     match accepted.and_then(|index| offered.get(index)) {
         Some(chosen) => {
-            let start = source[..query.range.start].chars().count();
+            let start = frame.text.rope().byte_to_char(query.range.start);
             let context = ui.ctx();
             queue_text_replacement(
                 context,
@@ -456,19 +439,19 @@ fn caret_sentences(
     frame: &AssistFrame<'_>,
     output: &VirtualEditorOutput,
     caret: usize,
-    caret_line: usize,
+    lines: &mut dyn SourceLines,
 ) -> Vec<String> {
     let source = frame.source;
     let messages = frame.messages;
+    let reading = frame.reading;
     let mut sentences = Vec::new();
     if let Some(popup) = state.popup.clone()
-        && let Some(query) = completion_query(source, caret)
+        && let Some(query) = completion_query(source, caret, lines)
     {
-        let symbols = state.offered_symbols(source, caret_line);
         let offered = candidates(
             &query,
             source,
-            symbols.as_deref(),
+            reading,
             frame.include_files,
             popup.asked_for,
         );
@@ -484,7 +467,6 @@ fn caret_sentences(
             ));
         }
     }
-    let symbols = state.symbols(source, caret_line);
     let char_index = output.cursor_char_index;
     let spoken = state
         .spoken
@@ -492,15 +474,15 @@ fn caret_sentences(
         .filter(|(serial, at, _)| *serial == state.serial && *at == char_index)
         .map(|(_, _, information)| information.clone());
     let information = spoken.unwrap_or_else(|| {
-        let information = information_at(source, caret, symbols.as_deref());
+        let information = information_at(source, caret, reading, lines);
         state.spoken = Some((state.serial, char_index, information.clone()));
         information
     });
     if let Some(information) = information {
         sentences.push(information.sentence());
     }
-    if let Some(call) = call_at(source, caret, |name| is_callable(name, symbols.as_deref()))
-        && let Some(help) = signature_help(&call, symbols.as_deref())
+    if let Some(call) = call_at(caret, |name| is_callable(name, reading), lines)
+        && let Some(help) = signature_help(&call, reading)
     {
         sentences.push(call_sentence(&call, &help, messages));
     }

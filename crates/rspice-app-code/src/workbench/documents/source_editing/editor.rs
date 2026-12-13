@@ -92,6 +92,7 @@ pub fn show_code_document_interaction_versioned(
         messages,
         &[],
         false,
+        None,
     )
 }
 
@@ -108,6 +109,7 @@ pub fn show_veriloga_document_versioned(
     editable: bool,
     messages: crate::workbench::MessageCatalog,
     include_files: &[String],
+    reading: Option<&super::veriloga_reading::FileReading>,
 ) -> SourceDocumentInteraction {
     show_code_document_impl(
         ui,
@@ -121,6 +123,7 @@ pub fn show_veriloga_document_versioned(
         messages,
         include_files,
         editable && language == SourceEditorLanguage::VerilogA,
+        reading,
     )
 }
 
@@ -402,6 +405,8 @@ fn show_code_document_impl(
     // The page searches the bundle's other files: the find bar offers
     // Find in all files.
     searches_bundle: bool,
+    // The editor's reading of a Verilog-A source, once there is one.
+    reading: Option<&super::veriloga_reading::FileReading>,
 ) -> SourceDocumentInteraction {
     // The findings shown are the last check's, kept through the edits made
     // since it ran.
@@ -513,27 +518,35 @@ fn show_code_document_impl(
     if output.changed {
         *source = String::from(&text);
     }
+    let assist_answer = assist_keys
+        .zip(highlighter.as_mut())
+        .map(|(keys, highlighter)| {
+            assist::show(
+                ui,
+                editor_id,
+                &assist::AssistFrame {
+                    source,
+                    text: &text,
+                    reading,
+                    source_revision,
+                    editable,
+                    include_files,
+                    messages,
+                },
+                &output,
+                keys,
+                &mut assist::HighlightedLines {
+                    text: &text,
+                    highlighter,
+                },
+            )
+        });
     crate::workbench::text_editor::virtual_text_editor::keep_string_owner_text(
         ui.ctx(),
         editor_id,
         (!output.changed).then_some(source_revision),
         text,
     );
-    let assist_answer = assist_keys.map(|keys| {
-        assist::show(
-            ui,
-            editor_id,
-            &assist::AssistFrame {
-                source,
-                source_revision,
-                editable,
-                include_files,
-                messages,
-            },
-            &output,
-            keys,
-        )
-    });
     // The findings under the pointer, while the text they were placed in
     // is the text on screen, and what the name under it is.
     if let Some(char_index) = output.hover_char_index

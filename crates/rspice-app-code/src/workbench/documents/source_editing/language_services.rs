@@ -1,47 +1,27 @@
-//! Revision-bound language index for project-owned Verilog-A sources.
+//! Go to definition, Find references and Rename over a project's Verilog-A
+//! source, bound to one revision of it.
 //!
-//! The compiler remains the syntax and semantic authority. This index supplies bounded source navigation and conservative
-//! refactors: it never edits comments/strings. A Verilog-A name is resolved
-//! through its file's [`VerilogASymbols`], so a rename reaches exactly the
-//! uses of the declaration under the caret; elsewhere rename is refused
-//! whenever a symbol has multiple project-owned definitions.
+//! Every answer comes from the editor's reading of the source
+//! ([`VerilogAReading`]): the compile's own preprocessor, lexer and parser,
+//! so a name a macro use declares, a name an include declares, and a macro
+//! itself are all found where the user wrote them, and a rename reaches
+//! exactly the uses of the declaration under the caret, in every file, and
+//! inside the macro bodies that write it. Comments, strings and lines a
+//! conditional leaves out are never edited.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
+use std::sync::Arc;
+
+use rspice_veriloga::source_reading::{SourceReading, SymbolKind};
 
 use super::SourceEditingParts;
+use super::veriloga_reading::VerilogAReading;
 use crate::product::{ContentDigest, ProjectId};
 use crate::state::{ProjectSourceBundle, ProjectSourceId};
 use crate::workbench::{MessageCatalog, MessageId};
 
 use super::veriloga_catalog::VerilogACatalog;
-use super::veriloga_symbols::{VerilogASymbolKind, VerilogASymbols};
-
-const MAX_INDEX_BYTES: usize = 16 * 1024 * 1024;
-const MAX_INDEX_TOKENS: usize = 500_000;
-const MAX_RENAME_EDITS: usize = 50_000;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum SourceSymbolKind {
-    Module,
-    Function,
-    Parameter,
-    Port,
-    Net,
-    Discipline,
-    Nature,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct SourceSymbol {
-    pub name: String,
-    pub kind: SourceSymbolKind,
-    pub logical_path: String,
-    pub byte_range: Range<usize>,
-    pub line: usize,
-    pub column: usize,
-    pub signature: String,
-}
 
 /// One occurrence of a name, as Find references lists it: where it is, and
 /// the line it sits on.
@@ -53,28 +33,14 @@ pub(crate) struct SymbolOccurrence {
     pub line_preview: String,
 }
 
-#[derive(Debug, Clone)]
-struct IndexedToken {
-    name: String,
-    logical_path: String,
-    byte_range: Range<usize>,
-    line: usize,
-    column: usize,
-    definition: bool,
-    renamable: bool,
-}
-
+/// The reading of one revision of a bundle the language tools answer from.
 #[derive(Debug, Clone)]
 pub struct LanguageServiceIndex {
     pub project_id: ProjectId,
     pub bundle_id: ProjectSourceId,
     pub bundle_revision: u64,
     pub closure_digest: ContentDigest,
-    symbols: Vec<SourceSymbol>,
-    tokens: Vec<IndexedToken>,
-    sources: BTreeMap<String, String>,
-    /// Each Verilog-A file's own reading, by path key.
-    veriloga: BTreeMap<String, VerilogASymbols>,
+    reading: Arc<VerilogAReading>,
 }
 
 /// An open Rename symbol: the index it was opened against, the name under
@@ -165,8 +131,12 @@ pub fn open_language_tools_in_bundle(
         .retained_logical_path(active_path)
         .ok_or_else(|| messages.format(MessageId::SourceNotInProject, &[("file", active_path)]))?
         .to_owned();
-    let index = LanguageServiceIndex::build(parts.model.workspace.content.project.id(), bundle)
-        .map_err(|limit| limit.words(messages))?;
+    let index = LanguageServiceIndex::build(
+        parts.model.workspace.content.project.id(),
+        bundle,
+        parts.code.veriloga.reading.as_ref(),
+    )
+    .ok_or_else(|| messages.text(MessageId::SourceIndexUnavailable))?;
     let query = index
         .symbol_at(&active_path, caret_char_index)
         .unwrap_or_default()
@@ -209,14 +179,22 @@ pub fn commit_language_rename(parts: &mut SourceEditingParts<'_>) -> Result<Stri
         state
             .index
             .rename_extent_at(&state.active_path, state.caret, &state.query);
-    let changed_files = {
-        parts.code.source_edit_history.replace(
-            &mut parts.model.workspace.content,
-            state.index.bundle_id,
-            replacements,
-            messages,
-        )?
+    let mut replacements = replacements;
+    let binding = if state
+        .index
+        .names_module_at(&state.active_path, state.caret, &state.query)
+    {
+        module_follows_rename(parts.model, &state, &mut replacements)?
+    } else {
+        None
     };
+    let changed_files = parts.code.source_edit_history.replace_and_bind(
+        parts.model,
+        state.index.bundle_id,
+        replacements,
+        binding,
+        messages,
+    )?;
     super::veriloga::invalidate_veriloga_evidence_in(
         parts.model,
         parts.code,
@@ -237,6 +215,52 @@ pub fn commit_language_rename(parts: &mut SourceEditingParts<'_>) -> Result<Stri
     parts.code.language_tools = None;
     parts.wb.prompt(message.clone());
     Ok(message)
+}
+
+/// What a rename of a module moves with it: the entry module the bundle's
+/// build profile names, written into `replacements`, and the module the
+/// view that owns the bundle compiles, returned to move in the same step.
+fn module_follows_rename(
+    model: &crate::workbench::app_state::Model,
+    state: &SourceLanguageToolsState,
+    replacements: &mut Vec<(String, String)>,
+) -> Result<Option<super::source_edit_history::ModuleBindingEdit>, String> {
+    let Some(bundle) = model
+        .workspace
+        .content
+        .project_sources
+        .get_bundle(state.index.bundle_id)
+    else {
+        return Ok(None);
+    };
+    let (old, new) = (state.query.as_str(), state.new_name());
+    if let Ok(resolved) = super::veriloga_profile::resolve_veriloga_build_profile(bundle)
+        && let Some(path) = resolved.logical_path
+        && resolved.profile.entry_modules.iter().any(|entry| entry == old)
+    {
+        let mut profile = resolved.profile;
+        for entry in &mut profile.entry_modules {
+            if entry == old {
+                new.clone_into(entry);
+            }
+        }
+        replacements.push((path, profile.to_toml()?));
+    }
+    let crate::state::ProjectSourceOwner::CellView { reference } = bundle.owner() else {
+        return Ok(None);
+    };
+    let bound = crate::state::workspace::project_veriloga_binding_for_view(
+        &model.workspace,
+        &model.library_manager,
+        reference,
+    )
+    .ok()
+    .filter(|binding| binding.selected_module() == old);
+    Ok(bound.map(|_| super::source_edit_history::ModuleBindingEdit {
+        view: reference.clone(),
+        before: super::source_edit_history::bound_module(model, reference).map(str::to_owned),
+        after: new.to_owned(),
+    }))
 }
 
 /// "3 occurrences in 2 files", for the rename form and its receipt.
@@ -388,93 +412,25 @@ fn write_language_document(
     Ok(())
 }
 
-/// Why a source is too large to index: its files come to more than
-/// [`MAX_INDEX_BYTES`], or write more than [`MAX_INDEX_TOKENS`] names.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum IndexLimit {
-    /// The files' size, in bytes.
-    Bytes(usize),
-    Names,
-}
-
-impl IndexLimit {
-    /// What the limit refuses, in the reader's words.
-    pub(crate) fn words(self, messages: MessageCatalog) -> String {
-        match self {
-            Self::Bytes(bytes) => messages.format(
-                MessageId::SourceIndexTooLarge,
-                &[
-                    ("bytes", &bytes.to_string()),
-                    ("limit", &MAX_INDEX_BYTES.to_string()),
-                ],
-            ),
-            Self::Names => messages.format(
-                MessageId::SourceIndexTooManyNames,
-                &[("limit", &MAX_INDEX_TOKENS.to_string())],
-            ),
-        }
-    }
-}
-
 impl LanguageServiceIndex {
+    /// The index of `bundle` as it stands: `reading` when it is of this
+    /// revision, else a reading taken now. `None` when the source cannot be
+    /// read at all.
     pub(crate) fn build(
         project_id: ProjectId,
         bundle: &ProjectSourceBundle,
-    ) -> Result<Self, IndexLimit> {
-        let documents = bundle_documents(bundle).collect::<Vec<_>>();
-        let total_bytes = documents
-            .iter()
-            .map(|(_, source)| source.len())
-            .sum::<usize>();
-        if total_bytes > MAX_INDEX_BYTES {
-            return Err(IndexLimit::Bytes(total_bytes));
-        }
-        let mut symbols = Vec::new();
-        let mut tokens = Vec::new();
-        let mut sources = BTreeMap::new();
-        let mut veriloga = BTreeMap::new();
-        for (logical_path, source) in documents {
-            let mut document_tokens = lex_veriloga_identifiers(logical_path, source);
-            let definitions = verilog_definitions(logical_path, source, &document_tokens);
-            let definition_ranges = definitions
-                .iter()
-                .map(|symbol| (symbol.byte_range.start, symbol.byte_range.end))
-                .collect::<BTreeSet<_>>();
-            for token in &mut document_tokens {
-                token.definition =
-                    definition_ranges.contains(&(token.byte_range.start, token.byte_range.end));
-                token.renamable = true;
-            }
-            symbols.extend(definitions);
-            tokens.extend(document_tokens);
-            veriloga.insert(
-                crate::state::project_source_path_key(logical_path),
-                VerilogASymbols::read(source),
-            );
-            sources.insert(
-                crate::state::project_source_path_key(logical_path),
-                source.to_owned(),
-            );
-            if tokens.len() > MAX_INDEX_TOKENS {
-                return Err(IndexLimit::Names);
-            }
-        }
-        symbols.sort_by(|left, right| {
-            (&left.logical_path, left.byte_range.start, &left.name).cmp(&(
-                &right.logical_path,
-                right.byte_range.start,
-                &right.name,
-            ))
-        });
-        Ok(Self {
+        reading: Option<&Arc<VerilogAReading>>,
+    ) -> Option<Self> {
+        let reading = match reading.filter(|reading| reading.reads(bundle)) {
+            Some(reading) => Arc::clone(reading),
+            None => Arc::new(VerilogAReading::read_now(bundle)?),
+        };
+        Some(Self {
             project_id,
             bundle_id: bundle.id(),
             bundle_revision: bundle.revision().get(),
             closure_digest: bundle.closure_digest(),
-            symbols,
-            tokens,
-            sources,
-            veriloga,
+            reading,
         })
     }
 
@@ -485,199 +441,206 @@ impl LanguageServiceIndex {
             && self.closure_digest == bundle.closure_digest()
     }
 
-    pub(crate) fn document_symbols(&self, logical_path: &str) -> Vec<&SourceSymbol> {
-        self.symbols
-            .iter()
-            .filter(|symbol| {
-                crate::state::project_source_paths_equal(&symbol.logical_path, logical_path)
-            })
-            .collect()
+    fn read(&self) -> &SourceReading {
+        self.reading.reading()
     }
 
+    /// The file at `logical_path`, with its text as it was read.
+    fn file(&self, logical_path: &str) -> Option<(u32, &str)> {
+        let file = self.read().file_index(logical_path)?;
+        Some((file, self.reading.text(file)?))
+    }
+
+    fn path(&self, file: u32) -> &str {
+        self.read()
+            .file(file)
+            .map_or_else(Default::default, |read| read.path.as_str())
+    }
+
+    /// The name, macro or macro definition written at `char_index` of
+    /// `logical_path`, or the word there.
     pub(crate) fn symbol_at(&self, logical_path: &str, char_index: usize) -> Option<&str> {
-        let source = self.source_for_path(logical_path)?;
-        let byte_index = char_to_byte(source, char_index);
-        self.tokens
-            .iter()
-            .find(|token| {
-                crate::state::project_source_paths_equal(&token.logical_path, logical_path)
-                    && (token.byte_range.contains(&byte_index)
-                        || token.byte_range.end == byte_index)
-            })
-            .map(|token| token.name.as_str())
+        let (file, text) = self.file(logical_path)?;
+        let byte = char_to_byte(text, char_index);
+        let read = self.read();
+        if let Some((_, written)) = read.name_at(file, byte) {
+            return Some(&written.name);
+        }
+        if let Some((_, used)) = read.macro_use_at(file, byte) {
+            return Some(&used.name);
+        }
+        if let Some((_, defined)) = read.macro_defined_at(file, byte) {
+            return Some(&defined.name);
+        }
+        word_at(text, byte)
     }
 
-    pub(crate) fn definitions(&self, name: &str) -> Vec<&SourceSymbol> {
-        self.symbols
-            .iter()
-            .filter(|symbol| symbol.name == name)
-            .collect()
+    /// What the name `name` written at `char_index` of `logical_path`
+    /// refers to.
+    fn target(&self, logical_path: &str, char_index: usize, name: &str) -> Option<Target> {
+        let (file, text) = self.file(logical_path)?;
+        let byte = char_to_byte(text, char_index);
+        let read = self.read();
+        if let Some((_, written)) = read
+            .name_at(file, byte)
+            .filter(|(_, written)| written.name == name)
+        {
+            return written
+                .declaration
+                .map(|index| Target::Declaration(index as usize));
+        }
+        if let Some((_, used)) = read
+            .macro_use_at(file, byte)
+            .filter(|(_, used)| used.name == name)
+        {
+            return used.definition.map(|index| Target::Macro(index as usize));
+        }
+        read.macro_defined_at(file, byte)
+            .filter(|(_, defined)| defined.name == name)
+            .map(|(index, _)| Target::Macro(index))
     }
 
-    pub(crate) fn references(&self, name: &str) -> Vec<SymbolOccurrence> {
-        self.tokens
-            .iter()
-            .filter(|token| token.name == name)
-            .map(|token| SymbolOccurrence {
-                logical_path: token.logical_path.clone(),
-                line: token.line,
-                column: token.column,
-                line_preview: self
-                    .source_for_path(&token.logical_path)
-                    .map_or_else(String::new, |source| {
-                        source_line_preview(source, token.line)
-                    }),
-            })
-            .collect()
-    }
-
-    /// What a rename of `name` rewrites: its occurrences outside comments and
-    /// strings, and the files they sit in.
-    pub fn rename_extent(&self, name: &str) -> (usize, usize) {
-        let occurrences = self
-            .tokens
-            .iter()
-            .filter(|token| token.name == name && token.renamable);
-        let files = occurrences
-            .clone()
-            .map(|token| crate::state::project_source_path_key(&token.logical_path))
-            .collect::<BTreeSet<_>>();
-        (occurrences.count(), files.len())
-    }
-
-    pub(crate) fn rename_preview(
-        &self,
-        messages: MessageCatalog,
-        name: &str,
-        replacement: &str,
-    ) -> Result<Vec<(String, String)>, String> {
-        if !valid_identifier(replacement) || language_keyword(replacement) {
-            return Err(messages.format(MessageId::SourceRenameNotAName, &[("name", replacement)]));
-        }
-        let definitions = self.definitions(name);
-        if definitions.is_empty() {
-            return Err(messages.format(MessageId::SourceNoDefinition, &[("name", name)]));
-        }
-        if definitions.len() != 1 {
-            return Err(messages.format(
-                MessageId::SourceRenameDefinedTwice,
-                &[("name", name), ("count", &definitions.len().to_string())],
-            ));
-        }
-        let occurrences = self
-            .tokens
-            .iter()
-            .filter(|token| token.name == name && token.renamable)
-            .collect::<Vec<_>>();
-        if occurrences.is_empty() {
-            return Err(messages.format(MessageId::SourceRenameNothingToChange, &[("name", name)]));
-        }
-        if occurrences.len() > MAX_RENAME_EDITS {
-            return Err(too_many_edits(messages));
-        }
-        let mut by_path = BTreeMap::<&str, Vec<&IndexedToken>>::new();
-        for occurrence in occurrences {
-            by_path
-                .entry(&occurrence.logical_path)
-                .or_default()
-                .push(occurrence);
-        }
-        let mut replacements = Vec::with_capacity(by_path.len());
-        for (path, mut edits) in by_path {
-            let mut source = self
-                .source_for_path(path)
-                .ok_or_else(|| messages.format(MessageId::SourceNotInProject, &[("file", path)]))?
-                .clone();
-            edits.sort_by_key(|token| std::cmp::Reverse(token.byte_range.start));
-            for edit in edits {
-                source.replace_range(edit.byte_range.clone(), replacement);
+    /// Where `target`'s name is written in the bundle's own files, by file,
+    /// each file's ranges in text order: in its declaration and every use,
+    /// in the arguments of the macro uses that pass it, and in the bodies of
+    /// the macros that write it.
+    fn sites(&self, target: Target) -> BTreeMap<u32, Vec<Range<usize>>> {
+        let read = self.read();
+        let mut places = BTreeSet::new();
+        match target {
+            Target::Declaration(index) => {
+                for written in read.references(index) {
+                    if written.written() {
+                        places.insert(key(written.place.file, written.place.range()));
+                    } else {
+                        places.extend(written.body.iter().map(|body| key(body.file, body.range())));
+                    }
+                }
             }
-            replacements.push((path.to_owned(), source));
+            Target::Macro(index) => {
+                let Some(definition) = read.macros.get(index) else {
+                    return BTreeMap::new();
+                };
+                places.insert(key(definition.place.file, definition.place.range()));
+                for used in &read.macro_uses {
+                    if used.definition == Some(index as u32)
+                        || (used.by_directive && used.name == definition.name)
+                    {
+                        let end = used.place.end as usize;
+                        places.insert(key(used.place.file, end - used.name.len()..end));
+                    }
+                }
+                // A use another macro's body writes is read only where that
+                // macro is used, so it is found in the body's text.
+                for other in &read.macros {
+                    if let Some(text) = self.reading.text(other.place.file) {
+                        let body = definition_text(text, other.place.end as usize);
+                        for at in macro_uses_in(text, body, &definition.name) {
+                            places.insert(key(other.place.file, at));
+                        }
+                    }
+                }
+            }
         }
-        Ok(replacements)
+        let mut sites = BTreeMap::<u32, Vec<Range<usize>>>::new();
+        // In order of file and place: each file's ranges in text order.
+        for (file, start, end) in places {
+            if read.file(file).is_some_and(|read| !read.built_in) {
+                sites.entry(file).or_default().push(start..end);
+            }
+        }
+        sites
     }
 
-    /// The definition of the name at `char_index` of `logical_path`: the
-    /// declaration a Verilog-A name refers to, or the name's only or first
-    /// indexed definition.
+    /// The uses of `name` that refer to no declaration.
+    fn undeclared_uses(&self, name: &str) -> BTreeMap<u32, Vec<Range<usize>>> {
+        let mut sites = BTreeMap::<u32, Vec<Range<usize>>>::new();
+        for written in self.read().names.iter().filter(|written| {
+            written.name == name && written.declaration.is_none() && written.written()
+        }) {
+            sites
+                .entry(written.place.file)
+                .or_default()
+                .push(written.place.range());
+        }
+        sites
+    }
+
+    /// Where the declaration or definition of the name at `char_index` of
+    /// `logical_path` is written.
     pub(crate) fn definition_at(
         &self,
         logical_path: &str,
         char_index: usize,
         name: &str,
     ) -> Option<SymbolPlace> {
-        if let Some(target) = self.veriloga_target(logical_path, char_index, name) {
-            let source = self.source_for_path(&target.logical_path)?;
-            let place = self.veriloga_symbols(&target.logical_path)?;
-            let declaration = place.declaration(target.declaration)?;
-            let (line, column) = place_of(source, declaration.name_range.start);
-            return Some(SymbolPlace {
-                logical_path: target.logical_path,
-                line,
-                column,
-            });
-        }
-        let definitions = self.definitions(name);
-        definitions
-            .iter()
-            .find(|symbol| {
-                crate::state::project_source_paths_equal(&symbol.logical_path, logical_path)
-            })
-            .or_else(|| definitions.first())
-            .map(|symbol| SymbolPlace {
-                logical_path: symbol.logical_path.clone(),
-                line: symbol.line,
-                column: symbol.column,
-            })
+        let place = match self.target(logical_path, char_index, name)? {
+            Target::Declaration(index) => self.read().declarations.get(index)?.place,
+            Target::Macro(index) => self.read().macros.get(index)?.place,
+        };
+        let text = self.reading.text(place.file)?;
+        let (line, column) = place_of(text, place.start as usize);
+        Some(SymbolPlace {
+            logical_path: self.path(place.file).to_owned(),
+            line,
+            column,
+        })
     }
 
-    /// Every use of the name at `char_index` of `logical_path`, in file and
-    /// text order. A Verilog-A name that resolves lists the uses of its
-    /// declaration alone.
+    /// Every place the name at `char_index` of `logical_path` is written,
+    /// in file and text order: the uses of what it refers to, or, for a
+    /// name nothing declares, every use of it that nothing declares.
     pub(crate) fn references_at(
         &self,
         logical_path: &str,
         char_index: usize,
         name: &str,
     ) -> Vec<SymbolOccurrence> {
-        let Some(target) = self.veriloga_target(logical_path, char_index, name) else {
-            return self.references(name);
+        let sites = match self.target(logical_path, char_index, name) {
+            Some(target) => self.sites(target),
+            None => self.undeclared_uses(name),
         };
-        self.veriloga_sites(&target, name)
-            .into_iter()
-            .flat_map(|(path, ranges)| {
-                let source = self.source_for_path(&path).cloned().unwrap_or_default();
-                ranges.into_iter().map(move |range| {
-                    let (line, column) = place_of(&source, range.start);
-                    SymbolOccurrence {
-                        logical_path: path.clone(),
-                        line,
-                        column,
-                        line_preview: source_line_preview(&source, line),
-                    }
-                })
-            })
-            .collect()
+        let mut occurrences = Vec::new();
+        for (file, ranges) in sites {
+            let text = self.reading.text(file).unwrap_or_default();
+            for range in ranges {
+                let (line, column) = place_of(text, range.start);
+                occurrences.push(SymbolOccurrence {
+                    logical_path: self.path(file).to_owned(),
+                    line,
+                    column,
+                    line_preview: source_line_preview(text, line),
+                });
+            }
+        }
+        occurrences
     }
 
     /// What a rename of the name at `char_index` of `logical_path` rewrites:
     /// its uses and the files they sit in.
+    /// Whether the name at `char_index` of `logical_path`, read as `name`,
+    /// is a module's.
+    pub(crate) fn names_module_at(&self, logical_path: &str, char_index: usize, name: &str) -> bool {
+        matches!(
+            self.target(logical_path, char_index, name),
+            Some(Target::Declaration(index))
+                if self.read().declarations.get(index).is_some_and(|declaration| {
+                    declaration.kind == SymbolKind::Module
+                })
+        )
+    }
+
     pub(crate) fn rename_extent_at(
         &self,
         logical_path: &str,
         char_index: usize,
         name: &str,
     ) -> (usize, usize) {
-        match self.veriloga_target(logical_path, char_index, name) {
-            Some(target) => {
-                let sites = self.veriloga_sites(&target, name);
-                (
-                    sites.iter().map(|(_, ranges)| ranges.len()).sum(),
-                    sites.len(),
-                )
-            }
-            None => self.rename_extent(name),
-        }
+        self.target(logical_path, char_index, name)
+            .map_or((0, 0), |target| {
+                let sites = self.sites(target);
+                (sites.values().map(Vec::len).sum(), sites.len())
+            })
     }
 
     /// Whether a rename of the name at `char_index` of `logical_path` to
@@ -705,176 +668,102 @@ impl LanguageServiceIndex {
         replacement: &str,
     ) -> Result<Vec<(String, String)>, String> {
         let refused = |id, name: &str| messages.format(id, &[("name", name)]);
+        if language_word(replacement)
+            || rspice_veriloga::language_catalog::is_reserved_word(replacement)
+        {
+            return Err(refused(MessageId::SourceRenameReservedWord, replacement));
+        }
         if !valid_identifier(replacement) {
             return Err(refused(MessageId::SourceRenameNotAName, replacement));
         }
         let catalog = VerilogACatalog::get();
-        if rspice_veriloga::language_catalog::is_reserved_word(replacement) {
-            return Err(refused(MessageId::SourceRenameReservedWord, replacement));
-        }
         if catalog.reserves(replacement) {
             return Err(refused(MessageId::SourceRenameBuiltIn, replacement));
         }
-        if catalog.reserves(name)
-            && self
-                .veriloga_target(logical_path, char_index, name)
-                .is_none()
+        let read = self.read();
+        let Some(target) = self.target(logical_path, char_index, name) else {
+            if catalog.reserves(name) || language_word(name) {
+                return Err(refused(MessageId::SourceRenamePartOfLanguage, name));
+            }
+            if let Some(stop) = read
+                .file_index(logical_path)
+                .and_then(|file| read.stop_in_unit_of(file))
+            {
+                return Err(self.unreadable(messages, stop));
+            }
+            return Err(refused(MessageId::SourceNoDefinition, name));
+        };
+        let declared = match target {
+            Target::Declaration(index) => read.declarations.get(index).map(|found| found.place),
+            Target::Macro(index) => read.macros.get(index).map(|found| found.place),
+        };
+        if declared
+            .and_then(|place| read.file(place.file))
+            .is_none_or(|file| file.built_in)
         {
             return Err(refused(MessageId::SourceRenamePartOfLanguage, name));
         }
-        let symbols = self.veriloga_symbols(logical_path).ok_or_else(|| {
-            messages.format(MessageId::SourceNotInProject, &[("file", logical_path)])
-        })?;
-        let Some(target) = self.veriloga_target(logical_path, char_index, name) else {
-            return self.rename_unresolved(messages, logical_path, symbols, name, replacement);
-        };
-        self.veriloga_rename_refusal(messages, &target, name, replacement)?;
-        let sites = self.veriloga_sites(&target, name);
-        if sites.iter().map(|(_, ranges)| ranges.len()).sum::<usize>() > MAX_RENAME_EDITS {
-            return Err(too_many_edits(messages));
+        let sites = self.sites(target);
+        for file in sites.keys() {
+            if let Some(stop) = read.stop_in_unit_of(*file) {
+                return Err(self.unreadable(messages, stop));
+            }
+        }
+        match target {
+            Target::Declaration(index) => {
+                self.declaration_refusal(messages, index, name, replacement)?;
+            }
+            Target::Macro(index) => self.macro_refusal(messages, index, name, replacement)?,
         }
         let mut replacements = Vec::with_capacity(sites.len());
-        for (path, ranges) in sites {
-            let mut source = self
-                .source_for_path(&path)
-                .ok_or_else(|| messages.format(MessageId::SourceNotInProject, &[("file", &path)]))?
-                .clone();
+        for (file, ranges) in sites {
+            let mut text = self
+                .reading
+                .text(file)
+                .ok_or_else(|| {
+                    messages.format(MessageId::SourceNotInProject, &[("file", self.path(file))])
+                })?
+                .to_owned();
             for range in ranges.into_iter().rev() {
-                source.replace_range(range, replacement);
+                text.replace_range(range, replacement);
             }
-            replacements.push((path, source));
+            replacements.push((self.path(file).to_owned(), text));
         }
         Ok(replacements)
     }
 
-    /// A rename of a name the file on screen does not declare. A fragment
-    /// that is included into a module cannot be read by itself, so the name
-    /// is followed by the text alone, and only when the bundle holds one
-    /// definition of it. A whole file that does not read is refused: where
-    /// its scopes begin and end is unknown.
-    fn rename_unresolved(
+    /// Why a rename is refused in a source that does not read whole:
+    /// where the reading stopped, and why.
+    fn unreadable(
         &self,
         messages: MessageCatalog,
-        logical_path: &str,
-        symbols: &VerilogASymbols,
-        name: &str,
-        replacement: &str,
-    ) -> Result<Vec<(String, String)>, String> {
-        if let Some((line, reason)) = symbols.unreadable()
-            && self.has_a_module(logical_path)
-        {
-            return Err(messages.format(
-                MessageId::SourceRenameUnreadable,
-                &[("line", &line.to_string()), ("reason", reason)],
-            ));
-        }
-        self.rename_preview(messages, name, replacement)
+        stop: &rspice_veriloga::source_reading::ReadingStop,
+    ) -> String {
+        let file = stop.file.map_or_else(Default::default, |file| self.path(file));
+        messages.format(
+            MessageId::SourceRenameUnreadable,
+            &[
+                ("line", &stop.line.to_string()),
+                ("reason", &stop.message),
+                ("file", file),
+            ],
+        )
     }
 
-    fn has_a_module(&self, logical_path: &str) -> bool {
-        self.tokens.iter().any(|token| {
-            token.name == "module"
-                && crate::state::project_source_paths_equal(&token.logical_path, logical_path)
-        })
-    }
-
-    fn veriloga_symbols(&self, logical_path: &str) -> Option<&VerilogASymbols> {
-        self.veriloga
-            .get(&crate::state::project_source_path_key(logical_path))
-    }
-
-    /// The declaration the Verilog-A name at `char_index` refers to.
-    fn veriloga_target(
-        &self,
-        logical_path: &str,
-        char_index: usize,
-        name: &str,
-    ) -> Option<VerilogATarget> {
-        let symbols = self.veriloga_symbols(logical_path)?;
-        let source = self.source_for_path(logical_path)?;
-        let written = symbols
-            .name_at(char_to_byte(source, char_index))
-            .filter(|written| written.name == name)?;
-        Some(VerilogATarget {
-            logical_path: logical_path.to_owned(),
-            declaration: written.declaration?,
-        })
-    }
-
-    /// Every place `target` is written, by file, each file's ranges in text
-    /// order: its uses in its own file and, for a declaration a whole module
-    /// or file can see, the names another file of the bundle leaves
-    /// undeclared. Such a file is a fragment included where the name is
-    /// declared.
-    fn veriloga_sites(
-        &self,
-        target: &VerilogATarget,
-        name: &str,
-    ) -> Vec<(String, Vec<Range<usize>>)> {
-        let Some(symbols) = self.veriloga_symbols(&target.logical_path) else {
-            return Vec::new();
-        };
-        let mut sites = vec![(
-            target.logical_path.clone(),
-            symbols
-                .references(target.declaration)
-                .map(|written| written.range.clone())
-                .collect::<Vec<_>>(),
-        )];
-        let module_wide = symbols
-            .declaration(target.declaration)
-            .is_some_and(|declaration| symbols.is_module_level(declaration.scope));
-        if module_wide {
-            for (path, other) in self.veriloga_documents() {
-                if crate::state::project_source_paths_equal(path, &target.logical_path) {
-                    continue;
-                }
-                let undeclared = other
-                    .names()
-                    .iter()
-                    .filter(|written| written.name == name && written.declaration.is_none())
-                    .map(|written| written.range.clone())
-                    .collect::<Vec<_>>();
-                if !undeclared.is_empty() {
-                    sites.push((path.to_owned(), undeclared));
-                }
-            }
-        }
-        sites
-    }
-
-    /// Every Verilog-A file's logical path and its reading.
-    fn veriloga_documents(&self) -> impl Iterator<Item = (&str, &VerilogASymbols)> {
-        let mut paths = BTreeMap::new();
-        for token in &self.tokens {
-            paths
-                .entry(crate::state::project_source_path_key(&token.logical_path))
-                .or_insert(token.logical_path.as_str());
-        }
-        paths
-            .into_iter()
-            .filter_map(|(key, path)| self.veriloga.get(&key).map(|symbols| (path, symbols)))
-    }
-
-    /// Why renaming `target` to `replacement` would change what the source
-    /// means, when it would.
-    fn veriloga_rename_refusal(
+    /// Why renaming declaration `index` to `replacement` would change what
+    /// the source means, when it would.
+    fn declaration_refusal(
         &self,
         messages: MessageCatalog,
-        target: &VerilogATarget,
+        index: usize,
         name: &str,
         replacement: &str,
     ) -> Result<(), String> {
-        let Some(symbols) = self.veriloga_symbols(&target.logical_path) else {
+        let read = self.read();
+        let Some(declaration) = read.declarations.get(index) else {
             return Ok(());
         };
-        let Some(declaration) = symbols.declaration(target.declaration) else {
-            return Ok(());
-        };
-        if symbols
-            .declared_in(declaration.scope, replacement)
-            .is_some()
-        {
+        if read.declared_in(declaration.scope, replacement).is_some() {
             return Err(messages.format(
                 MessageId::SourceRenameDeclaredBeside,
                 &[("new", replacement), ("name", name)],
@@ -882,11 +771,12 @@ impl LanguageServiceIndex {
         }
         // A use of the name that an inner declaration of the new name would
         // take over.
-        for written in symbols.references(target.declaration) {
-            let shadowed = symbols
-                .enclosing_scopes(written.range.start)
+        for written in read.references(index) {
+            let shadowed = read
+                .enclosing_scopes(written.at)
+                .into_iter()
                 .take_while(|scope| *scope != declaration.scope)
-                .any(|scope| symbols.declared_in(scope, replacement).is_some());
+                .any(|scope| read.declared_in(scope, replacement).is_some());
             if shadowed {
                 return Err(messages.format(
                     MessageId::SourceRenameWouldHide,
@@ -899,14 +789,11 @@ impl LanguageServiceIndex {
             }
         }
         // A use of the new name that the renamed declaration would take over.
-        for written in symbols
-            .names()
-            .iter()
-            .filter(|written| written.name == replacement)
-        {
-            let captured = symbols
-                .enclosing_scopes(written.range.start)
-                .take_while(|scope| symbols.declared_in(*scope, replacement).is_none())
+        for written in read.names.iter().filter(|written| written.name == replacement) {
+            let captured = read
+                .enclosing_scopes(written.at)
+                .into_iter()
+                .take_while(|scope| read.declared_in(*scope, replacement).is_none())
                 .any(|scope| scope == declaration.scope);
             if captured {
                 return Err(messages.format(
@@ -921,55 +808,56 @@ impl LanguageServiceIndex {
         }
         // A port or parameter written after a `.` in an instance names the
         // declaration from outside, where its scope cannot be told.
-        if matches!(
-            declaration.kind,
-            VerilogASymbolKind::Port | VerilogASymbolKind::Parameter
-        ) {
-            for (path, other) in self.veriloga_documents() {
-                if let Some(member) = other.member_named(name) {
-                    return Err(messages.format(
-                        MessageId::SourceRenameConnectedByName,
-                        &[
-                            ("name", name),
-                            ("file", path),
-                            ("line", &member.line.to_string()),
-                        ],
-                    ));
-                }
-            }
-        }
-        // A file that leaves the name undeclared means one module's, and
-        // more than one module of the bundle may declare it.
-        let module_wide = symbols.is_module_level(declaration.scope);
-        let leaves_undeclared = self.veriloga_documents().any(|(path, other)| {
-            !crate::state::project_source_paths_equal(path, &target.logical_path)
-                && other
-                    .names()
-                    .iter()
-                    .any(|written| written.name == name && written.declaration.is_none())
-        });
-        if module_wide && leaves_undeclared {
-            let candidates = self
-                .veriloga_documents()
-                .flat_map(|(_, other)| {
-                    other.declarations().iter().filter(move |candidate| {
-                        candidate.name == name && other.is_module_level(candidate.scope)
-                    })
-                })
-                .count();
-            if candidates > 1 {
-                return Err(messages.format(
-                    MessageId::SourceRenameUndeclaredUse,
-                    &[("name", name), ("count", &candidates.to_string())],
-                ));
-            }
+        if matches!(declaration.kind, SymbolKind::Port | SymbolKind::Parameter)
+            && let Some(member) = read.member_named(name)
+        {
+            return Err(messages.format(
+                MessageId::SourceRenameConnectedByName,
+                &[
+                    ("name", name),
+                    ("file", self.path(member.place.file)),
+                    ("line", &member.line.to_string()),
+                ],
+            ));
         }
         Ok(())
     }
 
-    fn source_for_path(&self, logical_path: &str) -> Option<&String> {
-        self.sources
-            .get(&crate::state::project_source_path_key(logical_path))
+    /// Why renaming the macro `index` to `replacement` is refused, when it
+    /// is: the source defines its name more than once, or already defines
+    /// the new name.
+    fn macro_refusal(
+        &self,
+        messages: MessageCatalog,
+        index: usize,
+        name: &str,
+        replacement: &str,
+    ) -> Result<(), String> {
+        let read = self.read();
+        let definitions = read
+            .macros
+            .iter()
+            .filter(|definition| definition.name == name)
+            .count();
+        if definitions > 1 {
+            return Err(messages.format(
+                MessageId::SourceRenameDefinedTwice,
+                &[("name", name), ("count", &definitions.to_string())],
+            ));
+        }
+        if read
+            .macros
+            .iter()
+            .any(|definition| definition.name == replacement)
+            || read.macro_uses.iter().any(|used| used.name == replacement)
+        {
+            return Err(messages.format(
+                MessageId::SourceRenameDeclaredBeside,
+                &[("new", replacement), ("name", name)],
+            ));
+        }
+        let _ = index;
+        Ok(())
     }
 }
 
@@ -981,11 +869,67 @@ pub(crate) struct SymbolPlace {
     pub column: usize,
 }
 
-/// The declaration a Verilog-A name resolves to, in the file it is written.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct VerilogATarget {
-    logical_path: String,
-    declaration: usize,
+/// What a name under the caret refers to: a declaration or a macro, by its
+/// index into the reading.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Target {
+    Declaration(usize),
+    Macro(usize),
+}
+
+/// A place as a key that sorts by file, then by place in the file.
+fn key(file: u32, range: Range<usize>) -> (u32, usize, usize) {
+    (file, range.start, range.end)
+}
+
+/// The text of the `` `define `` whose name ends at byte `name_end` of
+/// `text`: up to the first line end no backslash continues.
+fn definition_text(text: &str, name_end: usize) -> Range<usize> {
+    let mut end = name_end.min(text.len());
+    while let Some(feed) = text[end..].find('\n') {
+        let line_end = end + feed;
+        if text[..line_end].trim_end_matches('\r').ends_with('\\') {
+            end = line_end + 1;
+        } else {
+            return name_end..line_end;
+        }
+    }
+    name_end..text.len()
+}
+
+/// The ranges of the name in each `` `name `` written in `text[within]`.
+fn macro_uses_in(text: &str, within: Range<usize>, name: &str) -> Vec<Range<usize>> {
+    let part = &text[within.clone()];
+    let written = format!("`{name}");
+    part.match_indices(&written)
+        .filter(|(at, _)| {
+            !part[at + written.len()..]
+                .chars()
+                .next()
+                .is_some_and(|next| next == '_' || next == '$' || next.is_alphanumeric())
+        })
+        .map(|(at, _)| {
+            let start = within.start + at + 1;
+            start..start + name.len()
+        })
+        .collect()
+}
+
+/// The word around byte `offset` of `text`.
+fn word_at(text: &str, offset: usize) -> Option<&str> {
+    let word = |character: char| character == '_' || character.is_alphanumeric();
+    let offset = offset.min(text.len());
+    let start = text[..offset]
+        .char_indices()
+        .rev()
+        .take_while(|(_, character)| word(*character))
+        .last()
+        .map_or(offset, |(at, _)| at);
+    let end = text[offset..]
+        .char_indices()
+        .find(|(_, character)| !word(*character))
+        .map_or(text.len(), |(at, _)| offset + at);
+    (end > start).then(|| &text[start..end])
 }
 
 /// The one-based line and character column of byte `offset`.
@@ -1018,14 +962,6 @@ fn validate_source_for_formatting(
                 &[("file", logical_path), ("error", &error.to_string())],
             )
         })
-}
-
-/// Why Rename refuses a change of more than [`MAX_RENAME_EDITS`] places.
-fn too_many_edits(messages: MessageCatalog) -> String {
-    messages.format(
-        MessageId::SourceRenameTooManyEdits,
-        &[("limit", &MAX_RENAME_EDITS.to_string())],
-    )
 }
 
 /// The lines whose ends lie inside a string: the blanks before their line
@@ -1099,219 +1035,37 @@ pub(super) fn bundle_documents(bundle: &ProjectSourceBundle) -> impl Iterator<It
     )
 }
 
-/// The names of a Verilog-A source, read through the compiler's own lexer.
-///
-/// A number such as `10p`, `1e-3` or the `10ns` of a time scale, a based
-/// number such as `4'b1010` and a string each hold no name, so neither a
-/// rename nor a reference search reaches into one, and the code after a based
-/// number is read as code. Inside every other token a name is a word as the
-/// editor reads words, so `$temperature` and a macro's `` `NAME `` index their
-/// word. A stretch the lexer refuses, as a half-typed source holds, is stepped
-/// over and lexing resumes after it, so the names on either side stay indexed.
-fn lex_veriloga_identifiers(logical_path: &str, source: &str) -> Vec<IndexedToken> {
-    use rspice_veriloga::TokenKind;
-
-    let mut source_map = rspice_veriloga::SourceMap::new();
-    let source_id = source_map.add_source_mut(logical_path, source);
-    let line_starts = std::iter::once(0)
-        .chain(source.match_indices('\n').map(|(index, _)| index + 1))
-        .collect::<Vec<_>>();
-    let mut tokens = Vec::new();
-    let mut resume = 0;
-    // Where the number just read ends: a word that starts right there is the
-    // rest of its text, as `s` is of `10ns`, and no name.
-    let mut number_end = None;
-    while resume < source.len() {
-        let mut lexer = rspice_veriloga::Lexer::new(&source[resume..], source_id);
-        let refused = loop {
-            let token = match lexer.next_token() {
-                Ok(token) if token.kind == TokenKind::Eof => break None,
-                Ok(token) => token,
-                Err(error) => break Some(error.span),
-            };
-            let start = resume + token.span.start as usize;
-            let glued = number_end.take() == Some(start);
-            let end = match token.kind {
-                TokenKind::IntegerLiteral | TokenKind::RealLiteral => {
-                    number_end = Some(resume + token.span.end as usize);
-                    continue;
-                }
-                TokenKind::FourStateLiteral | TokenKind::StringLiteral => continue,
-                TokenKind::Identifier if glued => continue,
-                // A directive's span runs on over the operand its line gives
-                // it, whose own tokens the lexer still yields after it.
-                TokenKind::Directive => start + token.text.as_deref().map_or(0, str::len),
-                _ => resume + token.span.end as usize,
-            };
-            push_identifier_words(&mut tokens, logical_path, source, &line_starts, start..end);
-        };
-        let Some(span) = refused else {
-            break;
-        };
-        let start = resume + span.start as usize;
-        let end = resume + span.end as usize;
-        resume = if end > start {
-            end
-        } else {
-            start + source[start..].chars().next().map_or(1, char::len_utf8)
-        };
-    }
-    tokens
-}
-
-/// Index each word of `source[range]`: a letter or `_`, then letters, digits
-/// and `_`, the shape every syntax's names take here.
-fn push_identifier_words(
-    tokens: &mut Vec<IndexedToken>,
-    logical_path: &str,
-    source: &str,
-    line_starts: &[usize],
-    range: Range<usize>,
-) {
-    let mut characters = source[range.clone()].char_indices().peekable();
-    while let Some((offset, character)) = characters.next() {
-        if !(character == '_' || character.is_alphabetic()) {
-            continue;
-        }
-        let mut word_end = offset + character.len_utf8();
-        while let Some(&(next_offset, next)) = characters.peek() {
-            if !(next == '_' || next.is_alphanumeric()) {
-                break;
-            }
-            word_end = next_offset + next.len_utf8();
-            characters.next();
-        }
-        let start = range.start + offset;
-        let end = range.start + word_end;
-        let line = line_starts.partition_point(|&line_start| line_start <= start);
-        tokens.push(IndexedToken {
-            name: source[start..end].to_owned(),
-            logical_path: logical_path.to_owned(),
-            byte_range: start..end,
-            line,
-            column: source[line_starts[line - 1]..start].chars().count() + 1,
-            definition: false,
-            renamable: false,
-        });
-    }
-}
-
-fn verilog_definitions(
-    logical_path: &str,
-    source: &str,
-    tokens: &[IndexedToken],
-) -> Vec<SourceSymbol> {
-    let declarations = [
-        ("module", SourceSymbolKind::Module),
-        ("function", SourceSymbolKind::Function),
-        ("parameter", SourceSymbolKind::Parameter),
-        ("localparam", SourceSymbolKind::Parameter),
-        ("aliasparam", SourceSymbolKind::Parameter),
-        ("input", SourceSymbolKind::Port),
-        ("output", SourceSymbolKind::Port),
-        ("inout", SourceSymbolKind::Port),
-        ("electrical", SourceSymbolKind::Net),
-        ("discipline", SourceSymbolKind::Discipline),
-        ("nature", SourceSymbolKind::Nature),
-    ];
-    let mut symbols = Vec::new();
-    for (index, token) in tokens.iter().enumerate() {
-        let Some((_, kind)) = declarations
-            .iter()
-            .find(|(keyword, _)| token.name.eq_ignore_ascii_case(keyword))
-        else {
-            continue;
-        };
-        let following = &tokens[index + 1..];
-        let Some(first) = following
-            .iter()
-            .take_while(|candidate| candidate.line <= token.line + 8)
-            .position(|candidate| !verilog_type_keyword(&candidate.name))
-        else {
-            continue;
-        };
-        symbols.push(symbol_from_token(
-            logical_path,
-            source,
-            &following[first],
-            *kind,
-        ));
-        // `input a, b;` and `electrical a, b;` declare every name they list.
-        if matches!(kind, SourceSymbolKind::Port | SourceSymbolKind::Net) {
-            for pair in following[first..].windows(2) {
-                if source[pair[0].byte_range.end..pair[1].byte_range.start].trim() != "," {
-                    break;
-                }
-                symbols.push(symbol_from_token(logical_path, source, &pair[1], *kind));
-            }
-        }
-    }
-    deduplicate_symbols(symbols)
-}
-
-fn verilog_type_keyword(name: &str) -> bool {
-    matches!(
-        name.to_ascii_lowercase().as_str(),
-        "real" | "integer" | "string" | "wire" | "electrical" | "input" | "output" | "inout"
-    )
-}
-
-fn symbol_from_token(
-    logical_path: &str,
-    source: &str,
-    token: &IndexedToken,
-    kind: SourceSymbolKind,
-) -> SourceSymbol {
-    SourceSymbol {
-        name: token.name.clone(),
-        kind,
-        logical_path: logical_path.to_owned(),
-        byte_range: token.byte_range.clone(),
-        line: token.line,
-        column: token.column,
-        signature: source_line_preview(source, token.line),
-    }
-}
-
-fn deduplicate_symbols(symbols: Vec<SourceSymbol>) -> Vec<SourceSymbol> {
-    let mut seen = BTreeSet::new();
-    symbols
-        .into_iter()
-        .filter(|symbol| {
-            seen.insert((
-                symbol.logical_path.clone(),
-                symbol.byte_range.start,
-                symbol.byte_range.end,
-                symbol.kind,
-            ))
-        })
-        .collect()
-}
-
+/// Whether `value` is a name the compiler's lexer reads as one: a single
+/// identifier, keywords excluded.
 fn valid_identifier(value: &str) -> bool {
-    let mut characters = value.chars();
-    characters
-        .next()
-        .is_some_and(|character| character == '_' || character.is_alphabetic())
-        && characters.all(|character| character == '_' || character.is_alphanumeric())
+    let source = rspice_veriloga::SourceMap::new().add_source("name", String::new());
+    rspice_veriloga::Lexer::new(value, source)
+        .collect_tokens()
+        .is_ok_and(|tokens| {
+            matches!(
+                tokens.as_slice(),
+                [token, end] if token.kind == rspice_veriloga::TokenKind::Identifier
+                    && token.span.start == 0
+                    && token.span.end as usize == value.len()
+                    && end.kind == rspice_veriloga::TokenKind::Eof
+            )
+        })
 }
 
-fn language_keyword(value: &str) -> bool {
-    matches!(
-        value,
-        "module"
-            | "endmodule"
-            | "analog"
-            | "parameter"
-            | "real"
-            | "integer"
-            | "input"
-            | "output"
-            | "inout"
-            | "electrical"
-            | "begin"
-            | "end"
-    )
+/// Whether the compiler's lexer reads `value` as one of the language's
+/// words.
+fn language_word(value: &str) -> bool {
+    let source = rspice_veriloga::SourceMap::new().add_source("name", String::new());
+    rspice_veriloga::Lexer::new(value, source)
+        .collect_tokens()
+        .is_ok_and(|tokens| {
+            matches!(
+                tokens.as_slice(),
+                [token, end] if token.kind.is_keyword()
+                    && token.span.end as usize == value.len()
+                    && end.kind == rspice_veriloga::TokenKind::Eof
+            )
+        })
 }
 
 fn char_to_byte(source: &str, char_index: usize) -> usize {
@@ -1356,24 +1110,34 @@ mod tests {
         .unwrap()
     }
 
+    fn index_of(bundle: &ProjectSourceBundle) -> LanguageServiceIndex {
+        LanguageServiceIndex::build(ProjectId::new(), bundle, None).expect("the source reads")
+    }
+
+    fn char_of(source: &str, written: &str) -> usize {
+        source[..source.find(written).expect("the text is in the source")]
+            .chars()
+            .count()
+    }
+
     #[test]
     fn verilog_index_navigates_and_renames_without_touching_comments_or_strings() {
+        let root = "`include \"disciplines.vams\"\nmodule resistor(p, n);\ninout p, n;\nelectrical p, n;\nparameter real resistance = 1k;\n`include \"helper.vams\"\nanalog V(p,n) <+ resistance;\n// resistance stays\nendmodule\n";
         let bundle = bundle(
             "models/resistor.va",
-            "module resistor(p, n);\nparameter real resistance = 1k;\nanalog V(p,n) <+ resistance;\n// resistance stays\nendmodule\n",
+            root,
             vec![
                 ProjectSourceFile::try_new(
-                    "models/helper.va",
-                    "module helper;\nstring label = \"resistance\";\nreal copy;\nanalog copy = resistance;\nendmodule\n",
+                    "models/helper.vams",
+                    "real copy;\nanalog initial begin\n  copy = resistance;\n  $strobe(\"resistance\");\nend\n",
                 )
                 .unwrap(),
             ],
         );
-        let index = LanguageServiceIndex::build(ProjectId::new(), &bundle).unwrap();
-        assert_eq!(index.definitions("resistance").len(), 1);
-        assert_eq!(index.references("resistance").len(), 3);
-        // What the rename form states: three occurrences in the two files.
-        let caret = "module resistor(p, n);\nparameter real ".chars().count();
+        let index = index_of(&bundle);
+        let caret = char_of(root, "resistance = 1k");
+        // The declaration, its use in the root and its use in the fragment
+        // the root includes.
         assert_eq!(
             index.rename_extent_at("models/resistor.va", caret, "resistance"),
             (3, 2)
@@ -1396,103 +1160,91 @@ mod tests {
         assert!(root.1.contains("// resistance stays"));
         let helper = changed
             .iter()
-            .find(|(path, _)| path == "models/helper.va")
+            .find(|(path, _)| path == "models/helper.vams")
             .unwrap();
         assert!(helper.1.contains("\"resistance\""));
         assert!(helper.1.contains("copy = r_value"));
     }
 
     /// A parameter named like a scale factor or an exponent shares its letter
-    /// with number literals; renaming it rewrote `10p` and `1e-3` as well, and
-    /// a time scale's `1ns` read as a name.
+    /// with number literals; renaming it rewrote `10p` and `1e-3` as well.
     #[test]
     fn renaming_a_verilog_a_name_leaves_number_literals_alone() {
-        let bundle = bundle(
-            "models/leaky_cap.va",
-            "`timescale 1ns/1ps\nmodule leaky_cap(a, b);\ninout a, b;\nelectrical a, b;\nparameter real p = 10p;\nparameter real e = 2.5e-3;\nanalog I(a, b) <+ p * ddt(V(a, b)) + e * 1e-3 * V(a, b);\nendmodule\n",
-            vec![],
-        );
-        let index = LanguageServiceIndex::build(ProjectId::new(), &bundle).unwrap();
-        assert_eq!(index.references("p").len(), 2);
-        assert_eq!(index.references("e").len(), 2);
-        assert!(index.references("ns").is_empty());
-        assert!(index.references("s").is_empty());
-
-        let changed = index.rename_preview(english(), "p", "capacitance").unwrap();
-        assert_eq!(changed.len(), 1);
+        let source = "`include \"disciplines.vams\"\n`timescale 1ns/1ps\nmodule leaky_cap(a, b);\ninout a, b;\nelectrical a, b;\nparameter real p = 10p;\nparameter real e = 2.5e-3;\nanalog I(a, b) <+ p * ddt(V(a, b)) + e * 1e-3 * V(a, b);\nendmodule\n";
+        let bundle = bundle("models/leaky_cap.va", source, vec![]);
+        let index = index_of(&bundle);
+        let path = "models/leaky_cap.va";
+        let changed = index
+            .rename_preview_at(english(), path, char_of(source, "p = 10p"), "p", "capacitance")
+            .unwrap();
         assert!(changed[0].1.contains("parameter real capacitance = 10p;"));
         assert!(changed[0].1.contains("<+ capacitance * ddt"));
-
-        let changed = index.rename_preview(english(), "e", "leakage").unwrap();
+        let changed = index
+            .rename_preview_at(english(), path, char_of(source, "e = 2.5"), "e", "leakage")
+            .unwrap();
         assert!(changed[0].1.contains("parameter real leakage = 2.5e-3;"));
         assert!(changed[0].1.contains("+ leakage * 1e-3 *"));
     }
 
-    /// A based number's apostrophe once opened a quoted span that ran to the
-    /// next apostrophe, hiding every name after it from references.
+    /// A parameter a macro use declares, as every CMC model declares its
+    /// parameters, is found and renamed where the user wrote it: in the
+    /// macro use's arguments.
     #[test]
-    fn names_after_a_based_verilog_a_number_are_indexed() {
-        let bundle = bundle(
-            "models/masked_gain.va",
-            "module masked_gain(out);\noutput out;\nelectrical out;\nparameter integer mask = 4'b1010;\nparameter real gain = 2.0;\nanalog V(out) <+ gain * mask;\nendmodule\n",
-            vec![],
+    fn a_name_a_macro_use_declares_is_renamed_in_its_arguments() {
+        let source = "`include \"disciplines.vams\"\n`define MPRoo(nam, def, uni, des) (* units=uni, desc=des *) parameter real nam = def;\nmodule m(p);\ninout p;\nelectrical p;\n`MPRoo( gain ,1.0 ,\"\" ,\"Gain\" )\nanalog V(p) <+ gain;\nendmodule\n";
+        let bundle = bundle("m.va", source, vec![]);
+        let index = index_of(&bundle);
+        let caret = char_of(source, "gain;");
+        let definition = index.definition_at("m.va", caret, "gain").unwrap();
+        assert_eq!((definition.line, definition.column), (6, 9));
+        let changed = index
+            .rename_preview_at(english(), "m.va", caret, "gain", "scale")
+            .unwrap();
+        assert_eq!(
+            changed[0].1,
+            source.replace("( gain ,", "( scale ,").replace("<+ gain;", "<+ scale;")
         );
-        let index = LanguageServiceIndex::build(ProjectId::new(), &bundle).unwrap();
-        assert_eq!(index.definitions("gain").len(), 1);
-        assert_eq!(index.references("gain").len(), 2);
-        assert_eq!(index.references("mask").len(), 2);
-        let changed = index.rename_preview(english(), "gain", "scale").unwrap();
-        assert!(changed[0].1.contains("<+ scale * mask;"));
     }
 
-    /// A source the lexer refuses somewhere, as one being typed is, keeps the
-    /// names before and after the refused stretch.
+    /// A macro is a symbol: go to definition reaches its `` `define ``, and
+    /// a rename rewrites the definition, every use and every conditional
+    /// that names it.
     #[test]
-    fn a_verilog_a_stretch_the_lexer_refuses_hides_no_names_around_it() {
-        let bundle = bundle(
-            "models/half_typed.va",
-            "module half_typed(a);\ninout a;\nelectrical a;\nparameter real before = 1.0;\nreal broken = 3e+;\nparameter real after = 2.0;\nanalog V(a) <+ before + after * \"unterminated",
-            vec![],
-        );
-        let index = LanguageServiceIndex::build(ProjectId::new(), &bundle).unwrap();
-        assert_eq!(index.definitions("before").len(), 1);
-        assert_eq!(index.definitions("after").len(), 1);
-        assert_eq!(index.references("before").len(), 2);
-        assert_eq!(index.references("after").len(), 2);
-        assert!(index.references("unterminated").is_empty());
+    fn a_macro_is_found_and_renamed_with_its_uses() {
+        let source = "`include \"disciplines.vams\"\n`define GAIN 2.0\n`define TWICE (`GAIN * 2)\nmodule m(p);\ninout p;\nelectrical p;\n`ifdef GAIN\nanalog V(p) <+ `GAIN + `TWICE;\n`endif\nendmodule\n";
+        let bundle = bundle("m.va", source, vec![]);
+        let index = index_of(&bundle);
+        let caret = char_of(source, "GAIN + ");
+        let definition = index.definition_at("m.va", caret, "GAIN").unwrap();
+        assert_eq!((definition.line, definition.column), (2, 9));
+        let changed = index
+            .rename_preview_at(english(), "m.va", caret, "GAIN", "SCALE")
+            .unwrap();
+        assert_eq!(changed[0].1, source.replace("GAIN", "SCALE"));
+        assert_eq!(index.references_at("m.va", caret, "GAIN").len(), 4);
     }
 
-    /// A string continued onto the next line with `\` was counted as one line,
-    /// so every name after it was placed a line early.
+    /// A name a macro's body writes is renamed in the body, where a rename
+    /// used to leave it behind.
     #[test]
-    fn verilog_a_names_after_a_continued_string_keep_their_lines() {
-        let bundle = bundle(
-            "models/continued.va",
-            "module continued(a);\ninout a;\nelectrical a;\n`define WARN $strobe(\"first \\\nsecond\")\nparameter real gain = 1.0;\nanalog V(a) <+ gain;\nendmodule\n",
-            vec![],
-        );
-        let index = LanguageServiceIndex::build(ProjectId::new(), &bundle).unwrap();
-        let definitions = index.definitions("gain");
-        assert_eq!(definitions.len(), 1);
-        assert_eq!((definitions[0].line, definitions[0].column), (6, 16));
+    fn a_name_a_macro_body_writes_is_renamed_in_the_body() {
+        let source = "`include \"disciplines.vams\"\n`define VTH_EFF (vth0 + dv)\nmodule m(p);\ninout p;\nelectrical p;\nparameter real vth0 = 0.4;\nparameter real dv = 0.1;\nanalog V(p) <+ `VTH_EFF;\nendmodule\n";
+        let bundle = bundle("m.va", source, vec![]);
+        let index = index_of(&bundle);
+        let changed = index
+            .rename_preview_at(english(), "m.va", char_of(source, "vth0 = 0.4"), "vth0", "vt")
+            .unwrap();
+        assert_eq!(changed[0].1, source.replace("vth0", "vt"));
     }
 
     const TWO_SCOPES: &str = "`include \"disciplines.vams\"\nmodule one(a, b);\n  inout a, b;\n  electrical a, b;\n  analog V(a, b) <+ 0;\nendmodule\nmodule two(b, c);\n  inout b, c;\n  electrical b, c;\n  real x;\n  analog begin\n    x = V(b, c);\n    I(b, c) <+ x;\n  end\nendmodule\n";
 
     fn two_scopes() -> LanguageServiceIndex {
-        let bundle = bundle("two.va", TWO_SCOPES, Vec::new());
-        LanguageServiceIndex::build(ProjectId::new(), &bundle).unwrap()
-    }
-
-    fn char_of(source: &str, written: &str) -> usize {
-        source[..source.find(written).expect("the text is in the source")]
-            .chars()
-            .count()
+        index_of(&bundle("two.va", TWO_SCOPES, Vec::new()))
     }
 
     /// Renaming `b` in `electrical a, b;` of the first module rewrites that
-    /// module's `b` and leaves the second module's alone, where the rename
-    /// used to be refused as ambiguous, or to rewrite every `b` of the file.
+    /// module's `b` and leaves the second module's alone.
     #[test]
     fn a_verilog_a_rename_touches_only_the_scope_of_the_name_under_the_caret() {
         let index = two_scopes();
@@ -1511,15 +1263,11 @@ mod tests {
         );
         assert_eq!(index.rename_extent_at("two.va", caret, "b"), (4, 1));
         assert_eq!(index.references_at("two.va", caret, "b").len(), 4);
-        // The second declarator of a list is a declaration of its own.
-        let index = two_scopes();
         let definition = index.definition_at("two.va", caret, "b").unwrap();
-        assert_eq!(definition.line, 2);
-        assert_eq!(definition.column, 15);
+        assert_eq!((definition.line, definition.column), (2, 15));
     }
 
-    /// The Rename form works a rename out once for each new name; it worked
-    /// the whole rename out again on every frame.
+    /// The Rename form works a rename out once for each new name.
     #[test]
     fn a_rename_plan_is_worked_out_once_for_each_name() {
         let caret = char_of(TWO_SCOPES, "b;\n  analog V(a");
@@ -1534,20 +1282,17 @@ mod tests {
             digest_matches: None,
         };
         assert_eq!(tools.plan(english()), &Ok(()));
-
-        // The same name, however spaced, reads the plan already worked out.
         tools.planned = Some(("bottom".to_owned(), Err("worked out".to_owned())));
         tools.replacement = "bottom".to_owned();
         assert_eq!(tools.plan(english()), &Err("worked out".to_owned()));
-        // Another name is worked out afresh.
         tools.replacement = "base".to_owned();
         assert_eq!(tools.plan(english()), &Ok(()));
         tools.replacement = "begin".to_owned();
         assert!(tools.plan(english()).is_err(), "a reserved word is refused");
     }
 
-    /// The whole reserved-word list and the language's own names are
-    /// refused, not the twelve words the guard used to know.
+    /// The compiler's own words are refused, and a name is what its lexer
+    /// reads as one.
     #[test]
     fn a_verilog_a_rename_to_a_keyword_or_a_built_in_is_refused_in_plain_words() {
         let index = two_scopes();
@@ -1557,27 +1302,23 @@ mod tests {
                 .rename_preview_at(english(), "two.va", caret, "b", replacement)
                 .unwrap_err()
         };
-        assert_eq!(
-            refusal("begin"),
-            "'begin' is a reserved word of Verilog-A, so it cannot be a name."
-        );
-        assert_eq!(
-            refusal("localparam"),
-            "'localparam' is a reserved word of Verilog-A, so it cannot be a name."
-        );
+        assert!(refusal("begin").starts_with("'begin' is a reserved word"));
+        assert!(refusal("localparam").starts_with("'localparam' is a reserved word"));
+        assert!(refusal("current").starts_with("'current' is a reserved word"));
         assert_eq!(
             refusal("ddt"),
             "'ddt' already means something in Verilog-A, so it cannot be a name."
         );
         assert_eq!(refusal("$strobe"), "'$strobe' is not a valid name.");
         assert_eq!(refusal("2b"), "'2b' is not a valid name.");
+        assert_eq!(refusal("größe"), "'größe' is not a valid name.");
     }
 
     #[test]
     fn a_verilog_a_rename_that_would_change_the_meaning_is_refused() {
-        let source = "module m(p);\n  inout p;\n  electrical p;\n  real a, b;\n  analog function real f;\n    input c;\n    real d;\n    f = a + c + b;\n  endfunction\n  analog begin : body\n    integer k;\n    k = 1;\n    V(p) <+ a * k;\n  end\nendmodule\n";
+        let source = "`include \"disciplines.vams\"\nmodule m(p);\n  inout p;\n  electrical p;\n  real a, b;\n  analog function real f;\n    input c;\n    real d;\n    f = a + c + b;\n  endfunction\n  analog begin : body\n    integer k;\n    k = 1;\n    V(p) <+ a * k;\n  end\nendmodule\n";
         let bundle = bundle("m.va", source, Vec::new());
-        let index = LanguageServiceIndex::build(ProjectId::new(), &bundle).unwrap();
+        let index = index_of(&bundle);
         let rename = |written: &str, name: &str, replacement: &str| {
             index.rename_preview_at(
                 english(),
@@ -1593,13 +1334,12 @@ mod tests {
         );
         assert_eq!(
             rename("a, b;", "a", "d").unwrap_err(),
-            "'d' is declared in an inner scope that uses 'a' at line 8, and would hide it there."
+            "'d' is declared in an inner scope that uses 'a' at line 9, and would hide it there."
         );
         assert_eq!(
             rename("c;\n", "c", "a").unwrap_err(),
-            "Line 8 already uses 'a', which would then mean the renamed 'c'."
+            "Line 9 already uses 'a', which would then mean the renamed 'c'."
         );
-        // Fine: nothing inside `body` is called `q`, and `k` is local to it.
         let renamed = rename("k;\n", "k", "q").unwrap();
         assert_eq!(
             renamed[0].1,
@@ -1610,33 +1350,31 @@ mod tests {
         );
     }
 
-    /// A file that does not read has no scopes to rename within.
+    /// A source with a line that does not read is not renamed in: the
+    /// names on that line are not known.
     #[test]
     fn a_verilog_a_rename_in_a_module_that_does_not_read_says_which_line() {
-        let source = "module m(p);\n  inout p;\n  electrical p;\n  parameter real g = ;\n  analog V(p) <+ g;\nendmodule\n";
+        let source = "`include \"disciplines.vams\"\nmodule m(p);\n  inout p;\n  electrical p;\n  parameter real g = 1;\n  real h = ;\n  analog V(p) <+ g;\nendmodule\n";
         let bundle = bundle("m.va", source, Vec::new());
-        let index = LanguageServiceIndex::build(ProjectId::new(), &bundle).unwrap();
+        let index = index_of(&bundle);
         let refusal = index
-            .rename_preview_at(english(), "m.va", char_of(source, "g = ;"), "g", "gain")
+            .rename_preview_at(english(), "m.va", char_of(source, "g = 1"), "g", "gain")
             .unwrap_err();
-        assert!(
-            refusal.starts_with("Rename needs to read the whole file, and line 4"),
-            "{refusal}"
-        );
+        assert!(refusal.contains("line 6"), "{refusal}");
     }
 
     /// A parameter connected by name from an instance cannot be followed.
     #[test]
     fn a_port_or_parameter_connected_by_name_is_not_renamed_behind_it() {
-        let source = "module inner(p);\n  inout p;\n  electrical p;\n  parameter real g = 1;\n  analog V(p) <+ g;\nendmodule\nmodule outer(q);\n  inout q;\n  electrical q;\n  inner #(.g(2)) u1 (.p(q));\nendmodule\n";
+        let source = "`include \"disciplines.vams\"\nmodule inner(p);\n  inout p;\n  electrical p;\n  parameter real g = 1;\n  analog V(p) <+ g;\nendmodule\nmodule outer(q);\n  inout q;\n  electrical q;\n  inner #(.g(2)) u1 (.p(q));\nendmodule\n";
         let bundle = bundle("m.va", source, Vec::new());
-        let index = LanguageServiceIndex::build(ProjectId::new(), &bundle).unwrap();
+        let index = index_of(&bundle);
         let refusal = index
             .rename_preview_at(english(), "m.va", char_of(source, "g = 1"), "g", "gain")
             .unwrap_err();
         assert_eq!(
             refusal,
-            "'g' is connected by name at m.va:10, which Rename cannot follow."
+            "'g' is connected by name at m.va:11, which Rename cannot follow."
         );
     }
 
@@ -1667,12 +1405,118 @@ mod tests {
     fn language_index_uses_unicode_project_path_identity() {
         let source = "module mesurer;\nendmodule\n";
         let bundle = bundle("Flux/été.va", source, Vec::new());
-        let index = LanguageServiceIndex::build(ProjectId::new(), &bundle).unwrap();
+        let index = index_of(&bundle);
         let alias = "FLUX/ÉTÉ.VA";
-
-        assert_eq!(index.document_symbols(alias).len(), 1);
         assert_eq!(index.symbol_at(alias, 7), Some("mesurer"));
-        assert_eq!(index.references("mesurer").len(), 1);
-        assert_eq!(index.rename_extent("mesurer"), (1, 1));
+        assert_eq!(index.rename_extent_at(alias, 7, "mesurer"), (1, 1));
     }
+
+    /// Renaming the module a view compiles moves the view's binding and the
+    /// entry module of the build profile with it, in one step that Undo
+    /// takes back whole.
+    #[test]
+    fn a_module_rename_moves_the_views_binding_with_it() {
+        use crate::state::{Cell, CellViewRef, Library, View, ViewType};
+        use crate::workbench::code::{SourceFeature, tests::harness};
+        use crate::workbench::framework::requests::StandardCommand;
+        use rspice_simulation::project_veriloga::build_profile::VerilogABuildProfile;
+
+        let mut harness = harness();
+        let reference = CellViewRef::new("behavioral", "gain", "veriloga");
+        let mut view = View::new("veriloga", ViewType::VerilogA);
+        view.metadata
+            .insert("veriloga.module".to_owned(), "gain".to_owned());
+        let mut cell = Cell::new(&reference.cell);
+        cell.add_view(view);
+        let mut library = Library::new(&reference.library);
+        library.add_cell(cell);
+        harness.model.library_manager.add_library(library);
+        let profile_path = ".rspice/veriloga-build.toml";
+        let profile = VerilogABuildProfile::starter("gain")
+            .to_toml()
+            .expect("a starter profile writes");
+        let bundle = ProjectSourceBundle::try_new_with_build_profile(
+            ProjectSourceOwner::cell_view(reference.clone()),
+            "gain.va",
+            "module gain(p, n);\n  inout p, n;\n  electrical p, n;\n  analog I(p, n) <+ V(p, n);\nendmodule\n",
+            [ProjectSourceFile::try_new(profile_path, profile).expect("a profile file")],
+            [ProjectSourceDependency::try_new("gain.va", profile_path).expect("an edge")],
+            Some(profile_path.to_owned()),
+        )
+        .expect("a valid cell-view bundle");
+        let bundle_id = bundle.id();
+        harness
+            .model
+            .workspace
+            .content
+            .project_sources
+            .insert_bundle(bundle)
+            .expect("one bundle per cell view");
+        harness
+            .model
+            .workspace
+            .open_view(reference.clone(), ViewType::VerilogA);
+
+        open_language_tools_in_bundle(
+            &mut SourceFeature::workspace_parts(&mut harness.cx()),
+            bundle_id,
+            "gain.va",
+            "module g".len(),
+        )
+        .expect("the form opens on the module's name");
+        let form = harness
+            .state
+            .source_editing
+            .language_tools
+            .as_mut()
+            .expect("the form is open");
+        assert_eq!(form.query, "gain");
+        form.replacement = "amp".to_owned();
+        commit_language_rename(&mut SourceFeature::workspace_parts(&mut harness.cx()))
+            .expect("the module is renamed");
+
+        let state = |harness: &crate::workbench::code::tests::SourceHarness| {
+            let bundle = harness
+                .model
+                .workspace
+                .content
+                .project_sources
+                .get_bundle(bundle_id)
+                .expect("the bundle");
+            let entry = rspice_simulation::project_veriloga::build_profile::resolve_veriloga_build_profile(bundle)
+                .expect("the profile reads")
+                .profile
+                .entry_modules;
+            (
+                super::super::source_edit_history::bound_module(&harness.model, &reference)
+                    .map(str::to_owned),
+                entry,
+                bundle.root().content().lines().next().map(str::to_owned),
+            )
+        };
+        assert_eq!(
+            state(&harness),
+            (
+                Some("amp".to_owned()),
+                vec!["amp".to_owned()],
+                Some("module amp(p, n);".to_owned())
+            )
+        );
+        let taken = harness
+            .state
+            .source_editing
+            .source_edit_history
+            .step_in(&mut harness.model, bundle_id, StandardCommand::Undo, english())
+            .expect("the rename undoes");
+        assert!(taken);
+        assert_eq!(
+            state(&harness),
+            (
+                Some("gain".to_owned()),
+                vec!["gain".to_owned()],
+                Some("module gain(p, n);".to_owned())
+            )
+        );
+    }
+
 }

@@ -1,6 +1,6 @@
 //! What the navigator reads from a Verilog-A file: its outline, as the
-//! compiler's parser sees it, and its includes, resolved where the
-//! compile resolves them.
+//! compile's preprocessor and parser read it, and its includes, resolved
+//! where the compile resolves them.
 //!
 //! The include cases are checked against a real compile of the same
 //! closure, so the panel and the compiler cannot drift apart unnoticed.
@@ -29,7 +29,8 @@ fn bundle(root_path: &str, root: &str, files: &[(&str, &str)]) -> ProjectSourceB
 }
 
 fn navigation(bundle: &ProjectSourceBundle, path: &str) -> SourceNavigation {
-    document_navigation(ProjectId::new(), bundle, &mut None, path)
+    let reading = Arc::new(VerilogAReading::read_now(bundle).expect("the source reads"));
+    document_navigation(Some(&reading), bundle, &mut None, path)
 }
 
 fn row<'a>(outline: &'a [SourceOutlineRow], name: &str) -> &'a SourceOutlineRow {
@@ -101,10 +102,10 @@ fn a_variable_port_states_its_type() {
     assert_eq!(row(&outline, "r").detail, "output reg [3:0]");
 }
 
-/// The outline is read on the editor's thread, from the source as written: a
-/// generate block's declarations are rows once, by the names written, and a
-/// constant function that never returns (here the loop's bound) is never run,
-/// so it cannot hold the editor.
+/// The outline is read without elaborating: a generate block's
+/// declarations are rows once, by the names written, and a constant
+/// function that never returns (here the loop's bound) is never run, so it
+/// cannot hold a reading up.
 #[test]
 fn a_generate_block_is_outlined_as_written_and_no_constant_function_runs() {
     let source = "module tap(p);\n  inout p;\n  electrical p;\n  function integer spin(input integer n);\n    begin spin = n; while (spin > 0) spin = spin + 0; end\n  endfunction\n  localparam integer N = spin(1);\n  genvar i;\n  generate for (i = 0; i < N; i = i + 1) begin : g\n    electrical node;\n  end endgenerate\nendmodule\n";
@@ -121,9 +122,10 @@ fn a_generate_block_is_outlined_as_written_and_no_constant_function_runs() {
     );
 }
 
-/// The parser reads the file unexpanded, so a macro is quoted as written and
-/// a directive inside the module, or a definition continued over lines,
-/// moves no row off its line.
+/// The outline quotes a macro as written, not what it expands to; a
+/// directive inside the module, or a definition continued over lines, moves
+/// no row off its line; and of two branches of a conditional, the one the
+/// compile takes is outlined.
 #[test]
 fn macros_and_directives_keep_the_parsed_outline() {
     let source = "`define G_DEFAULT \\\n  1m\nmodule gain(p, n);\n  inout p, n;\n`ifdef WIDE\n  electrical p, n;\n`else\n  electrical p, n;\n`endif\n  parameter real g = `G_DEFAULT * `M_PI from (0:inf);\n  analog I(p, n) <+ `MAX(g, 0) * V(p, n);\nendmodule\n";
@@ -161,10 +163,10 @@ fn a_line_being_written_leaves_the_outline_whole() {
     assert!(rows(whole).iter().any(|(_, name, _)| name == "n"));
 }
 
-/// A file broken in two places still lists every name it declares, and lists
-/// a port once rather than again as the net its discipline declaration names.
+/// A file broken in two places keeps the outline of everything else it
+/// declares, details and all.
 #[test]
-fn an_unparsed_file_keeps_its_names() {
+fn a_file_broken_in_two_places_keeps_the_rest_of_its_outline() {
     let source = "module gain(p, n);\n  inout p, n;\n  electrical m, k,;\n  \
                   parameter real g = 1;\n  analog I(p, n) <+ g * V(p, n)\nendmodule\n";
     let bundle = bundle("gain.va", source, &[]);
@@ -177,13 +179,28 @@ fn an_unparsed_file_keeps_its_names() {
             .collect::<Vec<_>>(),
         [
             (SourceOutlineGroup::Module, "gain", "", 1),
-            (SourceOutlineGroup::Ports, "p", "", 2),
-            (SourceOutlineGroup::Ports, "n", "", 2),
-            (SourceOutlineGroup::Parameters, "g", "", 4),
-            (SourceOutlineGroup::Nets, "m", "", 3),
-            (SourceOutlineGroup::Nets, "k", "", 3),
+            (SourceOutlineGroup::Ports, "p", "inout", 2),
+            (SourceOutlineGroup::Ports, "n", "inout", 2),
+            (SourceOutlineGroup::Parameters, "g", "real = 1", 4),
         ]
     );
+}
+
+/// A fragment an include reads into a module is outlined as part of it:
+/// the module's file lists every row, each pointing into the file that
+/// writes it, and the fragment lists its own.
+#[test]
+fn a_module_split_over_included_fragments_is_outlined_whole() {
+    let root = "`include \"disciplines.vams\"\nmodule split(p);\n`include \"split_body.inc\"\nendmodule\n";
+    let body = "inout p;\nelectrical p;\nparameter real g = 1;\nanalog V(p) <+ g;\n";
+    let bundle = bundle("split.va", root, &[("split_body.inc", body)]);
+    let outline = navigation(&bundle, "split.va").outline;
+    let g = row(&outline, "g");
+    assert_eq!((g.path.as_str(), g.line), ("split_body.inc", 3));
+    assert_eq!(row(&outline, "split").path, "split.va");
+    let fragment = navigation(&bundle, "split_body.inc").outline;
+    assert!(fragment.iter().any(|row| row.name == "g"));
+    assert!(!fragment.iter().any(|row| row.name == "split"));
 }
 
 const INCLUDING: &str = "`include \"disciplines.vams\"\n\

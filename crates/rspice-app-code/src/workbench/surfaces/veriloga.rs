@@ -169,16 +169,26 @@ pub fn show(ui: &mut Ui, cx: &mut Cx<'_, SourceFeature>) {
             &active_path,
         );
         let editor_language = editor_language(&selected, &active_path, header.is_some());
-        let (shown_path, mut source) = match header {
-            Some((identity, text)) => (identity.to_owned(), text.to_owned()),
+        let (shown_path, text) = match header {
+            Some((identity, text)) => (identity.to_owned(), text),
             None => (
                 active_path.clone(),
                 selected
                     .bundle()
                     .file_content(&active_path)
-                    .unwrap_or_else(|| selected.document().content())
-                    .to_owned(),
+                    .unwrap_or_else(|| selected.document().content()),
             ),
+        };
+        // The text shown is copied once for each revision of the file, not
+        // once a frame.
+        let shown = (
+            selected.bundle().id(),
+            selected.bundle().revision().get(),
+            shown_path.clone(),
+        );
+        let mut source = match cx.state.source_editing.veriloga.shown_text.take() {
+            Some((kept, text)) if kept == shown => text,
+            _ => text.to_owned(),
         };
         let diagnostics = current_diagnostics(cx, &selected);
         // The inspector dock states the module's facts, so the editor takes
@@ -190,6 +200,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx<'_, SourceFeature>) {
                 .max_rect(available)
                 .layout(Layout::top_down(Align::Min)),
         );
+        let mut refused = false;
         pressed = source_editor(
             &mut editor_ui,
             cx,
@@ -199,7 +210,20 @@ pub fn show(ui: &mut Ui, cx: &mut Cx<'_, SourceFeature>) {
             diagnostics.as_deref(),
             editor_language,
             header.is_none(),
+            &mut refused,
         );
+        // An edit the file took is the file's next revision; one it refused
+        // is no text of the file's.
+        let revision = cx
+            .model
+            .workspace
+            .content
+            .project_sources
+            .get_bundle(shown.0)
+            .map(|bundle| bundle.revision().get());
+        if !refused && let Some(revision) = revision {
+            cx.state.source_editing.veriloga.shown_text = Some(((shown.0, revision, shown.2), source));
+        }
         ui.allocate_rect(available, Sense::hover());
     });
     match pressed {
@@ -421,6 +445,8 @@ fn source_editor(
     // False for a built-in header: it is read here, and nothing that writes
     // a file, searches the bundle, or records a place in it applies.
     editable: bool,
+    // Set when the file refused an edit made in the editor.
+    refused: &mut bool,
 ) -> Option<InterfaceAction> {
     let t = Tokens::get(ui.ctx());
     let editor_id = egui::Id::new((
@@ -428,6 +454,18 @@ fn source_editor(
         selected.bundle().id(),
         active_path,
     ));
+    // What the editor's reading says of the file shown, for the assist and
+    // the highlighter; a built-in header has none.
+    let reading = editable
+        .then(|| {
+            crate::workbench::documents::source_editing::file_reading_for(
+                &mut cx.state.source_editing.veriloga,
+                selected.bundle(),
+                active_path,
+                source,
+            )
+        })
+        .flatten();
     let (toolbar, _) = ui.allocate_exact_size(
         Vec2::new(ui.available_width(), EDITOR_TOOLBAR_HEIGHT),
         Sense::hover(),
@@ -586,6 +624,7 @@ fn source_editor(
                 editable,
                 messages,
                 &include_files,
+                reading.as_deref(),
             );
             if editable && interaction.changed {
                 match crate::workbench::documents::source_editing::replace_selected_veriloga_file(
@@ -597,6 +636,7 @@ fn source_editor(
                     Ok(true) => {}
                     Ok(false) => {}
                     Err(error) => {
+                        *refused = true;
                         let title = cx.wb.messages().text(MessageId::VerilogAEditNotKeptTitle);
                         cx.model.report_failure(
                             title,
@@ -647,8 +687,8 @@ fn source_editor(
         );
     }
     if let Some(step) = interaction.unanswered_history {
-        match cx.state.source_editing.source_edit_history.step(
-            &mut cx.model.workspace.content,
+        match cx.state.source_editing.source_edit_history.step_in(
+            cx.model,
             bundle_id,
             step,
             cx.wb.messages(),

@@ -1053,6 +1053,49 @@ impl UnitMap<'_> {
         }
     }
 
+    /// Where in its document's comment-free text the text at `at` of the
+    /// unit was written: for a macro use's expansion, the use, from its
+    /// start or, with `past`, from its end.
+    fn stripped_at(&self, at: usize, past: bool) -> Option<(usize, usize)> {
+        let piece = &self.pieces[self.piece_at(at)?];
+        let document = &self.recorder.documents[piece.document];
+        let line = &document.lines[piece.line];
+        let logical = match &piece.kind {
+            PieceKind::Verbatim(logical) => {
+                let at = logical + (at - piece.start);
+                // A stand-in for an undefined macro's use is the use.
+                match line.stand_ins.iter().find(|stand_in| stand_in.contains(&at)) {
+                    Some(stand_in) if past => stand_in.end,
+                    Some(stand_in) => stand_in.start,
+                    None => at + usize::from(past),
+                }
+            }
+            PieceKind::Invocation(range, _) if past => range.end,
+            PieceKind::Invocation(range, _) => range.start,
+            PieceKind::Line => return None,
+        };
+        Some((
+            piece.document,
+            document.logical_offset(line.line, &line.logical, logical),
+        ))
+    }
+
+    /// The text from `start` to `end` of the unit as the source writes it,
+    /// without its comments: a macro use as written rather than what it
+    /// expands to. `None` when the two ends are not written in one document
+    /// in order.
+    fn written(&self, start: usize, end: usize) -> Option<&str> {
+        if end <= start {
+            return None;
+        }
+        let (first, from) = self.stripped_at(start, false)?;
+        let (last, to) = self.stripped_at(end - 1, true)?;
+        let stripped = &self.recorder.documents[first].stripped;
+        (first == last && from <= to)
+            .then(|| stripped.get(from..to))
+            .flatten()
+    }
+
     /// Where the text at `at` of the unit came from, as a point: a macro
     /// use's expansion is placed at the use.
     fn point(&self, at: usize) -> Option<(Place, u32)> {
@@ -1501,9 +1544,13 @@ impl Reader<'_> {
         }
     }
 
+    /// The text of `span` as the source writes it, macro uses unexpanded,
+    /// or as the parser read it where it spans documents.
     fn slice(&self, span: Span) -> &str {
-        self.text
-            .get(span.start as usize..span.end as usize)
+        let (start, end) = (span.start as usize, span.end as usize);
+        self.map
+            .written(start, end)
+            .or_else(|| self.text.get(start..end))
             .unwrap_or_default()
             .trim()
     }

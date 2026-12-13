@@ -1311,7 +1311,7 @@ fn normalize_selections(selections: Vec<TextSelection>, maximum: usize) -> Vec<T
         .collect()
 }
 
-fn trailing_line_break_chars(slice: ropey::RopeSlice<'_>) -> usize {
+pub(crate) fn trailing_line_break_chars(slice: ropey::RopeSlice<'_>) -> usize {
     let length = slice.len_chars();
     match length.checked_sub(1).map(|index| slice.char(index)) {
         Some('\n') => {

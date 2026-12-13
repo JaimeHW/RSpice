@@ -537,14 +537,26 @@ impl VerilogAHighlighter {
         document: &TextDocumentModel,
         logical_line: usize,
     ) -> (Arc<[SyntaxSpan]>, String) {
-        let key = (document.revision(), document.len_chars());
+        self.line_of(document.rope(), document.revision(), logical_line)
+    }
+
+    /// The spans of `logical_line` of the text `rope` at `revision`, and
+    /// the line's text: the same reading as [`Self::line`] for a copy of an
+    /// editor's text that keeps its revision.
+    pub fn line_of(
+        &mut self,
+        rope: &Rope,
+        revision: u64,
+        logical_line: usize,
+    ) -> (Arc<[SyntaxSpan]>, String) {
+        let key = (revision, rope.len_chars());
         if self.text.as_ref().map(|(_, read)| *read) != Some(key) {
-            self.realign(document.rope());
-            self.text = Some((document.rope().clone(), key));
-            self.lines.truncate(document.line_count().max(1));
+            self.realign(rope);
+            self.text = Some((rope.clone(), key));
+            self.lines.truncate(rope.len_lines().max(1));
         }
-        let entry = self.entry_state(document, logical_line);
-        let text = line_text(document, logical_line);
+        let entry = self.entry_state(rope, logical_line);
+        let text = line_text(rope, logical_line);
         (self.read(&text, entry).0, text)
     }
 
@@ -608,14 +620,14 @@ impl VerilogAHighlighter {
 
     /// The state `logical_line` starts in, read forward from the last line
     /// this revision has already checked.
-    fn entry_state(&mut self, document: &TextDocumentModel, logical_line: usize) -> LineState {
+    fn entry_state(&mut self, rope: &Rope, logical_line: usize) -> LineState {
         if self.lines.is_empty() {
             self.lines.push(LineRecord {
                 entry: LineState::default(),
                 read: None,
             });
         }
-        let target = logical_line.min(document.line_count().saturating_sub(1));
+        let target = logical_line.min(rope.len_lines().saturating_sub(1));
         while self.verified < target {
             let line = self.verified;
             if let Some((first_unchanged, checked)) = self.resume
@@ -632,7 +644,7 @@ impl VerilogAHighlighter {
                     continue;
                 }
             }
-            let text = line_text(document, line);
+            let text = line_text(rope, line);
             let reading = (text_hash(&text), self.lines[line].entry);
             if self.lines[line].read != Some(reading) || self.lines.len() <= line + 1 {
                 let exit = self.read(&text, reading.1).1;
@@ -756,11 +768,14 @@ fn common_run<'a>(
     }
 }
 
-fn line_text(document: &TextDocumentModel, line: usize) -> String {
-    document
-        .line_content_char_range(line)
-        .map(|range| document.text_range(range))
-        .unwrap_or_default()
+/// The text of `line` of `rope`, without its line break.
+fn line_text(rope: &Rope, line: usize) -> String {
+    if line >= rope.len_lines() {
+        return String::new();
+    }
+    let slice = rope.line(line);
+    let breaks = crate::workbench::text_editor::text_document_model::trailing_line_break_chars(slice);
+    slice.slice(..slice.len_chars() - breaks).to_string()
 }
 
 fn text_hash(text: &str) -> u64 {

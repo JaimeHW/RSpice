@@ -63,6 +63,9 @@ pub(crate) struct RecordedLine {
     pub expanded_len: usize,
     /// `None` when the expansion could not be traced back to its pieces.
     pub pieces: Option<Vec<LinePiece>>,
+    /// The uses of undefined macros in `logical`, each made a stand-in that
+    /// keeps the code around it readable.
+    pub stand_ins: Vec<std::ops::Range<usize>>,
 }
 
 /// A macro written with its backtick, or named by a directive.

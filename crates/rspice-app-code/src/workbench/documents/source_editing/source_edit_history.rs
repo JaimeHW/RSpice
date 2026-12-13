@@ -4,8 +4,13 @@
 //! under the editor, in as many files as they reach, so the editor's own
 //! history cannot answer for them. Each is one step here. An Undo or Redo the
 //! editor has no step for takes the newest step of the bundle it shows.
+//!
+//! A rename of the module a view compiles moves the view's binding to the
+//! new name in the same step, so the view never names a module its source
+//! no longer declares, and Undo puts both back.
 
-use crate::state::ProjectSourceId;
+use crate::state::{CellViewRef, ProjectSourceId};
+use crate::workbench::app_state::Model;
 use crate::workbench::framework::requests::StandardCommand;
 use crate::workbench::{MessageCatalog, MessageId};
 use rspice_project::ProjectWorkspace;
@@ -24,7 +29,20 @@ struct FileEdit {
 struct SourceEditStep {
     bundle_id: ProjectSourceId,
     files: Vec<FileEdit>,
+    binding: Option<ModuleBindingEdit>,
 }
+
+/// The module a view compiles, on each side of a step: the view's
+/// `veriloga.module`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ModuleBindingEdit {
+    pub view: CellViewRef,
+    pub before: Option<String>,
+    pub after: String,
+}
+
+/// The view metadata key naming the module a Verilog-A view compiles.
+const MODULE_KEY: &str = "veriloga.module";
 
 #[derive(Debug, Clone, Default)]
 pub struct SourceEditHistory {
@@ -62,12 +80,68 @@ impl SourceEditHistory {
             .map_err(|error| error.to_string())?;
         if changed > 0 {
             self.redo.retain(|step| step.bundle_id != bundle_id);
-            self.undo.push(SourceEditStep { bundle_id, files });
+            self.undo.push(SourceEditStep {
+                bundle_id,
+                files,
+                binding: None,
+            });
             if self.undo.len() > RETAINED_STEPS {
                 self.undo.remove(0);
             }
         }
         Ok(changed)
+    }
+
+    /// [`Self::replace`] with `binding` moved as part of the same step, when
+    /// the replacement changed anything.
+    pub(super) fn replace_and_bind(
+        &mut self,
+        model: &mut Model,
+        bundle_id: ProjectSourceId,
+        replacements: Vec<(String, String)>,
+        binding: Option<ModuleBindingEdit>,
+        messages: MessageCatalog,
+    ) -> Result<usize, String> {
+        let changed = self.replace(&mut model.workspace.content, bundle_id, replacements, messages)?;
+        if changed > 0
+            && let Some(binding) = binding
+        {
+            bind_module(model, &binding.view, Some(&binding.after));
+            if let Some(step) = self.undo.last_mut() {
+                step.binding = Some(binding);
+            }
+        }
+        Ok(changed)
+    }
+
+    /// [`Self::step`] over the model: a step that moved a view's binding
+    /// moves it back, or again, when the view still binds what the step
+    /// left it binding.
+    pub(crate) fn step_in(
+        &mut self,
+        model: &mut Model,
+        bundle_id: ProjectSourceId,
+        command: StandardCommand,
+        messages: MessageCatalog,
+    ) -> Result<bool, String> {
+        let undoing = command == StandardCommand::Undo;
+        let from = if undoing { &self.undo } else { &self.redo };
+        let binding = from
+            .iter()
+            .rfind(|step| step.bundle_id == bundle_id)
+            .and_then(|step| step.binding.clone());
+        let taken = self.step(&mut model.workspace.content, bundle_id, command, messages)?;
+        if taken && let Some(binding) = binding {
+            let (left, wanted) = if undoing {
+                (Some(binding.after.as_str()), binding.before.as_deref())
+            } else {
+                (binding.before.as_deref(), Some(binding.after.as_str()))
+            };
+            if bound_module(model, &binding.view) == left {
+                bind_module(model, &binding.view, wanted);
+            }
+        }
+        Ok(taken)
     }
 
     /// Whether `bundle_id` has a step to undo, for `Undo`, or to redo.
@@ -128,6 +202,46 @@ impl SourceEditHistory {
         let step = from.remove(index);
         to.push(step);
         Ok(true)
+    }
+}
+
+/// The module `view` names in its own metadata.
+pub(crate) fn bound_module<'a>(model: &'a Model, view: &CellViewRef) -> Option<&'a str> {
+    model
+        .library_manager
+        .get_library(&view.library)?
+        .get_cell(&view.cell)?
+        .get_view(&view.view)?
+        .metadata
+        .get(MODULE_KEY)
+        .map(String::as_str)
+}
+
+/// Bind `view` to `module`, or to none.
+fn bind_module(model: &mut Model, view: &CellViewRef, module: Option<&str>) {
+    let Some(mut metadata) = model
+        .library_manager
+        .get_library(&view.library)
+        .and_then(|library| library.get_cell(&view.cell))
+        .and_then(|cell| cell.get_view(&view.view))
+        .map(|found| found.metadata.clone())
+    else {
+        return;
+    };
+    match module {
+        Some(module) => metadata.insert(MODULE_KEY.to_owned(), module.to_owned()),
+        None => metadata.remove(MODULE_KEY),
+    };
+    {
+        let Some(mut library) = model.library_manager.edit_library(&view.library) else {
+            return;
+        };
+        library.replace_view_metadata(&view.cell, &view.view, metadata);
+        library.mark_view_modified(&view.cell, &view.view);
+    }
+    model.workspace.content.project_metadata_dirty = true;
+    if view.library == crate::state::workspace::VERILOGA_LIBRARY_NAME {
+        super::persist_global_veriloga_library(model);
     }
 }
 

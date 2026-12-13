@@ -156,7 +156,11 @@ fn rename_symbol_renames_the_name_under_the_caret_in_that_views_bundle() {
     assert_eq!(form.index.bundle_id, bundle_id);
     assert_eq!(form.query, "g");
     assert_eq!(form.replacement, "g", "the field opens on the current name");
-    assert_eq!(form.index.rename_extent("g"), (2, 1));
+    assert_eq!(
+        form.index
+            .rename_extent_at(&form.active_path, form.caret, &form.query),
+        (2, 1)
+    );
 
     let ctx = themed_context();
     frame(&ctx, &mut app, DESKTOP);

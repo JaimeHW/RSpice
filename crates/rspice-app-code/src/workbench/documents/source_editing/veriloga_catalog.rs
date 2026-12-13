@@ -268,7 +268,10 @@ fn header_declarations(source: &str) -> Vec<CatalogEntry> {
             });
         }
     }
-    let readable = super::source_navigation::without_preprocessor_syntax(source);
+    let Ok(readable) = rspice_veriloga::preprocessor::Preprocessor::new().preprocess_source(source)
+    else {
+        return entries;
+    };
     let source_id = rspice_veriloga::SourceMap::new().add_source("header", String::new());
     let Ok(tokens) = rspice_veriloga::Lexer::new(&readable, source_id).collect_tokens() else {
         return entries;

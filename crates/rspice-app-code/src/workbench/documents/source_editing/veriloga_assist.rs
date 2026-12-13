@@ -1,23 +1,37 @@
 //! What the Verilog-A editor offers and explains at the caret: the completion
 //! list, what a name is, and the signature of the call being written.
 //!
-//! Everything here reads source text and the file's symbols and answers in
-//! plain values; the editor draws the answers. The language comes from
-//! [`VerilogACatalog`], the file's own names from [`VerilogASymbols`]. A word
-//! in a comment or a string is not code and gets no answer, except the file
-//! name of an `` `include ``, which is completed like any other name.
+//! Everything here reads source text, the classified lines the editor's
+//! highlighter keeps ([`SourceLines`]) and the editor's reading of the
+//! source ([`FileReading`]), and answers in plain values; the editor draws
+//! the answers. The language comes from [`VerilogACatalog`], the source's
+//! own names and macros from the reading, which the check that follows the
+//! writer's pauses makes off the editor's thread: nothing here reads the
+//! source whole. A word in a comment or a string is not code and gets no
+//! answer, except the file name of an `` `include ``, which is completed
+//! like any other name.
 
 use std::ops::Range;
+use std::sync::Arc;
 
-use crate::workbench::text_editor::text_editor_commands::veriloga_syntax::{
-    LineState, SyntaxClass, SyntaxSpan, tokenize_line,
-};
+use rspice_veriloga::source_reading::{MacroDefinition, SymbolKind};
+
+use crate::workbench::text_editor::text_editor_commands::veriloga_syntax::{SyntaxClass, SyntaxSpan};
 
 use super::veriloga_catalog::{CatalogKind, VerilogACatalog};
-use super::veriloga_symbols::{VerilogASymbolKind, VerilogASymbols};
+use super::veriloga_reading::FileReading;
 
-/// How far back a call is looked for: no call in real source runs longer.
-const CALL_LOOK_BACK_LINES: usize = 64;
+/// The source's lines as the highlighter reads them: each line's classified
+/// spans, read in the state the lines above it leave, and where each line
+/// starts. Every answer reads only the lines it needs.
+pub(crate) trait SourceLines {
+    /// The zero-based line holding byte `offset`.
+    fn line_of(&self, offset: usize) -> usize;
+    /// The byte zero-based `line` starts at.
+    fn line_start(&self, line: usize) -> usize;
+    /// The spans of zero-based `line` and the line's text.
+    fn spans(&mut self, line: usize) -> (Arc<[SyntaxSpan]>, String);
+}
 
 /// What the caret is in the middle of writing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -107,23 +121,11 @@ impl SignatureHelp {
 }
 
 /// The classified spans of the line holding byte `offset`, that line's start
-/// byte, and its text, read from the top of the file so a block comment or a
-/// string opened above is known.
-fn line_spans(source: &str, offset: usize) -> (Vec<SyntaxSpan>, usize, &str) {
-    let mut state = LineState::default();
-    let mut start = 0;
-    loop {
-        let end = source[start..]
-            .find('\n')
-            .map_or(source.len(), |index| start + index);
-        let text = source[start..end].trim_end_matches('\r');
-        let (spans, exit) = tokenize_line(text, state);
-        if offset <= end || end == source.len() {
-            return (spans, start, text);
-        }
-        state = exit;
-        start = end + 1;
-    }
+/// byte, and its text.
+fn line_spans(lines: &mut dyn SourceLines, offset: usize) -> (Arc<[SyntaxSpan]>, usize, String) {
+    let line = lines.line_of(offset);
+    let (spans, text) = lines.spans(line);
+    (spans, lines.line_start(line), text)
 }
 
 /// The class of the span that holds the text just before `column` (a byte of
@@ -151,8 +153,13 @@ fn word_start(source: &str, end: usize) -> usize {
 /// What the caret at byte `caret` is in the middle of writing, or `None`
 /// where nothing completes: a comment, a string, an attribute, a number, or
 /// after a `.`.
-pub(crate) fn completion_query(source: &str, caret: usize) -> Option<CompletionQuery> {
-    let (spans, line_start, line) = line_spans(source, caret);
+pub(crate) fn completion_query(
+    source: &str,
+    caret: usize,
+    lines: &mut dyn SourceLines,
+) -> Option<CompletionQuery> {
+    let (spans, line_start, line) = line_spans(lines, caret);
+    let line = line.as_str();
     let column = caret.checked_sub(line_start)?.min(line.len());
     let holder = class_before(&spans, column);
     match holder.map(|span| span.class) {
@@ -220,14 +227,14 @@ fn argument_list(signature: &str, name: &str) -> String {
 /// The completions of `query`, the file's own names first where a plain name
 /// is being written.
 ///
-/// `symbols` are the file's declarations, when they could be read;
+/// `reading` is the editor's reading of the source, once there is one;
 /// `include_files` the project files an `` `include `` may name. An exact
 /// match is left out unless the list was `asked_for`, so that a finished word
 /// does not keep a list open by itself.
 pub(crate) fn candidates(
     query: &CompletionQuery,
     source: &str,
-    symbols: Option<&VerilogASymbols>,
+    reading: Option<&FileReading>,
     include_files: &[String],
     asked_for: bool,
 ) -> Vec<Candidate> {
@@ -276,14 +283,18 @@ pub(crate) fn candidates(
             );
         }
         QueryKind::Directive => {
-            for (name, value) in defined_macros(source) {
-                if keep(&name) {
+            for (definition, here) in reading.map(source_macros).unwrap_or_default() {
+                if keep(&definition.name) {
                     out.push(Candidate {
                         kind: CatalogKind::Macro.label(),
-                        label: format!("`{name}"),
-                        detail: value.clone(),
-                        description: "Defined in this file.".to_owned(),
-                        insert: format!("`{name}"),
+                        label: format!("`{}", definition.name),
+                        detail: macro_written(definition),
+                        description: if here {
+                            "Defined in this file.".to_owned()
+                        } else {
+                            format!("Defined in {}.", definition_path(reading, definition))
+                        },
+                        insert: format!("`{}", definition.name),
                     });
                 }
             }
@@ -336,20 +347,17 @@ pub(crate) fn candidates(
             }
         }
         QueryKind::Name => {
-            if let Some(symbols) = symbols {
-                let mut visible = symbols.visible_at(caret);
+            if let Some(reading) = reading {
+                let mut visible = reading.visible_at(caret);
                 // Stable: within each group the innermost scope stays first.
                 visible.sort_by_key(|declaration| {
-                    matches!(
-                        declaration.kind,
-                        VerilogASymbolKind::Module | VerilogASymbolKind::Block
-                    )
+                    matches!(declaration.kind, SymbolKind::Module | SymbolKind::Block)
                 });
                 for declaration in visible {
                     if !keep(&declaration.name) {
                         continue;
                     }
-                    let callable = declaration.kind == VerilogASymbolKind::Function;
+                    let callable = declaration.kind == SymbolKind::Function;
                     out.push(Candidate {
                         kind: declaration.kind.label(),
                         label: declaration.name.clone(),
@@ -385,27 +393,40 @@ pub(crate) fn candidates(
     out
 }
 
-/// The macros `source` defines itself: name and replacement text.
-fn defined_macros(source: &str) -> Vec<(String, String)> {
-    let mut macros = Vec::new();
-    for line in source.lines() {
-        let Some(rest) = line.trim_start().strip_prefix("`define") else {
-            continue;
-        };
-        let rest = rest.trim_start();
-        let end = rest
-            .find(|c: char| !is_word_character(c))
-            .unwrap_or(rest.len());
-        let name = &rest[..end];
-        if !name.is_empty()
-            && !macros
-                .iter()
-                .any(|(known, _): &(String, String)| known == name)
-        {
-            macros.push((name.to_owned(), rest[end..].trim().to_owned()));
+/// The macros the source defines, in its own files, each once by name and
+/// with whether the file shown defines it, those it defines first.
+fn source_macros(reading: &FileReading) -> Vec<(&MacroDefinition, bool)> {
+    let read = reading.reading();
+    let mut macros = Vec::<(&MacroDefinition, bool)>::new();
+    for definition in &read.macros {
+        let own = read
+            .file(definition.place.file)
+            .is_some_and(|file| !file.built_in);
+        if own && !macros.iter().any(|(known, _)| known.name == definition.name) {
+            macros.push((definition, definition.place.file == reading.file()));
         }
     }
+    macros.sort_by_key(|(_, here)| !*here);
     macros
+}
+
+/// The logical path of the file that writes `definition`.
+fn definition_path(reading: Option<&FileReading>, definition: &MacroDefinition) -> String {
+    reading
+        .and_then(|reading| reading.reading().file(definition.place.file))
+        .map(|file| file.path.clone())
+        .unwrap_or_default()
+}
+
+/// A macro's parameters and replacement text, as its `` `define `` writes
+/// them: `(a, b) ((a) + (b))`.
+fn macro_written(definition: &MacroDefinition) -> String {
+    let body = definition.body.trim();
+    if definition.params.is_empty() {
+        body.to_owned()
+    } else {
+        format!("({}) {body}", definition.params.join(", "))
+    }
 }
 
 /// The word holding byte `offset`, with the `$` or backtick that begins it.
@@ -438,10 +459,11 @@ fn word_at(source: &str, offset: usize) -> Option<Range<usize>> {
 pub(crate) fn information_at(
     source: &str,
     offset: usize,
-    symbols: Option<&VerilogASymbols>,
+    reading: Option<&FileReading>,
+    lines: &mut dyn SourceLines,
 ) -> Option<NameInformation> {
     let word = word_at(source, offset)?;
-    let (spans, line_start, line) = line_spans(source, word.start);
+    let (spans, line_start, line) = line_spans(lines, word.start);
     let column = (word.start + 1).saturating_sub(line_start).min(line.len());
     if class_before(&spans, column).is_some_and(|span| {
         matches!(
@@ -451,17 +473,44 @@ pub(crate) fn information_at(
     }) {
         return None;
     }
-    if let Some(symbols) = symbols
-        && let Some(index) = symbols
+    if let Some(reading) = reading
+        && let Some(index) = reading
             .name_at(word.start)
-            .and_then(|name| name.declaration)
-        && let Some(declaration) = symbols.declaration(index)
+            .and_then(|(_, name)| name.declaration)
+        && let Some(declaration) = reading.reading().declarations.get(index as usize)
     {
         return Some(NameInformation {
             title: declaration.name.clone(),
             kind: declaration.kind.label(),
             detail: Some(declaration.detail.clone()),
             description: declaration.description.clone(),
+        });
+    }
+    // A macro the source defines, where it is used or defined.
+    if let Some(reading) = reading
+        && let Some(definition) = reading
+            .macro_use_at(word.start)
+            .and_then(|(_, used)| used.definition)
+            .or_else(|| {
+                reading
+                    .macro_defined_at(word.end)
+                    .map(|(index, _)| index as u32)
+            })
+            .and_then(|index| reading.reading().macros.get(index as usize))
+        && reading
+            .reading()
+            .file(definition.place.file)
+            .is_some_and(|file| !file.built_in)
+    {
+        return Some(NameInformation {
+            title: format!("`{}", definition.name),
+            kind: CatalogKind::Macro.label(),
+            detail: Some(macro_written(definition)),
+            description: Some(format!(
+                "Defined in {}, line {}.",
+                definition_path(Some(reading), definition),
+                definition.line
+            )),
         });
     }
     let entry = VerilogACatalog::get().written(&source[word])?;
@@ -473,54 +522,33 @@ pub(crate) fn information_at(
     })
 }
 
-struct OpenBracket {
-    /// The word right before a `(`.
-    name: Option<String>,
-    open: usize,
-    commas: usize,
-}
-
 /// The innermost call around byte `caret` whose name `known` accepts: a
 /// bracket with no name, or with one it refuses (`if (`), is looked through.
-/// The text is read from a bounded number of lines back, skipping comments
-/// and strings; a `;` ends whatever was open.
+/// The text is read back from the caret, skipping comments and strings, to
+/// the `;` that ends whatever was open before it.
 pub(crate) fn call_at(
-    source: &str,
     caret: usize,
     known: impl Fn(&str) -> bool,
+    lines: &mut dyn SourceLines,
 ) -> Option<CallContext> {
-    let caret = caret.min(source.len());
-    let line_starts = super::veriloga_symbols::line_starts(source);
-    let caret_line = line_starts
-        .partition_point(|start| *start <= caret)
-        .saturating_sub(1);
-    let first_line = caret_line.saturating_sub(CALL_LOOK_BACK_LINES);
-    // The state the first line read starts in.
-    let mut state = LineState::default();
-    for (index, start) in line_starts.iter().enumerate().take(first_line) {
-        let end = line_starts[index + 1] - 1;
-        state = tokenize_line(source[*start..end].trim_end_matches('\r'), state).1;
-    }
-    let mut open = Vec::<OpenBracket>::new();
-    for (index, start) in line_starts
-        .iter()
-        .copied()
-        .enumerate()
-        .take(caret_line + 1)
-        .skip(first_line)
-    {
-        let end = line_starts
-            .get(index + 1)
-            .map_or(source.len(), |next| next - 1);
-        let text = source[start..end].trim_end_matches('\r');
-        let (spans, exit) = tokenize_line(text, state);
-        state = exit;
+    let caret_line = lines.line_of(caret);
+    // Brackets closed after the one being looked for, and commas at the
+    // level of the bracket being looked for.
+    let mut depth = 0_usize;
+    let mut commas = 0_usize;
+    for index in (0..=caret_line).rev() {
+        let start = lines.line_start(index);
+        let (spans, text) = lines.spans(index);
         let read_to = if index == caret_line {
-            (caret - start).min(text.len())
+            caret.saturating_sub(start).min(text.len())
         } else {
             text.len()
         };
-        for (at, character) in text[..read_to].char_indices() {
+        let mut read_to = read_to;
+        while !text.is_char_boundary(read_to) {
+            read_to -= 1;
+        }
+        for (at, character) in text[..read_to].char_indices().rev() {
             if spans.iter().any(|span| {
                 span.range.contains(&at)
                     && matches!(span.class, SyntaxClass::Comment | SyntaxClass::String)
@@ -528,9 +556,11 @@ pub(crate) fn call_at(
                 continue;
             }
             match character {
+                ')' | ']' | '}' => depth += 1,
+                '(' | '[' | '{' if depth > 0 => depth -= 1,
                 '(' | '[' | '{' => {
                     let word_end = text[..at].trim_end().len();
-                    let begin = word_start(text, word_end);
+                    let begin = word_start(&text, word_end);
                     let mut name = (character == '(' && begin < word_end)
                         .then(|| text[begin..word_end].to_owned());
                     if let Some(word) = name.as_mut()
@@ -538,80 +568,102 @@ pub(crate) fn call_at(
                     {
                         word.insert(0, sigil);
                     }
-                    open.push(OpenBracket {
-                        name,
-                        open: start + at,
-                        commas: 0,
-                    });
-                }
-                ')' | ']' | '}' => {
-                    open.pop();
-                }
-                ',' => {
-                    if let Some(bracket) = open.last_mut() {
-                        bracket.commas += 1;
+                    if let Some(name) = name.filter(|name| known(name)) {
+                        return Some(CallContext {
+                            name,
+                            argument: commas,
+                            open: start + at,
+                        });
                     }
+                    // Looked through: what is read next is the outer
+                    // bracket's.
+                    commas = 0;
                 }
-                ';' => open.clear(),
+                ',' if depth == 0 => commas += 1,
+                ';' => return None,
                 _ => {}
             }
         }
     }
-    open.iter().rev().find_map(|bracket| {
-        let name = bracket.name.as_ref().filter(|name| known(name))?;
-        Some(CallContext {
-            name: name.clone(),
-            argument: bracket.commas,
-            open: bracket.open,
-        })
-    })
+    None
 }
 
 /// Whether `name` can be called: a callable of the language, or an analog
 /// function of the file.
-pub(crate) fn is_callable(name: &str, symbols: Option<&VerilogASymbols>) -> bool {
+pub(crate) fn is_callable(name: &str, reading: Option<&FileReading>) -> bool {
     VerilogACatalog::get()
         .written(name)
         .is_some_and(|entry| entry.parameters.is_some())
-        || symbols.is_some_and(|symbols| {
-            symbols.declarations().iter().any(|declaration| {
-                declaration.kind == VerilogASymbolKind::Function && declaration.name == name
-            })
+        || reading.is_some_and(|reading| {
+            reading.reading().declarations.iter().any(|declaration| {
+                declaration.kind == SymbolKind::Function && declaration.name == name
+            }) || macro_named(reading, name).is_some_and(|definition| !definition.params.is_empty())
         })
+}
+
+/// The definition of the macro `` `name `` names, among the source's own.
+fn macro_named<'a>(reading: &'a FileReading, name: &str) -> Option<&'a MacroDefinition> {
+    let name = name.strip_prefix('`')?;
+    let read = reading.reading();
+    read.macros.iter().find(|definition| {
+        definition.name == name
+            && read
+                .file(definition.place.file)
+                .is_some_and(|file| !file.built_in)
+    })
+}
+
+/// `name(arguments)` split around the argument numbered `argument`.
+fn split_arguments(name: &str, arguments: &[String], argument: usize) -> (String, String, String) {
+    let mut before = format!("{name}(");
+    let mut active = String::new();
+    let mut after = String::new();
+    for (index, written) in arguments.iter().enumerate() {
+        let separator = if index == 0 { "" } else { ", " };
+        if index < argument {
+            before.push_str(separator);
+            before.push_str(written);
+        } else if index == argument {
+            before.push_str(separator);
+            active.clone_from(written);
+        } else {
+            after.push_str(separator);
+            after.push_str(written);
+        }
+    }
+    after.push(')');
+    (before, active, after)
 }
 
 /// The signature of `call`, with the argument being written marked.
 pub(crate) fn signature_help(
     call: &CallContext,
-    symbols: Option<&VerilogASymbols>,
+    reading: Option<&FileReading>,
 ) -> Option<SignatureHelp> {
-    if let Some(symbols) = symbols
-        && let Some(function) = symbols.declarations().iter().find(|declaration| {
-            declaration.kind == VerilogASymbolKind::Function && declaration.name == call.name
+    if let Some(reading) = reading
+        && let Some(function) = reading.reading().declarations.iter().find(|declaration| {
+            declaration.kind == SymbolKind::Function && declaration.name == call.name
         })
     {
-        let mut before = format!("{}(", function.name);
-        let mut active = String::new();
-        let mut after = String::new();
-        for (index, argument) in function.arguments.iter().enumerate() {
-            let separator = if index == 0 { "" } else { ", " };
-            if index < call.argument {
-                before.push_str(separator);
-                before.push_str(argument);
-            } else if index == call.argument {
-                before.push_str(separator);
-                active.clone_from(argument);
-            } else {
-                after.push_str(separator);
-                after.push_str(argument);
-            }
-        }
-        after.push(')');
+        let (before, active, after) =
+            split_arguments(&function.name, &function.arguments, call.argument);
         return Some(SignatureHelp {
             before,
             active,
             after,
             description: function.detail.clone(),
+        });
+    }
+    if let Some(reading) = reading
+        && let Some(definition) = macro_named(reading, &call.name)
+    {
+        let (before, active, after) =
+            split_arguments(&call.name, &definition.params, call.argument);
+        return Some(SignatureHelp {
+            before,
+            active,
+            after,
+            description: definition.body.trim().to_owned(),
         });
     }
     let entry = VerilogACatalog::get().written(&call.name)?;
@@ -653,6 +705,67 @@ mod tests {
 
     const MODULE: &str = "`include \"disciplines.vams\"\n`define GAIN_LIMIT 10\nmodule amp(in, out);\n  input in;\n  output out;\n  electrical in, out;\n  (* desc=\"Open-loop gain\", units=\"V/V\" *) parameter real gain = 1e5 from (0:inf);\n  real state, slope;\n  branch (out) load;\n  analog function real half;\n    input x;\n    real x;\n    half = x / 2;\n  endfunction\n  analog begin\n    state = ddt(V(in));\n    \n    V(out) <+ gain * state;\n  end\nendmodule\n";
 
+    /// The lines of `source` read from its top, as the highlighter reads
+    /// them.
+    struct FromTop {
+        lines: Vec<(usize, String, Arc<[SyntaxSpan]>)>,
+    }
+
+    impl FromTop {
+        fn new(source: &str) -> Self {
+            use crate::workbench::text_editor::text_editor_commands::veriloga_syntax::{
+                LineState, tokenize_line,
+            };
+            let mut state = LineState::default();
+            let mut lines = Vec::new();
+            let mut start = 0;
+            for line in source.split('\n') {
+                let (spans, exit) = tokenize_line(line, state);
+                state = exit;
+                lines.push((start, line.to_owned(), spans.into()));
+                start += line.len() + 1;
+            }
+            Self { lines }
+        }
+    }
+
+    impl SourceLines for FromTop {
+        fn line_of(&self, offset: usize) -> usize {
+            self.lines.partition_point(|(start, ..)| *start <= offset) - 1
+        }
+
+        fn line_start(&self, line: usize) -> usize {
+            self.lines[line].0
+        }
+
+        fn spans(&mut self, line: usize) -> (Arc<[SyntaxSpan]>, String) {
+            let (_, text, spans) = &self.lines[line];
+            (Arc::clone(spans), text.clone())
+        }
+    }
+
+    /// The editor's reading of `read`, seen in `now`: what a list or a card
+    /// answers from while the text moves on from the last reading.
+    fn reading_of(read: &str, now: &str) -> FileReading {
+        let bundle = crate::state::ProjectSourceBundle::try_new(
+            crate::state::ProjectSourceOwner::ProjectWide,
+            "m.va",
+            read,
+            Vec::new(),
+            Vec::new(),
+        )
+        .expect("a bundle");
+        let reading = Arc::new(
+            super::super::veriloga_reading::VerilogAReading::read_now(&bundle)
+                .expect("the source reads"),
+        );
+        FileReading::new(reading, "m.va", 1, now).expect("the file is read")
+    }
+
+    fn query_at(source: &str, caret: usize) -> Option<CompletionQuery> {
+        completion_query(source, caret, &mut FromTop::new(source))
+    }
+
     fn caret_after(source: &str, text: &str) -> usize {
         source.find(text).expect("the text is in the source") + text.len()
     }
@@ -675,10 +788,9 @@ mod tests {
     }
 
     fn list(source: &str, caret: usize, asked_for: bool) -> Vec<Candidate> {
-        let query = completion_query(source, caret).expect("the caret completes");
-        let line = source[..caret].matches('\n').count() + 1;
-        let symbols = VerilogASymbols::read_forgiving(source, Some(line));
-        candidates(&query, source, Some(&symbols), &[], asked_for)
+        let query = query_at(source, caret).expect("the caret completes");
+        let reading = reading_of(MODULE, source);
+        candidates(&query, source, Some(&reading), &[], asked_for)
     }
 
     #[test]
@@ -765,7 +877,7 @@ mod tests {
 
         let source = "`include \"di\nmodule m; endmodule\n";
         let caret = caret_after(source, "\"di");
-        let query = completion_query(source, caret).expect("the include is completed");
+        let query = query_at(source, caret).expect("the include is completed");
         assert_eq!(query.kind, QueryKind::Include);
         assert_eq!(query.prefix, "di");
         let files = ["diode_tables.va".to_owned(), "other.va".to_owned()];
@@ -775,7 +887,7 @@ mod tests {
 
         let source = "`include \"di\"\n";
         let caret = caret_after(source, "\"di");
-        let query = completion_query(source, caret).expect("the include is completed");
+        let query = query_at(source, caret).expect("the include is completed");
         let offered = candidates(&query, source, None, &files, false);
         assert_eq!(offered[1].insert, "disciplines.vams", "the quote is there");
     }
@@ -792,7 +904,7 @@ mod tests {
             ("(* gai", "gai"),
         ] {
             let caret = caret_after(source, written);
-            assert_eq!(completion_query(source, caret), None, "{source}");
+            assert_eq!(query_at(source, caret), None, "{source}");
         }
     }
 
@@ -816,9 +928,14 @@ mod tests {
 
     #[test]
     fn a_name_explains_itself_from_its_declaration_or_the_language() {
-        let symbols = VerilogASymbols::read(MODULE);
+        let reading = reading_of(MODULE, MODULE);
         let at = |written: &str| {
-            information_at(MODULE, caret_after(MODULE, written) - 1, Some(&symbols))
+            information_at(
+                MODULE,
+                caret_after(MODULE, written) - 1,
+                Some(&reading),
+                &mut FromTop::new(MODULE),
+            )
         };
         let ddt = at("state = ddt").expect("ddt");
         assert_eq!(ddt.title, "ddt(expr [, abstol])");
@@ -842,14 +959,14 @@ mod tests {
             "a plain keyword says nothing"
         );
         let source = "// ddt\n$strobe(\"ddt\");\n$temperature;\n`M_PI;\n";
-        let symbols = VerilogASymbols::read(source);
         let at = |written: &str, nth: usize| {
             let offset = source
                 .match_indices(written)
                 .nth(nth)
                 .expect("the text is in the source")
                 .0;
-            information_at(source, offset + 1, Some(&symbols)).map(|info| info.title)
+            information_at(source, offset + 1, None, &mut FromTop::new(source))
+                .map(|info| info.title)
         };
         assert_eq!(at("ddt", 0), None, "in a comment");
         assert_eq!(at("ddt", 1), None, "in a string");
@@ -859,11 +976,11 @@ mod tests {
 
     #[test]
     fn signature_help_marks_the_argument_being_written() {
-        let symbols = VerilogASymbols::read(MODULE);
-        let known = |name: &str| is_callable(name, Some(&symbols));
+        let reading = reading_of(MODULE, MODULE);
+        let known = |name: &str| is_callable(name, Some(&reading));
         let help_at = |source: &str, caret: usize| {
-            let call = call_at(source, caret, known)?;
-            signature_help(&call, Some(&symbols))
+            let call = call_at(caret, known, &mut FromTop::new(source))?;
+            signature_help(&call, Some(&reading))
         };
         let source = "x = ddt(";
         let help = help_at(source, source.len()).expect("the call");
@@ -903,4 +1020,35 @@ mod tests {
             Some("[td]".replace(['[', ']'], ""))
         );
     }
+
+    /// A macro the source defines explains itself where it is used, offers
+    /// its arguments as a call does, and is listed after a backtick with the
+    /// file that defines it.
+    #[test]
+    fn a_macro_explains_itself_and_its_arguments() {
+        let source = "`include \"disciplines.vams\"\n`define SQUARE(x) ((x) * (x))\nmodule m(p);\n  inout p;\n  electrical p;\n  analog V(p) <+ `SQUARE(V(p));\nendmodule\n";
+        let reading = reading_of(source, source);
+        let hover = information_at(
+            source,
+            caret_after(source, "<+ `SQ"),
+            Some(&reading),
+            &mut FromTop::new(source),
+        )
+        .expect("the macro is explained");
+        assert_eq!(hover.title, "`SQUARE");
+        assert_eq!(hover.detail.as_deref(), Some("(x) ((x) * (x))"));
+        assert_eq!(hover.description.as_deref(), Some("Defined in m.va, line 2."));
+
+        let writing = source.replace("`SQUARE(V(p));", "`SQUARE(");
+        let caret = caret_after(&writing, "`SQUARE(");
+        let call = call_at(
+            caret,
+            |name| is_callable(name, Some(&reading)),
+            &mut FromTop::new(&writing),
+        )
+        .expect("the macro's call");
+        let help = signature_help(&call, Some(&reading)).expect("its arguments");
+        assert_eq!((help.before.as_str(), help.active.as_str()), ("`SQUARE(", "x"));
+    }
+
 }
