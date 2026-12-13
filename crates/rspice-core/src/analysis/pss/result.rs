@@ -69,6 +69,24 @@ pub struct PssResult {
     /// within the unit-circle uncertainty band.
     #[cfg_attr(feature = "veriloga", serde(default))]
     pub trivial_floquet_multiplier_index: Option<usize>,
+
+    /// The device values the deck reads over the period: a Verilog-A
+    /// instance's module variables (`X1:gm`), metered terminal currents and
+    /// power, sampled at [`Self::time`].
+    #[cfg_attr(feature = "veriloga", serde(default))]
+    pub device_traces: Vec<PssDeviceTrace>,
+}
+
+/// One device value over the steady-state period.
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "veriloga", derive(serde::Serialize, serde::Deserialize))]
+pub struct PssDeviceTrace {
+    /// Flattened device name.
+    pub device: String,
+    /// The value's name on the device, as it was declared or labelled.
+    pub parameter: String,
+    /// One value per sample of the period.
+    pub values: Vec<Value>,
 }
 
 impl PssResult {
@@ -91,6 +109,7 @@ impl PssResult {
             floquet_evidence: FloquetSpectrumEvidence::NotComputed,
             floquet_orbit_kind: FloquetOrbitKind::Driven,
             trivial_floquet_multiplier_index: None,
+            device_traces: Vec::new(),
         }
     }
 

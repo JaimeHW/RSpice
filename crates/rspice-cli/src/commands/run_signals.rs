@@ -982,13 +982,16 @@ pub(crate) fn transient_export_signals(
 }
 
 /// Project one already-materialized scalar inventory (PSS waveforms, a `.STEP`
-/// table) onto the authored output contract.
-pub(crate) fn scalar_export_signals(
+/// table) onto the authored output contract; `lookup` holds other values a
+/// save may read beside the columns, a periodic steady state's device values
+/// (`X1:gm`).
+pub(crate) fn scalar_export_signals<'a>(
     netlist: &rspice_core::Netlist,
     kind: AnalysisResultKind,
-    instance: &str,
-    axis: &[Value],
-    signals: &[ScalarSignal],
+    instance: &'a str,
+    axis: &'a [Value],
+    signals: &'a [ScalarSignal],
+    lookup: HashMap<String, &'a [Value]>,
     abort: &dyn rspice_core::AbortSignal,
 ) -> Result<Vec<ScalarSignal>, rspice_core::SimulationError> {
     let projection = projection(netlist)?;
@@ -1000,7 +1003,7 @@ pub(crate) fn scalar_export_signals(
             instance,
             axis,
             signals,
-            lookup: HashMap::new(),
+            lookup,
             ordered: None,
         },
         abort,
@@ -1269,6 +1272,7 @@ mod tests {
             "DC OP",
             &[0.0],
             &signals,
+            HashMap::new(),
             &NoAbort,
         )
         .expect("wildcard resolves one voltage");
@@ -1282,6 +1286,7 @@ mod tests {
             "DC OP",
             &[0.0],
             &signals,
+            HashMap::new(),
             &NoAbort,
         )
         .expect_err("missing current must not produce an empty result");

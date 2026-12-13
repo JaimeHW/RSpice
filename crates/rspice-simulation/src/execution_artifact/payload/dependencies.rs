@@ -719,6 +719,7 @@ impl ResolvedExecutionDependencies {
                             floquet_orbit_kind: metadata.floquet_orbit_kind,
                             trivial_floquet_multiplier_index: metadata
                                 .trivial_floquet_multiplier_index,
+                            device_traces: Vec::new(),
                         };
                         let computed_verdict = result.stability_verdict();
                         let computed_authenticated =

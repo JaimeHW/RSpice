@@ -87,8 +87,8 @@ pub use pole_zero::{
     RootSetEvidence, SpectrumCertificate, StabilityVerdict,
 };
 pub use pss::{
-    FloquetSpectrumError, PeriodDetector, PeriodEstimate, PeriodicWaveform, PssConfig, PssResult,
-    PssStabilityVerdict, ShootingNewtonSolver, ShootingState,
+    FloquetSpectrumError, PeriodDetector, PeriodEstimate, PeriodicWaveform, PssConfig,
+    PssDeviceTrace, PssResult, PssStabilityVerdict, ShootingNewtonSolver, ShootingState,
 };
 pub use pxf::{PxfConfig, PxfError, PxfResult, PxfSweepType, TransferPoint};
 pub use s_param::{

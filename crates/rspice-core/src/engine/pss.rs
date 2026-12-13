@@ -5575,6 +5575,9 @@ impl Engine {
         ];
         let mut trapgear = TrapGearController::new();
 
+        let reads_module_values = retain_waveform
+            && (!circuit.veriloga_terminal_meters().is_empty()
+                || !circuit.veriloga_variable_reads().is_empty());
         let mut result = retain_waveform.then(|| TransientResult {
             instance_unknowns: Vec::new(),
             potential_units: Vec::new(),
@@ -6007,6 +6010,17 @@ impl Engine {
                 {
                     values.push(value);
                 }
+                // What the deck reads inside a Verilog-A instance, as the
+                // transient records it.
+                if reads_module_values {
+                    let observed =
+                        Self::veriloga_terminal_meter_observables(circuit, &solution)?;
+                    result.record_device_op_sample(
+                        result.time.len(),
+                        crate::circuit::DeviceOpReport::default(),
+                        &observed,
+                    );
+                }
             }
 
             if let Some(scale) = accepted_step_scale {
@@ -6065,6 +6079,26 @@ impl Engine {
                 *wf = PeriodicWaveform::from_values(waveform.voltages[i].clone());
             }
         }
+        // A module variable is read at each accepted step, which the period's
+        // first sample is not; on the orbit it is the last sample's value.
+        result.device_traces = waveform
+            .device_op_traces
+            .iter()
+            .map(|trace| {
+                let mut values = trace.values.clone();
+                if values.len() > 1
+                    && values.first().is_some_and(|first| first.is_nan())
+                    && let Some(&last) = values.last()
+                {
+                    values[0] = last;
+                }
+                crate::analysis::PssDeviceTrace {
+                    device: trace.device_name.clone(),
+                    parameter: trace.parameter.clone(),
+                    values,
+                }
+            })
+            .collect();
 
         result
     }
@@ -6389,6 +6423,7 @@ mod tests {
             floquet_evidence: FloquetSpectrumEvidence::NoDynamicModes,
             floquet_orbit_kind: FloquetOrbitKind::Driven,
             trivial_floquet_multiplier_index: None,
+            device_traces: Vec::new(),
         };
         (
             config,

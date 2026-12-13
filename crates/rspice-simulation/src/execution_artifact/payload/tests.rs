@@ -173,6 +173,7 @@ fn periodic_result() -> SimulationResult {
         floquet_evidence: rspice_core::analysis::FloquetSpectrumEvidence::Qualified { certificate },
         floquet_orbit_kind: rspice_core::analysis::FloquetOrbitKind::Driven,
         trivial_floquet_multiplier_index: None,
+        device_traces: Vec::new(),
     };
     let analysis = rspice_core::engine::PssAnalysisResult {
         result,

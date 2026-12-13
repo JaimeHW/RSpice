@@ -547,6 +547,7 @@ impl WorkerPssOperatingPointTransport {
             floquet_evidence: self.result_floquet_evidence,
             floquet_orbit_kind: self.result_floquet_orbit_kind,
             trivial_floquet_multiplier_index: self.result_trivial_floquet_multiplier_index,
+            device_traces: Vec::new(),
         };
         let computed_verdict = result.stability_verdict();
         let computed_authenticated =

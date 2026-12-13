@@ -3169,7 +3169,7 @@ impl Engine {
     /// observables an `@x1[ia]` probe reads, under each label the meter
     /// carries. Recorded beside every device report, so they exist at every
     /// sample the report does, the first after a checkpoint resume included.
-    fn veriloga_terminal_meter_observables(
+    pub(in crate::engine) fn veriloga_terminal_meter_observables(
         circuit: &crate::circuit::CircuitData,
         solution: &[Value],
     ) -> Result<Vec<(String, String, Value)>, SimulationError> {

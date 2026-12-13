@@ -510,7 +510,7 @@ pub(super) fn export_pss(
 ) -> Result<(), CliError> {
     ensure_not_cancelled(ctx)?;
 
-    let signals: Vec<crate::commands::run_signals::ScalarSignal> = result
+    let voltages = result
         .waveforms
         .iter()
         .enumerate()
@@ -527,6 +527,33 @@ pub(super) fn export_pss(
                 values: waveform.values.clone(),
                 units: None,
             }
+        });
+    // The currents the orbit solved, as a periodic AC run's are published:
+    // a source's, and a Verilog-A port's the deck reads (`X1:d`).
+    let currents = result
+        .branch_names
+        .iter()
+        .zip(&result.branch_waveforms)
+        .map(|(name, waveform)| crate::commands::run_signals::ScalarSignal {
+            display_name: format!("I({name})"),
+            raw_name: name.clone(),
+            kind: crate::commands::run_signals::SignalKind::Current,
+            values: waveform.values.clone(),
+            units: None,
+        });
+    let signals: Vec<crate::commands::run_signals::ScalarSignal> =
+        voltages.chain(currents).collect();
+    // What the deck reads inside a Verilog-A instance over the period, by
+    // the names a save reads it by: `X1:gm` and `@X1[gm]`.
+    let lookup = result
+        .device_traces
+        .iter()
+        .flat_map(|trace| {
+            [
+                format!("{}:{}", trace.device, trace.parameter),
+                format!("@{}[{}]", trace.device, trace.parameter),
+            ]
+            .map(|name| (name, trace.values.as_slice()))
         })
         .collect();
     let signals = crate::commands::run_signals::scalar_export_signals(
@@ -535,6 +562,7 @@ pub(super) fn export_pss(
         "PSS",
         &result.time,
         &signals,
+        lookup,
         &crate::abort::ProcessAbort,
     )
     .map_err(|source| CliError::CoreSimulationError {

@@ -147,6 +147,7 @@ mod floquet_payload_conversion_tests {
             floquet_evidence,
             floquet_orbit_kind: rspice_core::analysis::FloquetOrbitKind::Driven,
             trivial_floquet_multiplier_index: None,
+            device_traces: Vec::new(),
         };
         rspice_core::engine::PssOperatingPoint::try_from_parts(
             config,
