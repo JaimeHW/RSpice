@@ -712,6 +712,37 @@ pub fn transient_signal_map(result: &TransientResult) -> HashMap<String, &[Value
     for trace in &result.device_op_traces {
         insert_device_op_trace_spellings(&mut signals, trace);
     }
+    // A metered Verilog-A terminal's current is recorded under the port's
+    // name, which is its meter's branch (`x1:out`), and under each label it
+    // answers to (`x1:iout`), all from one value: each is that branch's
+    // current, `I(x1:iout)`.
+    let meter_branches: HashSet<String> = result
+        .branch_names
+        .iter()
+        .filter(|name| name.contains(':'))
+        .map(|name| name.to_ascii_lowercase())
+        .collect();
+    for metered in result.device_op_traces.iter().filter(|trace| {
+        meter_branches
+            .contains(&format!("{}:{}", trace.device_name, trace.parameter).to_ascii_lowercase())
+    }) {
+        for label in result.device_op_traces.iter().filter(|trace| {
+            trace.device_name == metered.device_name
+                && trace.parameter.len() > 1
+                && trace
+                    .parameter
+                    .get(..1)
+                    .is_some_and(|first| first.eq_ignore_ascii_case("i"))
+                && trace.values == metered.values
+        }) {
+            insert_wrapped_variants(
+                &mut signals,
+                'I',
+                &format!("{}:{}", label.device_name, label.parameter),
+                label.values.as_slice(),
+            );
+        }
+    }
     for trace in &result.store_traces {
         insert_case_variants(&mut signals, &trace.name, trace.values.as_slice());
     }
@@ -3315,10 +3346,11 @@ impl DcOutputSeries {
             let peers = by_canonical
                 .entry(canonical_measure_signal_name(&name))
                 .or_default();
-            if let Some(&peer) = peers
-                .iter()
-                .find(|&&peer| same(&merged[peer].values, &slot.values))
-            {
+            if let Some(&peer) = peers.iter().find(|&&peer| {
+                merged
+                    .get(peer)
+                    .is_some_and(|kept| same(&kept.values, &slot.values))
+            }) {
                 merged_aliases.push((name, peer));
                 continue;
             }
@@ -3344,13 +3376,21 @@ impl DcOutputSeries {
                 values.push(value);
             }
             if complete {
-                column_of[slot_index] = Some(columns.len());
+                if let Some(column) = column_of.get_mut(slot_index) {
+                    *column = Some(columns.len());
+                }
                 columns.push((slot.name, values));
             }
         }
         let aliases = merged_aliases
             .into_iter()
-            .filter_map(|(name, slot)| column_of[slot].map(|column| (name, column)))
+            .filter_map(|(name, slot)| {
+                column_of
+                    .get(slot)
+                    .copied()
+                    .flatten()
+                    .map(|column| (name, column))
+            })
             .collect();
         let mut axis = Vec::with_capacity(point_count);
         for (row, (value, _)) in sweep.iter().enumerate() {

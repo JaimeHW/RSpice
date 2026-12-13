@@ -284,8 +284,8 @@ fn unavailable_op_device_parameter_preserves_the_authored_symbol() {
 fn ac_device_parameter_fails_instead_of_publishing_frequency_only() {
     assert_unavailable_failure(
         "ac_unavailable",
-        include_str!("fixtures/device_observables/ac_unavailable_resistor_r.cir"),
-        "@R1[r]",
+        include_str!("fixtures/device_observables/ac_unavailable_resistor_parameter.cir"),
+        "@R1[NotAParameter]",
         "AC",
     );
 }
@@ -296,7 +296,7 @@ fn unavailable_ac_device_parameter_fails_even_without_an_output_file() {
     let deck = dir.join("input.cir");
     std::fs::write(
         &deck,
-        include_str!("fixtures/device_observables/ac_unavailable_resistor_r.cir"),
+        include_str!("fixtures/device_observables/ac_unavailable_resistor_parameter.cir"),
     )
     .expect("write AC unavailable fixture");
     let output = Command::new(env!("CARGO_BIN_EXE_rspice"))
@@ -309,7 +309,7 @@ fn unavailable_ac_device_parameter_fails_even_without_an_output_file() {
     );
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-        stderr.contains("requested signal '@R1[r]' is unavailable for AC analysis"),
+        stderr.contains("requested signal '@R1[NotAParameter]' is unavailable for AC analysis"),
         "authored AC signal diagnostic was not preserved: {stderr}"
     );
     cleanup(&dir);

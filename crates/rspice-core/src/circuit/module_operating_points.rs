@@ -183,7 +183,7 @@ fn module_operating_point(
         .take(declared)
         .zip(currents)
         .enumerate()
-        .map(|(terminal, (port, value))| {
+        .filter_map(|(terminal, (port, value))| {
             let (units, description) = match flow_units(terminal) {
                 Some(units) => (units.to_owned(), format!("Flow into terminal {port}")),
                 None => (
@@ -211,7 +211,6 @@ fn module_operating_point(
                 description,
             })
         })
-        .flatten()
         .collect();
     quantities.extend(outputs);
     Ok(ModuleOpReport {

@@ -1762,8 +1762,9 @@ impl TransientCapturePlan {
         netlist: &Netlist,
         nodes: TransientNodeNamespace<'_>,
         branch_names: &[String],
-        retain_xyce_voltage_source_currents: bool,
-        voltage_source_names: &[String],
+        // The voltage sources whose currents a Xyce deck that prints a
+        // device's current keeps, as Xyce does: every one.
+        xyce_voltage_sources: Option<&[String]>,
         external_wildcard_nodes: Option<&HashSet<String>>,
         digital_buses: &[DigitalBusDeclaration],
         esave_nets: Option<&HashSet<String>>,
@@ -1878,10 +1879,11 @@ impl TransientCapturePlan {
                     return !netlist.saves.keeps_everything()
                         && netlist.saves.selects(&format!("I({name})"));
                 }
-                let is_xyce_voltage_source = retain_xyce_voltage_source_currents
-                    && voltage_source_names.iter().any(|source| {
+                let is_xyce_voltage_source = xyce_voltage_sources.is_some_and(|sources| {
+                    sources.iter().any(|source| {
                         Self::canonical_symbol(source) == Self::canonical_symbol(name)
-                    });
+                    })
+                });
                 retain_all
                     || is_xyce_voltage_source
                     || netlist.saves.selects(&format!("I({name})"))
@@ -6453,8 +6455,7 @@ impl Engine {
                 converter_endpoints: &converter_endpoints,
             },
             &branch_names,
-            retain_xyce_voltage_source_currents,
-            &circuit.voltage_sources.names,
+            retain_xyce_voltage_source_currents.then_some(circuit.voltage_sources.names.as_slice()),
             external_wildcard_nodes.as_ref(),
             &digital_buses,
             esave_nets.as_ref(),

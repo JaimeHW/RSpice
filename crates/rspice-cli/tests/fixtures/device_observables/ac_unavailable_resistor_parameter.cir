@@ -1,0 +1,6 @@
+* AC has no value for a device parameter its bias point does not report
+V1 in 0 AC 1
+R1 in 0 1k
+.SAVE @R1[NotAParameter]
+.AC LIN 2 1 2
+.END

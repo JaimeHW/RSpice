@@ -1079,6 +1079,11 @@ impl Engine {
                 result.push_dc_observable(format!("I({})", meter.instance), current);
             }
             for name in meter.parameter_names() {
+                // A label is the meter's branch by another name: `x1:iout`
+                // is a current, as `x1:out` is.
+                if !name.eq_ignore_ascii_case(&meter.source) {
+                    result.push_dc_observable(format!("I({name})"), current);
+                }
                 result.push_dc_observable(name, current);
             }
         }
