@@ -3440,7 +3440,9 @@ impl<'a> DataTable<'a> {
             if column.flex <= 0.0 || column.reading {
                 continue;
             }
-            if let Some(cell) = cells.get(index) {
+            // Words that run over the cells after their own are no measure
+            // of their column.
+            if let Some(cell) = cells.get(index).filter(|cell| cell.over == 0) {
                 let whole =
                     body::whole_width(ui, cell, size) + tree_room(ui, cell) + self.edge_room(index);
                 *width = width.max(whole.ceil());

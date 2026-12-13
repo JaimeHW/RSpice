@@ -16,8 +16,9 @@ use crate::widgets::tree::{TREE_INDENT, TWIST_ROOM, paint_twist};
 
 use super::geometry::Columns;
 use super::{
-    Align, CELL_PAD, Cell, CellEditor, Column, DataTable, EditOutcome, Ink, Kind, Progress,
-    RowDrag, TABLE_EDGE_INSET, TextRun, Tone, Twist, View, Words, paint_runs, paint_words,
+    Align, CELL_PAD, Cell, CellEditor, Column, DataTable, EditOutcome, Ink, Kind, PanelFit,
+    Progress, RowDrag, TABLE_EDGE_INSET, TextRun, Tone, Twist, View, Words, paint_runs,
+    paint_words, scroll_room,
 };
 
 /// Side of the fold mark in front of a group's label.
@@ -708,11 +709,27 @@ impl DataTable<'_> {
                 cell_rect,
             );
             let mut span = self.text_span(column_index, cell_rect);
+            // Where the words may show: their cell, or for words that run
+            // over the cells after it, the whole strip they run along.
+            let mut reach = cell_rect;
             let align = if cell.over > 0 {
                 let last = (column_index + cell.over).min(self.columns.len() - 1);
                 let (last_rect, last_region) = view.cell(geometry, last, y);
                 span.max = self.text_span(last, last_rect).max;
+                // Over the last column they run on over the room the columns
+                // leave after it, clear of the scroll bar that floats there.
+                if last + 1 == self.columns.len() {
+                    let bar = if self.panel == PanelFit::EveryRow {
+                        0.0
+                    } else {
+                        scroll_room(ui)
+                    };
+                    let edge =
+                        last_rect.right() + geometry.trailing_room() - TABLE_EDGE_INSET - bar;
+                    span.max = span.max.max(edge);
+                }
                 clip = region.union(last_region).intersect(ui.clip_rect());
+                reach = cell_rect.with_max_x(clip.right());
                 Align::Left
             } else {
                 column.align
@@ -1009,9 +1026,9 @@ impl DataTable<'_> {
                 None => words,
             };
             let painted = if cell.runs.is_empty() {
-                paint_words(ui, cell_rect, clip, span, words)
+                paint_words(ui, reach, clip, span, words)
             } else {
-                paint_runs(ui, cell_rect, clip, span, words, &cell.runs, muted)
+                paint_runs(ui, reach, clip, span, words, &cell.runs, muted)
             };
             if let (Some((about, _)), Some(words)) = (note, painted)
                 && about == self.page_column(column_index)
