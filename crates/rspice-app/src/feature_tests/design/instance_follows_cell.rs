@@ -438,7 +438,8 @@ fn cell_ports(user: &User, view: &CellViewRef) -> Vec<String> {
 
 /// A Verilog-A module recompiled with a new port: the instance draws it at
 /// once, every pin it had stays where it was with its wire on it, the new
-/// pin touches no wire, and the deck is written.
+/// pin touches no wire, the deck is written, and the strip above the source
+/// says what changed and offers Show.
 #[test]
 fn a_module_recompiled_with_a_new_port_is_drawn_by_its_wired_instance() {
     use rspice_app_state::state::{VerilogAInterfaceChange, VerilogAInterfaceOutcome};
@@ -464,8 +465,21 @@ fn a_module_recompiled_with_a_new_port_is_drawn_by_its_wired_instance() {
             instances: 1,
         })
     );
-    user.app.state.open_workspace_view(top.clone());
+    assert!(user.find("Show").is_some(), "the strip offers Show");
+    user.click("Show");
     user.settle();
+    assert_eq!(user.app.state.model.workspace.content.active_view, top);
+    assert!(
+        user.app
+            .state
+            .model
+            .schematic
+            .session
+            .editor
+            .selection
+            .has_component(x1),
+        "Show selects the instance the compile changed"
+    );
 
     let after = drawn_pins(&user, x1);
     for name in ["inp", "inn", "out", "gnd"] {
@@ -539,9 +553,9 @@ fn a_recompile_and_the_instances_it_updates_are_one_undo_step() {
 
 /// A recompile that drops a port a wire holds on a placed instance changes
 /// nothing about the ports: the cell keeps them, the instance keeps its pin
-/// and its wire, and Problems lists why. Releasing the wired pins takes the
-/// pin off the cell and the instance and leaves the wire where it was,
-/// attached to nothing.
+/// and its wire, the strip says why with Update symbol and instances beside
+/// it, and Problems lists it. Pressing it takes the pin off the cell and the
+/// instance and leaves the wire where it was, attached to nothing.
 #[test]
 fn a_recompile_that_drops_a_wired_port_waits_to_be_asked() {
     use rspice_app_state::state::{VerilogAInterfaceChange, VerilogAInterfaceOutcome};
@@ -588,23 +602,16 @@ fn a_recompile_that_drops_a_wired_port_waits_to_be_asked() {
     );
     assert_eq!(ends_at(&user, inn_at), 1);
 
-    let report = user
-        .app
-        .state
-        .code
-        .source_editing
-        .veriloga
-        .compiles
-        .latest_receipt()
-        .expect("the compile's receipt")
-        .compilation
-        .report()
-        .clone();
+    user.app.state.open_workspace_view(device.view.clone());
+    user.settle();
+    assert!(
+        user.find("Update symbol and instances").is_some(),
+        "the strip offers to take the pin off"
+    );
+    user.click("Update symbol and instances");
+    user.settle();
     assert_eq!(
-        user.app
-            .state
-            .model
-            .publish_compiled_interface(&device.view, &report, true),
+        interface_outcome(&user),
         VerilogAInterfaceOutcome::Defined(VerilogAInterfaceChange {
             added: Vec::new(),
             removed: vec!["inn".to_owned()],

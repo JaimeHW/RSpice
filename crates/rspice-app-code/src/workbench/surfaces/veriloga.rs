@@ -24,7 +24,7 @@ use crate::workbench::app::actions::veriloga_placement::{
     take_offered_veriloga_placement, veriloga_placement_refusal, veriloga_placement_target,
 };
 use crate::workbench::app::actions::veriloga_symbol::update_active_veriloga_symbol_in;
-use crate::workbench::code::commands::VerilogAStripRequest;
+use crate::workbench::code::commands::{SourceRequest, VerilogAStripRequest};
 use crate::workbench::documents::source_editing::{
     EditorFindings, SourceEditingState, SourceEditorLanguage, show_veriloga_document_versioned,
 };
@@ -202,6 +202,9 @@ pub fn show(ui: &mut Ui, cx: &mut Cx<'_, SourceFeature>) {
     match pressed {
         None => {}
         Some(InterfaceAction::UpdateSymbol) => update_symbol(cx),
+        Some(InterfaceAction::Show) => show_changed_instances(cx),
+        Some(InterfaceAction::ShowProblems) => cx.wb.show_problem_findings(),
+        Some(InterfaceAction::UpdateInstances) => update_symbol_and_instances(cx),
         Some(InterfaceAction::Place) => {
             if let Err(error) = place_offered_device(cx, ui.ctx()) {
                 cx.wb.prompt(error);
@@ -219,6 +222,92 @@ pub fn update_symbol(cx: &mut Cx<'_, SourceFeature>) {
             .outbox
             .push(VerilogAStripRequest::OpenUpdatedSymbol { symbol, pins });
     }
+}
+
+/// "The cell's schematic defines its ports, and the module's differ: en only
+/// in the module": which ports differ, on the strip itself.
+fn interface_mismatch_text(
+    schematic: &[crate::state::PortSpec],
+    module: &[crate::state::PortSpec],
+    messages: crate::workbench::MessageCatalog,
+) -> String {
+    let missing_from = |ports: &[crate::state::PortSpec], others: &[crate::state::PortSpec]| {
+        ports
+            .iter()
+            .filter(|port| {
+                !others
+                    .iter()
+                    .any(|other| other.name.eq_ignore_ascii_case(&port.name))
+            })
+            .map(|port| port.name.clone())
+            .collect::<Vec<_>>()
+    };
+    let mut details = Vec::new();
+    for (names, clause) in [
+        (
+            missing_from(module, schematic),
+            MessageId::VerilogAMismatchOnlyInModule,
+        ),
+        (
+            missing_from(schematic, module),
+            MessageId::VerilogAMismatchOnlyInSchematic,
+        ),
+    ] {
+        if !names.is_empty() {
+            let names = crate::workbench::documents::source_editing::sentence_names(&names);
+            details.push(messages.format(clause, &[("names", &names)]));
+        }
+    }
+    if details.is_empty() {
+        details.push(messages.text(MessageId::VerilogAMismatchOrder));
+    }
+    messages.format(
+        MessageId::VerilogAInterfaceMismatchStrip,
+        &[("details", &details.join("; "))],
+    )
+}
+
+/// Show: the schematic placing the cell the open view defines, with its
+/// first instance selected and centred.
+fn show_changed_instances(cx: &mut Cx<'_, SourceFeature>) {
+    let Ok(selected) =
+        crate::workbench::documents::source_editing::selected_veriloga_source_in(cx.model)
+    else {
+        return;
+    };
+    let reference = selected.view();
+    let first = cx
+        .model
+        .cell_instances(&reference.library, &reference.cell, None)
+        .into_iter()
+        .next();
+    if let Some(usage) = first {
+        cx.wb.outbox.push(SourceRequest::OpenCellInstance(usage));
+    }
+}
+
+/// Update symbol and instances: the current compile's interface made the
+/// cell's after all, the pins it dropped taken off the symbol and every
+/// placed instance, their wires left attached to nothing.
+fn update_symbol_and_instances(cx: &mut Cx<'_, SourceFeature>) {
+    use crate::workbench::documents::source_editing::{
+        VerilogAModuleKey, selected_veriloga_source_in,
+    };
+    let Ok(selected) = selected_veriloga_source_in(cx.model) else {
+        return;
+    };
+    let reference = selected.view().clone();
+    let key = VerilogAModuleKey::of(&selected);
+    let Some(receipt) = cx.state.source_editing.veriloga.compiles.receipt_mut(&key) else {
+        return;
+    };
+    let outcome =
+        cx.model
+            .publish_compiled_interface(&reference, receipt.compilation.report(), true);
+    if let crate::state::VerilogAInterfaceOutcome::Refused(reason) = &outcome {
+        cx.wb.prompt(reason.clone());
+    }
+    receipt.interface = Some(outcome);
 }
 
 /// Place in <schematic>: take the placement the compile result offers,
@@ -632,7 +721,8 @@ fn interface_strip(
 ) -> Option<InterfaceAction> {
     use crate::workbench::app_state::model::interface_mismatch_detail;
     use crate::workbench::documents::source_editing::{
-        VerilogAInterfaceFinding, interface_finding, symbol_drift_text, veriloga_receipt,
+        VerilogAInterfaceFinding, interface_change_text, interface_finding, interface_held_text,
+        symbol_drift_text, veriloga_receipt,
     };
 
     let reference = selected.view();
@@ -642,10 +732,10 @@ fn interface_strip(
     let receipt = veriloga_receipt(veriloga, selected);
     let (text, tone, detail, action) = match interface_finding(veriloga, receipt, reference) {
         Some(VerilogAInterfaceFinding::SchematicMismatch { schematic, module }) => (
-            messages.text(MessageId::VerilogAInterfaceMismatchStrip),
+            interface_mismatch_text(schematic, module, messages),
             t.color.err,
             Some(interface_mismatch_detail(reference, schematic, module)),
-            StripAction::None,
+            StripAction::ShowProblems,
         ),
         Some(VerilogAInterfaceFinding::Refused(reason)) => (
             messages.format(
@@ -655,6 +745,18 @@ fn interface_strip(
             t.color.warn,
             None,
             StripAction::None,
+        ),
+        Some(VerilogAInterfaceFinding::Held { removed, instances }) => (
+            interface_held_text(removed, instances, messages),
+            t.color.warn,
+            None,
+            StripAction::UpdateInstances,
+        ),
+        Some(VerilogAInterfaceFinding::Changed(change)) => (
+            interface_change_text(change, messages),
+            t.color.text_dim,
+            None,
+            StripAction::Show,
         ),
         Some(VerilogAInterfaceFinding::SymbolDrift(drift)) => (
             symbol_drift_text(drift, messages),
@@ -731,6 +833,17 @@ fn interface_strip(
         StripAction::UpdateSymbol => Button::new(&messages.text(MessageId::VerilogAUpdateSymbol))
             .show(&mut actions)
             .clicked(),
+        StripAction::ShowProblems => Button::new(&messages.text(MessageId::VerilogAShowInProblems))
+            .show(&mut actions)
+            .clicked(),
+        StripAction::UpdateInstances => {
+            Button::new(&messages.text(MessageId::VerilogAUpdateSymbolAndInstances))
+                .show(&mut actions)
+                .clicked()
+        }
+        StripAction::Show => Button::new(&messages.text(MessageId::VerilogAShowInstances))
+            .show(&mut actions)
+            .clicked(),
         StripAction::Place(label, refusal) => Button::new(label)
             .unavailable(refusal.as_deref())
             .show(&mut actions)
@@ -742,10 +855,13 @@ fn interface_strip(
         Vec2::splat(14.0),
     );
     let glyph = match action {
-        StripAction::Place(..) => crate::workbench::design_system::WorkbenchIcon::Instance,
-        StripAction::None | StripAction::UpdateSymbol => {
-            crate::workbench::design_system::WorkbenchIcon::Warning
+        StripAction::Place(..) | StripAction::Show => {
+            crate::workbench::design_system::WorkbenchIcon::Instance
         }
+        StripAction::None
+        | StripAction::UpdateSymbol
+        | StripAction::ShowProblems
+        | StripAction::UpdateInstances => crate::workbench::design_system::WorkbenchIcon::Warning,
     };
     glyph.paint(ui.painter(), icon, tone);
     let text_clip = egui::Rect::from_min_max(
@@ -767,7 +883,10 @@ fn interface_strip(
     }
     match action {
         StripAction::None => None,
+        StripAction::ShowProblems => Some(InterfaceAction::ShowProblems),
         StripAction::UpdateSymbol => Some(InterfaceAction::UpdateSymbol),
+        StripAction::UpdateInstances => Some(InterfaceAction::UpdateInstances),
+        StripAction::Show => Some(InterfaceAction::Show),
         StripAction::Place(..) => Some(InterfaceAction::Place),
     }
 }
@@ -778,6 +897,12 @@ enum InterfaceAction {
     UpdateSymbol,
     /// Place the new device in the schematic the strip named.
     Place,
+    /// Show, beside what a compile changed in placed instances.
+    Show,
+    /// Show in Problems, beside ports that differ from the schematic.
+    ShowProblems,
+    /// Update symbol and instances, beside ports a compile held back.
+    UpdateInstances,
 }
 
 /// What the interface strip offers.
@@ -786,6 +911,13 @@ enum StripAction {
     None,
     /// Bring a hand-edited symbol up to date and take its author to it.
     UpdateSymbol,
+    /// Take the ports the module dropped off the symbol and the placed
+    /// instances, though wires hold them.
+    UpdateInstances,
+    /// Take the reader to the placed instances a compile changed.
+    Show,
+    /// Take the reader to the finding in Problems.
+    ShowProblems,
     /// Place the new device in the schematic named by the label, greyed for
     /// the reason when it is not ready to place.
     Place(String, Option<String>),

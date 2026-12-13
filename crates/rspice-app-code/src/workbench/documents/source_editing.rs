@@ -81,8 +81,9 @@ pub use veriloga_inspector::{
 #[cfg(any(test, feature = "test-support"))]
 pub use veriloga_interface::VerilogASymbolDrift;
 pub use veriloga_interface::{
-    VerilogACellSymbol, VerilogAInterfaceFinding, interface_check_finding, interface_finding,
-    reconciled_symbol, refresh_symbol_standing, symbol_drift_text, symbol_standing,
+    VerilogACellSymbol, VerilogAInterfaceFinding, interface_change_text, interface_check_finding,
+    interface_finding, interface_held_text, reconciled_symbol, refresh_symbol_standing,
+    sentence_names, symbol_drift_text, symbol_standing,
 };
 pub use veriloga_library::{
     persist_global_veriloga_library, restore_global_veriloga_library, save_global_veriloga_library,

@@ -22,7 +22,7 @@ use crate::state::{
 };
 
 use super::page::VerilogAWorkbenchState;
-use crate::state::{VerilogACompileReceipt, VerilogAInterfaceOutcome};
+use crate::state::{VerilogACompileReceipt, VerilogAInterfaceChange, VerilogAInterfaceOutcome};
 use crate::workbench::{MessageCatalog, MessageId};
 
 /// The view whose ports define a cell when it has one.
@@ -279,6 +279,14 @@ pub enum VerilogAInterfaceFinding<'a> {
     Refused(&'a str),
     /// The hand-edited symbol has drifted from the module's ports.
     SymbolDrift(&'a VerilogASymbolDrift),
+    /// Ports the module dropped are wired on placed instances, so the
+    /// current compile left the cell's ports and symbol as they were.
+    Held {
+        removed: &'a [String],
+        instances: usize,
+    },
+    /// The current compile changed what placed instances draw or take.
+    Changed(&'a VerilogAInterfaceChange),
 }
 
 /// What the strip above the source should say about the open view's
@@ -295,13 +303,99 @@ pub fn interface_finding<'a>(
         Some(VerilogAInterfaceOutcome::Refused(reason)) => {
             return Some(VerilogAInterfaceFinding::Refused(reason));
         }
+        Some(VerilogAInterfaceOutcome::Held { removed, instances }) => {
+            return Some(VerilogAInterfaceFinding::Held {
+                removed,
+                instances: *instances,
+            });
+        }
         _ => {}
     }
-    match state.symbol_standing.of(reference) {
-        Some(VerilogACellSymbol::Drifted(drift)) => {
-            Some(VerilogAInterfaceFinding::SymbolDrift(drift))
+    if let Some(VerilogACellSymbol::Drifted(drift)) = state.symbol_standing.of(reference) {
+        return Some(VerilogAInterfaceFinding::SymbolDrift(drift));
+    }
+    match receipt.and_then(|receipt| receipt.interface.as_ref()) {
+        Some(VerilogAInterfaceOutcome::Defined(change)) if change.reached_instances() => {
+            Some(VerilogAInterfaceFinding::Changed(change))
         }
         _ => None,
+    }
+}
+
+/// "Port en was added; 2 placed instances were updated.": what the current
+/// compile changed in the instances of its cell.
+pub fn interface_change_text(change: &VerilogAInterfaceChange, messages: MessageCatalog) -> String {
+    let mut clauses = Vec::new();
+    for (names, one, many) in [
+        (
+            &change.added,
+            MessageId::VerilogAPortAddedClause,
+            MessageId::VerilogAPortsAddedClause,
+        ),
+        (
+            &change.removed,
+            MessageId::VerilogAPortRemovedClause,
+            MessageId::VerilogAPortsRemovedClause,
+        ),
+    ] {
+        match names.as_slice() {
+            [] => {}
+            [name] => clauses.push(messages.format(one, &[("name", name)])),
+            names => clauses.push(messages.format(many, &[("names", &sentence_names(names))])),
+        }
+    }
+    if change.parameters {
+        clauses.push(messages.text(MessageId::VerilogAParametersChangedClause));
+    }
+    let instances = if change.instances == 1 {
+        messages.text(MessageId::VerilogAOneInstanceUpdated)
+    } else {
+        messages.format(
+            MessageId::VerilogAInstancesUpdated,
+            &[("count", &change.instances.to_string())],
+        )
+    };
+    let mut text = sentence_names(&clauses);
+    if let Some(first) = text.get(..1) {
+        text.replace_range(..1, &first.to_uppercase());
+    }
+    format!("{text}; {instances}")
+}
+
+/// "Port out2 is no longer in the module but is still wired on 2 placed
+/// instances, so the symbol was left as it was.": why the current compile
+/// left the cell's ports and symbol alone.
+pub fn interface_held_text(
+    removed: &[String],
+    instances: usize,
+    messages: MessageCatalog,
+) -> String {
+    let instances = if instances == 1 {
+        messages.text(MessageId::VerilogAOnePlacedInstance)
+    } else {
+        messages.format(
+            MessageId::VerilogAPlacedInstances,
+            &[("count", &instances.to_string())],
+        )
+    };
+    match removed {
+        [name] => messages.format(
+            MessageId::VerilogAPortHeldStrip,
+            &[("name", name), ("instances", &instances)],
+        ),
+        names => messages.format(
+            MessageId::VerilogAPortsHeldStrip,
+            &[("names", &sentence_names(names)), ("instances", &instances)],
+        ),
+    }
+}
+
+/// "en, sel and clk": names as a sentence lists them.
+pub fn sentence_names(names: &[String]) -> String {
+    match names {
+        [] => String::new(),
+        [name] => name.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
     }
 }
 
