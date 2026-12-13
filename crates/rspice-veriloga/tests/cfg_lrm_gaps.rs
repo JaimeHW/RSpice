@@ -5,10 +5,8 @@
 //! control flow, and analog event ordering. These are the smallest modules that
 //! need each, run through the front end, the CFG lowering and the AD pass.
 //!
-//! Written as status assertions rather than aspirations. Two of the three lower
-//! today and are pinned here so they cannot silently regress; the third is
-//! refused *by design* and the test says so, with the reason, so the plan stops
-//! carrying it as unfinished work.
+//! Written as status assertions rather than aspirations: each lowers today and
+//! is pinned here so it cannot silently regress.
 
 use rspice_veriloga::VerilogACompiler;
 use rspice_veriloga::canonical_ir::cfg_lower::CfgModel;
@@ -83,20 +81,14 @@ endmodule
     );
 }
 
-/// A loop whose trip count is not known until the bias is: contributions inside
-/// it are refused, and that is the design rather than a gap.
-///
-/// A stamp is a fixed program — a set of matrix entries decided at generation
-/// time. A contribution executed a bias-dependent number of times has no fixed
-/// set of entries to be, so there is nothing for the emitter to write. The
-/// diagnostic says exactly this, and the check is in the semantic phase where
-/// the trip count is known not to fold.
-///
-/// Pinned rather than left implicit, because "it does not lower" and "it must
-/// not lower" look identical in a bug report.
+/// A loop whose trip count is not known until the bias is: each contribution
+/// inside it adds into its branch's total, and the total is contributed once
+/// after the loop, so the stamp keeps its fixed set of entries.
 #[test]
-fn a_contribution_inside_a_runtime_bounded_loop_is_refused_by_design() {
-    let source = r#"
+fn a_contribution_inside_a_runtime_bounded_loop_adds_into_one_total() {
+    lower_and_differentiate(
+        "runtime-bounded loop",
+        r#"
 module runtime_looped(a, b);
     inout a, b;
     electrical a, b;
@@ -112,15 +104,7 @@ module runtime_looped(a, b);
         end
     end
 endmodule
-"#;
-
-    let error = VerilogACompiler::default()
-        .compile_canonical_ir(source)
-        .expect_err("a bias-dependent trip count cannot carry a contribution");
-    let rendered = format!("{error:?}");
-    assert!(
-        rendered.contains("compile-time-constant bounds"),
-        "the refusal must name the reason, got {rendered}"
+"#,
     );
 }
 

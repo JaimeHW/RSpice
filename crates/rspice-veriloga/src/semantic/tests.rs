@@ -2392,24 +2392,6 @@ fn guarded_runtime_loop_condition_includes_guard() {
 }
 
 #[test]
-fn contribution_inside_runtime_loop_is_an_error() {
-    let result = analyze(&module_src(
-        r#"
-            parameter integer nf = 4;
-            integer i;
-            analog begin
-                for (i = 0; i < nf; i = i + 1)
-                    I(p, n) <+ V(p, n);
-            end
-            "#,
-    ));
-    assert!(
-        result.is_err(),
-        "contributions need compile-time-constant loop bounds"
-    );
-}
-
-#[test]
 fn runtime_repeat_synthesizes_counter() {
     let m = analyze_one(&module_src(
         r#"
@@ -3416,15 +3398,11 @@ fn an_indirect_equation_left_side_that_is_not_an_access_reads_as_one_sentence() 
 /// inside loops require compile-time-constant bounds".
 #[test]
 fn a_contribution_rule_sentence_is_not_spliced_into_cannot_contribute_to() {
-    let error = analyze(&module_src(
-        "integer i;\nanalog for (i = 0; i < V(p); i = i + 1) I(p, n) <+ 1.0;",
-    ))
-    .expect_err("a contribution in a runtime loop");
+    let error = analyze(&module_src("analog @(cross(V(p, n), +1)) I(p, n) <+ 1.0;"))
+        .expect_err("a contribution in an event statement");
     let diagnostic = error.to_string();
     assert!(
-        diagnostic.contains(
-            "Invalid contribution: contributions inside loops require compile-time-constant bounds"
-        ),
+        diagnostic.contains("a contribution cannot be inside an event statement"),
         "{diagnostic}"
     );
     assert!(!diagnostic.contains("cannot contribute to"), "{diagnostic}");
@@ -3732,6 +3710,69 @@ fn an_analog_operator_in_a_genvar_loop_is_not_runtime_control_flow() {
     .expect_err("an integer loop is runtime control flow");
     assert!(
         error.to_string().contains("runtime control flow"),
+        "{error}"
+    );
+}
+
+/// A contribution in a loop bounded by a parameter adds into one total per
+/// branch, contributed once after the loop.
+#[test]
+fn contributions_in_a_parameter_bounded_loop_add_into_one_contribution_per_branch() {
+    let module = analyze_one(&module_src(
+        "parameter integer count = 4 from [1:inf);
+         integer k;
+         analog begin
+             for (k = 0; k < count; k = k + 1) begin
+                 I(p, n) <+ V(p, n) / 1k;
+                 if (k > 1) I(p, n) <+ 1e-3;
+             end
+             I(p, n) <+ 2e-3;
+         end",
+    ));
+    let flows: Vec<_> = module
+        .contributions
+        .iter()
+        .filter(|contribution| contribution.is_current)
+        .collect();
+    assert_eq!(flows.len(), 2, "{:?}", module.contributions);
+    // A while and a repeat loop take the same route.
+    for body in [
+        "integer k; analog begin k = 0; while (k < count) begin V(p, n) <+ 1.0; k = k + 1; end end",
+        "analog repeat (count) V(p, n) <+ 1.0;",
+    ] {
+        let module = analyze_one(&module_src(&format!(
+            "parameter integer count = 2 from [1:inf); {body}"
+        )));
+        assert_eq!(module.contributions.len(), 1, "{body}");
+        assert!(!module.contributions[0].is_current, "{body}");
+    }
+}
+
+/// A branch the loop index chooses has no single total; the refusal points
+/// to genvar. A loop that gives one branch both a potential and a flow is
+/// refused too.
+#[test]
+fn a_loop_whose_index_chooses_the_branch_is_refused_toward_genvar() {
+    let source = "module bus(a);
+        inout [0:3] a; electrical [0:3] a;
+        parameter integer count = 4 from [1:4];
+        integer k;
+        analog for (k = 0; k < count; k = k + 1) I(a[k]) <+ 1e-3;
+    endmodule";
+    let error = analyze(source).expect_err("the loop index chooses the branch");
+    let message = error.to_string();
+    assert!(message.contains("depends on 'k'"), "{message}");
+    assert!(message.contains("genvar"), "{message}");
+
+    let error = analyze(&module_src(
+        "parameter integer count = 2 from [1:inf);
+         integer k;
+         analog for (k = 0; k < count; k = k + 1)
+             if (k == 0) V(p, n) <+ 1.0; else I(p, n) <+ 1e-3;",
+    ))
+    .expect_err("a potential and a flow on one branch");
+    assert!(
+        error.to_string().contains("both a potential and a flow"),
         "{error}"
     );
 }

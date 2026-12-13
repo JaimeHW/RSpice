@@ -88,8 +88,19 @@ impl SymbolTable {
         }
     }
 
+    /// The scope declarations go into now, for [`Self::define_in`].
+    pub fn current_scope(&self) -> usize {
+        self.current
+    }
+
     pub fn define(&mut self, symbol: Symbol) -> Result<(), Box<Symbol>> {
-        let scope = &mut self.scopes[self.current];
+        self.define_in(self.current, symbol)
+    }
+
+    /// Declare in an enclosing scope that is still open, so the name outlives
+    /// the scopes nested inside it.
+    pub fn define_in(&mut self, scope: usize, symbol: Symbol) -> Result<(), Box<Symbol>> {
+        let scope = &mut self.scopes[scope];
         if scope.symbols.contains_key(&symbol.name) {
             return Err(Box::new(scope.symbols.get(&symbol.name).unwrap().clone()));
         }

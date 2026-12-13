@@ -456,6 +456,7 @@ mod bounded_loop;
 mod branch_equations;
 mod builtin_limiters;
 mod interconnect;
+mod loop_contributions;
 use builtin_limiters::{BUILTIN_LIMITER_NAMES, BuiltinLimiter};
 mod concatenation_operands;
 mod constant_dependencies;
@@ -584,9 +585,12 @@ pub struct SemanticAnalyzer {
     /// The analog functions being inlined, outermost first (recursion and
     /// depth guard)
     inline_stack: Vec<SmolStr>,
-    /// Nesting depth of runtime-bounded loops (contributions inside them
-    /// are not representable and must error)
+    /// Nesting depth of runtime-bounded loops. Contributions inside them
+    /// add into one total per branch (`loop_contributions`).
     runtime_loop_depth: usize,
+    /// The per-branch contribution totals of the outermost runtime loop being
+    /// analyzed.
+    loop_contributions: Option<loop_contributions::LoopContributions>,
     /// Whether the identifier being lowered is a whole argument of a system
     /// function, which may name a net (`$port_connected(p)`) rather than
     /// read a value.
@@ -715,6 +719,7 @@ impl SemanticAnalyzer {
             array_bound_shadows: Vec::new(),
             inline_stack: Vec::new(),
             runtime_loop_depth: 0,
+            loop_contributions: None,
             name_argument: false,
             dynamic_analog_operator_guard_depth: 0,
             lowering_declaration_constant: false,
@@ -910,6 +915,7 @@ impl SemanticAnalyzer {
                 self.array_bound_shadows.clear();
                 self.inline_stack.clear();
                 self.runtime_loop_depth = 0;
+                self.loop_contributions = None;
                 self.dynamic_analog_operator_guard_depth = 0;
                 self.current_default_transition = default_transition;
                 self.parameter_arrays.clear();
@@ -4194,8 +4200,10 @@ impl SemanticAnalyzer {
                             let site = self.next_analog_site();
                             let condition_guard = self.active_condition_guard();
                             let condition = self.fold_guard_into_condition(condition);
+                            let outermost = self.open_loop_contributions();
                             let (body, regions) =
                                 self.analyze_loop_body(&while_stmt.body, None, module)?;
+                            let contributions = self.take_loop_contributions(outermost);
                             self.record_region(AnalyzedRegion::Loop {
                                 condition: unguarded,
                                 site,
@@ -4209,7 +4217,7 @@ impl SemanticAnalyzer {
                                 body,
                                 span: while_stmt.span,
                             }));
-                            Ok(())
+                            self.finish_loop_contributions(contributions, module, sink)
                         }
                     });
                 self.dynamic_analog_operator_guard_depth -= 1;
@@ -5031,7 +5039,9 @@ impl SemanticAnalyzer {
 
         // Body, then the update assignment, inside the loop sink
         let update_stmt = AnalogStatement::Assignment((*for_stmt.update).clone());
+        let outermost = self.open_loop_contributions();
         let (body, regions) = self.analyze_loop_body(&for_stmt.body, Some(&update_stmt), module)?;
+        let contributions = self.take_loop_contributions(outermost);
 
         self.record_region(AnalyzedRegion::Loop {
             condition: unguarded,
@@ -5046,7 +5056,7 @@ impl SemanticAnalyzer {
             body,
             span: for_stmt.span,
         }));
-        Ok(())
+        self.finish_loop_contributions(contributions, module, sink)
     }
 
     /// Lower a repeat loop with a runtime-dependent count into a runtime
@@ -5129,7 +5139,9 @@ impl SemanticAnalyzer {
         let condition_guard = self.active_condition_guard();
         let condition = self.fold_guard_into_condition(unguarded.clone());
 
+        let outermost = self.open_loop_contributions();
         let (mut body, mut regions) = self.analyze_loop_body(&repeat.body, None, module)?;
+        let contributions = self.take_loop_contributions(outermost);
         // The synthesized counter bump closes the loop in both forms; a
         // structured body without it would describe a loop that never advances.
         // One struct, cloned: the site travels with it, so the two copies of
@@ -5166,7 +5178,7 @@ impl SemanticAnalyzer {
             body,
             span,
         }));
-        Ok(())
+        self.finish_loop_contributions(contributions, module, sink)
     }
 
     /// Lower an event expression into a runtime guard
@@ -5769,15 +5781,10 @@ impl SemanticAnalyzer {
                 contrib.span,
             )));
         }
-        // Contributions accumulate into fixed stamp programs; a contribution
-        // executed a runtime-dependent number of times is not representable
+        // A stamp is a fixed program, so a contribution a runtime loop repeats
+        // adds into its branch's total, contributed once after the loop.
         if self.runtime_loop_depth > 0 {
-            return Err(CompileError::Semantic(SemanticError::new(
-                SemanticErrorKind::InvalidContribution(
-                    "contributions inside loops require compile-time-constant bounds".into(),
-                ),
-                contrib.span,
-            )));
+            return self.accumulate_loop_contribution(contrib, module, sink);
         }
 
         let (branch_name, is_current, declared_branch) =
@@ -5980,15 +5987,6 @@ impl SemanticAnalyzer {
                 stmt.span,
             )));
         }
-        if self.runtime_loop_depth > 0 {
-            return Err(CompileError::Semantic(SemanticError::new(
-                SemanticErrorKind::InvalidContribution(
-                    "contributions inside loops require compile-time-constant bounds".into(),
-                ),
-                stmt.span,
-            )));
-        }
-
         let (branch_name, is_current, declared_branch) =
             self.resolve_contribution_target(&stmt.branch, module, stmt.span)?;
 
@@ -11066,6 +11064,9 @@ impl SemanticAnalyzer {
             .truncate(state.initial_step_guards);
         self.dynamic_analog_operator_guard_depth = state.operator_guard_depth;
         self.runtime_loop_depth = state.runtime_loop_depth;
+        if state.runtime_loop_depth == 0 {
+            self.loop_contributions = None;
+        }
         self.assignment_events.event_depth = state.event_depth;
         self.assignment_events.operand_depth = state.operand_depth;
     }
