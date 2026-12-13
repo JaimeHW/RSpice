@@ -15,6 +15,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 mod admission;
+pub(crate) mod reading;
 mod release_patch;
 pub use admission::{BoundedFileSystemSourceProvider, SourceResource, SourceResourceLimit};
 pub use release_patch::{
@@ -705,6 +706,11 @@ pub struct Preprocessor {
     /// The depth the file being read started at: its `` `end_keywords ``
     /// cannot close a region another file opened.
     keyword_floor: usize,
+    /// What an editor's reading of the source records of this pass, when
+    /// one asked for it; a compile records nothing. A reading also reads
+    /// past what a compile refuses on a line of code: an undefined macro is
+    /// left out, and a line that does not expand is read as blank.
+    pub(crate) recorder: Option<Box<reading::Recorder>>,
 }
 
 impl Default for Preprocessor {
@@ -728,6 +734,7 @@ impl Preprocessor {
             dependency_source_bytes: 0,
             keyword_stack: Vec::new(),
             keyword_floor: 0,
+            recorder: None,
         };
 
         // Add standard Verilog-AMS predefined macros
@@ -1069,6 +1076,7 @@ impl Preprocessor {
         })?;
         let shown = display_path(&logical_path);
         if wrapped && before != KeywordSet::SystemVerilog2017 {
+            let length = result.source.len();
             result.prepend_source(
                 &keyword_marker(
                     KeywordSet::SystemVerilog2017,
@@ -1077,6 +1085,9 @@ impl Preprocessor {
                 &logical_path,
                 1,
             );
+            if let Some(recorder) = self.recorder.as_deref_mut() {
+                recorder.prepended(result.source.len() - length);
+            }
         }
         if after != before {
             let line = result
@@ -1204,11 +1215,23 @@ impl Preprocessor {
         provider: &dyn SourceProvider,
         include_depth: usize,
     ) -> Result<PreprocessedSource, PreprocessorError> {
+        let written = source;
         let source = strip_utf8_bom(source);
         // Strip comments first so directives inside comments are inert and
         // trailing comments never leak into directive arguments or macro
         // bodies. Newlines are preserved to keep line numbers stable.
-        let source = self.strip_comments(source)?;
+        let mut runs = self.recorder.as_ref().map(|_| Vec::new());
+        let source = self.strip_comments(source, runs.as_mut())?;
+        if let (Some(recorder), Some(runs)) = (self.recorder.as_deref_mut(), runs) {
+            recorder.begin(
+                self.current_file
+                    .clone()
+                    .unwrap_or_else(|| PathBuf::from("<input>")),
+                written.len() - strip_utf8_bom(written).len(),
+                source.clone(),
+                runs,
+            );
+        }
 
         let mut output = PreprocessedSource {
             source: String::with_capacity(source.len()),
@@ -1285,7 +1308,16 @@ impl Preprocessor {
                                 include_depth,
                                 current_include_index,
                             )?;
+                            if let Some(recorder) = self.recorder.as_deref_mut() {
+                                recorder.included(
+                                    line_num,
+                                    include_operand(rest),
+                                    output.source.len(),
+                                );
+                            }
                             output.append(included);
+                        } else if let Some(recorder) = self.recorder.as_deref_mut() {
+                            recorder.inactive(line_num);
                         }
                         output.push_source("\n", &current_path, line_num + 1);
                     }
@@ -1311,15 +1343,27 @@ impl Preprocessor {
                                 }
                             }
 
-                            self.handle_define(&full_define, line_num + 1)?;
+                            match self.handle_define(&full_define, line_num + 1) {
+                                Ok(()) => self.record_define(line, rest, line_num),
+                                // A reading reads on past a definition
+                                // still being written.
+                                Err(_) if self.recorder.is_some() => {}
+                                Err(error) => return Err(error),
+                            }
                         } else {
                             output.push_source("\n", &current_path, line_num + 1);
+                            if let Some(recorder) = self.recorder.as_deref_mut() {
+                                recorder.inactive(line_num);
+                            }
                             // Still need to skip continuation lines even when not including
                             let mut current_line = rest;
                             while current_line.trim_end().ends_with('\\') {
-                                if let Some((_, next_line)) = lines.next() {
+                                if let Some((skipped, next_line)) = lines.next() {
                                     current_line = next_line;
                                     output.push_source("\n", &current_path, line_num + 2);
+                                    if let Some(recorder) = self.recorder.as_deref_mut() {
+                                        recorder.inactive(skipped);
+                                    }
                                 } else {
                                     break;
                                 }
@@ -1363,11 +1407,45 @@ impl Preprocessor {
                     "undef" => {
                         if include_line {
                             let name = rest.trim();
+                            let defined = self.is_defined(name);
+                            if let Some(recorder) = self.recorder.as_deref_mut() {
+                                let name = macro_name(name);
+                                recorder.directive_use(
+                                    line_num,
+                                    column_in(line, name),
+                                    name,
+                                    defined,
+                                );
+                                recorder.undefine(name);
+                            }
                             self.undefine(name);
+                        } else if let Some(recorder) = self.recorder.as_deref_mut() {
+                            recorder.inactive(line_num);
                         }
                         output.push_source("\n", &current_path, line_num + 1);
                     }
                     "ifdef" | "ifndef" | "else" | "elsif" | "endif" => {
+                        let name = macro_name(rest.trim_start());
+                        let defined = self.is_defined(name);
+                        if let Some(recorder) = self.recorder.as_deref_mut() {
+                            // The directive itself is left out with the
+                            // text around it, not with the text it guards.
+                            let around = if matches!(directive, "ifdef" | "ifndef") {
+                                &cond_stack[..]
+                            } else {
+                                &cond_stack[..cond_stack.len().saturating_sub(1)]
+                            };
+                            if !around.iter().all(|&kept| kept) {
+                                recorder.inactive(line_num);
+                            } else if matches!(directive, "ifdef" | "ifndef" | "elsif") {
+                                recorder.directive_use(
+                                    line_num,
+                                    column_in(line, name),
+                                    name,
+                                    defined,
+                                );
+                            }
+                        }
                         self.apply_conditional(
                             directive,
                             rest.trim(),
@@ -1502,9 +1580,36 @@ impl Preprocessor {
                     }
                     _ => unreachable!("is_known_directive() filtered the directive set"),
                 }
+                if !include_line
+                    && matches!(
+                        directive,
+                        "timescale"
+                            | "resetall"
+                            | "default_nettype"
+                            | "default_transition"
+                            | "default_discipline"
+                            | "begin_keywords"
+                            | "end_keywords"
+                    )
+                    && let Some(recorder) = self.recorder.as_deref_mut()
+                {
+                    recorder.inactive(line_num);
+                }
             } else if include_line && self.leaves_line_to_parser(trimmed) {
                 // A directive the parser reads past or refuses by name; its
                 // operand is not code, so nothing on the line is expanded.
+                if let Some(recorder) = self.recorder.as_deref_mut() {
+                    recorder.line(reading::RecordedLine {
+                        line: line_num,
+                        output: output.source.len(),
+                        logical: line.to_owned(),
+                        expanded_len: line.len(),
+                        pieces: Some(vec![reading::LinePiece::Verbatim {
+                            expanded: 0..line.len(),
+                            logical: 0,
+                        }]),
+                    });
+                }
                 output.push_source(line, &current_path, line_num + 1);
                 output.push_source("\n", &current_path, line_num + 1);
             } else if include_line {
@@ -1523,18 +1628,31 @@ impl Preprocessor {
                     }
                 }
 
-                // Every backtick name left on the line must be a macro: an
-                // undefined one used to stay in the text, where the parser
-                // dropped it at file scope and misreported it elsewhere.
-                if let Some((offset, name)) = self.first_undefined_macro(&logical) {
-                    return Err(self.undefined_macro_error(&logical, offset, name, line_num + 1));
-                }
-
-                let expanded = self.expand_macros_at(
-                    &logical,
-                    line_num + 1,
-                    provider.limits().max_expanded_bytes,
-                )?;
+                let expanded = if self.recorder.is_some() {
+                    self.read_line(
+                        &mut logical,
+                        line_num,
+                        provider.limits().max_expanded_bytes,
+                        output.source.len(),
+                    )
+                } else {
+                    // Every backtick name left on the line must be a macro: an
+                    // undefined one used to stay in the text, where the parser
+                    // dropped it at file scope and misreported it elsewhere.
+                    if let Some((offset, name)) = self.first_undefined_macro(&logical) {
+                        return Err(self.undefined_macro_error(
+                            &logical,
+                            offset,
+                            name,
+                            line_num + 1,
+                        ));
+                    }
+                    self.expand_macros_at(
+                        &logical,
+                        line_num + 1,
+                        provider.limits().max_expanded_bytes,
+                    )?
+                };
 
                 // Preserve the overall line count even if the expansion
                 // swallowed embedded newlines from a multi-line invocation.
@@ -1548,13 +1666,16 @@ impl Preprocessor {
             } else {
                 // Skipped line - preserve line count
                 output.push_source("\n", &current_path, line_num + 1);
+                if let Some(recorder) = self.recorder.as_deref_mut() {
+                    recorder.inactive(line_num);
+                }
             }
 
             self.ensure_expanded_size(&output.source, provider)?;
         }
 
         // Check for unclosed conditionals
-        if !cond_stack.is_empty() {
+        if !cond_stack.is_empty() && self.recorder.is_none() {
             return Err(PreprocessorError::new(
                 format!("Unclosed conditional ({} `endif missing)", cond_stack.len()),
                 self.current_file.clone(),
@@ -1563,6 +1684,9 @@ impl Preprocessor {
         }
 
         self.ensure_expanded_size(&output.source, provider)?;
+        if let Some(recorder) = self.recorder.as_deref_mut() {
+            recorder.end();
+        }
 
         Ok(output)
     }
@@ -1808,25 +1932,36 @@ impl Preprocessor {
     }
 
     /// Remove comments while preserving line structure and string literals.
-    fn strip_comments(&self, source: &str) -> Result<String, PreprocessorError> {
+    /// With `runs`, note each stretch of the result copied from `source`.
+    fn strip_comments(
+        &self,
+        source: &str,
+        mut runs: Option<&mut Vec<reading::CopiedRun>>,
+    ) -> Result<String, PreprocessorError> {
         let mut out = String::with_capacity(source.len());
-        let mut chars = source.chars().peekable();
+        let mut chars = source.char_indices().peekable();
         let mut line = 1usize;
         let mut in_string = false;
+        let mut copy = |out: &mut String, at: usize, ch: char| {
+            if let Some(runs) = runs.as_deref_mut() {
+                reading::note_copy(runs, out.len(), at, ch.len_utf8());
+            }
+            out.push(ch);
+        };
 
-        while let Some(ch) = chars.next() {
+        while let Some((at, ch)) = chars.next() {
             if ch == '\n' {
                 line += 1;
-                out.push(ch);
+                copy(&mut out, at, ch);
                 in_string = false; // strings do not span raw newlines
                 continue;
             }
 
             if in_string {
-                out.push(ch);
+                copy(&mut out, at, ch);
                 if ch == '\\' {
-                    if let Some(&next) = chars.peek() {
-                        out.push(next);
+                    if let Some(&(next_at, next)) = chars.peek() {
+                        copy(&mut out, next_at, next);
                         chars.next();
                         if next == '\n' {
                             line += 1;
@@ -1841,12 +1976,12 @@ impl Preprocessor {
             match ch {
                 '"' => {
                     in_string = true;
-                    out.push(ch);
+                    copy(&mut out, at, ch);
                 }
-                '/' => match chars.peek() {
+                '/' => match chars.peek().map(|&(_, next)| next) {
                     Some('/') => {
                         // Line comment: drop to end of line (newline kept by outer loop)
-                        while let Some(&next) = chars.peek() {
+                        while let Some(&(_, next)) = chars.peek() {
                             if next == '\n' {
                                 break;
                             }
@@ -1858,10 +1993,10 @@ impl Preprocessor {
                         chars.next(); // consume '*'
                         let mut prev = '\0';
                         let mut closed = false;
-                        for next in chars.by_ref() {
+                        for (next_at, next) in chars.by_ref() {
                             if next == '\n' {
                                 line += 1;
-                                out.push('\n');
+                                copy(&mut out, next_at, '\n');
                             }
                             if prev == '*' && next == '/' {
                                 closed = true;
@@ -1878,9 +2013,9 @@ impl Preprocessor {
                         }
                         out.push(' ');
                     }
-                    _ => out.push(ch),
+                    _ => copy(&mut out, at, ch),
                 },
-                _ => out.push(ch),
+                _ => copy(&mut out, at, ch),
             }
         }
 
@@ -2133,12 +2268,84 @@ impl Preprocessor {
         Ok(())
     }
 
+    /// Note the `` `define `` just taken, written on zero-based `line_num`
+    /// as `line`, whose operand is `rest`, for a reading.
+    fn record_define(&mut self, line: &str, rest: &str, line_num: usize) {
+        let Some(recorder) = self.recorder.as_deref_mut() else {
+            return;
+        };
+        let rest = rest.trim_start();
+        let name = macro_name(rest);
+        if let Some(definition) = self.macros.get(name) {
+            recorder.define(
+                line_num,
+                column_in(line, rest),
+                name,
+                definition.params.clone(),
+                definition.body.clone(),
+            );
+        }
+    }
+
+    /// A line of code as a reading takes it, from zero-based `line_num` on,
+    /// its expansion to start at `output_at`: its macro uses noted, an
+    /// undefined one left out, and the expansion traced to its pieces. A
+    /// line that does not expand is read as blank.
+    fn read_line(
+        &mut self,
+        logical: &mut String,
+        line_num: usize,
+        max_expanded_bytes: usize,
+        output_at: usize,
+    ) -> String {
+        if let Some(recorder) = self.recorder.as_deref_mut() {
+            let macros = &self.macros;
+            recorder.uses_in(line_num, logical, |name| {
+                macros.contains_key(name) || PREDEFINED_MACROS.contains(&name)
+            });
+        }
+        while let Some((offset, name)) = self.first_undefined_macro(logical) {
+            let end = invocation_end(logical, offset + 1 + name.len());
+            let blank = " ".repeat(end - offset);
+            logical.replace_range(offset..end, &blank);
+        }
+        let mut trace = reading::ExpansionTrace::default();
+        let Ok(expanded) =
+            self.expand_macros_traced(logical, line_num + 1, max_expanded_bytes, Some(&mut trace))
+        else {
+            return String::new();
+        };
+        let pieces = trace.pieces(logical, &expanded);
+        if let Some(recorder) = self.recorder.as_deref_mut() {
+            recorder.line(reading::RecordedLine {
+                line: line_num,
+                output: output_at,
+                logical: logical.clone(),
+                expanded_len: expanded.len(),
+                pieces,
+            });
+        }
+        expanded
+    }
+
     /// Expand macros in text, reporting errors at the given line number
     fn expand_macros_at(
         &self,
         line: &str,
         line_num: usize,
         max_expanded_bytes: usize,
+    ) -> Result<String, PreprocessorError> {
+        self.expand_macros_traced(line, line_num, max_expanded_bytes, None)
+    }
+
+    /// [`Self::expand_macros_at`], following each macro use of `line`
+    /// through every pass into `trace`, when one is given.
+    fn expand_macros_traced(
+        &self,
+        line: &str,
+        line_num: usize,
+        max_expanded_bytes: usize,
+        mut trace: Option<&mut reading::ExpansionTrace>,
     ) -> Result<String, PreprocessorError> {
         // Each pass expands one level of nesting, so this bounds how deeply
         // invocations may nest (`F(`F(...)) or a chain of bodies).
@@ -2148,10 +2355,20 @@ impl Preprocessor {
         if result.len() > max_expanded_bytes {
             return Err(self.macro_expansion_limit_error(max_expanded_bytes, line_num));
         }
+        let mut edits = Vec::new();
         for _ in 0..MAX_EXPANSION_DEPTH {
-            let expanded = self.expand_macros_single_pass(&result, max_expanded_bytes, line_num)?;
+            edits.clear();
+            let expanded = self.expand_macros_single_pass(
+                &result,
+                max_expanded_bytes,
+                line_num,
+                trace.is_some().then_some(&mut edits),
+            )?;
             if expanded == result {
                 return Ok(result); // Fixed point reached
+            }
+            if let Some(trace) = trace.as_deref_mut() {
+                trace.pass(&edits);
             }
             result = expanded;
         }
@@ -2235,15 +2452,17 @@ impl Preprocessor {
         }
     }
 
-    /// Single pass of macro expansion
+    /// Single pass of macro expansion. With `edits`, note where each macro
+    /// use of `line` is and where its expansion went.
     fn expand_macros_single_pass(
         &self,
         line: &str,
         max_expanded_bytes: usize,
         line_num: usize,
+        mut edits: Option<&mut Vec<(std::ops::Range<usize>, std::ops::Range<usize>)>>,
     ) -> Result<String, PreprocessorError> {
         let mut result = String::with_capacity(line.len().min(max_expanded_bytes));
-        let mut chars = line.chars().peekable();
+        let mut chars = TextCursor { text: line, at: 0 };
         let mut in_string = false;
 
         let append_text = |result: &mut String, value: &str| {
@@ -2270,8 +2489,9 @@ impl Preprocessor {
                 }
             } else if ch == '`' && !in_string {
                 // Potential macro invocation
+                let (written, before) = (chars.at - 1, result.len());
                 let mut name = String::new();
-                while let Some(&c) = chars.peek() {
+                while let Some(c) = chars.peek() {
                     if c.is_ascii_alphanumeric() || c == '_' {
                         name.push(c);
                         chars.next();
@@ -2283,7 +2503,7 @@ impl Preprocessor {
                 if let Some(macro_def) = self.macros.get(&name) {
                     // Check for arguments
                     if !macro_def.params.is_empty() {
-                        if chars.peek() != Some(&'(') {
+                        if chars.peek() != Some('(') {
                             return Err(PreprocessorError::new(
                                 format!(
                                     "Macro `{} expects {} argument(s) but none were supplied",
@@ -2327,8 +2547,14 @@ impl Preprocessor {
                         })?;
                         append_text(&mut result, &expanded)?;
                     }
+                    if let Some(edits) = edits.as_deref_mut() {
+                        edits.push((written..chars.at, before..result.len()));
+                    }
                 } else if let Some(value) = self.predefined_macro(&name, line_num) {
                     append_text(&mut result, &value)?;
+                    if let Some(edits) = edits.as_deref_mut() {
+                        edits.push((written..chars.at, before..result.len()));
+                    }
                 } else if name.is_empty() {
                     // A backtick that names nothing, such as one left by a
                     // stringification operator, is not an invocation.
@@ -2367,7 +2593,7 @@ impl Preprocessor {
 
     /// Parse macro arguments from function-like invocation
     fn parse_macro_args(
-        chars: &mut std::iter::Peekable<std::str::Chars>,
+        chars: &mut TextCursor<'_>,
     ) -> Result<Vec<String>, MacroArgumentParseError> {
         let mut args = Vec::new();
         let mut current_arg = String::new();
@@ -2444,6 +2670,74 @@ impl Preprocessor {
 
 fn strip_utf8_bom(source: &str) -> &str {
     source.strip_prefix('\u{feff}').unwrap_or(source)
+}
+
+/// A place in a text the expansion reads from: the character there, and how
+/// many bytes in it is.
+struct TextCursor<'a> {
+    text: &'a str,
+    at: usize,
+}
+
+impl TextCursor<'_> {
+    fn peek(&self) -> Option<char> {
+        self.text[self.at..].chars().next()
+    }
+}
+
+impl Iterator for TextCursor<'_> {
+    type Item = char;
+
+    fn next(&mut self) -> Option<char> {
+        let next = self.peek()?;
+        self.at += next.len_utf8();
+        Some(next)
+    }
+}
+
+/// Where `part`, a slice of `line`, starts in it; the line's end for text
+/// from elsewhere (an empty operand).
+fn column_in(line: &str, part: &str) -> usize {
+    (part.as_ptr() as usize)
+        .checked_sub(line.as_ptr() as usize)
+        .filter(|&column| column <= line.len())
+        .unwrap_or(line.len())
+}
+
+/// The name an `` `include `` operand gives, without its quotes or angle
+/// brackets.
+fn include_operand(rest: &str) -> &str {
+    let rest = rest.trim();
+    let inner = rest.strip_prefix(['"', '<']).unwrap_or(rest);
+    inner.split(['"', '>']).next().unwrap_or(inner)
+}
+
+/// Where the use of a macro whose name ends at byte `name_end` of `text`
+/// ends: after its argument list, when one follows the name at once.
+fn invocation_end(text: &str, name_end: usize) -> usize {
+    if !text[name_end..].starts_with('(') {
+        return name_end;
+    }
+    let mut depth = 0usize;
+    let mut in_string = false;
+    let mut chars = text[name_end..].char_indices();
+    while let Some((offset, ch)) = chars.next() {
+        match ch {
+            '"' => in_string = !in_string,
+            '\\' if in_string => {
+                chars.next();
+            }
+            '(' if !in_string => depth += 1,
+            ')' if !in_string => {
+                depth -= 1;
+                if depth == 0 {
+                    return name_end + offset + 1;
+                }
+            }
+            _ => {}
+        }
+    }
+    text.len()
 }
 
 /// Macros every source has without defining them (see

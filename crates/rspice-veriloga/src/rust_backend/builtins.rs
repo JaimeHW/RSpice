@@ -115,6 +115,8 @@ const GENERATOR_SOURCE_DIGEST_INPUTS: &[&str] = &[
     "src/semantic.rs",
     "src/source.rs",
     "src/source_diagnostics.rs",
+    "src/source_reading",
+    "src/source_reading.rs",
     "src/specialist.rs",
     "src/stdlib.rs",
     "src/timing_contract.rs",

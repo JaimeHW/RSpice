@@ -108,6 +108,7 @@ pub mod rust_backend;
 pub mod semantic;
 pub mod source;
 mod source_diagnostics;
+pub mod source_reading;
 pub mod specialist;
 pub mod stdlib;
 pub mod time_scale;
