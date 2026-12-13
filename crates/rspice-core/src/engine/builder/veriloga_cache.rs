@@ -1894,7 +1894,21 @@ pub(super) fn make_room(cache_root: &Path, bytes: u64) -> Result<bool, String> {
         cache_root.display(),
         space.reserve()
     );
+    warn_once_that_the_store_is_full();
     Ok(false)
+}
+
+/// Say once a session that the store has stopped saving for want of room.
+#[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
+fn warn_once_that_the_store_is_full() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static WARNED: AtomicBool = AtomicBool::new(false);
+    if !WARNED.swap(true, Ordering::Relaxed) {
+        log::warn!(
+            "The drive is almost full, so RSpice keeps compiled Verilog-A modules only until it \
+             closes; it compiles them again next time."
+        );
+    }
 }
 
 /// How much of a volume is free, and how large it is.
