@@ -27,14 +27,15 @@ use rspice_app_workbench::workbench::text_editor::virtual_text_editor::{
 
 /// The source feature's commands that act only away from the Netlist
 /// workspace, where their own menus and keys carry them: the Verilog-A cell
-/// view's compile, its build settings and its symbol, and the schematic's
-/// jump into the generated netlist. Every other command of the feature acts
-/// on the Netlist workspace, a command added later included.
-const ELSEWHERE: [SourceCommand; 5] = [
+/// view's compile, its build settings, its symbol and its placement, and the
+/// schematic's jump into the generated netlist. Every other command of the
+/// feature acts on the Netlist workspace, a command added later included.
+const ELSEWHERE: [SourceCommand; 6] = [
     SourceCommand::CompileVerilogA,
     SourceCommand::CancelVerilogACompile,
     SourceCommand::VerilogABuildSettings,
     SourceCommand::VerilogAOpenSymbol,
+    SourceCommand::VerilogAPlace,
     SourceCommand::ShowInNetlist,
 ];
 

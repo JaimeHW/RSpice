@@ -718,13 +718,7 @@ pub fn poll_veriloga_compile(
                         &bundle,
                         report.abi.module_name.as_ref(),
                     );
-                    let receipt = with_interface_outcome(receipt, reference, outcome, place);
-                    super::veriloga_interface::offer_placement(
-                        &mut code.veriloga,
-                        receipt,
-                        reference,
-                        report.abi.formal_ports.len(),
-                    )
+                    with_interface_outcome(receipt, reference, outcome, place)
                 }
                 None => receipt,
             };

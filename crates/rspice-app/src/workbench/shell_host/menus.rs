@@ -477,7 +477,8 @@ const fn symbol_grid(spacing: SymbolGridSpacing) -> MenuEntry {
 /// Design: move through the hierarchy, place, arrange and lay out sheets,
 /// manage the design, then check it. A symbol view places its own shapes.
 /// A Verilog-A view has none of a drawing's rows: it compiles, opens its
-/// symbol and formats its source, then checks the design.
+/// symbol, places its device in a schematic and formats its source, then
+/// checks the design.
 const DESIGN_MENU: &[MenuEntry] = &[
     MenuEntry::Only(
         MenuContext::VerilogAView,
@@ -485,6 +486,7 @@ const DESIGN_MENU: &[MenuEntry] = &[
             code(SourceCommand::CompileVerilogA).access('M'),
             code(SourceCommand::CancelVerilogACompile).access('V'),
             code(SourceCommand::VerilogAOpenSymbol).access('O'),
+            code(SourceCommand::VerilogAPlace).access('P'),
             code(SourceCommand::VerilogABuildSettings).access('B'),
             code(SourceCommand::FormatDocument).access('F'),
             Separator,

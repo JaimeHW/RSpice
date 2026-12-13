@@ -799,6 +799,7 @@ static COMMAND_ORDER: &[CommandKey] = &[
     SourceCommand::CancelVerilogACompile.key(),
     SourceCommand::VerilogABuildSettings.key(),
     SourceCommand::VerilogAOpenSymbol.key(),
+    SourceCommand::VerilogAPlace.key(),
     ShellCommand::CommandPalette.key(),
     ShellCommand::KeyboardShortcuts.key(),
     CloudCommand::AccountOrganization.key(),

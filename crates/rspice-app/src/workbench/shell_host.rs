@@ -848,6 +848,14 @@ impl Host for RSpiceApp {
                 model.symbol_contract_source(&model.workspace.content.active_view),
             );
         }
+        // Place in <schematic> names the schematic it places in.
+        if key == rspice_app_code::workbench::code::commands::SourceCommand::VerilogAPlace.key() {
+            return rspice_app_code::workbench::code::veriloga_place_label(
+                &self.state.model,
+                &self.state.code.source_editing.veriloga,
+                self.state.workbench.messages(),
+            );
+        }
         features::spec(key).map_or_else(|| command_registry().label(key), |spec| spec.label)
     }
 

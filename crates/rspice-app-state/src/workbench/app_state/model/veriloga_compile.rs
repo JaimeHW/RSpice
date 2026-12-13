@@ -96,7 +96,6 @@ fn receipt_projection(
         diagnostics,
         compilation,
         interface: None,
-        placement: None,
     })
 }
 

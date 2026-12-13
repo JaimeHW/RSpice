@@ -474,16 +474,11 @@ impl RSpiceApp {
                         pins,
                     );
                 }
-                VerilogAStripRequest::Place {
-                    target,
-                    binding,
-                    ctx,
-                } => {
+                VerilogAStripRequest::Place { target, binding } => {
                     rspice_app_design::workbench::design::DesignFeature::place_veriloga_device(
                         &mut features::cx(app),
                         target,
                         *binding,
-                        &ctx,
                     );
                 }
             },

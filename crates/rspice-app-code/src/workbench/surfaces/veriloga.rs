@@ -19,9 +19,11 @@ use crate::workbench::{MessageId, WorkbenchSession};
 
 use super::super::design_system::{PROBLEM_MARK_GAP, PROBLEM_MARK_SIDE, paint_problem_mark};
 
+use crate::state::CellViewRef;
 use crate::state::code_diagnostics::SourceDiagnosticCollection;
 use crate::workbench::app::actions::veriloga_placement::{
-    take_offered_veriloga_placement, veriloga_placement_refusal, veriloga_placement_target,
+    VerilogAPlaceRefusal, front_veriloga_device, veriloga_placement_binding,
+    veriloga_placement_refusal, veriloga_placement_target,
 };
 use crate::workbench::app::actions::veriloga_symbol::update_active_veriloga_symbol_in;
 use crate::workbench::code::commands::{SourceRequest, VerilogAStripRequest};
@@ -206,11 +208,21 @@ pub fn show(ui: &mut Ui, cx: &mut Cx<'_, SourceFeature>) {
         Some(InterfaceAction::Show) => show_changed_instances(cx),
         Some(InterfaceAction::ShowProblems) => cx.wb.show_problem_findings(),
         Some(InterfaceAction::UpdateInstances) => update_symbol_and_instances(cx),
-        Some(InterfaceAction::Place) => {
-            if let Err(error) = place_offered_device(cx, ui.ctx()) {
-                cx.wb.prompt(error);
+        Some(InterfaceAction::Place) => match place_veriloga_device(cx, None) {
+            // The canvas takes the keyboard back, as it does after any tool.
+            Ok(()) => {
+                rspice_app_workbench::workbench::app_state::session::shortcuts::return_engineering_canvas_focus(
+                    ui.ctx(),
+                );
             }
-        }
+            Err(refusal) => {
+                if let Some(device) =
+                    front_veriloga_device(cx.model, &cx.state.source_editing.veriloga)
+                {
+                    cx.wb.prompt(refusal.sentence(&device.view));
+                }
+            }
+        },
     }
 }
 
@@ -311,26 +323,24 @@ fn update_symbol_and_instances(cx: &mut Cx<'_, SourceFeature>) {
     receipt.interface = Some(outcome);
 }
 
-/// Place in <schematic>: take the placement the compile result offers,
-/// then ask design to switch to its schematic and arm the device there,
-/// as the shelf arms a cell, with the canvas in `ctx` taking the keyboard.
-pub fn place_offered_device(
+/// Place in <schematic>: ask design to switch to `target`, or to the
+/// schematic the device in front is offered to, and arm the device there,
+/// as the shelf arms a cell. Refused, with nothing asked, while there is
+/// nothing to place or nowhere to place it.
+pub fn place_veriloga_device(
     cx: &mut Cx<'_, SourceFeature>,
-    ctx: &egui::Context,
-) -> Result<(), String> {
-    let key = crate::workbench::documents::source_editing::selected_veriloga_source_in(cx.model)
-        .ok()
-        .map(|selected| {
-            crate::workbench::documents::source_editing::VerilogAModuleKey::of(&selected)
-        });
-    let receipt = key
-        .as_ref()
-        .and_then(|key| cx.state.source_editing.veriloga.compiles.receipt_mut(key));
-    let (target, binding) = take_offered_veriloga_placement(receipt, cx.model)?;
+    target: Option<CellViewRef>,
+) -> Result<(), VerilogAPlaceRefusal> {
+    let veriloga = &cx.state.source_editing.veriloga;
+    let device =
+        front_veriloga_device(cx.model, veriloga).ok_or(VerilogAPlaceRefusal::NotACellView)?;
+    let binding = veriloga_placement_binding(cx.model, veriloga, &device)?;
+    let target = target
+        .or_else(|| veriloga_placement_target(cx.model, &device))
+        .ok_or(VerilogAPlaceRefusal::NoSchematic)?;
     cx.wb.outbox.push(VerilogAStripRequest::Place {
         target,
         binding: Box::new(binding),
-        ctx: ctx.clone(),
     });
     Ok(())
 }
@@ -788,18 +798,15 @@ fn interface_strip(
         // With nothing to fix, the compile result of a device New Verilog-A
         // device… created hands it back to the schematic it came from.
         None => {
-            let (receipt, target) = receipt.and_then(|receipt| {
-                let handoff = receipt.placement.as_ref()?;
-                (&handoff.view == reference)
-                    .then(|| veriloga_placement_target(cx.model, handoff))
-                    .flatten()
-                    .map(|target| (receipt, target))
-            })?;
+            let receipt = receipt?;
+            let handoff = veriloga
+                .placement_handoffs
+                .iter()
+                .find(|handoff| &handoff.view == reference)?;
+            let target = veriloga_placement_target(cx.model, handoff)?;
             // Greyed, saying why, while the device is not ready to place.
-            let refusal = receipt
-                .placement
-                .as_ref()
-                .and_then(|handoff| veriloga_placement_refusal(cx.model, handoff));
+            let refusal = veriloga_placement_refusal(cx.model, veriloga, handoff)
+                .map(|refusal| refusal.sentence(reference));
             let ports = receipt.compilation.report().abi.formal_ports.len();
             let text = if ports == 1 {
                 messages.format(

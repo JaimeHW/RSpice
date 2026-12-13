@@ -1,6 +1,7 @@
 //! What a Verilog-A compile established about its source: the receipt the
 //! source editor keeps for the exact source it compiled, what the compile
-//! did to its cell's interface, and the device it made placeable.
+//! did to its cell's interface, and where a device New Verilog-A device…
+//! made is placed first.
 //!
 //! Runtime state only: none of it is persisted.
 
@@ -18,20 +19,18 @@ pub struct VerilogACompileReceipt {
     /// What this compile did to its cell's interface. `None` for a compile
     /// that was not a cell view's published result.
     pub interface: Option<VerilogAInterfaceOutcome>,
-    /// The device this compile made placeable, for the editor to offer
-    /// "Place in <schematic>": the first clean compile a reader starts of a
-    /// device New Verilog-A device… created, once it has a port.
-    pub placement: Option<VerilogAPlacementHandoff>,
 }
 
-/// A device New Verilog-A device… created, and the schematic the form was
-/// opened from.
+/// A Verilog-A device and the schematic Place in <schematic> offers it to
+/// first: for a device New Verilog-A device… created, the schematic the form
+/// was opened from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VerilogAPlacementHandoff {
     /// The device's Verilog-A cell view.
     pub view: CellViewRef,
-    /// The schematic to place it in. `None` when the form was opened from
-    /// anything else; the design's top schematic is offered then.
+    /// The schematic offered first while its tab is open. `None` when the
+    /// device has none; the schematic in front most recently is offered
+    /// then, else the design's top schematic.
     pub schematic: Option<CellViewRef>,
 }
 

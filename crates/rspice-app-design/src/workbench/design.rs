@@ -1774,20 +1774,15 @@ impl DesignFeature {
         }
     }
 
-    /// Switch to the schematic the offered placement names and arm the
-    /// device there, as the shelf arms a cell.
+    /// Switch to the schematic Place in <schematic> names and arm the
+    /// Verilog-A device there, as the shelf arms a cell. No status line: the
+    /// armed cursor is the answer, and a sentence about it outlives the arm.
     pub fn place_veriloga_device(
         cx: &mut Cx<'_, Self>,
         target: CellViewRef,
         binding: LibraryCellInstance,
-        ctx: &Context,
     ) {
         navigation(cx).arm_cell_in_schematic(target, binding);
-        // The canvas takes the keyboard, as the shelf leaves it, so R, M
-        // and Esc work before the pointer reaches the sheet. No status
-        // line: the armed cursor is the answer, and a sentence about it
-        // outlives the arm.
-        rspice_schematic_editor::view::canvas::request_focus(ctx);
     }
 }
 

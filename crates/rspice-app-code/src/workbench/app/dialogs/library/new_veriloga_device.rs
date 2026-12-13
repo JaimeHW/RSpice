@@ -408,8 +408,8 @@ pub fn publish_new_veriloga_device(
     model.library_manager = libraries;
     model.publish_project_library_mutation(prepared);
     let form = std::mem::take(form);
-    // The starter compile above is not the reader's: the device is offered
-    // for placement after the first compile they start leaves it a port.
+    // Place in <schematic> offers the device to the schematic the form was
+    // opened from first, for as long as that tab is open.
     let handoffs = &mut veriloga.placement_handoffs;
     handoffs.retain(|handoff| handoff.view != reference);
     handoffs.push(VerilogAPlacementHandoff {

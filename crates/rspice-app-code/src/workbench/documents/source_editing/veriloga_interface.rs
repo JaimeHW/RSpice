@@ -4,9 +4,8 @@
 //! The model makes a clean compile's ports the cell's. What is left here is
 //! the reader's side of it: how far a hand-edited symbol has drifted from the
 //! module's ports and the symbol "Update symbol" reconciles them to, the
-//! finding the strip above the source states, the design check's finding for
-//! a module that disagrees with its cell's schematic, and the placement a new
-//! device's first clean compile offers.
+//! finding the strip above the source states, and the design check's finding
+//! for a module that disagrees with its cell's schematic.
 
 use rspice_app_state::workbench::app_state::model::{
     interface_mismatch_detail, port_electrical_type,
@@ -27,33 +26,6 @@ use crate::workbench::{MessageCatalog, MessageId};
 
 /// The view whose ports define a cell when it has one.
 const SCHEMATIC_VIEW: &str = "schematic";
-
-/// `receipt`, offering to place the device New Verilog-A device… created at
-/// `reference` when this compile is the first a reader started that leaves
-/// it placeable: its `ports` became the cell's interface, or agree with the
-/// schematic that defines it, and there is at least one. A starter compile
-/// at creation never comes through here, and the offer is made once.
-pub(crate) fn offer_placement(
-    state: &mut VerilogAWorkbenchState,
-    mut receipt: VerilogACompileReceipt,
-    reference: &CellViewRef,
-    ports: usize,
-) -> VerilogACompileReceipt {
-    let placeable = ports > 0
-        && matches!(
-            receipt.interface,
-            Some(VerilogAInterfaceOutcome::Defined(_) | VerilogAInterfaceOutcome::MatchesSchematic)
-        );
-    if placeable
-        && let Some(index) = state
-            .placement_handoffs
-            .iter()
-            .position(|handoff| &handoff.view == reference)
-    {
-        receipt.placement = Some(state.placement_handoffs.remove(index));
-    }
-    receipt
-}
 
 /// How far a hand-edited symbol has drifted from the module's ports.
 #[derive(Debug, Clone, PartialEq, Eq)]

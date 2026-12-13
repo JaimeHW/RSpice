@@ -245,7 +245,10 @@ impl ProjectWorkspace {
             .active_view_type()
             .is_some_and(is_schematic_like)
         {
-            self.session.last_schematic = Some(self.content.active_view.clone());
+            let leaving = self.content.active_view.clone();
+            let recent = &mut self.session.recent_schematics;
+            recent.retain(|schematic| schematic != &leaving);
+            recent.insert(0, leaving);
         }
         self.content.active_view = reference.clone();
         if !self
@@ -271,8 +274,15 @@ impl ProjectWorkspace {
 
     /// The schematic that was last in front before another kind of view
     /// came forward, in this session.
-    pub const fn last_schematic(&self) -> Option<&CellViewRef> {
-        self.session.last_schematic.as_ref()
+    pub fn last_schematic(&self) -> Option<&CellViewRef> {
+        self.session.recent_schematics.first()
+    }
+
+    /// Every schematic that has been in front this session, the one in
+    /// front most recently first. The one in front now is not among them
+    /// until another view comes forward.
+    pub fn recent_schematics(&self) -> &[CellViewRef] {
+        &self.session.recent_schematics
     }
 
     /// Activate the document `reference` names. This is the tab gesture: it

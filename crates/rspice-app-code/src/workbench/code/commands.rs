@@ -111,6 +111,9 @@ pub enum SourceCommand {
     CancelVerilogACompile,
     VerilogABuildSettings,
     VerilogAOpenSymbol,
+    /// Place the Verilog-A device in front in the schematic it is offered
+    /// to.
+    VerilogAPlace,
 }
 
 /// What the source feature hands the shell, which carries it out over the
@@ -270,9 +273,9 @@ impl Request for NetlistEditorRequest {
     const DRAIN: Drain = Drain::AfterContribution;
 }
 
-/// What the Verilog-A page's interface strip asks of design once its
-/// press has done the source feature's part. Raised by the press, and
-/// answered by design straight after the call that raised it.
+/// What the Verilog-A page asks of design once a press on its strip or a
+/// Place in <schematic> has done the source feature's part. Raised by the
+/// press, and answered by design straight after the call that raised it.
 #[derive(Clone, Debug)]
 pub enum VerilogAStripRequest {
     /// Update symbol updated the symbol: open `symbol` in the symbol
@@ -282,13 +285,11 @@ pub enum VerilogAStripRequest {
         symbol: Option<CellViewRef>,
         pins: Vec<String>,
     },
-    /// Place took the offered placement: switch to the schematic `target`
-    /// and arm the device `binding` there, as the shelf arms a cell, with
-    /// the canvas in `ctx` taking the keyboard.
+    /// Place in <schematic>: switch to the schematic `target` and arm the
+    /// device `binding` there, as the shelf arms a cell.
     Place {
         target: CellViewRef,
         binding: Box<LibraryCellInstance>,
-        ctx: egui::Context,
     },
 }
 
@@ -535,6 +536,7 @@ impl SourceCommand {
         Self::CancelVerilogACompile,
         Self::VerilogABuildSettings,
         Self::VerilogAOpenSymbol,
+        Self::VerilogAPlace,
     ];
 
     /// The key a shortcut profile names this command by.
@@ -589,6 +591,7 @@ impl SourceCommand {
             Self::CancelVerilogACompile => CommandKey::new("veriloga-cancel"),
             Self::VerilogABuildSettings => CommandKey::new("veriloga-build-settings"),
             Self::VerilogAOpenSymbol => CommandKey::new("veriloga-open-symbol"),
+            Self::VerilogAPlace => CommandKey::new("veriloga-place"),
         }
     }
 
@@ -800,6 +803,8 @@ impl SourceCommand {
             Self::CancelVerilogACompile => ("Cancel Verilog-A/AMS compile", "Verilog-A", open),
             Self::VerilogABuildSettings => ("Build settings\u{2026}", "Verilog-A", open),
             Self::VerilogAOpenSymbol => ("Open symbol", "Verilog-A", open),
+            // Named by the schematic it places in wherever it is shown.
+            Self::VerilogAPlace => ("Place in schematic", "Verilog-A", open),
         };
         CommandSpec {
             key: self.key(),

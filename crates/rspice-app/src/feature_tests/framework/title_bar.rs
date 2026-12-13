@@ -936,13 +936,16 @@ fn design_follows_the_view_in_front() {
             "Compile Verilog-A/AMS".to_owned(),
             "Cancel Verilog-A/AMS compile".to_owned(),
             "Open symbol".to_owned(),
-            "Build settings…".to_owned(),
         ]),
         "{veriloga:?}"
     );
+    assert!(veriloga[3].starts_with("Place in "), "{veriloga:?}");
+    assert_eq!(veriloga[4], "Build settings…", "{veriloga:?}");
+    // The drawing's own submenus and rows, by their whole labels: Place in
+    // <schematic> is the module's.
     for drawing in ["Place", "Arrange", "Sheet", "Check cellview"] {
         assert!(
-            !veriloga.iter().any(|label| label.starts_with(drawing)),
+            !veriloga.iter().any(|label| label == drawing),
             "{drawing}: {veriloga:?}"
         );
     }

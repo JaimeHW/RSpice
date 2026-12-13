@@ -17,6 +17,9 @@ use egui::Context;
 use crate::state::ViewType;
 use crate::state::command_catalog::CommandKey;
 use crate::workbench::MessageId;
+use crate::workbench::app::actions::veriloga_placement::{
+    front_veriloga_device, veriloga_placement_refusal, veriloga_placement_target,
+};
 use crate::workbench::app::actions::veriloga_symbol::can_open_veriloga_symbol;
 use crate::workbench::app::dialogs::library::new_veriloga_device::{
     self, new_veriloga_device_available_in, open_new_veriloga_device_form_in,
@@ -537,6 +540,17 @@ impl CommandSet for SourceCommand {
                     veriloga_view_refusal(model)
                 },
             ),
+            // Greyed, saying why, while there is nothing to place or nowhere
+            // to place it.
+            Self::VerilogAPlace => match front_veriloga_device(model, &code.veriloga) {
+                None => (false, veriloga_view_refusal(model)),
+                Some(device) => match veriloga_placement_refusal(model, &code.veriloga, &device) {
+                    Some(refusal) => {
+                        return CommandAvailability::refused(refusal.sentence(&device.view));
+                    }
+                    None => (true, UNAVAILABLE),
+                },
+            },
             // Wrap is every source editor's, read-only or not.
             Self::ToggleWordWrap => (true, UNAVAILABLE),
             // Every source editor can be stepped through, read-only or not; a
@@ -716,6 +730,15 @@ impl CommandSet for SourceCommand {
                 cx.wb.outbox.push(SourceRequest::VerilogABuildSettings);
             }
             Self::VerilogAOpenSymbol => cx.wb.outbox.push(SourceRequest::VerilogAOpenSymbol),
+            Self::VerilogAPlace => {
+                if let Err(refusal) =
+                    crate::workbench::surfaces::veriloga::place_veriloga_device(cx, None)
+                    && let Some(device) =
+                        front_veriloga_device(cx.model, &cx.state.source_editing.veriloga)
+                {
+                    cx.wb.prompt(refusal.sentence(&device.view));
+                }
+            }
         }
     }
 }
@@ -765,6 +788,26 @@ const fn plot_quantity(command: SourceCommand) -> Option<cross_probe::PlotQuanti
         SourceCommand::PlotDeviceCurrent => Some(cross_probe::PlotQuantity::Current),
         _ => None,
     }
+}
+
+/// What Place in <schematic> is called where it is shown: by the schematic
+/// it places the device in front in, or by its own label while there is
+/// none.
+pub fn veriloga_place_label(
+    model: &crate::workbench::app_state::Model,
+    veriloga: &crate::workbench::documents::source_editing::VerilogAWorkbenchState,
+    messages: crate::workbench::MessageCatalog,
+) -> &'static str {
+    front_veriloga_device(model, veriloga)
+        .and_then(|device| veriloga_placement_target(model, &device))
+        .map_or(
+            SourceCommand::VerilogAPlace.declared_spec().label,
+            |target| {
+                crate::workbench::framework::command_registry::kept_sentence(
+                    &messages.format(MessageId::VerilogAPlaceIn, &[("schematic", &target.cell)]),
+                )
+            },
+        )
 }
 
 /// What the source editor menu's row of `key` reads where it names what the
