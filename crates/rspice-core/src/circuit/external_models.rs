@@ -4878,7 +4878,7 @@ impl CircuitData {
     /// pinning tiny steps forever.
     pub(crate) fn accept_all_veriloga_timestep(&mut self) -> Result<bool, String> {
         #[cfg(feature = "veriloga")]
-        self.veriloga_devices.mark_pending_source_breakpoint();
+        self.veriloga_devices.mark_pending_source_corner();
         self.validate_nonmixed_model_acceptance()?;
         let discontinuity = self.veriloga_discontinuity_rising();
         #[cfg(feature = "veriloga")]
@@ -4889,14 +4889,27 @@ impl CircuitData {
         Ok(discontinuity)
     }
 
-    /// Say whether the transient point about to be accepted lies on a
-    /// breakpoint of the circuit's sources, where an input an `absdelay` reads
-    /// may have a corner: the delay then lands a time point on its arrival.
-    pub(crate) fn set_veriloga_source_breakpoint(&mut self, at_breakpoint: bool) {
+    /// Whether a runtime Verilog-A instance holds an `absdelay`, so that the
+    /// corners of the circuit's sources matter to it.
+    pub(crate) fn veriloga_has_delays(&self) -> bool {
         #[cfg(feature = "veriloga")]
-        self.veriloga_devices.set_source_breakpoint(at_breakpoint);
+        {
+            self.veriloga_devices.has_delays()
+        }
         #[cfg(not(feature = "veriloga"))]
-        let _ = at_breakpoint;
+        {
+            false
+        }
+    }
+
+    /// Say whether the transient point about to be accepted lies on a corner
+    /// of the circuit's sources, which an input an `absdelay` reads may
+    /// share: the delay then lands a time point on its arrival.
+    pub(crate) fn set_veriloga_source_corner(&mut self, at_corner: bool) {
+        #[cfg(feature = "veriloga")]
+        self.veriloga_devices.set_source_corner(at_corner);
+        #[cfg(not(feature = "veriloga"))]
+        let _ = at_corner;
     }
 
     /// One acceptance entry point for generated, runtime and mixed HDL models.

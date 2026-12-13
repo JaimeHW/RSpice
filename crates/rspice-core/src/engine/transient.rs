@@ -5848,17 +5848,40 @@ impl Engine {
             // ngspice-style circuits use the source-compatible scale.
             breakpoints.use_conservative_restart_step();
         }
+        let source_window = BreakpointWindow {
+            tstop,
+            tstep_hint: source_step_hint,
+            rules: circuit.independent_source_rules(self.config.spice_dialect),
+        };
         Self::collect_transient_source_breakpoints(
             &circuit,
-            BreakpointWindow {
-                tstop,
-                tstep_hint: source_step_hint,
-                rules: circuit.independent_source_rules(self.config.spice_dialect),
-            },
+            source_window,
             &mut breakpoints,
             abort,
             self.config.resource_limits.max_result_values,
         )?;
+        // The sources' own corners, apart from every other stop the run makes
+        // (the stop time, user and capture times, model events): an
+        // `absdelay` carries each to a time point one delay later, and no
+        // other stop is a corner of anything it reads.
+        let veriloga_source_corners = if circuit.veriloga_has_delays() {
+            let mut corners = breakpoints.empty_like();
+            Self::collect_transient_source_breakpoints(
+                &circuit,
+                source_window,
+                &mut corners,
+                abort,
+                self.config.resource_limits.max_result_values,
+            )?;
+            Some(corners)
+        } else {
+            None
+        };
+        let at_source_corner = |time: Value| {
+            veriloga_source_corners
+                .as_ref()
+                .is_some_and(|corners| corners.at_breakpoint(time))
+        };
         Self::add_breakpoint_if_in_range(&mut breakpoints, tstop, tstop);
         Self::add_user_transient_breakpoints(
             &mut breakpoints,
@@ -6393,7 +6416,7 @@ impl Engine {
                 Self::evaluate_analog_candidate(&mut circuit, &mut matrix, &solution)?;
                 // The origin is where every waveform starts: a delayed copy
                 // starts one delay later.
-                circuit.set_veriloga_source_breakpoint(true);
+                circuit.set_veriloga_source_corner(true);
                 if circuit.has_coupled_event_nets() {
                     self.accept_transient_models(
                         abort,
@@ -12633,7 +12656,7 @@ impl Engine {
                         .map_or(trial_phase_context, |event| event.phase_context());
                     // A source corner here reaches an `absdelay` output one
                     // delay later; the delay lands a point on it.
-                    circuit.set_veriloga_source_breakpoint(scheduled_breakpoint);
+                    circuit.set_veriloga_source_corner(at_source_corner(t));
                     let (model_discontinuity, static_history) = self.accept_transient_models(
                         abort,
                         &mut circuit,
@@ -13458,7 +13481,7 @@ impl Engine {
                 .map_or(trial_phase_context, |event| event.phase_context());
             // A source corner here reaches an `absdelay` output one delay
             // later; the delay lands a point on it.
-            circuit.set_veriloga_source_breakpoint(breakpoints.at_breakpoint(t));
+            circuit.set_veriloga_source_corner(at_source_corner(t));
             let (model_discontinuity, static_history) = self.accept_transient_models(
                 abort,
                 &mut circuit,

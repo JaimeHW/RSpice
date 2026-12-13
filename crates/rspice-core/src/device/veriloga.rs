@@ -133,9 +133,9 @@ pub struct VerilogADevices {
     /// Whether the operating-point iterate solved from those stamps moves some
     /// terminal current by more than the tolerance allows.
     newton_currents_unsettled: bool,
-    /// Whether the transient point being accepted lies on a breakpoint of the
-    /// circuit's sources; see [`Self::mark_pending_source_breakpoint`].
-    source_breakpoint: bool,
+    /// Whether the transient point being accepted lies on a corner of the
+    /// circuit's sources; see [`Self::mark_pending_source_corner`].
+    source_corner: bool,
 }
 
 /// The instances, readable freely and writable only through
@@ -400,20 +400,26 @@ impl VerilogADevices {
         Ok(())
     }
 
-    /// Say whether the transient point about to be accepted lies on a
-    /// breakpoint of the circuit's sources.
-    pub(crate) fn set_source_breakpoint(&mut self, at_breakpoint: bool) {
-        self.source_breakpoint = at_breakpoint;
+    /// Whether any instance holds an `absdelay`, which the corners of the
+    /// circuit's sources matter to.
+    pub(crate) fn has_delays(&self) -> bool {
+        self.devices.iter().any(VerilogADevice::has_delays)
     }
 
-    /// At a source breakpoint, after the final evaluation of the point and
-    /// before its acceptance is validated: a source may have a corner there,
-    /// and each `absdelay` lands a time point on its arrival one delay later
-    /// (see [`rspice_veriloga::device::VerilogADevice::mark_accepted_breakpoint`]).
-    pub(crate) fn mark_pending_source_breakpoint(&mut self) {
-        if std::mem::take(&mut self.source_breakpoint) {
+    /// Say whether the transient point about to be accepted lies on a corner
+    /// of the circuit's sources.
+    pub(crate) fn set_source_corner(&mut self, at_corner: bool) {
+        self.source_corner = at_corner;
+    }
+
+    /// At a source corner, after the final evaluation of the point and
+    /// before its acceptance is validated: each `absdelay` lands a time point
+    /// on the corner's arrival one delay later (see
+    /// [`rspice_veriloga::device::VerilogADevice::mark_accepted_source_corner`]).
+    pub(crate) fn mark_pending_source_corner(&mut self) {
+        if std::mem::take(&mut self.source_corner) {
             for device in self.devices.edit() {
-                device.mark_accepted_breakpoint();
+                device.mark_accepted_source_corner();
             }
         }
     }

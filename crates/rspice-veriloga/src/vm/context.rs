@@ -2263,13 +2263,9 @@ impl VmContext {
         }
     }
 
-    /// Whether an `absdelay` step arrives at the evaluation's time: the point
-    /// there solves its left limit, and the step acts from the next trial
-    /// ([`DelayBuffer::eval_with_coefficients`]), so it restarts integration
-    /// and completes one edge later, as the step it delays did.
-    /// The transient point about to be accepted is a breakpoint of the
-    /// circuit: each `absdelay` keeps its input there as a corner, whose
-    /// arrival one delay later becomes a time point.
+    /// The transient point about to be accepted lies on a corner of the
+    /// circuit's sources: each `absdelay` keeps its input there as a corner,
+    /// whose arrival one delay later becomes a time point.
     pub(crate) fn mark_delay_corners(&mut self) {
         if self.analysis_type != 2 {
             return;
@@ -2279,6 +2275,10 @@ impl VmContext {
         }
     }
 
+    /// Whether an `absdelay` step arrives at the evaluation's time: the point
+    /// there solves its left limit, and the step acts from the next trial
+    /// ([`DelayBuffer::eval_with_coefficients`]), so it restarts integration
+    /// and completes one edge later, as the step it delays did.
     pub(crate) fn delay_step_arrives(&self) -> bool {
         self.analysis_type == 2
             && self

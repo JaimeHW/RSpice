@@ -4759,15 +4759,21 @@ impl VerilogADevice {
         Ok(())
     }
 
-    /// Validate an accepted-state commit without mutating this instance.
-    /// The transient point about to be accepted is a breakpoint of the
-    /// circuit, where a source waveform may have a corner: each `absdelay`
-    /// carries it to a time point one delay later. Call before validating
-    /// the acceptance.
-    pub fn mark_accepted_breakpoint(&mut self) {
+    /// The transient point about to be accepted lies on a corner of the
+    /// circuit's sources: each `absdelay` carries it to a time point one
+    /// delay later. Call before validating the acceptance.
+    pub fn mark_accepted_source_corner(&mut self) {
         self.context.mark_delay_corners();
     }
 
+    /// Whether the module holds an `absdelay`, the one operator the corners
+    /// of the circuit's sources matter to
+    /// ([`Self::mark_accepted_source_corner`]).
+    pub fn has_delays(&self) -> bool {
+        !self.context.delay_buffers.is_empty()
+    }
+
+    /// Validate an accepted-state commit without mutating this instance.
     pub fn validate_advance_state(&self) -> Result<(), VmError> {
         self.validate_initialization_ready()?;
         self.validate_discontinuity_state()?;
