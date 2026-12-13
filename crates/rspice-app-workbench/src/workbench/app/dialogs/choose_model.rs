@@ -4,9 +4,11 @@
 //!
 //! The rows are the parts index's, so a search lists here what it lists on
 //! the Models page and on the Design shelf, in the same order, less what the
-//! component cannot take. A family of size bins is one row, bound by the family's name, as a
-//! Spectre or HSPICE deck binds a foundry device: the simulator chooses the
-//! bin from the instance's L and W.
+//! component cannot take. A library folder's part is bound once its file is
+//! in the project, which whoever opened the dialog copies there. A family of
+//! size bins is one row, bound by the family's name, as a Spectre or HSPICE
+//! deck binds a foundry device: the simulator chooses the bin from the
+//! instance's L and W.
 
 use std::sync::Arc;
 
@@ -148,6 +150,9 @@ pub enum ChooseModelResult {
     Cancelled,
     /// Bind this model, from this library.
     Chosen { library: String, model: String },
+    /// Copy the file of this library folder's part, by its key in the parts
+    /// index, into the project, and bind the project's copy of the part.
+    ChosenInFolder { key: String },
     /// The reader asked to add a model file: the dialog has closed.
     AddModelFile,
 }
@@ -162,7 +167,8 @@ impl Target {
 /// Whether `part` is the copy the target names now.
 fn is_current(target: &Target, part: &PartRow) -> bool {
     target.current.as_ref().is_some_and(|(name, library)| {
-        part.name.eq_ignore_ascii_case(name)
+        part.in_folder.is_none()
+            && part.name.eq_ignore_ascii_case(name)
             && match library {
                 Some(library) => part.library.as_deref() == Some(library.as_str()),
                 None => part.runs,
@@ -190,7 +196,7 @@ fn fitting(
     let list = Arc::new(PartsList::new(index, &SourceKey::All, &query, None, fits));
     let any = match held {
         Some(held) => held.any,
-        None => !list.is_empty() || index.parts.iter().any(fits),
+        None => !list.is_empty() || index.in_scope(&SourceKey::All).any(|(_, part)| fits(part)),
     };
     *listed = Some(Listed {
         any,
@@ -316,11 +322,16 @@ pub fn render_choose_model(
                 .pick
                 .as_deref()
                 .and_then(|key| index.part(key))
-                .filter(|part| target.takes(part, manager) && !is_current(&target, part))
-                .and_then(|part| Some((part.library.clone()?, part.name.clone())));
+                .filter(|part| target.takes(part, manager) && !is_current(&target, part));
             state.close();
             match chosen {
-                Some((library, model)) => ChooseModelResult::Chosen { library, model },
+                Some(part) if part.in_folder.is_some() => ChooseModelResult::ChosenInFolder {
+                    key: part.key.clone(),
+                },
+                Some(part) => ChooseModelResult::Chosen {
+                    library: part.library.clone().unwrap_or_default(),
+                    model: part.name.clone(),
+                },
                 None => ChooseModelResult::Cancelled,
             }
         }
@@ -364,6 +375,13 @@ fn footer(
         Some((current, _)) => format!("Replaces {current} with {name} from {from} on {named}."),
         None => format!("Gives {named} the model {name} from {from}."),
     };
+    let hint = match &part.in_folder {
+        Some(file) => format!(
+            "{hint} Choosing it copies {from} into the project from the library folder {}.",
+            file.folder.display()
+        ),
+        None => hint,
+    };
     // Choose names the copy's file on the part, and a run reads the copy a
     // part names when the test reads it, so it is the one every part that
     // uses the name runs. Where the test does not read it, a run reads the
@@ -387,7 +405,7 @@ fn footer(
                  find it until that section is chosen on Simulate."
             ),
         });
-    } else if !part.runs {
+    } else if !part.runs || (part.in_folder.is_some() && index.part_read(name).is_some()) {
         warnings.push(format!(
             "A file read earlier also defines {name}, but a run reads the copy a part names, so \
              every part that uses {name} will run this copy."
@@ -406,7 +424,7 @@ fn footer(
 /// What the footer says when the picked part is a family of size bins and
 /// no bin covers a part's drawn size: a run refuses such a part.
 fn unbinned(target: &Target, part: &PartRow, manager: &ModelLibraryManager) -> Option<String> {
-    let library = manager.get_library(part.library.as_deref()?)?;
+    let library = part.file(manager)?;
     let family = library.bin_family(&part.name)?;
     let outside = target
         .sizes

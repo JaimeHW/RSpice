@@ -24,6 +24,7 @@ use crate::workbench::app::actions::workspace::sync_active_schematic;
 use crate::workbench::app_state::Model;
 use crate::workbench::state::WorkbenchSession;
 use rspice_app_state::workbench::app_state::parts_index::{PartUser, by_drawing};
+use rspice_app_workbench::workbench::app::parts_table::keep_library_folders_read;
 
 /// What a field shows when the selected instances disagree.
 pub(crate) const MIXED: &str = "Mixed";
@@ -459,31 +460,61 @@ pub(in crate::workbench) fn render_selection_model_browser(
     if !state.picker.open {
         return;
     }
+    keep_library_folders_read(ctx, model, "workbench.choose_model");
     let index = model.parts_index();
-    match render_choose_model(ctx, &mut state.picker, &index, &model.model_library_manager) {
-        ChooseModelResult::Chosen {
-            library,
-            model: chosen,
-        } => match apply_model_to_instances(state, registry, model, workbench, &library, &chosen) {
-            Ok(changed) => workbench.prompt(match changed {
+    let (library, chosen, receipt) =
+        match render_choose_model(ctx, &mut state.picker, &index, &model.model_library_manager) {
+            ChooseModelResult::Chosen {
+                library,
+                model: chosen,
+            } => (library, chosen, None),
+            ChooseModelResult::ChosenInFolder { key } => match copied_into_project(model, &key) {
+                Ok((library, chosen, receipt)) => (library, chosen, Some(receipt)),
+                Err(refusal) => return state.picker.refuse(refusal),
+            },
+            ChooseModelResult::AddModelFile => {
+                workbench
+                    .outbox
+                    .push(crate::workbench::framework::feature::Execute(
+                        crate::workbench::framework::command_registry::ids::ADD_MODEL_FILE,
+                    ));
+                return;
+            }
+            ChooseModelResult::Cancelled | ChooseModelResult::None => return,
+        };
+    match apply_model_to_instances(state, registry, model, workbench, &library, &chosen) {
+        Ok(changed) => {
+            let done = match changed {
                 0 => format!("Every part already uses {chosen}."),
                 1 if state.count() == 1 => format!("{} now uses {chosen}.", state.named),
                 1 => format!("1 part now uses {chosen}."),
                 count => format!("{count} parts now use {chosen}."),
-            }),
-            // Found only on the choice: Choose model… opens again on the
-            // model chosen, with why in its footer.
-            Err(error) => state.picker.refuse(error),
-        },
-        ChooseModelResult::AddModelFile => {
-            workbench
-                .outbox
-                .push(crate::workbench::framework::feature::Execute(
-                    crate::workbench::framework::command_registry::ids::ADD_MODEL_FILE,
-                ));
+            };
+            workbench.prompt(match receipt {
+                Some(receipt) => format!("{receipt} {done}"),
+                None => done,
+            });
         }
-        ChooseModelResult::Cancelled | ChooseModelResult::None => {}
+        // Found only on the choice: Choose model… opens again on the model
+        // chosen, with why in its footer.
+        Err(error) => state.picker.refuse(error),
     }
+}
+
+/// Copy the file of the library folder's part `key` names into the project:
+/// the project's copy of the part, as a component names it, its library
+/// first, and a sentence that says what was done.
+pub(in crate::workbench) fn copied_into_project(
+    model: &mut Model,
+    key: &str,
+) -> Result<(String, String, String), String> {
+    let index = model.parts_index();
+    let part = index
+        .part(key)
+        .ok_or_else(|| "The library folder no longer holds this model.".to_owned())?;
+    let copied = model.copy_folder_part_into_project(part)?;
+    let library = copied.part.library.unwrap_or_default();
+    Ok((library, copied.part.name, copied.receipt))
 }
 
 /// Give every instance `state` was opened for `chosen` from `library`, as

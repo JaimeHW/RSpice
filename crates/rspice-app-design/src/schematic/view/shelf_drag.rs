@@ -41,9 +41,24 @@ pub enum SchematicShelfDragPayload {
         name: &'static str,
         kind: NetLabelKind,
     },
+    /// A part of a library folder, by its key in the parts index: the drop
+    /// copies its file into the project, then places the project's copy.
+    FolderPart {
+        key: String,
+        /// The part as its file has it, which the drag draws.
+        part: Box<SchematicShelfDragPayload>,
+    },
 }
 
 impl SchematicShelfDragPayload {
+    /// What the drop puts on the sheet.
+    pub(crate) fn part_placed(&self) -> &Self {
+        match self {
+            Self::FolderPart { part, .. } => part,
+            other => other,
+        }
+    }
+
     /// Build a directly placeable primitive payload.
     ///
     /// Interface ports are intentionally excluded: a pin has a name, and only
@@ -82,6 +97,7 @@ impl SchematicShelfDragPayload {
     /// The part the drag ghost draws; a supply rail draws none.
     pub(crate) fn component_type(&self) -> Option<ComponentType> {
         match self {
+            Self::FolderPart { part, .. } => part.component_type(),
             Self::Primitive(kind) | Self::NativeDevice { kind, .. } => Some(*kind),
             Self::LibraryCell(_) => Some(ComponentType::CellInstance),
             Self::Stimulus(placement) => Some(placement.component_type),
@@ -91,6 +107,7 @@ impl SchematicShelfDragPayload {
 
     pub(crate) fn binding(&self) -> Option<&LibraryCellInstance> {
         match self {
+            Self::FolderPart { part, .. } => part.binding(),
             Self::LibraryCell(binding) => Some(binding),
             Self::Primitive(_)
             | Self::Stimulus(_)
@@ -101,6 +118,7 @@ impl SchematicShelfDragPayload {
 
     fn placement_label(&self) -> String {
         match self {
+            Self::FolderPart { part, .. } => part.placement_label(),
             Self::Primitive(kind) => rspice_schematic_editor::primitive_name(*kind).to_owned(),
             Self::LibraryCell(binding) => binding
                 .builtin_functional
@@ -173,6 +191,25 @@ pub(super) fn commit_shelf_drop(
         SchematicShelfDragPayload::Primitive(ComponentType::Port | ComponentType::CellInstance)
     ) {
         return ShelfDropOutcome::RequiresConfiguration;
+    }
+    // A library folder's part is placed from the copy the project takes of
+    // its file, which the status line says beside where the part landed.
+    if let SchematicShelfDragPayload::FolderPart { key, .. } = payload {
+        return match crate::workbench::design::navigator::shelf::copy_into_project(state.model, key)
+        {
+            Ok((placement, receipt)) => {
+                let copy = SchematicShelfDragPayload::part(&placement);
+                let outcome = commit_shelf_drop(state, &copy, grid_pos);
+                if outcome == ShelfDropOutcome::Placed {
+                    state.prompt(format!("{receipt} {}", placed(&copy, grid_pos)));
+                }
+                outcome
+            }
+            Err(refusal) => {
+                state.prompt(refusal);
+                ShelfDropOutcome::Refused
+            }
+        };
     }
     // A built-in XSPICE device whose vector ports take a width asks for
     // them first, as a click on its row does: the form opens and arms the
@@ -262,6 +299,8 @@ pub(super) fn commit_shelf_drop(
                     });
                 })
         }
+        // Placed above, as the project's copy.
+        SchematicShelfDragPayload::FolderPart { .. } => false,
     };
     if !changed {
         return ShelfDropOutcome::ReadOnly;
@@ -272,11 +311,14 @@ pub(super) fn commit_shelf_drop(
         state.model.schematic.cancel_tool();
         state.model.schematic.session.editor.pending_library_cell = None;
     }
-    state.prompt(format!(
-        "Placed {label} at ({}, {}).",
-        grid_pos.x, grid_pos.y
-    ));
+    state.prompt(placed(payload, grid_pos));
     ShelfDropOutcome::Placed
+}
+
+/// What the status line says once `payload` is placed at `at`.
+fn placed(payload: &SchematicShelfDragPayload, at: Point) -> String {
+    let label = payload.placement_label();
+    format!("Placed {label} at ({}, {}).", at.x, at.y)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

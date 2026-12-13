@@ -49,6 +49,11 @@ pub struct TabbedPropertyDialogState {
     /// once the editor has drawn.
     pub add_model_file: bool,
 
+    /// The library folder's part chosen in Choose model…, by its key in the
+    /// parts index: the shell copies its file into the project once the
+    /// editor has drawn, and gives the draft the project's copy.
+    pub copy_in: Option<String>,
+
     /// Project folder that an attached data file is copied into and stored
     /// relative to. `None` for an unsaved project, which has no folder to be
     /// relative to, so a picked file keeps its absolute path.
@@ -182,6 +187,13 @@ pub struct ComponentPropertyContext {
 }
 
 impl TabbedPropertyDialogState {
+    /// Give the draft the model `model` from the model file `library`.
+    pub fn take_model(&mut self, library: String, model: String) {
+        self.draft.set_value("model", PropertyValue::String(model));
+        self.draft
+            .set_value("model_library", PropertyValue::String(library));
+    }
+
     /// Open the dialog for a specific component.
     ///
     /// Populates the dialog with the component's property sheet and current values.

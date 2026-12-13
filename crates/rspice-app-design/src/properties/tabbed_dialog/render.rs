@@ -510,12 +510,8 @@ fn render_choose_model(
         parts_index,
         model_library_manager,
     ) {
-        ChooseModelResult::Chosen { library, model } => {
-            state.draft.set_value("model", PropertyValue::String(model));
-            state
-                .draft
-                .set_value("model_library", PropertyValue::String(library));
-        }
+        ChooseModelResult::Chosen { library, model } => state.take_model(library, model),
+        ChooseModelResult::ChosenInFolder { key } => state.copy_in = Some(key),
         ChooseModelResult::AddModelFile => state.add_model_file = true,
         ChooseModelResult::Cancelled | ChooseModelResult::None => {}
     }

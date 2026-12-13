@@ -18,9 +18,11 @@ mod hover;
 mod library_parts;
 
 use hover::built_in_hover;
+pub(crate) use library_parts::copy_into_project;
 pub use library_parts::{LibraryPartAction, LibraryPartRow, library_part_rows};
 use library_parts::{
-    LibraryParts, apply_library_part_row, library_parts_section, shelf_library_parts,
+    LibraryParts, apply_library_part_row, library_part_drag, library_part_hover,
+    library_parts_section, shelf_library_parts,
 };
 
 use std::collections::BTreeMap;
@@ -353,6 +355,11 @@ pub(super) fn component_shelf(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
     let symbols = cx.handles.symbols;
     rail::open(ui.ctx());
     let query = PartQuery::new(&cx.state.placement_query);
+    rspice_app_workbench::workbench::app::parts_table::keep_library_folders_read(
+        ui.ctx(),
+        cx.model,
+        "workbench.design.component_shelf",
+    );
     let parts = shelf_library_parts(ui.ctx(), cx.model, &cx.state.placement_query);
     let library_parts = parts.rows();
     let cells = cell_candidates(cx.model);
@@ -394,7 +401,10 @@ pub(super) fn component_shelf(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
             catalog = component_catalog(ui, cx.model, symbols);
             stimulus = stimulus_library_section(ui, cx.model);
             generated = generated_veriloga_catalog(ui, cx.model);
-            requested_part = library_parts_section(ui, cx.model, library_parts);
+            requested_part = library_parts_section(ui, cx.model, "Library parts", library_parts);
+            let in_folders =
+                library_parts_section(ui, cx.model, "Library folders", parts.folder_rows());
+            requested_part = requested_part.take().or(in_folders);
             cell = project_library(ui, cx.model, &cells);
             // Every fold position on the shelf is persisted under its own
             // group row, so the traversal moves all of them itself and has
@@ -708,7 +718,7 @@ fn armed_shelf_entry(model: &Model) -> Option<ShelfEntry> {
 /// The identity of a shelf row being dragged over the canvas right now.
 fn dragged_shelf_entry(ctx: &egui::Context) -> Option<ShelfEntry> {
     let payload = egui::DragAndDrop::payload::<SchematicShelfDragPayload>(ctx)?;
-    match payload.as_ref() {
+    match payload.part_placed() {
         SchematicShelfDragPayload::Primitive(kind) => Some(ShelfEntry::Primitive(*kind)),
         SchematicShelfDragPayload::LibraryCell(binding) => Some(ShelfEntry::from_binding(binding)),
         SchematicShelfDragPayload::NativeDevice {
@@ -726,7 +736,9 @@ fn dragged_shelf_entry(ctx: &egui::Context) -> Option<ShelfEntry> {
             Some(ShelfEntry::Supply((*name).to_owned()))
         }
         // Not a pinnable identity — see [`armed_shelf_entry`].
-        SchematicShelfDragPayload::Stimulus(_) => None,
+        SchematicShelfDragPayload::Stimulus(_) | SchematicShelfDragPayload::FolderPart { .. } => {
+            None
+        }
     }
 }
 
@@ -1080,10 +1092,7 @@ fn shelf_drag_payload(arm: &ShelfArm) -> Option<SchematicShelfDragPayload> {
             variant: entry.variant.map(str::to_owned),
             model: variant_model(entry).to_owned(),
         }),
-        ShelfArm::Part(row) => match &row.action {
-            LibraryPartAction::Arm(placement) => Some(SchematicShelfDragPayload::part(placement)),
-            LibraryPartAction::Refused(_) => None,
-        },
+        ShelfArm::Part(row) => library_part_drag(row),
         ShelfArm::Supply(entry) => Some(SchematicShelfDragPayload::Supply {
             name: entry.name,
             kind: entry.kind(),
@@ -2462,7 +2471,12 @@ fn shelf_results(
             response.on_disabled_hover_text(reason.as_str());
             return (drawn, None);
         }
-        let response = built_in_hover(response, &hit.arm, symbols);
+        let response = match &hit.arm {
+            ShelfArm::Part(row) if matches!(row.action, LibraryPartAction::CopyThenArm { .. }) => {
+                response.on_hover_text(library_part_hover(row))
+            }
+            arm => built_in_hover(response, arm, symbols),
+        };
         if let Some(payload) = hit.drag.clone() {
             carry_to_canvas(&response, payload);
         }

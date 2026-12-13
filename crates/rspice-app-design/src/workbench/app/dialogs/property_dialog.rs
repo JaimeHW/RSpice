@@ -14,11 +14,13 @@ use crate::state::{Component, ComponentType, PropertySheet, PropertyValue};
 use crate::workbench::app::actions::property_edit::component_property_sheet;
 use crate::workbench::app::actions::workspace::sync_active_schematic;
 use crate::workbench::app::dialogs::design_request::DesignRequest;
+use crate::workbench::app::dialogs::selection::shared_properties::copied_into_project;
 use crate::workbench::app::dialogs::stimulus_link::{
     StimulusLinkDialogState, StimulusLinkMode, open_stimulus_link, show_stimulus_definition,
 };
 use crate::workbench::app_state::Model;
 use crate::workbench::state::WorkbenchSession;
+use rspice_app_workbench::workbench::app::parts_table::keep_library_folders_read;
 use rspice_schematic_editor::component_properties::{
     ComponentEditorContext, ComponentPropertyDialogResult, SourceFollows, StimulusEditorContext,
 };
@@ -54,6 +56,9 @@ impl PropertyDialog<'_> {
         );
         self.dialog.draft.standard_series = self.model.workspace.content.standard_value_series;
         let editor_context = component_editor_context(self.dialog, self.registry, self.model);
+        if self.dialog.choose_model.open {
+            keep_library_folders_read(ctx, self.model, "workbench.choose_model");
+        }
         let parts_index = self.model.parts_index();
         let result = render_tabbed_property_dialog(
             ctx,
@@ -78,6 +83,16 @@ impl PropertyDialog<'_> {
                 .push(crate::workbench::framework::feature::Execute(
                     crate::workbench::framework::command_registry::ids::ADD_MODEL_FILE,
                 ));
+        }
+
+        if let Some(key) = self.dialog.copy_in.take() {
+            match copied_into_project(self.model, &key) {
+                Ok((library, model, receipt)) => {
+                    self.dialog.take_model(library, model);
+                    self.workbench.prompt(receipt);
+                }
+                Err(refusal) => self.dialog.choose_model.refuse(refusal),
+            }
         }
 
         // Handle dialog result - apply changes back to component

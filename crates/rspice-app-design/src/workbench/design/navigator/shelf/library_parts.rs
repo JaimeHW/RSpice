@@ -1,5 +1,6 @@
 //! The shelf's library parts: every part the project's model files hold, as
-//! the parts index lists it, armed on a click.
+//! the parts index lists it, armed on a click, and every part of the library
+//! folders, whose file a click copies into the project first.
 
 use super::*;
 
@@ -18,9 +19,35 @@ pub(super) fn apply_library_part_row(
 ) {
     match row.action {
         LibraryPartAction::Arm(placement) => arm_library_part(model, wb, *placement, ctx),
+        LibraryPartAction::CopyThenArm { key, .. } => match copy_into_project(model, &key) {
+            Ok((placement, receipt)) => {
+                wb.prompt(receipt);
+                arm_library_part(model, wb, placement, ctx);
+            }
+            Err(refusal) => wb.prompt(refusal),
+        },
         // A refused row renders disabled, so its click never arrives.
         LibraryPartAction::Refused(_) => {}
     }
+}
+
+/// Copy the file of the library folder's part `key` names into the project,
+/// and return what placing the project's copy of the part puts on the sheet,
+/// and a sentence that says what was done.
+pub(crate) fn copy_into_project(
+    model: &mut Model,
+    key: &str,
+) -> Result<(PartPlacement, String), String> {
+    let index = model.parts_index();
+    let part = index
+        .part(key)
+        .ok_or_else(|| "The library folder no longer holds this part.".to_owned())?;
+    let copied = model.copy_folder_part_into_project(part)?;
+    let placement = copied
+        .part
+        .placement(&model.model_library_manager)
+        .ok_or_else(|| format!("{} cannot be placed.", copied.part.name))??;
+    Ok((placement, copied.receipt))
 }
 
 /// One part of the parts index the shelf can offer, with what a click would
@@ -30,7 +57,8 @@ pub struct LibraryPartRow {
     /// The part's name, as a component names it: a family of size bins by
     /// the family's name.
     pub part_id: String,
-    /// The library holding the part.
+    /// The library holding the part; empty for a library folder's, which
+    /// the project has no copy of.
     pub library: String,
     /// The meta column: what the part is, as the Models page says it, and
     /// the file holding it where another file defines a part of the same
@@ -60,13 +88,23 @@ impl LibraryPartRow {
 pub enum LibraryPartAction {
     /// Arm now: the part is in one of the project's model files.
     Arm(Box<PartPlacement>),
+    /// Copy the part's file into the project, then arm the project's copy:
+    /// the part is a library folder's.
+    CopyThenArm {
+        /// The part, by its key in the parts index.
+        key: String,
+        /// The file's name.
+        file: String,
+        /// The part as its file has it, which a drag draws.
+        placement: Box<PartPlacement>,
+    },
     /// No placement exists for this part; the sentence the disabled control
     /// carries.
     Refused(String),
 }
 
-/// Every part of the project's model files that `filter` finds, as every
-/// list of parts finds it and in the same order.
+/// Every part of the project's model files and of the library folders that
+/// `filter` finds, as every list of parts finds it and in the same order.
 ///
 /// The "Project library" section below reads the symbol-cell library, not the
 /// model files, so this section is the only door such a part has onto the
@@ -76,16 +114,13 @@ pub fn library_part_rows(model: &Model, filter: &str) -> Vec<LibraryPartRow> {
     parts
         .found
         .iter()
-        .filter_map(|found| Some(parts.every.rows[parts.every.row_at(found.place)?].clone()))
+        .filter_map(|found| Some(parts.every.row_at(found.place)?.0.clone()))
         .collect()
 }
 
-/// Every part of the project's model files as the shelf offers it, worked
-/// out once per parts index: its row, with where a click places it, and the
-/// row as an answer to a search. A kit runs to tens of thousands of parts,
-/// so a keystroke only finds and ranks them.
-struct EveryPart {
-    index: Arc<Catalog>,
+/// Every part the shelf offers of one source: its row, with where a click
+/// places it, and the row as an answer to a search.
+struct Rows {
     rows: Vec<LibraryPartRow>,
     /// Each row as an answer to a search.
     hits: Vec<ShelfHit>,
@@ -93,24 +128,69 @@ struct EveryPart {
     places: Vec<usize>,
 }
 
-impl EveryPart {
-    fn of(index: Arc<Catalog>, manager: &ModelLibraryManager) -> Self {
-        let (places, rows): (Vec<_>, Vec<_>) = index
-            .in_scope(&SourceKey::All)
-            .filter(|(_, part)| part.source != SourceKey::RSpiceLibrary)
-            .filter_map(|(place, part)| Some((place, library_part_row(manager, part)?)))
-            .unzip();
-        Self {
+impl Rows {
+    fn of(rows: impl Iterator<Item = (usize, LibraryPartRow)>) -> Arc<Self> {
+        let (places, rows): (Vec<_>, Vec<_>) = rows.unzip();
+        Arc::new(Self {
             hits: rows.iter().map(library_part_hit).collect(),
-            index,
             rows,
             places,
+        })
+    }
+}
+
+/// Every part of the project's model files and of the library folders as the
+/// shelf offers it, each worked out once per what the parts index lists of
+/// it. A kit runs to tens of thousands of parts, so a keystroke only finds
+/// and ranks them.
+struct EveryPart {
+    index: Arc<Catalog>,
+    project: Arc<Rows>,
+    folders: Arc<Rows>,
+}
+
+impl EveryPart {
+    /// The parts of `index`, keeping of `last` what the index lists as it
+    /// did then.
+    fn of(index: Arc<Catalog>, manager: &ModelLibraryManager, last: Option<&Self>) -> Self {
+        let project = last.filter(|last| Arc::ptr_eq(&last.index.parts, &index.parts));
+        let folders = last.filter(|last| last.index.same_folder_parts(&index));
+        Self {
+            project: project.map_or_else(
+                || {
+                    Rows::of(
+                        index
+                            .in_scope(&SourceKey::All)
+                            // The RSpice library's parts are the shelf's own
+                            // rows, and a library folder's come after.
+                            .filter(|(_, part)| part.source != SourceKey::RSpiceLibrary)
+                            .filter(|(_, part)| part.in_folder.is_none())
+                            .filter_map(|(place, part)| {
+                                Some((place, library_part_row(manager, part)?))
+                            }),
+                    )
+                },
+                |last| Arc::clone(&last.project),
+            ),
+            folders: folders.map_or_else(
+                || {
+                    Rows::of(index.folder_parts().map(|(place, part, placement)| {
+                        (place, folder_part_row(&index, part, placement))
+                    }))
+                },
+                |last| Arc::clone(&last.folders),
+            ),
+            index,
         }
     }
 
-    /// The row of the part at `place` in the index.
-    fn row_at(&self, place: usize) -> Option<usize> {
-        self.places.binary_search(&place).ok()
+    /// The row of the part at `place` in the index, and the row as an answer
+    /// to a search.
+    fn row_at(&self, place: usize) -> Option<(&LibraryPartRow, &ShelfHit)> {
+        [&self.project, &self.folders].into_iter().find_map(|of| {
+            let row = of.places.binary_search(&place).ok()?;
+            Some((&of.rows[row], &of.hits[row]))
+        })
     }
 }
 
@@ -118,12 +198,17 @@ impl EveryPart {
 fn every_part(ctx: &egui::Context, model: &Model) -> Arc<EveryPart> {
     let id = egui::Id::new("workbench.design.component_shelf.every_part");
     let index = model.parts_index();
-    if let Some(held) = ctx.data(|data| data.get_temp::<Arc<EveryPart>>(id))
+    let held = ctx.data(|data| data.get_temp::<Arc<EveryPart>>(id));
+    if let Some(held) = &held
         && Arc::ptr_eq(&held.index, &index)
     {
-        return held;
+        return Arc::clone(held);
     }
-    let made = Arc::new(EveryPart::of(index, &model.model_library_manager));
+    let made = Arc::new(EveryPart::of(
+        index,
+        &model.model_library_manager,
+        held.as_deref(),
+    ));
     ctx.data_mut(|data| data.insert_temp(id, Arc::clone(&made)));
     made
 }
@@ -141,7 +226,7 @@ pub(super) struct LibraryParts {
 impl LibraryParts {
     /// The parts `filter` finds in `model`.
     pub(super) fn of(model: &Model, filter: &str) -> Self {
-        let every = EveryPart::of(model.parts_index(), &model.model_library_manager);
+        let every = EveryPart::of(model.parts_index(), &model.model_library_manager, None);
         Self::among(Arc::new(every), filter)
     }
 
@@ -163,9 +248,15 @@ impl LibraryParts {
         }
     }
 
-    /// Every row, as the shelf lists them while browsing.
+    /// Every row of the project's model files, as the shelf lists them while
+    /// browsing.
     pub(super) fn rows(&self) -> &[LibraryPartRow] {
-        &self.every.rows
+        &self.every.project.rows
+    }
+
+    /// Every row of the library folders, likewise.
+    pub(super) fn folder_rows(&self) -> &[LibraryPartRow] {
+        &self.every.folders.rows
     }
 
     /// The parts found, each with its place in the index.
@@ -176,8 +267,8 @@ impl LibraryParts {
     }
 
     /// The parts found as answers to the filter, best first: those of the
-    /// project's model files, and those of the RSpice library, which
-    /// `library` holds by place.
+    /// project's model files and the library folders, and those of the RSpice
+    /// library, which `library` holds by place.
     pub(super) fn hits<'a>(
         &'a self,
         library: &'a BTreeMap<usize, ShelfHit>,
@@ -186,7 +277,7 @@ impl LibraryParts {
             .iter()
             .filter_map(|found| {
                 let hit = match self.every.row_at(found.place) {
-                    Some(row) => &self.every.hits[row],
+                    Some((_, hit)) => hit,
                     None => library.get(&found.place)?,
                 };
                 Some((found.rank, hit))
@@ -231,14 +322,16 @@ fn library_part_hit(row: &LibraryPartRow) -> ShelfHit {
             drag: None,
             refusal: Some(reason.clone()),
         },
-        LibraryPartAction::Arm(_) => ShelfHit {
+        LibraryPartAction::Arm(_) | LibraryPartAction::CopyThenArm { .. } => ShelfHit {
             glyph: ShelfGlyph::Icon(WorkbenchIcon::Models),
             label: row.part_id.clone(),
             meta: Some(row.meta.clone()),
             selected: false,
             drag: shelf_drag_payload(&arm),
             arm,
-            pin: Some(row.entry()),
+            // A pin names a part of the project's, which this becomes once
+            // it is placed.
+            pin: matches!(row.action, LibraryPartAction::Arm(_)).then(|| row.entry()),
             refusal: None,
         },
     }
@@ -264,10 +357,67 @@ fn library_part_row(manager: &ModelLibraryManager, part: &PartRow) -> Option<Lib
     })
 }
 
-/// The shelf section for the parts of the project's model files.
+/// One row of a library folder's part, which names its file: a click copies
+/// that into the project. Where a model file of the project defines the name,
+/// a run would read that copy, so the row says to place that one.
+fn folder_part_row(
+    index: &Catalog,
+    part: &PartRow,
+    placement: &Result<PartPlacement, String>,
+) -> LibraryPartRow {
+    let file = &part.source_name;
+    let action = match (index.part_read(&part.name), placement) {
+        (Some(read), _) => LibraryPartAction::Refused(format!(
+            "A run reads the copy in {}, so place that one.",
+            read.source_name
+        )),
+        (None, Err(reason)) => LibraryPartAction::Refused(reason.clone()),
+        (None, Ok(placement)) => LibraryPartAction::CopyThenArm {
+            key: part.key.clone(),
+            file: file.clone(),
+            placement: Box::new(placement.clone()),
+        },
+    };
+    LibraryPartRow {
+        part_id: part.name.clone(),
+        library: String::new(),
+        meta: format!("{} \u{00b7} {file}", part.kind),
+        action,
+    }
+}
+
+/// What a drag of a library part carries to the sheet.
+pub(super) fn library_part_drag(row: &LibraryPartRow) -> Option<SchematicShelfDragPayload> {
+    match &row.action {
+        LibraryPartAction::Arm(placement) => Some(SchematicShelfDragPayload::part(placement)),
+        LibraryPartAction::CopyThenArm { key, placement, .. } => {
+            Some(SchematicShelfDragPayload::FolderPart {
+                key: key.clone(),
+                part: Box::new(SchematicShelfDragPayload::part(placement)),
+            })
+        }
+        LibraryPartAction::Refused(_) => None,
+    }
+}
+
+/// What a click on a library part does, and a drag, for its hover.
+pub(super) fn library_part_hover(row: &LibraryPartRow) -> String {
+    let part = &row.part_id;
+    match &row.action {
+        LibraryPartAction::CopyThenArm { file, .. } => format!(
+            "Click to copy {file} from its library folder into the project and arm {part}, or \
+             drag it onto the sheet"
+        ),
+        _ => format!("Click to arm {part} or drag it onto the sheet"),
+    }
+}
+
+/// A shelf section for library parts: the project's model files', or the
+/// library folders'.
 pub(super) fn library_parts_section(
     ui: &mut Ui,
     model: &mut Model,
+    title: &'static str,
     rows: &[LibraryPartRow],
 ) -> Option<LibraryPartRow> {
     if rows.is_empty() {
@@ -275,9 +425,9 @@ pub(super) fn library_parts_section(
     }
     if !catalog_group_row(
         ui,
-        "component-shelf-library-parts",
+        ("component-shelf-library-parts", title),
         ShelfGlyph::Icon(WorkbenchIcon::Models),
-        "Library parts",
+        title,
         rows.len(),
         false,
     ) {
@@ -286,52 +436,46 @@ pub(super) fn library_parts_section(
 
     // A kit runs to tens of thousands of parts: only the rows in view are
     // drawn.
-    virtual_rows(
-        ui,
-        "component-shelf-library-part-rows",
-        rows.len(),
-        |ui, index| {
-            let row = &rows[index];
-            let placeable = !matches!(row.action, LibraryPartAction::Refused(_));
-            let (drawn, offered) = ui
-                .add_enabled_ui(placeable, |ui| {
-                    let response = nav_row_indented_response(
-                        ui,
-                        WorkbenchIcon::Models,
-                        &row.part_id,
-                        false,
-                        Some(&row.meta),
-                        2,
-                    );
-                    let drawn = response.clone();
-                    match &row.action {
-                        // The row stays searchable and stays readable; only the
-                        // action is refused, and the refusal says why.
-                        LibraryPartAction::Refused(reason) => {
-                            response.on_disabled_hover_text(reason.as_str());
-                            (drawn, None)
-                        }
-                        LibraryPartAction::Arm(placement) => {
-                            response
-                                .dnd_set_drag_payload(SchematicShelfDragPayload::part(placement));
-                            let offered = response.on_hover_text(format!(
-                                "Click to arm {} or drag it onto the sheet",
-                                row.part_id
-                            ));
-                            (drawn, Some(offered))
-                        }
+    virtual_rows(ui, title, rows.len(), |ui, index| {
+        let row = &rows[index];
+        let placeable = !matches!(row.action, LibraryPartAction::Refused(_));
+        let (drawn, offered) = ui
+            .add_enabled_ui(placeable, |ui| {
+                let response = nav_row_indented_response(
+                    ui,
+                    WorkbenchIcon::Models,
+                    &row.part_id,
+                    false,
+                    Some(&row.meta),
+                    2,
+                );
+                let drawn = response.clone();
+                match &row.action {
+                    // The row stays searchable and stays readable; only the
+                    // action is refused, and the refusal says why.
+                    LibraryPartAction::Refused(reason) => {
+                        response.on_disabled_hover_text(reason.as_str());
+                        (drawn, None)
                     }
-                })
-                .inner;
-            // A refused part has no placement to pin, so it carries no pin menu
-            // either: the rail must not fill with doors that lead nowhere.
-            let Some(response) = offered else {
-                return (drawn, None);
-            };
+                    LibraryPartAction::Arm(_) | LibraryPartAction::CopyThenArm { .. } => {
+                        if let Some(payload) = library_part_drag(row) {
+                            response.dnd_set_drag_payload(payload);
+                        }
+                        (drawn, Some(response.on_hover_text(library_part_hover(row))))
+                    }
+                }
+            })
+            .inner;
+        // A refused part has no placement to pin, so it carries no pin menu
+        // either: the rail must not fill with doors that lead nowhere.
+        let Some(response) = offered else {
+            return (drawn, None);
+        };
+        if matches!(row.action, LibraryPartAction::Arm(_)) {
             shelf_pin_context_menu(&response, model, &row.entry());
-            (drawn, response.clicked().then(|| row.clone()))
-        },
-    )
+        }
+        (drawn, response.clicked().then(|| row.clone()))
+    })
 }
 
 /// Arms the cursor with a definition the project already holds.
