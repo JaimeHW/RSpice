@@ -140,8 +140,15 @@ impl VerilogACompileLog {
 /// "Compile of opamp failed in 0.2 s: 2 errors".
 fn compile_line(record: &ProjectSourceQualificationRecord) -> String {
     let module = &record.selected_module;
+    // A compile timed only by its stages (a new cell's starter module) took
+    // their sum.
     let took = record
         .duration_ms
+        .or_else(|| {
+            record
+                .stages
+                .map(|stages| stages.read_ms + stages.check_ms + stages.build_ms)
+        })
         .map(|ms| format!(" in {}", compile_duration_text(ms)))
         .unwrap_or_default();
     let stages = record
