@@ -170,7 +170,10 @@ fn a_design_edit_after_a_run_is_unsaved_and_a_save_keeps_both() {
     assert!(painted.ends_with("unsaved changes"), "{painted}");
     assert!(has_unsaved_changes_fresh(&user.app.state));
 
+    // Save writes the file once the run's results are beside it, which they
+    // may not be yet.
     user.app.execute_command_key(ids::SAVE);
+    user.wait_for("the save", |app| app.state.platform.results_save.is_none());
     user.settle();
     assert_eq!(
         user.app.state.prompt_text(),
