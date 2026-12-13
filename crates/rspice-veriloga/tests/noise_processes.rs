@@ -153,6 +153,51 @@ endmodule
     }
 }
 
+/// A noise gain the native backend cannot compile refuses the module's noise
+/// analysis and nothing else: the image is built, the module evaluates, and a
+/// noise analysis names the module it cannot use. The compiler never emits
+/// such a gain, so one is doctored in: a voltage of a node the module does not
+/// have.
+#[cfg(feature = "native")]
+#[test]
+fn an_uncompilable_noise_gain_refuses_only_the_noise_analysis() {
+    let source = r#"`include "disciplines.vams"
+module refused_gain(p, n);
+    inout p, n;
+    electrical p, n;
+    analog begin
+        I(p, n) <+ V(p, n) / 1k;
+        I(p, n) <+ V(p, n) * white_noise(1e-20, "scaled");
+    end
+endmodule
+"#;
+    let mut report = VerilogACompiler::default()
+        .compile_runtime(source, None)
+        .expect("the module compiles");
+    report.model.noise_sources[0].injections[0]
+        .gain_program
+        .instructions = vec![rspice_veriloga::codegen::Instruction::PushVoltage(99, 98)];
+    let mut device = rspice_veriloga::device::VerilogADevice::try_new_with_canonical_ir(
+        "G1",
+        report.model,
+        &report.canonical_ir,
+        &[1, 0],
+    )
+    .expect("the image is built without the gain");
+    device.try_update_all_voltages(&[0.5]).unwrap();
+    let currents = device.try_evaluate().expect("the module evaluates");
+    assert!(
+        currents
+            .iter()
+            .any(|current| (current.abs() - 0.5e-3).abs() < 1e-15),
+        "{currents:?}"
+    );
+    device.try_set_analysis_type(3).unwrap();
+    device
+        .try_noise_processes_at_frequency(&[0.5], 1.0e3)
+        .expect_err("the noise analysis refuses");
+}
+
 #[test]
 fn noise_replay_preserves_active_integrator_poles_at_zero_gain() {
     for route in [

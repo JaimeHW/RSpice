@@ -339,6 +339,10 @@ pub struct WasmJitModelArtifact {
     /// allows fusing. Absent means the worker must use the per-entry exports.
     evaluation_kernel_export: Option<String>,
     stamp_kernel_export: Option<String>,
+    /// Why the noise replay or an injection gain could not be compiled,
+    /// which is what a noise analysis of the module reports; the module then
+    /// has no replay and no gain export.
+    noise_refused: Option<String>,
     /// The noise replay, when a gain reads a variable.
     noise_replay_export: Option<String>,
     noise_metadata: WasmJitNoiseMetadata,
@@ -392,6 +396,11 @@ impl WasmJitModelArtifact {
 
     pub fn noise_metadata(&self) -> &WasmJitNoiseMetadata {
         &self.noise_metadata
+    }
+
+    /// Why the module's noise replay or gains could not be compiled, if so.
+    pub fn noise_refused(&self) -> Option<&str> {
+        self.noise_refused.as_deref()
     }
 }
 
@@ -942,6 +951,7 @@ fn emit_model_value_module(
             .then(|| codegen::WASM_JIT_POST_ASSIGNMENT_EXPORT.to_owned()),
         evaluation_kernel_export,
         stamp_kernel_export,
+        noise_refused: plan.noise.refused.clone(),
         noise_replay_export: has_noise_replay_kernel
             .then(|| codegen::WASM_JIT_NOISE_REPLAY_EXPORT.to_owned()),
         noise_metadata,
@@ -2450,6 +2460,35 @@ endmodule
                 assert_eq!(output(1), 3.0 * voltage.abs() + 1.0, "power at {voltage} V");
             }
         }
+    }
+
+    /// A gain the backend cannot lower refuses the module's noise, not the
+    /// module: the browser module is still emitted and installs, with no gain
+    /// export, and carries the refusal a noise analysis reports. The compiler
+    /// never emits such a gain, so one is doctored in: a voltage of a node the
+    /// module does not have.
+    #[test]
+    fn wasm_an_uncompilable_noise_gain_refuses_only_noise() {
+        let source = r#"`include "disciplines.vams"
+            module refused(p,n); inout p,n; electrical p,n;
+            analog begin I(p,n) <+ V(p,n) + V(p,n)*white_noise(1.0, "source"); end
+            endmodule"#;
+        let mut report = VerilogACompiler::default()
+            .compile_runtime(source, Some("refused"))
+            .expect("compile");
+        report.model.noise_sources[0].injections[0]
+            .gain_program
+            .instructions = vec![crate::codegen::Instruction::PushVoltage(99, 98)];
+        let artifact = compile_model_value_module(&report.model, &report.canonical_ir)
+            .expect("the module is emitted without the gain");
+        assert!(artifact.noise_refused().is_some());
+        assert!(
+            !artifact
+                .entries()
+                .iter()
+                .any(|entry| matches!(entry.role(), WasmJitValueRole::NoiseGain { .. }))
+        );
+        WasmJitExecutable::from_artifact(&report.model, &artifact).expect("the module installs");
     }
 
     #[test]

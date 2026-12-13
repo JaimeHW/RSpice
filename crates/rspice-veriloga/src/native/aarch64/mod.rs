@@ -253,6 +253,7 @@ fn append_noise_entries(
         }
     };
     Ok(NativeNoiseEntries {
+        refused: plan.refused.clone(),
         replay,
         gains,
         metadata,

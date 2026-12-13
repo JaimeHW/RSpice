@@ -511,7 +511,7 @@ fn build_model_plan_inner(
         );
         noise_exponents.push(exponent);
     }
-    let noise = lower_noise_measurement(model, noise_limits)?;
+    let noise = lower_noise_measurement(model, noise_limits);
 
     let published_current_pairs = model
         .stamp_programs
@@ -2401,7 +2401,24 @@ fn lower_stamp_value_program(
 /// exactly as [`crate::device`] replayed it: live with respect to what the gains
 /// read, with no task and no initialization. Each gain is its own value entry,
 /// read where every contribution current has been published.
+///
+/// A replay or a gain that cannot be lowered refuses the measurement rather
+/// than failing the image: it names a construct only noise depends on, so
+/// every other analysis still runs and a noise analysis of the module reports
+/// the refusal.
 fn lower_noise_measurement(
+    model: &CompiledModel,
+    limits: NativeLoweringLimits<'_>,
+) -> NativeNoisePlan {
+    lower_noise_gains(model, limits).unwrap_or_else(|error| NativeNoisePlan {
+        refused: Some(error.to_string()),
+        ..NativeNoisePlan::default()
+    })
+}
+
+/// [`lower_noise_measurement`], failing on the first replay step or gain
+/// that cannot be lowered.
+fn lower_noise_gains(
     model: &CompiledModel,
     limits: NativeLoweringLimits<'_>,
 ) -> JitResult<NativeNoisePlan> {
@@ -2429,6 +2446,7 @@ fn lower_noise_measurement(
         gain_reads.push(reads);
     }
     Ok(NativeNoisePlan {
+        refused: None,
         replay,
         gains,
         metadata: Default::default(),

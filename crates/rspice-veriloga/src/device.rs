@@ -10005,6 +10005,7 @@ impl VerilogADevice {
     /// an instance whose plan could not be built stays on the grouped path
     /// and reports why, instead of quietly taking the scalar one.
     fn noise_plan(&mut self, circuit_voltages: &[f64]) -> Result<NoisePlan, VmError> {
+        self.require_compiled_noise()?;
         if self.canonical_noise_plan.is_required() {
             self.try_grouped_noise_processes_from_canonical_cfg(circuit_voltages)
         } else {
@@ -10075,6 +10076,33 @@ impl VerilogADevice {
         plan: &CanonicalNoiseRuntimePlan,
     ) -> Result<Vec<EvaluatedCanonicalNoiseProcess>, VmError> {
         plan.evaluate(&self.context)
+    }
+
+    /// Refuse to measure this module's noise, before anything is measured,
+    /// when its image could not compile the noise replay or a gain, which
+    /// both routes read. The grouped route refuses for its own metadata.
+    #[cfg(feature = "native")]
+    fn require_compiled_noise(&self) -> Result<(), VmError> {
+        match &self.native_model.noise_entries().refused {
+            Some(detail) => Err(VmError::InvalidModel(detail.clone())),
+            None => Ok(()),
+        }
+    }
+
+    /// [`Self::require_compiled_noise`] on the browser JIT.
+    #[cfg(all(not(feature = "native"), feature = "wasm-jit", target_arch = "wasm32"))]
+    fn require_compiled_noise(&self) -> Result<(), VmError> {
+        match self.wasm_jit_model.noise_refused() {
+            Some(detail) => Err(VmError::InvalidModel(detail.to_owned())),
+            None => Ok(()),
+        }
+    }
+
+    /// [`Self::require_compiled_noise`] in a build without a JIT backend,
+    /// which interprets every part of a noise measurement.
+    #[cfg(not(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32"))))]
+    fn require_compiled_noise(&self) -> Result<(), VmError> {
+        Ok(())
     }
 
     #[cfg(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32")))]

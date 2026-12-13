@@ -51,6 +51,9 @@ pub(crate) struct WasmJitExecutable {
     reactive_jacobians: Vec<Vec<String>>,
     noise_psd: Vec<String>,
     noise_exponents: Vec<Option<String>>,
+    /// Why the noise replay or the gains could not be compiled; there are
+    /// then no gain rows.
+    noise_refused: Option<String>,
     /// The noise replay, when a gain reads a variable.
     noise_replay_export: Option<String>,
     noise_gains: Vec<Vec<String>>,
@@ -101,12 +104,17 @@ impl WasmJitExecutable {
                 .collect(),
             noise_psd: vec![String::new(); model.noise_sources.len()],
             noise_exponents: vec![None; model.noise_sources.len()],
+            noise_refused: artifact.noise_refused().map(str::to_owned),
             noise_replay_export: artifact.noise_replay_export().map(str::to_owned),
-            noise_gains: model
-                .noise_sources
-                .iter()
-                .map(|source| vec![String::new(); source.injections.len()])
-                .collect(),
+            noise_gains: if artifact.noise_refused().is_some() {
+                Vec::new()
+            } else {
+                model
+                    .noise_sources
+                    .iter()
+                    .map(|source| vec![String::new(); source.injections.len()])
+                    .collect()
+            },
             noise_metadata: artifact.noise_metadata().clone(),
         };
 
@@ -435,6 +443,11 @@ impl WasmJitExecutable {
             return Ok(());
         };
         self.dispatch(export, context).map(|_| ())
+    }
+
+    /// Why the module's noise replay or gains could not be compiled, if so.
+    pub(crate) fn noise_refused(&self) -> Option<&str> {
+        self.noise_refused.as_deref()
     }
 
     /// The module's grouped-noise metadata entry.

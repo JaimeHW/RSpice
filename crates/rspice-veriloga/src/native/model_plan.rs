@@ -70,6 +70,10 @@ pub(crate) struct NativeModelPlan {
 /// they replace ran under it.
 #[derive(Debug, Default)]
 pub(crate) struct NativeNoisePlan {
+    /// Why the replay or an injection gain could not be compiled, which is
+    /// what a noise analysis of the module reports. `replay` and `gains` are
+    /// then empty; every other analysis is unaffected.
+    pub(crate) refused: Option<String>,
     /// The live noise replay, in source order; empty when no gain reads a
     /// variable.
     pub(crate) replay: Vec<NativeAssignment>,
@@ -206,7 +210,13 @@ impl NativeModelPlan {
                 )));
             }
         }
-        if !self.noise.gains.is_empty() || !model.noise_sources.is_empty() {
+        if self.noise.refused.is_some() {
+            if !self.noise.gains.is_empty() || !self.noise.replay.is_empty() {
+                return Err(shape_error(
+                    "native plan refuses its noise measurement and still carries gains",
+                ));
+            }
+        } else if !self.noise.gains.is_empty() || !model.noise_sources.is_empty() {
             if self.noise.gains.len() != noise_count {
                 return Err(shape_error(format!(
                     "native plan has gains for {} noise sources of {noise_count}",

@@ -127,6 +127,10 @@ pub(crate) struct NativeEntryOffsets {
 /// reaches them: they run once per operating point of a noise analysis.
 #[derive(Debug, Default, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct NativeNoiseEntries {
+    /// Why the replay or an injection gain could not be compiled, which is
+    /// what a noise analysis of the module reports; there is then no replay
+    /// and no gain.
+    pub refused: Option<String>,
     /// The noise replay, an assignment pass; `None` when no gain reads a
     /// variable.
     pub replay: Option<CodeOffset>,
@@ -740,6 +744,12 @@ impl NativeModel {
         num_branch_unknowns: usize,
         num_contribution_currents: usize,
     ) -> JitResult<()> {
+        if noise.refused.is_some() && (noise.replay.is_some() || !noise.gains.is_empty()) {
+            return Err(JitError::InternalCompilerError {
+                model: "native-model".into(),
+                detail: "a refused noise measurement still carries entries".into(),
+            });
+        }
         if let Some(offset) = noise.replay {
             Self::validate_entry_offset(offset, entry_starts, image_len)?;
         }

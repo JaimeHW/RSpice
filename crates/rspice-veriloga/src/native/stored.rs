@@ -26,8 +26,10 @@ use std::sync::OnceLock;
 /// equation per branch, where a 4 holds one per contribution statement.
 /// 6 reads `$vt`'s k/q from the evaluation context, where a 5 holds CODATA
 /// 2018's as a literal and a context without the field. 7 carries the noise
-/// replay, the injection gains and the grouped-noise metadata as entries.
-const STORED_IMAGE_FORMAT: u32 = 7;
+/// replay, the injection gains and the grouped-noise metadata as entries. 8
+/// records why a noise measurement could not be compiled, where a 7 has no
+/// image for such a module at all.
+const STORED_IMAGE_FORMAT: u32 = 8;
 
 /// A compiled native image another process can install.
 ///
