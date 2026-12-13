@@ -60,7 +60,11 @@ pub(crate) fn drive_veriloga_live_check(
                     rspice_simulation::project_veriloga::live_check::stopped_check_findings(),
                 )
                 .unwrap_or_default();
-                state.live_check.findings = Some((running.token, Arc::new(findings)));
+                state.compiles.keep_check(
+                    &running.key,
+                    running.token.closure_digest,
+                    Arc::new(findings),
+                );
             }
         }
     }
