@@ -404,6 +404,7 @@ fn realize_runtime_device(
             "Verilog-A device '{instance}' noise analysis setup failed: {err}"
         ))
     })?;
+    crate::device::veriloga::record_small_signal(device.noise_runs_interpreted());
     let realizations = probe
         .try_noise_process_realizations(solution)
         .map_err(|err| match err {
@@ -469,6 +470,7 @@ fn measure_runtime_device(
             "Verilog-A device '{instance}' noise analysis setup failed: {err}"
         ))
     })?;
+    crate::device::veriloga::record_small_signal(device.noise_runs_interpreted());
     probe
         .try_small_signal_noise(solution)
         .map_err(|err| coherent_noise_failure(instance, frequency, err))

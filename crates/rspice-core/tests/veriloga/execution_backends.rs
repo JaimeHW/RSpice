@@ -89,6 +89,57 @@ fn a_runtime_compiled_module_names_the_runtime_of_this_build() {
     );
 }
 
+/// A small-signal analysis names what measured the runtime module's
+/// linearization: the runtime of this build, and the interpreter as well for
+/// noise, whose gains have no compiled form. An operating point names none.
+#[test]
+fn a_small_signal_analysis_names_what_measured_the_runtime_module() {
+    let model = SourceFile::new(
+        "va",
+        "`include \"disciplines.vams\"\n\
+         module nres(p, n);\n\
+         \x20 inout p, n;\n\
+         \x20 electrical p, n;\n\
+         \x20 parameter real r = 1000.0 from (0:inf);\n\
+         \x20 analog I(p, n) <+ V(p, n) / r + white_noise(1.6e-20, \"thermal\");\n\
+         endmodule\n",
+    );
+    let netlist = Netlist::parse(&format!(
+        "* divider\nv1 in 0 dc 1 ac 1\nx1 in out nres r=1k\nr2 out 0 1k\n.va \"{}\" nres\n.end\n",
+        model.path()
+    ))
+    .expect("deck parses");
+    let ran = |analysis: &dyn Fn(&Engine)| {
+        let recorder = BackendRecorder::new();
+        {
+            let _recording = recorder.install();
+            analysis(&Engine::new(SimulationConfig::default()));
+        }
+        recorder.snapshot().expect("the run built a circuit")
+    };
+    let op = ran(&|engine| {
+        engine
+            .run_dc_op(&netlist)
+            .expect("the operating point solves");
+    });
+    assert!(op.small_signal.is_empty(), "{op}");
+    let ac = ran(&|engine| {
+        engine
+            .run_ac(&netlist, &[1.0e3, 1.0e6])
+            .expect("the sweep solves");
+    });
+    assert_eq!(ac.small_signal, [RUNTIME], "{ac}");
+    let noise = ran(&|engine| {
+        engine
+            .run_noise(&netlist, 1, &[1.0e3], 300.15)
+            .expect("the noise sweep solves");
+    });
+    let mut interpreted = vec![RUNTIME, AnalogBackend::Interpreter];
+    interpreted.sort_unstable();
+    interpreted.dedup();
+    assert_eq!(noise.small_signal, interpreted, "{noise}");
+}
+
 /// A design whose discrete half drives the deck through the boundary inside
 /// it: the Verilog host runs it, and with no analog block of its own no
 /// Verilog-A runtime is named.

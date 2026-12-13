@@ -3539,6 +3539,20 @@ impl VerilogADevice {
         !self.model.stamp_programs.is_empty() || !self.model.branch_sources.is_empty()
     }
 
+    /// Whether measuring this instance's noise runs code on the bytecode
+    /// interpreter whatever [`Self::RUNTIME_BACKEND`] is. A grouped-noise
+    /// module's process metadata is read from its canonical plan, and an
+    /// injection's gain program has no compiled entry, so both are
+    /// interpreted, once per operating point.
+    pub fn noise_runs_interpreted(&self) -> bool {
+        self.canonical_noise_plan.is_required()
+            || self
+                .model
+                .noise_sources
+                .iter()
+                .any(|source| !source.injections.is_empty())
+    }
+
     /// Get the number of terminals
     pub fn num_terminals(&self) -> usize {
         self.model.num_terminals

@@ -1662,18 +1662,13 @@ impl CircuitData {
         let mut ran = self.build_backends.clone();
         #[cfg(feature = "veriloga")]
         {
-            use crate::backends::{AnalogBackend, DigitalBackend, ExecutionBackends};
-            use rspice_veriloga::device::{RuntimeBackend, VerilogADevice};
+            use crate::backends::{DigitalBackend, ExecutionBackends};
             let runtime = !self.veriloga_devices.is_empty()
                 || self
                     .mixed_signal_hosts
                     .iter()
                     .any(|host| host.analog_device().has_analog_equations());
-            let analog = runtime.then_some(match VerilogADevice::RUNTIME_BACKEND {
-                RuntimeBackend::NativeJit => AnalogBackend::NativeJit,
-                RuntimeBackend::WasmJit => AnalogBackend::WasmJit,
-                RuntimeBackend::Interpreter => AnalogBackend::Interpreter,
-            });
+            let analog = runtime.then(crate::device::veriloga::runtime_analog_backend);
             ran.merge(&ExecutionBackends {
                 analog: analog.into_iter().collect(),
                 digital: (!self.mixed_signal_hosts.is_empty())

@@ -38,6 +38,35 @@ pub use rspice_veriloga::{
 use crate::Value;
 use crate::device::StampError;
 
+/// The analog backend this build runs runtime-compiled Verilog-A on.
+pub(crate) fn runtime_analog_backend() -> crate::backends::AnalogBackend {
+    use crate::backends::AnalogBackend;
+    use rspice_veriloga::device::RuntimeBackend;
+    match VerilogADevice::RUNTIME_BACKEND {
+        RuntimeBackend::NativeJit => AnalogBackend::NativeJit,
+        RuntimeBackend::WasmJit => AnalogBackend::WasmJit,
+        RuntimeBackend::Interpreter => AnalogBackend::Interpreter,
+    }
+}
+
+/// Record, for the run on this thread, that a runtime module answered a
+/// small-signal analysis: on this build's runtime backend, and on the
+/// interpreter as well where `interpreted`.
+pub(crate) fn record_small_signal(interpreted: bool) {
+    use crate::backends::{AnalogBackend, ExecutionBackends};
+    if !crate::backends::is_recording() {
+        return;
+    }
+    let mut small_signal = vec![runtime_analog_backend()];
+    if interpreted {
+        small_signal.push(AnalogBackend::Interpreter);
+    }
+    crate::backends::record(&ExecutionBackends {
+        small_signal,
+        ..ExecutionBackends::default()
+    });
+}
+
 /// One instance's terminal voltages at the iterate the solver handed it.
 ///
 /// The iterate itself is finite — it is the module's own arithmetic that left
@@ -426,6 +455,9 @@ impl VerilogADevices {
         self.devices
             .small_signal
             .get_or_measure(analysis, 0, 0.0, operating_point, || {
+                if !self.devices.is_empty() {
+                    record_small_signal(false);
+                }
                 self.devices
                     .iter()
                     .map(|device| {

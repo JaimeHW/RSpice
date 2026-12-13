@@ -82,6 +82,13 @@ impl DigitalBackend {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct ExecutionBackends {
     pub analog: Vec<AnalogBackend>,
+    /// What evaluated the small-signal analyses (AC, noise, pole-zero) of
+    /// runtime-compiled Verilog-A: the backend in `analog` where it measured
+    /// the linearization, and the interpreter as well where it ran noise
+    /// gains, which have no compiled form. Empty when no runtime module ran
+    /// a small-signal analysis.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub small_signal: Vec<AnalogBackend>,
     pub digital: Vec<DigitalBackend>,
     /// The generated compact models, by module name.
     pub generated_models: Vec<String>,
@@ -98,6 +105,7 @@ impl ExecutionBackends {
             }
         }
         union(&mut self.analog, &other.analog);
+        union(&mut self.small_signal, &other.small_signal);
         union(&mut self.digital, &other.digital);
         union(&mut self.generated_models, &other.generated_models);
     }
@@ -271,6 +279,7 @@ mod tests {
             analog: vec![AnalogBackend::NativeJit, AnalogBackend::GeneratedModel],
             digital: vec![DigitalBackend::VerilogHost],
             generated_models: vec!["JUNCAP200".into()],
+            ..ExecutionBackends::default()
         };
         assert_eq!(
             ran.to_string(),

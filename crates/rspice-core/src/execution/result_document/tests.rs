@@ -225,6 +225,7 @@ fn a_document_round_trips_the_code_that_ran_it() {
     assert!(!unrecorded.to_json().unwrap().contains("backends"));
     let backends = ExecutionBackends {
         analog: vec![AnalogBackend::Interpreter, AnalogBackend::GeneratedModel],
+        small_signal: vec![AnalogBackend::Interpreter],
         digital: vec![DigitalBackend::VerilogHost],
         generated_models: vec!["juncap200".into()],
     };
@@ -233,6 +234,7 @@ fn a_document_round_trips_the_code_that_ran_it() {
     let json = recorded.to_json().unwrap();
     assert!(json.contains("\"generatedModels\""), "{json}");
     assert!(json.contains("\"verilog-host\""), "{json}");
+    assert!(json.contains("\"smallSignal\""), "{json}");
     let restored = AnalysisResultDocument::from_json(&json).unwrap();
     assert_eq!(restored, recorded);
     assert_eq!(restored.backends(), Some(&backends));
