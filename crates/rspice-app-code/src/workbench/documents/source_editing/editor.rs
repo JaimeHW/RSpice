@@ -1081,18 +1081,30 @@ pub fn severity_title(
 }
 
 /// What a screen reader hears for a source line that has a finding: its
-/// severity and its message, so the line says what is wrong with it.
+/// severity and its message, so the line says what is wrong with it. A
+/// finding of an included file, held on the line that includes it, says
+/// where it was found.
 fn line_diagnostic_description(
     finding: &HeldFinding,
     messages: crate::workbench::MessageCatalog,
 ) -> String {
-    messages.format(
-        MessageId::EditorAccessibleLineDiagnostic,
-        &[
-            ("severity", &severity_title(finding.severity, messages)),
-            ("message", &finding.message),
-        ],
-    )
+    let severity = severity_title(finding.severity, messages);
+    match &finding.found {
+        Some(found) => messages.format(
+            MessageId::EditorAccessibleLineDiagnosticInFile,
+            &[
+                ("severity", &severity),
+                ("file", &found.file),
+                ("line", &found.line.to_string()),
+                ("column", &found.column.to_string()),
+                ("message", &found.message),
+            ],
+        ),
+        None => messages.format(
+            MessageId::EditorAccessibleLineDiagnostic,
+            &[("severity", &severity), ("message", &finding.message)],
+        ),
+    }
 }
 
 /// The findings under the pointer: for each, its severity, code and place

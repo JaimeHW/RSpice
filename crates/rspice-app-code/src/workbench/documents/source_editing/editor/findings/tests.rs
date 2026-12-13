@@ -228,7 +228,6 @@ fn an_included_files_finding_covers_the_include_line() {
         line: 0,
         severity: DiagnosticSeverity::Error,
         code: "VA-TEST".into(),
-        message: "In a.vams, line 2: An error.".into(),
         found: FoundIn {
             file: "a.vams".into(),
             line: 2,
@@ -248,15 +247,15 @@ fn an_included_files_finding_covers_the_include_line() {
     assert!(held.worst_on_line(0).is_some());
 }
 
-/// What a step from the caret at the start of an include line that holds an
-/// error of the included file says: Next problem, or Show problem at caret.
-fn said_on_an_include_line(step: super::super::ProblemStep) -> String {
-    let source = "`include \"a.vams\"\nmodule m;\nendmodule\n";
+const INCLUDE_LINE: &str = "`include \"a.vams\"\nmodule m;\nendmodule\n";
+
+/// The findings of [`INCLUDE_LINE`]: an error of a.vams, held on the line
+/// that includes it.
+fn held_on_an_include_line() -> HeldFindings {
     let included = [IncludedFinding {
         line: 0,
         severity: DiagnosticSeverity::Error,
         code: "VA-TEST".into(),
-        message: "In a.vams, line 2: An error.".into(),
         found: FoundIn {
             file: "a.vams".into(),
             line: 2,
@@ -266,21 +265,29 @@ fn said_on_an_include_line(step: super::super::ProblemStep) -> String {
     }];
     let mut held = HeldFindings::default();
     held.take_current(
-        source,
+        INCLUDE_LINE,
         1,
         7,
         &SourceDiagnosticCollection::default().view(Some("m.va")),
         &included,
     );
-    let messages =
-        crate::workbench::MessageCatalog::new(crate::workbench::UiTextLocale::EnglishUnitedStates);
+    held
+}
+
+fn english() -> crate::workbench::MessageCatalog {
+    crate::workbench::MessageCatalog::new(crate::workbench::UiTextLocale::EnglishUnitedStates)
+}
+
+/// What a step from the caret at the start of [`INCLUDE_LINE`] says: Next
+/// problem, or Show problem at caret.
+fn said_on_an_include_line(step: super::super::ProblemStep) -> String {
     let super::super::StepOutcome::Said(said) = super::super::step_to_problem(
         &egui::Context::default(),
         egui::Id::new("m.va"),
-        source,
-        &held,
+        INCLUDE_LINE,
+        &held_on_an_include_line(),
         step,
-        messages,
+        english(),
         false,
     ) else {
         panic!("the step stays in the file");
@@ -305,5 +312,17 @@ fn the_problem_at_an_include_line_is_placed_where_it_was_found() {
     assert_eq!(
         said_on_an_include_line(super::super::ProblemStep::AtCaret),
         "Error VA-TEST in a.vams, line 2, column 5: An error."
+    );
+}
+
+/// A screen reader on an include line hears where its finding was found,
+/// once.
+#[test]
+fn a_screen_reader_on_an_include_line_hears_where_its_finding_was_found() {
+    let held = held_on_an_include_line();
+    let finding = held.worst_on_line(0).expect("the include line's finding");
+    assert_eq!(
+        super::super::line_diagnostic_description(finding, english()),
+        "Error on this line, in a.vams, line 2, column 5: An error."
     );
 }

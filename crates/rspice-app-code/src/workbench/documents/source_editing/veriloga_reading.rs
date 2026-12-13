@@ -17,7 +17,7 @@ use rspice_vocabulary::diagnostics::SourceDiagnostic;
 use super::{FoundIn, IncludedFinding};
 use crate::state::ProjectSourceBundle;
 use crate::state::code_diagnostics::SourceDiagnosticCollection;
-use crate::workbench::{MessageCatalog, MessageId};
+use crate::workbench::MessageCatalog;
 
 /// A reading of a bundle, with the bundle as it was read.
 #[derive(Debug)]
@@ -408,11 +408,7 @@ impl FileReading {
     /// Each include of this file the text now still holds, marked with the
     /// worst finding of the files it reaches: the file it names and every
     /// file that one includes in turn.
-    fn included_marks(
-        &self,
-        findings: &SourceDiagnosticCollection,
-        messages: MessageCatalog,
-    ) -> Vec<IncludedFinding> {
+    fn included_marks(&self, findings: &SourceDiagnosticCollection) -> Vec<IncludedFinding> {
         let reading = self.reading();
         let Some(read) = reading.files.get(self.file as usize) else {
             return Vec::new();
@@ -454,16 +450,6 @@ impl FileReading {
                     line,
                     severity: finding.severity,
                     code: Arc::clone(&finding.canonical.code),
-                    message: messages
-                        .format(
-                            MessageId::SourceIncludedFinding,
-                            &[
-                                ("file", &found.file),
-                                ("line", &found.line.to_string()),
-                                ("message", &found.message),
-                            ],
-                        )
-                        .into(),
                     found,
                 });
             }
@@ -519,7 +505,6 @@ pub(crate) fn elsewhere_findings_for(
     file: Option<&Arc<FileReading>>,
     path: &str,
     findings: &SourceDiagnosticCollection,
-    messages: MessageCatalog,
 ) -> (Arc<[IncludedFinding]>, bool) {
     let built_for = (
         std::ptr::from_ref(findings).addr(),
@@ -537,7 +522,7 @@ pub(crate) fn elsewhere_findings_for(
         return (Arc::clone(&held.included), held.crosses_files);
     }
     let included: Arc<[IncludedFinding]> = file
-        .map(|file| file.included_marks(findings, messages))
+        .map(|file| file.included_marks(findings))
         .unwrap_or_default()
         .into();
     let crosses_files = findings.iter().any(|finding| {
@@ -661,7 +646,7 @@ pub(crate) fn file_reading_for(
 
 #[cfg(test)]
 mod tests {
-    use super::{Arc, FileReading, MessageCatalog, TextShift, VerilogAReading};
+    use super::{Arc, FileReading, FoundIn, TextShift, VerilogAReading};
 
     #[test]
     fn places_outside_an_edit_move_with_it_and_places_in_it_have_none() {
@@ -784,17 +769,24 @@ mod tests {
             finding(DiagnosticSeverity::Error, "b.vams", "An error."),
         ])
         .expect("a collection");
-        let messages = MessageCatalog::new(crate::workbench::UiTextLocale::EnglishUnitedStates);
-        let marks = shown.included_marks(&findings, messages);
+        let marks = shown.included_marks(&findings);
         assert_eq!(marks.len(), 1);
         assert_eq!(marks[0].line, 0);
         assert_eq!(marks[0].severity, DiagnosticSeverity::Error);
-        assert_eq!(&*marks[0].message, "In b.vams, line 2: An error.");
+        assert_eq!(
+            marks[0].found,
+            FoundIn {
+                file: "b.vams".into(),
+                line: 2,
+                column: 1,
+                message: "An error.".into(),
+            }
+        );
 
         let mut state =
             crate::workbench::documents::source_editing::VerilogAWorkbenchState::default();
         let (included, crosses) =
-            super::elsewhere_findings_for(&mut state, Some(&shown), "m.va", &findings, messages);
+            super::elsewhere_findings_for(&mut state, Some(&shown), "m.va", &findings);
         assert_eq!(&*included, &marks[..]);
         assert!(crosses, "the other files' findings are a step away");
     }

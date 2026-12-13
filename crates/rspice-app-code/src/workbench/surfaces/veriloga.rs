@@ -615,7 +615,6 @@ fn source_editor(
             reading.as_ref(),
             active_path,
             findings,
-            messages,
         ),
         None => (std::sync::Arc::default(), false),
     };

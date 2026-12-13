@@ -48,8 +48,6 @@ pub struct IncludedFinding {
     pub line: usize,
     pub severity: DiagnosticSeverity,
     pub code: Arc<str>,
-    /// Says which file, which line of it, and what was found there.
-    pub message: Arc<str>,
     pub found: FoundIn,
 }
 
@@ -118,7 +116,7 @@ impl HeldFindings {
         findings.extend(included.iter().map(|finding| HeldFinding {
             severity: finding.severity,
             code: Arc::clone(&finding.code),
-            message: Arc::clone(&finding.message),
+            message: Arc::clone(&finding.found.message),
             range: self.line_code(finding.line),
             found: Some(finding.found.clone()),
         }));
