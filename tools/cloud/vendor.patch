@@ -15,7 +15,7 @@ index 806e46a..4329d68 100644
  
 diff --git a/crates/rspice-cloud-client/README.md b/crates/rspice-cloud-client/README.md
 new file mode 100644
-index 0000000..22d2f95
+index 0000000..9e28476
 --- /dev/null
 +++ b/crates/rspice-cloud-client/README.md
 @@ -0,0 +1,70 @@
@@ -579,7 +579,7 @@ index d76d6cf..0000000
 -}
 diff --git a/crates/rspice-cloud-contract/README.md b/crates/rspice-cloud-contract/README.md
 new file mode 100644
-index 0000000..90ce2b0
+index 0000000..745711d
 --- /dev/null
 +++ b/crates/rspice-cloud-contract/README.md
 @@ -0,0 +1,55 @@
@@ -827,7 +827,7 @@ index 03fcff9..0a48f99 100644
                  "id": Uuid::from_u128(11),
 diff --git a/crates/rspice-cloud-domain/README.md b/crates/rspice-cloud-domain/README.md
 new file mode 100644
-index 0000000..84661ea
+index 0000000..2c802ea
 --- /dev/null
 +++ b/crates/rspice-cloud-domain/README.md
 @@ -0,0 +1,48 @@
