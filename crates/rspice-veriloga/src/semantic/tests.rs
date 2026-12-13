@@ -1720,7 +1720,7 @@ fn case_insensitive_external_parameter_names_must_be_unambiguous() {
     ))
     .expect_err("SPICE-facing canonical names must be unambiguous")
     .to_string();
-    assert!(canonical_collision.contains("conflicts case-insensitively"));
+    assert!(canonical_collision.contains("only in letter case"));
 
     let alias_collision = analyze(&module_src(
         r#"
@@ -1732,7 +1732,7 @@ fn case_insensitive_external_parameter_names_must_be_unambiguous() {
     ))
     .expect_err("SPICE-facing aliases must not collide with canonical names")
     .to_string();
-    assert!(alias_collision.contains("conflicts case-insensitively"));
+    assert!(alias_collision.contains("only in letter case"));
 }
 
 #[test]

@@ -587,6 +587,10 @@ pub struct SemanticAnalyzer {
     /// Nesting depth of runtime-bounded loops (contributions inside them
     /// are not representable and must error)
     runtime_loop_depth: usize,
+    /// Whether the identifier being lowered is a whole argument of a system
+    /// function, which may name a net (`$port_connected(p)`) rather than
+    /// read a value.
+    name_argument: bool,
     /// Nesting depth of control flow whose selector can change during an
     /// analysis. Stateful analog operators must execute on every Newton
     /// iteration and are therefore illegal beneath such a guard (VAMS-2023
@@ -711,6 +715,7 @@ impl SemanticAnalyzer {
             array_bound_shadows: Vec::new(),
             inline_stack: Vec::new(),
             runtime_loop_depth: 0,
+            name_argument: false,
             dynamic_analog_operator_guard_depth: 0,
             lowering_declaration_constant: false,
             current_default_transition: Self::SIMULATOR_DEFAULT_TRANSITION,
@@ -1536,7 +1541,11 @@ impl SemanticAnalyzer {
                 name: port_name.clone(),
                 kind: SymbolKind::Port,
                 value_type: ValueType::NatureAccess,
-                span: Span::new(crate::source::SourceId::new(0), 0, 0),
+                span: module
+                    .ports
+                    .iter()
+                    .find(|port| &port.name == port_name)
+                    .map_or(module.span, |port| port.span),
                 attrs: SymbolAttrs {
                     direction: Some(direction),
                     discipline: Some(disc_name),
@@ -5612,6 +5621,35 @@ impl SemanticAnalyzer {
             .then(|| identifier.name.clone())
     }
 
+    /// Why `name` cannot be read as a value, when it names a continuous net
+    /// or a branch: those are read through an access function.
+    fn signal_read_as_value(&self, name: &SmolStr) -> Option<String> {
+        if self.lookup_substitution(name).is_some() {
+            return None;
+        }
+        let symbol = self.symbols.lookup(name)?;
+        match symbol.kind {
+            SymbolKind::Port | SymbolKind::Node
+                if symbol
+                    .attrs
+                    .discipline
+                    .as_deref()
+                    .and_then(|discipline| self.disciplines.get_discipline(discipline))
+                    .is_some_and(|discipline| discipline.domain != Domain::Discrete) =>
+            {
+                Some(format!(
+                    "'{name}' is a net and has no value of its own; read it through an access \
+                     function, for example V({name})"
+                ))
+            }
+            SymbolKind::Branch => Some(format!(
+                "'{name}' is a branch and has no value of its own; read it through an access \
+                 function, for example V({name}) or I({name})"
+            )),
+            _ => None,
+        }
+    }
+
     fn is_discrete_net(&self, name: &str) -> bool {
         let Some(symbol) = self.symbols.lookup(name) else {
             return false;
@@ -8470,6 +8508,14 @@ impl SemanticAnalyzer {
                         id.span,
                     )));
                 }
+                if !self.name_argument
+                    && let Some(read) = self.signal_read_as_value(&id.name)
+                {
+                    return Err(CompileError::Semantic(SemanticError::new(
+                        SemanticErrorKind::InvalidExpression(read),
+                        id.span,
+                    )));
+                }
                 if !self.identifier_resolves(&id.name) {
                     // Recorded rather than returned: analysis continues, so
                     // every undeclared name in the module is reported at once.
@@ -8517,7 +8563,13 @@ impl SemanticAnalyzer {
                 let args = f
                     .args
                     .iter()
-                    .map(|a| self.lower_expression(a))
+                    .map(|a| {
+                        let named = matches!(a, Expression::Identifier(_));
+                        let outer = std::mem::replace(&mut self.name_argument, named);
+                        let lowered = self.lower_expression(a);
+                        self.name_argument = outer;
+                        lowered
+                    })
                     .collect::<CompileResult<Vec<_>>>()?;
                 if self.lowering_declaration_constant && f.name == "$clog2" {
                     return self.analog_clog2(&args, f.span);
@@ -12170,7 +12222,8 @@ impl SemanticAnalyzer {
         if let Some((_, first_name)) = names.get(&folded) {
             errors.push(SemanticError::new(
                 SemanticErrorKind::UnsupportedFeature(format!(
-                    "parameter lookup name '{name}' conflicts case-insensitively with '{first_name}'; generated SPICE parameter names and aliases must be unique ignoring ASCII case"
+                    "parameter name '{name}' differs from '{first_name}' only in letter case, \
+                     which a netlist does not tell apart; rename one of them"
                 )),
                 span,
             ));

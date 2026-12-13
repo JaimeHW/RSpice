@@ -27,7 +27,8 @@ pub(crate) fn retain_packed_parameters(
             if parameter.range.is_some() {
                 return Err(refusal(
                     &parameter.name,
-                    "requires typed range validation before it can leave the numeric ABI",
+                    "cannot be checked against its range: its value has x or z bits, or more bits \
+                     than a real number holds exactly",
                     literal.span,
                 ));
             }
@@ -191,7 +192,8 @@ fn reject_numeric_uses(module: &AnalyzedModule, names: &HashSet<&str>) -> Compil
                 if names.contains(name.as_str()) {
                     return Err(refusal(
                         name,
-                        "cannot supply a numeric parameter range",
+                        "cannot bound another parameter's range: its value has x or z bits, or \
+                         more bits than a real number holds exactly",
                         Span::dummy(),
                     ));
                 }
@@ -201,7 +203,8 @@ fn reject_numeric_uses(module: &AnalyzedModule, names: &HashSet<&str>) -> Compil
     if let Some((name, span)) = found {
         return Err(refusal(
             &name,
-            "cannot be read through the analog numeric ABI; a typed conversion is required",
+            "cannot be read as a number: its value has x or z bits, or more bits than a real \
+             number holds exactly",
             span,
         ));
     }

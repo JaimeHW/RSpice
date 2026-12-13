@@ -234,9 +234,6 @@ pub(super) fn resolve_includes(
 /// compilation unit does not declare.
 const UNDEFINED_MODULE_CODE: &str = "VA-SEM-UNDEFINED-MODULE";
 
-/// How the compiler's semantic refusals begin; an explanation keeps it.
-const SEMANTIC_ERROR_LEAD: &str = "Semantic error: ";
-
 /// A source its line gives macros (`define=`) compiles as a unit of its own,
 /// so a module it instantiates from another deck file is undefined in it, and
 /// so is one of its modules another file instantiates. Such a refusal says
@@ -283,19 +280,13 @@ fn explain_separate_units(error: SimulationError, includes: &[VerilogAInclude]) 
             continue;
         };
         let declaring_path = declaring.file_path.display();
-        let lead = SEMANTIC_ERROR_LEAD;
-        let lead = if diagnostic.message.starts_with(lead) {
-            lead
-        } else {
-            ""
-        };
         diagnostic.message = if !first.defines.is_empty() {
             format!(
-                "{lead}module '{module}' is declared in '{declaring_path}', another file of the deck, but this file was loaded with define= and so compiles on its own, without the deck's other files; `include that file here, or load this one without define="
+                "module '{module}' is declared in '{declaring_path}', another file of the deck, but this file was loaded with define= and so compiles on its own, without the deck's other files; `include that file here, or load this one without define="
             )
         } else if !declaring.defines.is_empty() {
             format!(
-                "{lead}module '{module}' is declared in '{declaring_path}', which was loaded with define= and so compiles on its own, without the deck's other files, and no other file can instantiate its modules; load it without define= to share them"
+                "module '{module}' is declared in '{declaring_path}', which was loaded with define= and so compiles on its own, without the deck's other files, and no other file can instantiate its modules; load it without define= to share them"
             )
         } else {
             continue;

@@ -489,7 +489,10 @@ fn packed_values_never_fall_through_to_numeric_slots_or_builtins() {
         .compile_runtime(source, None)
         .unwrap_err()
         .to_string();
-    assert!(error.contains("typed range validation"), "{error}");
+    assert!(
+        error.contains("cannot be checked against its range"),
+        "{error}"
+    );
 }
 
 #[test]

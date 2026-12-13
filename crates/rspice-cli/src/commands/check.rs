@@ -190,7 +190,8 @@ fn validate_input(args: &CheckArgs, config: &Config) -> Result<ValidationResult,
     let mut count = 0usize;
     for deck in decks {
         let label = deck.label.as_deref().unwrap_or("base");
-        let mut validate = || -> Result<Vec<(String, ValidationResult)>, CliError> {
+        // A finding names its variant only when the deck has more than one.
+        let mut validate = || -> Result<Vec<(Option<String>, ValidationResult)>, CliError> {
             let options =
                 crate::commands::input::parse_options(&args.netlist_options, limits, true);
             let netlist = crate::timings::time(timings, crate::timings::Phase::Parse, || {
@@ -235,21 +236,25 @@ fn validate_input(args: &CheckArgs, config: &Config) -> Result<ValidationResult,
                     .materialize_netlist_with_abort(index, &crate::abort::ProcessAbort)
                     .map_err(materialization_error)?;
                 let name = if plan.axes().is_empty() {
-                    label.to_string()
+                    deck.label.clone()
                 } else {
-                    format!(
+                    Some(format!(
                         "{label} / {}",
                         materializer.coordinates()[index].stable_tag()
-                    )
+                    ))
                 };
                 results.push((name, validate_netlist(&coordinate, args, config)?));
             }
             Ok(results)
         };
-        for (label, mut local) in validate().map_err(|error| {
-            CliError::reported(format!("[{label}] {error}"), Some(error.details()))
+        for (label, mut local) in validate().map_err(|error| match &deck.label {
+            Some(label) => CliError::reported(format!("[{label}] {error}"), Some(error.details())),
+            None => error,
         })? {
             for issue in local.errors.iter_mut().chain(&mut local.warnings) {
+                let Some(label) = &label else {
+                    continue;
+                };
                 issue.message = format!("[{label}] {}", issue.message);
                 if let Some(diagnostic) = &mut issue.compiler_diagnostic {
                     diagnostic.message = format!("[{label}] {}", diagnostic.message);
@@ -261,7 +266,7 @@ fn validate_input(args: &CheckArgs, config: &Config) -> Result<ValidationResult,
                 local
                     .converters
                     .into_iter()
-                    .map(|(_, converter)| (label.clone(), converter)),
+                    .map(|(_, converter)| (label.clone().unwrap_or_default(), converter)),
             );
         }
     }
@@ -398,20 +403,22 @@ fn check_circuit_build(
         .and_then(|_| {
             engine.build_flattened_circuit_with_abort(flattened, &crate::abort::ProcessAbort)
         });
-    result
-        .warnings
-        .extend(
-            engine
-                .compiler_diagnostics()
-                .into_iter()
-                .map(|diagnostic| ValidationIssue {
-                    message: diagnostic.message.clone(),
-                    element: None,
-                    line: diagnostic.line,
-                    code: Some(diagnostic.code.clone()),
-                    compiler_diagnostic: Some(diagnostic),
-                }),
-        );
+    result.warnings.extend(
+        engine
+            .compiler_diagnostics()
+            .into_iter()
+            // An error is reported with the failure below, once.
+            .filter(|diagnostic| {
+                diagnostic.severity == rspice_veriloga::CompileDiagnosticSeverity::Warning
+            })
+            .map(|diagnostic| ValidationIssue {
+                message: diagnostic.message.clone(),
+                element: None,
+                line: diagnostic.line,
+                code: Some(diagnostic.code.clone()),
+                compiler_diagnostic: Some(diagnostic),
+            }),
+    );
     match build {
         Ok(circuit) => {
             result.converters.extend(

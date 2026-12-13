@@ -1324,7 +1324,7 @@ fn collect_compile_diagnostics(
             CompileDiagnosticSeverity::Error,
             CompileDiagnosticPhase::Lexer,
             code,
-            format!("Lexer error: {}", inner.kind),
+            inner.kind.to_string(),
             Some(inner.span),
         )),
         CompileError::Parser(inner) => diagnostics.push(diagnostic(
@@ -1332,7 +1332,7 @@ fn collect_compile_diagnostics(
             CompileDiagnosticSeverity::Error,
             CompileDiagnosticPhase::Parser,
             code,
-            format!("Parse error: {}", inner.kind),
+            inner.kind.to_string(),
             Some(inner.span),
         )),
         CompileError::Semantic(inner) => diagnostics.push(diagnostic(
@@ -1340,7 +1340,7 @@ fn collect_compile_diagnostics(
             CompileDiagnosticSeverity::Error,
             CompileDiagnosticPhase::Semantic,
             code,
-            format!("Semantic error: {}", inner.kind),
+            inner.kind.to_string(),
             Some(inner.span),
         )),
         CompileError::CodeGen(inner) => diagnostics.push(diagnostic(
@@ -1348,7 +1348,7 @@ fn collect_compile_diagnostics(
             CompileDiagnosticSeverity::Error,
             CompileDiagnosticPhase::CodeGeneration,
             code,
-            error.to_string(),
+            inner.kind.to_string(),
             inner.span,
         )),
         CompileError::BackendQualification(_) => diagnostics.push(diagnostic(

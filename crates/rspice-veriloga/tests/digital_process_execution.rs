@@ -2977,8 +2977,8 @@ fn no_digital_lowering_refusal_reaches_the_author_as_an_internal_error() {
             "a construct the author wrote is not an internal error: {rendered}"
         );
         assert!(
-            rendered.contains("Semantic error at offset"),
-            "a refused construct is reported at its offset: {rendered}"
+            matches!(&error, rspice_veriloga::CompileError::Semantic(_)),
+            "a refused construct is reported where it is written: {rendered}"
         );
         assert!(
             rendered.contains(kind),
@@ -3036,7 +3036,8 @@ fn runtime_part_bounds_and_continuous_bit_targets_are_refused() {
             .expect_err("a run-time select position must be refused");
         let rendered = error.to_string();
         assert!(
-            rendered.starts_with("Semantic error") && rendered.contains("Invalid expression:"),
+            matches!(&error, rspice_veriloga::CompileError::Semantic(_))
+                && rendered.contains("Invalid expression:"),
             "a user construct must be refused by the analyzer: {rendered}"
         );
         assert!(

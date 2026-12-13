@@ -654,7 +654,7 @@ pub(super) fn prepare<'a>(
                             &element.name,
                             subckt_name,
                             ElaborationErrorKind::CompileRefusal,
-                            format!("parameter elaboration failed: {error}"),
+                            error.to_string(),
                         )
                     }
                 })?;

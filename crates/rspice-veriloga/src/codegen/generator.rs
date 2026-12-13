@@ -339,7 +339,7 @@ impl CodeGenerator {
             }),
             None => match declared.as_slice() {
                 [] => Err(CompileError::ModuleSelection(
-                    "no modules found in source".into(),
+                    "the file declares no module".into(),
                 )),
                 [name] => analyzed.modules.get(*name).ok_or_else(|| {
                     CodeGenError::new(CodeGenErrorKind::Internal(format!(

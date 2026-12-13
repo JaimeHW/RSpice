@@ -1280,7 +1280,7 @@ fn compiler_rejects_ambiguous_canonical_ir_module_selection() {
 
     assert_eq!(
         err.to_string(),
-        "Module selection error: the file declares multiple modules: first_res, second_res; select one by name"
+        "the file declares multiple modules: first_res, second_res; select one by name"
     );
 }
 

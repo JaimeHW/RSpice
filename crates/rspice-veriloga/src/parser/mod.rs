@@ -1339,6 +1339,14 @@ impl<'a> Parser<'a> {
             return self.parse_gate_instantiation(gate, module);
         }
 
+        if self.peek_is(TokenKind::LParen) && self.contribution_follows() {
+            return Err(self.error(ParseErrorKind::Misplaced(
+                "a contribution (<+) belongs in an analog block: write `analog` before it, \
+                 or put it inside `analog begin` ... `end`"
+                    .into(),
+            )));
+        }
+
         // Module instance declaration:
         // `model [#(...)] instance (...)[, instance (...)];`
         // The parameter override belongs to every instance in the declaration.
@@ -2637,6 +2645,11 @@ impl<'a> Parser<'a> {
                 self.advance();
                 Ok(AnalogStatement::Null(start))
             }
+            TokenKind::Else => Err(self.error(ParseErrorKind::Misplaced(
+                "`else` follows no `if`; an `if` controls only the one statement after it, \
+                 so put several statements in `begin` ... `end`"
+                    .into(),
+            ))),
             // Handle both identifiers and keywords that can be used as variable names
             TokenKind::Identifier | TokenKind::EscapedIdentifier | TokenKind::SystemIdentifier => {
                 self.parse_assignment_or_contribution()
@@ -4577,6 +4590,27 @@ impl<'a> Parser<'a> {
             && kind(4) == Some(TokenKind::RParen))
         .then(|| SmolStr::from(name))
     }
+    /// Whether the name at the cursor and the parenthesised list after it
+    /// are followed by `<+`: a contribution, wherever it is written.
+    fn contribution_follows(&self) -> bool {
+        let close = self.tokens[self.pos + 1..]
+            .iter()
+            .scan(0usize, |depth, token| {
+                match token.kind {
+                    TokenKind::LParen => *depth += 1,
+                    TokenKind::RParen => *depth = depth.saturating_sub(1),
+                    _ => {}
+                }
+                Some(*depth)
+            })
+            .position(|depth| depth == 0);
+        close.is_some_and(|close| {
+            self.tokens
+                .get(self.pos + 2 + close)
+                .is_some_and(|token| token.kind == TokenKind::Contribute)
+        })
+    }
+
     fn peek_is(&self, kind: TokenKind) -> bool {
         self.tokens
             .get(self.pos + 1)

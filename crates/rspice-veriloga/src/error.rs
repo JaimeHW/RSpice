@@ -39,7 +39,7 @@ pub enum CompileError {
 
     /// Module selection error: the requested module does not exist, or a
     /// multi-module file was compiled without naming a module
-    #[error("Module selection error: {0}")]
+    #[error("{0}")]
     ModuleSelection(String),
 
     /// Invalid or unsafe file-system-free source bundle.
@@ -162,7 +162,7 @@ impl CompileError {
 
 /// Lexer error with source location
 #[derive(Debug, Error)]
-#[error("Lexer error at offset {}: {kind}", span.start)]
+#[error("{kind}")]
 pub struct LexerError {
     pub kind: LexerErrorKind,
     pub span: Span,
@@ -218,7 +218,7 @@ pub struct KeywordSetChange {
 
 /// Parser error with source location
 #[derive(Debug, Error)]
-#[error("Parse error at offset {}: {kind}", span.start)]
+#[error("{kind}")]
 pub struct ParseError {
     pub kind: ParseErrorKind,
     pub span: Span,
@@ -321,6 +321,11 @@ pub enum ParseErrorKind {
     )]
     SvAnalog { module: String },
 
+    /// A construct written where the language does not allow it, said in a
+    /// sentence that names where it belongs.
+    #[error("{0}")]
+    Misplaced(String),
+
     /// A block whose terminator never comes, reported at the opener so the
     /// location says where the unclosed construct began.
     #[error("{construct} has no matching {terminator}; {found} comes first")]
@@ -371,13 +376,14 @@ impl ParseErrorKind {
             Self::SvAnalog { .. } => "VA-SV-ANALOG",
             Self::SvRefused(_) => "VA-PARSE-SV-UNSUPPORTED",
             Self::Unclosed { .. } => "VA-PARSE-UNCLOSED",
+            Self::Misplaced(_) => "VA-PARSE-MISPLACED",
         }
     }
 }
 
 /// Semantic analysis error
 #[derive(Debug, Error)]
-#[error("Semantic error at offset {}: {kind}", span.start)]
+#[error("{kind}")]
 pub struct SemanticError {
     pub kind: SemanticErrorKind,
     pub span: Span,
@@ -617,7 +623,7 @@ impl SemanticErrorKind {
 
 /// Code generation error
 #[derive(Debug, Error)]
-#[error("Code generation error: {kind}")]
+#[error("{kind}")]
 pub struct CodeGenError {
     pub kind: CodeGenErrorKind,
     pub span: Option<Span>,

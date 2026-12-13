@@ -373,7 +373,7 @@ impl PreparedRuntimeSource {
         match ordinary.as_slice() {
             [name] => Ok(*name),
             [] => Err(crate::CompileError::ModuleSelection(
-                "no modules found in source".into(),
+                "the file declares no module".into(),
             )),
             names => Err(crate::CompileError::unselected_module(names)),
         }
