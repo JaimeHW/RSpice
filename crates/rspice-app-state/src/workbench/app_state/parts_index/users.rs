@@ -134,7 +134,8 @@ impl BuiltInPlacements {
 /// Put each part's users in the order of their drawings and, in each, in
 /// name order. A family of size bins is used by the names of several.
 pub(super) fn in_order(catalog: &mut Catalog) {
-    for part in catalog.undefined.iter_mut().chain(&mut catalog.parts) {
+    let parts = Arc::make_mut(&mut catalog.parts);
+    for part in catalog.undefined.iter_mut().chain(parts) {
         part.used_by.sort_by(|left, right| {
             (left.drawn_in.place.cmp(&right.drawn_in.place))
                 .then_with(|| natural_cmp(&left.name, &right.name))

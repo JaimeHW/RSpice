@@ -628,17 +628,26 @@ impl Catalog {
         query: &PartQuery,
         keep: impl Fn(&PartRow) -> bool,
     ) -> Vec<Found> {
-        let asked = self.search.asked(query);
-        let mut found = self
-            .in_scope(scope)
-            .filter(|(_, part)| keep(part))
-            .filter_map(|(place, part)| {
-                Some(Found {
-                    rank: asked.rank(place, part)?,
-                    place,
-                })
-            })
-            .collect::<Vec<_>>();
+        // Each list of parts a search reads, with the place of its first.
+        let in_folders = self.folders.listed_files().map(|(start, file)| {
+            let first = self.undefined.len() + self.parts.len();
+            let (_, search) = file.searched();
+            (first + start, search.asked(query))
+        });
+        let mut lists = in_folders.peekable();
+        let (mut first, mut asked) = (0, self.search.asked(query));
+        let mut found = Vec::new();
+        for (place, part) in self.in_scope(scope) {
+            // The parts come in order of place, as the lists do.
+            while let Some(next) = lists.next_if(|(next, _)| *next <= place) {
+                (first, asked) = next;
+            }
+            if keep(part)
+                && let Some(rank) = asked.rank(place - first, part)
+            {
+                found.push(Found { rank, place });
+            }
+        }
         found.sort_by_key(|found| found.rank);
         found
     }

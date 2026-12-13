@@ -1,6 +1,6 @@
 //! Where parts come from: every part, the ones the design uses, then each
 //! model file and the RSpice library, first to last as a run looks a name
-//! up.
+//! up, and apart from that order the library folders.
 
 use egui::Ui;
 
@@ -10,7 +10,7 @@ use crate::workbench::design_system::{WorkbenchIcon, section_header};
 use rspice_app_state::workbench::app_state::model::ModelFileMark;
 
 use super::ModelsWorkspace;
-use super::catalog::{Catalog, SourceKey};
+use super::catalog::{Catalog, FolderState, SourceKey};
 
 /// Draw the sources, and return the row of the model file shown, which its
 /// menu opens under.
@@ -23,7 +23,7 @@ pub(super) fn show(
     let mut asked = None;
     let mut file_row = None;
     section_header(ui, "Parts", None);
-    let every = catalog.parts.len().to_string();
+    let every = catalog.every_part().to_string();
     // The parts the design uses, and the names it gives that nothing
     // defines.
     let used = catalog.parts_in_design().to_string();
@@ -77,6 +77,24 @@ pub(super) fn show(
         }
         if menu || (file && workspace.scope == source.key && file_row.is_none()) {
             file_row = Some(row.response);
+        }
+    }
+    if !catalog.folder_sources().is_empty() {
+        section_header(ui, "Library folders", None);
+    }
+    for source in catalog.folder_sources() {
+        let state = super::folders::folder_of(catalog, source).map(|folder| &folder.state);
+        // A folder that cannot be read has no count to give.
+        let unread = matches!(state, Some(FolderState::Unreadable(_)));
+        let count = source.parts.to_string();
+        let row = ListRow::new(&source.name)
+            .glyph(WorkbenchIcon::Folder)
+            .meta(if unread { "" } else { &count })
+            .problem(unread.then_some(Problem::Failure))
+            .open(workspace.scope == source.key && !workspace.editor_shown)
+            .show(ui);
+        if row.response.clicked() {
+            asked = Some(source.key.clone());
         }
     }
     if let Some(key) = asked {

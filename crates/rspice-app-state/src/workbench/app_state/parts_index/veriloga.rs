@@ -40,6 +40,7 @@ pub(super) fn parts(placed: &BTreeMap<String, Vec<PartUser>>) -> impl Iterator<I
         keywords: keywords(model.class),
         functional: None,
         older: Vec::new(),
+        in_folder: None,
     })
 }
 

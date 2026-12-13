@@ -20,7 +20,6 @@ use crate::workbench::framework::feature::{
     CommandSet, Cx, Feature, FeatureDialog, FeatureNavigator, FeatureRegistry, FeatureSurface,
     NoHandles, Reads, RoutedCommand,
 };
-use crate::workbench::framework::requests::ArmPartPlacement;
 use crate::workbench::slots::ModelsState;
 use crate::workbench::state::{WorkbenchSession, Workspace};
 use crate::workbench::surfaces::workspace;
@@ -208,6 +207,9 @@ struct CommandReads<'a> {
 /// Nothing in the workspace is chosen for a command that acts on a part.
 const NO_PART: &str = "no part is chosen in the Models workspace";
 
+/// The part in hand is a library folder's, which the project has no copy of.
+const NOT_IN_PROJECT: &str = "the file that holds the chosen part is not in the project yet";
+
 /// A refusal said as a sentence, as a command's reason: menus and the
 /// palette say it after words of their own.
 fn refused(sentence: &str) -> CommandAvailability {
@@ -240,6 +242,9 @@ fn file_availability(
 fn rule_availability(command: ModelsCommand, reads: &CommandReads<'_>) -> CommandAvailability {
     let read_only = reads.model.safe_mode.project_read_only();
     let workspace = &reads.state.workspace;
+    let in_folder = workspace
+        .part_in_hand()
+        .is_some_and(|part| part.in_folder.is_some());
     let refusal = match command {
         ModelsCommand::FindPart => None,
         ModelsCommand::PlacePart => {
@@ -281,6 +286,10 @@ fn rule_availability(command: ModelsCommand, reads: &CommandReads<'_>) -> Comman
             return file_availability(reads, |file| reads.model.model_file_reload_refusal(file));
         }
         ModelsCommand::CopyModelFileIntoProject => {
+            if in_folder {
+                return (reads.model.folder_file_copy_refusal())
+                    .map_or(CommandAvailability::Available, |refusal| refused(&refusal));
+            }
             return file_availability(reads, |file| reads.model.model_file_copy_refusal(file));
         }
         ModelsCommand::RemoveModelFile => {
@@ -295,10 +304,11 @@ fn rule_availability(command: ModelsCommand, reads: &CommandReads<'_>) -> Comman
             _ if read_only => Some("the project is open read-only"),
             None => Some(NO_PART),
             Some(true) => Some("the project already owns the chosen part"),
-            Some(false) => None,
+            Some(false) => in_folder.then_some(NOT_IN_PROJECT),
         },
         ModelsCommand::ModelEditor => match workspace.part_in_hand() {
             None => Some(NO_PART),
+            Some(_) if in_folder => Some(NOT_IN_PROJECT),
             Some(part) if part.built_in_veriloga().is_some() => {
                 Some("a Verilog-A model is edited as a copy in the project")
             }
@@ -348,10 +358,7 @@ impl CommandSet for ModelsCommand {
             Self::AddModelFile => ModelsFeature::add_model_files(cx),
             Self::FindPart => find_part(cx),
             Self::PlacePart => {
-                if let Some(Ok(placement)) = cx.state.workspace.part_in_hand_placement(cx.model) {
-                    cx.wb.outbox.push(ArmPartPlacement(placement));
-                    cx.state.focus_schematic = true;
-                }
+                workspace::place_part_in_hand(cx);
             }
             Self::ReplaceModel => workspace::replace_model_in_hand(cx),
             Self::UpdatePart => {
@@ -373,6 +380,8 @@ impl CommandSet for ModelsCommand {
             Self::CopyModelFileIntoProject => {
                 if let Some(library) = cx.state.workspace.file_shown().map(str::to_owned) {
                     copy_model_file_into_project(cx, &library);
+                } else {
+                    let _ = workspace::copy_part_in_hand_into_project(cx);
                 }
             }
             // The workspace asks first, saying what the design loses.

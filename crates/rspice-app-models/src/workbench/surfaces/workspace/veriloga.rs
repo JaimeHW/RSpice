@@ -15,7 +15,7 @@ use crate::ui::widgets::table::{Cell, Column, DataTable, TableState};
 use crate::ui::widgets::{Button, DockStrip, StripTab};
 use crate::workbench::design_system::Fact;
 use crate::workbench::framework::feature::Cx;
-use crate::workbench::framework::requests::{ArmPartPlacement, CopyVerilogAModel};
+use crate::workbench::framework::requests::CopyVerilogAModel;
 use crate::workbench::models::ModelsFeature;
 
 use super::catalog::{Catalog, PartRow};
@@ -157,9 +157,8 @@ pub(super) fn show(
         }
     }
 
-    if place && let Ok(placement) = placement {
-        cx.wb.outbox.push(ArmPartPlacement(placement));
-        rspice_schematic_editor::view::canvas::request_focus(ui.ctx());
+    if place {
+        super::place_part_in_hand(cx);
     }
     if copy {
         cx.wb.outbox.push(CopyVerilogAModel {

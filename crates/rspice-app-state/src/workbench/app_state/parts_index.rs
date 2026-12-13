@@ -1,13 +1,16 @@
 //! The parts index: every part the project can use and where each comes
 //! from, in the order a run looks a name up: the project's own models, its
-//! model files in the order it lists them, then the RSpice library. Built
-//! when the sources change, never per frame.
+//! model files in the order it lists them, then the RSpice library; and
+//! after them, outside that order, the parts of the library folders, which a
+//! run reads once they are copied into the project. Built when the sources
+//! change, never per frame.
 //!
 //! The Models page, the Design shelf and Choose model… list their parts from
 //! it, and find them with the one search, [`Catalog::find`].
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use rspice_design::schematic::component_palette::device_class_keywords;
 use rspice_model_library::DatasheetCurve;
@@ -23,10 +26,15 @@ use crate::state::{CellViewRef, ComponentType, FunctionalPartDescriptor};
 use super::cell_usage::{Drawing, DrawingStamps};
 use super::model::Model;
 
+mod folders;
 mod search;
 mod users;
 mod veriloga;
 
+pub use folders::{
+    FolderFile, FolderFileRead, FolderModelFile, FolderParts, FolderState, LibraryFolder,
+    LibraryFolderReading, ListedElsewhere,
+};
 pub use search::{Found, MatchRank, MatchTier, PartQuery, SearchTerms};
 pub use users::{DrawnIn, PartUser, by_drawing};
 
@@ -45,6 +53,8 @@ pub enum SourceKey {
     File(String),
     /// The parts that ship with RSpice.
     RSpiceLibrary,
+    /// A folder of Preferences > Libraries, by its path.
+    Folder(PathBuf),
 }
 
 /// How the project keeps a model file.
@@ -58,6 +68,8 @@ pub enum Kept {
     Linked,
     /// Ships with RSpice.
     Library,
+    /// In a library folder, and not in the project.
+    Folder,
 }
 
 /// One row of the navigator.
@@ -178,6 +190,9 @@ pub struct PartRow {
     /// The project's placements of a functional part that keep older text
     /// than this build's library writes: a newer model is available.
     pub older: Vec<OlderKeptPlacement>,
+    /// The file of a library folder the part is in, which the project does
+    /// not have: placing the part, or choosing it, copies the file in.
+    pub in_folder: Option<Arc<FolderModelFile>>,
 }
 
 /// A unit a rating is stated in.
@@ -249,8 +264,10 @@ pub fn rating_heads(class: Option<DeviceClass>) -> &'static [&'static str] {
 /// The project's sources and parts.
 #[derive(Debug, Clone, Default)]
 pub struct Catalog {
+    /// Where a run looks a name up, first to last.
     pub sources: Vec<SourceRow>,
-    pub parts: Vec<PartRow>,
+    /// The parts of those sources.
+    pub parts: Arc<Vec<PartRow>>,
     /// The names the design's components give that no source defines, one
     /// row each, as the design spells them: listed first under Used in this
     /// design.
@@ -260,38 +277,56 @@ pub struct Catalog {
     pub project_folder: Option<PathBuf>,
     /// Each part's place, by its key: the undefined names first, then the
     /// parts in lookup order.
-    places: HashMap<String, usize>,
+    places: Arc<HashMap<String, usize>>,
     /// What a search reads of each part, in order of place.
-    search: search::PartsSearch,
+    search: Arc<search::PartsSearch>,
     /// How many parts the design uses, the undefined names among them.
     in_design: usize,
+    /// The key of the first part of each name the project's model files
+    /// define, by the name in upper case: the copy a run reads.
+    read_first: Arc<BTreeMap<String, String>>,
+    /// The library folders, whose parts stand after the rest.
+    folders: folders::Folders,
 }
 
 impl Catalog {
     /// Note every part's place and what a search reads of it, once the parts
     /// are listed.
     fn place_parts(&mut self) {
-        self.search = search::PartsSearch::of(self.undefined.iter().chain(&self.parts));
-        let rows = self.undefined.iter().chain(&self.parts);
-        self.places = HashMap::with_capacity(self.undefined.len() + self.parts.len());
-        for (place, part) in rows.enumerate() {
-            self.places.entry(part.key.clone()).or_insert(place);
+        let rows = || self.undefined.iter().chain(&*self.parts);
+        self.search = Arc::new(search::PartsSearch::of(rows()));
+        let mut places = HashMap::with_capacity(self.undefined.len() + self.parts.len());
+        for (place, part) in rows().enumerate() {
+            places.entry(part.key.clone()).or_insert(place);
         }
+        self.places = Arc::new(places);
         self.in_design = self.in_scope(&SourceKey::UsedInDesign).count();
     }
 
     /// The place of the part `key` names, which orders it among the others
     /// and reads it back through [`Self::at`].
     pub fn place(&self, key: &str) -> Option<usize> {
-        self.places.get(key).copied()
+        self.places.get(key).copied().or_else(|| {
+            let place = self.folders.place(key)?;
+            Some(self.undefined.len() + self.parts.len() + place)
+        })
     }
 
     /// The part at `place`.
     pub fn at(&self, place: usize) -> Option<&PartRow> {
         match place.checked_sub(self.undefined.len()) {
-            Some(place) => self.parts.get(place),
+            Some(place) => match place.checked_sub(self.parts.len()) {
+                Some(place) => self.folders.at(place),
+                None => self.parts.get(place),
+            },
             None => self.undefined.get(place),
         }
+    }
+
+    /// How many parts there are, from every source.
+    pub fn every_part(&self) -> usize {
+        let in_folders = self.folders.sources.iter().map(|folder| folder.parts);
+        self.parts.len() + in_folders.sum::<usize>()
     }
 
     /// How many parts the design uses, with the names it gives that no
@@ -308,11 +343,23 @@ impl Catalog {
     }
 
     pub fn source(&self, key: &SourceKey) -> Option<&SourceRow> {
-        self.sources.iter().find(|source| &source.key == key)
+        let sources = self.sources.iter().chain(&self.folders.sources);
+        sources.into_iter().find(|source| &source.key == key)
+    }
+
+    /// The library folders, as the sources they are.
+    pub fn folder_sources(&self) -> &[SourceRow] {
+        &self.folders.sources
     }
 
     pub fn part(&self, key: &str) -> Option<&PartRow> {
         self.at(self.place(key)?)
+    }
+
+    /// The part of the project's model files that a run finds by `name`:
+    /// the first, where several files define it.
+    pub fn part_read(&self, name: &str) -> Option<&PartRow> {
+        self.part(self.read_first.get(&name.to_ascii_uppercase())?)
     }
 
     /// The part of the model file `library` that `model` names, in any
@@ -333,20 +380,26 @@ impl Catalog {
     }
 
     /// The parts `scope` holds, each with its place, in order of place: the
-    /// names nothing defines lead what the design uses.
+    /// names nothing defines lead what the design uses, and the parts of the
+    /// library folders come after every part a run can read.
     pub fn in_scope<'a>(
         &'a self,
         scope: &'a SourceKey,
     ) -> impl Iterator<Item = (usize, &'a PartRow)> + 'a {
-        self.undefined.iter().chain(&self.parts).enumerate().filter(
-            move |(place, part)| match scope {
+        let first = self.undefined.len() + self.parts.len();
+        let in_folders = self
+            .folders
+            .listed()
+            .map(move |(place, part)| (first + place, part));
+        (self.undefined.iter().chain(&*self.parts).enumerate())
+            .chain(in_folders)
+            .filter(move |(place, part)| match scope {
                 SourceKey::All => *place >= self.undefined.len(),
                 SourceKey::UsedInDesign => {
                     *place < self.undefined.len() || !part.used_by.is_empty()
                 }
                 key => &part.source == key,
-            },
-        )
+            })
     }
 }
 
@@ -378,6 +431,7 @@ impl PartRow {
             keywords: &[],
             functional: None,
             older: Vec::new(),
+            in_folder: None,
         }
     }
 
@@ -386,17 +440,23 @@ impl PartRow {
         self.source == SourceKey::UsedInDesign
     }
 
+    /// The model file that defines the part: one of the project's, which
+    /// `manager` holds, or one of a library folder. None for a part that
+    /// ships with RSpice.
+    pub fn file<'a>(&'a self, manager: &'a ModelLibraryManager) -> Option<&'a ModelLibrary> {
+        match &self.in_folder {
+            Some(file) => Some(&file.library),
+            None => manager.get_library(self.library.as_deref()?),
+        }
+    }
+
     /// Whether a component of `kind` can take the part as its model: a card,
     /// or every bin of a family of size bins, of a device family `kind`
     /// accepts; or, for an NMOS or a PMOS, a subcircuit that is a transistor
     /// of its channel, as a foundry kit's are. Any other subcircuit, and a
     /// bare device of the RSpice library, is no model a component binds.
     pub fn fits(&self, kind: ComponentType, manager: &ModelLibraryManager) -> bool {
-        let Some(library) = self
-            .library
-            .as_deref()
-            .and_then(|name| manager.get_library(name))
-        else {
+        let Some(library) = self.file(manager) else {
             return false;
         };
         let accepts =
@@ -444,7 +504,7 @@ impl PartRow {
         if let Some(model) = self.built_in_veriloga() {
             return Some(veriloga::placement(model));
         }
-        let library = manager.get_library(self.library.as_deref()?)?;
+        let library = self.file(manager)?;
         // A subcircuit written inside a `.lib` section is kept under its
         // section, and placed by its own name, which the section read
         // defines for a run.
@@ -495,8 +555,9 @@ fn is_transistor_of(interface: &ModelSubcircuitInterface, kind: ComponentType) -
 /// none and builds its own.
 #[derive(Default)]
 pub struct PartsIndexMemo {
-    /// The index, by the key of what it was built from.
-    index: std::cell::RefCell<Option<(u64, std::sync::Arc<Catalog>)>>,
+    /// The index, by the key of what it was built from and that of the
+    /// library folders' snapshot beside it.
+    index: std::cell::RefCell<Option<(u64, u64, Arc<Catalog>)>>,
     /// What it read of the drawings.
     drawings: std::cell::RefCell<DrawingsRead>,
 }
@@ -512,7 +573,7 @@ struct DrawingsRead {
     /// A key that moves only when what the index reads does.
     key: u64,
     /// The placements keeping older functional text, in every drawing.
-    older: std::sync::Arc<[OlderKeptPlacement]>,
+    older: Arc<[OlderKeptPlacement]>,
 }
 
 /// What the index reads of one drawing.
@@ -544,17 +605,40 @@ impl Clone for PartsIndexMemo {
 
 impl Model {
     /// The parts index of the project as it stands, built again only when
-    /// something it reads has changed.
-    pub fn parts_index(&self) -> std::sync::Arc<Catalog> {
+    /// something it reads has changed. The library folders, which are read a
+    /// file at a time, stand beside what is built from the project and are
+    /// taken in without building that again.
+    pub fn parts_index(&self) -> Arc<Catalog> {
         let made = revision(self);
-        if let Some((held, index)) = &*self.parts_index_memo.index.borrow()
-            && *held == made
-        {
-            return std::sync::Arc::clone(index);
-        }
-        let index = std::sync::Arc::new(build(self));
-        *self.parts_index_memo.index.borrow_mut() = Some((made, std::sync::Arc::clone(&index)));
+        let folders = self.library_folder_reading.published();
+        let snapshot = LibraryFolderReading::key(&folders);
+        let mut memo = self.parts_index_memo.index.borrow_mut();
+        let mut index = match memo.take() {
+            Some((held, beside, index)) if held == made => {
+                if beside == snapshot {
+                    *memo = Some((held, beside, Arc::clone(&index)));
+                    return index;
+                }
+                Arc::unwrap_or_clone(index)
+            }
+            _ => build(self),
+        };
+        index.folders = folders::Folders::of(folders, &self.model_library_manager);
+        let index = Arc::new(index);
+        *memo = Some((made, snapshot, Arc::clone(&index)));
         index
+    }
+
+    /// Read the folders of Preferences > Libraries that have not been read,
+    /// and, as a list of parts opens (`again`), look at every one once more
+    /// for what changed in it. Nothing here waits for a folder: `wake` is
+    /// called from a worker when there is more to list.
+    pub fn read_library_folders(&self, again: bool, wake: impl Fn() + Clone + Send + 'static) {
+        // A browser reads no folder of the computer it runs on.
+        if cfg!(not(target_arch = "wasm32")) {
+            self.library_folder_reading
+                .read(self.library_folders(), again, wake);
+        }
     }
 }
 
@@ -709,6 +793,7 @@ pub fn build(model: &Model) -> Catalog {
             .map(std::path::Path::to_path_buf),
         ..Catalog::default()
     };
+    let mut listed = Vec::new();
     let mut first_source: BTreeMap<String, String> = BTreeMap::new();
     let mut definitions: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let libraries = model.model_library_manager.lookup_order();
@@ -758,11 +843,14 @@ pub fn build(model: &Model) -> Catalog {
             about,
             used: 0,
         });
-        catalog.parts.extend(parts);
+        listed.extend(parts);
     }
+    catalog.parts = Arc::new(listed);
     give_users(&mut catalog, &used, &named, model);
     // The RSpice library: the functional parts, each bare device, run at
     // SPICE's defaults, then the Verilog-A models.
+    catalog.read_first = Arc::new(first_source);
+    let first_source = Arc::clone(&catalog.read_first);
     let placed = users::BuiltInPlacements::of(&drawings);
     let mut library = functional_parts(model, &placed.functional, &first_source, &mut definitions);
     let generic = rspice_core::library::GenericDeviceFamily::ALL
@@ -802,6 +890,7 @@ pub fn build(model: &Model) -> Catalog {
                 )),
                 functional: None,
                 older: Vec::new(),
+                in_folder: None,
             }
         })
         .collect::<Vec<_>>();
@@ -822,9 +911,10 @@ pub fn build(model: &Model) -> Catalog {
             .to_owned(),
         used: library.iter().map(|part| part.used_by.len()).sum(),
     });
-    catalog.parts.extend(library);
+    let parts = Arc::make_mut(&mut catalog.parts);
+    parts.extend(library);
     // No run looks a Verilog-A model up by name, so no file defines it too.
-    for part in (catalog.parts.iter_mut()).filter(|part| part.form != PartForm::VerilogA) {
+    for part in (parts.iter_mut()).filter(|part| part.form != PartForm::VerilogA) {
         let upper = part.looked_up_as().to_ascii_uppercase();
         part.also_in = definitions
             .get(&upper)
@@ -912,7 +1002,9 @@ fn give_users(
             .or_else(|| copies.first())
             .copied();
         if let Some(index) = copy {
-            catalog.parts[index].used_by.extend(parts.iter().cloned());
+            Arc::make_mut(&mut catalog.parts)[index]
+                .used_by
+                .extend(parts.iter().cloned());
         }
     }
     for source in &mut catalog.sources {
@@ -934,7 +1026,7 @@ fn functional_parts(
     first_source: &BTreeMap<String, String>,
     definitions: &mut BTreeMap<String, Vec<String>>,
 ) -> Vec<PartRow> {
-    let older = std::sync::Arc::clone(&drawings_read(model).older);
+    let older = Arc::clone(&drawings_read(model).older);
     rspice_core::netlist::functional_library()
         .iter()
         .filter_map(|part| {
@@ -981,6 +1073,7 @@ fn functional_parts(
                     .filter(|placement| placement.subcircuit.eq_ignore_ascii_case(&part.name))
                     .cloned()
                     .collect(),
+                in_folder: None,
             })
         })
         .collect()
@@ -1190,6 +1283,7 @@ fn library_parts(
             keywords: device_class_keywords(&card_device(card)),
             functional: None,
             older: Vec::new(),
+            in_folder: None,
         });
     }
     let mut subcircuits = library.subcircuits.values().collect::<Vec<_>>();
@@ -1250,6 +1344,7 @@ fn library_parts(
             keywords: device_class_keywords(if op_amp { "opamp" } else { SUBCIRCUIT_CLASS }),
             functional: None,
             older: Vec::new(),
+            in_folder: None,
         });
     }
     parts
@@ -1773,7 +1868,7 @@ mod tests {
         let mut model = several_drawings();
         let first = model.parts_index();
         DRAWING_WALKS.with(|walks| walks.set(0));
-        assert!(std::sync::Arc::ptr_eq(&first, &model.parts_index()));
+        assert!(Arc::ptr_eq(&first, &model.parts_index()));
         assert_eq!(DRAWING_WALKS.with(std::cell::Cell::get), 0);
 
         let edit = |model: &mut Model, edit: fn(&mut crate::state::Component)| {
@@ -1786,7 +1881,7 @@ mod tests {
             edit(&mut drawing.document_mut_for_test().components[1]);
         };
         edit(&mut model, |component| component.pos.x += 10);
-        assert!(std::sync::Arc::ptr_eq(&first, &model.parts_index()));
+        assert!(Arc::ptr_eq(&first, &model.parts_index()));
 
         edit(&mut model, |component| component.value = "slow".to_owned());
         let second = model.parts_index();

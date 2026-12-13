@@ -50,11 +50,19 @@ pub(super) fn placement(
             part.name
         ));
     }
-    if !part.runs {
+    // A library folder's part is the project's once its file is copied in,
+    // after every file the project has.
+    let read_first = copy_read(part, catalog);
+    if !part.runs || (part.in_folder.is_some() && read_first.is_some()) {
         return Err(format!(
             "A run reads the copy in {}, so the design places that one.",
-            copy_read(part, catalog).unwrap_or("a file read earlier")
+            read_first.unwrap_or("a file read earlier")
         ));
+    }
+    if part.in_folder.is_some()
+        && let Some(refusal) = model.folder_file_copy_refusal()
+    {
+        return Err(refusal);
     }
     let placement = part
         .placement(&model.model_library_manager)
@@ -67,11 +75,8 @@ pub(super) fn placement(
     Ok(placement)
 }
 
-/// The name of the file whose copy of `part` a run reads.
+/// The name of the project's file whose copy of `part` a run reads.
 pub(super) fn copy_read<'a>(part: &PartRow, catalog: &'a Catalog) -> Option<&'a str> {
-    catalog
-        .parts
-        .iter()
-        .find(|other| other.runs && other.name.eq_ignore_ascii_case(&part.name))
-        .map(|other| other.source_name.as_str())
+    let read = catalog.part_read(&part.name)?;
+    Some(read.source_name.as_str())
 }

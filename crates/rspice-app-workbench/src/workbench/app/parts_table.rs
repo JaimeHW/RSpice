@@ -3,7 +3,8 @@
 //! page and Choose model… draw their parts with it, from the parts index.
 //!
 //! With nothing typed the parts stand in lookup order, under a band for each
-//! source when there is more than one. What a search finds stands best
+//! source when there is more than one; those of the library folders, which a
+//! run does not look in, stand after them, a band to each file. What a search finds stands best
 //! first, as the Component shelf lists it, and bands would break that order
 //! up by file: a column names each part's source instead. A column the
 //! reader sorts by comes before either order.
@@ -17,6 +18,8 @@ use egui::Ui;
 use rspice_app_state::workbench::app_state::parts_index::{
     Catalog, DeviceClass, PartQuery, PartRow, SourceKey, rating_heads,
 };
+
+use crate::workbench::app_state::Model;
 
 use crate::ui::widgets::table::{
     Cell, Column, DataTable, Group, RowKey, Sort, SortKey, TableResponse, TableState, Tone,
@@ -86,13 +89,10 @@ impl PartsList {
         let mut groups = Vec::new();
         let mut last = None;
         for (row, part) in rows().enumerate().filter(|_| !found) {
-            if last != Some(&part.source) {
-                last = Some(&part.source);
-                let order = index
-                    .source(&part.source)
-                    .and_then(|source| source.order)
-                    .map_or_else(String::new, |order| format!("{order}. "));
-                groups.push(Group::new(format!("{order}{}", part.source_name), row));
+            let of = (&part.source, &part.source_name);
+            if last != Some(of) {
+                last = Some(of);
+                groups.push(Group::new(band(index, part), row));
             }
         }
         if groups.len() < 2 {
@@ -142,6 +142,33 @@ impl PartsList {
         let place = self.index.place(key)?;
         self.places.iter().position(|listed| *listed == place)
     }
+}
+
+/// The band over the parts of `part`'s file: its place in the order a run
+/// looks a name up in, or the library folder it is in.
+fn band(index: &Catalog, part: &PartRow) -> String {
+    let name = &part.source_name;
+    let source = index.source(&part.source);
+    match (&part.in_folder, source.and_then(|source| source.order)) {
+        (Some(file), _) => format!("{name}, in the library folder {}", file.folder.display()),
+        (None, Some(order)) => format!("{order}. {name}"),
+        (None, None) => name.clone(),
+    }
+}
+
+/// Keep the library folders read for the list of parts `list`, which is
+/// drawn this frame: look at them again as it opens, and at a folder new in
+/// Preferences at once. What a worker reads is drawn as it comes.
+pub fn keep_library_folders_read(ctx: &egui::Context, model: &Model, list: &'static str) {
+    let frame = ctx.cumulative_frame_nr();
+    let drawn = egui::Id::new((list, "library folders read"));
+    let opened = ctx.data_mut(|data| {
+        let last = data.get_temp::<u64>(drawn);
+        data.insert_temp(drawn, frame);
+        last.is_none_or(|last| last + 1 < frame)
+    });
+    let ctx = ctx.clone();
+    model.read_library_folders(opened, move || ctx.request_repaint());
 }
 
 /// One drawing of the parts table.
@@ -245,7 +272,12 @@ impl PartsTable<'_> {
                     kind.sort_by(words(&part.kind)),
                 ];
                 if sources {
-                    cells.push(Cell::text(&part.source_name).secondary());
+                    let source = Cell::text(&part.source_name).secondary();
+                    cells.push(if part.in_folder.is_some() {
+                        source.suffix("library folder")
+                    } else {
+                        source
+                    });
                 }
                 if sections && !narrow {
                     cells.push(

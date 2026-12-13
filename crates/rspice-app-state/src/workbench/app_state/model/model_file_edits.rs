@@ -8,8 +8,67 @@ use crate::workbench::app_state::design_history::{
 };
 
 use super::Model;
+use crate::diagnostics::{LogSeverity, LogSource};
+use crate::workbench::app_state::parts_index::PartRow;
+
+/// A part of a library folder once its file is in the project.
+#[derive(Debug, Clone)]
+pub struct CopiedPart {
+    /// The project's own copy of the part, as its parts index lists it.
+    pub part: PartRow,
+    /// What was done, as a sentence.
+    pub receipt: String,
+}
 
 impl Model {
+    /// Why no file of a library folder can be copied into the project now,
+    /// if none can.
+    #[must_use]
+    pub fn folder_file_copy_refusal(&self) -> Option<String> {
+        if !self.project_open.is_open() {
+            return Some("Open a project to copy this part's file into.".to_owned());
+        }
+        self.safe_mode.project_read_only().then(|| {
+            "The project is open read-only, so this part's file cannot be copied into it."
+                .to_owned()
+        })
+    }
+
+    /// Copy the file that `part`, of a library folder, is in into the project
+    /// with the files it includes, as one step of Undo, and say so in the
+    /// log: a run reads its parts from then on.
+    pub fn copy_folder_part_into_project(&mut self, part: &PartRow) -> Result<CopiedPart, String> {
+        let file = part
+            .in_folder
+            .clone()
+            .ok_or_else(|| format!("{} is in no library folder.", part.name))?;
+        if let Some(refusal) = self.folder_file_copy_refusal() {
+            return Err(refusal);
+        }
+        let failed = |error| format!("{} was not copied into the project. {error}", file.name);
+        let mut candidate = self.model_library_manager.clone();
+        let library = candidate.add_copy_of(&file.library).map_err(failed)?;
+        publish_model_library_candidate(
+            self,
+            candidate,
+            &library,
+            format!("copy the model file {} into the project", file.name),
+        )
+        .map_err(failed)?;
+        let part = self
+            .parts_index()
+            .part_named(&library, &part.name)
+            .cloned()
+            .ok_or_else(|| format!("The copy of {} does not hold {}.", file.name, part.name))?;
+        let receipt = format!(
+            "Copied {} from the library folder {} into the project.",
+            file.name,
+            file.folder.display()
+        );
+        self.record(LogSeverity::Info, LogSource::Studio, receipt.clone());
+        Ok(CopiedPart { part, receipt })
+    }
+
     /// Why the project's model file `library` cannot be read from its disk
     /// again now, if it cannot: in a browser, or when the project holds the
     /// file itself.

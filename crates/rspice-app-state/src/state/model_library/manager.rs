@@ -353,6 +353,29 @@ impl ModelLibraryManager {
         result
     }
 
+    /// Copy `library`, read from disk and no file of the project yet, into
+    /// the project: the bytes of every file it reads, under their paths from
+    /// the folder that holds them all. It goes last in the order, named for
+    /// its file, with a number after it where the project has another file of
+    /// that name. Returns the name.
+    pub fn add_copy_of(&mut self, library: &ModelLibrary) -> Result<String, String> {
+        let root = library.root_path.as_deref().ok_or_else(|| {
+            format!(
+                "The model file '{}' does not say where it is read from.",
+                library.name
+            )
+        })?;
+        let (root_member, files) = copied_members(root, &library.source_contents)?;
+        let (name, mut copy) = source_bundle::build(&root_member, Some(&root_member), files, None)?;
+        copy.name = std::iter::once(name.clone())
+            .chain((2..).map(|number| format!("{name}-{number}")))
+            .find(|name| !self.catalog.contains_library(name))
+            .unwrap_or(name);
+        let name = copy.name.clone();
+        self.catalog.add_library(copy);
+        Ok(name)
+    }
+
     fn import_read_model_file(
         &mut self,
         path: &std::path::Path,

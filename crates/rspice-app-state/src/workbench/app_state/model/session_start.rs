@@ -44,6 +44,7 @@ impl Model {
             held_projection: Default::default(),
             stimulus_uses_memo: Default::default(),
             parts_index_memo: Default::default(),
+            library_folder_reading: Default::default(),
             model_lookup_memo: Default::default(),
             test_followers_memo: Default::default(),
             veriloga_compile_log: Default::default(),

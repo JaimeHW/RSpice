@@ -15,7 +15,7 @@ use crate::workbench::models::ModelsFeature;
 
 use rspice_app_workbench::workbench::app::parts_table::{PartsList, PartsTable};
 
-use super::catalog::{Catalog, DeviceClass, PartQuery, SourceKey};
+use super::catalog::{Catalog, DeviceClass, FolderState, PartQuery, SourceKey};
 use super::{ModelsWorkspace, detail};
 
 /// The parts table, and the filter in the bar over it.
@@ -37,9 +37,9 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Arc<Ca
         .is_some_and(|key| catalog.part(key).is_some())
         || matches!(
             workspace.scope,
-            SourceKey::File(_) | SourceKey::RSpiceLibrary
+            SourceKey::File(_) | SourceKey::RSpiceLibrary | SourceKey::Folder(_)
         )
-        || !catalog.has_files();
+        || !has_parts_of_its_own(catalog);
     if !detail {
         bar(ui, cx, catalog, shown.len());
         let body = ui.available_rect_before_wrap();
@@ -100,11 +100,17 @@ fn hold_first(workspace: &mut ModelsWorkspace, catalog: &Catalog, shown: &PartsL
         .is_some_and(|key| catalog.part(key).is_some());
     if !held
         && matches!(workspace.scope, SourceKey::All | SourceKey::UsedInDesign)
-        && catalog.has_files()
+        && has_parts_of_its_own(catalog)
         && let Some(first) = shown.get(0)
     {
         workspace.selected = Some(first.key.clone());
     }
+}
+
+/// Whether the page lists more than the parts RSpice comes with: a model file
+/// of the project's, or a library folder.
+fn has_parts_of_its_own(catalog: &Catalog) -> bool {
+    catalog.has_files() || !catalog.folder_sources().is_empty()
 }
 
 /// The parts last listed, and the scope, type and filter that left them.
@@ -202,7 +208,7 @@ fn table(
 ) {
     let workspace = &mut cx.state.workspace;
     if shown.is_empty() {
-        no_parts(ui, workspace);
+        no_parts(ui, workspace, catalog);
         return;
     }
     // The part being edited marks its row while its changes are not saved.
@@ -230,8 +236,9 @@ fn table(
         && let Some(part) = shown.get(row)
         && !part.is_undefined()
     {
-        // A Verilog-A model has no card to open: its source is beside it.
-        if part.built_in_veriloga().is_some() {
+        // A Verilog-A model has no card to open, and a library folder's part
+        // none that is the project's: the text is beside it.
+        if part.built_in_veriloga().is_some() || part.in_folder.is_some() {
             workspace.tab = super::DetailTab::Text;
         } else {
             super::editor::open_part(workspace, catalog, part, false);
@@ -243,9 +250,28 @@ fn table(
 }
 
 /// The table's place when nothing is left to show: why, and the way back.
-fn no_parts(ui: &mut Ui, workspace: &mut ModelsWorkspace) {
+fn no_parts(ui: &mut Ui, workspace: &mut ModelsWorkspace, catalog: &Catalog) {
     let typed = workspace.filter.trim().to_owned();
-    let (title, words) = if !typed.is_empty() {
+    // A library folder with nothing filtered away says why it lists nothing.
+    let folder = catalog
+        .source(&workspace.scope)
+        .filter(|source| source.parts == 0)
+        .and_then(|source| super::folders::folder_of(catalog, source));
+    let (title, words) = if let Some(folder) = folder {
+        match &folder.state {
+            FolderState::Reading => (
+                "Reading the folder".to_owned(),
+                "Its parts are listed here as its files are read.".to_owned(),
+            ),
+            FolderState::Unreadable(reason) => {
+                ("This folder cannot be read".to_owned(), reason.clone())
+            }
+            FolderState::Read => (
+                "No parts to list from this folder".to_owned(),
+                "The table beside this says what each of its files holds.".to_owned(),
+            ),
+        }
+    } else if !typed.is_empty() {
         (
             format!("No part matches \u{201c}{typed}\u{201d}"),
             match workspace.class {
@@ -269,7 +295,7 @@ fn no_parts(ui: &mut Ui, workspace: &mut ModelsWorkspace) {
     };
     let mut clear = false;
     empty_state_with_actions(ui, WorkbenchIcon::Search, &title, &words, |ui| {
-        if !typed.is_empty() || workspace.class.is_some() {
+        if folder.is_none() && (!typed.is_empty() || workspace.class.is_some()) {
             clear = crate::ui::widgets::Button::new("Clear the filter")
                 .show(ui)
                 .clicked();

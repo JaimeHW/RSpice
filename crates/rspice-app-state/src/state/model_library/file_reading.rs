@@ -1,9 +1,10 @@
 //! Reading model files off the interface thread.
 //!
-//! Add model file…, Simulate's Add file… and the Library folders source read
-//! files through this one reader: each file on a worker thread, with the
-//! number read so far for a progress line and a Cancel the worker checks
-//! between files and inside each read. A file is read by the engine's include
+//! Add model file… and Simulate's Add file… read files through this one
+//! reader: each file on a worker thread, with the number read so far for a
+//! progress line and a Cancel the worker checks between files and inside
+//! each read. The library folders are read by a worker of their own, file by
+//! file through [`read_model_file`]. A file is read by the engine's include
 //! reader, so what it lists is what a run reads.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -235,6 +236,19 @@ pub fn read_model_file(
     })
 }
 
+/// [`read_model_file`] on a worker, where a reader that stops unexpectedly
+/// is one file not read and not the end of the rest.
+pub(crate) fn read_model_file_whatever_it_holds(
+    catalog: &ModelLibraryManager,
+    path: &Path,
+    cancel: &Arc<AtomicBool>,
+) -> Result<ReadModelFile, String> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        read_model_file(catalog, path, cancel)
+    }))
+    .unwrap_or_else(|_| Err("the reader stopped unexpectedly".to_owned()))
+}
+
 /// A Verilog-A file read the way File > Import reads it: its includes, from
 /// the files beside it, and the top modules the whole declares. A file whose
 /// includes are all there and that still does not parse is not read; one
@@ -307,26 +321,6 @@ impl ModelFileReading {
         catalog: ModelLibraryManager,
         finished: impl Fn() + Send + 'static,
     ) -> Result<Self, String> {
-        Self::start_listing(move || paths, catalog, finished)
-    }
-
-    /// Read the model files in `folders`, the folders of Preferences >
-    /// Libraries, as [`Self::start`] reads picked files: each folder is
-    /// listed on the worker thread too. A file whose extension no model file
-    /// is written under is passed over, and so is a folder that is not there.
-    pub fn start_in_folders(
-        folders: Vec<PathBuf>,
-        catalog: ModelLibraryManager,
-        finished: impl Fn() + Send + 'static,
-    ) -> Result<Self, String> {
-        Self::start_listing(move || model_files_in(&folders), catalog, finished)
-    }
-
-    fn start_listing(
-        list: impl FnOnce() -> Vec<PathBuf> + Send + 'static,
-        catalog: ModelLibraryManager,
-        finished: impl Fn() + Send + 'static,
-    ) -> Result<Self, String> {
         let reading = Self {
             total: Arc::new(AtomicUsize::new(0)),
             done: Arc::new(AtomicUsize::new(0)),
@@ -338,17 +332,14 @@ impl ModelFileReading {
             .name("model-file-reader".to_owned())
             .spawn(move || {
                 let cancelled = || worker.cancel.load(Ordering::Relaxed);
-                let paths = list();
                 worker.total.store(paths.len(), Ordering::Relaxed);
                 let mut reads = Vec::with_capacity(paths.len());
                 for path in paths {
                     if cancelled() {
                         break;
                     }
-                    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        read_model_file(&catalog, &path, &worker.cancel)
-                    }))
-                    .unwrap_or_else(|_| Err("the reader stopped unexpectedly".to_owned()));
+                    let outcome =
+                        read_model_file_whatever_it_holds(&catalog, &path, &worker.cancel);
                     reads.push(ModelFileRead { path, outcome });
                     worker.done.fetch_add(1, Ordering::Relaxed);
                 }
@@ -388,33 +379,30 @@ impl ModelFileReading {
     }
 }
 
-/// The model files directly in each of `folders`, in name order, folder by
-/// folder: the files written under a model file's extension or Verilog-A's.
-#[must_use]
-pub fn model_files_in(folders: &[PathBuf]) -> Vec<PathBuf> {
-    let mut files = Vec::new();
-    for folder in folders {
-        let Ok(entries) = std::fs::read_dir(folder) else {
-            continue;
-        };
-        let mut found = entries
-            .filter_map(Result::ok)
-            .map(|entry| entry.path())
-            .filter(|path| path.is_file())
-            .filter(|path| {
-                path.extension()
-                    .and_then(|extension| extension.to_str())
-                    .is_some_and(|extension| {
-                        let extension = extension.to_ascii_lowercase();
-                        rspice_core::netlist::MODEL_SOURCE_EXTENSIONS.contains(&extension.as_str())
-                            || matches!(extension.as_str(), "va" | "vams")
-                    })
-            })
-            .collect::<Vec<_>>();
-        found.sort();
-        files.extend(found);
-    }
-    files
+/// The model files directly in `folder`, in name order: the files written
+/// under a model file's extension or Verilog-A's. Or why the folder cannot
+/// be read.
+pub(crate) fn model_files_in(folder: &Path) -> Result<Vec<PathBuf>, String> {
+    let entries = std::fs::read_dir(folder).map_err(|error| match error.kind() {
+        std::io::ErrorKind::NotFound => "The folder is not there.".to_owned(),
+        _ => format!("The folder cannot be read: {error}."),
+    })?;
+    let mut files = entries
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.extension()
+                .and_then(|extension| extension.to_str())
+                .is_some_and(|extension| {
+                    let extension = extension.to_ascii_lowercase();
+                    rspice_core::netlist::MODEL_SOURCE_EXTENSIONS.contains(&extension.as_str())
+                        || is_veriloga(path)
+                })
+        })
+        .filter(|path| path.is_file())
+        .collect::<Vec<_>>();
+    files.sort();
+    Ok(files)
 }
 
 #[cfg(test)]
@@ -432,13 +420,15 @@ mod tests {
         for name in ["b.lib", "a.MOD", "c.va", "notes.pdf", "nested/d.lib"] {
             std::fs::write(folder.join(name), ".model d1 D\n").unwrap();
         }
-        let files = model_files_in(&[folder.clone(), folder.join("missing")]);
+        let files = model_files_in(&folder).unwrap();
+        let missing = model_files_in(&folder.join("missing"));
         let names = files
             .iter()
             .map(|path| path.file_name().unwrap().to_string_lossy().into_owned())
             .collect::<Vec<_>>();
         std::fs::remove_dir_all(&folder).ok();
         assert_eq!(names, ["a.MOD", "b.lib", "c.va"]);
+        assert_eq!(missing, Err("The folder is not there.".to_owned()));
     }
 
     fn finished(reading: &ModelFileReading) -> Vec<ModelFileRead> {

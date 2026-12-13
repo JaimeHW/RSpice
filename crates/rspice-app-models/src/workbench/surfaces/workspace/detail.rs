@@ -45,6 +45,11 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalo
                 file_detail(ui, cx, catalog, source);
             }
         }
+        key @ SourceKey::Folder(_) => {
+            if let Some(source) = catalog.source(&key) {
+                super::folders::folder_detail(ui, catalog, source);
+            }
+        }
         _ => no_model_files(ui, cx, catalog),
     }
 }
@@ -230,6 +235,7 @@ fn part_detail(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog, p
     let mut place = false;
     let mut edit = false;
     let mut update = false;
+    let mut copy = false;
     let placement = super::in_hand::placement(part, catalog, cx.model);
     let line = match part.bins {
         1 => format!("{} \u{b7} {}", part.kind, written_at(part)),
@@ -240,12 +246,19 @@ fn part_detail(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog, p
         ),
     };
     head(ui, &part.name, part.functional.is_none(), &line, |ui| {
-        let edit_label = if project_owned || waiting {
-            "Edit"
+        if part.in_folder.is_some() {
+            copy = Button::new("Copy into project")
+                .unavailable(cx.model.folder_file_copy_refusal())
+                .show(ui)
+                .clicked();
         } else {
-            "Edit a copy in this project"
-        };
-        edit = Button::new(edit_label).show(ui).clicked();
+            let edit_label = if project_owned || waiting {
+                "Edit"
+            } else {
+                "Edit a copy in this project"
+            };
+            edit = Button::new(edit_label).show(ui).clicked();
+        }
         let refusal = placement.as_ref().err().cloned();
         let mut button = Button::new("Place");
         // The accent marks the page's one action while it can be taken; a
@@ -290,7 +303,19 @@ fn part_detail(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog, p
     if waiting {
         facts.push(Fact::new("Changes", "Not saved yet"));
     }
-    let also = if part.also_in.is_empty() {
+    let held = super::in_hand::copy_read(part, catalog);
+    let not_yet = (part.in_folder.as_ref()).map(|file| {
+        format!(
+            "Not yet. Placing the part copies {} into the project, and a run reads it from there.",
+            file.name
+        )
+    });
+    if let Some(not_yet) = not_yet.as_deref() {
+        facts.push(Fact::new("In the project", not_yet));
+    }
+    let also = if part.in_folder.is_some() {
+        held.map(|held| format!("{held}, in this project, so a run uses that copy"))
+    } else if part.also_in.is_empty() {
         None
     } else if part.runs {
         Some(format!(
@@ -300,7 +325,7 @@ fn part_detail(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog, p
     } else {
         Some(format!(
             "{}, read first, so a run uses that copy and not this one",
-            super::in_hand::copy_read(part, catalog).unwrap_or("another file")
+            held.unwrap_or("another file")
         ))
     };
     if let Some(also) = also.as_deref() {
@@ -379,11 +404,7 @@ fn part_detail(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog, p
                 LibraryPartKind::Model
             };
             let of_the_build;
-            let library = match part
-                .library
-                .as_deref()
-                .and_then(|name| cx.model.model_library_manager.get_library(name))
-            {
+            let library = match part.file(&cx.model.model_library_manager) {
                 Some(library) => library,
                 None => {
                     of_the_build = functional_file(part).unwrap_or_else(|| {
@@ -416,13 +437,11 @@ fn part_detail(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog, p
             card_text(ui, &text, part.line.unwrap_or(0));
         }
     }
-    if place && let Ok(placement) = placement {
-        cx.wb
-            .outbox
-            .push(crate::workbench::framework::requests::ArmPartPlacement(
-                placement,
-            ));
-        rspice_schematic_editor::view::canvas::request_focus(ui.ctx());
+    if place {
+        super::place_part_in_hand(cx);
+    }
+    if copy {
+        let _ = super::copy_part_in_hand_into_project(cx);
     }
     if edit {
         super::editor::open_part(&mut cx.state.workspace, catalog, part, !project_owned);
@@ -749,6 +768,7 @@ fn file_line(source: &SourceRow, catalog: &Catalog) -> String {
         Kept::Copied => "Copied into the project",
         Kept::Linked => "Linked where it is",
         Kept::Library => "Built into RSpice",
+        Kept::Folder => "In a library folder",
     };
     let parts = match source.parts {
         1 => "1 part".to_owned(),

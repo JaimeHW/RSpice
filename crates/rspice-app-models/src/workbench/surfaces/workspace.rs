@@ -14,9 +14,11 @@
 pub(crate) mod card;
 pub(crate) use rspice_app_state::workbench::app_state::parts_index as catalog;
 mod datasheet;
+use rspice_app_workbench::workbench::app::parts_table::keep_library_folders_read;
 mod detail;
 mod editor;
 mod files;
+mod folders;
 mod in_hand;
 mod menu;
 mod navigator;
@@ -40,6 +42,7 @@ use crate::workbench::models::ModelsFeature;
 pub use catalog::{Catalog, DeviceClass, SourceKey};
 pub(crate) use editor::ask_new;
 pub use editor::{ModelEdit, open_new_card};
+pub(crate) use folders::{copy_part_in_hand_into_project, place_part_in_hand};
 pub use menu::{FILE_MENU, PART_MENU, menu_may_show};
 pub(crate) use parts::TABLE_ID as PARTS_FILTER;
 pub use save::save_edit;
@@ -165,6 +168,10 @@ pub(crate) fn edit_part_in_hand(cx: &mut Cx<'_, ModelsFeature>, copy: bool) {
     else {
         return;
     };
+    // The file of a library folder's part is copied into the project first.
+    if part.in_folder.is_some() {
+        return;
+    }
     match part.built_in_veriloga() {
         Some(model) if copy => cx.wb.outbox.push(CopyVerilogAModel {
             registry_name: model.registry_name,
@@ -292,6 +299,7 @@ fn top_bar_height(ui: &Ui) -> f32 {
 /// The workspace's stage: the model being edited, or the parts.
 pub(crate) fn show(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>) {
     look_at_model_files(ui.ctx(), cx.model);
+    keep_library_folders_read(ui.ctx(), cx.model, "workbench.models");
     let catalog = catalog_of(cx);
     let workspace = &mut cx.state.workspace;
     workspace.editor_shown &= workspace.editing.is_some();

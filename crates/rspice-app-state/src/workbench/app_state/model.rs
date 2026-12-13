@@ -55,6 +55,7 @@ pub use library_files::{
     ReferenceStatus, RefreshRow, RelinkOutcome, StatusMark, UnreadLibrary,
     close_views_of_unread_libraries,
 };
+pub use model_file_edits::CopiedPart;
 pub use model_file_status::{ModelFileMark, ModelFileState, ModelFileStatus, SharedName};
 #[cfg(any(test, feature = "test-support"))]
 pub use model_files_on_disk::MODEL_FILE_HASHES;
@@ -159,6 +160,10 @@ pub struct Model {
     /// The parts index, as last built, and what it was built from. Runtime
     /// only.
     pub parts_index_memo: crate::workbench::app_state::parts_index::PartsIndexMemo,
+    /// The folders of Preferences > Libraries, as this session last read
+    /// them: they are no project's, so opening another keeps them. Runtime
+    /// only.
+    pub library_folder_reading: crate::workbench::app_state::parts_index::LibraryFolderReading,
     /// The order the open test's runs look a model's name up in, as last
     /// made, and what it was made from. Runtime only.
     pub model_lookup_memo: part_definition::ModelLookupMemo,
