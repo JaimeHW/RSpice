@@ -433,12 +433,6 @@ pub(crate) fn apply_structural_command(
     command: StructuralCommand,
 ) -> StructuralEditResult {
     let selection = clamp_selection(source, selection);
-    if command == StructuralCommand::MatchBracket {
-        return StructuralEditResult {
-            changed: false,
-            selection: match_bracket(source, selection),
-        };
-    }
     let lines = selected_line_range(source, selection);
     match command {
         StructuralCommand::Indent => indent(source, selection, lines, syntax.indentation()),
@@ -450,7 +444,11 @@ pub(crate) fn apply_structural_command(
         StructuralCommand::DeleteLine => delete_lines(source, lines),
         StructuralCommand::MoveLineUp => move_lines_up(source, selection, lines),
         StructuralCommand::MoveLineDown => move_lines_down(source, selection, lines),
-        StructuralCommand::MatchBracket => unreachable!("handled above"),
+        // The editor's pair finder moves the caret; no line changes.
+        StructuralCommand::MatchBracket => StructuralEditResult {
+            changed: false,
+            selection,
+        },
     }
 }
 
@@ -765,74 +763,6 @@ fn split_line_ending(line: &str) -> (&str, &str) {
     line.split_at(text.len())
 }
 
-fn match_bracket(source: &str, selection: ByteSelection) -> ByteSelection {
-    let cursor = selection.cursor;
-    let candidate = source
-        .get(cursor..)
-        .and_then(|tail| tail.chars().next().map(|character| (cursor, character)))
-        .filter(|(_, character)| is_bracket(*character))
-        .or_else(|| {
-            source[..cursor]
-                .char_indices()
-                .next_back()
-                .filter(|(_, character)| is_bracket(*character))
-        });
-    let Some((at, bracket)) = candidate else {
-        return selection;
-    };
-    let pair = match bracket {
-        '(' => Some(('(', ')', 1_isize)),
-        '[' => Some(('[', ']', 1)),
-        '{' => Some(('{', '}', 1)),
-        ')' => Some(('(', ')', -1)),
-        ']' => Some(('[', ']', -1)),
-        '}' => Some(('{', '}', -1)),
-        _ => None,
-    };
-    let Some((open, close, direction)) = pair else {
-        return selection;
-    };
-    let mut depth = 0_i64;
-    let match_at = if direction > 0 {
-        source[at..]
-            .char_indices()
-            .find_map(|(relative, character)| {
-                if character == open {
-                    depth += 1;
-                } else if character == close {
-                    depth -= 1;
-                    if depth == 0 {
-                        return Some(at + relative);
-                    }
-                }
-                None
-            })
-    } else {
-        source[..=at]
-            .char_indices()
-            .rev()
-            .find_map(|(index, character)| {
-                if character == close {
-                    depth += 1;
-                } else if character == open {
-                    depth -= 1;
-                    if depth == 0 {
-                        return Some(index);
-                    }
-                }
-                None
-            })
-    };
-    match_at.map_or(selection, |matched| ByteSelection {
-        anchor: matched,
-        cursor: matched,
-    })
-}
-
-const fn is_bracket(character: char) -> bool {
-    matches!(character, '(' | ')' | '[' | ']' | '{' | '}')
-}
-
 fn shift_after(position: usize, edit_at: usize, delta: isize) -> usize {
     if position < edit_at {
         position
@@ -1035,33 +965,6 @@ mod tests {
         let down = apply(&mut source, select(0, 8), StructuralCommand::MoveLineDown);
         assert_eq!(source, "three\none\ntwo");
         assert_eq!(down.selection, select(6, 13));
-    }
-
-    #[test]
-    fn match_bracket_walks_nested_pairs_in_both_directions() {
-        let source = "f(a[0], {b: 2})";
-        let open = apply_structural_command(
-            &mut source.to_owned(),
-            caret(1),
-            EditorSyntax::Toml,
-            StructuralCommand::MatchBracket,
-        );
-        assert_eq!(open.selection.cursor, source.len() - 1);
-        let close = apply_structural_command(
-            &mut source.to_owned(),
-            caret(source.len()),
-            EditorSyntax::Toml,
-            StructuralCommand::MatchBracket,
-        );
-        assert_eq!(close.selection.cursor, 1);
-
-        let immediately_after_open = apply_structural_command(
-            &mut source.to_owned(),
-            caret(2),
-            EditorSyntax::Toml,
-            StructuralCommand::MatchBracket,
-        );
-        assert_eq!(immediately_after_open.selection.cursor, source.len() - 1);
     }
 
     #[test]

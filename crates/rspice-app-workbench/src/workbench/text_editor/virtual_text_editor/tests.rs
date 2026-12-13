@@ -1253,27 +1253,6 @@ fn structural_over_whole_text(
     command: StructuralCommand,
 ) -> (String, Vec<TextSelection>) {
     let mut source = model.to_source();
-    if command == StructuralCommand::MatchBracket {
-        let selection = model
-            .selections()
-            .last()
-            .copied()
-            .unwrap_or(TextSelection::caret(model.len_chars()));
-        let result = apply_structural_command(
-            &mut source,
-            ByteSelection {
-                anchor: model.char_to_byte(selection.anchor),
-                cursor: model.char_to_byte(selection.cursor),
-            },
-            syntax,
-            command,
-        );
-        let mapped = TextSelection {
-            anchor: byte_to_char_index(&source, result.selection.anchor),
-            cursor: byte_to_char_index(&source, result.selection.cursor),
-        };
-        return (source, vec![mapped]);
-    }
     let mut groups = structural_line_groups(model);
     if matches!(
         command,
@@ -1346,7 +1325,7 @@ fn structural_commands_on_the_lines_they_touch_match_the_whole_text() {
         "// done",
         "X1 (a b) sub",
     ];
-    const COMMANDS: [StructuralCommand; 8] = [
+    const COMMANDS: [StructuralCommand; 7] = [
         StructuralCommand::Indent,
         StructuralCommand::Outdent,
         StructuralCommand::ToggleComment,
@@ -1354,7 +1333,6 @@ fn structural_commands_on_the_lines_they_touch_match_the_whole_text() {
         StructuralCommand::DeleteLine,
         StructuralCommand::MoveLineUp,
         StructuralCommand::MoveLineDown,
-        StructuralCommand::MatchBracket,
     ];
     let mut choices = Choices(0x2545_F491_4F6C_DD1D);
     for case in 0..600 {

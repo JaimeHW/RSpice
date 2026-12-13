@@ -10,6 +10,7 @@ mod cells;
 mod context_menu;
 mod find_bar;
 mod keymap;
+mod pairs;
 mod touch;
 mod view;
 mod wrap;
@@ -116,6 +117,8 @@ struct VirtualEditorSession {
     restore_scroll: Option<Vec2>,
     /// The regions the text folds into, for the gutter's fold control.
     fold_regions: Option<FoldRegions>,
+    /// The bracket or block word the caret stands at and its other end.
+    pairs: pairs::PairFinder,
 }
 
 /// The regions a text folds into, found for one revision of it in one
@@ -187,6 +190,7 @@ impl Default for VirtualEditorSession {
             rows: wrap::Rows::default(),
             restore_scroll: None,
             fold_regions: None,
+            pairs: pairs::PairFinder::default(),
         }
     }
 }
@@ -597,7 +601,11 @@ pub fn show_virtual_text_editor(
     if let Some(command) = take_queued_structural_command(ui.ctx(), editor_id)
         && (!command.mutates_source() || editable)
     {
-        apply_model_structural(&mut session.model, syntax, command);
+        if command == StructuralCommand::MatchBracket {
+            session.pairs.go_to_partner(&mut session.model, syntax);
+        } else {
+            apply_model_structural(&mut session.model, syntax, command);
+        }
         reveal = reveal.or(Some(Reveal::Nearest));
     }
     if let Some((range, text)) = take_queued_text_replacement(ui.ctx(), editor_id)
@@ -2441,8 +2449,9 @@ fn apply_model_structural(
     syntax: EditorSyntax,
     command: StructuralCommand,
 ) -> bool {
+    // Go to matching moves the caret, not lines: the pair finder answers it.
     if command == StructuralCommand::MatchBracket {
-        return match_bracket_at_caret(model);
+        return false;
     }
     let mut groups = structural_line_groups(model);
     if groups.is_empty() {
@@ -2608,67 +2617,6 @@ fn selections_after_reindent(
             }
         })
         .collect()
-}
-
-/// Put the primary caret on the bracket that pairs with the one at the caret,
-/// or just before it, counting nested pairs of the same kind. The text is
-/// read in place, as far as the pair reaches.
-fn match_bracket_at_caret(model: &mut TextDocumentModel) -> bool {
-    let selection = model
-        .selections()
-        .last()
-        .copied()
-        .unwrap_or(TextSelection::caret(model.len_chars()));
-    let cursor = selection.cursor;
-    let is_bracket = |character: &char| matches!(character, '(' | ')' | '[' | ']' | '{' | '}');
-    let candidate = model
-        .char_at(cursor)
-        .filter(is_bracket)
-        .map(|character| (cursor, character))
-        .or_else(|| {
-            let before = cursor.checked_sub(1)?;
-            model
-                .char_at(before)
-                .filter(is_bracket)
-                .map(|character| (before, character))
-        });
-    let Some((at, bracket)) = candidate else {
-        model.set_selections(vec![selection]);
-        return false;
-    };
-    let (open, close, forward) = match bracket {
-        '(' => ('(', ')', true),
-        '[' => ('[', ']', true),
-        '{' => ('{', '}', true),
-        ')' => ('(', ')', false),
-        ']' => ('[', ']', false),
-        _ => ('{', '}', false),
-    };
-    let text = model.rope();
-    let mut depth = 0_i64;
-    let mut step = |character: char, toward: char, away: char| {
-        if character == toward {
-            depth += 1;
-        } else if character == away {
-            depth -= 1;
-            return depth == 0;
-        }
-        false
-    };
-    let matched = if forward {
-        text.chars_at(at)
-            .enumerate()
-            .find(|(_, character)| step(*character, open, close))
-            .map(|(offset, _)| at + offset)
-    } else {
-        let mut chars = text.chars_at(at + 1);
-        std::iter::from_fn(|| chars.prev())
-            .enumerate()
-            .find(|(_, character)| step(*character, close, open))
-            .map(|(offset, _)| at - offset)
-    };
-    model.set_selections(vec![matched.map_or(selection, TextSelection::caret)]);
-    false
 }
 
 fn structural_line_groups(model: &TextDocumentModel) -> Vec<Range<usize>> {
