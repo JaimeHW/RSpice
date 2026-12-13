@@ -255,6 +255,7 @@ fn parse_native_fixture(
         &rspice_simulation::netlist_preparation::IncludeSearchChain::default(),
         IncludeAccess::NativeFilesystem,
         None,
+        None,
         &NoAbort,
         crate::workbench::MessageCatalog::new(crate::workbench::UiTextLocale::EnglishUnitedStates),
         None,
@@ -486,6 +487,7 @@ fn live_lint_fails_closed_when_browser_cannot_resolve_include() {
         &rspice_simulation::netlist_preparation::IncludeSearchChain::default(),
         IncludeAccess::AuthenticatedBundleOnly,
         None,
+        None,
         &NoAbort,
         crate::workbench::MessageCatalog::new(crate::workbench::UiTextLocale::EnglishUnitedStates),
         None,
@@ -506,6 +508,7 @@ fn live_lint_parses_dependency_free_browser_deck_without_a_bundle() {
         None,
         &rspice_simulation::netlist_preparation::IncludeSearchChain::default(),
         IncludeAccess::AuthenticatedBundleOnly,
+        None,
         None,
         &NoAbort,
         crate::workbench::MessageCatalog::new(crate::workbench::UiTextLocale::EnglishUnitedStates),
@@ -544,6 +547,7 @@ fn live_lint_parses_authenticated_browser_model_bundle_without_filesystem_fallba
         &rspice_simulation::netlist_preparation::IncludeSearchChain::default(),
         IncludeAccess::AuthenticatedBundleOnly,
         Some(&sealed),
+        None,
         &NoAbort,
         crate::workbench::MessageCatalog::new(crate::workbench::UiTextLocale::EnglishUnitedStates),
         None,
@@ -567,6 +571,7 @@ fn live_lint_uses_abort_aware_parser_contract() {
         None,
         &rspice_simulation::netlist_preparation::IncludeSearchChain::default(),
         IncludeAccess::NativeFilesystem,
+        None,
         None,
         &rspice_core::abort_signal::ImmediateAbort,
         crate::workbench::MessageCatalog::new(crate::workbench::UiTextLocale::EnglishUnitedStates),
@@ -1645,6 +1650,7 @@ fn a_spectre_deck_is_checked_as_spectre_under_its_own_name() {
             &rspice_simulation::netlist_preparation::IncludeSearchChain::default(),
             access,
             None,
+            None,
             &NoAbort,
             crate::workbench::MessageCatalog::new(
                 crate::workbench::UiTextLocale::EnglishUnitedStates,
@@ -1670,6 +1676,7 @@ fn a_finding_about_unnamed_text_names_no_file() {
         None,
         &rspice_simulation::netlist_preparation::IncludeSearchChain::default(),
         platform_include_access(),
+        None,
         None,
         &NoAbort,
         crate::workbench::MessageCatalog::new(crate::workbench::UiTextLocale::EnglishUnitedStates),
@@ -1803,7 +1810,7 @@ fn a_check_of_a_text_the_editor_moved_past_is_dropped() {
         .netlist_content
         .set("amp\nR1 a\n.op\n.end\n".to_owned());
     harness.state.netlist.revision = 1;
-    let folders = harness.model.library_folders().to_vec();
+    let basis = CheckBasis::of(&harness.model, &harness.state.netlist).into_owned();
     let resolutions = BTreeMap::new();
     let before = SourceCheck::of(
         &harness.model,
@@ -1829,7 +1836,7 @@ fn a_check_of_a_text_the_editor_moved_past_is_dropped() {
         .netlist_content
         .set("amp\nR1 a 0 1k\n.op\n.end\n".to_owned());
     harness.state.netlist.revision = 2;
-    receive_check(&mut harness.state.netlist, &folders, before);
+    receive_check(&mut harness.state.netlist, &basis, before);
     assert_eq!(harness.state.netlist.diag_revision, None);
     assert!(harness.state.netlist.diagnostics.is_empty());
 
@@ -1841,7 +1848,7 @@ fn a_check_of_a_text_the_editor_moved_past_is_dropped() {
         crate::workbench::MessageCatalog::new(crate::workbench::UiTextLocale::EnglishUnitedStates),
     )
     .run(&NoAbort);
-    receive_check(&mut harness.state.netlist, &folders, after);
+    receive_check(&mut harness.state.netlist, &basis, after);
     assert_eq!(harness.state.netlist.diag_revision, Some(2));
     assert!(
         !harness

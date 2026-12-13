@@ -23,6 +23,7 @@ use egui::Ui;
 use rspice_app_runs::workbench::slots::runs::RunsState;
 use rspice_core::abort_signal::AbortSignal;
 use rspice_core::netlist::IncludeResolution;
+use rspice_model_library::lookup::ModelLookup;
 
 use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::Tokens;
@@ -670,14 +671,14 @@ fn refresh_diagnostics(
     messages: crate::workbench::MessageCatalog,
 ) {
     let revision = netlist.revision;
-    let folders = model.library_folders();
+    let basis = CheckBasis::of(model, netlist);
     if let Some(checked) = netlist.live_check.take_finished() {
-        receive_check(netlist, folders, checked);
+        receive_check(netlist, &basis, checked);
     }
-    if netlist.diag_revision == Some(revision) && netlist.diag_library_folders == folders {
+    if netlist.diag_revision == Some(revision) && netlist.diag_basis == basis {
         return;
     }
-    netlist.live_check.stop_unless(revision, folders);
+    netlist.live_check.stop_unless(revision, &basis);
     if netlist.diag_revision.is_some() {
         mark_findings_stale(&mut netlist.diagnostics);
     }
@@ -686,7 +687,7 @@ fn refresh_diagnostics(
     if netlist.shown_language_off() {
         return;
     }
-    if netlist.live_check.is_checking(revision, folders) {
+    if netlist.live_check.is_checking(revision, &basis) {
         return;
     }
     let now = ui.input(|input| input.time);
@@ -708,7 +709,7 @@ fn refresh_diagnostics(
         netlist.live_check.wait();
     }
     if let Some(checked) = netlist.live_check.take_finished() {
-        receive_check(netlist, folders, checked);
+        receive_check(netlist, &basis, checked);
     }
 }
 
@@ -724,13 +725,13 @@ pub(crate) fn bring_findings_current(
     messages: crate::workbench::MessageCatalog,
 ) {
     let revision = netlist.revision;
-    let folders = model.library_folders();
-    netlist.live_check.stop_unless(revision, folders);
+    let basis = CheckBasis::of(model, netlist);
+    netlist.live_check.stop_unless(revision, &basis);
     netlist.live_check.wait();
     if let Some(checked) = netlist.live_check.take_finished() {
-        receive_check(netlist, folders, checked);
+        receive_check(netlist, &basis, checked);
     }
-    if netlist.diag_revision == Some(revision) && netlist.diag_library_folders == folders {
+    if netlist.diag_revision == Some(revision) && netlist.diag_basis == basis {
         return;
     }
     let checked = SourceCheck::of(model, netlist, include_resolutions, revision, messages)
@@ -739,14 +740,14 @@ pub(crate) fn bring_findings_current(
 }
 
 /// Take what a check found: shown when it read the text as it stands
-/// through the library folders as they stand, dropped when either has moved
-/// on since.
+/// through `basis`, what it reads besides the text as that stands, dropped
+/// when either has moved on since.
 fn receive_check(
     netlist: &mut super::NetlistDocumentState,
-    folders: &[PathBuf],
+    basis: &CheckBasis<'_>,
     checked: CheckedSource,
 ) {
-    if checked.revision == netlist.revision && checked.library_folders == folders {
+    if checked.revision == netlist.revision && checked.basis == *basis {
         publish_check(netlist, checked);
     }
 }
@@ -771,7 +772,7 @@ fn validate_visible_source_in(
 /// Make what a check found the findings, symbols and unread lines of the
 /// text it read.
 fn publish_check(netlist: &mut super::NetlistDocumentState, checked: CheckedSource) {
-    netlist.diag_library_folders = checked.library_folders;
+    netlist.diag_basis = checked.basis;
     // A check that could not read the text keeps the reading of the last one
     // that could, so a slip while typing does not flip the chip.
     let reading = checked.reading.or_else(|| netlist.diagnostics.reading());
@@ -795,6 +796,58 @@ fn publish_check(netlist: &mut super::NetlistDocumentState, checked: CheckedSour
     ));
     netlist.missing_file_lines = checked.missing_file_lines;
     netlist.diag_revision = Some(checked.revision);
+}
+
+/// What a check reads besides the text: the library folders its includes
+/// are found through and, for the generated netlist, where a run of it looks
+/// up the models and subcircuits its lines name beyond them, the project's
+/// model files with the sections the test reads and the RSpice library. A
+/// check through another of either stales the findings as an edit does.
+#[derive(Clone, Default)]
+pub(super) struct CheckBasis<'a> {
+    library_folders: std::borrow::Cow<'a, [PathBuf]>,
+    /// Made again only when what it is made from changes, so one made from
+    /// the same is the same.
+    definitions: Option<Arc<ModelLookup>>,
+}
+
+impl<'a> CheckBasis<'a> {
+    /// What a check of the source in front of `netlist` reads, as `model`
+    /// stands.
+    fn of(model: &'a super::Model, netlist: &super::NetlistDocumentState) -> Self {
+        Self {
+            library_folders: std::borrow::Cow::Borrowed(model.library_folders()),
+            definitions: (netlist.front.root_kind() == super::NetlistRoot::Generated)
+                .then(|| model.model_lookup()),
+        }
+    }
+
+    fn into_owned(self) -> CheckBasis<'static> {
+        CheckBasis {
+            library_folders: std::borrow::Cow::Owned(self.library_folders.into_owned()),
+            definitions: self.definitions,
+        }
+    }
+}
+
+impl PartialEq<CheckBasis<'_>> for CheckBasis<'_> {
+    fn eq(&self, other: &CheckBasis<'_>) -> bool {
+        self.library_folders == other.library_folders
+            && match (&self.definitions, &other.definitions) {
+                (Some(held), Some(other)) => Arc::ptr_eq(held, other),
+                (held, other) => held.is_none() && other.is_none(),
+            }
+    }
+}
+
+impl std::fmt::Debug for CheckBasis<'_> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("CheckBasis")
+            .field("library_folders", &self.library_folders)
+            .field("definitions", &self.definitions.is_some())
+            .finish()
+    }
 }
 
 /// The live check of the shown source, run away from the editor's thread.
@@ -826,7 +879,7 @@ pub(super) struct LiveCheck {
 #[derive(Clone)]
 struct RunningCheck {
     revision: u64,
-    library_folders: Vec<PathBuf>,
+    basis: CheckBasis<'static>,
     stop: Arc<rspice_core::abort_signal::AtomicAbort>,
     receiver: Arc<std::sync::Mutex<std::sync::mpsc::Receiver<CheckedSource>>>,
 }
@@ -874,32 +927,32 @@ impl std::fmt::Debug for LiveCheck {
 }
 
 impl LiveCheck {
-    /// Whether the check of `revision` through `folders` is running.
-    fn is_checking(&self, revision: u64, folders: &[PathBuf]) -> bool {
+    /// Whether the check of `revision` through `basis` is running.
+    fn is_checking(&self, revision: u64, basis: &CheckBasis<'_>) -> bool {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            self.running.as_ref().is_some_and(|running| {
-                running.revision == revision && running.library_folders == folders
-            })
+            self.running
+                .as_ref()
+                .is_some_and(|running| running.revision == revision && running.basis == *basis)
         }
         #[cfg(target_arch = "wasm32")]
         {
-            let _ = (revision, folders);
+            let _ = (revision, basis);
             false
         }
     }
 
-    /// Stop a running check of any text but `revision` through `folders`.
-    fn stop_unless(&mut self, revision: u64, folders: &[PathBuf]) {
+    /// Stop a running check of any text but `revision` through `basis`.
+    fn stop_unless(&mut self, revision: u64, basis: &CheckBasis<'_>) {
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(running) = self
             .running
-            .take_if(|running| running.revision != revision || running.library_folders != folders)
+            .take_if(|running| running.revision != revision || running.basis != *basis)
         {
             running.stop.set();
         }
         #[cfg(target_arch = "wasm32")]
-        let _ = (revision, folders);
+        let _ = (revision, basis);
     }
 
     /// Start `check`, stopping any check running; `wake` is called when it
@@ -914,7 +967,7 @@ impl LiveCheck {
             }
             let stop = Arc::new(rspice_core::abort_signal::AtomicAbort::new());
             let (sender, receiver) = mpsc::channel();
-            let (revision, library_folders) = (check.revision, check.library_folders.clone());
+            let (revision, basis) = (check.revision, check.basis.clone());
             let stopped = Arc::clone(&stop);
             let turn = Arc::clone(&self.turn);
             #[cfg(test)]
@@ -942,7 +995,7 @@ impl LiveCheck {
             if spawned.is_ok() {
                 self.running = Some(RunningCheck {
                     revision,
-                    library_folders,
+                    basis,
                     stop,
                     receiver: Arc::new(Mutex::new(receiver)),
                 });
@@ -995,7 +1048,7 @@ impl LiveCheck {
 #[derive(Clone)]
 struct CheckedSource {
     revision: u64,
-    library_folders: Vec<PathBuf>,
+    basis: CheckBasis<'static>,
     diagnostics: NetlistDiagnosticCollection,
     /// The symbols the source defines; absent when the parse did not
     /// complete, so the last ones found stand.
@@ -1024,10 +1077,10 @@ struct CheckedSource {
 impl CheckedSource {
     /// What a check stopped before it finished leaves: nothing, as what a
     /// stopped check found is never received.
-    fn stopped(revision: u64, library_folders: Vec<PathBuf>) -> Self {
+    fn stopped(revision: u64, basis: CheckBasis<'static>) -> Self {
         Self {
             revision,
-            library_folders,
+            basis,
             diagnostics: NetlistDiagnosticCollection::default(),
             symbols: None,
             unread: None,
@@ -1045,7 +1098,7 @@ impl CheckedSource {
 /// editor's thread.
 struct SourceCheck {
     revision: u64,
-    library_folders: Vec<PathBuf>,
+    basis: CheckBasis<'static>,
     /// The text checked, shared with the editor rather than copied.
     buffer: crate::state::RevisedText,
     deck: CheckedDeck,
@@ -1187,7 +1240,7 @@ impl SourceCheck {
         };
         Self {
             revision,
-            library_folders: model.library_folders().to_vec(),
+            basis: CheckBasis::of(model, netlist).into_owned(),
             buffer,
             deck,
             source_path,
@@ -1225,7 +1278,7 @@ impl SourceCheck {
     fn check(self, stop: &dyn AbortSignal) -> CheckedSource {
         let Self {
             revision,
-            library_folders,
+            basis,
             buffer,
             deck,
             source_path,
@@ -1257,7 +1310,7 @@ impl SourceCheck {
             }
             return CheckedSource {
                 revision,
-                library_folders,
+                basis,
                 diagnostics: bounded_netlist_diagnostics(
                     diagnostics,
                     &buffer,
@@ -1283,7 +1336,7 @@ impl SourceCheck {
         // parse sees it stopped as it reads, and what is left reads the
         // whole text again.
         if stop.is_aborted() {
-            return CheckedSource::stopped(revision, library_folders);
+            return CheckedSource::stopped(revision, basis);
         }
         // A narrow override is parsed as the deck it executes as: the
         // generated base with the override spliced in. Every position the
@@ -1327,7 +1380,7 @@ impl SourceCheck {
                 ]);
                 return CheckedSource {
                     revision,
-                    library_folders,
+                    basis,
                     diagnostics: bound(diagnostics),
                     symbols: None,
                     unread: None,
@@ -1375,6 +1428,7 @@ impl SourceCheck {
                             &include_search,
                             platform_include_access(),
                             sealed_sources.as_ref(),
+                            basis.definitions.as_deref(),
                             stop,
                             messages,
                             machine,
@@ -1392,7 +1446,7 @@ impl SourceCheck {
             }
         };
         if stop.is_aborted() {
-            return CheckedSource::stopped(revision, library_folders);
+            return CheckedSource::stopped(revision, basis);
         }
         // A shadowed include is reported from what this check walked when it
         // read the deck's includes, else from the last run's walk.
@@ -1415,7 +1469,7 @@ impl SourceCheck {
         );
         CheckedSource {
             revision,
-            library_folders,
+            basis,
             diagnostics: bound(diagnostics),
             symbols,
             unread: Some(unread),
@@ -1461,6 +1515,7 @@ fn parse_buffer(buffer: &str) -> (Vec<Diagnostic>, Option<Vec<completion::Symbol
         None,
         &rspice_simulation::netlist_preparation::IncludeSearchChain::default(),
         platform_include_access(),
+        None,
         None,
         &rspice_core::abort_signal::NoAbort,
         crate::workbench::MessageCatalog::new(crate::workbench::UiTextLocale::EnglishUnitedStates),
@@ -1517,7 +1572,8 @@ fn checked_includes(netlist: &rspice_core::Netlist) -> Vec<CheckedInclude> {
 /// Check `buffer`, the text of the file `source_path`, or of no file and
 /// called `name`, as the engine reads it under that name: SPICE, or Spectre
 /// for a `.scs` name or a `simulator lang=` line; within the limits a run of
-/// it on `machine` is held to.
+/// it on `machine` is held to. A run of it is `given` what that lookup
+/// finds beyond its own lines.
 #[allow(clippy::too_many_arguments)]
 fn parse_buffer_with_context(
     buffer: &str,
@@ -1526,6 +1582,7 @@ fn parse_buffer_with_context(
     include_search: &rspice_simulation::netlist_preparation::IncludeSearchChain,
     include_access: IncludeAccess,
     sealed_sources: Option<&crate::state::model_library::SealedModelExecutionSources>,
+    given: Option<&ModelLookup>,
     abort: &dyn AbortSignal,
     messages: MessageCatalog,
     machine: Option<rspice_simulation::execution::run_memory::MachineMemory>,
@@ -1641,6 +1698,7 @@ fn parse_buffer_with_context(
         buffer,
         spectre,
         source_path,
+        given,
         messages,
         machine,
     )
@@ -1685,7 +1743,16 @@ fn parse_stored(
         }
         Ok(_) | Err(rspice_core::netlist::ParseWithAbortError::Aborted) => Vec::new(),
     };
-    let mut found = parse_findings(parsed, Some(at), buffer, spectre, None, messages, machine);
+    let mut found = parse_findings(
+        parsed,
+        Some(at),
+        buffer,
+        spectre,
+        None,
+        None,
+        messages,
+        machine,
+    );
     // Each line that names a file the deck does not keep says so in the
     // reader's words, and offers to add it.
     for (origin, requested, outside) in missing {
@@ -1766,13 +1833,16 @@ fn add_file_fix(
 }
 
 /// What one parse of `buffer`, read under the name `parse_source`, found:
-/// its findings, symbols, unread lines, reading and includes.
+/// its findings, symbols, unread lines, reading and includes. A run of it is
+/// `given` what that lookup finds beyond its own lines.
+#[allow(clippy::too_many_arguments)]
 fn parse_findings(
     parsed: Result<rspice_core::Netlist, rspice_core::netlist::ParseWithAbortError>,
     parse_source: Option<&Path>,
     buffer: &str,
     spectre: bool,
     source_path: Option<&Path>,
+    given: Option<&ModelLookup>,
     messages: MessageCatalog,
     machine: Option<rspice_simulation::execution::run_memory::MachineMemory>,
 ) -> BufferParse {
@@ -1798,6 +1868,7 @@ fn parse_findings(
                 buffer,
                 Some(&netlist),
                 &unread,
+                given,
                 messages,
             ));
             (

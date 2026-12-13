@@ -934,9 +934,11 @@ pub struct NetlistDocumentState {
     /// The lines the last check's findings of files it could not read point
     /// at, by their zero-based line, as it read them.
     missing_file_lines: std::sync::Arc<[(usize, String)]>,
-    /// Library folders the diagnostics resolved includes through; a change
-    /// in Preferences stales them as an edit does.
-    diag_library_folders: Vec<std::path::PathBuf>,
+    /// What the diagnostics read besides the text: the library folders
+    /// they resolved includes through, and for the generated netlist where
+    /// a run of it looks names up; a change in either stales them as an
+    /// edit does.
+    diag_basis: editor::CheckBasis<'static>,
     /// `ui.input(..).time` of the last edit, for parse debounce.
     last_edit_time: f64,
     /// Revision the last edit typed in the editor left the buffer at. While

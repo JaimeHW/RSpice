@@ -19,6 +19,7 @@ mod deck_run_preparing;
 mod deck_save_as;
 mod deck_setup;
 mod generated_netlist_jumps;
+mod generated_netlist_models;
 mod netlist_cross_probe;
 #[cfg(not(target_arch = "wasm32"))]
 mod netlist_document;

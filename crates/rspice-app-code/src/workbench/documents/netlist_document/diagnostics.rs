@@ -5,6 +5,7 @@
 use std::ops::Range;
 
 use rspice_core::netlist::{NetlistDefinition, NetlistReference, ReferenceKind};
+use rspice_model_library::lookup::{DefinitionKind, ModelLookup};
 
 use crate::state::netlist_diagnostics::{
     Diagnostic, DiagnosticFix, NetlistDiagnosticCollection, line_column_for_span,
@@ -356,11 +357,15 @@ pub(super) fn in_authored_text(
 /// it; a deck that names other files is not checked without it, since a name
 /// defined in a file nothing read is never an error. `unread` is what the
 /// parse of `buffer` did not read: a definition there defines nothing, and a
-/// reference there is not one.
+/// reference there is not one. `given` is where a run of `buffer` looks a
+/// name up beyond its own lines, as a run of the generated netlist does in
+/// the project's model files and the RSpice library: a name it finds is
+/// known wherever the deck names it.
 pub(super) fn unknown_reference_diagnostics(
     buffer: &str,
     read: Option<&rspice_core::Netlist>,
     unread: &[rspice_core::netlist::UnreadSourceRegion],
+    given: Option<&ModelLookup>,
     messages: MessageCatalog,
 ) -> Vec<Diagnostic> {
     // A Verilog-A source declares masters only its compile names.
@@ -380,7 +385,7 @@ pub(super) fn unknown_reference_diagnostics(
     let mut diagnostics = Vec::new();
 
     for reference in map.references {
-        if elsewhere.defines(&reference) {
+        if elsewhere.defines(&reference) || given.is_some_and(|given| finds(given, &reference)) {
             continue;
         }
         let definitions = match reference.kind {
@@ -699,6 +704,18 @@ fn answers_to(kind: ReferenceKind, definition: &str, reference: &str) -> bool {
                 .any(|(at, _)| at > 0 && definition[..at].eq_ignore_ascii_case(reference))
 }
 
+/// Whether a run looking names up in `lookup` finds what `reference` names.
+fn finds(lookup: &ModelLookup, reference: &NetlistReference) -> bool {
+    let kind = match reference.kind {
+        ReferenceKind::Model => DefinitionKind::Model,
+        ReferenceKind::Subcircuit => DefinitionKind::Subcircuit,
+    };
+    lookup
+        .sources()
+        .iter()
+        .any(|source| source.defines(kind, &reference.name))
+}
+
 /// The models and subcircuits a parse read, among them what the files a
 /// deck names define. Where in those files a name is defined is not read
 /// here, so a name they define is known wherever the deck names it.
@@ -764,6 +781,7 @@ mod tests {
                 &composed,
                 None,
                 &[],
+                None,
                 crate::workbench::MessageCatalog::new(
                     crate::workbench::UiTextLocale::EnglishUnitedStates,
                 ),
@@ -814,6 +832,7 @@ mod tests {
             src,
             None,
             &[],
+            None,
             crate::workbench::MessageCatalog::new(
                 crate::workbench::UiTextLocale::EnglishUnitedStates,
             ),
@@ -864,6 +883,7 @@ mod tests {
             src,
             None,
             &[],
+            None,
             crate::workbench::MessageCatalog::new(
                 crate::workbench::UiTextLocale::EnglishUnitedStates,
             ),
@@ -888,6 +908,7 @@ mod tests {
             src,
             None,
             &[],
+            None,
             crate::workbench::MessageCatalog::new(
                 crate::workbench::UiTextLocale::EnglishUnitedStates,
             ),
@@ -902,6 +923,44 @@ mod tests {
         );
     }
 
+    /// A name the lookup a run of the deck is given defines is known, a
+    /// family of binned cards by its own name too; a name no source of it
+    /// defines, and a subcircuit named only as a card, are still unknown.
+    #[test]
+    fn a_name_the_runs_lookup_finds_is_known() {
+        use rspice_model_library::lookup::{ModelSource, SourceDefinitions};
+
+        let src = "deck\nD1 a 0 VD4148\nD2 a 0 VD9999\nM1 d g s b nch W=1u L=1u\n\
+                   X1 a b nfet\nX2 a b vd4148\n.end\n";
+        let lookup = ModelLookup::new(
+            Vec::new(),
+            vec![SourceDefinitions::new(
+                ModelSource::File("vendor".to_owned()),
+                ["vd4148", "nch.1", "nch.2"],
+                ["nfet"],
+            )],
+        );
+
+        let diagnostics = unknown_reference_diagnostics(
+            src,
+            None,
+            &[],
+            Some(&lookup),
+            crate::workbench::MessageCatalog::new(
+                crate::workbench::UiTextLocale::EnglishUnitedStates,
+            ),
+        );
+
+        assert_eq!(
+            diagnostics
+                .iter()
+                .map(|diagnostic| &src[diagnostic.span.clone().unwrap()])
+                .collect::<Vec<_>>(),
+            ["VD9999", "vd4148"],
+            "{diagnostics:?}"
+        );
+    }
+
     /// A deck that names another file is checked only against what a parse
     /// read from it: with no such parse, nothing it names is unknown.
     #[test]
@@ -912,6 +971,7 @@ mod tests {
             src,
             None,
             &[],
+            None,
             crate::workbench::MessageCatalog::new(
                 crate::workbench::UiTextLocale::EnglishUnitedStates,
             ),
@@ -932,6 +992,7 @@ mod tests {
                 bare,
                 None,
                 &[],
+                None,
                 crate::workbench::MessageCatalog::new(
                     crate::workbench::UiTextLocale::EnglishUnitedStates
                 )
@@ -952,6 +1013,7 @@ mod tests {
                         &src,
                         None,
                         &[],
+                        None,
                         crate::workbench::MessageCatalog::new(
                             crate::workbench::UiTextLocale::EnglishUnitedStates
                         )
@@ -969,6 +1031,7 @@ mod tests {
                 near_miss,
                 None,
                 &[],
+                None,
                 crate::workbench::MessageCatalog::new(
                     crate::workbench::UiTextLocale::EnglishUnitedStates
                 )
@@ -986,6 +1049,7 @@ mod tests {
             src,
             None,
             &[],
+            None,
             crate::workbench::MessageCatalog::new(
                 crate::workbench::UiTextLocale::EnglishUnitedStates,
             ),
