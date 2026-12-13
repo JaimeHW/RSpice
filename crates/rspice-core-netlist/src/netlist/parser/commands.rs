@@ -116,6 +116,13 @@ pub(super) fn parse_command(
     let mut require_line_consumed = true;
 
     match cmd.as_str() {
+        name if name.eq_ignore_ascii_case(".OSDI") => {
+            return Err(ParseError::Syntax {
+                line: line_num,
+                message: format!(".OSDI loads a compiled OSDI model, which OpenVAF builds for ngspice; RSpice compiles Verilog-A from its source, so load the .va file it was built from with .hdl"),
+            }
+            .into());
+        }
         ".MODEL" => {
             let model = parse_model_definition(
                 stream,

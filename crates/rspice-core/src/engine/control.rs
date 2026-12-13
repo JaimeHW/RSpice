@@ -246,6 +246,15 @@ impl CommandKind {
             }
             "edit" | "help" | "history" => Self::Ignored(Ignored::Interactive),
             "shell" => Self::Ignored(Ignored::HostProgram),
+            "osdi" | "pre_osdi" => {
+                return Err(command_error(
+                    command.line,
+                    format!(
+                        "{} loads a compiled OSDI model, which OpenVAF builds for ngspice; RSpice compiles Verilog-A from its source, so load the .va file it was built from with .hdl",
+                        command.name
+                    ),
+                ));
+            }
             _ => {
                 return Err(command_error(
                     command.line,

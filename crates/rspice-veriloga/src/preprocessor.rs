@@ -989,6 +989,22 @@ impl Preprocessor {
         }
 
         let logical_path = document.logical_path.clone();
+        if logical_path
+            .extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("osdi"))
+        {
+            return Err(PreprocessorError::new(
+                format!(
+                    "{} is a compiled OSDI model, which OpenVAF builds for ngspice; RSpice compiles Verilog-A from its source, so give the .va file it was built from",
+                    logical_path.file_name().map_or_else(
+                        || display_path(&logical_path),
+                        |name| { name.to_string_lossy().into_owned() }
+                    )
+                ),
+                Some(logical_path),
+                0,
+            ));
+        }
         if self.include_stack.contains(&logical_path) {
             let mut chain = self
                 .include_stack
@@ -1236,6 +1252,26 @@ impl Preprocessor {
                 None
             };
 
+            if include_line
+                && let Some(rest) = trimmed.strip_prefix("`pragma")
+                && let Some(owner) = protected_envelope(rest, &source)
+            {
+                return Err(PreprocessorError::new(
+                    match owner {
+                        Some(owner) => format!(
+                            "this source is encrypted for {owner}'s tools (an IEEE 1735 \
+                                 protected envelope); RSpice reads Verilog-A only as plain text, \
+                                 so ask its supplier for the unencrypted model"
+                        ),
+                        None => "this source is encrypted (an IEEE 1735 protected envelope); \
+                                     RSpice reads Verilog-A only as plain text, so ask its \
+                                     supplier for the unencrypted model"
+                            .to_owned(),
+                    },
+                    self.current_file.clone(),
+                    line_num + 1,
+                ));
+            }
             if let Some((directive, rest)) = directive_parts {
                 match directive {
                     "include" => {
@@ -1746,8 +1782,8 @@ impl Preprocessor {
         .filter(|_| directive_position);
         let message = if Self::is_known_directive(name) || Self::is_parser_directive(name) {
             format!(
-                "compiler directive `{name} must begin its line; this compiler reads \
-                 directives only at the start of a line"
+                "compiler directive `{name} must begin its line; only `ifdef, `ifndef, \
+                 `elsif, `else and `endif may stand in mid-line"
             )
         } else if let Some(directive) = directive {
             format!("unknown compiler directive `{name} (did you mean `{directive}?)")
@@ -2432,6 +2468,29 @@ pub(crate) const KNOWN_DIRECTIVES: [&str; 15] = [
     "default_transition",
     "default_discipline",
 ];
+
+/// Whether a `` `pragma `` whose text after the name is `rest` opens an IEEE
+/// 1735 protected envelope, and if so the key owner `source` names for it.
+fn protected_envelope(rest: &str, source: &str) -> Option<Option<String>> {
+    let mut words = rest.split_whitespace();
+    if words.next() != Some("protect")
+        || !words.any(|word| matches!(word, "begin_protected" | "key_block" | "data_block"))
+    {
+        return None;
+    }
+    let owner = source.lines().find_map(|line| {
+        let (_, value) = line.split_once("key_keyowner")?;
+        let value = value.trim_start().strip_prefix('=')?.trim();
+        let value = value
+            .split(',')
+            .next()?
+            .trim()
+            .trim_matches('"')
+            .trim_end_matches('.');
+        (!value.is_empty()).then(|| value.to_owned())
+    });
+    Some(owner)
+}
 
 /// IEEE 1364-2005 clause 19 directives that change nothing an analog model
 /// computes: cell marking, the line-number remapping of `` `line `` (which
