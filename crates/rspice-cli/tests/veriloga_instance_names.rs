@@ -82,6 +82,31 @@ module gmcell(inp, out);
 endmodule
 "#;
 
+/// A resistor between its ports, whose current `I(X1:p)` is also read by
+/// its label `X1:ip`.
+const VARES: &str = r#"`include "disciplines.vams"
+module vares(p, n);
+  inout p, n; electrical p, n;
+  parameter real r = 1k;
+  analog I(p, n) <+ V(p, n) / r;
+endmodule
+"#;
+
+/// A named branch the module solves a current for, in series with a
+/// potential the module contributes on a branch it never names.
+const VASHUNT: &str = r#"`include "disciplines.vams"
+module vashunt(p, n);
+  inout p, n; electrical p, n;
+  electrical m;
+  branch (p, m) br_r;
+  parameter real r = 1k;
+  analog begin
+    V(br_r) <+ r * I(br_r);
+    V(m, n) <+ 0.5 * V(p, n);
+  end
+endmodule
+"#;
+
 struct Run {
     _dir: TestDirectory,
     output: Output,
@@ -346,5 +371,176 @@ fn a_name_that_names_nothing_inside_is_refused_before_the_solve() {
             !refusal.contains("row 0"),
             "refused after the solve: {refusal}"
         );
+    }
+}
+
+#[test]
+fn ac_lists_no_unknown_the_build_or_the_compiler_made() {
+    let run = run(
+        "va_names_ac_unknowns",
+        VASHUNT,
+        "* everything an AC sweep lists\n.hdl \"module.va\"\n\
+         V1 in 0 dc 0 ac 1\nX1 in 0 vashunt r=1k\n\
+         .ac dec 1 1k 10k\n.meas ac m1 find i(X1:p) at=1k\n.end\n",
+    );
+    run.succeeded();
+    // Neither the meter's node `X1:p#meter` nor the unnamed branch's
+    // `X1:__br2` is listed, and the named branch is a current, as the
+    // transient lists them.
+    assert_eq!(
+        run.header(),
+        [
+            "frequency",
+            "Re(V(IN))",
+            "Im(V(IN))",
+            "Re(V(X1.m))",
+            "Im(V(X1.m))",
+            "Re(I(V1))",
+            "Im(I(V1))",
+            "Re(I(X1:p))",
+            "Im(I(X1:p))",
+            "Re(I(X1:br_r))",
+            "Im(I(X1:br_r))"
+        ]
+    );
+    // Half the source's volt across 1 kOhm.
+    assert_eq!(run.column("Re(I(X1:br_r))"), [5e-4, 5e-4]);
+    assert_eq!(run.column("Re(I(X1:p))"), [5e-4, 5e-4]);
+}
+
+#[test]
+fn ac_lists_a_terminal_current_once_under_the_meters_name() {
+    let deck = |reads: &str| {
+        format!(
+            "* a terminal current and its label\n.hdl \"module.va\"\n\
+             V1 in 0 dc 0 ac 1\nX1 in 0 vares r=1k\n.ac dec 1 1k 10k\n{reads}\n.end\n"
+        )
+    };
+    let listed = [
+        "frequency",
+        "Re(V(IN))",
+        "Im(V(IN))",
+        "Re(I(V1))",
+        "Im(I(V1))",
+        "Re(I(X1:p))",
+        "Im(I(X1:p))",
+    ];
+    let blanket = run(
+        "va_names_ac_label_blanket",
+        VARES,
+        &deck(".meas ac m1 find i(X1:p) at=1k"),
+    );
+    blanket.succeeded();
+    assert_eq!(blanket.header(), listed);
+    // A deck that reads the label as a current publishes it.
+    let read = run(
+        "va_names_ac_label_read",
+        VARES,
+        &deck(".meas ac m1 find i(X1:ip) at=1k"),
+    );
+    read.succeeded();
+    assert_eq!(
+        read.header(),
+        [&listed[..], &["Re(I(X1:ip))", "Im(I(X1:ip))"]].concat()
+    );
+    assert_eq!(read.column("Re(I(X1:ip))"), read.column("Re(I(X1:p))"));
+    let saved = run(
+        "va_names_ac_label_saved",
+        VARES,
+        &deck(".save I(X1:ip) I(X1:p)"),
+    );
+    saved.succeeded();
+    assert_eq!(
+        saved.header(),
+        [
+            "frequency",
+            "Re(I(X1:ip))",
+            "Im(I(X1:ip))",
+            "Re(I(X1:p))",
+            "Im(I(X1:p))"
+        ]
+    );
+    assert_eq!(saved.column("Re(I(X1:ip))"), [1e-3, 1e-3]);
+    assert_eq!(saved.column("Re(I(X1:ip))"), saved.column("Re(I(X1:p))"));
+}
+
+#[test]
+fn a_label_inside_i_reads_the_port_current_in_every_analysis() {
+    let deck = |module: &str, analysis: &str| {
+        let name = module
+            .split("module ")
+            .nth(1)
+            .and_then(|rest| rest.split('(').next())
+            .expect("module name");
+        format!(
+            "* a label read as a current\n.hdl \"module.va\"\n\
+             V1 in 0 sin(0.5 0.5 1meg) ac 1\nR1 in a 1k\nX1 a 0 {name} r=1k\n{analysis}\n.end\n"
+        )
+    };
+    let op = run(
+        "va_names_label_op",
+        VARES,
+        &deck(VARES, ".op\n.print op I(X1:ip) I(X1:p)"),
+    );
+    op.succeeded();
+    let scalar = |name: &str| {
+        common::delimited_data_text(&op.csv, b',')
+            .lines()
+            .find_map(|line| {
+                let (signal, value) = line.split_once(',')?;
+                (signal == name).then(|| value.parse::<f64>().expect("numeric value"))
+            })
+            .unwrap_or_else(|| panic!("no {name} in {}", op.csv))
+    };
+    // 0.5 V across 2 kOhm.
+    assert!(close(scalar("I(X1:ip)"), 2.5e-4), "{}", op.csv);
+    assert_eq!(scalar("I(X1:ip)"), scalar("I(X1:p)"));
+    for (tag, module, analysis, label, port) in [
+        (
+            "va_names_label_dc",
+            VARES,
+            ".dc V1 0 1 0.5\n.print dc I(X1:ip) I(X1:p)",
+            "I(X1:ip)",
+            "I(X1:p)",
+        ),
+        (
+            "va_names_label_ac",
+            VARES,
+            ".ac dec 1 1k 10k\n.print ac I(X1:ip) I(X1:p)",
+            "Re(I(X1:ip))",
+            "Re(I(X1:p))",
+        ),
+        (
+            "va_names_label_tran",
+            VARES,
+            ".tran 10n 2u\n.print tran I(X1:ip) I(X1:p)",
+            "I(X1:ip)",
+            "I(X1:p)",
+        ),
+        (
+            "va_names_label_pss",
+            VARES,
+            ".pss fund=1meg\n.print pss I(X1:ip) I(X1:p)",
+            "I(X1:ip)",
+            "I(X1:p)",
+        ),
+        // A module native shooting refuses takes event shooting.
+        (
+            "va_names_label_pss_event",
+            VASHUNT,
+            ".pss fund=1meg\n.print pss I(X1:ip) I(X1:p)",
+            "I(X1:ip)",
+            "I(X1:p)",
+        ),
+    ] {
+        let run = run(tag, module, &deck(module, analysis));
+        run.succeeded();
+        let label = run.column(label);
+        assert!(!label.is_empty(), "{tag}: {}", run.csv);
+        assert!(
+            label.iter().any(|current| current.abs() > 1e-4),
+            "{tag}: the module conducts: {label:?}"
+        );
+        assert_eq!(label, run.column(port), "{tag}");
     }
 }
