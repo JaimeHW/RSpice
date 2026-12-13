@@ -6055,6 +6055,10 @@ fn insert_frequency_axis_variants<'a>(
 pub struct AcSweepSeries {
     axis: Vec<Value>,
     projections: ComplexProjectionSeries,
+    /// The currents named inside an instance (`X1:p`, a Verilog-A terminal's;
+    /// `X1:ip`, its label; `X1:br`, a branch the module names), which a
+    /// measure also reads bare and as `@X1[ip]`, as a transient's.
+    instance_currents: Vec<String>,
 }
 
 impl AcSweepSeries {
@@ -6143,8 +6147,23 @@ impl AcSweepSeries {
                 .collect::<Result<Vec<_>, _>>()?;
             projections.push_with_abort('I', name, &values, abort)?;
         }
+        let instance_currents = first
+            .branch_names
+            .iter()
+            .filter(|name| {
+                !name.contains(['(', ')', '[', ']'])
+                    && name
+                        .rsplit_once(':')
+                        .is_some_and(|(device, inner)| !device.is_empty() && !inner.is_empty())
+            })
+            .cloned()
+            .collect();
 
-        Ok(Some(Self { axis, projections }))
+        Ok(Some(Self {
+            axis,
+            projections,
+            instance_currents,
+        }))
     }
 
     /// The sweep frequencies, used as the measurement abscissa.
@@ -6157,6 +6176,7 @@ impl AcSweepSeries {
         let mut signals: HashMap<String, &[Value]> = HashMap::new();
         insert_frequency_axis_variants(&mut signals, self.axis.as_slice());
         self.projections.insert_all(&mut signals);
+        self.insert_instance_current_spellings(&mut signals);
         signals
     }
 
@@ -6168,7 +6188,24 @@ impl AcSweepSeries {
     pub(crate) fn equation_signal_map(&self) -> HashMap<String, &[Value]> {
         let mut signals = self.signal_map();
         self.projections.insert_scalar_aliases(&mut signals);
+        self.insert_instance_current_spellings(&mut signals);
         signals
+    }
+
+    /// A current named inside an instance is read bare and as a device
+    /// value too, `X1:ip` and `@X1[ip]`, as its `I(X1:ip)` reads it in this
+    /// table: no other series of the sweep is spelled either way.
+    fn insert_instance_current_spellings<'a>(&self, signals: &mut HashMap<String, &'a [Value]>) {
+        for name in &self.instance_currents {
+            let Some(&series) = signals.get(&format!("I({name})")) else {
+                continue;
+            };
+            let Some((device, inner)) = name.rsplit_once(':') else {
+                continue;
+            };
+            insert_case_variants(signals, name, series);
+            insert_case_variants(signals, &format!("@{device}[{inner}]"), series);
+        }
     }
 }
 

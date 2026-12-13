@@ -206,6 +206,37 @@ impl Run {
     }
 }
 
+/// Run `deck` and read back each measure it reports, by name.
+fn measures(tag: &str, module: &str, deck: &str) -> std::collections::HashMap<String, f64> {
+    let dir = test_dir(tag);
+    std::fs::write(dir.join("module.va"), module).expect("write module");
+    let deck_path = dir.join("input.cir");
+    std::fs::write(&deck_path, deck).expect("write deck");
+    let output = Command::new(env!("CARGO_BIN_EXE_rspice"))
+        .args([
+            "run",
+            deck_path.to_str().expect("UTF-8 deck path"),
+            "-o",
+            dir.join("result.csv").to_str().expect("UTF-8 output path"),
+            "--no-store",
+        ])
+        .output()
+        .expect("run rspice");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success(),
+        "stdout: {stdout}; stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    stdout
+        .lines()
+        .filter_map(|line| {
+            let (name, value) = line.trim().split_once(" = ")?;
+            Some((name.to_owned(), value.parse().ok()?))
+        })
+        .collect()
+}
+
 fn close(actual: f64, expected: f64) -> bool {
     (actual - expected).abs() <= 1e-9 * expected.abs().max(1e-6)
 }
@@ -625,4 +656,21 @@ fn an_event_orbit_carries_what_the_deck_reads_inside_an_instance() {
     assert_eq!(run.column("@X1[g]"), variable);
     // The bare label reads the terminal's current.
     assert_eq!(run.column("X1:ip"), run.column("I(X1:p)"));
+}
+
+#[test]
+fn an_ac_measure_reads_a_terminal_label_bare_and_as_a_device_value() {
+    let measured = measures(
+        "va_names_ac_label_measures",
+        VARES,
+        "* a label read three ways\n.hdl \"module.va\"\n\
+         V1 in 0 dc 0 ac 1\nX1 in 0 vares r=1k\n.ac dec 1 1k 10k\n\
+         .meas ac by_current find i(X1:ip) at=1k\n\
+         .meas ac by_value find @X1[ip] at=1k\n\
+         .meas ac bare find X1:ip at=1k\n.end\n",
+    );
+    // 1 V across 1 kOhm.
+    assert!(close(measured["BY_CURRENT"], 1e-3), "{measured:?}");
+    assert_eq!(measured["BY_VALUE"], measured["BY_CURRENT"]);
+    assert_eq!(measured["BARE"], measured["BY_CURRENT"]);
 }
