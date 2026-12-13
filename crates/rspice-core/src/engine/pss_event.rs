@@ -1353,12 +1353,22 @@ impl Certified {
         result.iterations = solved.iterations;
         result.residual_norm = solved.residual * config.tolerance;
         result.node_names = waveform.node_names.clone();
-        result.branch_names = waveform.branch_names.clone();
         let sampled = |trace: &Vec<Value>| {
             PeriodicWaveform::from_values(order.iter().map(|&(_, index)| trace[index]).collect())
         };
         result.waveforms = waveform.voltages.iter().map(sampled).collect();
-        result.branch_waveforms = waveform.branch_currents.iter().map(sampled).collect();
+        // A current the traversal names but keeps no samples of (a terminal
+        // meter's label the deck does not read as a current) is not a branch
+        // of the orbit.
+        let (branch_names, branch_waveforms) = waveform
+            .branch_names
+            .iter()
+            .zip(&waveform.branch_currents)
+            .filter(|(_, trace)| !trace.is_empty())
+            .map(|(name, trace)| (name.clone(), sampled(trace)))
+            .unzip();
+        result.branch_names = branch_names;
+        result.branch_waveforms = branch_waveforms;
         result.set_floquet_spectrum(
             self.multipliers.clone(),
             self.evidence,
