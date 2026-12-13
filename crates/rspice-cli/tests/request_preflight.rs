@@ -220,3 +220,31 @@ fn control_analysis_checks_keep_include_locations_and_configured_value_limits() 
         "{details}"
     );
 }
+
+#[test]
+fn a_measure_no_analysis_evaluates_is_refused_before_the_solve() {
+    let dir = common::test_dir("meas_pss_preflight");
+    let path = dir.join("deck.cir");
+    std::fs::write(
+        &path,
+        "measure over a period\nV1 in 0 sin(0 1 1meg)\nR1 in a 1k\nC1 a 0 1n\n\
+         .pss fund=1meg\n.meas pss m1 max v(a)\n.end\n",
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_rspice"))
+        .args(["run"])
+        .arg(&path)
+        .args(["--no-store", "-o"])
+        .arg(dir.join("result.csv"))
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{stdout}{stderr}");
+    assert!(
+        stderr.contains("measure 'M1': unknown .MEAS analysis kind 'PSS'"),
+        "{stderr}"
+    );
+    assert!(!stdout.contains("PSS converged"), "solved first: {stdout}");
+    assert!(!dir.join("result.csv").exists(), "published a result");
+}

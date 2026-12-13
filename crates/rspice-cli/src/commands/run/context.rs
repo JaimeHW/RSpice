@@ -457,13 +457,11 @@ impl<'a> RunContext<'a> {
         analyses.retain(|analysis| !self.evaluated_meas.borrow().contains(analysis));
 
         for analysis in analyses {
-            let reason = match analysis.as_str() {
-                "OP" | "TRAN" | "DC" | "AC" | "NOISE" => format!("{analysis} analysis did not run"),
-                "TRAN_CONT" | "FFT" => "TRAN analysis did not run".to_string(),
-                "DC_CONT" => "DC analysis did not run".to_string(),
-                "AC_CONT" => "AC analysis did not run".to_string(),
-                "NOISE_CONT" => "NOISE analysis did not run".to_string(),
-                other => format!("unknown .MEAS analysis kind '{other}'"),
+            // A control script's deck skips the preflight, so a kind no
+            // analysis evaluates can still reach this point.
+            let reason = match crate::commands::preflight::measuring_analysis(&analysis) {
+                Some(run) => format!("{run} analysis did not run"),
+                None => format!("unknown .MEAS analysis kind '{analysis}'"),
             };
             let results =
                 rspice_core::analysis::unevaluated_measurements(self.netlist, &analysis, &reason);

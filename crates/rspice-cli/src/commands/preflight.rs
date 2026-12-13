@@ -113,6 +113,7 @@ pub(crate) fn netlist(
         // allowed to replace them. Validate the program without executing it.
         return Ok(());
     }
+    measurement_analyses(netlist)?;
     for (index, analysis) in netlist.analyses.iter().enumerate() {
         let result = analysis_request(netlist, analysis, limits, transient_stop);
         result.map_err(|error| {
@@ -123,6 +124,37 @@ pub(crate) fn netlist(
         })?;
     }
     Ok(())
+}
+
+/// The analysis whose run evaluates a `.MEAS` card of `kind`, or `None`
+/// for a kind no analysis evaluates a measure for.
+pub(crate) fn measuring_analysis(kind: &str) -> Option<&'static str> {
+    Some(match kind.to_ascii_uppercase().as_str() {
+        "OP" => "OP",
+        "TRAN" | "TRAN_CONT" | "FFT" => "TRAN",
+        "DC" | "DC_CONT" => "DC",
+        "AC" | "AC_CONT" => "AC",
+        "NOISE" | "NOISE_CONT" => "NOISE",
+        _ => return None,
+    })
+}
+
+/// A `.MEAS` card whose analysis kind no run evaluates is refused before
+/// anything solves, not reported as a failed measure after the run.
+fn measurement_analyses(netlist: &Netlist) -> Result<(), CliError> {
+    match netlist
+        .measurements
+        .iter()
+        .find(|measure| measuring_analysis(&measure.analysis).is_none())
+    {
+        Some(measure) => Err(rspice_core::SimulationError::Netlist(format!(
+            "measure '{}': unknown .MEAS analysis kind '{}'",
+            measure.name,
+            measure.analysis.to_ascii_uppercase()
+        ))
+        .into()),
+        None => Ok(()),
+    }
 }
 
 fn analysis_request(
