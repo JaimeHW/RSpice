@@ -54,7 +54,7 @@ use super::*;
 use crate::engine::UnsupportedCapabilityError;
 use crate::netlist::{
     Element, OutputSymbolKind, SaveSet, SaveSignal, canonical_symbol, hierarchy_pattern_matches,
-    is_current_projection_accessor, measure_output_dependencies,
+    is_current_projection_accessor, measure_output_dependencies, measure_probe_signals,
 };
 
 /// Capability token of every refusal this module makes.
@@ -333,16 +333,39 @@ impl CurrentRequests {
             accessors: HashMap::new(),
             pattern_accessors: Vec::new(),
         };
-        let probes = netlist.saves.signals.iter().chain(
-            netlist
-                .output_requests
-                .iter()
-                .flat_map(|request| request.operand_kinds().iter())
-                .filter_map(|kind| match kind {
-                    crate::netlist::OutputOperandKind::Probe(signal) => Some(signal),
-                    crate::netlist::OutputOperandKind::Expression { .. } => None,
-                }),
-        );
+        // A measure reads `@X1[ip]` and a bare `X1:ip` as a save does. Its
+        // `I()` and `V()` are read from its dependencies below.
+        let measured: Vec<SaveSignal> = netlist
+            .measurements
+            .iter()
+            .flat_map(measure_probe_signals)
+            .filter(|signal| match signal {
+                SaveSignal::DeviceParam { .. } => true,
+                SaveSignal::Raw(name) => {
+                    name.contains(':')
+                        && name.chars().all(|character| {
+                            character.is_ascii_alphanumeric()
+                                || matches!(character, '_' | '$' | '.' | ':')
+                        })
+                }
+                _ => false,
+            })
+            .collect();
+        let probes = netlist
+            .saves
+            .signals
+            .iter()
+            .chain(
+                netlist
+                    .output_requests
+                    .iter()
+                    .flat_map(|request| request.operand_kinds().iter())
+                    .filter_map(|kind| match kind {
+                        crate::netlist::OutputOperandKind::Probe(signal) => Some(signal),
+                        crate::netlist::OutputOperandKind::Expression { .. } => None,
+                    }),
+            )
+            .chain(&measured);
         for signal in probes {
             match signal {
                 SaveSignal::Current(name) => {

@@ -3548,6 +3548,22 @@ enum MeasureDependencySource<'a> {
     Expression(&'a str),
 }
 
+/// The probes a measurement reads as a whole operand (`@X1[gm]`, a bare
+/// `X1:gm`, `I(X1:ip)`), each as a `.SAVE` of it reads it. A probe inside an
+/// expression is not one.
+#[doc(hidden)]
+pub fn measure_probe_signals(statement: &MeasureStatement) -> Vec<super::SaveSignal> {
+    let mut sources = Vec::new();
+    collect_measure_sources(statement, &mut sources);
+    sources
+        .into_iter()
+        .filter_map(|source| match source {
+            MeasureDependencySource::Direct(text) => super::parse_save_probe(text),
+            MeasureDependencySource::Expression(_) => None,
+        })
+        .collect()
+}
+
 /// Collect the typed circuit dependencies needed to evaluate one measurement.
 ///
 /// This is shared by the parser's output-request sidecar and by analysis

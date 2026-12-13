@@ -674,3 +674,28 @@ fn an_ac_measure_reads_a_terminal_label_bare_and_as_a_device_value() {
     assert_eq!(measured["BY_VALUE"], measured["BY_CURRENT"]);
     assert_eq!(measured["BARE"], measured["BY_CURRENT"]);
 }
+
+#[test]
+fn a_measure_alone_reads_a_terminal_label_in_every_analysis() {
+    // No save, print or I() names the label: the measures alone ask for it.
+    for (analysis, card, at) in [
+        ("tran", ".tran 1n 10n", " at=5n"),
+        ("dc", ".dc V1 0 1 0.5", " at=1"),
+        ("op", ".op", ""),
+        ("ac", ".ac dec 1 1k 10k", " at=1k"),
+    ] {
+        let measured = measures(
+            &format!("va_names_{analysis}_label_measured_alone"),
+            VARES,
+            &format!(
+                "* a label only a measure reads\n.hdl \"module.va\"\n\
+                 V1 in 0 dc 1 ac 1\nX1 in 0 vares r=1k\n{card}\n\
+                 .meas {analysis} bare find X1:ip{at}\n\
+                 .meas {analysis} by_value find @X1[ip]{at}\n.end\n"
+            ),
+        );
+        // 1 V across 1 kOhm.
+        assert!(close(measured["BARE"], 1e-3), "{analysis}: {measured:?}");
+        assert_eq!(measured["BY_VALUE"], measured["BARE"], "{analysis}");
+    }
+}
