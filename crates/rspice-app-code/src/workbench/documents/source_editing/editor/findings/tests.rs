@@ -229,6 +229,11 @@ fn an_included_files_finding_covers_the_include_line() {
         severity: DiagnosticSeverity::Error,
         code: "VA-TEST".into(),
         message: "In a.vams, line 2: An error.".into(),
+        found: FoundIn {
+            file: "a.vams".into(),
+            line: 2,
+            message: "An error.".into(),
+        },
     }];
     let mut held = HeldFindings::default();
     held.take_current(
@@ -240,4 +245,44 @@ fn an_included_files_finding_covers_the_include_line() {
     );
     assert_eq!(covered(&held, source), ["`include \"a.vams\""]);
     assert!(held.worst_on_line(0).is_some());
+}
+
+/// Next problem on an include line names the place its finding was found,
+/// once: the file, the line there and what was found, not the include line.
+#[test]
+fn a_step_to_an_include_line_names_where_its_finding_was_found() {
+    let source = "`include \"a.vams\"\nmodule m;\nendmodule\n";
+    let included = [IncludedFinding {
+        line: 0,
+        severity: DiagnosticSeverity::Error,
+        code: "VA-TEST".into(),
+        message: "In a.vams, line 2: An error.".into(),
+        found: FoundIn {
+            file: "a.vams".into(),
+            line: 2,
+            message: "An error.".into(),
+        },
+    }];
+    let mut held = HeldFindings::default();
+    held.take_current(
+        source,
+        1,
+        7,
+        &SourceDiagnosticCollection::default().view(Some("m.va")),
+        &included,
+    );
+    let messages =
+        crate::workbench::MessageCatalog::new(crate::workbench::UiTextLocale::EnglishUnitedStates);
+    let super::super::StepOutcome::Said(said) = super::super::step_to_problem(
+        &egui::Context::default(),
+        egui::Id::new("m.va"),
+        source,
+        &held,
+        super::super::ProblemStep::Next,
+        messages,
+        false,
+    ) else {
+        panic!("the step stays in the file");
+    };
+    assert_eq!(said, "Error 1 of 1 in a.vams, line 2: An error.");
 }

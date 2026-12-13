@@ -25,6 +25,17 @@ pub(crate) struct HeldFinding {
     /// a place but no extent covers the word there, and is empty only at the
     /// end of a line.
     pub range: Range<usize>,
+    /// Where a finding held on an include line was found.
+    pub found: Option<FoundIn>,
+}
+
+/// The place in an included file a finding was found, and what was found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FoundIn {
+    pub file: Arc<str>,
+    /// One-based.
+    pub line: usize,
+    pub message: Arc<str>,
 }
 
 /// The worst finding of a file the shown file includes, marked on the line
@@ -37,6 +48,7 @@ pub struct IncludedFinding {
     pub code: Arc<str>,
     /// Says which file, which line of it, and what was found there.
     pub message: Arc<str>,
+    pub found: FoundIn,
 }
 
 /// The findings of one editor and the text they are placed in.
@@ -98,6 +110,7 @@ impl HeldFindings {
                     diagnostic.line,
                     diagnostic.column,
                 ),
+                found: None,
             })
             .collect::<Vec<_>>();
         findings.extend(included.iter().map(|finding| HeldFinding {
@@ -105,6 +118,7 @@ impl HeldFindings {
             code: Arc::clone(&finding.code),
             message: Arc::clone(&finding.message),
             range: self.line_code(finding.line),
+            found: Some(finding.found.clone()),
         }));
         findings.sort_by_key(|finding| (finding.range.start, finding.range.end));
         self.findings = findings;

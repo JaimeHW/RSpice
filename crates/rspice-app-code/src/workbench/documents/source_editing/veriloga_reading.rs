@@ -14,7 +14,7 @@ use std::sync::Arc;
 use rspice_veriloga::source_reading::{Declaration, NameUse, SourceReading, SymbolKind};
 use rspice_vocabulary::diagnostics::SourceDiagnostic;
 
-use super::IncludedFinding;
+use super::{FoundIn, IncludedFinding};
 use crate::state::ProjectSourceBundle;
 use crate::state::code_diagnostics::SourceDiagnosticCollection;
 use crate::workbench::{MessageCatalog, MessageId};
@@ -444,6 +444,11 @@ impl FileReading {
                 }
             }
             if let Some((finding, path)) = worst {
+                let found = FoundIn {
+                    file: path.into(),
+                    line: finding.line.unwrap_or(1),
+                    message: Arc::clone(&finding.message),
+                };
                 marks.push(IncludedFinding {
                     line,
                     severity: finding.severity,
@@ -452,12 +457,13 @@ impl FileReading {
                         .format(
                             MessageId::SourceIncludedFinding,
                             &[
-                                ("file", path),
-                                ("line", &finding.line.unwrap_or(1).to_string()),
-                                ("message", &finding.message),
+                                ("file", &found.file),
+                                ("line", &found.line.to_string()),
+                                ("message", &found.message),
                             ],
                         )
                         .into(),
+                    found,
                 });
             }
         }
@@ -615,19 +621,14 @@ pub(crate) fn step_to_problem_in_next_file(
         line,
         finding.column.unwrap_or(1),
     );
-    Some(messages.format(
-        MessageId::SourceDiagnosticStepInFile,
-        &[
-            (
-                "severity",
-                &super::severity_title(finding.severity, messages),
-            ),
-            ("index", &(index + 1).to_string()),
-            ("count", &located.len().to_string()),
-            ("file", &path),
-            ("line", &line.to_string()),
-            ("message", &finding.message),
-        ],
+    Some(super::editor::problem_step_in_file_announcement(
+        messages,
+        finding.severity,
+        index,
+        located.len(),
+        &path,
+        line,
+        &finding.message,
     ))
 }
 

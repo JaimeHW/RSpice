@@ -32,7 +32,7 @@ pub use editor::{
     show_code_document_interaction_versioned,
 };
 pub use editor::{
-    IncludedFinding, ProblemStep, VerilogASourceContext, problem_at_caret_announcement,
+    FoundIn, IncludedFinding, ProblemStep, VerilogASourceContext, problem_at_caret_announcement,
     problem_step_announcement, problem_step_index, queue_problem_step, release_closed_code_editors,
     reveal_source_location, severity_title, show_veriloga_document_versioned, take_problem_step,
 };

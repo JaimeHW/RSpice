@@ -25,7 +25,7 @@ use crate::workbench::text_editor::editor_font;
 mod assist;
 mod findings;
 
-pub use findings::IncludedFinding;
+pub use findings::{FoundIn, IncludedFinding};
 use findings::{HeldFinding, HeldFindings};
 
 /// The pop-ups beside an editor scale with the interface, not with its text.
@@ -351,6 +351,30 @@ pub fn problem_step_announcement(
     )
 }
 
+/// What a step says it reached in another file: "Error 1 of 3 in
+/// a.vams, line 2: …".
+pub(crate) fn problem_step_in_file_announcement(
+    messages: crate::workbench::MessageCatalog,
+    severity: SourceEditorSeverity,
+    index: usize,
+    count: usize,
+    file: &str,
+    line: usize,
+    message: &str,
+) -> String {
+    messages.format(
+        MessageId::SourceDiagnosticStepInFile,
+        &[
+            ("severity", &severity_title(severity, messages)),
+            ("index", &(index + 1).to_string()),
+            ("count", &count.to_string()),
+            ("file", file),
+            ("line", &line.to_string()),
+            ("message", message),
+        ],
+    )
+}
+
 /// What "Show problem at caret" says of a finding: its severity, code,
 /// place and message, and whether it was found before the latest edits.
 pub fn problem_at_caret_announcement(
@@ -430,14 +454,27 @@ fn step_to_problem(
     let (line, column) = places[index];
     reveal_source_location(context, editor_id, line, column.unwrap_or(1));
     let finding = located[index];
-    StepOutcome::Said(problem_step_announcement(
-        messages,
-        finding.severity,
-        index,
-        located.len(),
-        line,
-        &finding.message,
-    ))
+    // A finding of an included file, held on the line that includes it,
+    // names the place it was found, not the include line.
+    StepOutcome::Said(match &finding.found {
+        Some(found) => problem_step_in_file_announcement(
+            messages,
+            finding.severity,
+            index,
+            located.len(),
+            &found.file,
+            found.line,
+            &found.message,
+        ),
+        None => problem_step_announcement(
+            messages,
+            finding.severity,
+            index,
+            located.len(),
+            line,
+            &finding.message,
+        ),
+    })
 }
 
 fn show_code_document_impl(
