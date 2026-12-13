@@ -9,7 +9,8 @@ use rspice_ui_kit::plot::paint_marker_swatch;
 use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
 use crate::ui::widgets::table::{
-    Cell, CellEditor, Column, DataTable, Group, LineHeights, TextRun, Tone, scroll_room,
+    Align, Cell, CellEditor, Column, DataTable, Group, LineHeights, TextRun, Tone,
+    fitted_standard_width,
 };
 use crate::ui::widgets::{
     Button, PAGE_BAR_GAP, bar_actions, bar_actions_least, bar_button, compact_height,
@@ -258,6 +259,7 @@ impl DatasheetView {
         let response = DataTable::new(TABLE_ID, &columns, places.len())
             .state(&mut table)
             .groups(&groups)
+            .facts_by_columns()
             .band_words(&mut band_words)
             .standard_rows()
             .cell_selection()
@@ -383,14 +385,20 @@ fn row_select(
 }
 
 /// The table's columns: the rows' numbers, then the two values of a point
-/// and the two the model gives, all as wide.
+/// and the two the model gives. Each is as wide as its widest value and no
+/// narrower than the widest of the quantities' heads, so they stand at one
+/// width, close enough to read a row across, until a longer value lands; the
+/// width they leave stays empty after the last.
 fn columns(ui: &Ui, bench: &Bench) -> Vec<Column> {
     let units = unit_columns(bench);
     let curves = units[1..].iter().map(UnitColumn::head).collect::<Vec<_>>();
     let heads = [units[0].head(), curves.join(", ")];
-    let room = ui.available_width() - NUMBER_WIDTH - scroll_room(ui);
-    let width = (room / 4.0).floor().max(VALUE_WIDTH);
-    let number = |head: &str| Column::number(head, width).unsortable();
+    let least = heads
+        .iter()
+        .map(|head| fitted_standard_width(ui, head, []))
+        .fold(VALUE_WIDTH, f32::max)
+        .ceil();
+    let number = |head: &str| Column::name(head, least).align(Align::Right).unsortable();
     vec![
         Column::number("", NUMBER_WIDTH).unsortable(),
         number(&heads[0]),
