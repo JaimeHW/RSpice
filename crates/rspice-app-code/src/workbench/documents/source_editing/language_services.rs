@@ -584,12 +584,20 @@ impl LanguageServiceIndex {
             Target::Declaration(index) => self.read().declarations.get(index)?.place,
             Target::Macro(index) => self.read().macros.get(index)?.place,
         };
-        let text = self.reading.text(place.file)?;
+        let file = self.read().file(place.file)?;
+        // A built-in header's text is the library's, which the compile read.
+        let (text, header) = if file.built_in {
+            let (identity, text) = super::builtin_header(&file.path)?;
+            (text, Some(identity))
+        } else {
+            (self.reading.text(place.file)?, None)
+        };
         let (line, column) = place_of(text, place.start as usize);
         Some(SymbolPlace {
             logical_path: self.path(place.file).to_owned(),
             line,
             column,
+            header,
         })
     }
 
@@ -890,6 +898,10 @@ pub(crate) struct SymbolPlace {
     pub logical_path: String,
     pub line: usize,
     pub column: usize,
+    /// The canonical identity of the built-in header the definition is
+    /// written in, which is read and never edited; `None` in the bundle's
+    /// own files.
+    pub header: Option<&'static str>,
 }
 
 /// What a name under the caret refers to: a declaration or a macro, by its
@@ -1237,6 +1249,28 @@ mod tests {
             .unwrap();
         assert_eq!(changed[0].1, source.replace("GAIN", "SCALE"));
         assert_eq!(index.references_at("m.va", caret, "GAIN").len(), 4);
+    }
+
+    /// A macro a built-in header defines is found at its `` `define `` in
+    /// that header, which is named so it can be opened read-only.
+    #[test]
+    fn a_macro_a_built_in_header_defines_is_found_in_the_header() {
+        let source = "`include \"disciplines.vams\"\n`include \"constants.vams\"\nmodule m(p);\ninout p;\nelectrical p;\nanalog V(p) <+ `M_TWO_PI;\nendmodule\n";
+        let bundle = bundle("m.va", source, vec![]);
+        let index = index_of(&bundle);
+        let definition = index
+            .definition_at("m.va", char_of(source, "M_TWO_PI;"), "M_TWO_PI")
+            .expect("the header defines it");
+        let (identity, header) =
+            crate::workbench::documents::source_editing::builtin_header("constants.vams")
+                .expect("the header");
+        let line = header
+            .lines()
+            .position(|line| line.starts_with("`define M_TWO_PI"))
+            .expect("its define")
+            + 1;
+        assert_eq!(definition.header, Some(identity));
+        assert_eq!((definition.line, definition.column), (line, 9));
     }
 
     /// A name a macro's body writes is renamed in the body, where a rename

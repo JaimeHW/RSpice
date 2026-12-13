@@ -2,7 +2,8 @@
 //! sources, from the caret of the source editor on screen.
 //!
 //! Go to definition moves the caret to the definition, opening its file when
-//! it lives in another file of the bundle. Find references lists every
+//! it lives in another file of the bundle, or the built-in header, read-only,
+//! when the header defines it. Find references lists every
 //! occurrence in the bottom dock's References page, one row each with its
 //! file, line, column and text, and states the count on the status bar.
 //! Rename symbol is a command form: the name, the new name, and under it
@@ -97,14 +98,22 @@ pub fn navigate_source_bundle(
         .index
         .definition_at(&logical_path, caret, &caret_name)
         .ok_or_else(|| messages.format(MessageId::SourceNoDefinition, &[("name", &caret_name)]))?;
-    if !crate::state::project_source_paths_equal(&definition.logical_path, &logical_path) {
+    if let Some(identity) = definition.header {
+        // The header is read in place of the file in front, as the navigator
+        // opens it.
+        parts.code.veriloga.viewed_header = Some(source_editing::VerilogAHeaderView {
+            bundle_id,
+            over: logical_path,
+            identity,
+        });
+    } else if !crate::state::project_source_paths_equal(&definition.logical_path, &logical_path) {
         parts.code.veriloga.selected_file = Some(source_editing::VerilogAFileSelection {
             bundle_id,
             logical_path: definition.logical_path.clone(),
         });
     }
     // The page hands this to the editor it draws next, which is the
-    // definition's file.
+    // definition's file or header.
     parts.wb.outbox.push(
         crate::workbench::framework::requests::SourceEditorRequest::RevealLine(definition.line),
     );

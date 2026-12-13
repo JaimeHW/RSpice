@@ -781,3 +781,61 @@ fn go_to_definition_from_the_menu_moves_the_caret_to_the_definition() {
         "Go to definition jumps rather than opening the tools dialog"
     );
 }
+
+/// Go to definition on a macro a built-in header defines opens that header,
+/// read-only in place of the file, with the caret on its `` `define ``.
+#[test]
+fn go_to_definition_on_a_header_macro_opens_the_header_read_only() {
+    let (ctx, mut app, bundle_id) = veriloga_with_focused_editor();
+    let module = "`include \"constants.vams\"\n`include \"disciplines.vams\"\nmodule gain(p, n);\n  inout p, n;\n  electrical p, n;\n  analog I(p, n) <+ `M_TWO_PI * V(p, n);\nendmodule\n";
+    app.state
+        .model
+        .workspace
+        .content
+        .replace_project_source_bundle_file(bundle_id, "model.va", module.to_owned())
+        .expect("the module is replaced");
+    frame(&ctx, &mut app, DESKTOP);
+    rspice_app_workbench::workbench::text_editor::text_editor_commands::queue_caret_char_index(
+        &ctx,
+        source_editing::source_editor_id(bundle_id, "model.va"),
+        module.find("M_TWO_PI").expect("the use"),
+    );
+    frame(&ctx, &mut app, DESKTOP);
+    frame(&ctx, &mut app, DESKTOP);
+
+    app.execute_command_key(SourceCommand::GoToDefinition.key());
+    for _ in 0..3 {
+        frame(&ctx, &mut app, DESKTOP);
+    }
+
+    let (identity, header) = source_editing::viewed_veriloga_header(
+        &app.state.code.source_editing.veriloga,
+        bundle_id,
+        "model.va",
+    )
+    .expect("the header is open in place of the file");
+    assert!(identity.ends_with("constants.vams"), "{identity}");
+    let define = header.find("`define M_TWO_PI").expect("its define");
+    // A header records no caret in the bundle; its editor says its line.
+    let caret_line = ctx.data(|data| {
+        data.get_temp::<usize>(
+            source_editing::source_editor_id(bundle_id, identity).with("caret-line"),
+        )
+    });
+    assert_eq!(
+        caret_line,
+        Some(header[..define].matches('\n').count()),
+        "the caret is on the define"
+    );
+    assert!(
+        !app.state
+            .model
+            .workspace
+            .content
+            .project_sources
+            .get_bundle(bundle_id)
+            .expect("the bundle")
+            .contains_file(identity),
+        "the header is read, not added to the bundle"
+    );
+}
