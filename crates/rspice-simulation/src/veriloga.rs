@@ -871,18 +871,63 @@ pub fn compile_model_library_source_runtimes(
     // through the unified engine. Mixed reports are safe on this host path.
     let options = unified_runtime_compiler_options();
     let compiler = rspice_veriloga::VerilogACompiler::new(options.clone());
-    let memory =
-        crate::execution::run_memory::deck_limits(crate::execution::run_memory::machine_memory())
-            .max_shared_cache_bytes;
+    let memory = crate::project_veriloga::compiled_module_memory();
     let mut runtimes = Vec::new();
     let mut connections = Vec::new();
     for root in ModelLibraryRootPath::of(authority)? {
-        let prepared = root.prepare(&compiler, limits)?;
-        let module_names = prepared.module_names().collect::<Vec<_>>();
+        let bundle = root.bundle()?;
+        // The files a compile reads are the preprocessor's to say, and it
+        // says so without parsing a module: what the store files the
+        // root's modules under.
+        let closure = compiler
+            .virtual_source_closure(&bundle, limits)
+            .map_err(|error| {
+                PreparedRuntimeError::Compile(format!(
+                    "Could not prepare sealed model-library Verilog-A root '{}': {error}",
+                    root.display()
+                ))
+            })?;
+        let key = |module_name: &str| {
+            rspice_core::veriloga_store::CompiledModuleKey::new(
+                &root.logical_path,
+                closure
+                    .dependency_closure
+                    .iter()
+                    .map(|document| (document.logical_path.as_str(), document.source.as_str())),
+                &[],
+                module_name,
+                &options,
+            )
+        };
+        let mut prepared = None;
+        // The modules the root declares, which name what a root installs and
+        // check what one selects, come from what the store filed beside its
+        // modules, so a root the store holds is not parsed for them.
+        let names_key = key("");
+        let declared = match rspice_core::veriloga_store::declared_modules(names_key, memory) {
+            Some(declared) => declared.first().cloned().unwrap_or_default(),
+            None => {
+                let declared: Vec<String> = root
+                    .prepared(&mut prepared, &compiler, &bundle, limits)?
+                    .module_names()
+                    .map(str::to_owned)
+                    .collect();
+                rspice_core::veriloga_store::file_declared_modules(
+                    names_key,
+                    vec![declared.clone()],
+                    memory,
+                );
+                declared
+            }
+        };
+        let module_names = declared.iter().map(String::as_str).collect::<Vec<_>>();
         for source in root.sources(authority, Some(&module_names))? {
             match source {
                 ModelLibraryRootSource::Connections(name) => {
-                    let artifact = prepared.connection_artifact().ok_or_else(|| {
+                    let artifact = root
+                        .prepared(&mut prepared, &compiler, &bundle, limits)?
+                        .connection_artifact()
+                        .ok_or_else(|| {
                         PreparedRuntimeError::SourceIdentity(format!(
                             "Model-library Verilog-A source '{}' declares neither device modules nor connection rules",
                             root.display()
@@ -900,18 +945,9 @@ pub fn compile_model_library_source_runtimes(
                 }
                 ModelLibraryRootSource::Device { module_name, name } => {
                     use rspice_core::veriloga_store::{
-                        CompiledModuleKey, remembered_compiled_module, store_compiled_module,
-                        stored_compiled_module,
+                        remembered_compiled_module, store_compiled_module, stored_compiled_module,
                     };
-                    let key = CompiledModuleKey::new(
-                        &root.logical_path,
-                        prepared.dependency_closure().iter().map(|document| {
-                            (document.logical_path.as_str(), document.source.as_str())
-                        }),
-                        &[],
-                        &module_name,
-                        &options,
-                    );
+                    let key = key(&module_name);
                     let stored = match remembered_compiled_module(key, None) {
                         Some(stored) => stored,
                         None => {
@@ -919,8 +955,10 @@ pub fn compile_model_library_source_runtimes(
                             match stored_compiled_module(key, None, memory) {
                                 Some(stored) => stored,
                                 None => {
-                                    let compilation =
-                                        prepared.compile_runtime(&module_name).map_err(|error| {
+                                    let compilation = root
+                                        .prepared(&mut prepared, &compiler, &bundle, limits)?
+                                        .compile_runtime(&module_name)
+                                        .map_err(|error| {
                                             PreparedRuntimeError::Compile(format!(
                                                 "Could not compile module '{}' from sealed model-library Verilog-A root '{}': {error}",
                                                 module_name,
@@ -1004,7 +1042,7 @@ pub fn model_library_source_names(
     for root in ModelLibraryRootPath::of(authority)? {
         let prepared = root
             .reads_module_names()
-            .then(|| root.prepare(&compiler, limits))
+            .then(|| root.prepare(&compiler, &root.bundle()?, limits))
             .transpose()?;
         let module_names = prepared
             .as_ref()
@@ -1084,12 +1122,9 @@ impl<'a> ModelLibraryRootPath<'a> {
         self.roots.iter().any(|root| root.selected_module.is_none())
     }
 
-    fn prepare(
-        &self,
-        compiler: &rspice_veriloga::VerilogACompiler,
-        limits: rspice_veriloga::VirtualCompileLimits,
-    ) -> Result<rspice_veriloga::PreparedVirtualSource, PreparedRuntimeError> {
-        let bundle = rspice_veriloga::VirtualSourceBundle::new(
+    /// The library's sources, with this path as the root.
+    fn bundle(&self) -> Result<rspice_veriloga::VirtualSourceBundle, PreparedRuntimeError> {
+        rspice_veriloga::VirtualSourceBundle::new(
             &self.logical_path,
             self.logical_sources.iter().cloned(),
         )
@@ -1098,9 +1133,33 @@ impl<'a> ModelLibraryRootPath<'a> {
                 "Sealed model-library Verilog-A root '{}' is invalid: {error}",
                 self.display()
             ))
-        })?;
+        })
+    }
+
+    /// `bundle`, this root's ([`Self::bundle`]), prepared into `prepared`
+    /// the first time it is asked for.
+    fn prepared<'p>(
+        &self,
+        prepared: &'p mut Option<rspice_veriloga::PreparedVirtualSource>,
+        compiler: &rspice_veriloga::VerilogACompiler,
+        bundle: &rspice_veriloga::VirtualSourceBundle,
+        limits: rspice_veriloga::VirtualCompileLimits,
+    ) -> Result<&'p rspice_veriloga::PreparedVirtualSource, PreparedRuntimeError> {
+        if prepared.is_none() {
+            *prepared = Some(self.prepare(compiler, bundle, limits)?);
+        }
+        Ok(prepared.as_ref().expect("prepared above"))
+    }
+
+    /// `bundle`, this root's ([`Self::bundle`]), prepared: parsed.
+    fn prepare(
+        &self,
+        compiler: &rspice_veriloga::VerilogACompiler,
+        bundle: &rspice_veriloga::VirtualSourceBundle,
+        limits: rspice_veriloga::VirtualCompileLimits,
+    ) -> Result<rspice_veriloga::PreparedVirtualSource, PreparedRuntimeError> {
         compiler
-            .prepare_virtual_runtime_source(&bundle, limits)
+            .prepare_virtual_runtime_source(bundle, limits)
             .map_err(|error| {
                 PreparedRuntimeError::Compile(format!(
                     "Could not prepare sealed model-library Verilog-A root '{}': {error}",
