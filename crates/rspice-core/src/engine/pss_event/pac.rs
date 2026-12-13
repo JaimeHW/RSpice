@@ -883,7 +883,8 @@ impl Orbit<'_> {
             Some(observer),
             self.abort,
         )?;
-        let operators = operators.into_inner();
+        let mut operators = operators.into_inner();
+        NoiseCatalog::complete(noise, operators.iter_mut().map(|point| &mut point.noise));
         let period = self.config.period();
         let t0 = start.time;
         let end = operators.last().map_or(t0, |point| point.time);

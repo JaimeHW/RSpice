@@ -330,6 +330,7 @@ impl Orbit<'_> {
             return Ok(None);
         };
         let c0 = std::mem::take(&mut points[0].c);
+        NoiseCatalog::complete(noise, points.iter_mut().map(|point| &mut point.noise));
         let noise = points
             .iter_mut()
             .map(|point| std::mem::take(&mut point.noise))

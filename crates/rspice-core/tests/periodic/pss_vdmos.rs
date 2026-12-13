@@ -1,5 +1,6 @@
 //! Native VDMOS power devices in periodic steady state and the periodic
 //! small-signal analyses around it.
+use rspice_core::analysis::pac::{PacConfig, PacSweepType};
 use rspice_core::analysis::{PssConfig, PssResult};
 use rspice_core::engine::{Engine, SimulationConfig};
 use rspice_core::{Netlist, NoAbort};
@@ -81,6 +82,94 @@ fn event_shooting_settles_a_switched_vdmos_load_where_qspice_does() {
         assert!(
             (ours - qspice).abs() <= 5.0e-4 * QSPICE_SWITCHED_LOAD_AT[0].1,
             "at {time} s the output is {ours} V against QSPICE's {qspice} V"
+        );
+    }
+}
+
+/// A buck whose free-wheeling path is a VDMOS's body diode: the device's gate
+/// is tied to its source, so its channel is off, and its channel noise is
+/// exactly zero for part of the period and not for the rest.
+const BODY_DIODE_BUCK: &str = "body-diode buck\n\
+    Vin in 0 12\n\
+    Vc vc 0 0.45\n\
+    Vramp ramp 0 PULSE(0 1 0 9.99u 10n 0 10u)\n\
+    S1 in sw vc ramp swm\n\
+    M2 sw 0 0 0 pwr\n\
+    L1 sw x 22u\n\
+    RL x out 20m\n\
+    C1 out y 22u\n\
+    RC y 0 20m\n\
+    Rload out 0 2\n\
+    Rsn sw z 100\n\
+    Csn z 0 1n\n\
+    .model swm SW(Ron=20m Roff=1Meg Vt=0 Vh=1m)\n\
+    .model pwr VDMOS(Vto=2.5 Kp=30 Lambda=0.01 Rd=12m Rs=3m Rg=1 Cgs=1n Cgdmax=1n \
+    Cgdmin=50p A=0.5 Cjo=500p Is=1e-12 N=1.1 Rb=5m Tt=10n)\n\
+    .end\n";
+
+/// PNOISE on the body-diode buck counts the VDMOS's channel noise as zero
+/// where the channel is off, and its gain from Vc to V(out) is PAC's within
+/// 0.01 dB at 1 and 10 kHz.
+#[test]
+fn pnoise_through_a_body_diode_buck_reads_an_absent_source_as_zero_and_agrees_with_pac() {
+    let netlist = Netlist::parse(BODY_DIODE_BUCK).expect("the deck parses");
+    let engine = Engine::new(SimulationConfig::default());
+    let operating_point = engine
+        .run_pss_operating_point_with_abort(
+            &netlist,
+            PssConfig::new(100.0e3).with_tstab(100.0e-6),
+            &NoAbort,
+        )
+        .unwrap_or_else(|error| panic!("PSS solves: {error}"));
+    let offsets = [1.0e3, 10.0e3];
+    let pnoise = engine
+        .run_pnoise_from_pss_with_abort(
+            &netlist,
+            &offsets,
+            "out",
+            None,
+            Some("Vc"),
+            1,
+            &operating_point,
+            &NoAbort,
+        )
+        .unwrap_or_else(|error| panic!("PNOISE solves: {error}"));
+    assert!(
+        pnoise
+            .contributors
+            .iter()
+            .any(|(label, values)| label.eq_ignore_ascii_case("M2:ID")
+                && values.iter().all(|value| *value > 0.0)),
+        "the channel noise contributes: {:?}",
+        pnoise.contributors
+    );
+    let input_noise = pnoise.input_noise.as_ref().expect("PNOISE refers to Vc");
+    for (k, offset) in offsets.into_iter().enumerate() {
+        let pac = engine
+            .run_pac_from_pss_with_abort(
+                &netlist,
+                PacConfig::new()
+                    .with_fundamental(100.0e3)
+                    .with_sweep(offset, offset, 1)
+                    .with_sweep_type(PacSweepType::Linear)
+                    .with_sidebands(0, 0)
+                    .with_input_source("Vc")
+                    .with_output_node("out"),
+                &operating_point,
+                &NoAbort,
+            )
+            .unwrap_or_else(|error| panic!("PAC solves: {error}"));
+        let transfer = pac
+            .result
+            .conversion_matrix
+            .get(0, 0, 0)
+            .expect("PAC reads V(out) from Vc");
+        let pac_db = 20.0 * transfer.norm().log10();
+        let pnoise_db = 10.0 * (pnoise.output_noise[k] / input_noise[k]).log10();
+        eprintln!("{offset} Hz: PNOISE {pnoise_db:.4} dB, PAC {pac_db:.4} dB");
+        assert!(
+            (pnoise_db - pac_db).abs() <= 0.01,
+            "at {offset} Hz PNOISE's gain is {pnoise_db} dB and PAC's {pac_db} dB"
         );
     }
 }

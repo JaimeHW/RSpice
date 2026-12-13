@@ -150,12 +150,26 @@ pub(super) struct PointNoise {
     pub(super) density: Value,
 }
 
-/// What reads the device noise sources at every accepted point, and the
-/// labels the first point fixed.
+/// One source the catalog has met: its label, its terminals, and how many
+/// sources with that label and those terminals a point reads before it.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct CatalogSource {
+    label: String,
+    pos: usize,
+    neg: usize,
+    repeat: usize,
+}
+
+/// What reads the device noise sources at every accepted point, and every
+/// source the points have read, in the order they first read them. A device
+/// leaves out a source that is exactly zero at its bias, as a MOSFET in cutoff
+/// does its channel noise, so a point may read fewer: it reads the others as
+/// zero.
 pub(super) struct NoiseCatalog {
     dialect: SpiceDialect,
     temperature: Value,
-    labels: std::cell::RefCell<Option<Vec<String>>>,
+    sources: std::cell::RefCell<Vec<CatalogSource>>,
+    slots: std::cell::RefCell<std::collections::HashMap<CatalogSource, usize>>,
 }
 
 impl NoiseCatalog {
@@ -163,15 +177,42 @@ impl NoiseCatalog {
         Self {
             dialect,
             temperature,
-            labels: std::cell::RefCell::new(None),
+            sources: std::cell::RefCell::new(Vec::new()),
+            slots: std::cell::RefCell::new(std::collections::HashMap::new()),
         }
     }
 
     fn labels(&self) -> Vec<String> {
-        self.labels.borrow().clone().unwrap_or_default()
+        self.sources
+            .borrow()
+            .iter()
+            .map(|source| source.label.clone())
+            .collect()
     }
 
-    /// Every source of `circuit`, prepared for small signal at `solution`.
+    /// Gives each point every source the catalog has met, in its order: a
+    /// source first met after a point was read is zero there. Without a
+    /// catalog, the points read no noise and keep none.
+    pub(super) fn complete<'p>(
+        catalog: Option<&Self>,
+        points: impl Iterator<Item = &'p mut Vec<PointNoise>>,
+    ) {
+        let Some(catalog) = catalog else {
+            return;
+        };
+        let sources = catalog.sources.borrow();
+        for point in points {
+            point.extend(sources[point.len()..].iter().map(|source| PointNoise {
+                pos: source.pos,
+                neg: source.neg,
+                density: 0.0,
+            }));
+        }
+    }
+
+    /// Every source of `circuit`, prepared for small signal at `solution`,
+    /// in the catalog's order, a source the catalog has met that is not read
+    /// here as zero.
     pub(super) fn collect(
         &self,
         circuit: &CircuitData,
@@ -192,8 +233,7 @@ impl NoiseCatalog {
             ));
         }
         let unknowns = circuit.matrix_size();
-        let mut points = Vec::with_capacity(collected.elementary.len());
-        let mut labels = Vec::with_capacity(collected.elementary.len());
+        let mut read = Vec::with_capacity(collected.elementary.len());
         for (source, &absolute) in collected
             .elementary
             .iter()
@@ -234,26 +274,46 @@ impl NoiseCatalog {
                     Some(device),
                 ));
             }
-            points.push(PointNoise {
-                pos: source.node_pos,
-                neg: source.node_neg,
-                density: if white { density } else { 0.0 },
-            });
-            labels.push(Engine::noise_source_label(&source.identity));
+            read.push((
+                Engine::noise_source_label(&source.identity),
+                PointNoise {
+                    pos: source.node_pos,
+                    neg: source.node_neg,
+                    density: if white { density } else { 0.0 },
+                },
+            ));
         }
-        let mut fixed = self.labels.borrow_mut();
-        match fixed.as_ref() {
-            None => *fixed = Some(labels),
-            Some(first) if *first == labels => {}
-            Some(first) => {
-                return Err(SimulationError::Circuit(format!(
-                    "PNOISE stopped because the circuit's noise sources changed during the \
-                     period, from {} to {}, so it cannot follow each source through the \
-                     period. This is a fault in RSpice: please report it with the netlist.",
-                    first.join(", "),
-                    labels.join(", ")
-                )));
-            }
+        let mut sources = self.sources.borrow_mut();
+        let mut slots = self.slots.borrow_mut();
+        let mut repeats = std::collections::HashMap::<(&str, usize, usize), usize>::new();
+        let mut placed = Vec::with_capacity(read.len());
+        for (label, point) in &read {
+            let repeat = repeats
+                .entry((label.as_str(), point.pos, point.neg))
+                .or_default();
+            let key = CatalogSource {
+                label: label.clone(),
+                pos: point.pos,
+                neg: point.neg,
+                repeat: *repeat,
+            };
+            *repeat += 1;
+            let slot = *slots.entry(key).or_insert_with_key(|key| {
+                sources.push(key.clone());
+                sources.len() - 1
+            });
+            placed.push((slot, *point));
+        }
+        let mut points: Vec<PointNoise> = sources
+            .iter()
+            .map(|source| PointNoise {
+                pos: source.pos,
+                neg: source.neg,
+                density: 0.0,
+            })
+            .collect();
+        for (slot, point) in placed {
+            points[slot] = point;
         }
         Ok(points)
     }
