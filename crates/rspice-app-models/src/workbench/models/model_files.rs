@@ -12,11 +12,13 @@
 //! include was not handed over says which one, and Add model folder… hands
 //! over a whole folder, whose model files the engineer ticks first.
 //!
-//! Once read, the files are listed on top, each with what it holds and how
-//! the project keeps it, and the selected file's contents below, a band for
-//! each kind: its sections, models and subcircuits as lists of names, the
-//! files it reads, and every definition a run passes over with its line and
-//! why. A model file is copied into the project or linked where it is: a file
+//! Once read, the files are listed in a table, each with what it holds and
+//! how the project keeps it, and the selected file's details under it on
+//! one grid, as Preferences states its settings: a row for each kind, its
+//! sections, models and subcircuits as lists of names, the files it reads as
+//! it names them, every definition a run passes over with its line and why,
+//! and, for a file that is not added, why not. The sheet is as wide as its
+//! table. A model file is copied into the project or linked where it is: a file
 //! on its own is copied, a process library that reads other files or has
 //! sections is linked, and the engineer can say otherwise. A Verilog-A file
 //! says which design library its cells are made in and which cells, and its
@@ -33,14 +35,17 @@ use crate::state::model_library::file_reading::{
 };
 use crate::state::model_library::{ModelLibrary, ModelSourceAuthority};
 use crate::state::workspace::{DeclaredModule, ImportClosure, ImportedInclude};
-use crate::ui::panels::{elide_path_front, elide_text};
+use crate::ui::panels::elide_path_front;
 use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
-use crate::ui::widgets::table::{Cell, Column, DataTable, TableState, TextRun, Tone};
+use crate::ui::widgets::table::{
+    CELL_PAD, Cell, Column, DataTable, TABLE_EDGE_INSET, TableState, TextRun,
+    fitted_standard_width, scroll_room,
+};
 use crate::ui::widgets::{
     CheckState, DIALOG_BODY_INSET, Dialog, DialogChoice, DialogHintTone, DialogSize,
-    DialogTransactionTone, PROBLEM_MARK_ADVANCE, PROBLEM_MARK_SIDE, Problem, SegmentedWidth,
-    SettingGrid, band_header, paint_problem_mark, segmented, select, setting_value,
+    DialogTransactionTone, PROBLEM_MARK_GAP, PROBLEM_MARK_SIDE, Problem, SETTING_CONTROL_WIDTH,
+    SETTING_GRID_GAP, SegmentedWidth, band_header, paint_problem_mark, segmented, select,
 };
 use crate::workbench::app_state::Model;
 use crate::workbench::app_state::design_history::publish_model_library_candidate;
@@ -54,18 +59,38 @@ use rspice_app_services::workbench::browser::model_files::ModelFilePick;
 const FILE_LIST_HEIGHT: f32 = 10.0 * 28.0;
 /// The tallest the list of a folder's model files grows before it scrolls.
 const FOLDER_LIST_HEIGHT: f32 = 16.0 * 28.0;
-/// The tallest a Verilog-A file's list of includes grows before it scrolls.
-const INCLUDE_LIST_HEIGHT: f32 = 8.0 * 28.0;
-/// The grid's labels: its label column is as wide as the widest.
-const GRID_LABELS: [&str; 4] = ["Location", "Keep", "Library", "Creates"];
-/// The least the label column is, so a help line wraps to two lines at most.
-const GRID_LABEL_LEAST: f32 = 200.0;
-/// Air between two columns of names.
-const COLUMN_GAP: f32 = 24.0;
-/// Air between a name and the note after it.
+/// The files table's heads, and the label of the row that says how the
+/// project keeps the selected file.
+const FILE_HEAD: &str = "File";
+const HOLDS_HEAD: &str = "What it holds";
+const KEPT_HEAD: &str = "Kept as";
+/// Every label the selected file's details can have: the label column is
+/// as wide as the widest with a count after it, whichever file is selected.
+const DETAIL_LABELS: [&str; 11] = [
+    "Location",
+    "Not added",
+    KEPT_HEAD,
+    "Library",
+    "Creates",
+    "Includes",
+    "Sections",
+    "Models",
+    "Subcircuits",
+    "Reads",
+    "Skipped",
+];
+/// The widest count the label column holds after a label.
+const WIDEST_COUNT: &str = "000";
+/// A list of at least this many names says how many after its label.
+const COUNTED_FROM: usize = 7;
+/// Air between a detail's control and the rules above and below its row.
+const CONTROL_CLEAR: f32 = 4.0;
+/// Air between a label and the count after it.
 const NOTE_GAP: f32 = 6.0;
-/// How far a file a read file reads stands in from it.
-const INCLUDE_INDENT: f32 = 16.0;
+/// Air between a model's kind and its names.
+const KIND_GAP: f32 = 12.0;
+/// The surface's border, outside the body its table measures.
+const SURFACE_BORDER: f32 = 1.0;
 
 /// The extensions a model file is written under, for the picker: SPICE and
 /// Spectre model sources, and Verilog-A. The picker offers every file too.
@@ -105,7 +130,6 @@ pub struct ModelFilesState {
     /// in.
     libraries: Vec<String>,
     files: TableState,
-    includes: TableState,
 }
 
 impl ModelFilesState {
@@ -288,7 +312,6 @@ impl ModelsFeature {
             Ok(reading) => {
                 cx.state.model_files.reading = Some(reading);
                 cx.state.model_files.files = TableState::default();
-                cx.state.model_files.includes = TableState::default();
             }
             Err(error) => cx
                 .model
@@ -380,12 +403,26 @@ impl ModelsFeature {
             .as_ref()
             .map_or_else(Vec::new, |read| refusals(read, &writable));
         let addable = verdicts.iter().filter(|refused| refused.is_none()).count();
+        // As wide as its table, measured before it is drawn.
+        let measure = probe(ctx, "models.model-files.measure");
+        let width = state.read.as_ref().map_or(0.0, |read| {
+            let table = file_columns(&measure, &file_rows(state, read, &verdicts)).1;
+            let width = sheet_width(&measure, table);
+            // A list of names that wraps at that width reads in fewer lines
+            // on the widest sheet the size allows.
+            if lists_wrap(&measure, read, width) {
+                f32::INFINITY
+            } else {
+                width
+            }
+        });
         let mut dialog = Dialog::new("Add model files", "Add")
             .description(
                 "Each file is listed with what a run reads from it, and the Add button brings \
                  the files into the project.",
             )
             .size(DialogSize::Transaction)
+            .width_from_content(width)
             .flush_body()
             .overlay_scrollbar()
             .primary_enabled(addable > 0)
@@ -396,14 +433,14 @@ impl ModelsFeature {
                 "Reading model files",
                 format!("{done} of {total} files read."),
             );
-        } else if addable < verdicts.len() {
-            let held = verdicts.len() - addable;
+        } else if verdicts.len() - addable > 1 {
+            // A refused file's row says why; how many there are, only the
+            // footer can.
             dialog = dialog
-                .hint(if held == 1 {
-                    "One file cannot be added; selecting it shows why.".to_owned()
-                } else {
-                    format!("{held} files cannot be added; selecting one shows why.")
-                })
+                .hint(format!(
+                    "{} files cannot be added.",
+                    verdicts.len() - addable
+                ))
                 .hint_tone(DialogHintTone::Warn);
         }
         let model = &*cx.model;
@@ -439,9 +476,12 @@ impl ModelsFeature {
             return;
         };
         let ticked = choice.ticked.iter().filter(|on| **on).count();
+        let measure = probe(ctx, "models.model-files.folder-measure");
+        let (_, table) = folder_columns(&measure, choice, ticked);
         let pressed = Dialog::new("Add model folder", "Read")
             .description("Tick the model files to add. The files they include come with them.")
             .size(DialogSize::Transaction)
+            .width_from_content(sheet_width(&measure, table))
             .flush_body()
             .overlay_scrollbar()
             .primary_enabled(ticked > 0)
@@ -471,17 +511,9 @@ impl ModelsFeature {
 /// The model files of a folder, each with its tick and the folder it is in.
 fn folder_body(ui: &mut Ui, choice: &mut FolderChoice, ticked: usize) {
     ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-    band_header(ui, "Model files", Some(&choice.files.len().to_string()));
+    let (columns, _) = folder_columns(ui, choice, ticked);
     // A folder whose model files all sit at its top has no folder to name.
-    let nested = choice.files.iter().any(|file| file.contains('/'));
-    let mut columns = vec![
-        Column::name("File", 260.0)
-            .checks(CheckState::of(ticked, choice.files.len()))
-            .unsortable(),
-    ];
-    if nested {
-        columns.push(Column::reading("Folder", 260.0).unsortable());
-    }
+    let nested = columns.len() > 1;
     let FolderChoice {
         files,
         ticked,
@@ -493,7 +525,7 @@ fn folder_body(ui: &mut Ui, choice: &mut FolderChoice, ticked: usize) {
         .standard_rows()
         .max_height(FOLDER_LIST_HEIGHT)
         .show(ui, |index| {
-            let (folder, name) = files[index].rsplit_once('/').unwrap_or(("", &files[index]));
+            let (folder, name) = split_folder(&files[index]);
             let mut cells = vec![Cell::text(name.to_owned()).check(ticked[index])];
             if nested {
                 cells.push(Cell::runs(vec![TextRun::Muted(folder.to_owned())]));
@@ -508,6 +540,46 @@ fn folder_body(ui: &mut Ui, choice: &mut FolderChoice, ticked: usize) {
     if let Some((_, on)) = response.checked_all {
         ticked.fill(on);
     }
+}
+
+/// A file of a folder as its folder and its name.
+fn split_folder(file: &str) -> (&str, &str) {
+    file.rsplit_once('/').unwrap_or(("", file))
+}
+
+/// The folder table's columns, each as wide as its widest words, and its
+/// width: a Folder column only where a file sits in a subfolder.
+fn folder_columns(ui: &Ui, choice: &FolderChoice, ticked: usize) -> (Vec<Column>, f32) {
+    let edge = TABLE_EDGE_INSET - CELL_PAD;
+    let nested = choice.files.iter().any(|file| file.contains('/'));
+    let names = choice
+        .files
+        .iter()
+        .map(|file| Cell::text(split_folder(file).1).check(false))
+        .collect::<Vec<_>>();
+    let file = fitted_standard_width(ui, FILE_HEAD, &names) + edge;
+    // The last column takes what a dialog wider than the table leaves.
+    let head = if nested {
+        Column::name(FILE_HEAD, file)
+    } else {
+        Column::reading(FILE_HEAD, file)
+    };
+    let mut columns = vec![
+        head.checks(CheckState::of(ticked, choice.files.len()))
+            .unsortable(),
+    ];
+    let mut width = file + scroll_room(ui);
+    if nested {
+        let folders = choice
+            .files
+            .iter()
+            .map(|file| Cell::runs(vec![TextRun::Muted(split_folder(file).0.to_owned())]))
+            .collect::<Vec<_>>();
+        let folder = fitted_standard_width(ui, "Folder", &folders) + edge;
+        columns.push(Column::reading("Folder", folder).unsortable());
+        width += folder;
+    }
+    (columns, width)
 }
 
 /// The design libraries a cell can be made in, by name.
@@ -679,29 +751,99 @@ fn kept(state: &ModelFilesState, read: &[ModelFileRead], index: usize, refused: 
     }
 }
 
+/// The files' rows: each file's name, what it holds and how the project
+/// keeps it.
+fn file_rows(
+    state: &ModelFilesState,
+    read: &[ModelFileRead],
+    refusals: &[Option<String>],
+) -> Vec<Vec<Cell>> {
+    read.iter()
+        .enumerate()
+        .map(|(index, file)| {
+            vec![
+                Cell::text(file_name(&file.path)),
+                Cell::runs(holds(file)),
+                kept(state, read, index, refusals[index].is_some()),
+            ]
+        })
+        .collect()
+}
+
+/// The files table's columns, each as wide as its widest words, the outer
+/// two keeping the table's edge inset; and the table's width, which holds
+/// the room its last column keeps for the scroll bar that floats over it.
+fn file_columns(ui: &Ui, rows: &[Vec<Cell>]) -> (Vec<Column>, f32) {
+    let edge = TABLE_EDGE_INSET - CELL_PAD;
+    let fitted = |head: &str, column: usize| {
+        fitted_standard_width(ui, head, rows.iter().map(|row| &row[column]))
+    };
+    let file = fitted(FILE_HEAD, 0) + edge;
+    let holds = fitted(HOLDS_HEAD, 1);
+    let kept = fitted(KEPT_HEAD, 2) + edge;
+    (
+        vec![
+            Column::name(FILE_HEAD, file),
+            // The reading column takes what a sheet wider than its table
+            // leaves, so no width stands empty after the last column.
+            Column::reading(HOLDS_HEAD, holds),
+            Column::words(KEPT_HEAD, kept),
+        ],
+        file + holds + kept + scroll_room(ui),
+    )
+}
+
+/// How wide a sheet whose table is `table` wide stands: as wide as the
+/// table, and never narrower than a row of its details with a control in
+/// it; with its border.
+fn sheet_width(ui: &Ui, table: f32) -> f32 {
+    let least = Details::new(ui).value_left() + SETTING_CONTROL_WIDTH + DIALOG_BODY_INSET;
+    table.max(least).ceil() + 2.0 * SURFACE_BORDER
+}
+
+/// Whether any list of names in the details of the files `read` wraps on a
+/// sheet `width` wide: its names and the commas between them are wider
+/// than the value column.
+fn lists_wrap(ui: &Ui, read: &[ModelFileRead], width: f32) -> bool {
+    let room = width - 2.0 * SURFACE_BORDER - Details::new(ui).value_left() - DIALOG_BODY_INSET;
+    let comma = text_width(ui, ", ", &sans());
+    let wraps = |names: &mut dyn Iterator<Item = &str>| {
+        let (count, wide) = names.fold((0usize, 0.0), |(count, wide), name| {
+            (count + 1, wide + text_width(ui, name, &mono()))
+        });
+        wide + count.saturating_sub(1) as f32 * comma > room
+    };
+    read.iter()
+        .filter_map(|file| file.outcome.as_ref().ok())
+        .any(|read| {
+            let contents = &read.contents;
+            wraps(&mut contents.sections.iter().map(String::as_str))
+                || wraps(&mut contents.subcircuits.iter().map(String::as_str))
+                || wraps(&mut contents.models.iter().map(|(name, _)| name.as_str()))
+                || wraps(&mut contents.veriloga_modules.iter().map(String::as_str))
+        })
+}
+
+/// A `Ui` that draws nothing, to measure the sheet's words in before it is
+/// drawn.
+fn probe(ctx: &Context, id: &str) -> Ui {
+    Ui::new(
+        ctx.clone(),
+        egui::Id::new(id),
+        egui::UiBuilder::new()
+            .max_rect(ctx.content_rect())
+            .invisible(),
+    )
+}
+
 fn sheet_body(ui: &mut Ui, state: &mut ModelFilesState, writable: &[String], plan: &CellPlan<'_>) {
     let Some(read) = state.read.clone() else {
         return;
     };
     ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
     let refusals = refusals(&read, writable);
-    band_header(ui, "Files", Some(&read.len().to_string()));
-    let columns = [
-        Column::name("File", 180.0),
-        Column::reading("Holds", 300.0),
-        Column::words("Kept", 130.0),
-    ];
-    let rows = read
-        .iter()
-        .enumerate()
-        .map(|(index, file)| {
-            vec![
-                Cell::text(file_name(&file.path)),
-                Cell::runs(holds(file)),
-                kept(state, &read, index, refusals[index].is_some()),
-            ]
-        })
-        .collect::<Vec<_>>();
+    let rows = file_rows(state, &read, &refusals);
+    let (columns, _) = file_columns(ui, &rows);
     let response = DataTable::new("models.model-files.files", &columns, read.len())
         .state(&mut state.files)
         .standard_rows()
@@ -712,78 +854,93 @@ fn sheet_body(ui: &mut Ui, state: &mut ModelFilesState, writable: &[String], pla
         .or_else(|| state.files.selected_row())
         .unwrap_or(0)
         .min(read.len().saturating_sub(1));
-    if response.clicked.is_some() {
-        state.includes = TableState::default();
-    }
     let file = &read[selected];
     band_header(ui, &file_name(&file.path), None);
-    let grid = SettingGrid::new(ui, &GRID_LABELS, GRID_LABEL_LEAST);
+    let mut details = Details::new(ui);
     // A file handed over by its name alone says no place.
     if file
         .path
         .parent()
         .is_some_and(|folder| !folder.as_os_str().is_empty())
     {
-        grid.row(ui, "Location", None, |ui| location(ui, &file.path));
+        details.location(ui, &file.path);
     }
-    let read_file = match &file.outcome {
-        Ok(read) => read,
-        Err(_) => {
-            if let Some(refused) = &refusals[selected] {
-                problem_rows(ui, &[(None, None, refused.clone())]);
-            }
-            return;
-        }
+    if let Some(refused) = &refusals[selected] {
+        details.refusal(ui, refused);
+    }
+    let Ok(read_file) = &file.outcome else {
+        return;
     };
     match (&read_file.veriloga, &read_file.library) {
         (Some(closure), _) => {
-            veriloga_rows(ui, &grid, state, selected, file, closure, writable, plan);
-            veriloga_sections(ui, state, closure, refusals[selected].as_deref());
+            veriloga_rows(
+                ui,
+                &mut details,
+                state,
+                selected,
+                file,
+                closure,
+                writable,
+                plan,
+            );
         }
         (None, Some(library)) => {
-            if let Some(refused) = &refusals[selected] {
-                problem_rows(ui, &[(None, None, refused.clone())]);
-            } else if can_link(library)
-                && let Some(copy) = state.copied.get_mut(selected)
-            {
-                let mut choice = usize::from(!*copy);
-                grid.row(
-                    ui,
-                    "Keep",
-                    Some("A copy moves with the project; a link reads the file where it is."),
-                    |ui| {
-                        let width = grid.control_width(ui);
-                        ui.allocate_ui_with_layout(
-                            egui::vec2(width, Tokens::get(ui.ctx()).metrics.ctl_h),
-                            egui::Layout::left_to_right(egui::Align::Center),
-                            |ui| {
-                                ui.set_width(width);
-                                if segmented(
-                                    ui,
-                                    "models.model-files.keep",
-                                    &["Copy into project", "Link by path"],
-                                    &mut choice,
-                                    SegmentedWidth::Equal,
-                                ) {
-                                    *copy = choice == 0;
-                                }
-                            },
-                        );
-                    },
-                );
+            if refusals[selected].is_none() {
+                kept_row(ui, &mut details, state, selected, library);
             }
-            model_sections(ui, &read_file.contents);
+            content_rows(ui, &mut details, file, &read_file.contents);
         }
         (None, None) => {}
     }
 }
 
+/// How the project keeps the selected model file: the choice of a copy or
+/// a link where it can link the file, and otherwise the copy it keeps.
+fn kept_row(
+    ui: &mut Ui,
+    details: &mut Details,
+    state: &mut ModelFilesState,
+    selected: usize,
+    library: &ModelLibrary,
+) {
+    if can_link(library)
+        && let Some(copy) = state.copied.get_mut(selected)
+    {
+        let mut choice = usize::from(!*copy);
+        details.control(
+            ui,
+            KEPT_HEAD,
+            "A copy moves with the project; a link reads the file where it is.",
+            |ui| {
+                if segmented(
+                    ui,
+                    "models.model-files.keep",
+                    &["Copy into project", "Link by path"],
+                    &mut choice,
+                    SegmentedWidth::Equal,
+                ) {
+                    *copy = choice == 0;
+                }
+            },
+        );
+    } else {
+        let t = Tokens::get(ui.ctx());
+        let mut job = egui::text::LayoutJob::default();
+        job.append(
+            "A copy in the project",
+            0.0,
+            text_format(sans(), t.color.text),
+        );
+        details.words(ui, KEPT_HEAD, None, None, job);
+    }
+}
+
 /// The selected Verilog-A file's rows: the library its cells are made in,
-/// and the cells.
+/// the cells, and the files it includes.
 #[allow(clippy::too_many_arguments)]
 fn veriloga_rows(
     ui: &mut Ui,
-    grid: &SettingGrid,
+    details: &mut Details,
     state: &mut ModelFilesState,
     selected: usize,
     file: &ModelFileRead,
@@ -791,185 +948,457 @@ fn veriloga_rows(
     writable: &[String],
     plan: &CellPlan<'_>,
 ) {
-    let Some(library) = state.libraries.get_mut(selected) else {
-        return;
-    };
-    grid.row(
-        ui,
-        "Library",
-        Some("The design library its cells are made in."),
-        |ui| {
-            let width = grid.control_width(ui);
-            if let Some(index) = select(
-                ui,
-                "models.model-files.library",
-                "Library",
-                library,
-                writable,
-                width,
-            ) && let Some(chosen) = writable.get(index)
-            {
-                library.clone_from(chosen);
+    let t = Tokens::get(ui.ctx());
+    if let Some(library) = state.libraries.get_mut(selected) {
+        details.control(
+            ui,
+            "Library",
+            "The design library its cells are made in.",
+            |ui| {
+                let width = ui.available_width();
+                if let Some(index) = select(
+                    ui,
+                    "models.model-files.library",
+                    "Library",
+                    library,
+                    writable,
+                    width,
+                ) && let Some(chosen) = writable.get(index)
+                {
+                    library.clone_from(chosen);
+                }
+            },
+        );
+        if let Ok(modules) = &closure.modules {
+            let cells = plan(library, &file_name(&file.path), modules);
+            let mut job = egui::text::LayoutJob::default();
+            for (index, cell) in cells.iter().enumerate() {
+                if index > 0 {
+                    job.append(", ", 0.0, text_format(sans(), t.color.text_faint));
+                }
+                job.append(&cell.cell, 0.0, text_format(mono(), t.color.text));
+                if cell.cell != cell.module {
+                    job.append(
+                        &format!(" for module {}", cell.module),
+                        0.0,
+                        text_format(sans(), t.color.text_faint),
+                    );
+                }
+                if !cell.new {
+                    job.append(
+                        ", an existing cell",
+                        0.0,
+                        text_format(sans(), t.color.text_faint),
+                    );
+                }
             }
-        },
-    );
-    let Ok(modules) = &closure.modules else {
-        return;
-    };
-    let cells = plan(library, &file_name(&file.path), modules);
-    grid.row(ui, "Creates", None, |ui| {
-        let t = Tokens::get(ui.ctx());
+            details.words(ui, "Creates", counted(cells.len()), None, job);
+        }
+    }
+    if !closure.files.is_empty() {
         let mut job = egui::text::LayoutJob::default();
-        for (index, cell) in cells.iter().enumerate() {
+        for (index, include) in closure.files.iter().enumerate() {
             if index > 0 {
-                job.append(", ", 0.0, text_format(sans(), t.color.text_dim));
+                job.append(", ", 0.0, text_format(sans(), t.color.text_faint));
             }
-            job.append(&cell.cell, 0.0, text_format(mono(), t.color.text));
-            if cell.cell != cell.module {
-                job.append(
-                    &format!(" for module {}", cell.module),
-                    0.0,
-                    text_format(sans(), t.color.text_dim),
-                );
-            }
-            if !cell.new {
-                job.append(
-                    ", an existing cell",
-                    0.0,
-                    text_format(sans(), t.color.text_dim),
-                );
+            job.append(&include.path, 0.0, text_format(mono(), t.color.text));
+            let note = match &include.include {
+                ImportedInclude::Found => None,
+                ImportedInclude::BuiltIn => Some(" (built in)"),
+                ImportedInclude::Missing { .. } => Some(" (not found)"),
+            };
+            if let Some(note) = note {
+                job.append(note, 0.0, text_format(sans(), t.color.text_faint));
             }
         }
-        setting_value(ui, job);
-    });
+        details.words(ui, "Includes", counted(closure.files.len()), None, job);
+    }
 }
 
-/// The selected Verilog-A file's includes, each with where it comes from,
-/// and why the file is not added when it is not.
-fn veriloga_sections(
+/// What a model file holds, a row for each kind: its sections, its models
+/// by kind and its subcircuits as lists of names, the files it reads as it
+/// names them, and each definition a run passes over with where it is and
+/// why.
+fn content_rows(
     ui: &mut Ui,
-    state: &mut ModelFilesState,
-    closure: &ImportClosure,
-    refused: Option<&str>,
+    details: &mut Details,
+    file: &ModelFileRead,
+    contents: &ModelFileContents,
 ) {
-    if !closure.files.is_empty() {
-        band_header(ui, "Includes", Some(&closure.files.len().to_string()));
-        let columns = [Column::name("File", 200.0), Column::reading("From", 300.0)];
-        DataTable::new("models.model-files.includes", &columns, closure.files.len())
-            .state(&mut state.includes)
-            .standard_rows()
-            .max_height(INCLUDE_LIST_HEIGHT)
-            .show(ui, |index| {
-                let file = &closure.files[index];
-                let from = |words: String| Cell::runs(vec![TextRun::Muted(words)]);
-                match &file.include {
-                    ImportedInclude::Found => vec![
-                        Cell::text(file.path.clone()),
-                        from("Beside the file".to_owned()),
-                    ],
-                    ImportedInclude::BuiltIn => vec![
-                        Cell::text(file.path.clone()),
-                        from("Supplied by RSpice".to_owned()),
-                    ],
-                    ImportedInclude::Missing { included_by } => vec![
-                        missing_include(&file.path),
-                        from(format!("Not found; {included_by} includes it")),
-                    ],
-                }
-            });
-    }
-    if let Some(refused) = refused {
-        band_header(ui, "Not added", None);
-        problem_rows(ui, &[(None, None, refused.to_owned())]);
-    }
-}
-
-/// What a model file holds, a band for each kind: its sections, models and
-/// subcircuits as lists of names, the files it reads as a tree, and each
-/// definition a run passes over with where it is and why.
-fn model_sections(ui: &mut Ui, contents: &ModelFileContents) {
+    let t = Tokens::get(ui.ctx());
     if !contents.sections.is_empty() {
-        band_header(ui, "Sections", Some(&contents.sections.len().to_string()));
-        name_grid(
+        details.words(
             ui,
-            &contents
-                .sections
-                .iter()
-                .map(|section| (section.as_str(), None))
-                .collect::<Vec<_>>(),
+            "Sections",
+            counted(contents.sections.len()),
+            None,
+            names(&t, &contents.sections),
         );
     }
     if !contents.models.is_empty() {
-        band_header(ui, "Models", Some(&contents.models.len().to_string()));
-        name_grid(
+        details.kinds(
             ui,
-            &contents
-                .models
-                .iter()
-                .map(|(name, model_type)| (name.as_str(), Some(model_type.display_name())))
-                .collect::<Vec<_>>(),
+            "Models",
+            counted(contents.models.len()),
+            models(&t, contents),
         );
     }
     if !contents.subcircuits.is_empty() {
-        band_header(
+        details.words(
             ui,
             "Subcircuits",
-            Some(&contents.subcircuits.len().to_string()),
-        );
-        name_grid(
-            ui,
-            &contents
-                .subcircuits
-                .iter()
-                .map(|name| (name.as_str(), None))
-                .collect::<Vec<_>>(),
+            counted(contents.subcircuits.len()),
+            None,
+            names(&t, &contents.subcircuits),
         );
     }
     if !contents.includes.is_empty() {
-        band_header(ui, "Reads", Some(&contents.includes.len().to_string()));
-        include_tree(ui, &contents.includes);
+        let folder = file.path.parent();
+        let reads = contents
+            .includes
+            .iter()
+            .map(|(_, path)| as_named(folder, path))
+            .collect::<Vec<_>>();
+        details.words(ui, "Reads", counted(reads.len()), None, names(&t, &reads));
     }
     if !contents.skipped.is_empty() {
-        band_header(ui, "Skipped", Some(&contents.skipped.len().to_string()));
-        problem_rows(
-            ui,
-            &contents
-                .skipped
-                .iter()
-                .map(|skipped| {
-                    let place = skipped.line.map(|line| match &skipped.file {
-                        Some(file) => format!("{}:{line}", file_name(file)),
-                        None => format!("line {line}"),
-                    });
-                    (skipped.name.clone(), place, sentence(&skipped.reason))
-                })
-                .collect::<Vec<_>>(),
-        );
+        let mut job = egui::text::LayoutJob::default();
+        for (line, skipped) in contents.skipped.iter().enumerate() {
+            if line > 0 {
+                job.append("\n", 0.0, text_format(sans(), t.color.text_faint));
+            }
+            if let Some(name) = &skipped.name {
+                job.append(name, 0.0, text_format(mono(), t.color.text));
+                job.append("  ", 0.0, text_format(sans(), t.color.text_faint));
+            }
+            if let Some(at) = skipped.line {
+                let place = match &skipped.file {
+                    Some(file) => format!("{}:{at}", file_name(file)),
+                    None => format!("line {at}"),
+                };
+                job.append(&place, 0.0, text_format(sans(), t.color.text_faint));
+                job.append("  ", 0.0, text_format(sans(), t.color.text_faint));
+            }
+            job.append(
+                &sentence(&skipped.reason),
+                0.0,
+                text_format(sans(), t.color.text_dim),
+            );
+        }
+        details.words(ui, "Skipped", counted(contents.skipped.len()), None, job);
     }
+}
+
+/// How many names a list of `count` says it holds after its label: none
+/// for a list read at a glance.
+fn counted(count: usize) -> Option<usize> {
+    (count >= COUNTED_FROM).then_some(count)
+}
+
+/// Names as one list, each in the code face and wrapped where the value
+/// column ends.
+fn names(t: &Tokens, items: &[String]) -> egui::text::LayoutJob {
+    let mut job = egui::text::LayoutJob::default();
+    for (index, name) in items.iter().enumerate() {
+        if index > 0 {
+            job.append(", ", 0.0, text_format(sans(), t.color.text_faint));
+        }
+        job.append(name, 0.0, text_format(mono(), t.color.text));
+    }
+    job
+}
+
+/// A file's models by kind, in the order the file first defines one of
+/// each: the kind, and its models' names as a list.
+fn models(t: &Tokens, contents: &ModelFileContents) -> Vec<(&'static str, egui::text::LayoutJob)> {
+    let mut kinds: Vec<(&'static str, Vec<String>)> = Vec::new();
+    for (name, kind) in &contents.models {
+        let kind = kind.display_name();
+        match kinds.iter_mut().find(|(each, _)| *each == kind) {
+            Some((_, of_kind)) => of_kind.push(name.clone()),
+            None => kinds.push((kind, vec![name.clone()])),
+        }
+    }
+    kinds
+        .into_iter()
+        .map(|(kind, of_kind)| (kind, names(t, &of_kind)))
+        .collect()
+}
+
+/// `path` as the file in `folder` that reads it names it: from that
+/// folder, in forward slashes; whole where it is somewhere else. A file
+/// found on this computer comes back written as the system resolved it
+/// (`\\?\C:\...`), so the two are also compared as they read.
+fn as_named(folder: Option<&Path>, path: &Path) -> String {
+    let Some(folder) = folder else {
+        return display_source_path(path);
+    };
+    if let Ok(relative) = path.strip_prefix(folder) {
+        return relative.to_string_lossy().replace('\\', "/");
+    }
+    let plain = |path: &Path| display_source_path(path).replace('\\', "/");
+    let whole = plain(path);
+    let folder = plain(folder);
+    match whole
+        .strip_prefix(folder.trim_end_matches('/'))
+        .and_then(|rest| rest.strip_prefix('/'))
+    {
+        Some(relative) if !relative.is_empty() => relative.to_owned(),
+        _ => display_source_path(path),
+    }
+}
+
+/// The selected file's details, as Preferences states its settings: one
+/// label column as wide as the widest label any file's details have, so
+/// every value starts at one x whichever file is selected; each row a list
+/// row tall, or as tall as its wrapped value; and a rule between rows, from
+/// edge to edge. The band over the first row closes it above, and the
+/// footer closes the last.
+struct Details {
+    label_width: f32,
+    rows: usize,
+}
+
+impl Details {
+    fn new(ui: &Ui) -> Self {
+        let count = text_width(ui, WIDEST_COUNT, &sans());
+        let widest = DETAIL_LABELS
+            .iter()
+            .map(|label| text_width(ui, label, &sans()) + NOTE_GAP + count)
+            .fold(0.0, f32::max);
+        Self {
+            label_width: widest.ceil(),
+            rows: 0,
+        }
+    }
+
+    /// Where every value starts, from the body's left edge.
+    fn value_left(&self) -> f32 {
+        DIALOG_BODY_INSET + self.label_width + SETTING_GRID_GAP
+    }
+
+    fn value_width(&self, ui: &Ui) -> f32 {
+        (ui.available_width() - self.value_left() - DIALOG_BODY_INSET).max(1.0)
+    }
+
+    /// One row with `room` of height under its rule: the rule, which the
+    /// first row leaves to the band above it, and the label, with `count`
+    /// faint after it, centred on the row's first line. Returns the row
+    /// under its rule.
+    fn frame(
+        &mut self,
+        ui: &mut Ui,
+        label: &str,
+        count: Option<usize>,
+        room: f32,
+        spoken: &str,
+    ) -> (egui::Rect, egui::Response) {
+        let t = Tokens::get(ui.ctx());
+        let rule = if self.rows == 0 { 0.0 } else { 1.0 };
+        self.rows += 1;
+        let (rect, response) = ui.allocate_exact_size(
+            egui::vec2(ui.available_width(), rule + room),
+            egui::Sense::hover(),
+        );
+        let words = format!("{label}: {spoken}");
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, &words));
+        let painter = ui.painter();
+        if rule > 0.0 {
+            painter.hline(
+                rect.x_range(),
+                rect.top() + 0.5,
+                egui::Stroke::new(1.0, t.color.border),
+            );
+        }
+        let under = egui::Rect::from_min_max(egui::pos2(rect.left(), rect.top() + rule), rect.max);
+        let middle = under.top() + line_height(&t) * 0.5;
+        let drawn = painter.text(
+            egui::pos2(under.left() + DIALOG_BODY_INSET, middle),
+            egui::Align2::LEFT_CENTER,
+            label,
+            sans(),
+            t.color.text_dim,
+        );
+        if let Some(count) = count {
+            painter.text(
+                egui::pos2(drawn.right() + NOTE_GAP, middle),
+                egui::Align2::LEFT_CENTER,
+                count.to_string(),
+                sans(),
+                t.color.text_faint,
+            );
+        }
+        (under, response)
+    }
+
+    /// A row whose value is `job`'s words, wrapped to the value column;
+    /// behind `mark`, hung in front of the words, where it states a
+    /// problem.
+    fn words(
+        &mut self,
+        ui: &mut Ui,
+        label: &str,
+        count: Option<usize>,
+        mark: Option<Problem>,
+        mut job: egui::text::LayoutJob,
+    ) -> egui::Response {
+        let t = Tokens::get(ui.ctx());
+        let line = line_height(&t);
+        job.wrap.max_width = self.value_width(ui);
+        let galley = ui.painter().layout_job(job);
+        let first = galley.rows.first().map_or(line, |row| row.height());
+        let pad = ((line - first) * 0.5).max(0.0);
+        let room = (galley.size().y + 2.0 * pad).max(line);
+        let spoken = match mark {
+            Some(problem) => problem.announce(galley.text()),
+            None => galley.text().to_owned(),
+        };
+        let (under, response) = self.frame(ui, label, count, room, &spoken);
+        let left = under.left() + self.value_left();
+        if let Some(problem) = mark {
+            paint_problem_mark(
+                ui.painter(),
+                egui::Rect::from_center_size(
+                    egui::pos2(
+                        left - PROBLEM_MARK_GAP - PROBLEM_MARK_SIDE * 0.5,
+                        under.top() + line * 0.5,
+                    ),
+                    egui::Vec2::splat(PROBLEM_MARK_SIDE),
+                ),
+                problem,
+            );
+        }
+        ui.painter()
+            .galley(egui::pos2(left, under.top() + pad), galley, t.color.text);
+        response
+    }
+
+    /// A row whose value is a line for each kind: the kind faint in a
+    /// column of its own, and its names wrapped beside it.
+    fn kinds(
+        &mut self,
+        ui: &mut Ui,
+        label: &str,
+        count: Option<usize>,
+        kinds: Vec<(&str, egui::text::LayoutJob)>,
+    ) {
+        let t = Tokens::get(ui.ctx());
+        let line = line_height(&t);
+        let column = kinds
+            .iter()
+            .map(|(kind, _)| text_width(ui, kind, &sans()))
+            .fold(0.0, f32::max)
+            .ceil()
+            + KIND_GAP;
+        let width = (self.value_width(ui) - column).max(1.0);
+        let galleys = kinds
+            .into_iter()
+            .map(|(kind, mut job)| {
+                job.wrap.max_width = width;
+                (kind, ui.painter().layout_job(job))
+            })
+            .collect::<Vec<_>>();
+        let first_line =
+            |galley: &egui::Galley| galley.rows.first().map_or(line, |row| row.height());
+        let first = galleys
+            .first()
+            .map_or(line, |(_, galley)| first_line(galley));
+        let pad = ((line - first) * 0.5).max(0.0);
+        let body: f32 = galleys.iter().map(|(_, galley)| galley.size().y).sum();
+        let room = (body + 2.0 * pad).max(line);
+        let spoken = galleys
+            .iter()
+            .map(|(kind, galley)| format!("{kind}: {}", galley.text()))
+            .collect::<Vec<_>>()
+            .join("; ");
+        let (under, _) = self.frame(ui, label, count, room, &spoken);
+        let left = under.left() + self.value_left();
+        let mut top = under.top() + pad;
+        for (kind, galley) in galleys {
+            let height = galley.size().y;
+            ui.painter().text(
+                egui::pos2(left, top + first_line(&galley) * 0.5),
+                egui::Align2::LEFT_CENTER,
+                kind,
+                sans(),
+                t.color.text_faint,
+            );
+            ui.painter()
+                .galley(egui::pos2(left + column, top), galley, t.color.text);
+            top += height;
+        }
+    }
+
+    /// A row whose value is the control `control` draws, as wide as the
+    /// grid's controls and [`CONTROL_CLEAR`] clear of the rules above and
+    /// below it; `help` says what it chooses when the pointer rests on its
+    /// label.
+    fn control<R>(
+        &mut self,
+        ui: &mut Ui,
+        label: &str,
+        help: &str,
+        control: impl FnOnce(&mut Ui) -> R,
+    ) -> R {
+        let t = Tokens::get(ui.ctx());
+        let line = line_height(&t);
+        let (under, response) = self.frame(ui, label, None, line, help);
+        response.on_hover_text(help);
+        let height = line - 2.0 * CONTROL_CLEAR;
+        let value = egui::Rect::from_min_size(
+            egui::pos2(
+                under.left() + self.value_left(),
+                under.top() + CONTROL_CLEAR,
+            ),
+            egui::vec2(self.value_width(ui).min(SETTING_CONTROL_WIDTH), height),
+        );
+        let mut child = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(value)
+                .layout(egui::Layout::left_to_right(egui::Align::Center)),
+        );
+        child.spacing_mut().interact_size.y = height;
+        control(&mut child)
+    }
+
+    /// Where the selected file is: its folder muted and its name in the
+    /// primary text, shortened from the front when the column cannot hold
+    /// it; whole on hover.
+    fn location(&mut self, ui: &mut Ui, path: &Path) {
+        let t = Tokens::get(ui.ctx());
+        let whole = display_source_path(path);
+        let shown = elide_path_front(ui, &whole, &sans(), self.value_width(ui));
+        let name = file_name(path);
+        let folder = shown.strip_suffix(&name).unwrap_or(&shown).to_owned();
+        let mut job = egui::text::LayoutJob::default();
+        job.append(&folder, 0.0, text_format(sans(), t.color.text_dim));
+        job.append(&name, 0.0, text_format(sans(), t.color.text));
+        let response = self.words(ui, "Location", None, None, job);
+        if shown != whole {
+            response.on_hover_text(whole);
+        }
+    }
+
+    /// Why the selected file is not added, behind the warning's mark.
+    fn refusal(&mut self, ui: &mut Ui, refused: &str) {
+        let t = Tokens::get(ui.ctx());
+        let mut job = egui::text::LayoutJob::default();
+        job.append(refused, 0.0, text_format(sans(), t.color.text));
+        self.words(ui, "Not added", None, Some(Problem::Warning), job);
+    }
+}
+
+/// The height of one line of the details: a list row's, less its rule.
+fn line_height(t: &Tokens) -> f32 {
+    t.metrics.row_h - 1.0
 }
 
 fn mono() -> egui::FontId {
     theme::mono(tokens::FS_1, FontWeight::Regular)
 }
 
-/// An include that is not found: its name in the warning tone, behind the
-/// warning's mark.
-fn missing_include(path: &str) -> Cell {
-    Cell::text(path)
-        .toned(Tone::Caution)
-        .mark(|painter, square, _| {
-            let mark =
-                egui::Rect::from_center_size(square.center(), egui::Vec2::splat(PROBLEM_MARK_SIDE));
-            paint_problem_mark(painter, mark, Problem::Warning);
-        })
-}
-
 fn sans() -> egui::FontId {
     theme::sans(tokens::FS_1, FontWeight::Regular)
-}
-
-fn note_font() -> egui::FontId {
-    theme::sans(tokens::FS_0, FontWeight::Regular)
 }
 
 fn text_format(font: egui::FontId, color: egui::Color32) -> egui::TextFormat {
@@ -986,205 +1415,6 @@ fn text_width(ui: &Ui, text: &str, font: &egui::FontId) -> f32 {
         .layout_no_wrap(text.to_owned(), font.clone(), egui::Color32::WHITE)
         .size()
         .x
-}
-
-/// The file's folder muted and its name in the primary text, shortened from
-/// the front when the column cannot hold it; whole on hover.
-fn location(ui: &mut Ui, path: &Path) {
-    let t = Tokens::get(ui.ctx());
-    let whole = display_source_path(path);
-    let shown = elide_path_front(ui, &whole, &sans(), ui.available_width());
-    let name = file_name(path);
-    let folder = shown.strip_suffix(&name).unwrap_or(&shown).to_owned();
-    let mut job = egui::text::LayoutJob::default();
-    job.append(&folder, 0.0, text_format(sans(), t.color.text_dim));
-    job.append(&name, 0.0, text_format(sans(), t.color.text));
-    let response = setting_value(ui, job);
-    if shown != whole {
-        response.on_hover_text(whole);
-    }
-}
-
-/// Names in as many equal columns as the sheet holds, read down each column
-/// then across: each in mono, with a muted note after it where it has one.
-fn name_grid(ui: &mut Ui, items: &[(&str, Option<&str>)]) {
-    let t = Tokens::get(ui.ctx());
-    let row = t.metrics.grid_row_h;
-    let widest = items
-        .iter()
-        .map(|(name, note)| {
-            text_width(ui, name, &mono())
-                + note.map_or(0.0, |note| NOTE_GAP + text_width(ui, note, &note_font()))
-        })
-        .fold(0.0, f32::max);
-    let room = (ui.available_width() - 2.0 * DIALOG_BODY_INSET).max(1.0);
-    let columns = (((room + COLUMN_GAP) / (widest + COLUMN_GAP)).floor() as usize)
-        .clamp(1, items.len().max(1));
-    let share = room / columns as f32;
-    let lines = items.len().div_ceil(columns);
-    let (rect, response) = ui.allocate_exact_size(
-        egui::vec2(
-            ui.available_width(),
-            lines as f32 * row + 2.0 * tokens::SP_3,
-        ),
-        egui::Sense::hover(),
-    );
-    response.widget_info(|| {
-        egui::WidgetInfo::labeled(
-            egui::WidgetType::Label,
-            true,
-            items
-                .iter()
-                .map(|(name, _)| *name)
-                .collect::<Vec<_>>()
-                .join(", "),
-        )
-    });
-    let painter = ui.painter().with_clip_rect(rect);
-    for (index, (name, note)) in items.iter().enumerate() {
-        let (column, line) = (index / lines, index % lines);
-        let left = rect.left() + DIALOG_BODY_INSET + column as f32 * share;
-        let middle = rect.top() + tokens::SP_3 + (line as f32 + 0.5) * row;
-        let room = share - COLUMN_GAP;
-        let shown = elide_text(ui, name, &mono(), room);
-        let drawn = painter.text(
-            egui::pos2(left, middle),
-            egui::Align2::LEFT_CENTER,
-            &shown,
-            mono(),
-            t.color.text,
-        );
-        if let Some(note) = note {
-            let room = room - drawn.width() - NOTE_GAP;
-            if room > 0.0 {
-                painter.text(
-                    egui::pos2(drawn.right() + NOTE_GAP, middle),
-                    egui::Align2::LEFT_CENTER,
-                    elide_text(ui, note, &note_font(), room),
-                    note_font(),
-                    t.color.text_dim,
-                );
-            }
-        }
-    }
-}
-
-/// The files a model file reads, each under the file that names it: its
-/// name, and its folder muted after it.
-fn include_tree(ui: &mut Ui, includes: &[(usize, PathBuf)]) {
-    let t = Tokens::get(ui.ctx());
-    let row = t.metrics.grid_row_h;
-    let (rect, _) = ui.allocate_exact_size(
-        egui::vec2(
-            ui.available_width(),
-            includes.len() as f32 * row + 2.0 * tokens::SP_3,
-        ),
-        egui::Sense::hover(),
-    );
-    let painter = ui.painter().with_clip_rect(rect);
-    for (line, (depth, path)) in includes.iter().enumerate() {
-        let left =
-            rect.left() + DIALOG_BODY_INSET + depth.saturating_sub(1) as f32 * INCLUDE_INDENT;
-        let middle = rect.top() + tokens::SP_3 + (line as f32 + 0.5) * row;
-        let drawn = painter.text(
-            egui::pos2(left, middle),
-            egui::Align2::LEFT_CENTER,
-            file_name(path),
-            sans(),
-            t.color.text,
-        );
-        if let Some(folder) = path.parent() {
-            let room = rect.right() - DIALOG_BODY_INSET - drawn.right() - NOTE_GAP;
-            if room > 0.0 {
-                painter.text(
-                    egui::pos2(drawn.right() + NOTE_GAP, middle),
-                    egui::Align2::LEFT_CENTER,
-                    elide_path_front(ui, &display_source_path(folder), &note_font(), room),
-                    note_font(),
-                    t.color.text_dim,
-                );
-            }
-        }
-    }
-}
-
-/// Problems a run or the sheet has with the file, one a line: the warning
-/// mark, the definition's name, where it is muted, and the reason in the
-/// warning tone, wrapped to the sheet.
-fn problem_rows(ui: &mut Ui, problems: &[(Option<String>, Option<String>, String)]) {
-    let t = Tokens::get(ui.ctx());
-    let row = t.metrics.grid_row_h;
-    let name_width = problems
-        .iter()
-        .filter_map(|(name, ..)| name.as_deref())
-        .map(|name| text_width(ui, name, &mono()))
-        .fold(0.0, f32::max);
-    let place_width = problems
-        .iter()
-        .filter_map(|(_, place, _)| place.as_deref())
-        .map(|place| text_width(ui, place, &sans()))
-        .fold(0.0, f32::max);
-    let column = |width: f32| if width > 0.0 { width + COLUMN_GAP } else { 0.0 };
-    let mark_left = DIALOG_BODY_INSET;
-    let name_left = mark_left + PROBLEM_MARK_ADVANCE;
-    let place_left = name_left + column(name_width);
-    let reason_left = place_left + column(place_width);
-    let reason_width = (ui.available_width() - reason_left - DIALOG_BODY_INSET).max(80.0);
-    ui.add_space(tokens::SP_3);
-    for (name, place, reason) in problems {
-        let galley = ui
-            .painter()
-            .layout(reason.clone(), sans(), t.color.warn, reason_width);
-        let height = galley.size().y.max(row);
-        let (rect, response) = ui.allocate_exact_size(
-            egui::vec2(ui.available_width(), height),
-            egui::Sense::hover(),
-        );
-        response.widget_info(|| {
-            egui::WidgetInfo::labeled(
-                egui::WidgetType::Label,
-                true,
-                Problem::Warning.announce(reason),
-            )
-        });
-        let first_line = rect.top() + row * 0.5;
-        paint_problem_mark(
-            ui.painter(),
-            egui::Rect::from_center_size(
-                egui::pos2(
-                    rect.left() + mark_left + PROBLEM_MARK_SIDE * 0.5,
-                    first_line,
-                ),
-                egui::Vec2::splat(PROBLEM_MARK_SIDE),
-            ),
-            Problem::Warning,
-        );
-        if let Some(name) = name {
-            ui.painter().text(
-                egui::pos2(rect.left() + name_left, first_line),
-                egui::Align2::LEFT_CENTER,
-                name,
-                mono(),
-                t.color.text,
-            );
-        }
-        if let Some(place) = place {
-            ui.painter().text(
-                egui::pos2(rect.left() + place_left, first_line),
-                egui::Align2::LEFT_CENTER,
-                place,
-                sans(),
-                t.color.text_dim,
-            );
-        }
-        let top = first_line - galley.rows.first().map_or(row, |line| line.height()) * 0.5;
-        ui.painter().galley(
-            egui::pos2(rect.left() + reason_left, top),
-            galley,
-            t.color.warn,
-        );
-    }
-    ui.add_space(tokens::SP_3);
 }
 
 /// Add every file the sheet read into the project, each as a model library
