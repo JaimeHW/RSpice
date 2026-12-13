@@ -1944,7 +1944,7 @@ fn handle_event(
             if editable && !text.is_empty() && !text.chars().any(char::is_control) =>
         {
             grow_maximum_cells_for_insertion(session, &text);
-            if !type_paired(&mut session.model, &text, keys.now) {
+            if !type_paired(&mut session.model, &text, keys.now, keys.syntax) {
                 session.model.keystroke(Keystroke::Typing, &text, keys.now);
             }
             if keys.syntax == EditorSyntax::VerilogA {
@@ -2139,12 +2139,16 @@ const fn closing_of(opening: char) -> Option<char> {
 /// blank, a closing character or the line's end it brings its closing
 /// character with it, the caret between them (a quote only where it does
 /// not follow a word); and a closing character typed where the same one
-/// already stands steps over it.
-fn type_paired(model: &mut TextDocumentModel, text: &str, now: f64) -> bool {
+/// already stands steps over it. In Verilog-A `'` starts a based number
+/// (`'hFF`), never a quotation, so it is typed as it is.
+fn type_paired(model: &mut TextDocumentModel, text: &str, now: f64, syntax: EditorSyntax) -> bool {
     let mut characters = text.chars();
     let (Some(typed), None) = (characters.next(), characters.next()) else {
         return false;
     };
+    if typed == '\'' && syntax == EditorSyntax::VerilogA {
+        return false;
+    }
     let selections = model.selections().to_vec();
     let carets = selections
         .iter()

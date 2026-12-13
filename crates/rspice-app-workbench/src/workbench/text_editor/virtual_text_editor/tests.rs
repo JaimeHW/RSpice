@@ -806,6 +806,7 @@ fn accesskit_excerpt_geometry_tracks_the_real_horizontal_source_column() {
 struct ScriptedEditor {
     context: egui::Context,
     id: egui::Id,
+    syntax: EditorSyntax,
     source: TextSnapshot,
     time: f64,
     /// Seconds from one frame to the next.
@@ -820,12 +821,17 @@ struct ScriptedFrame {
 
 impl ScriptedEditor {
     fn new(source: &str) -> Self {
+        Self::of(source, EditorSyntax::Spice)
+    }
+
+    fn of(source: &str, syntax: EditorSyntax) -> Self {
         let context = egui::Context::default();
         crate::ui::Theme::default().apply(&context);
         context.set_os(egui::os::OperatingSystem::Windows);
         let mut editor = Self {
             context,
             id: egui::Id::new("scripted-editor"),
+            syntax,
             source: TextSnapshot::new(source),
             time: 0.0,
             frame_gap: 1.0 / 60.0,
@@ -852,7 +858,7 @@ impl ScriptedEditor {
         };
         let edited = std::collections::HashSet::new();
         let style = test_style(&edited);
-        let (id, source) = (self.id, &mut self.source);
+        let (id, syntax, source) = (self.id, self.syntax, &mut self.source);
         let mut frame = None;
         let _ = self.context.run_ui(input, |ui| {
             let output = show_virtual_text_editor(
@@ -860,7 +866,7 @@ impl ScriptedEditor {
                 id,
                 source,
                 true,
-                EditorSyntax::Spice,
+                syntax,
                 None,
                 &style,
                 |_, row, font| {
@@ -963,6 +969,31 @@ fn typing_an_opening_bracket_brings_its_closing_one() {
         editor.source == "V(a) { x'",
         "a quote after a word is one quote"
     );
+}
+
+/// In Verilog-A a `'` starts a based number and comes alone: typed before a
+/// blank it brings no second one, and typed over a selection it replaces it
+/// rather than quoting it. Other languages keep their pair.
+#[test]
+fn a_verilog_a_based_number_takes_one_quote() {
+    let mut editor = ScriptedEditor::of("", EditorSyntax::VerilogA);
+    for typed in ["b", " ", "=", " ", "'", "h", "F", "F", ";"] {
+        let _ = editor.frame(vec![egui::Event::Text(typed.to_owned())]);
+    }
+    assert!(
+        editor.source == "b = 'hFF;",
+        "{}",
+        String::from(&editor.source)
+    );
+    let mut editor = ScriptedEditor::of("hFF", EditorSyntax::VerilogA);
+    let _ = editor.key(Key::A, Modifiers::COMMAND);
+    let _ = editor.frame(vec![egui::Event::Text("'".to_owned())]);
+    assert!(editor.source == "'", "{}", String::from(&editor.source));
+    let mut editor = ScriptedEditor::new("");
+    for typed in ["b", " ", "'"] {
+        let _ = editor.frame(vec![egui::Event::Text(typed.to_owned())]);
+    }
+    assert!(editor.source == "b ''", "{}", String::from(&editor.source));
 }
 
 /// An opening bracket typed over a selection wraps it and keeps it selected.
