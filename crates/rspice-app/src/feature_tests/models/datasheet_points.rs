@@ -630,6 +630,11 @@ fn a_fit_writes_its_values_as_one_step_and_a_stopped_one_leaves_the_model() {
     );
 
     replay.click("Fit", Role::Button);
+    let running = painted(&mut replay);
+    assert!(
+        running.contains("Fit is adjusting BF") && !running.contains("Fit was stopped"),
+        "a fit under way says so in place of the last one's line: {running}"
+    );
     let said = fitted(&mut replay);
     let (after, now) = edited(&replay);
     assert_eq!(now, steps + 1, "the fit is one step: {said}");

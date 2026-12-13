@@ -631,6 +631,23 @@ impl FitView {
             parameters: parameters.clone(),
             points: edit.points.to_vec(),
         };
+        // The line says what is under way, in place of what an earlier fit
+        // came to.
+        let names = parameters
+            .iter()
+            .map(|parameter| parameter.name.as_str())
+            .collect::<Vec<_>>();
+        let names = listed(&names);
+        let count = edit
+            .points
+            .iter()
+            .map(|curve| curve.points.len())
+            .sum::<usize>();
+        let said = if count == 1 {
+            format!("Fit is adjusting {names} to the one datasheet point\u{2026}")
+        } else {
+            format!("Fit is adjusting {names} to the {count} datasheet points\u{2026}")
+        };
         self.running = Some(Running {
             job: Arc::new(Fitting::start(request, ctx)),
             text: text.to_owned(),
@@ -639,7 +656,7 @@ impl FitView {
             parameters,
             shown: None,
         });
-        None
+        Some(said)
     }
 
     /// See which of the parameters the table starts ticked the points
