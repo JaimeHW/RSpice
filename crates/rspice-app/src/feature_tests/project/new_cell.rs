@@ -155,79 +155,6 @@ fn new_cell_symbol_view_follows_the_schematic_interface_until_first_edited() {
     );
 }
 
-/// The Verilog-A switch makes the view New Verilog-A device… makes, by
-/// the same path: a starter module, its source, and the symbol its
-/// compile generates, in the one cell transaction.
-#[test]
-fn new_cell_verilog_a_switch_creates_the_module_view_and_its_generated_symbol() {
-    let mut app = RSpiceApp::test_instance();
-    app.state
-        .model
-        .library_manager
-        .add_library(Library::new("behavioral"));
-    app.state.project.new_cell_library = "behavioral".to_owned();
-    app.state.project.new_cell_name = "comparator".to_owned();
-    app.state.project.new_cell_create_schematic = false;
-    app.state.project.new_cell_create_veriloga = true;
-    app.state.project.new_cell_library_revision = app.state.model.library_manager.revision();
-    let project_revision_before = app.state.model.workspace.content.project.revision().get();
-
-    let created = create(&mut app);
-
-    assert!(created, "{:?}", app.state.project.new_cell_error);
-    assert_eq!(
-        app.state.model.workspace.content.project.revision().get(),
-        project_revision_before + 1
-    );
-    let reference = CellViewRef::new("behavioral", "comparator", "veriloga");
-    let cell = app
-        .state
-        .model
-        .library_manager
-        .get_library("behavioral")
-        .and_then(|library| library.get_cell("comparator"))
-        .expect("the created cell");
-    let veriloga = cell.get_view("veriloga").expect("the Verilog-A view");
-    assert_eq!(
-        veriloga.metadata.get("veriloga.module").map(String::as_str),
-        Some("comparator")
-    );
-    assert_eq!(
-        veriloga.metadata.get("veriloga.ports").map(String::as_str),
-        Some("[]")
-    );
-    let symbol = cell.get_view("symbol").expect("the generated symbol");
-    assert!(rspice_design::symbol::generated::is_generated_symbol(
-        symbol
-    ));
-    assert!(
-        app.state
-            .model
-            .workspace
-            .content
-            .project_sources
-            .bundle_for_owner(&rspice_app_state::state::ProjectSourceOwner::cell_view(
-                reference.clone()
-            ))
-            .is_some_and(|bundle| bundle.root().logical_path() == "comparator.va"
-                && bundle.root().content().contains("module comparator;"))
-    );
-    assert_eq!(app.state.model.workspace.content.active_view, reference);
-    assert_eq!(
-        app.state.workbench.workspace,
-        rspice_app_state::workbench::workspace::Workspace::Design
-    );
-    assert!(
-        app.state
-            .code
-            .source_editing
-            .veriloga
-            .compiles
-            .latest_receipt()
-            .is_some()
-    );
-}
-
 #[test]
 fn new_cell_rejects_accented_canonical_collision_without_mutation() {
     let mut app = RSpiceApp::test_instance();
@@ -334,10 +261,9 @@ fn new_cell_rejects_catalog_change_after_dialog_open_without_mutation() {
     );
 }
 
-/// A cell in a library of its own typed into New Cell, with a Verilog-A
-/// view: with a schematic and a testbench, which open first, or alone,
-/// when the module is what opens.
-fn creating(veriloga_only: bool) -> RSpiceApp {
+/// A cell in a library of its own typed into New Cell, with a schematic
+/// and a testbench.
+fn creating() -> RSpiceApp {
     let mut app = RSpiceApp::test_instance();
     app.state
         .model
@@ -346,88 +272,71 @@ fn creating(veriloga_only: bool) -> RSpiceApp {
     let project = &mut app.state.project;
     project.new_cell_library = "behavioral".to_owned();
     project.new_cell_name = "comparator".to_owned();
-    project.new_cell_create_schematic = !veriloga_only;
-    project.new_cell_create_testbench = !veriloga_only;
-    project.new_cell_create_veriloga = true;
+    project.new_cell_create_schematic = true;
+    project.new_cell_create_testbench = true;
     app.state.project.new_cell_library_revision = app.state.model.library_manager.revision();
     app
 }
 
 /// A created cell ends with its views, a seeded drawing for each schematic
-/// and testbench, one published revision, its line in the Console and a view
-/// in front: the schematic for a cell with one; for a module-only cell, which
-/// also gets the symbol it is placed by, the Verilog-A module, with its
-/// receipt kept.
+/// and testbench, one published revision, its line in the Console and its
+/// schematic in front.
 #[test]
 fn a_created_cell_holds_its_views_and_opens_one() {
-    for veriloga_only in [false, true] {
-        let mut app = creating(veriloga_only);
-        let revision_before = app.state.model.workspace.content.project.revision().get();
-        assert!(create(&mut app));
+    let mut app = creating();
+    let revision_before = app.state.model.workspace.content.project.revision().get();
+    assert!(create(&mut app));
 
-        let model = &app.state.model;
-        let cell = model
-            .library_manager
-            .get_library("behavioral")
-            .and_then(|library| library.get_cell("comparator"))
-            .expect("the cell is in its library");
-        let mut kinds = cell
-            .views_sorted()
-            .into_iter()
-            .map(|view| view.view_type)
-            .collect::<Vec<_>>();
-        kinds.sort_by_key(|kind| format!("{kind:?}"));
-        // A module-only cell gets the symbol it is placed by.
-        let mut expected = if veriloga_only {
-            vec![ViewType::Symbol, ViewType::VerilogA]
-        } else {
-            vec![ViewType::Schematic, ViewType::Testbench, ViewType::VerilogA]
-        };
-        expected.sort_by_key(|kind| format!("{kind:?}"));
-        assert_eq!(kinds, expected, "Verilog-A only: {veriloga_only}");
-        for view in cell.views_sorted() {
-            let drawn = matches!(view.view_type, ViewType::Schematic | ViewType::Testbench);
-            assert_eq!(
-                model
-                    .workspace
-                    .content
-                    .schematic_buffers
-                    .contains_key(&CellViewRef::new("behavioral", "comparator", &view.name).key()),
-                drawn,
-                "{}: a drawing is seeded for a schematic or testbench only",
-                view.name
-            );
-        }
+    let model = &app.state.model;
+    let cell = model
+        .library_manager
+        .get_library("behavioral")
+        .and_then(|library| library.get_cell("comparator"))
+        .expect("the cell is in its library");
+    let mut kinds = cell
+        .views_sorted()
+        .into_iter()
+        .map(|view| view.view_type)
+        .collect::<Vec<_>>();
+    kinds.sort_by_key(|kind| format!("{kind:?}"));
+    let mut expected = vec![ViewType::Schematic, ViewType::Testbench];
+    expected.sort_by_key(|kind| format!("{kind:?}"));
+    assert_eq!(kinds, expected);
+    for view in cell.views_sorted() {
+        let drawn = matches!(view.view_type, ViewType::Schematic | ViewType::Testbench);
         assert_eq!(
-            model.workspace.content.project.revision().get(),
-            revision_before + 1,
-            "one revision is published"
-        );
-        assert!(
             model
-                .log_buffer
-                .entries()
-                .any(|entry| entry.message.contains("comparator")),
-            "the Console says what was created"
+                .workspace
+                .content
+                .schematic_buffers
+                .contains_key(&CellViewRef::new("behavioral", "comparator", &view.name).key()),
+            drawn,
+            "{}: a drawing is seeded for a schematic or testbench only",
+            view.name
         );
-        let content = &model.workspace.content;
-        assert_eq!(
-            (
-                content.active_view.library.as_str(),
-                content.active_view.cell.as_str()
-            ),
-            ("behavioral", "comparator")
-        );
-        assert_eq!(
-            content.active_view_type(),
-            Some(if veriloga_only {
-                ViewType::VerilogA
-            } else {
-                ViewType::Schematic
-            })
-        );
-        assert_eq!(in_front(&app).1, veriloga_only, "the receipt is kept");
     }
+    assert_eq!(
+        model.workspace.content.project.revision().get(),
+        revision_before + 1,
+        "one revision is published"
+    );
+    assert!(
+        model
+            .log_buffer
+            .entries()
+            .any(|entry| entry.message.contains("comparator")),
+        "the Console says what was created"
+    );
+    let content = &model.workspace.content;
+    assert_eq!(
+        (
+            content.active_view.library.as_str(),
+            content.active_view.cell.as_str()
+        ),
+        ("behavioral", "comparator")
+    );
+    assert_eq!(content.active_view_type(), Some(ViewType::Schematic));
+    assert!(!in_front(&app).1, "no compile receipt is kept");
 }
 
 /// A cell made without views, as one for a Verilog module starts, is the
@@ -473,9 +382,8 @@ fn file_save_on_a_new_cells_drawing_writes_the_cell() {
     use rspice_project::registry::ProjectDocumentId;
 
     let folder = unique_temp_dir("new-cell-file-save");
-    let mut app = creating(false);
+    let mut app = creating();
     app.state.project.new_cell_create_testbench = false;
-    app.state.project.new_cell_create_veriloga = false;
     assert!(
         app.state
             .save_project_to_path(&folder.join("cells.rspiceproj")),

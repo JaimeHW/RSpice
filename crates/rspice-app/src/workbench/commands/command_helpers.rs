@@ -501,7 +501,6 @@ pub(in crate::workbench) fn answer_project_request(app: &mut RSpiceApp, request:
             mutation,
             notice,
             open,
-            veriloga,
             persist_global_veriloga,
         } => {
             let seeded = app.state.new_schematic_document();
@@ -516,17 +515,6 @@ pub(in crate::workbench) fn answer_project_request(app: &mut RSpiceApp, request:
                 .record(LogSeverity::Info, LogSource::Studio, notice);
             if let Some(view) = open {
                 app.state.open_workspace_view(view);
-            }
-            if let Some((view, receipt)) = veriloga.map(|seeded| *seeded)
-                && app.state.model.workspace.content.active_view == view
-            {
-                app.state.workbench.activate(Workspace::Design);
-                app.state
-                    .code
-                    .source_editing
-                    .veriloga
-                    .compiles
-                    .keep_receipt(receipt);
             }
             if persist_global_veriloga {
                 persist_global_veriloga_library(&mut app.state.model);
@@ -555,6 +543,13 @@ pub(in crate::workbench) fn answer_project_request(app: &mut RSpiceApp, request:
             if persist_global_veriloga {
                 persist_global_veriloga_library(&mut app.state.model);
             }
+        }
+        ProjectRequest::DefineVerilogAView { view, ports } => {
+            rspice_app_code::workbench::app::dialogs::library::new_veriloga_device::open_new_veriloga_view_form_in(
+                &mut app.state.code.new_veriloga_device,
+                view,
+                &ports,
+            );
         }
         ProjectRequest::CellOrViewDeleted {
             removed_sources,

@@ -67,6 +67,19 @@ pub struct NewVerilogADeviceFormState {
     /// The schematic the form was opened from: where the device is offered
     /// for placement once its module compiles with a port.
     pub(crate) origin: Option<crate::state::CellViewRef>,
+    /// The view the form adds to the existing cell `name`, when New view…
+    /// handed over to it; `None` while it creates a cell.
+    pub(crate) adding: Option<AddedView>,
+}
+
+/// A Verilog-A view the form adds to a cell that exists.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct AddedView {
+    /// The view's name, as New view… was given it.
+    pub(crate) view: String,
+    /// The cell's ports in their order: the module declares the ports the
+    /// rows hold in this order, so it starts as the cell's interface.
+    pub(crate) order: Vec<String>,
 }
 
 impl NewVerilogADeviceFormState {
@@ -161,6 +174,36 @@ pub fn open_new_veriloga_device_form_in(model: &Model, form: &mut NewVerilogADev
     };
 }
 
+/// New view… with Verilog-A chosen: the form adds `view` to its cell, its
+/// rows filled with the cell's `ports` by direction.
+pub fn open_new_veriloga_view_form_in(
+    form: &mut NewVerilogADeviceFormState,
+    view: CellViewRef,
+    ports: &[PortSpec],
+) {
+    let row = |wanted: &[PortDirection]| {
+        ports
+            .iter()
+            .filter(|port| wanted.contains(&port.direction))
+            .map(|port| port.name.as_str())
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    *form = NewVerilogADeviceFormState {
+        open: true,
+        inputs: row(&[PortDirection::In]),
+        outputs: row(&[PortDirection::Out]),
+        inouts: row(&[PortDirection::InOut, PortDirection::Supply]),
+        adding: Some(AddedView {
+            view: view.view,
+            order: ports.iter().map(|port| port.name.clone()).collect(),
+        }),
+        library: view.library,
+        name: view.cell,
+        ..NewVerilogADeviceFormState::default()
+    };
+}
+
 /// Whether New Verilog-A device… can make anything at all: it needs a
 /// library it can write.
 pub fn new_veriloga_device_available_in(model: &Model) -> bool {
@@ -195,10 +238,21 @@ pub fn draft_in(
             let typed = typed_ports(form, messages);
             match typed.refusals.into_iter().flatten().next() {
                 Some(refusal) => Draft::Refused(refusal),
-                None => Draft::Ready {
-                    cell,
-                    ports: typed.ports,
-                },
+                None => {
+                    let mut ports = typed.ports;
+                    // A view added to a cell declares the cell's ports in
+                    // the cell's order; a port typed anew comes after them.
+                    if let Some(adding) = &form.adding {
+                        ports.sort_by_key(|port| {
+                            adding
+                                .order
+                                .iter()
+                                .position(|name| name.eq_ignore_ascii_case(&port.name))
+                                .unwrap_or(usize::MAX)
+                        });
+                    }
+                    Draft::Ready { cell, ports }
+                }
             }
         }
     }
@@ -216,6 +270,30 @@ fn typed_cell(
     let cell = form.name.trim();
     if cell.is_empty() {
         return None;
+    }
+    if let Some(adding) = &form.adding {
+        let existing = model
+            .library_manager
+            .get_library(&form.library)
+            .and_then(|library| library.get_cell(cell));
+        let Some(existing) = existing else {
+            return Some(Err(messages.format(
+                MessageId::VerilogAViewCellGone,
+                &[("library", &form.library), ("cell", cell)],
+            )));
+        };
+        let requested =
+            crate::state::canonical_cell_view_owner_key(&form.library, cell, &adding.view);
+        if existing.views.values().any(|view| {
+            crate::state::canonical_cell_view_owner_key(&form.library, cell, &view.name)
+                == requested
+        }) {
+            return Some(Err(messages.format(
+                MessageId::VerilogAViewExists,
+                &[("cell", cell), ("view", &adding.view)],
+            )));
+        }
+        return Some(Ok(cell.to_owned()));
     }
     if !cell
         .chars()
@@ -378,6 +456,15 @@ pub fn status_in(
         }
         Draft::Refused(_) => Ok(None),
         Draft::Empty => Ok(Some(messages.text(MessageId::VerilogADeviceCellMissing))),
+        // A view added to a cell keeps the cell's symbol.
+        Draft::Ready { ports, .. } if form.adding.is_some() => Ok(Some(match ports.len() {
+            0 => messages.text(MessageId::VerilogADeviceNoPorts),
+            1 => messages.text(MessageId::VerilogAViewOnePort),
+            count => messages.format(
+                MessageId::VerilogAViewPortCount,
+                &[("count", &count.to_string())],
+            ),
+        })),
         Draft::Ready { ports, .. } => Ok(Some(match ports.len() {
             0 => messages.text(MessageId::VerilogADeviceNoPorts),
             1 => messages.text(MessageId::VerilogADeviceOnePort),
@@ -410,9 +497,19 @@ pub fn render_new_veriloga_device_form(
     let status = status_in(form, model, messages);
     let cell = cell_line(form, model, messages);
     let port_lines = port_lines(form, messages);
-    let title = messages.text(MessageId::VerilogADeviceTitle);
+    let adding = form.adding.is_some();
+    let (title, description) = if adding {
+        (
+            messages.text(MessageId::VerilogAViewTitle),
+            messages.format(MessageId::VerilogAViewDescription, &[("cell", &form.name)]),
+        )
+    } else {
+        (
+            messages.text(MessageId::VerilogADeviceTitle),
+            messages.text(MessageId::VerilogADeviceDescription),
+        )
+    };
     let primary = messages.text(MessageId::VerilogADevicePrimary);
-    let description = messages.text(MessageId::VerilogADeviceDescription);
     let library_label = messages.text(MessageId::VerilogADeviceLibrary);
     let cell_label = messages.text(MessageId::VerilogADeviceCell);
     let port_words =
@@ -430,24 +527,40 @@ pub fn render_new_veriloga_device_form(
             Err(refusal) => Err(refusal.as_str()),
         })
         .show(ctx, |rows| {
-            picked = rows.select(
-                &library_label,
-                "workbench.new-veriloga-device.library",
-                &form.library,
-                &libraries,
-            );
-            // Library declares nothing, but its slot keeps every row of the
-            // form on one pitch.
-            rows.field_line(None, FieldLine::Blank);
-            rows.text(&cell_label, name_id, &mut form.name, "");
-            rows.field_line(Some(name_id), cell.field_line());
+            // A view added to a cell names the cell it goes in; neither the
+            // library nor the cell is the reader's to choose.
+            if adding {
+                rows.value(&library_label, &form.library);
+                rows.field_line(None, FieldLine::Blank);
+                rows.value(&messages.text(MessageId::VerilogAViewCell), &form.name);
+                rows.field_line(None, cell.field_line());
+            } else {
+                picked = rows.select(
+                    &library_label,
+                    "workbench.new-veriloga-device.library",
+                    &form.library,
+                    &libraries,
+                );
+                // Library declares nothing, but its slot keeps every row of
+                // the form on one pitch.
+                rows.field_line(None, FieldLine::Blank);
+                rows.text(&cell_label, name_id, &mut form.name, "");
+                rows.field_line(Some(name_id), cell.field_line());
+            }
             for ((row, (label, hint)), line) in
                 PortRow::ALL.into_iter().zip(&port_words).zip(&port_lines)
             {
+                // A view added to a cell shows the cell's own ports, so a row
+                // it left empty is not filled with an example.
+                let hint = if adding { "" } else { hint.as_str() };
                 rows.text(label, row.id(), form.row_mut(row), hint);
                 rows.field_line(Some(row.id()), line.field_line());
             }
-            Some(name_id)
+            Some(if adding {
+                PortRow::Inputs.id()
+            } else {
+                name_id
+            })
         });
     if let Some(index) = picked
         && let Some(library) = libraries.get(index)
@@ -503,42 +616,63 @@ pub fn publish_new_veriloga_device(
         }
     };
     let library = form.library.clone();
-    let reference = CellViewRef::new(&library, &cell, VERILOGA_VIEW);
+    let adding = form.adding.clone();
+    let view = adding
+        .as_ref()
+        .map_or(VERILOGA_VIEW, |adding| adding.view.as_str());
+    let reference = CellViewRef::new(&library, &cell, view);
 
     let mut libraries = model.library_manager.clone();
-    libraries
-        .edit_library(&library)
-        .ok_or_else(|| format!("Library '{library}' not found"))?
-        .add_cell(Cell::new(&cell));
+    if adding.is_none() {
+        libraries
+            .edit_library(&library)
+            .ok_or_else(|| format!("Library '{library}' not found"))?
+            .add_cell(Cell::new(&cell));
+    }
     let mut sources = model.workspace.content.project_sources.clone();
     let receipt = seed_veriloga_view(model, &mut libraries, &mut sources, &reference, &ports)?;
-    let prepared = model.preflight_project_library_mutation(
-        crate::state::ProjectLibraryMutation::CreateCell {
+    let prepared = model.preflight_project_library_mutation(match &adding {
+        Some(adding) => crate::state::ProjectLibraryMutation::CreateView {
+            library: library.clone(),
+            cell: cell.clone(),
+            view: adding.view.clone(),
+        },
+        None => crate::state::ProjectLibraryMutation::CreateCell {
             library: library.clone(),
             cell: cell.clone(),
         },
-    )?;
+    })?;
 
     model.workspace.content.project_sources = sources;
     model.workspace.content.project_sources_dirty = true;
     model.library_manager = libraries;
     model.publish_project_library_mutation(prepared);
     let form = std::mem::take(form);
-    // The starter compile above is not the reader's: the device is offered
-    // for placement after the first compile they start leaves it a port.
-    let handoffs = &mut veriloga.placement_handoffs;
-    handoffs.retain(|handoff| handoff.view != reference);
-    handoffs.push(VerilogAPlacementHandoff {
-        view: reference.clone(),
-        schematic: form.origin,
-    });
+    // The starter compile above is not the reader's: a new device is
+    // offered for placement after the first compile they start leaves it a
+    // port. A cell that existed is placed, or not, as it was.
+    if adding.is_none() {
+        let handoffs = &mut veriloga.placement_handoffs;
+        handoffs.retain(|handoff| handoff.view != reference);
+        handoffs.push(VerilogAPlacementHandoff {
+            view: reference.clone(),
+            schematic: form.origin,
+        });
+    }
     if library == VERILOGA_LIBRARY_NAME {
         persist_global_veriloga_library(model);
     }
-    let record = format!(
-        "Created {} with a starter module and the symbol generated from its ports. Write the module and compile it.",
-        reference.display_path()
-    );
+    let record = if adding.is_some() {
+        format!(
+            "Added {} with a starter module for the cell's ports. Write the module and compile it.",
+            reference.display_path()
+        )
+    } else {
+        format!(
+            "Created {} with a starter module and the symbol generated from its ports. Write the module and compile it.",
+            reference.display_path()
+        )
+    };
     Ok(CreatedVerilogADevice {
         reference,
         receipt,

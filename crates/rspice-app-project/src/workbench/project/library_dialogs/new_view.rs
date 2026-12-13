@@ -347,6 +347,23 @@ pub fn create_new_view(cx: &mut Cx<'_, ProjectFeature>) -> bool {
         return false;
     }
 
+    // A Verilog-A view is written in the form New Verilog-A device… opens,
+    // with the cell's ports in its rows to check before the module is made.
+    if view_type == crate::state::ViewType::VerilogA {
+        return match derive_cell_interface(cx.model, &library, &cell) {
+            Ok(ports) => {
+                cx.wb.outbox.push(ProjectRequest::DefineVerilogAView {
+                    view: crate::state::CellViewRef::new(&library, &cell, &view_name),
+                    ports,
+                });
+                true
+            }
+            Err(error) => {
+                cx.state.new_view_error = Some(error);
+                false
+            }
+        };
+    }
     if view_type.is_hdl_source() {
         return create_hdl_cell_view(cx, &library, &cell, &view_name, view_type);
     }
@@ -431,17 +448,16 @@ fn add_created_view(
         mutation: ReservedLibraryRevision::new(project_mutation),
         notice: format!("Created view '{view_name}' in cell '{cell}'."),
         open: opens.then_some(reference),
-        veriloga: None,
         persist_global_veriloga: library == VERILOGA_LIBRARY_NAME,
     });
     Ok(())
 }
 
-/// Create a Verilog, Verilog-A or Verilog-AMS view: a project source seeded
-/// with a starter module for the cell's interface, compiled before anything
-/// is kept, so the view opens with the symbol its module's ports draw. All
-/// three take this one path; only the root file's extension and the
-/// starter's dialect differ.
+/// Create a Verilog or Verilog-AMS view: a project source seeded with a
+/// starter module for the cell's interface, compiled before anything is
+/// kept, so the view opens with the symbol its module's ports draw. Both take
+/// this one path; only the root file's extension and the starter's dialect
+/// differ.
 fn create_hdl_cell_view(
     cx: &mut Cx<'_, ProjectFeature>,
     library: &str,

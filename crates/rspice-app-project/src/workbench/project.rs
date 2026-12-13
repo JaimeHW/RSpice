@@ -445,7 +445,6 @@ fn open_new_cell_dialog(project: &mut ProjectState, model: &Model) {
     project.new_cell_create_schematic = true;
     project.new_cell_create_symbol = false;
     project.new_cell_create_testbench = false;
-    project.new_cell_create_veriloga = false;
     project.new_cell_error = None;
     project.new_cell_library_revision = library_revision;
     project.new_cell_dialog = true;

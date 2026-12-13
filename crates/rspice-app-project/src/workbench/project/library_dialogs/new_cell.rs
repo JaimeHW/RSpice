@@ -108,7 +108,6 @@ impl ProjectFeature {
                         ("Schematic", &mut dialogs.new_cell_create_schematic),
                         ("Symbol", &mut dialogs.new_cell_create_symbol),
                         ("Testbench", &mut dialogs.new_cell_create_testbench),
-                        ("Verilog-A", &mut dialogs.new_cell_create_veriloga),
                     ],
                 );
                 Some(name)
@@ -137,7 +136,6 @@ impl ProjectFeature {
             cx.state.new_cell_create_schematic = true;
             cx.state.new_cell_create_symbol = false;
             cx.state.new_cell_create_testbench = false;
-            cx.state.new_cell_create_veriloga = false;
         }
     }
 }
@@ -209,34 +207,13 @@ pub fn create_new_cell(cx: &mut Cx<'_, ProjectFeature>) -> bool {
         cell.add_view(View::new("testbench", ViewType::Testbench));
     }
 
-    // Every view is made on copies, the Verilog-A view's source and
-    // compiled interface included, so a refusal anywhere creates nothing.
+    // Every view is made on a copy, so a refusal anywhere creates nothing.
     let mut candidate_libraries = cx.model.library_manager.clone();
     let Some(mut candidate_library) = candidate_libraries.edit_library(&library) else {
         cx.state.new_cell_error = Some(format!("Library '{}' not found", library));
         return false;
     };
     candidate_library.add_cell(cell);
-    let veriloga =
-        crate::state::CellViewRef::new(&library, &name, crate::state::workspace::VERILOGA_VIEW);
-    let seeded_veriloga = if cx.state.new_cell_create_veriloga {
-        let mut candidate_sources = cx.model.workspace.content.project_sources.clone();
-        match crate::workbench::app_state::model::seed_veriloga_view(
-            cx.model,
-            &mut candidate_libraries,
-            &mut candidate_sources,
-            &veriloga,
-            &[],
-        ) {
-            Ok(receipt) => Some((candidate_sources, receipt)),
-            Err(error) => {
-                cx.state.new_cell_error = Some(error);
-                return false;
-            }
-        }
-    } else {
-        None
-    };
 
     let project_mutation = match cx.model.preflight_project_library_mutation(
         crate::state::ProjectLibraryMutation::CreateCell {
@@ -254,11 +231,6 @@ pub fn create_new_cell(cx: &mut Cx<'_, ProjectFeature>) -> bool {
     // The new cell is the one the next New view adds to, whether or not
     // any view of it opens.
     cx.model.library_manager.select_cell(&library, &name);
-    let receipt = seeded_veriloga.map(|(sources, receipt)| {
-        cx.model.workspace.content.project_sources = sources;
-        cx.model.workspace.content.project_sources_dirty = true;
-        receipt
-    });
     let schematics = [
         cx.state.new_cell_create_schematic.then_some("schematic"),
         cx.state.new_cell_create_testbench.then_some("testbench"),
@@ -267,12 +239,9 @@ pub fn create_new_cell(cx: &mut Cx<'_, ProjectFeature>) -> bool {
     .flatten()
     .map(|view| crate::state::CellViewRef::new(&library, &name, view))
     .collect();
-    // A schematic defines the cell's ports, so it opens first; a Verilog-A
-    // view without one is the module to write next.
+    // A schematic defines the cell's ports, so it opens first.
     let view_to_open = if cx.state.new_cell_create_schematic {
         Some("schematic")
-    } else if receipt.is_some() {
-        Some(veriloga.view.as_str())
     } else if cx.state.new_cell_create_symbol {
         Some("symbol")
     } else if cx.state.new_cell_create_testbench {
@@ -286,7 +255,6 @@ pub fn create_new_cell(cx: &mut Cx<'_, ProjectFeature>) -> bool {
         mutation: ReservedLibraryRevision::new(project_mutation),
         notice: format!("Created cell '{name}' in library '{library}'."),
         open,
-        veriloga: receipt.map(|receipt| Box::new((veriloga, receipt))),
         persist_global_veriloga: library == VERILOGA_LIBRARY_NAME,
     });
     cx.state.new_cell_error = None;

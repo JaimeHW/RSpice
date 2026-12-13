@@ -257,15 +257,15 @@ impl Engineer {
         self.press("Cell name", Role::TextInput);
         self.type_text(cell);
         self.press("Schematic", Role::CheckBox);
+        self.press("Create", Role::Button);
+        self.press("File", Role::MenuItem);
+        self.press("New cell view\u{2026}", Role::MenuItem);
+        self.press("Type", Role::ComboBox);
+        self.press(view_type, Role::ListBoxOption);
+        self.press("Create", Role::Button);
         if view_type == "Verilog-A" {
-            self.press("Verilog-A", Role::CheckBox);
-            self.press("Create", Role::Button);
-        } else {
-            self.press("Create", Role::Button);
-            self.press("File", Role::MenuItem);
-            self.press("New cell view\u{2026}", Role::MenuItem);
-            self.press("Type", Role::ComboBox);
-            self.press(view_type, Role::ListBoxOption);
+            // New view hands a Verilog-A view to New Verilog-A view, which
+            // starts the module with the cell's ports.
             self.press("Create", Role::Button);
         }
         self.press("Verilog-A/AMS source editor", Role::MultilineTextInput);
