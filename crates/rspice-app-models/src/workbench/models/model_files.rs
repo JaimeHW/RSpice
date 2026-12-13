@@ -77,7 +77,7 @@ const LIST_PAD: f32 = tokens::SP_2;
 /// the wider, whichever of them shows.
 const KEEP_LABEL: &str = "Keep files";
 const LIBRARY_LABEL: &str = "Library";
-/// The label of the tick for every file of a folder at once.
+/// The label of the row that ticks every file of a folder at once.
 const ALL_FILES: &str = "All files";
 
 /// The extensions a model file is written under, for the picker: SPICE and
@@ -453,7 +453,8 @@ fn add_label(addable: usize, listed: usize) -> String {
 }
 
 /// The model files of a folder, each by its path in the folder behind its
-/// tick. A press anywhere on a row ticks it or clears it.
+/// tick, under a row that ticks them all. A press anywhere on a row ticks it
+/// or clears it.
 fn folder_body(ui: &mut Ui, choice: &mut FolderChoice) {
     ui.spacing_mut().item_spacing = Vec2::ZERO;
     let rows = choice
@@ -461,7 +462,7 @@ fn folder_body(ui: &mut Ui, choice: &mut FolderChoice) {
         .iter()
         .zip(&choice.ticked)
         .map(|(file, on)| FileRow {
-            tick: Some(*on),
+            tick: Some(CheckState::from(*on)),
             lead: Lead::Icon(icon_of(Path::new(file))),
             name: file.clone(),
             phrase: String::new(),
@@ -469,61 +470,33 @@ fn folder_body(ui: &mut Ui, choice: &mut FolderChoice) {
             hover: None,
         })
         .collect::<Vec<_>>();
-    if let Some(pressed) = file_list(ui, "models.model-files.folder", FOLDER_ROWS, &rows)
-        && let Some(tick) = choice.ticked.get_mut(pressed)
-    {
-        *tick = !*tick;
-    }
-    // A kit's folder can hold dozens of model files.
+    // A kit's folder can hold dozens of model files: the first row ticks
+    // them all at once, ticked when every file is and mixed when some are.
     let ticked = choice.ticked.iter().filter(|on| **on).count();
     let all = CheckState::of(ticked, choice.ticked.len());
-    if all_files(ui, all).clicked() {
-        choice.ticked.fill(all.pressed());
-    }
-}
-
-/// The tick for every file of a folder at once, under the list at its left:
-/// ticked when every file is, mixed when some are.
-fn all_files(ui: &mut Ui, all: CheckState) -> egui::Response {
-    let t = Tokens::get(ui.ctx());
-    let (rect, response) = ui.allocate_exact_size(
-        vec2(ui.available_width().max(1.0), list_row_height(&t, false)),
-        Sense::click(),
-    );
-    response.widget_info(|| {
-        WidgetInfo::selected(
-            WidgetType::Checkbox,
-            ui.is_enabled(),
-            all == CheckState::On,
-            ALL_FILES,
-        )
-    });
-    if ui.is_rect_visible(rect) {
-        let painter = ui.painter();
-        if response.hovered() {
-            painter.rect_filled(rect, 0.0, t.color.bg_hover);
+    let head = FileRow {
+        tick: Some(all),
+        lead: Lead::Blank,
+        name: ALL_FILES.to_owned(),
+        phrase: String::new(),
+        reason: None,
+        hover: None,
+    };
+    match file_list(
+        ui,
+        "models.model-files.folder",
+        FOLDER_ROWS,
+        Some(&head),
+        &rows,
+    ) {
+        Some(Pressed::Head) => choice.ticked.fill(all.pressed()),
+        Some(Pressed::Row(index)) => {
+            if let Some(tick) = choice.ticked.get_mut(index) {
+                *tick = !*tick;
+            }
         }
-        let left = rect.left() + DIALOG_BODY_INSET;
-        paint_check_box(
-            painter,
-            Rect::from_center_size(
-                pos2(left + LEAD_SIDE * 0.5, rect.center().y),
-                Vec2::splat(CHECK_BOX_SIDE),
-            ),
-            all,
-            ui.is_enabled(),
-            response.hovered(),
-        );
-        painter.text(
-            pos2(left + LEAD_SIDE + LEAD_GAP, rect.center().y),
-            egui::Align2::LEFT_CENTER,
-            ALL_FILES,
-            name_font(),
-            t.color.text,
-        );
+        None => {}
     }
-    theme::paint_focus_ring(ui, &response, rect);
-    response
 }
 
 /// The design libraries a cell can be made in, by name.
@@ -792,14 +765,17 @@ enum Lead {
     /// The warning's mark, in place of the icon of a file that cannot be
     /// added.
     Refused,
+    /// Nothing: the icon column stands empty, as on the row that ticks
+    /// every file at once.
+    Blank,
 }
 
 /// One row of a list of files.
 #[derive(Debug)]
 struct FileRow {
-    /// A tick before the icon, ticked while true, where the files are
-    /// chosen.
-    tick: Option<bool>,
+    /// A tick before the icon, where the files are chosen: mixed on the row
+    /// that ticks them all when some are.
+    tick: Option<CheckState>,
     lead: Lead,
     name: String,
     /// What the file holds, at the row's right end: "Not added" in the
@@ -874,7 +850,7 @@ fn sheet_body(
     };
     let keep = added().any(|read| read.library.as_ref().is_some_and(can_link));
     let veriloga = added().any(|read| read.veriloga.is_some());
-    file_list(ui, "models.model-files.files", FILE_ROWS, &rows);
+    file_list(ui, "models.model-files.files", FILE_ROWS, None, &rows);
     if !keep && !veriloga {
         return;
     }
@@ -923,10 +899,26 @@ fn sheet_body(
     }
 }
 
+/// What a press on a list of files chose.
+enum Pressed {
+    /// The row above the files.
+    Head,
+    /// The row of the file at this index.
+    Row(usize),
+}
+
 /// `rows` one under another: as tall as they are, up to `most` one-line
 /// rows, then scrolling, with the room the scroll bar floats in kept clear
-/// at their right end. Returns the row pressed, of rows with a tick.
-fn file_list(ui: &mut Ui, id: &str, most: f32, rows: &[FileRow]) -> Option<usize> {
+/// at their right end; under `head`, where there is one, which stands
+/// above them as one of them and does not scroll. Returns the row pressed,
+/// of rows with a tick.
+fn file_list(
+    ui: &mut Ui,
+    id: &str,
+    most: f32,
+    head: Option<&FileRow>,
+    rows: &[FileRow],
+) -> Option<Pressed> {
     let t = Tokens::get(ui.ctx());
     let limit = most * list_row_height(&t, false);
     let width = ui.available_width();
@@ -937,6 +929,11 @@ fn file_list(ui: &mut Ui, id: &str, most: f32, rows: &[FileRow]) -> Option<usize
     let room = if tall > limit { scroll_room(ui) } else { 0.0 };
     let mut pressed = None;
     ui.add_space(LIST_PAD);
+    if let Some(head) = head
+        && file_row(ui, head, 0.0).clicked()
+    {
+        pressed = Some(Pressed::Head);
+    }
     egui::ScrollArea::vertical()
         .id_salt(id)
         .max_height(limit)
@@ -945,7 +942,7 @@ fn file_list(ui: &mut Ui, id: &str, most: f32, rows: &[FileRow]) -> Option<usize
             ui.spacing_mut().item_spacing = Vec2::ZERO;
             for (index, row) in rows.iter().enumerate() {
                 if file_row(ui, row, room).clicked() {
-                    pressed = Some(index);
+                    pressed = Some(Pressed::Row(index));
                 }
             }
         });
@@ -1010,7 +1007,12 @@ fn file_row(ui: &mut Ui, row: &FileRow, room: f32) -> egui::Response {
         (None, false) => format!("{}, {}", row.name, row.phrase),
     };
     response.widget_info(|| match row.tick {
-        Some(on) => WidgetInfo::selected(WidgetType::Checkbox, ui.is_enabled(), on, &spoken),
+        Some(tick) => WidgetInfo::selected(
+            WidgetType::Checkbox,
+            ui.is_enabled(),
+            tick == CheckState::On,
+            &spoken,
+        ),
         None => WidgetInfo::labeled(WidgetType::Label, ui.is_enabled(), &spoken),
     });
     if ui.is_rect_visible(rect) {
@@ -1025,14 +1027,14 @@ fn file_row(ui: &mut Ui, row: &FileRow, room: f32) -> egui::Response {
             rect.center().y - (name_h + REASON_GAP + galley.size().y) * 0.5 + name_h * 0.5
         });
         let mut left = rect.left() + DIALOG_BODY_INSET;
-        if let Some(on) = row.tick {
+        if let Some(tick) = row.tick {
             paint_check_box(
                 painter,
                 Rect::from_center_size(
                     pos2(left + LEAD_SIDE * 0.5, middle),
                     Vec2::splat(CHECK_BOX_SIDE),
                 ),
-                CheckState::from(on),
+                tick,
                 ui.is_enabled(),
                 response.hovered(),
             );
@@ -1047,6 +1049,7 @@ fn file_row(ui: &mut Ui, row: &FileRow, room: f32) -> egui::Response {
                 Rect::from_center_size(slot.center(), Vec2::splat(PROBLEM_MARK_SIDE)),
                 Problem::Warning,
             ),
+            Lead::Blank => {}
         }
         left = slot.right() + LEAD_GAP;
         let right = rect.right() - DIALOG_BODY_INSET - room;
