@@ -84,10 +84,10 @@ pub struct ExecutionBackends {
     pub analog: Vec<AnalogBackend>,
     /// What evaluated the small-signal analyses (AC, noise, pole-zero) of
     /// runtime-compiled Verilog-A: the backend in `analog` that measured the
-    /// linearization and the noise. Empty when no runtime module ran a
-    /// small-signal analysis.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub small_signal: Vec<AnalogBackend>,
+    /// linearization and the noise; `None` when no runtime module ran a
+    /// small-signal analysis. One backend at most: a build has one runtime.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub small_signal: Option<AnalogBackend>,
     pub digital: Vec<DigitalBackend>,
     /// The generated compact models, by module name.
     pub generated_models: Vec<String>,
@@ -104,7 +104,7 @@ impl ExecutionBackends {
             }
         }
         union(&mut self.analog, &other.analog);
-        union(&mut self.small_signal, &other.small_signal);
+        self.small_signal = self.small_signal.or(other.small_signal);
         union(&mut self.digital, &other.digital);
         union(&mut self.generated_models, &other.generated_models);
     }
@@ -128,9 +128,8 @@ impl std::fmt::Display for ExecutionBackends {
                 write!(f, " ({})", self.generated_models.join(", "))?;
             }
         }
-        for (index, backend) in self.small_signal.iter().enumerate() {
-            f.write_str(if index == 0 { "; small-signal: " } else { ", " })?;
-            f.write_str(backend.label())?;
+        if let Some(backend) = self.small_signal {
+            write!(f, "; small-signal: {}", backend.label())?;
         }
         f.write_str("; digital: ")?;
         if self.digital.is_empty() {
@@ -291,7 +290,7 @@ mod tests {
             "analog: native JIT, generated model (JUNCAP200); digital: Verilog host"
         );
         ran.merge(&ExecutionBackends {
-            small_signal: vec![AnalogBackend::NativeJit],
+            small_signal: Some(AnalogBackend::NativeJit),
             ..ExecutionBackends::default()
         });
         assert_eq!(

@@ -271,7 +271,10 @@ pub const ANALYSIS_RESULT_DOCUMENT_SCHEMA: &str = "rspice-analysis-result";
 /// lets a transient's rows start after its run did: they are the rows its
 /// table formats write, so its first step size is the step that reached its
 /// first row, not zero.
-pub const ANALYSIS_RESULT_DOCUMENT_VERSION: u32 = 27;
+///
+/// Version 28 names the backend that answered a run's small-signal analyses
+/// as one value, `smallSignal`, where 27 held a list.
+pub const ANALYSIS_RESULT_DOCUMENT_VERSION: u32 = 28;
 
 /// How often long validation and serialization loops poll the abort source.
 const ABORT_POLL_STRIDE: usize = 256;

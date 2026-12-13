@@ -225,7 +225,7 @@ fn a_document_round_trips_the_code_that_ran_it() {
     assert!(!unrecorded.to_json().unwrap().contains("backends"));
     let backends = ExecutionBackends {
         analog: vec![AnalogBackend::Interpreter, AnalogBackend::GeneratedModel],
-        small_signal: vec![AnalogBackend::Interpreter],
+        small_signal: Some(AnalogBackend::Interpreter),
         digital: vec![DigitalBackend::VerilogHost],
         generated_models: vec!["juncap200".into()],
     };

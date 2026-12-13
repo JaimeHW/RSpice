@@ -57,7 +57,7 @@ pub(crate) fn record_small_signal() {
         return;
     }
     crate::backends::record(&ExecutionBackends {
-        small_signal: vec![runtime_analog_backend()],
+        small_signal: Some(runtime_analog_backend()),
         ..ExecutionBackends::default()
     });
 }

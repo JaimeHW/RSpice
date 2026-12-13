@@ -122,13 +122,13 @@ fn a_small_signal_analysis_names_what_measured_the_runtime_module() {
             .run_dc_op(&netlist)
             .expect("the operating point solves");
     });
-    assert!(op.small_signal.is_empty(), "{op}");
+    assert_eq!(op.small_signal, None, "{op}");
     let ac = ran(&|engine| {
         engine
             .run_ac(&netlist, &[1.0e3, 1.0e6])
             .expect("the sweep solves");
     });
-    assert_eq!(ac.small_signal, [RUNTIME], "{ac}");
+    assert_eq!(ac.small_signal, Some(RUNTIME), "{ac}");
     assert_eq!(
         ac.to_string(),
         format!(
@@ -141,7 +141,7 @@ fn a_small_signal_analysis_names_what_measured_the_runtime_module() {
             .run_noise(&netlist, 1, &[1.0e3], 300.15)
             .expect("the noise sweep solves");
     });
-    assert_eq!(noise.small_signal, [RUNTIME], "{noise}");
+    assert_eq!(noise.small_signal, Some(RUNTIME), "{noise}");
     assert_eq!(
         noise.to_string(),
         format!(
