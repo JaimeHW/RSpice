@@ -2302,7 +2302,9 @@ pub(super) fn retained_component_soa(
 ) -> Option<ComponentSoaDisplay> {
     let run = model.simulation.active_run()?;
     let receipt = run.prepared_receipt()?;
-    if receipt.project_revision() != model.workspace.content.project.revision() {
+    if receipt.project_revision() != model.workspace.content.project.revision()
+        || model.veriloga_changed_since_shown_run()
+    {
         return None;
     }
 

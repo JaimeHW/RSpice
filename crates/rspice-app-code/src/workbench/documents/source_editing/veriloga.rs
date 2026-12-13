@@ -598,6 +598,7 @@ pub fn poll_veriloga_compile(
     code.veriloga
         .compiles
         .sync(&model.workspace.content.project_sources);
+    model.refresh_veriloga_compile_log();
     if let Some(module) = code.veriloga.compiles.discarded_unannounced.take() {
         let discarded = wb.messages().format(
             MessageId::VerilogACompileDiscardedAnnouncement,
@@ -958,6 +959,7 @@ fn record_veriloga_qualification(
             selected_module: landed.key.module.as_deref(),
             duration: Some(landed.duration),
             trigger: crate::state::ProjectSourceCompileTrigger::Compile,
+            passed: report.is_some(),
         },
     )?;
     model

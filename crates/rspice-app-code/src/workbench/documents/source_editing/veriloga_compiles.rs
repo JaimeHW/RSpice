@@ -358,6 +358,7 @@ impl VerilogACompiles {
     /// of the compile of that text. Only a source whose revision or history
     /// moved is read again.
     pub fn sync(&mut self, sources: &ProjectSourceRegistry) {
+        let mut changed = !self.edited.is_empty();
         let mut seen = Vec::new();
         for bundle in sources.iter_bundles() {
             let id = bundle.id();
@@ -380,11 +381,15 @@ impl VerilogACompiles {
             };
             self.digests.insert(id, (revision, digest, sequence));
             self.take_recorded(bundle, digest);
+            changed = true;
         }
+        let held = (self.digests.len(), self.records.len());
         self.digests.retain(|id, _| seen.contains(id));
         self.records.retain(|key, _| seen.contains(&key.bundle_id));
         self.edited.clear();
-        self.refresh_listed();
+        if changed || held != (self.digests.len(), self.records.len()) {
+            self.refresh_listed();
+        }
     }
 
     /// What stands for each module, as Problems lists it.

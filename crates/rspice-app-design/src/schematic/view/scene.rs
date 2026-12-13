@@ -986,18 +986,18 @@ fn run_map_answers_for_tab(state: &CanvasFacts<'_>) -> bool {
         })
 }
 
-/// Whether the drawing in front changed since the run whose operating point
-/// the canvas shows. Its badges then stay, dimmed, on the nets the drawing
-/// still has, until the next run replaces them, as Virtuoso and ADS keep
-/// their annotations until the design is simulated again.
+/// Whether the drawing in front, or a Verilog-A module the run compiled,
+/// changed since the run whose operating point the canvas shows. Its badges
+/// then stay, dimmed, on the nets the drawing still has, until the next run
+/// replaces them, as Virtuoso and ADS keep their annotations until the
+/// design is simulated again.
 pub(super) fn operating_point_is_stale(state: &CanvasFacts<'_>) -> bool {
-    state
-        .model
-        .simulation
-        .source
-        .cross_probe
-        .captured_topology_of(&state.model.workspace.content.active_view)
+    let map = &state.model.simulation.source.cross_probe;
+    let view = &state.model.workspace.content.active_view;
+    map.captured_topology_of(view)
         .is_some_and(|captured| captured != state.model.schematic.topology_version())
+        || (map.captured_topology_of(view).is_some()
+            && state.model.veriloga_changed_since_shown_run())
 }
 
 /// The selected run's transient: the selected analysis when it is one, else

@@ -1488,6 +1488,7 @@ pub(super) fn active_run_matches_design(model: &Model) -> bool {
     run.prepared_receipt().is_some_and(|receipt| {
         receipt.project_revision() == model.workspace.content.project.revision()
     }) && model.result_mapping_is_current()
+        && !model.veriloga_changed_since_shown_run()
 }
 
 pub(super) fn violation_targets_net(violation: &DrcViolation, net: &DesignNet) -> bool {

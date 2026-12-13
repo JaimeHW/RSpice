@@ -852,6 +852,7 @@ mod file_forms;
 mod keyboard_reach;
 mod language_tools;
 mod module_records;
+mod run_compiles;
 mod size_and_zoom;
 
 /// A placed device's symbol is edited in place as any cell's is: the

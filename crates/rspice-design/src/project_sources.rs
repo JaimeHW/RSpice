@@ -648,6 +648,16 @@ pub struct ProjectSourceQualificationFinding {
     pub column: Option<usize>,
 }
 
+/// How long each stage of a compile took: reading the text, checking it,
+/// and building what runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectSourceCompileStages {
+    pub read_ms: u64,
+    pub check_ms: u64,
+    pub build_ms: u64,
+}
+
 /// What asked for a compile.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -680,6 +690,8 @@ pub struct ProjectSourceQualificationAttempt {
     pub warning_count: usize,
     /// How long the compile took, where it was timed.
     pub duration_ms: Option<u64>,
+    /// How long each of its stages took, where the compiler timed them.
+    pub stages: Option<ProjectSourceCompileStages>,
     pub findings: Vec<ProjectSourceQualificationFinding>,
     pub trigger: ProjectSourceCompileTrigger,
 }
@@ -709,6 +721,8 @@ pub struct ProjectSourceQualificationRecord {
     pub warning_count: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duration_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stages: Option<ProjectSourceCompileStages>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub findings: Vec<ProjectSourceQualificationFinding>,
     #[serde(default, skip_serializing_if = "is_compile_trigger")]

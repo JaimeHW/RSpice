@@ -46,6 +46,8 @@ impl Model {
             parts_index_memo: Default::default(),
             model_lookup_memo: Default::default(),
             test_followers_memo: Default::default(),
+            veriloga_compile_log: Default::default(),
+            veriloga_run_sources: Default::default(),
             sections_in_effect_memo: Default::default(),
             shared_names_memo: Default::default(),
             unsaved_pin_renames: Default::default(),

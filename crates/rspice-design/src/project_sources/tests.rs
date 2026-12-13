@@ -843,6 +843,7 @@ fn compile_attempt(bundle: &ProjectSourceBundle) -> ProjectSourceQualificationAt
         warning_count: 0,
         duration_ms: None,
         findings: Vec::new(),
+        stages: None,
         trigger: Default::default(),
     }
 }

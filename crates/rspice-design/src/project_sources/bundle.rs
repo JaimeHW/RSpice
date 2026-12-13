@@ -259,6 +259,7 @@ impl ProjectSourceBundle {
             error_count: record.error_count,
             warning_count: record.warning_count,
             duration_ms: record.duration_ms,
+            stages: record.stages,
             findings: record.findings,
             trigger: record.trigger,
         };

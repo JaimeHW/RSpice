@@ -35,8 +35,10 @@ mod sheet_catalog;
 mod sheet_move;
 mod symbol_context;
 mod veriloga_compile;
+mod veriloga_compile_log;
 mod veriloga_interface;
 mod veriloga_parameters;
+mod veriloga_run_sources;
 
 pub use cross_probe::SignalPlace;
 pub use definition_index::DefinitionRow;
@@ -68,6 +70,7 @@ pub use veriloga_compile::{
     CompileRecordInputs, compile_project_bundle_receipt, compile_record,
     diagnostic_capacity_failure, receipt_from_report, record_starter_compile, recorded_findings,
 };
+pub use veriloga_compile_log::{VerilogACompileLog, compile_duration_text};
 pub use veriloga_interface::{
     AppliedInterface, apply_compiled_interface, compiled_parameters, interface_mismatch_detail,
     interface_pins, port_electrical_type, seed_veriloga_view, with_interface_outcome,
@@ -76,6 +79,7 @@ pub use veriloga_parameters::{
     binds_model_card, cell_instance_identity_sheet, compiled_parameter_sheet,
     instance_multiplicity_definition, is_instance_multiplicity, states_compiled_parameters,
 };
+pub use veriloga_run_sources::VerilogARunSources;
 
 use crate::state::notices::{Notice, NoticeKind, NoticeQueue};
 use crate::state::{SchematicState, SimulationState};
@@ -161,6 +165,12 @@ pub struct Model {
     /// Which sources in the open test's design follow each stimulus, as
     /// last read, and what they were read from. Runtime only.
     pub test_followers_memo: crate::workbench::app_state::design_history::TestFollowersMemo,
+    /// The Console's Compile channel, read from the compile history each
+    /// Verilog-A source keeps. Runtime only.
+    pub veriloga_compile_log: VerilogACompileLog,
+    /// The text of each Verilog-A source each run of this session compiled,
+    /// by run. Runtime only.
+    pub veriloga_run_sources: VerilogARunSources,
     /// The section each ticked model file of the open test runs, as last
     /// read, and what it was read from. Runtime only.
     sections_in_effect_memo: sections_in_effect::SectionsInEffectMemo,

@@ -111,6 +111,9 @@ pub struct CompileRecordInputs<'a> {
     pub selected_module: Option<&'a str>,
     pub duration: Option<std::time::Duration>,
     pub trigger: crate::state::ProjectSourceCompileTrigger,
+    /// Whether the compile passed. A compile a run made passes with no
+    /// report kept here.
+    pub passed: bool,
 }
 
 /// The compile history entry for a compile of `bundle` as it stands now.
@@ -126,6 +129,7 @@ pub fn compile_record(
         selected_module,
         duration,
         trigger,
+        passed,
     } = inputs;
     let resolved =
         rspice_simulation::project_veriloga::build_profile::resolve_veriloga_build_profile(bundle)?;
@@ -195,7 +199,7 @@ pub fn compile_record(
         package_version: resolved.profile.package.version,
         selected_module,
         compiler_version: env!("CARGO_PKG_VERSION").to_owned(),
-        disposition: if report.is_some() {
+        disposition: if passed {
             crate::state::ProjectSourceQualificationDisposition::Passed
         } else {
             crate::state::ProjectSourceQualificationDisposition::Failed
@@ -207,14 +211,43 @@ pub fn compile_record(
         warning_count: count(SourceEditorSeverity::Warning),
         duration_ms: duration
             .map(|duration| u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)),
-        findings: diagnostics.iter().map(recorded_finding).collect(),
+        stages: report.map(|report| compile_stages(&report.metrics)),
+        findings: diagnostics
+            .iter()
+            .map(|diagnostic| recorded_finding(diagnostic, bundle.root().logical_path()))
+            .collect(),
         trigger,
     })
 }
 
-/// `diagnostic` as the compile history keeps it.
+/// How long the compiler took to read the text, to check it and to build
+/// what runs, from the time it kept of each of its phases.
+fn compile_stages(
+    metrics: &rspice_veriloga::PipelineMetrics,
+) -> crate::state::ProjectSourceCompileStages {
+    use rspice_veriloga::PipelinePhase;
+    let mut nanos = [0_u64; 3];
+    for timing in &metrics.phases {
+        let stage = match timing.phase {
+            PipelinePhase::Preprocess | PipelinePhase::Lex | PipelinePhase::Parse => 0,
+            PipelinePhase::Semantic => 1,
+            _ => 2,
+        };
+        nanos[stage] = nanos[stage].saturating_add(timing.elapsed_nanos);
+    }
+    let ms = |nanos: u64| nanos / 1_000_000;
+    crate::state::ProjectSourceCompileStages {
+        read_ms: ms(nanos[0]),
+        check_ms: ms(nanos[1]),
+        build_ms: ms(nanos[2]),
+    }
+}
+
+/// `diagnostic` as the compile history keeps it. A finding in text read
+/// without a document name is in the source's main file, `root`.
 fn recorded_finding(
     diagnostic: &SourceEditorDiagnostic,
+    root: &str,
 ) -> crate::state::ProjectSourceQualificationFinding {
     use crate::state::ProjectSourceFindingSeverity as Severity;
     crate::state::ProjectSourceQualificationFinding {
@@ -228,7 +261,7 @@ fn recorded_finding(
         code: diagnostic.code().to_owned(),
         message: diagnostic.message.to_string(),
         detail: diagnostic.detail.to_string(),
-        file: diagnostic.source_path.as_deref().map(str::to_owned),
+        file: Some(diagnostic.source_path.as_deref().unwrap_or(root).to_owned()),
         line: diagnostic.line,
         column: diagnostic.column,
     }
@@ -333,6 +366,7 @@ pub fn record_starter_compile(
             selected_module: None,
             duration: None,
             trigger: crate::state::ProjectSourceCompileTrigger::Compile,
+            passed: true,
         },
     )?;
     bundle
