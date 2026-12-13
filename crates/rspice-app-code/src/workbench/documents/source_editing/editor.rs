@@ -1139,10 +1139,15 @@ fn findings_tooltip(
                 )
             }
         };
-        ui.label(
-            egui::RichText::new(place)
-                .font(theme::mono(POPUP_FONT_SIZE, FontWeight::Medium))
-                .color(colors.text_dim),
+        // The place is one line, however long the file's name: the tooltip
+        // widens to it rather than leave a number alone on a second line.
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new(place)
+                    .font(theme::mono(POPUP_FONT_SIZE, FontWeight::Medium))
+                    .color(colors.text_dim),
+            )
+            .extend(),
         );
         ui.label(egui::RichText::new(message).color(colors.text));
     }
