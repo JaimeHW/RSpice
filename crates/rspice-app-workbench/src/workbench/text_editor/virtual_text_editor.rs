@@ -1094,6 +1094,8 @@ pub fn show_virtual_text_editor(
             // The bracket or block word at the caret and its other end, each
             // boxed, as long as the caret stays there.
             let pair = session.pairs.at_caret(&session.model, syntax).cloned();
+            // Each folded line's mark after its text, kept for a click.
+            let mut fold_marks = Vec::new();
             for (line, span) in viewport_lines {
                 let row_top = origin.y + line.visible_row as f32 * style.line_height;
                 let row_rect = egui::Rect::from_min_size(
@@ -1227,6 +1229,23 @@ pub fn show_virtual_text_editor(
                     galley,
                     style.text,
                 );
+                // A folded line ends in a mark that stands for the lines it
+                // hides, after its text; a click there opens them.
+                if line.folded_line_count > 0 && span.last {
+                    let left = row_origin_x
+                        + session.model.cell_at(line.logical_line, line.total_columns) as f32
+                            * char_width
+                        + char_width;
+                    let mark = egui::Rect::from_min_size(
+                        egui::pos2(left, row_rect.top() + 3.0),
+                        Vec2::new(
+                            (2.5 * char_width).round(),
+                            (style.line_height - 6.0).max(4.0),
+                        ),
+                    );
+                    paint_fold_mark(&row_painter, mark, style);
+                    fold_marks.push((mark, line.logical_line));
+                }
                 // A line that runs on past an edge of the view fades into it
                 // there, so a clipped line reads as one that goes on.
                 let line_right = code_origin_x
@@ -1343,6 +1362,18 @@ pub fn show_virtual_text_editor(
                 }
             }
 
+            if let Some(pointer) = pointer_hover
+                && response.hovered()
+                && fold_marks.iter().any(|(mark, _)| mark.contains(pointer))
+            {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            if response.clicked_by(egui::PointerButton::Primary)
+                && let Some(pointer) = response.interact_pointer_pos()
+                && let Some((_, line)) = fold_marks.iter().find(|(mark, _)| mark.contains(pointer))
+            {
+                session.model.unfold_at_line(*line);
+            }
             // A finding's mark takes the caret to the finding on a click. A
             // folded line opens on a click anywhere else in its row of the
             // gutter, a row tall and the gutter wide whatever the text size;
@@ -3291,6 +3322,27 @@ fn paint_occurrences(
             2.0,
             Stroke::new(1.0, style.accent.gamma_multiply(OCCURRENCE_EDGE)),
             egui::StrokeKind::Inside,
+        );
+    }
+}
+
+/// The mark after a folded line's text: three dots in a small box, as other
+/// editors draw it.
+fn paint_fold_mark(painter: &egui::Painter, mark: egui::Rect, style: &VirtualEditorStyle<'_>) {
+    painter.rect_filled(mark, 3.0, style.hover_background);
+    painter.rect_stroke(
+        mark,
+        3.0,
+        Stroke::new(1.0, style.border),
+        egui::StrokeKind::Inside,
+    );
+    let radius = (mark.height() * 0.08).clamp(1.0, 1.6);
+    let step = mark.width() / 4.0;
+    for dot in 1..=3 {
+        painter.circle_filled(
+            egui::pos2(mark.left() + step * dot as f32, mark.center().y),
+            radius,
+            style.text_dim,
         );
     }
 }
