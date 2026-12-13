@@ -6195,7 +6195,7 @@ impl AcSweepSeries {
     /// A current named inside an instance is read bare and as a device
     /// value too, `X1:ip` and `@X1[ip]`, as its `I(X1:ip)` reads it in this
     /// table: no other series of the sweep is spelled either way.
-    fn insert_instance_current_spellings<'a>(&self, signals: &mut HashMap<String, &'a [Value]>) {
+    fn insert_instance_current_spellings(&self, signals: &mut HashMap<String, &[Value]>) {
         for name in &self.instance_currents {
             let Some(&series) = signals.get(&format!("I({name})")) else {
                 continue;
