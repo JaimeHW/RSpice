@@ -2004,12 +2004,25 @@ impl TransientResult {
             .iter()
             .map(|(device, parameter, value)| (device.as_str(), parameter.as_str(), *value));
         for (device, parameter, value) in reported.chain(observed) {
+            // A parameter is its own trace by its exact name first: a module
+            // may declare `gm` and `GM`.
             let trace_index = self
                 .device_op_traces
                 .iter()
                 .position(|trace| {
-                    trace.device_name.eq_ignore_ascii_case(device)
-                        && trace.parameter.eq_ignore_ascii_case(parameter)
+                    trace.device_name.eq_ignore_ascii_case(device) && trace.parameter == parameter
+                })
+                .or_else(|| {
+                    // Another case of a name is the same trace, unless that
+                    // trace already took a value at this sample.
+                    self.device_op_traces
+                        .iter()
+                        .enumerate()
+                        .position(|(index, trace)| {
+                            trace.device_name.eq_ignore_ascii_case(device)
+                                && trace.parameter.eq_ignore_ascii_case(parameter)
+                                && !seen.get(index).copied().unwrap_or(false)
+                        })
                 })
                 .unwrap_or_else(|| {
                     let trace_index = self.device_op_traces.len();

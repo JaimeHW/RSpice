@@ -100,6 +100,42 @@ fn insert_case_variants<'a>(
     }
 }
 
+/// Insert `device:param` and `@device[param]` for `key` if it is a device
+/// value's spelling, with the device in each case and the parameter exactly
+/// as named, over any other column's case variant: a module may declare `gm`
+/// and `GM`, and each is read by its own spelling whatever case the instance
+/// is written in.
+fn insert_exact_parameter_spellings<'a>(
+    signals: &mut HashMap<String, &'a [Value]>,
+    key: &str,
+    waveform: &'a [Value],
+) {
+    let (device, parameter) = if let Some(inner) = key
+        .strip_prefix('@')
+        .and_then(|rest| rest.strip_suffix(']'))
+        && let Some((device, parameter)) = inner.split_once('[')
+    {
+        (device, parameter)
+    } else if let Some((device, parameter)) = key.rsplit_once(':')
+        && !key.contains(['(', '['])
+    {
+        (device, parameter)
+    } else {
+        return;
+    };
+    if device.is_empty() || parameter.is_empty() {
+        return;
+    }
+    for device in [
+        device.to_owned(),
+        device.to_ascii_lowercase(),
+        device.to_ascii_uppercase(),
+    ] {
+        signals.insert(format!("{device}:{parameter}"), waveform);
+        signals.insert(format!("@{device}[{parameter}]"), waveform);
+    }
+}
+
 /// Insert `P(raw)` in every case combination of prefix and name.
 fn insert_wrapped_variants<'a>(
     signals: &mut HashMap<String, &'a [Value]>,
@@ -421,6 +457,10 @@ struct IndexedMeasureSignal<'a> {
     waveform: &'a [Value],
     first_name: String,
     conflicting_name: Option<String>,
+    /// Every other name that normalizes here with another waveform, so a
+    /// request spelled exactly as one of them reads it: a module's `GM` and
+    /// its internal node `gm`.
+    others: Vec<(String, &'a [Value])>,
 }
 
 /// Canonical, ambiguity-aware snapshot of a measurement signal table.
@@ -490,12 +530,14 @@ impl<'a> CanonicalMeasureSignalIndex<'a> {
                     existing
                         .conflicting_name
                         .get_or_insert_with(|| name.to_string());
+                    existing.others.push((name.to_string(), waveform));
                 }
             })
             .or_insert_with(|| IndexedMeasureSignal {
                 waveform,
                 first_name: name.to_string(),
                 conflicting_name: None,
+                others: Vec::new(),
             });
     }
 
@@ -513,6 +555,35 @@ impl<'a> CanonicalMeasureSignalIndex<'a> {
             return Ok(None);
         };
         if let Some(conflicting_name) = &indexed.conflicting_name {
+            // Spelled exactly as one of the names, it is that one.
+            if indexed.first_name == requested {
+                return Ok(Some(indexed.waveform));
+            }
+            if let Some((_, waveform)) = indexed
+                .others
+                .iter()
+                .find(|(name, waveform)| {
+                    name == requested
+                        && indexed
+                            .others
+                            .iter()
+                            .filter(|(other, _)| other == requested)
+                            .all(|(_, other)| std::ptr::eq(other.as_ptr(), waveform.as_ptr()))
+                })
+            {
+                return Ok(Some(waveform));
+            }
+            // Spelled as one of them but for case, keeping its separator:
+            // `X1:gm` is the variable `X1:GM`, not the node `X1.gm`.
+            let mut folded = std::iter::once((&indexed.first_name, indexed.waveform))
+                .chain(indexed.others.iter().map(|(name, waveform)| (name, *waveform)))
+                .filter(|(name, _)| name.eq_ignore_ascii_case(requested))
+                .map(|(_, waveform)| waveform);
+            if let Some(first) = folded.next()
+                && folded.all(|other| std::ptr::eq(other.as_ptr(), first.as_ptr()))
+            {
+                return Ok(Some(first));
+            }
             return Err(format!(
                 "measurement signal '{requested}' is ambiguous: '{}' and '{}' normalize to '{canonical}'",
                 indexed.first_name, conflicting_name
@@ -636,6 +707,14 @@ pub fn transient_signal_map(result: &TransientResult) -> HashMap<String, &[Value
     }
     for trace in &result.store_traces {
         insert_case_variants(&mut signals, &trace.name, trace.values.as_slice());
+    }
+    // Last, so no other trace's case variant shadows a parameter's own name.
+    for trace in &result.device_op_traces {
+        insert_exact_parameter_spellings(
+            &mut signals,
+            &format!("{}:{}", trace.device_name, trace.parameter),
+            trace.values.as_slice(),
+        );
     }
 
     signals
@@ -3072,6 +3151,9 @@ fn direct_output_values<'a>(
 struct DcOutputSeries {
     axis: Vec<Value>,
     columns: Vec<(String, Vec<Value>)>,
+    /// Other spellings of a column, merged into it because every row gave
+    /// them its values: each still reads it by its own exact name.
+    aliases: Vec<(String, usize)>,
 }
 
 enum DcOutputSeriesBuildError {
@@ -3105,7 +3187,12 @@ impl DcOutputSeries {
             values: Vec<Option<Value>>,
         }
         let point_count = sweep.len();
+        // Slots are keyed by name as published. Two names that differ only
+        // in case or separator are one signal when every row gives them the
+        // same value, and are merged below; otherwise they are two, as a
+        // module's `gm` and `GM` are.
         let mut slots = HashMap::<String, Slot>::new();
+        let mut order = Vec::<String>::new();
         for (row, (_sweep_value, result)) in sweep.iter().enumerate() {
             if row.is_multiple_of(64) && abort.is_aborted() {
                 return Err(DcOutputSeriesBuildError::Aborted);
@@ -3169,16 +3256,16 @@ impl DcOutputSeries {
                 if item_index.is_multiple_of(64) && abort.is_aborted() {
                     return Err(DcOutputSeriesBuildError::Aborted);
                 }
-                let canonical = canonical_measure_signal_name(&name);
-                if !slots.contains_key(&canonical) {
+                if !slots.contains_key(&name) {
                     let retained_values = point_count.saturating_mul(slots.len().saturating_add(2));
                     ResourceLimitError::ensure(
                         ResourceKind::ResultValues,
                         retained_values,
                         limits.max_result_values,
                     )?;
+                    order.push(name.clone());
                 }
-                let slot = slots.entry(canonical.clone()).or_insert_with(|| Slot {
+                let slot = slots.entry(name.clone()).or_insert_with(|| Slot {
                     name: name.clone(),
                     values: vec![None; point_count],
                 });
@@ -3191,7 +3278,8 @@ impl DcOutputSeries {
                     && existing.to_bits() != value.to_bits()
                 {
                     return Err(DcOutputSeriesBuildError::Detail(format!(
-                        "DC row {row} has ambiguous signal '{name}' normalized as '{canonical}'"
+                        "DC row {row} has ambiguous signal '{name}' normalized as '{}'",
+                        canonical_measure_signal_name(&name)
                     )));
                 }
                 *cell = Some(value);
@@ -3200,8 +3288,39 @@ impl DcOutputSeries {
         if abort.is_aborted() {
             return Err(DcOutputSeriesBuildError::Aborted);
         }
-        let mut columns = Vec::with_capacity(slots.len());
-        for (slot_index, slot) in slots.into_values().enumerate() {
+        // One slot per signal: a spelling whose values match, at every row,
+        // a slot of the same canonical name is that slot.
+        let same = |a: &[Option<Value>], b: &[Option<Value>]| {
+            a.iter()
+                .zip(b)
+                .all(|(a, b)| a.map(Value::to_bits) == b.map(Value::to_bits))
+        };
+        let mut by_canonical = HashMap::<String, Vec<usize>>::new();
+        let mut merged = Vec::<Slot>::with_capacity(order.len());
+        let mut merged_aliases = Vec::<(String, usize)>::new();
+        for (index, name) in order.into_iter().enumerate() {
+            if index.is_multiple_of(64) && abort.is_aborted() {
+                return Err(DcOutputSeriesBuildError::Aborted);
+            }
+            let Some(slot) = slots.remove(&name) else {
+                continue;
+            };
+            let peers = by_canonical
+                .entry(canonical_measure_signal_name(&name))
+                .or_default();
+            if let Some(&peer) = peers
+                .iter()
+                .find(|&&peer| same(&merged[peer].values, &slot.values))
+            {
+                merged_aliases.push((name, peer));
+                continue;
+            }
+            peers.push(merged.len());
+            merged.push(slot);
+        }
+        let mut columns = Vec::with_capacity(merged.len());
+        let mut column_of = vec![None; merged.len()];
+        for (slot_index, slot) in merged.into_iter().enumerate() {
             if slot_index.is_multiple_of(64) && abort.is_aborted() {
                 return Err(DcOutputSeriesBuildError::Aborted);
             }
@@ -3218,9 +3337,14 @@ impl DcOutputSeries {
                 values.push(value);
             }
             if complete {
+                column_of[slot_index] = Some(columns.len());
                 columns.push((slot.name, values));
             }
         }
+        let aliases = merged_aliases
+            .into_iter()
+            .filter_map(|(name, slot)| column_of[slot].map(|column| (name, column)))
+            .collect();
         let mut axis = Vec::with_capacity(point_count);
         for (row, (value, _)) in sweep.iter().enumerate() {
             if row.is_multiple_of(64) && abort.is_aborted() {
@@ -3228,7 +3352,11 @@ impl DcOutputSeries {
             }
             axis.push(*value);
         }
-        Ok(Self { axis, columns })
+        Ok(Self {
+            axis,
+            columns,
+            aliases,
+        })
     }
 
     fn signal_map(&self) -> HashMap<String, &[Value]> {
@@ -3243,6 +3371,16 @@ impl DcOutputSeries {
             {
                 insert_case_variants(&mut signals, &alias, values);
             }
+        }
+        // Last, so no other column's case variant shadows a name as
+        // published.
+        let aliases = self
+            .aliases
+            .iter()
+            .filter_map(|(name, column)| Some((name, &self.columns.get(*column)?.1)));
+        for (name, values) in self.columns.iter().map(|(name, values)| (name, values)).chain(aliases) {
+            signals.insert(name.clone(), values);
+            insert_exact_parameter_spellings(&mut signals, name, values);
         }
         signals
     }

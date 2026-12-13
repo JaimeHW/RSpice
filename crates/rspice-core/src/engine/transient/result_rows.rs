@@ -847,9 +847,24 @@ impl<'s> TransientRows<'s> {
                         && known_parameter.eq_ignore_ascii_case(parameter)
                 })
         };
+        // A parameter's own spelling first: a module may declare `gm` and
+        // `GM`.
+        let exact = |index: usize, device: &str, parameter: &str| {
+            columns
+                .get(index)
+                .is_some_and(|(known_device, known_parameter)| {
+                    known_device.eq_ignore_ascii_case(device) && known_parameter == parameter
+                })
+        };
         let mut cursor = 0;
         for (device, parameter, value) in reported(report, observed) {
-            let index = if named(cursor, device, parameter) {
+            let index = if exact(cursor, device, parameter) {
+                cursor
+            } else if let Some(index) =
+                (0..columns.len()).find(|&index| exact(index, device, parameter))
+            {
+                index
+            } else if named(cursor, device, parameter) {
                 cursor
             } else {
                 (0..columns.len())
