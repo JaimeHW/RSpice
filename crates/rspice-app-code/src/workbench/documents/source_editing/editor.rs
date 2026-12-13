@@ -401,6 +401,42 @@ pub fn problem_at_caret_announcement(
     )
 }
 
+/// What "Show problem at caret" says of a held finding. A finding of an
+/// included file, held on the line that includes it, is placed where it was
+/// found, not on the include line.
+fn held_finding_announcement(
+    messages: crate::workbench::MessageCatalog,
+    held: &HeldFindings,
+    finding: &HeldFinding,
+) -> String {
+    let Some(found) = &finding.found else {
+        let (line, column) = held.line_column(finding.range.start);
+        return problem_at_caret_announcement(
+            messages,
+            finding.severity,
+            &finding.code,
+            (line + 1, column + 1),
+            &finding.message,
+            held.is_outdated(),
+        );
+    };
+    messages.format(
+        if held.is_outdated() {
+            MessageId::SourceDiagnosticAtCaretInFileOutdated
+        } else {
+            MessageId::SourceDiagnosticAtCaretInFile
+        },
+        &[
+            ("severity", &severity_title(finding.severity, messages)),
+            ("code", &finding.code),
+            ("file", &found.file),
+            ("line", &found.line.to_string()),
+            ("column", &found.column.to_string()),
+            ("message", &found.message),
+        ],
+    )
+}
+
 /// Move the caret of `editor_id` to the finding `step` reaches in this
 /// document and say which it is, or say what the finding at the caret is.
 fn step_to_problem(
@@ -418,17 +454,7 @@ fn step_to_problem(
     if step == ProblemStep::AtCaret {
         return StepOutcome::Said(findings.at_caret(caret).map_or_else(
             || messages.text(MessageId::SourceDiagnosticNoneAtCaret),
-            |finding| {
-                let (line, column) = findings.line_column(finding.range.start);
-                problem_at_caret_announcement(
-                    messages,
-                    finding.severity,
-                    &finding.code,
-                    (line + 1, column + 1),
-                    &finding.message,
-                    findings.is_outdated(),
-                )
-            },
+            |finding| held_finding_announcement(messages, findings, finding),
         ));
     }
     let located = findings.iter().collect::<Vec<_>>();
@@ -702,14 +728,7 @@ fn show_code_document_impl(
         let finding = held.worst_on_line(line)?;
         let (line, column) = held.line_column(finding.range.start);
         reveal_source_location(ui.ctx(), editor_id, line + 1, column + 1);
-        Some(problem_at_caret_announcement(
-            messages,
-            finding.severity,
-            &finding.code,
-            (line + 1, column + 1),
-            &finding.message,
-            held.is_outdated(),
-        ))
+        Some(held_finding_announcement(messages, &held, finding))
     });
     let announcement = announcement
         .or(mark_announcement)
@@ -1087,22 +1106,45 @@ fn findings_tooltip(
 ) {
     ui.set_max_width(420.0);
     for finding in covering {
-        let (line, column) = held.line_column(finding.range.start);
-        let place = messages.format(
-            MessageId::SourceDiagnosticHoverPlace,
-            &[
-                ("severity", &severity_title(finding.severity, messages)),
-                ("code", &finding.code),
-                ("line", &(line + 1).to_string()),
-                ("column", &(column + 1).to_string()),
-            ],
-        );
+        let severity = severity_title(finding.severity, messages);
+        // A finding of an included file, held on the line that includes it,
+        // is placed where it was found.
+        let (place, message) = match &finding.found {
+            Some(found) => (
+                messages.format(
+                    MessageId::SourceDiagnosticHoverPlaceInFile,
+                    &[
+                        ("severity", &severity),
+                        ("code", &finding.code),
+                        ("file", &found.file),
+                        ("line", &found.line.to_string()),
+                        ("column", &found.column.to_string()),
+                    ],
+                ),
+                found.message.as_ref(),
+            ),
+            None => {
+                let (line, column) = held.line_column(finding.range.start);
+                (
+                    messages.format(
+                        MessageId::SourceDiagnosticHoverPlace,
+                        &[
+                            ("severity", &severity),
+                            ("code", &finding.code),
+                            ("line", &(line + 1).to_string()),
+                            ("column", &(column + 1).to_string()),
+                        ],
+                    ),
+                    finding.message.as_ref(),
+                )
+            }
+        };
         ui.label(
             egui::RichText::new(place)
                 .font(theme::mono(POPUP_FONT_SIZE, FontWeight::Medium))
                 .color(colors.text_dim),
         );
-        ui.label(egui::RichText::new(finding.message.as_ref()).color(colors.text));
+        ui.label(egui::RichText::new(message).color(colors.text));
     }
     if held.is_outdated() {
         ui.label(

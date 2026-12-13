@@ -232,6 +232,7 @@ fn an_included_files_finding_covers_the_include_line() {
         found: FoundIn {
             file: "a.vams".into(),
             line: 2,
+            column: 5,
             message: "An error.".into(),
         },
     }];
@@ -247,10 +248,9 @@ fn an_included_files_finding_covers_the_include_line() {
     assert!(held.worst_on_line(0).is_some());
 }
 
-/// Next problem on an include line names the place its finding was found,
-/// once: the file, the line there and what was found, not the include line.
-#[test]
-fn a_step_to_an_include_line_names_where_its_finding_was_found() {
+/// What a step from the caret at the start of an include line that holds an
+/// error of the included file says: Next problem, or Show problem at caret.
+fn said_on_an_include_line(step: super::super::ProblemStep) -> String {
     let source = "`include \"a.vams\"\nmodule m;\nendmodule\n";
     let included = [IncludedFinding {
         line: 0,
@@ -260,6 +260,7 @@ fn a_step_to_an_include_line_names_where_its_finding_was_found() {
         found: FoundIn {
             file: "a.vams".into(),
             line: 2,
+            column: 5,
             message: "An error.".into(),
         },
     }];
@@ -278,11 +279,31 @@ fn a_step_to_an_include_line_names_where_its_finding_was_found() {
         egui::Id::new("m.va"),
         source,
         &held,
-        super::super::ProblemStep::Next,
+        step,
         messages,
         false,
     ) else {
         panic!("the step stays in the file");
     };
-    assert_eq!(said, "Error 1 of 1 in a.vams, line 2: An error.");
+    said
+}
+
+/// Next problem on an include line names the place its finding was found,
+/// once: the file, the line there and what was found, not the include line.
+#[test]
+fn a_step_to_an_include_line_names_where_its_finding_was_found() {
+    assert_eq!(
+        said_on_an_include_line(super::super::ProblemStep::Next),
+        "Error 1 of 1 in a.vams, line 2: An error."
+    );
+}
+
+/// Show problem at caret on an include line places its finding once, where
+/// it was found: the file, the line and column there, and what was found.
+#[test]
+fn the_problem_at_an_include_line_is_placed_where_it_was_found() {
+    assert_eq!(
+        said_on_an_include_line(super::super::ProblemStep::AtCaret),
+        "Error VA-TEST in a.vams, line 2, column 5: An error."
+    );
 }

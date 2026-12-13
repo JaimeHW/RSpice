@@ -35,6 +35,8 @@ pub struct FoundIn {
     pub file: Arc<str>,
     /// One-based.
     pub line: usize,
+    /// One-based.
+    pub column: usize,
     pub message: Arc<str>,
 }
 

@@ -447,6 +447,7 @@ impl FileReading {
                 let found = FoundIn {
                     file: path.into(),
                     line: finding.line.unwrap_or(1),
+                    column: finding.column.unwrap_or(1),
                     message: Arc::clone(&finding.message),
                 };
                 marks.push(IncludedFinding {
