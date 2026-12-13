@@ -84,7 +84,7 @@ pub fn prepared_configuration_veriloga_runtimes(
                 ),
             ));
         }
-        let runtime = crate::project_veriloga::compile_project_source_bundle_runtime(
+        let (runtime, module) = crate::project_veriloga::project_source_bundle_runtime(
             project_id,
             bundle,
             binding.selected_module(),
@@ -114,9 +114,7 @@ pub fn prepared_configuration_veriloga_runtimes(
                 ),
             )
         })?;
-        let compiled_terminals = runtime
-            .card_terminal_names()
-            .map_err(|error| PreparationError::new(PreparationStage::ModelBindings, error))?;
+        let compiled_terminals = module.card_terminal_names();
         // A bus pin `d[3:0]` is the nodes `d[3]` to `d[0]` the module binds,
         // in the order the deck emits its conductors: a continuous vector's
         // terminals, or a discrete vector's nets at the engine's boundary.
@@ -165,9 +163,9 @@ pub fn prepared_configuration_veriloga_runtimes(
 }
 
 /// The runtime of one project Verilog-A bundle a deck offering `cells` and
-/// selecting `delay_select` names, from the retained compile receipt when it
-/// is this bundle's current one and builds for those cells under that
-/// selection, else rebuilt from the validated bytes against them.
+/// selecting `delay_select` names, from the compiled-module store, which the
+/// editor's compile of the bundle filled, else rebuilt from the validated
+/// bytes against them.
 fn prepared_project_veriloga_runtime(
     project_id: ProjectId,
     bundle: &ProjectSourceBundle,
@@ -176,18 +174,13 @@ fn prepared_project_veriloga_runtime(
     delay_select: DigitalDelaySelect,
 ) -> Result<crate::veriloga::PreparedVerilogARuntime, PreparationError> {
     let document = bundle.root();
-    if let Some(receipt) = retained
-        && receipt.token().project_id == project_id
-        && receipt.token().bundle_id == bundle.id()
-        && receipt.token().revision == bundle.revision().get()
-        && receipt.token().closure_digest == bundle.closure_digest()
-        && receipt.builds_for(cells, delay_select)
-    {
-        return receipt
-            .prepare_runtime(project_id, bundle)
-            .map_err(|error| PreparationError::new(PreparationStage::ModelBindings, error));
-    }
-    if !document.validation_is_current() {
+    let compiled = retained.is_some_and(|receipt| {
+        receipt.token().project_id == project_id
+            && receipt.token().bundle_id == bundle.id()
+            && receipt.token().revision == bundle.revision().get()
+            && receipt.token().closure_digest == bundle.closure_digest()
+    });
+    if !compiled && !document.validation_is_current() {
         return Err(PreparationError::new(
             PreparationStage::ModelBindings,
             format!(
@@ -196,32 +189,31 @@ fn prepared_project_veriloga_runtime(
             ),
         ));
     }
-    // Persisted validation authenticates only the exact source bytes. Rebuild
-    // transient executable artifacts rather than trusting serialized code or
-    // requiring a redundant manual compile after project/session restore.
-    let (receipt, _) = crate::project_veriloga::receipt::compile_project_bundle_receipt_against(
-        project_id,
-        bundle,
-        None,
-        Some(cells),
-        delay_select,
-    )
-    .map_err(|diagnostics| {
-        let detail = diagnostics
-            .first()
-            .map(|diagnostic| format!("{}: {}", diagnostic.message, diagnostic.detail))
+    // Persisted validation authenticates only the exact source bytes. The
+    // module is the store's, filed under those bytes, or rebuilt from them,
+    // rather than trusting serialized code or requiring a redundant manual
+    // compile after project/session restore.
+    crate::project_veriloga::project_bundle_runtime(project_id, bundle, cells, delay_select)
+        .map_err(|error| {
+            let detail = crate::project_veriloga::diagnostics::project_compile_outcome(
+                bundle,
+                Err(error),
+            )
+            .err()
+            .and_then(|diagnostics| {
+                diagnostics
+                    .first()
+                    .map(|diagnostic| format!("{}: {}", diagnostic.message, diagnostic.detail))
+            })
             .unwrap_or_else(|| "the compiler returned no diagnostic".to_owned());
-        PreparationError::new(
-            PreparationStage::ModelBindings,
-            format!(
-                "Could not rebuild validated Verilog-A source '{}': {detail}",
-                document.file_name()
-            ),
-        )
-    })?;
-    receipt
-        .prepare_runtime(project_id, bundle)
-        .map_err(|error| PreparationError::new(PreparationStage::ModelBindings, error))
+            PreparationError::new(
+                PreparationStage::ModelBindings,
+                format!(
+                    "Could not rebuild validated Verilog-A source '{}': {detail}",
+                    document.file_name()
+                ),
+            )
+        })
 }
 
 /// The sources [`prepared_model_library_veriloga_runtimes`] installs for a

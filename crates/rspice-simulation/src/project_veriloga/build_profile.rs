@@ -273,21 +273,22 @@ pub(super) fn project_bundle_as_virtual_with_profile(
     .map_err(|error| error.to_string())
 }
 
+/// Check the cell-model bindings `profile` declares against what the compile
+/// of `module_name` found (`specialist`).
 pub(super) fn validate_profile_cell_bindings(
-    report: &rspice_veriloga::RuntimeCompileReport,
+    specialist: &rspice_veriloga::specialist::SpecialistReport,
+    module_name: &str,
     profile: &VerilogABuildProfile,
 ) -> Result<(), String> {
     for (instance_path, expected_module) in &profile.cell_bindings {
-        let Some(actual) = report
-            .specialist
+        let Some(actual) = specialist
             .evidence
             .instance_bindings
             .iter()
             .find(|binding| binding.instance_path == *instance_path)
         else {
             return Err(format!(
-                "Cell-model binding '{instance_path}' references an instance path that is not present in the elaboration graph rooted at selected module '{}'.",
-                report.abi.module_name
+                "Cell-model binding '{instance_path}' references an instance path that is not present in the elaboration graph rooted at selected module '{module_name}'."
             ));
         };
         if actual.module_name != *expected_module {
@@ -572,7 +573,7 @@ endmodule
             .cell_bindings
             .insert("outer/inner".to_owned(), "leaf".to_owned());
 
-        validate_profile_cell_bindings(&report, &profile).unwrap();
+        validate_profile_cell_bindings(&report.specialist, report.abi.module_name.as_str(), &profile).unwrap();
     }
 
     #[test]
@@ -582,14 +583,14 @@ endmodule
         profile
             .cell_bindings
             .insert("outer/inner".to_owned(), "wrong".to_owned());
-        let mismatch = validate_profile_cell_bindings(&report, &profile).unwrap_err();
+        let mismatch = validate_profile_cell_bindings(&report.specialist, report.abi.module_name.as_str(), &profile).unwrap_err();
         assert!(mismatch.contains("expects module 'wrong'"));
 
         profile.cell_bindings.clear();
         profile
             .cell_bindings
             .insert("inner".to_owned(), "leaf".to_owned());
-        let missing = validate_profile_cell_bindings(&report, &profile).unwrap_err();
+        let missing = validate_profile_cell_bindings(&report.specialist, report.abi.module_name.as_str(), &profile).unwrap_err();
         assert!(missing.contains("not present in the elaboration graph"));
     }
 }

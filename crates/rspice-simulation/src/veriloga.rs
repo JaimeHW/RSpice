@@ -262,7 +262,7 @@ impl PreparedVerilogARuntime {
             source_digest,
             module_name,
             &netlist_alias,
-            artifact.as_bytes(),
+            rspice_core::veriloga_store::sealed_payload_hash(artifact.as_bytes()),
             artifact_fingerprint,
             external_cells.as_deref(),
             delay_select,
@@ -280,6 +280,51 @@ impl PreparedVerilogARuntime {
         };
         runtime
             .validate()
+            .map_err(PreparedRuntimeError::Integrity)?;
+        Ok(runtime)
+    }
+
+    /// The runtime of the module `stored` holds, under a caller-supplied
+    /// source identity, for a deck offering `cells` and selecting
+    /// `delay_select`. It shares the stored sealed bytes: nothing is sealed,
+    /// hashed or opened again, and the install that first hands the payload
+    /// to the engine checks it.
+    pub(crate) fn from_stored(
+        source_key: String,
+        source_digest: rspice_vocabulary::product::ContentDigest,
+        netlist_alias: String,
+        stored: &rspice_core::veriloga_store::StoredModule,
+        cells: Option<&[rspice_veriloga::ExternalCell]>,
+        delay_select: DigitalDelaySelect,
+    ) -> Result<Self, PreparedRuntimeError> {
+        let artifact_fingerprint =
+            rspice_vocabulary::product::ContentDigest::from_bytes(stored.fingerprint());
+        let external_cells = cells
+            .filter(|_| stored.has_external_leaves())
+            .map(<[_]>::to_vec);
+        let artifact_digest = runtime_artifact_digest(
+            &source_key,
+            source_digest,
+            stored.module_name(),
+            &netlist_alias,
+            stored.payload_hash(),
+            artifact_fingerprint,
+            external_cells.as_deref(),
+            delay_select,
+        );
+        let runtime = Self {
+            source_key,
+            source_digest,
+            artifact_digest,
+            module_name: stored.module_name().to_owned(),
+            netlist_alias,
+            artifact: SealedArtifactBytes(std::sync::Arc::clone(stored.sealed_bytes())),
+            artifact_fingerprint,
+            external_cells,
+            delay_select,
+        };
+        runtime
+            .check_identity()
             .map_err(PreparedRuntimeError::Integrity)?;
         Ok(runtime)
     }
@@ -347,7 +392,7 @@ impl PreparedVerilogARuntime {
             self.source_digest,
             &self.module_name,
             &self.netlist_alias,
-            self.artifact.as_bytes(),
+            rspice_core::veriloga_store::sealed_payload_hash(self.artifact.as_bytes()),
             self.artifact_fingerprint,
             self.external_cells.as_deref(),
             self.delay_select,
@@ -659,9 +704,13 @@ impl PreparedVerilogARuntimeSet {
                     .map(PreparedVerilogAConnectionLibrary::registration),
             )
             .collect::<Result<Vec<_>, _>>()?;
+        // The run holds its Verilog-A within the share of the machine the
+        // shared caches keep, as it reads its deck.
         rspice_core::hold_project_veriloga_sources_for_session(
             registrations,
-            rspice_core::ResourceLimits::default(),
+            crate::execution::run_memory::deck_limits(
+                crate::execution::run_memory::machine_memory(),
+            ),
         )
     }
 
@@ -820,7 +869,12 @@ pub fn compile_model_library_source_runtimes(
 ) -> Result<PreparedVerilogARuntimeSet, PreparedRuntimeError> {
     // Every retained model includes its canonical digital plan and is installed
     // through the unified engine. Mixed reports are safe on this host path.
-    let compiler = rspice_veriloga::VerilogACompiler::new(unified_runtime_compiler_options());
+    let options = unified_runtime_compiler_options();
+    let compiler = rspice_veriloga::VerilogACompiler::new(options.clone());
+    let memory = crate::execution::run_memory::deck_limits(
+        crate::execution::run_memory::machine_memory(),
+    )
+    .max_shared_cache_bytes;
     let mut runtimes = Vec::new();
     let mut connections = Vec::new();
     for root in ModelLibraryRootPath::of(authority)? {
@@ -846,21 +900,52 @@ pub fn compile_model_library_source_runtimes(
                     );
                 }
                 ModelLibraryRootSource::Device { module_name, name } => {
-                    thread_compiles::record(&module_name);
-                    let compilation = prepared
-                        .compile_runtime(&module_name)
-                        .map_err(|error| {
-                            PreparedRuntimeError::Compile(format!(
-                                "Could not compile module '{}' from sealed model-library Verilog-A root '{}': {error}",
-                                module_name,
-                                root.display()
-                            ))
-                        })?;
-                    runtimes.push(PreparedVerilogARuntime::try_from_virtual_compilation(
+                    use rspice_core::veriloga_store::{
+                        CompiledModuleKey, remembered_compiled_module, store_compiled_module,
+                        stored_compiled_module,
+                    };
+                    let key = CompiledModuleKey::new(
+                        &root.logical_path,
+                        prepared.dependency_closure().iter().map(|document| {
+                            (document.logical_path.as_str(), document.source.as_str())
+                        }),
+                        &[],
+                        &module_name,
+                        &options,
+                    );
+                    let stored = match remembered_compiled_module(key, None) {
+                        Some(stored) => stored,
+                        None => {
+                            thread_compiles::record(&module_name);
+                            match stored_compiled_module(key, None, memory) {
+                                Some(stored) => stored,
+                                None => {
+                                    let compilation =
+                                        prepared.compile_runtime(&module_name).map_err(|error| {
+                                            PreparedRuntimeError::Compile(format!(
+                                                "Could not compile module '{}' from sealed model-library Verilog-A root '{}': {error}",
+                                                module_name,
+                                                root.display()
+                                            ))
+                                        })?;
+                                    compilation.validate_integrity().map_err(|error| {
+                                        PreparedRuntimeError::Integrity(format!(
+                                            "Compiled Verilog-A bundle is invalid: {error}"
+                                        ))
+                                    })?;
+                                    store_compiled_module(key, None, &compilation.runtime, memory)
+                                        .map_err(PreparedRuntimeError::Integrity)?
+                                }
+                            }
+                        }
+                    };
+                    runtimes.push(PreparedVerilogARuntime::from_stored(
                         name.source_key,
                         authority.closure_digest(),
                         name.netlist_alias,
-                        &compilation,
+                        &stored,
+                        None,
+                        DigitalDelaySelect::Typ,
                     )?);
                 }
             }
@@ -870,8 +955,9 @@ pub fn compile_model_library_source_runtimes(
         .map_err(PreparedRuntimeError::Integrity)
 }
 
-/// Test-only record of the Verilog-A modules compiled on the calling thread,
-/// so a test can state that a frame compiled none.
+/// Test-only record of the Verilog-A modules the calling thread compiled or
+/// read back from the disk, rather than found already in memory, so a test
+/// can state that a frame did neither.
 pub mod thread_compiles {
     #[cfg(any(test, feature = "test-support"))]
     thread_local! {
@@ -1147,13 +1233,15 @@ fn runtime_artifact_digest(
     source_digest: rspice_vocabulary::product::ContentDigest,
     module_name: &str,
     netlist_alias: &str,
-    artifact: &[u8],
+    // The sealed artifact's bytes, as their hash
+    // (`rspice_core::veriloga_store::sealed_payload_hash`).
+    artifact: [u8; 32],
     artifact_fingerprint: rspice_vocabulary::product::ContentDigest,
     external_cells: Option<&[rspice_veriloga::ExternalCell]>,
     delay_select: DigitalDelaySelect,
 ) -> rspice_vocabulary::product::ContentDigest {
     let mut hasher = Sha256::new();
-    hasher.update(b"rspice.project-veriloga-runtime/v4\0");
+    hasher.update(b"rspice.project-veriloga-runtime/v5\0");
     let mut field = |bytes: &[u8]| {
         hasher.update((bytes.len() as u64).to_le_bytes());
         hasher.update(bytes);
@@ -1163,7 +1251,7 @@ fn runtime_artifact_digest(
         source_digest.as_bytes(),
         module_name.as_bytes(),
         netlist_alias.as_bytes(),
-        artifact,
+        &artifact,
         artifact_fingerprint.as_bytes(),
     ] {
         field(bytes);

@@ -77,16 +77,16 @@ fn unified_mixed_project_compilation_preserves_profile_and_backend_requirements(
     profile.targets.generated_rust = true;
     profile.targets.fallback = build_profile::VerilogAFallbackPolicy::Reject;
     let required = project_bundle(&profile);
-    let error = compile_project_source_bundle_runtime(
+    // A run builds only what it executes: the generated Rust the profile asks
+    // for is the compile's to build, and the compile refuses it.
+    compile_project_source_bundle_runtime(
         project_id,
         &required,
         "project_controlled",
         None,
         Default::default(),
     )
-    .unwrap_err()
-    .to_string();
-    assert!(error.contains("digital process execution"), "{error}");
+    .expect("a run builds no generated Rust");
     let error = compile_project_bundle_receipt(project_id, &required, Some("project_controlled"))
         .unwrap_err();
     assert!(format!("{error:?}").contains("digital process execution"));

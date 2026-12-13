@@ -442,3 +442,115 @@ fn a_typical_receipt_goes_stale_when_the_deck_selects_min() {
     assert_eq!(minimum.delay_select(), DigitalDelaySelect::Min);
     assert_ne!(minimum.artifact_digest(), typical.artifact_digest());
 }
+
+/// A resistor named after `tag`, so no other test compiles the same text.
+fn store_source(tag: &str) -> String {
+    format!(
+        "`include \"disciplines.vams\"\n\
+         module stored_{tag}(p, n);\n\
+         \x20 inout p, n;\n\
+         \x20 electrical p, n;\n\
+         \x20 parameter real r = 1k;\n\
+         \x20 analog I(p, n) <+ V(p, n) / r;\n\
+         endmodule\n"
+    )
+}
+
+/// Ten tests ticked on one design prepare it ten times and compile it once;
+/// the same design in another project, under another file name, reads the
+/// module the first compiled.
+#[test]
+fn ten_runs_of_one_design_compile_it_once_wherever_it_lives() {
+    let source = store_source("ten_runs");
+    let (project_id, sources) = project_of(&source);
+    let bundle = sources.iter_bundles().next().expect("the design's bundle");
+    crate::veriloga::thread_compiles::take();
+    let runs = (0..10)
+        .map(|_| {
+            crate::project_veriloga::compile_project_source_bundle_runtime(
+                project_id,
+                bundle,
+                "stored_ten_runs",
+                None,
+                DigitalDelaySelect::Typ,
+            )
+            .expect("the design prepares")
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(crate::veriloga::thread_compiles::take(), ["stored_ten_runs"]);
+    assert!(runs.windows(2).all(|pair| pair[0] == pair[1]));
+
+    let moved = ProjectSourceBundle::try_new(
+        ProjectSourceOwner::ProjectWide,
+        "top.va",
+        &source,
+        [],
+        [],
+    )
+    .expect("the same design in another project");
+    let elsewhere = crate::project_veriloga::compile_project_source_bundle_runtime(
+        ProjectId::new(),
+        &moved,
+        "stored_ten_runs",
+        None,
+        DigitalDelaySelect::Typ,
+    )
+    .expect("the moved design prepares");
+    assert!(
+        crate::veriloga::thread_compiles::take().is_empty(),
+        "a moved project reads the module its first compile filed"
+    );
+    assert_ne!(elsewhere.source_key(), runs[0].source_key());
+    assert_eq!(elsewhere.module_name(), runs[0].module_name());
+}
+
+/// The editor's compile files the module, and the run after it compiles
+/// nothing; an edit to the text is another module, compiled again.
+#[test]
+fn a_run_after_the_editor_compile_compiles_nothing() {
+    let source = store_source("after_compile");
+    let (project_id, sources) = project_of(&source);
+    let bundle = sources.iter_bundles().next().expect("the design's bundle");
+    crate::project_veriloga::receipt::compile_project_bundle_receipt(project_id, bundle, None)
+        .unwrap_or_else(|diagnostics| panic!("the editor compiles the design: {diagnostics:?}"));
+    crate::veriloga::thread_compiles::take();
+    let key = rspice_design::project_sources::project_veriloga_bundle_source_key(
+        project_id,
+        bundle,
+        "stored_after_compile",
+    )
+    .expect("the design's key");
+    let deck = format!(
+        "* the design\n{}\n.end\n",
+        crate::netlist_preparation::project_veriloga_directive(&key, "stored_after_compile")
+    );
+    let runtimes = project_veriloga_runtimes_referenced_by(
+        project_id,
+        &sources,
+        None,
+        &deck,
+        ResourceLimits::default(),
+    )
+    .expect("the run prepares the design");
+    assert_eq!(runtimes.len(), 1);
+    assert!(
+        crate::veriloga::thread_compiles::take().is_empty(),
+        "the run reads what the editor's compile filed"
+    );
+
+    let (edited_id, edited) = project_of(&source.replace("1k", "2k"));
+    let bundle = edited.iter_bundles().next().expect("the edited bundle");
+    crate::project_veriloga::compile_project_source_bundle_runtime(
+        edited_id,
+        bundle,
+        "stored_after_compile",
+        None,
+        DigitalDelaySelect::Typ,
+    )
+    .expect("the edited design prepares");
+    assert_eq!(
+        crate::veriloga::thread_compiles::take(),
+        ["stored_after_compile"],
+        "an edit is another module"
+    );
+}

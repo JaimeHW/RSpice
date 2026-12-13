@@ -635,14 +635,14 @@ fn a_typical_artifact_names_no_selection() {
         rspice_vocabulary::product::ContentDigest::from_bytes([0x5a; 32]),
         "held",
         "HELD",
-        b"artifact",
+        rspice_core::veriloga_store::sealed_payload_hash(b"artifact"),
         rspice_vocabulary::product::ContentDigest::from_bytes([0xa5; 32]),
         None,
         DigitalDelaySelect::Typ,
     );
     assert_eq!(
         pinned.to_string(),
-        "98b453fae098038cc578df0b587280644694547bdbcda64426cdb8ebe5433863"
+        "d36342a049598c1f06a71a80a73e6cd26569249a4c5df87a22e0e059a4d7ed74"
     );
 
     let typical = seal_held(DigitalDelaySelect::Typ);
@@ -675,7 +675,7 @@ fn each_selection_seals_an_artifact_of_its_own() {
             rspice_vocabulary::product::ContentDigest::from_bytes([0x5a; 32]),
             "held",
             "HELD",
-            b"artifact",
+            rspice_core::veriloga_store::sealed_payload_hash(b"artifact"),
             rspice_vocabulary::product::ContentDigest::from_bytes([0xa5; 32]),
             None,
             delay_select,
