@@ -544,13 +544,6 @@ pub(in crate::workbench) fn answer_project_request(app: &mut RSpiceApp, request:
                 persist_global_veriloga_library(&mut app.state.model);
             }
         }
-        ProjectRequest::DefineVerilogAView { view, ports } => {
-            rspice_app_code::workbench::app::dialogs::library::new_veriloga_device::open_new_veriloga_view_form_in(
-                &mut app.state.code.new_veriloga_device,
-                view,
-                &ports,
-            );
-        }
         ProjectRequest::CellOrViewDeleted {
             removed_sources,
             pruned,

@@ -263,11 +263,6 @@ impl Engineer {
         self.press("Type", Role::ComboBox);
         self.press(view_type, Role::ListBoxOption);
         self.press("Create", Role::Button);
-        if view_type == "Verilog-A" {
-            // New view hands a Verilog-A view to New Verilog-A view, which
-            // starts the module with the cell's ports.
-            self.press("Create", Role::Button);
-        }
         self.press("Verilog-A/AMS source editor", Role::MultilineTextInput);
         let mut events: Vec<_> = stroke(Key::A, PRIMARY).into();
         events.push(egui::Event::Paste(source.to_owned()));

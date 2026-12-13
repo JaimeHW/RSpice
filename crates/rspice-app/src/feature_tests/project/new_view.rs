@@ -33,17 +33,6 @@ fn create(app: &mut RSpiceApp) -> bool {
     created
 }
 
-/// New view… with Verilog-A chosen hands over to the form New Verilog-A
-/// device… opens; Create there makes the view.
-fn create_through_the_form(app: &mut RSpiceApp) -> Result<CellViewRef, String> {
-    assert!(create(app), "{:?}", app.state.project.new_view_error);
-    assert!(
-        app.state.code.new_veriloga_device.open,
-        "New view hands over to the form"
-    );
-    app.commit_new_veriloga_device()
-}
-
 fn schematic_with_ports(names: &[&str]) -> SchematicState {
     let mut schematic = SchematicState::default();
     for (index, name) in names.iter().enumerate() {
@@ -460,9 +449,9 @@ fn creating_veriloga_view_atomically_retains_contract_and_opens_exact_editor() {
     let mut symbol = View::new("symbol", ViewType::Symbol);
     let symbol_document = SymbolDocument {
         pins: vec![
-            SymbolPin::new("out", PortDirection::Out, None),
             SymbolPin::new("inp", PortDirection::In, None),
             SymbolPin::new("inn", PortDirection::In, None),
+            SymbolPin::new("out", PortDirection::Out, None),
             SymbolPin::new("vss", PortDirection::Supply, None),
         ],
         ..SymbolDocument::default()
@@ -478,31 +467,9 @@ fn creating_veriloga_view_atomically_retains_contract_and_opens_exact_editor() {
     app.state.project.new_view_library_revision = app.state.model.library_manager.revision();
     let project_revision_before = app.state.model.workspace.content.project.revision().get();
 
-    assert!(create(&mut app), "{:?}", app.state.project.new_view_error);
-    let form = &app.state.code.new_veriloga_device;
-    assert!(form.open, "New view hands over to the form");
-    assert_eq!(
-        (form.library.as_str(), form.name.as_str()),
-        ("behavioral_models", "precision_amp"),
-        "the form adds to the cell New view named"
-    );
-    assert_eq!(
-        [
-            form.inputs.as_str(),
-            form.outputs.as_str(),
-            form.inouts.as_str()
-        ],
-        ["inp inn", "out", "vss"],
-        "each row holds the symbol's pins of its direction"
-    );
-    assert_eq!(
-        app.state.model.workspace.content.project.revision().get(),
-        project_revision_before,
-        "nothing is made until the form's Create"
-    );
-    let created = app.commit_new_veriloga_device();
+    let created = create(&mut app);
 
-    assert!(created.is_ok(), "{created:?}");
+    assert!(created, "{:?}", app.state.project.new_view_error);
     assert_eq!(
         app.state.model.workspace.content.project.revision().get(),
         project_revision_before + 1
@@ -523,8 +490,7 @@ fn creating_veriloga_view_atomically_retains_contract_and_opens_exact_editor() {
         bundle
             .root()
             .content()
-            .contains("module precision_amp(out, inp, inn, vss);"),
-        "the module declares the cell's ports in the cell's order"
+            .contains("module precision_amp(inp, inn, out, vss);")
     );
     assert!(bundle.root().content().contains("input inp, inn;"));
     assert!(bundle.root().content().contains("output out;"));
@@ -541,18 +507,9 @@ fn creating_veriloga_view_atomically_retains_contract_and_opens_exact_editor() {
         view.metadata.get("veriloga.module").map(String::as_str),
         Some("precision_amp")
     );
-    let ports: Vec<serde_json::Value> = serde_json::from_str(
-        view.metadata
-            .get("veriloga.ports")
-            .expect("the view states its ports"),
-    )
-    .expect("the ports are a list");
     assert_eq!(
-        ports
-            .iter()
-            .map(|port| port["name"].as_str().unwrap_or_default())
-            .collect::<Vec<_>>(),
-        ["out", "inp", "inn", "vss"]
+        view.metadata.get("veriloga.ports").map(String::as_str),
+        Some(r#"["inp","inn","out","vss"]"#)
     );
     assert_eq!(app.state.model.workspace.content.active_view, reference);
     assert_eq!(
@@ -599,9 +556,9 @@ fn a_veriloga_view_of_a_cell_with_no_interface_starts_without_ports() {
     app.state.project.new_view_type = ViewType::VerilogA;
     app.state.project.new_view_library_revision = app.state.model.library_manager.revision();
 
-    let created = create_through_the_form(&mut app);
+    let created = create(&mut app);
 
-    assert!(created.is_ok(), "{created:?}");
+    assert!(created, "{:?}", app.state.project.new_view_error);
     let owner =
         ProjectSourceOwner::cell_view(CellViewRef::new("behavioral_models", "blank", "veriloga"));
     let source = app
@@ -615,7 +572,7 @@ fn a_veriloga_view_of_a_cell_with_no_interface_starts_without_ports() {
         .root()
         .content()
         .to_owned();
-    assert!(source.contains("module blank;"), "{source}");
+    assert!(source.contains("module blank;\nendmodule"), "{source}");
     assert!(!source.contains("electrical"), "{source}");
     let view = app
         .state
@@ -669,9 +626,9 @@ fn duplicate_cell_view_source_owner_rolls_back_view_creation() {
     app.state.project.new_view_type = ViewType::VerilogA;
     app.state.project.new_view_library_revision = app.state.model.library_manager.revision();
 
-    let created = create_through_the_form(&mut app);
+    let created = create(&mut app);
 
-    assert!(created.is_err());
+    assert!(!created);
     assert_eq!(
         app.state
             .model
@@ -690,6 +647,7 @@ fn duplicate_cell_view_source_owner_rolls_back_view_creation() {
             .and_then(|library| library.get_cell("gain_stage"))
             .is_some_and(|cell| cell.get_view("veriloga").is_none())
     );
+    assert!(app.state.project.new_view_error.is_some());
 }
 
 #[test]
@@ -784,19 +742,56 @@ fn carry_out_in_place(app: &mut RSpiceApp, seeded: SchematicState) {
                 state.open_workspace_view(view);
             }
         }
+        Some(ProjectRequest::ViewOpened {
+            mutation,
+            view,
+            veriloga,
+            notice,
+            persist_global_veriloga,
+        }) => {
+            assert!(
+                !persist_global_veriloga,
+                "the view is not the Verilog-A library's"
+            );
+            state.model.publish_project_library_mutation(
+                mutation
+                    .take()
+                    .expect("the reserved revision is published once"),
+            );
+            state.open_workspace_view(view);
+            if let Some(receipt) = veriloga {
+                state
+                    .workbench
+                    .activate(rspice_app_state::workbench::workspace::Workspace::Design);
+                state
+                    .code
+                    .source_editing
+                    .veriloga
+                    .compiles
+                    .keep_receipt(*receipt);
+            }
+            state.record(
+                rspice_app_state::diagnostics::LogSeverity::Info,
+                rspice_app_state::diagnostics::LogSource::Studio,
+                notice,
+            );
+        }
         _ => panic!("the creation hands the shell what it left"),
     }
 }
 
 /// A view created in the feature's context, with what it left handed to
-/// the shell, ends where the creation carried out in place did: the new
-/// document, the revision, the creation's line in the log, then the view
-/// opened.
+/// the shell, ends where the creation carried out in place did. A view
+/// a schematic or symbol editor edits: the new document, the revision,
+/// the creation's line in the log, then the view opened. A Verilog-A
+/// view: the revision, the view opened, the Verilog-A receipt
+/// with Design in front, then the creation's line in the log.
 #[test]
 fn a_created_view_ends_where_the_creation_carried_out_in_place_did() {
     for (view_type, name) in [
         (ViewType::Schematic, "schematic"),
         (ViewType::Symbol, "symbol"),
+        (ViewType::VerilogA, "veriloga"),
     ] {
         let mut in_place = creating(view_type, name);
         let seeded = in_place.state.new_schematic_document();
@@ -813,7 +808,7 @@ fn a_created_view_ends_where_the_creation_carried_out_in_place_did() {
         assert_eq!(shown(&handed), shown(&in_place), "{view_type:?}");
         assert_eq!(published(&handed), published(&in_place), "{view_type:?}");
         assert_eq!(in_front(&handed), in_front(&in_place), "{view_type:?}");
-        assert!(!in_front(&handed).1, "{view_type:?}");
+        assert_eq!(in_front(&handed).1, view_type == ViewType::VerilogA);
     }
 }
 

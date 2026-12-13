@@ -20,7 +20,7 @@ use rspice_app_workbench::workbench::app::dialogs::confirmation_state::Confirmat
 use crate::state::command_catalog::{
     CommandKey, CommandPlatform, ShortcutBinding, ShortcutChord, ShortcutContext, ShortcutKind,
 };
-use crate::state::{CellViewRef, PortSpec, ProjectSourceId, VerilogACompileReceipt, ViewType};
+use crate::state::{CellViewRef, ProjectSourceId, VerilogACompileReceipt, ViewType};
 use crate::workbench::framework::command_registry::{CommandFlags, CommandOwner, CommandSpec, ids};
 use crate::workbench::framework::requests::{Drain, Request};
 use crate::workbench::project::workspace_state::{LibraryDeletionTarget, ProjectPage};
@@ -411,13 +411,6 @@ pub enum ProjectRequest {
         veriloga: Option<Box<VerilogACompileReceipt>>,
         notice: String,
         persist_global_veriloga: bool,
-    },
-    /// New view… with Verilog-A chosen hands over to the form New Verilog-A
-    /// device… opens, adding `view` to its cell, its port rows filled with
-    /// the cell's `ports`.
-    DefineVerilogAView {
-        view: CellViewRef,
-        ports: Vec<PortSpec>,
     },
     /// What deleting cells or views, one or a multi-selection, left outside
     /// its catalog change, in the order the deletion once did it: compile
