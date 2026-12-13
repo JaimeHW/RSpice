@@ -1296,6 +1296,27 @@ pub enum AnalogStatement {
     Null(Span),
 }
 
+impl AnalogStatement {
+    /// Where the statement is written.
+    pub fn span(&self) -> Span {
+        match self {
+            Self::Contribution(statement) => statement.span,
+            Self::IndirectContribution(statement) => statement.span,
+            Self::Conditional(statement) => statement.span,
+            Self::Case(statement) => statement.span,
+            Self::For(statement) => statement.span,
+            Self::While(statement) => statement.span,
+            Self::Repeat(statement) => statement.span,
+            Self::Block(statement) => statement.span,
+            Self::Assignment(statement) => statement.span,
+            Self::EventControl(statement) => statement.span,
+            Self::Call(statement) => statement.span,
+            Self::Disable(statement) => statement.span,
+            Self::Null(span) => *span,
+        }
+    }
+}
+
 /// Contribution statement: I(a, b) <+ expression
 #[derive(Debug, Clone)]
 pub struct ContributionStmt {

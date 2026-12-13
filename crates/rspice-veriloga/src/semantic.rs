@@ -1193,6 +1193,7 @@ impl SemanticAnalyzer {
         module: &Module,
         default_transition: f64,
     ) -> CompileResult<AnalyzedModule> {
+        crate::compile_stack::reading_module(&module.name, module.span);
         let substituted = string_parameters::substituted(module)?;
         let module = substituted.as_ref().unwrap_or(module);
         self.string_parameter_values = string_parameters::closed_values(module)?;
@@ -3494,6 +3495,7 @@ impl SemanticAnalyzer {
         module: &mut AnalyzedModule,
         sink: &mut Vec<AnalyzedStatement>,
     ) -> CompileResult<()> {
+        crate::compile_stack::reading_at(stmt.span());
         match stmt {
             AnalogStatement::Contribution(contrib) => {
                 self.analyze_contribution(contrib, module, sink)?;
@@ -7532,8 +7534,15 @@ impl SemanticAnalyzer {
     /// extending the compact four-operand VM instruction. Explicit zero rise
     /// or fall values select the same default; an omitted fall reuses the
     /// effective rise time as required by VAMS-2023 4.5.8.
-    fn materialize_transition_defaults(&self, args: &mut Vec<Expression>, span: Span) {
-        debug_assert!((1..=4).contains(&args.len()));
+    fn materialize_transition_defaults(
+        &self,
+        name: &str,
+        args: &mut Vec<Expression>,
+        span: Span,
+    ) -> CompileResult<()> {
+        if !(1..=4).contains(&args.len()) {
+            return Err(Self::argument_count_error(name, 1, 5, args.len(), span));
+        }
         if args.len() == 1 {
             args.push(Self::number_expr(0.0, span));
         }
@@ -7557,6 +7566,31 @@ impl SemanticAnalyzer {
         } else {
             args[3] = effective_fall;
         }
+        Ok(())
+    }
+
+    /// The error for a call of `name` whose `got` arguments are not between
+    /// `min` and `max`.
+    fn argument_count_error(
+        name: &str,
+        min: usize,
+        max: usize,
+        got: usize,
+        span: Span,
+    ) -> CompileError {
+        let expected = if min == max {
+            min.to_string()
+        } else {
+            format!("{min}..{max}")
+        };
+        CompileError::Semantic(SemanticError::new(
+            SemanticErrorKind::ArgumentCountMismatch {
+                name: name.to_string(),
+                expected,
+                got,
+            },
+            span,
+        ))
     }
 
     fn materialize_transition_time_default(&self, value: Expression, span: Span) -> Expression {
@@ -8311,7 +8345,7 @@ impl SemanticAnalyzer {
                         .map(|a| self.lower_expression(a))
                         .collect::<CompileResult<Vec<_>>>()?;
                     if call.name.eq_ignore_ascii_case("transition") {
-                        self.materialize_transition_defaults(&mut args, call.span);
+                        self.materialize_transition_defaults(&call.name, &mut args, call.span)?;
                     }
                     // Materialize the declaration-order-scoped default now.
                     // Hierarchy flattening may later combine modules authored
@@ -8610,6 +8644,15 @@ impl SemanticAnalyzer {
     }
 
     fn validate_zi_operand_budget(&self, call: &CallExpr) -> CompileResult<()> {
+        if !(4..=6).contains(&call.args.len()) {
+            return Err(Self::argument_count_error(
+                &call.name,
+                4,
+                6,
+                call.args.len(),
+                call.span,
+            ));
+        }
         let scalar_count = |expression: &Expression| match expression {
             Expression::NullArgument(_) => 0,
             Expression::ArrayLiteral(array) => array.elements.len(),

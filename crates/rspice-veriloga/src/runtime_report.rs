@@ -1359,6 +1359,14 @@ fn collect_compile_diagnostics(
             error.to_string(),
             None,
         )),
+        CompileError::Fault { span, .. } => diagnostics.push(diagnostic(
+            source,
+            CompileDiagnosticSeverity::Error,
+            CompileDiagnosticPhase::Semantic,
+            code,
+            error.to_string(),
+            *span,
+        )),
         CompileError::Cancelled(_) => diagnostics.push(diagnostic(
             source,
             CompileDiagnosticSeverity::Error,

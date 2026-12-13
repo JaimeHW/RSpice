@@ -55,6 +55,19 @@ pub enum CompileError {
     #[error(transparent)]
     Cancelled(#[from] crate::metrics::PipelineCancelled),
 
+    /// The compiler itself failed while reading `module` at `span`. The
+    /// compile ends with this one error, and the program that asked for it
+    /// carries on.
+    #[error(
+        "The compiler failed on an internal fault while reading {}. This is a fault in RSpice, \
+         not in the source; please report it with this file.",
+        .module.as_deref().map_or_else(|| "the source".to_owned(), |module| format!("module '{module}'"))
+    )]
+    Fault {
+        module: Option<String>,
+        span: Option<Span>,
+    },
+
     /// Multiple errors collected during compilation. The display enumerates
     /// every collected diagnostic: the whole point of accumulating instead of
     /// stopping at the first error is that the author sees all of them.
@@ -663,6 +676,8 @@ pub(crate) const COMPILE_MODULE_SELECTION_CODE: &str = "VA-MODULE-SELECTION";
 pub(crate) const SELECT_ONE_BY_NAME: &str = "select one by name";
 /// Diagnostic code for a required backend that did not qualify.
 const COMPILE_BACKEND_QUALIFICATION_CODE: &str = "VA-BACKEND-QUALIFICATION";
+/// Diagnostic code for a fault of the compiler itself.
+const COMPILE_FAULT_CODE: &str = "VA-COMPILER-FAULT";
 /// Diagnostic code for a collected failure that carries no errors of its own.
 const COMPILE_MULTIPLE_CODE: &str = "VA-COMPILE-FAILED";
 
@@ -690,6 +705,7 @@ impl CompileError {
             Self::VirtualSource(_) => COMPILE_VIRTUAL_SOURCE_CODE,
             Self::BackendQualification(_) => COMPILE_BACKEND_QUALIFICATION_CODE,
             Self::Cancelled(_) => COMPILE_CANCELLED_CODE,
+            Self::Fault { .. } => COMPILE_FAULT_CODE,
             Self::Multiple(errors) => errors
                 .first()
                 .map_or(COMPILE_MULTIPLE_CODE, Self::diagnostic_code),

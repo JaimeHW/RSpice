@@ -2648,7 +2648,14 @@ impl<'a> ExprConverter<'a> {
                 )),
             }
         };
-        let data_args = &args[1..data_end];
+        if first_string == Some(0) {
+            return Err(invalid(
+                "$table_model reads its table at the value of its first argument, which must \
+                 be a number, not a string"
+                    .into(),
+            ));
+        }
+        let data_args = args.get(1..data_end).unwrap_or_default();
 
         if data_args.len() >= 2
             && data_args
