@@ -13,6 +13,8 @@
 pub enum ConsoleChannel {
     #[default]
     Session,
+    /// Every Verilog-A compile the project keeps a record of.
+    Compile,
     /// One run's own log, by the run's display sequence.
     Run(u64),
 }

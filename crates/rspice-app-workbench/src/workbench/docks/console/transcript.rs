@@ -68,6 +68,7 @@ fn source<'a>(state: &'a impl ConsoleHost, view: &mut ConsoleView) -> Source<'a>
     let model = state.model();
     Source::of(
         &model.log_buffer,
+        model.veriloga_compile_log.log(),
         &model.simulation.retained.runs,
         view.channel,
     )
@@ -125,13 +126,19 @@ fn source_link(
     channel: ConsoleChannel,
     line: &Line<'_>,
 ) -> Option<(DiagnosticRoute, std::ops::Range<usize>)> {
-    let ConsoleChannel::Run(run_sequence) = channel else {
-        return None;
-    };
     let source = line.source?;
-    let route = state
-        .model()
-        .hdl_call_route(run_sequence, &source.file, source.line)?;
+    let route = match channel {
+        ConsoleChannel::Session => return None,
+        ConsoleChannel::Compile => state
+            .model()
+            .veriloga_compile_log
+            .route(usize::try_from(line.key).ok()?)?,
+        ConsoleChannel::Run(run_sequence) => {
+            state
+                .model()
+                .hdl_call_route(run_sequence, &source.file, source.line)?
+        }
+    };
     let place = format!("{}:{}", source.file, source.line);
     let start = line.message.rfind(&place)?;
     Some((route, start..start + place.len()))
@@ -821,6 +828,7 @@ fn copied_line(line: &Line<'_>) -> String {
 pub fn file_name(channel: ConsoleChannel) -> String {
     match channel {
         ConsoleChannel::Session => "session.log".to_owned(),
+        ConsoleChannel::Compile => "compile.log".to_owned(),
         ConsoleChannel::Run(sequence) => format!("run-{sequence}.log"),
     }
 }

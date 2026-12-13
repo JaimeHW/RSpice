@@ -43,11 +43,15 @@ impl<'a> Source<'a> {
     /// holds.
     pub(super) fn of(
         session: &'a LogBuffer,
+        compiles: &'a RunLog,
         runs: &'a [SimulationRun],
         channel: ConsoleChannel,
     ) -> Option<Self> {
         match channel {
             ConsoleChannel::Session => Some(Self::Session(session)),
+            // The compile record is read as a run's log is: lines in order,
+            // each naming the source line it is about.
+            ConsoleChannel::Compile => (!compiles.is_empty()).then_some(Self::Run(compiles)),
             ConsoleChannel::Run(sequence) => runs
                 .iter()
                 .find(|run| run.id == sequence)

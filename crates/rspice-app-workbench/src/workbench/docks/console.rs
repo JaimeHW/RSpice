@@ -328,10 +328,11 @@ fn console_toolbar(
     .inner
 }
 
-/// Whether the Console page offers Clear. A run's log is a record, so it has
-/// no Clear at all, and a compact shell has no room for it.
+/// Whether the Console page offers Clear. A run's log and the compile
+/// record are records, so they have no Clear at all, and a compact shell has
+/// no room for it.
 pub fn clear_is_offered(layout: LayoutSpec, channel: ConsoleChannel) -> bool {
-    !(layout.compact_shell || matches!(channel, ConsoleChannel::Run(_)))
+    !(layout.compact_shell || matches!(channel, ConsoleChannel::Run(_) | ConsoleChannel::Compile))
 }
 
 pub fn console_trailing_actions_width(layout: LayoutSpec, touch_targets: bool) -> f32 {

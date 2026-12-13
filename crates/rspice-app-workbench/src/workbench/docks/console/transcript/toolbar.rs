@@ -22,6 +22,9 @@ use crate::workbench::state::{ConsoleChannel, ConsoleSeverity, ConsoleView};
 /// What the channel selector calls the session's log.
 const SESSION: &str = "Session";
 
+/// What the channel selector calls the record of Verilog-A compiles.
+const COMPILE: &str = "Compile";
+
 /// The find field's width, in characters of its face, and the least it
 /// shrinks to.
 const FIND_CHARACTERS: f32 = 24.0;
@@ -56,19 +59,31 @@ pub fn toolbar(ui: &mut Ui, state: &mut impl ConsoleHost) {
             view.toggle(severity);
         }
     }
-    channel(ui, &state.model().simulation.retained.runs, &mut view);
+    let model = state.model();
+    channel(
+        ui,
+        !model.veriloga_compile_log.log().is_empty(),
+        &model.simulation.retained.runs,
+        &mut view,
+    );
     find(ui, &mut view, advance);
     state.workbench_mut().console_view = view;
 }
 
-/// The channel selector: the session's log first, then each run the session
-/// holds, newest first, by the run's own label.
-fn channel(ui: &mut Ui, runs: &[SimulationRun], view: &mut ConsoleView) {
-    let mut options = Vec::with_capacity(runs.len() + 1);
+/// The channel selector: the session's log first, then the record of
+/// Verilog-A compiles once there is one, then each run the session holds,
+/// newest first, by the run's own label.
+fn channel(ui: &mut Ui, compiles: bool, runs: &[SimulationRun], view: &mut ConsoleView) {
+    let mut options = Vec::with_capacity(runs.len() + 2);
     options.push(SESSION.to_owned());
+    if compiles {
+        options.push(COMPILE.to_owned());
+    }
     options.extend(runs.iter().map(|run| run.label.clone()));
     let selected = match view.channel {
         ConsoleChannel::Session => SESSION.to_owned(),
+        ConsoleChannel::Compile if compiles => COMPILE.to_owned(),
+        ConsoleChannel::Compile => SESSION.to_owned(),
         ConsoleChannel::Run(sequence) => runs
             .iter()
             .find(|run| run.id == sequence)
@@ -87,10 +102,15 @@ fn channel(ui: &mut Ui, runs: &[SimulationRun], view: &mut ConsoleView) {
     )
     .picked;
     if let Some(picked) = picked {
-        let channel = picked
-            .checked_sub(1)
-            .and_then(|index| runs.get(index))
-            .map_or(ConsoleChannel::Session, |run| ConsoleChannel::Run(run.id));
+        let first_run = 1 + usize::from(compiles);
+        let channel = match picked {
+            0 => ConsoleChannel::Session,
+            1 if compiles => ConsoleChannel::Compile,
+            picked => picked
+                .checked_sub(first_run)
+                .and_then(|index| runs.get(index))
+                .map_or(ConsoleChannel::Session, |run| ConsoleChannel::Run(run.id)),
+        };
         if channel != view.channel {
             view.open(channel);
         }
