@@ -426,9 +426,8 @@ struct XspiceAcOutputElement<'a> {
     output_type: crate::xspice::PortType,
 }
 
-/// What an AC sweep keeps of each frequency's solution when it honours the
-/// deck's save list: the saved node voltages and branch currents, by their
-/// places in the whole solution.
+/// What an AC sweep keeps of each frequency's solution: the node voltages
+/// and branch currents it lists, by their places in the whole solution.
 struct AcKept {
     nodes: Vec<usize>,
     branches: Vec<usize>,
@@ -437,42 +436,57 @@ struct AcKept {
     unlisted_labels: Vec<bool>,
 }
 
+/// The columns an AC sweep can list, before a save list chooses among them.
+struct AcColumns {
+    /// Each net's name and its row in the solution.
+    nodes: Vec<(String, usize)>,
+    /// Whether some row of the solution is not a net: a Verilog-A instance's
+    /// own unknown, listed with the currents when it is a named branch's
+    /// (`X1:br`) and not at all when the module never named it (`X1:__br1`),
+    /// or a terminal meter's node (`X1:p#meter`), never listed.
+    hides_rows: bool,
+    branch_names: Vec<String>,
+    unlisted_labels: Vec<bool>,
+}
+
 impl AcKept {
-    /// What `netlist`'s save list keeps of a sweep over `node_names` and
-    /// `branch_names`, or `None` when the sweep keeps everything: no save
-    /// list, one saving everything, or AC measurements, assertions or
-    /// printed outputs that read the sweep after it is solved.
-    fn of(
-        netlist: &Netlist,
-        node_names: &[String],
-        branch_names: &[String],
-        unlisted_labels: &[bool],
-    ) -> Option<Self> {
-        if netlist.reads_every_signal_of(crate::netlist::OutputAnalysisKind::Ac, "ac") {
+    /// What `netlist`'s save list keeps of a sweep over `columns`, or `None`
+    /// when the sweep keeps every column of a solution that hides no row:
+    /// no save list, one saving everything, or AC measurements, assertions
+    /// or printed outputs that read the sweep after it is solved.
+    fn of(netlist: &Netlist, columns: &AcColumns, keep_saves: bool) -> Option<Self> {
+        let everything = !keep_saves
+            || netlist.reads_every_signal_of(crate::netlist::OutputAnalysisKind::Ac, "ac");
+        if everything && !columns.hides_rows {
             return None;
         }
         let saves = &netlist.saves;
-        let nodes: Vec<usize> = (0..node_names.len())
-            .filter(|&node| saves.retains_voltage_operand(&node_names[node]))
+        let nodes: Vec<usize> = (0..columns.nodes.len())
+            .filter(|&node| everything || saves.retains_voltage_operand(&columns.nodes[node].0))
             .collect();
-        let branches: Vec<usize> = (0..branch_names.len())
-            .filter(|&branch| saves.selects(&format!("I({})", branch_names[branch])))
+        let branches: Vec<usize> = (0..columns.branch_names.len())
+            .filter(|&branch| {
+                everything || saves.selects(&format!("I({})", columns.branch_names[branch]))
+            })
             .collect();
         Some(Self {
-            node_names: nodes.iter().map(|&node| node_names[node].clone()).collect(),
+            node_names: nodes
+                .iter()
+                .map(|&node| columns.nodes[node].0.clone())
+                .collect(),
             branch_names: branches
                 .iter()
-                .map(|&branch| branch_names[branch].clone())
+                .map(|&branch| columns.branch_names[branch].clone())
                 .collect(),
-            unlisted_labels: if unlisted_labels.is_empty() {
+            unlisted_labels: if columns.unlisted_labels.is_empty() {
                 Vec::new()
             } else {
                 branches
                     .iter()
-                    .map(|&branch| unlisted_labels[branch])
+                    .map(|&branch| columns.unlisted_labels[branch])
                     .collect()
             },
-            nodes,
+            nodes: nodes.iter().map(|&node| columns.nodes[node].1).collect(),
             branches,
         })
     }
@@ -3306,14 +3320,42 @@ impl Engine {
                 index
             })
             .collect::<Vec<_>>();
+        // A Verilog-A instance's own unknowns are not nets, as the transient
+        // lists them: a named branch's current is listed with the currents,
+        // and one the module never named, or a meter's node, is not listed.
+        let unknowns = circuit.instance_unknown_kinds();
+        let mut nodes = Vec::with_capacity(node_names.len());
+        let mut branch_rows = Vec::new();
+        let mut hides_rows = false;
+        for (row, name) in node_names.into_iter().enumerate() {
+            match unknowns.get(row + 1).copied().flatten() {
+                None => nodes.push((name, row)),
+                Some(crate::solver::InstanceUnknown::BranchCurrent) => {
+                    hides_rows = true;
+                    unlisted_labels.push(false);
+                    branch_names.push(name);
+                    branch_rows.push(row);
+                }
+                Some(crate::solver::InstanceUnknown::Private) => hides_rows = true,
+            }
+        }
         if !unlisted_labels.contains(&true) {
             unlisted_labels.clear();
         }
-        let kept = if keep_saves {
-            AcKept::of(netlist, &node_names, &branch_names, &unlisted_labels)
-        } else {
-            None
+        let columns = AcColumns {
+            nodes,
+            hides_rows,
+            branch_names,
+            unlisted_labels,
         };
+        let kept = AcKept::of(netlist, &columns, keep_saves);
+        let AcColumns {
+            nodes,
+            branch_names,
+            unlisted_labels,
+            ..
+        } = columns;
+        let node_names = nodes.into_iter().map(|(name, _)| name).collect::<Vec<_>>();
         // Whether a Verilog-A `ac_stim` drives this sweep beside the sources.
         #[cfg(feature = "veriloga")]
         let stimulated = circuit.veriloga_devices().has_ac_stimulus();
@@ -3366,6 +3408,7 @@ impl Engine {
                     )
                 })?);
             }
+            currents.extend(branch_rows.iter().map(|&row| solution[row]));
 
             Ok(match &kept {
                 None => AcResult {
