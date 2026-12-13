@@ -1143,11 +1143,14 @@ pub struct DeclaredInterface {
     pub pins: Vec<String>,
     /// The name of each `NAME=value` default, in the order it is written.
     pub parameters: Vec<String>,
+    /// The value each of `parameters` defaults to, as it is written.
+    pub defaults: Vec<String>,
 }
 
 /// What `text`, a `.subckt` … `.ends` block, declares on its first line and
 /// the `+` lines that continue it: the ports after the subcircuit's name, up
-/// to `PARAMS:` or the first `NAME=value`, then the name of each default.
+/// to `PARAMS:` or the first `NAME=value`, then the name and value of each
+/// default.
 pub fn declared_interface(text: &str) -> DeclaredInterface {
     let mut header = String::new();
     for (index, line) in text.lines().enumerate() {
@@ -1178,6 +1181,12 @@ pub fn declared_interface(text: &str) -> DeclaredInterface {
     for (index, &word) in words.iter().enumerate().skip(2) {
         if value_next || depth > 0 || quoted {
             value_next = false;
+            if let Some(default) = interface.defaults.last_mut() {
+                if !default.is_empty() {
+                    default.push(' ');
+                }
+                default.push_str(word);
+            }
             for character in word.chars() {
                 match character {
                     '{' => depth += 1,
@@ -1202,6 +1211,7 @@ pub fn declared_interface(text: &str) -> DeclaredInterface {
         if words.get(index + 1) == Some(&"=") {
             in_parameters = true;
             interface.parameters.push(name.to_owned());
+            interface.defaults.push(String::new());
         } else if !in_parameters && !name.is_empty() {
             interface.pins.push(name.to_owned());
         }
@@ -1510,6 +1520,61 @@ pub fn functional_card_parameters(
             descriptor.display_name, kept.version
         )
     })
+}
+
+/// One parameter a placement of a functional part takes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlacementParameter {
+    /// The subcircuit parameter, as the text the placement runs spells it.
+    pub name: String,
+    /// The value that text gives it: for a selector, the label of the
+    /// choice that has the value.
+    pub default: String,
+    /// The parameter as this build's part describes it; `None` for one only
+    /// the older text a placement keeps declares.
+    pub described: Option<&'static FunctionalParameter>,
+}
+
+/// The parameters a placement of `binding` takes, in the order its text
+/// declares them: this build's, or those of the older text it keeps, each
+/// with the default that text gives it.
+pub fn placement_parameters(
+    descriptor: &FunctionalPartDescriptor,
+    binding: &LibraryCellInstance,
+) -> Vec<PlacementParameter> {
+    let Some(kept) = older_kept_text(binding) else {
+        return descriptor
+            .parameters
+            .iter()
+            .map(|parameter| PlacementParameter {
+                name: parameter.name.to_owned(),
+                default: parameter.default.to_owned(),
+                described: Some(parameter),
+            })
+            .collect();
+    };
+    let declared = declared_interface(&kept.text);
+    declared
+        .parameters
+        .into_iter()
+        .zip(declared.defaults)
+        .map(|(name, default)| {
+            let described = descriptor
+                .parameters
+                .iter()
+                .find(|parameter| parameter.name.eq_ignore_ascii_case(&name));
+            let choices = described.map_or(&[][..], |parameter| parameter.choices);
+            let default = choices
+                .iter()
+                .find(|choice| choice.value == default)
+                .map_or(default, |choice| choice.label.to_owned());
+            PlacementParameter {
+                name,
+                default,
+                described,
+            }
+        })
+        .collect()
 }
 
 /// The parameters of `declared` that `raw` sets, in that order, each

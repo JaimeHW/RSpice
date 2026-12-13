@@ -281,9 +281,11 @@ fn builtin_xspice_property_sheet(
 }
 
 /// A functional part's sheet: how many inputs it draws and its preset first,
-/// where it has them, then one row per subcircuit parameter, labelled in
-/// words, with its unit and the subcircuit's own default. A selector offers
-/// its named settings.
+/// where it has them, then one row per parameter of the text the placement
+/// runs, labelled in words, with its unit and that text's own default. A
+/// selector offers its named settings. A placement that keeps older text
+/// lists that text's parameters, and a preset only where the text takes every
+/// value it fills in.
 fn functional_property_sheet(
     binding: &crate::state::LibraryCellInstance,
 ) -> Result<PropertySheet, String> {
@@ -305,7 +307,19 @@ fn functional_property_sheet(
                 .with_category("Parameters"),
         );
     }
-    if let Some(preset) = descriptor.preset {
+    let parameters = crate::state::placement_parameters(descriptor, binding);
+    let takes = |name: &str| {
+        parameters
+            .iter()
+            .any(|parameter| parameter.name.eq_ignore_ascii_case(name))
+    };
+    if let Some(preset) = descriptor.preset.filter(|preset| {
+        preset
+            .choices
+            .iter()
+            .flat_map(|choice| choice.values)
+            .all(|(name, _)| takes(name))
+    }) {
         let labels = preset
             .choices
             .iter()
@@ -334,35 +348,40 @@ fn functional_property_sheet(
                 .with_category("Parameters"),
         );
     }
-    for (index, parameter) in descriptor.parameters.iter().enumerate() {
-        let (property_type, default) = if parameter.choices.is_empty() {
+    for (index, parameter) in parameters.into_iter().enumerate() {
+        let choices = parameter
+            .described
+            .map_or(&[][..], |described| described.choices)
+            .iter()
+            .map(|choice| choice.label.to_owned())
+            .collect::<Vec<_>>();
+        let (property_type, default) = if choices.contains(&parameter.default) {
+            (
+                PropertyType::Enum,
+                PropertyValue::enumeration(parameter.default, choices),
+            )
+        } else {
             (
                 PropertyType::Expression,
                 PropertyValue::expression(parameter.default),
             )
-        } else {
-            (
-                PropertyType::Enum,
-                PropertyValue::enumeration(
-                    parameter.default,
-                    parameter
-                        .choices
-                        .iter()
-                        .map(|choice| choice.label.to_owned())
-                        .collect(),
-                ),
-            )
         };
+        let label = parameter.described.map_or_else(
+            || parameter.name.clone(),
+            |described| described.label.to_owned(),
+        );
         let mut definition = PropertyDefinition::new(parameter.name)
-            .with_display_name(parameter.label)
-            .with_description(parameter.description)
+            .with_display_name(label)
             .with_type(property_type)
             .with_default(default)
             .with_max_length(512)
             .with_order(index as i32)
             .with_category("Parameters");
-        if !parameter.unit.is_empty() {
-            definition = definition.with_unit(parameter.unit);
+        if let Some(described) = parameter.described {
+            definition = definition.with_description(described.description);
+            if !described.unit.is_empty() {
+                definition = definition.with_unit(described.unit);
+            }
         }
         sheet.add(definition);
     }

@@ -352,6 +352,47 @@ fn choosing_a_functional_preset_inline_fills_its_parameters() {
     );
 }
 
+/// A placement that keeps text an earlier RSpice wrote runs that text, so
+/// the inspector lists the parameters it declares with the defaults it gives
+/// them, one this build's part no longer has among them.
+#[test]
+fn a_part_keeping_older_text_lists_that_texts_parameters() {
+    let app = RSpiceApp::test_instance();
+    let op_amp =
+        rspice_app_state::state::functional_part("rspice.functional.opamp").expect("opamp");
+    let mut binding = rspice_app_state::state::functional_library_binding(op_amp);
+    let kept = binding
+        .builtin_functional
+        .as_mut()
+        .and_then(|contract| contract.kept.as_mut())
+        .expect("a placement keeps its text");
+    kept.text = kept.text.replacen("VOS=0 ", "VOS=100m TRIM={2 * 3} ", 1);
+    kept.version = "0.0.9".to_owned();
+    let mut component = rspice_app_state::state::Component::new(
+        1,
+        rspice_app_state::state::ComponentType::CellInstance,
+        rspice_app_state::state::Point::origin(),
+    )
+    .with_library_cell(binding);
+    component.name = "X1".to_owned();
+    let rows =
+        rspice_app_design::workbench::design::inspector::component::inline_parameter_contract(
+            &app.state.design,
+            &app.state.model,
+            &component,
+            &Default::default(),
+        );
+    let reads = |key: &str| {
+        rows.iter()
+            .find(|row| row.key == key)
+            .unwrap_or_else(|| panic!("{key} is listed"))
+            .hint
+            .clone()
+    };
+    assert!(reads("VOS").contains("100m"), "{}", reads("VOS"));
+    assert!(reads("TRIM").contains("{2 * 3}"), "{}", reads("TRIM"));
+}
+
 /// Choosing how many inputs a gate draws in the inspector redraws it with
 /// that many input pins.
 #[test]
