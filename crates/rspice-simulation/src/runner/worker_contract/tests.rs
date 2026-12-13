@@ -711,7 +711,11 @@ fn retained_pss_operating_point_reading(
 /// sampled on, so a PSS run in the browser reads what the command line does.
 #[test]
 fn worker_transport_carries_pss_device_values_over_the_period() {
-    let samples = |scale: f64| (0..=16).map(|index| scale * index as f64).collect::<Vec<_>>();
+    let samples = |scale: f64| {
+        (0..=16)
+            .map(|index| scale * index as f64)
+            .collect::<Vec<_>>()
+    };
     let traces = vec![
         rspice_core::analysis::pss::PssDeviceTrace {
             device: "X1".to_owned(),

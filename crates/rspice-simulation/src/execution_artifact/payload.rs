@@ -973,15 +973,19 @@ impl PeriodicStateArtifact {
             .iter()
             .chain(&analysis.result.branch_waveforms)
             .map(|waveform| &waveform.values)
-            .chain(analysis.result.device_traces.iter().map(|trace| &trace.values))
+            .chain(
+                analysis
+                    .result
+                    .device_traces
+                    .iter()
+                    .map(|trace| &trace.values),
+            )
         {
-            value_count = value_count
-                .checked_add(values.len())
-                .ok_or_else(|| {
-                    ExecutionArtifactError::InvalidPayload(
-                        "periodic-state numeric payload size overflows this platform".to_owned(),
-                    )
-                })?;
+            value_count = value_count.checked_add(values.len()).ok_or_else(|| {
+                ExecutionArtifactError::InvalidPayload(
+                    "periodic-state numeric payload size overflows this platform".to_owned(),
+                )
+            })?;
         }
         for row in &analysis.monodromy {
             value_count = value_count.checked_add(row.len()).ok_or_else(|| {
