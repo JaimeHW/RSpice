@@ -20,6 +20,7 @@ let runVerilogACompileRequest = null;
 let runHardcopyRequest = null;
 let runModelImportRequest = null;
 let runModelCurvesRequest = null;
+let runModelFitRequest = null;
 let runResultsStoreRequest = null;
 // A results store holds one request at a time: each waits for the one before it.
 let resultsStoreQueue = Promise.resolve();
@@ -453,6 +454,9 @@ async function initializeWorkerModule() {
   if (typeof module.runRspiceUiModelCurvesRequest !== "function") {
     throw new Error("RSpice worker package is missing its characteristic-curves executor.");
   }
+  if (typeof module.runRspiceUiModelFitRequest !== "function") {
+    throw new Error("RSpice worker package is missing its model-fit executor.");
+  }
   if (typeof module.runRspiceUiResultsStoreRequest !== "function") {
     throw new Error("RSpice worker package is missing its results-store executor.");
   }
@@ -461,6 +465,7 @@ async function initializeWorkerModule() {
   runHardcopyRequest = module.runRspiceUiHardcopyRequest;
   runModelImportRequest = module.runRspiceUiModelImportRequest;
   runModelCurvesRequest = module.runRspiceUiModelCurvesRequest;
+  runModelFitRequest = module.runRspiceUiModelFitRequest;
   runResultsStoreRequest = module.runRspiceUiResultsStoreRequest;
   module.installRspiceUiWasmJitDispatcher(dispatchWasmJitEntry);
   wasmJitCapability = await qualifyWasmJitArchitecture(module, wasmExports);
@@ -475,6 +480,7 @@ async function ensureReady() {
       runHardcopyRequest = null;
       runModelImportRequest = null;
       runModelCurvesRequest = null;
+      runModelFitRequest = null;
       runResultsStoreRequest = null;
       primaryWasmExports = null;
       workerModule = null;
@@ -531,6 +537,29 @@ self.addEventListener("message", (event) => {
       } catch (error) {
         postMessage({
           type: "model-curves-error",
+          id: message.id ?? 0,
+          error: asErrorMessage(error),
+        });
+      }
+    })();
+    return;
+  }
+  if (message.type === "run-model-fit") {
+    void (async () => {
+      try {
+        await ensureReady();
+        // Each fall of the error is posted as it comes, so the page draws
+        // the curve moving; the answer follows.
+        const response = runModelFitRequest(message.request, (step) => {
+          postMessage({ type: "model-fit-step", id: message.id, step });
+        });
+        postMessage(
+          { type: "model-fit-result", id: message.id, response },
+          modelCurvesResponseTransferList(response),
+        );
+      } catch (error) {
+        postMessage({
+          type: "model-fit-error",
           id: message.id ?? 0,
           error: asErrorMessage(error),
         });

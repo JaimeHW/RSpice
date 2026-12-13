@@ -177,6 +177,11 @@ class IdeWorkerRoutingTests(unittest.TestCase):
                     '{ type: "model-curves-result", id: message.id, response }', worker
                 )
                 self.assertIn('type: "model-curves-error"', worker)
+                self.assertIn("runRspiceUiModelFitRequest", worker)
+                self.assertIn('message.type === "run-model-fit"', worker)
+                self.assertIn('type: "model-fit-step", id: message.id, step', worker)
+                self.assertIn('{ type: "model-fit-result", id: message.id, response }', worker)
+                self.assertIn('type: "model-fit-error"', worker)
                 self.assertIn("modelCurvesResponseTransferList(response)", worker)
                 self.assertIn('type: "hardcopy-result"', worker)
                 self.assertIn('type: "hardcopy-error"', worker)

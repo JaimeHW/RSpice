@@ -194,6 +194,15 @@ pub fn run_rspice_ui_model_curves_request(
 }
 
 #[cfg(target_arch = "wasm32")]
+#[wasm_bindgen::prelude::wasm_bindgen(js_name = runRspiceUiModelFitRequest)]
+pub fn run_rspice_ui_model_fit_request(
+    value: wasm_bindgen::JsValue,
+    progress: js_sys::Function,
+) -> Result<wasm_bindgen::JsValue, wasm_bindgen::JsValue> {
+    rspice_worker::run_rspice_ui_model_fit_request(value, progress)
+}
+
+#[cfg(target_arch = "wasm32")]
 #[wasm_bindgen::prelude::wasm_bindgen(js_name = runRspiceUiModelImportRequest)]
 pub fn run_rspice_ui_model_import_request(
     value: wasm_bindgen::JsValue,
