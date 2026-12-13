@@ -12,8 +12,12 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use rspice_veriloga::source_reading::{Declaration, NameUse, SourceReading, SymbolKind};
+use rspice_vocabulary::diagnostics::SourceDiagnostic;
 
+use super::IncludedFinding;
 use crate::state::ProjectSourceBundle;
+use crate::state::code_diagnostics::SourceDiagnosticCollection;
+use crate::workbench::{MessageCatalog, MessageId};
 
 /// A reading of a bundle, with the bundle as it was read.
 #[derive(Debug)]
@@ -414,6 +418,227 @@ impl FileReading {
     }
 }
 
+impl FileReading {
+    /// Each include of this file the text now still holds, marked with the
+    /// worst finding of the files it reaches: the file it names and every
+    /// file that one includes in turn.
+    fn included_marks(
+        &self,
+        findings: &SourceDiagnosticCollection,
+        messages: MessageCatalog,
+    ) -> Vec<IncludedFinding> {
+        let reading = self.reading();
+        let Some(read) = reading.files.get(self.file as usize) else {
+            return Vec::new();
+        };
+        let mut marks = Vec::new();
+        for include in &read.includes {
+            let (Some(first), Some(line)) = (
+                include.file,
+                self.now_line((include.line as usize).saturating_sub(1)),
+            ) else {
+                continue;
+            };
+            let mut worst: Option<(&SourceDiagnostic, &str)> = None;
+            for reached in files_reached(reading, first) {
+                let Some(file) = reading
+                    .files
+                    .get(reached as usize)
+                    .filter(|file| !file.built_in)
+                else {
+                    continue;
+                };
+                for finding in findings.view(Some(&file.path)).located() {
+                    // A finding that names no file is the shown file's own.
+                    if finding.source_path.is_some()
+                        && worst.is_none_or(|(held, _)| finding.severity > held.severity)
+                    {
+                        worst = Some((finding, &file.path));
+                    }
+                }
+            }
+            if let Some((finding, path)) = worst {
+                marks.push(IncludedFinding {
+                    line,
+                    severity: finding.severity,
+                    code: Arc::clone(&finding.canonical.code),
+                    message: messages
+                        .format(
+                            MessageId::SourceIncludedFinding,
+                            &[
+                                ("file", path),
+                                ("line", &finding.line.unwrap_or(1).to_string()),
+                                ("message", &finding.message),
+                            ],
+                        )
+                        .into(),
+                });
+            }
+        }
+        marks
+    }
+}
+
+/// File `first` of `reading` and every file it includes, through their own
+/// includes, each once, in the order they are read.
+fn files_reached(reading: &SourceReading, first: u32) -> Vec<u32> {
+    let mut reached = vec![first];
+    let mut next = 0;
+    while let Some(&file) = reached.get(next) {
+        next += 1;
+        for include in reading
+            .files
+            .get(file as usize)
+            .into_iter()
+            .flat_map(|file| &file.includes)
+        {
+            if let Some(included) = include.file
+                && !reached.contains(&included)
+            {
+                reached.push(included);
+            }
+        }
+    }
+    reached
+}
+
+/// What the editor of one file shows of the findings of the source's other
+/// files, as built for one reading of it and one set of findings.
+#[derive(Debug, Clone)]
+pub(crate) struct ElsewhereFindings {
+    /// The file reading, the findings and their count, and the file shown.
+    built_for: (usize, usize, usize, String),
+    /// The worst finding each include reaches, on the include's line.
+    included: Arc<[IncludedFinding]>,
+    /// Another file of the source has a finding that names a line.
+    crosses_files: bool,
+}
+
+/// The marks the file `path` puts on its includes for `findings`, and
+/// whether a step through its findings goes on to other files: kept in
+/// `state` for the reading and the findings they were built from, so a
+/// frame builds nothing.
+pub(crate) fn elsewhere_findings_for(
+    state: &mut super::VerilogAWorkbenchState,
+    file: Option<&FileReading>,
+    path: &str,
+    findings: &SourceDiagnosticCollection,
+    messages: MessageCatalog,
+) -> (Arc<[IncludedFinding]>, bool) {
+    let built_for = (
+        file.map_or(0, |file| std::ptr::from_ref(file).addr()),
+        std::ptr::from_ref(findings).addr(),
+        findings.len(),
+        path.to_owned(),
+    );
+    if let Some(held) = state
+        .elsewhere
+        .as_ref()
+        .filter(|held| held.built_for == built_for)
+    {
+        return (Arc::clone(&held.included), held.crosses_files);
+    }
+    let included: Arc<[IncludedFinding]> = file
+        .map(|file| file.included_marks(findings, messages))
+        .unwrap_or_default()
+        .into();
+    let crosses_files = findings.iter().any(|finding| {
+        finding.line.is_some()
+            && finding
+                .source_path
+                .as_deref()
+                .is_some_and(|other| !crate::state::project_source_paths_equal(other, path))
+    });
+    state.elsewhere = Some(ElsewhereFindings {
+        built_for,
+        included: Arc::clone(&included),
+        crosses_files,
+    });
+    (included, crosses_files)
+}
+
+/// Step on from the findings of `from` to the next file of `bundle` with
+/// findings, or the previous one, in the order the source is read, round to
+/// `from` itself: show that file with its caret on its first finding, or
+/// its last, and say which finding it is.
+pub(crate) fn step_to_problem_in_next_file(
+    context: &egui::Context,
+    workspace: &crate::state::ProjectWorkspace,
+    code: &mut super::SourceEditingState,
+    bundle: &ProjectSourceBundle,
+    from: &str,
+    findings: &SourceDiagnosticCollection,
+    step: super::ProblemStep,
+    messages: MessageCatalog,
+) -> Option<String> {
+    let mut order = Vec::<String>::new();
+    let mut add = |path: &str| {
+        if !order
+            .iter()
+            .any(|known| crate::state::project_source_paths_equal(known, path))
+        {
+            order.push(path.to_owned());
+        }
+    };
+    if let Some(reading) = code
+        .veriloga
+        .reading
+        .as_ref()
+        .filter(|reading| reading.bundle().id() == bundle.id())
+    {
+        for file in reading.reading().files.iter().filter(|file| !file.built_in) {
+            add(&file.path);
+        }
+    }
+    add(bundle.root().logical_path());
+    for file in bundle.files() {
+        add(file.logical_path());
+    }
+    let count = order.len();
+    let at = order
+        .iter()
+        .position(|path| crate::state::project_source_paths_equal(path, from))
+        .unwrap_or(count - 1);
+    let (path, located) = (1..=count).find_map(|turn| {
+        let index = match step {
+            super::ProblemStep::Previous => (at + count - turn % count) % count,
+            _ => (at + turn) % count,
+        };
+        let located = findings.view(Some(&order[index])).located();
+        located
+            .iter()
+            .any(|finding| finding.source_path.is_some())
+            .then(|| (order[index].clone(), located))
+    })?;
+    let index = match step {
+        super::ProblemStep::Previous => located.len() - 1,
+        _ => 0,
+    };
+    let finding = located[index];
+    let line = finding.line.unwrap_or(1);
+    super::select_source_document(workspace, code, &path);
+    super::reveal_source_location(
+        context,
+        super::source_editor_id(bundle.id(), &path),
+        line,
+        finding.column.unwrap_or(1),
+    );
+    Some(messages.format(
+        MessageId::SourceDiagnosticStepInFile,
+        &[
+            (
+                "severity",
+                &super::severity_title(finding.severity, messages),
+            ),
+            ("index", &(index + 1).to_string()),
+            ("count", &located.len().to_string()),
+            ("file", &path),
+            ("line", &line.to_string()),
+            ("message", &finding.message),
+        ],
+    ))
+}
+
 /// The file `path` of `bundle` as the editor shows it now (`now`), seen
 /// through the last reading of the bundle: kept in `state` for the revision
 /// it was built for, so a frame builds nothing.
@@ -442,7 +667,7 @@ pub(crate) fn file_reading_for(
 
 #[cfg(test)]
 mod tests {
-    use super::TextShift;
+    use super::{Arc, FileReading, MessageCatalog, TextShift, VerilogAReading};
 
     #[test]
     fn places_outside_an_edit_move_with_it_and_places_in_it_have_none() {
@@ -515,6 +740,69 @@ mod tests {
                 .contains(&(12..19, ReadWord::Declared(SymbolKind::Variable))),
             "the next line is still known"
         );
+    }
+
+    /// An include whose file, or a file that one includes, has findings is
+    /// marked with the worst of them on its own line, and says where it is.
+    #[test]
+    fn an_include_is_marked_with_the_worst_finding_of_the_files_it_reaches() {
+        use crate::state::code_diagnostics::SourceDiagnosticCollection;
+        use crate::state::{
+            ProjectSourceBundle, ProjectSourceDependency, ProjectSourceFile, ProjectSourceOwner,
+        };
+        use rspice_vocabulary::diagnostics::{DiagnosticSeverity, SourceDiagnostic};
+
+        let root = "`include \"a.vams\"\nmodule m;\nendmodule\n";
+        let files = vec![
+            ProjectSourceFile::try_new("a.vams", "`include \"b.vams\"\n").expect("a file"),
+            ProjectSourceFile::try_new("b.vams", "\n`define B 1\n").expect("a file"),
+        ];
+        let dependencies = vec![
+            ProjectSourceDependency::try_new("m.va", "a.vams").expect("an edge"),
+            ProjectSourceDependency::try_new("a.vams", "b.vams").expect("an edge"),
+        ];
+        let bundle = ProjectSourceBundle::try_new(
+            ProjectSourceOwner::ProjectWide,
+            "m.va",
+            root,
+            files,
+            dependencies,
+        )
+        .expect("a bundle");
+        let reading = Arc::new(VerilogAReading::read_now(&bundle).expect("the source reads"));
+        let shown = FileReading::new(reading, "m.va", 1, root).expect("the root is read");
+        let finding = |severity, path: &str, message: &str| {
+            SourceDiagnostic::current(
+                "rspice.test",
+                "VA-TEST",
+                severity,
+                message,
+                "",
+                Some(path.to_owned()),
+                None,
+                None,
+                Some(2),
+                Some(1),
+            )
+        };
+        let findings = SourceDiagnosticCollection::try_new(vec![
+            finding(DiagnosticSeverity::Warning, "a.vams", "A warning."),
+            finding(DiagnosticSeverity::Error, "b.vams", "An error."),
+        ])
+        .expect("a collection");
+        let messages = MessageCatalog::new(crate::workbench::UiTextLocale::EnglishUnitedStates);
+        let marks = shown.included_marks(&findings, messages);
+        assert_eq!(marks.len(), 1);
+        assert_eq!(marks[0].line, 0);
+        assert_eq!(marks[0].severity, DiagnosticSeverity::Error);
+        assert_eq!(&*marks[0].message, "In b.vams, line 2: An error.");
+
+        let mut state =
+            crate::workbench::documents::source_editing::VerilogAWorkbenchState::default();
+        let (included, crosses) =
+            super::elsewhere_findings_for(&mut state, Some(&shown), "m.va", &findings, messages);
+        assert_eq!(&*included, &marks[..]);
+        assert!(crosses, "the other files' findings are a step away");
     }
 
     #[test]

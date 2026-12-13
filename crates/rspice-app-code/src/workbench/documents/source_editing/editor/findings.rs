@@ -27,6 +27,18 @@ pub(crate) struct HeldFinding {
     pub range: Range<usize>,
 }
 
+/// The worst finding of a file the shown file includes, marked on the line
+/// that includes it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IncludedFinding {
+    /// The zero-based line of the include, in the text shown.
+    pub line: usize,
+    pub severity: DiagnosticSeverity,
+    pub code: Arc<str>,
+    /// Says which file, which line of it, and what was found there.
+    pub message: Arc<str>,
+}
+
 /// The findings of one editor and the text they are placed in.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct HeldFindings {
@@ -35,6 +47,8 @@ pub(crate) struct HeldFindings {
     revision: Option<u64>,
     /// The collection the findings were read from, while they are its own.
     origin: Option<usize>,
+    /// The findings of included files taken with them.
+    included: Vec<IncludedFinding>,
     outdated: bool,
     /// In source order.
     findings: Vec<HeldFinding>,
@@ -48,21 +62,25 @@ pub(crate) struct HeldFindings {
 impl HeldFindings {
     /// Take the findings a check reported for `source` itself: the editor's
     /// text is the text the check read. `origin` names the collection, so a
-    /// collection already taken is not read again.
+    /// collection already taken is not read again. `included` marks the
+    /// lines that include a file with findings.
     pub(crate) fn take_current(
         &mut self,
         source: &str,
         revision: u64,
         origin: usize,
         view: &SourceDiagnosticView<'_>,
+        included: &[IncludedFinding],
     ) {
+        // A revision is one text: the text is not compared again.
         if self.origin == Some(origin)
             && self.revision == Some(revision)
             && !self.outdated
-            && self.text == source
+            && self.included == included
         {
             return;
         }
+        self.included = included.to_vec();
         source.clone_into(&mut self.text);
         self.revision = Some(revision);
         self.origin = Some(origin);
@@ -82,18 +100,43 @@ impl HeldFindings {
                 ),
             })
             .collect::<Vec<_>>();
+        findings.extend(included.iter().map(|finding| HeldFinding {
+            severity: finding.severity,
+            code: Arc::clone(&finding.code),
+            message: Arc::clone(&finding.message),
+            range: self.line_code(finding.line),
+        }));
         findings.sort_by_key(|finding| (finding.range.start, finding.range.end));
         self.findings = findings;
         self.index();
     }
 
+    /// The code of zero-based `line`: the line without its indentation and
+    /// its line break.
+    fn line_code(&self, line: usize) -> Range<usize> {
+        let text = &self.text;
+        let Some(&start) = self.line_starts.get(line) else {
+            return text.len()..text.len();
+        };
+        let end = self
+            .line_starts
+            .get(line + 1)
+            .map_or(text.len(), |next| next - 1);
+        let body = &text[start..end];
+        let body = body.strip_suffix('\r').unwrap_or(body);
+        let indent = body.len() - body.trim_start().len();
+        start + indent..start + body.len()
+    }
+
     /// The editor's text is `source` now, which no check has read yet: keep
     /// the findings held, moved through whatever changed.
     pub(crate) fn keep_through_edits(&mut self, source: &str, revision: u64) {
+        // A revision is one text: the text is not compared again.
+        let same = self.revision == Some(revision);
         self.revision = Some(revision);
         self.origin = None;
         self.outdated = true;
-        if self.text == source {
+        if same || self.text == source {
             return;
         }
         if !self.findings.is_empty() {

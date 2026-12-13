@@ -44,7 +44,7 @@ fn held() -> HeldFindings {
     ])
     .expect("a collection");
     let mut held = HeldFindings::default();
-    held.take_current(SOURCE, 1, 7, &collection.view(Some("amp.va")));
+    held.take_current(SOURCE, 1, 7, &collection.view(Some("amp.va")), &[]);
     held
 }
 
@@ -93,7 +93,7 @@ fn a_range_that_disagrees_with_its_line_and_column_gives_way_to_them() {
     )])
     .expect("a collection");
     let mut held = HeldFindings::default();
-    held.take_current(SOURCE, 1, 7, &collection.view(Some("amp.va")));
+    held.take_current(SOURCE, 1, 7, &collection.view(Some("amp.va")), &[]);
     assert_eq!(covered(&held, SOURCE), ["gbww"]);
 }
 
@@ -137,7 +137,7 @@ fn a_deleted_line_takes_its_finding_even_when_its_neighbour_starts_alike() {
     )])
     .expect("a collection");
     let mut held = HeldFindings::default();
-    held.take_current(source, 1, 7, &collection.view(Some("amp.va")));
+    held.take_current(source, 1, 7, &collection.view(Some("amp.va")), &[]);
     assert_eq!(covered(&held, source), ["vslw"]);
     // The next line starts with the same indentation and letter, so the
     // deletion could be read as starting inside the finding.
@@ -173,6 +173,7 @@ fn a_fresh_check_replaces_the_held_findings() {
         2,
         8,
         &SourceDiagnosticCollection::default().view(None),
+        &[],
     );
     assert!(!held.is_outdated());
     assert!(held.iter().next().is_none());
@@ -216,4 +217,27 @@ fn an_edit_is_found_on_character_boundaries() {
             new_end: 3,
         }
     );
+}
+
+/// The worst finding of an included file is held on the line that includes
+/// it, over the line's code.
+#[test]
+fn an_included_files_finding_covers_the_include_line() {
+    let source = "  `include \"a.vams\"\nmodule m;\nendmodule\n";
+    let included = [IncludedFinding {
+        line: 0,
+        severity: DiagnosticSeverity::Error,
+        code: "VA-TEST".into(),
+        message: "In a.vams, line 2: An error.".into(),
+    }];
+    let mut held = HeldFindings::default();
+    held.take_current(
+        source,
+        1,
+        7,
+        &SourceDiagnosticCollection::default().view(Some("m.va")),
+        &included,
+    );
+    assert_eq!(covered(&held, source), ["`include \"a.vams\""]);
+    assert!(held.worst_on_line(0).is_some());
 }

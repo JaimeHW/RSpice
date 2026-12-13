@@ -218,8 +218,7 @@ impl CodePort for SourceState {
             None,
             false,
             messages,
-            &[],
-            None,
+            crate::workbench::documents::source_editing::VerilogASourceContext::default(),
         );
     }
 }

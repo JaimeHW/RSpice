@@ -32,9 +32,9 @@ pub use editor::{
     show_code_document_interaction_versioned,
 };
 pub use editor::{
-    ProblemStep, problem_at_caret_announcement, problem_step_announcement, problem_step_index,
-    queue_problem_step, release_closed_code_editors, reveal_source_location, severity_title,
-    show_veriloga_document_versioned, take_problem_step,
+    IncludedFinding, ProblemStep, VerilogASourceContext, problem_at_caret_announcement,
+    problem_step_announcement, problem_step_index, queue_problem_step, release_closed_code_editors,
+    reveal_source_location, severity_title, show_veriloga_document_versioned, take_problem_step,
 };
 pub use find_in_files::list_matches_in_bundle;
 pub use language_services::{
@@ -91,7 +91,9 @@ pub use veriloga_library::{
     persist_global_veriloga_library, restore_global_veriloga_library, save_global_veriloga_library,
 };
 pub(crate) use veriloga_live_check::drive_veriloga_live_check;
-pub(crate) use veriloga_reading::file_reading_for;
+pub(crate) use veriloga_reading::{
+    elsewhere_findings_for, file_reading_for, step_to_problem_in_next_file,
+};
 
 /// What the source feature holds beside its state: the project its state
 /// was built for, so a project replaced under it is noticed.

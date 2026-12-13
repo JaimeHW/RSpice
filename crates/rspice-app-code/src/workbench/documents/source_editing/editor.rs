@@ -25,6 +25,7 @@ use crate::workbench::text_editor::editor_font;
 mod assist;
 mod findings;
 
+pub use findings::IncludedFinding;
 use findings::{HeldFinding, HeldFindings};
 
 /// The pop-ups beside an editor scale with the interface, not with its text.
@@ -57,6 +58,25 @@ pub struct SourceDocumentInteraction {
     /// Find in all files was pressed: the page lists the matches in each
     /// file of the bundle.
     pub find_in_files: Option<crate::workbench::text_editor::virtual_text_editor::FindInFiles>,
+    /// A step to the next or previous finding went past the last or the
+    /// first of this file: the page takes it on to the next file of the
+    /// source with findings.
+    pub cross_problem: Option<ProblemStep>,
+}
+
+/// What a Verilog-A editor knows of the source beyond its own file.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct VerilogASourceContext<'a> {
+    /// The project files its `` `include `` completion offers.
+    pub include_files: &'a [String],
+    /// The editor's reading of the source, once there is one.
+    pub reading: Option<&'a super::veriloga_reading::FileReading>,
+    /// The worst finding of each file the shown file includes, marked on
+    /// the line that includes it.
+    pub included: &'a [IncludedFinding],
+    /// Another file of the source has findings: a step past this file's
+    /// last finding, or before its first, goes on to that file.
+    pub crosses_files: bool,
 }
 
 /// Where the text an editor shows stands with the last check of it.
@@ -90,14 +110,13 @@ pub fn show_code_document_interaction_versioned(
         diagnostic_path,
         editable,
         messages,
-        &[],
         false,
-        None,
+        VerilogASourceContext::default(),
     )
 }
 
-/// The Verilog-A source editor, with `include_files` the project files its
-/// `` `include `` completion offers.
+/// The Verilog-A source editor, with what it knows of the source beyond
+/// the file it shows.
 pub fn show_veriloga_document_versioned(
     ui: &mut Ui,
     id: impl std::hash::Hash + std::fmt::Debug,
@@ -108,8 +127,7 @@ pub fn show_veriloga_document_versioned(
     diagnostic_path: Option<&str>,
     editable: bool,
     messages: crate::workbench::MessageCatalog,
-    include_files: &[String],
-    reading: Option<&super::veriloga_reading::FileReading>,
+    context: VerilogASourceContext<'_>,
 ) -> SourceDocumentInteraction {
     show_code_document_impl(
         ui,
@@ -121,9 +139,8 @@ pub fn show_veriloga_document_versioned(
         diagnostic_path,
         editable,
         messages,
-        include_files,
         editable && language == SourceEditorLanguage::VerilogA,
-        reading,
+        context,
     )
 }
 
@@ -250,6 +267,20 @@ pub fn problem_step_index(
     caret_index: usize,
     step: ProblemStep,
 ) -> Option<usize> {
+    problem_step_landing(context, editor_id, source, places, caret_index, step)
+        .map(|(index, _)| index)
+}
+
+/// [`problem_step_index`], and whether the step wrapped round: went past
+/// the last finding to the first, or before the first to the last.
+fn problem_step_landing(
+    context: &egui::Context,
+    editor_id: egui::Id,
+    source: &str,
+    places: &[(usize, Option<usize>)],
+    caret_index: usize,
+    step: ProblemStep,
+) -> Option<(usize, bool)> {
     let count = places.len();
     if count == 0 || step == ProblemStep::AtCaret {
         return None;
@@ -266,17 +297,17 @@ pub fn problem_step_index(
         .data(|data| data.get_temp::<LastProblemStep>(last_id))
         .filter(|last| last.place == caret && last.index < count)
         .map(|last| last.index);
-    let index = match (last, step) {
-        (Some(index), ProblemStep::Next) => (index + 1) % count,
-        (Some(index), ProblemStep::Previous) => (index + count - 1) % count,
+    let (index, wrapped) = match (last, step) {
+        (Some(index), ProblemStep::Next) => ((index + 1) % count, index + 1 == count),
+        (Some(index), ProblemStep::Previous) => ((index + count - 1) % count, index == 0),
         (None, ProblemStep::Next) => places
             .iter()
             .position(|place| landing(*place) > caret)
-            .unwrap_or(0),
+            .map_or((0, true), |index| (index, false)),
         (None, ProblemStep::Previous) => places
             .iter()
             .rposition(|place| landing(*place) < caret)
-            .unwrap_or(count - 1),
+            .map_or((count - 1, true), |index| (index, false)),
         (_, ProblemStep::AtCaret) => return None,
     };
     context.data_mut(|data| {
@@ -288,7 +319,15 @@ pub fn problem_step_index(
             },
         );
     });
-    Some(index)
+    Some((index, wrapped))
+}
+
+/// What a step to a finding came to.
+enum StepOutcome {
+    /// It moved, or answered, and says so.
+    Said(String),
+    /// It went past this file's findings, to be taken on to another file.
+    Crossed(ProblemStep),
 }
 
 /// What a step says it reached: "Error 2 of 5, line 14: …".
@@ -347,12 +386,13 @@ fn step_to_problem(
     findings: &HeldFindings,
     step: ProblemStep,
     messages: crate::workbench::MessageCatalog,
-) -> String {
+    crosses_files: bool,
+) -> StepOutcome {
     let caret = context
         .data(|data| data.get_temp::<usize>(reported_caret_id(editor_id)))
         .unwrap_or(0);
     if step == ProblemStep::AtCaret {
-        return findings.at_caret(caret).map_or_else(
+        return StepOutcome::Said(findings.at_caret(caret).map_or_else(
             || messages.text(MessageId::SourceDiagnosticNoneAtCaret),
             |finding| {
                 let (line, column) = findings.line_column(finding.range.start);
@@ -365,7 +405,7 @@ fn step_to_problem(
                     findings.is_outdated(),
                 )
             },
-        );
+        ));
     }
     let located = findings.iter().collect::<Vec<_>>();
     let places = located
@@ -375,20 +415,29 @@ fn step_to_problem(
             (line + 1, Some(column + 1))
         })
         .collect::<Vec<_>>();
-    let Some(index) = problem_step_index(context, editor_id, source, &places, caret, step) else {
-        return messages.text(MessageId::SourceDiagnosticNone);
+    let Some((index, wrapped)) =
+        problem_step_landing(context, editor_id, source, &places, caret, step)
+    else {
+        return if crosses_files {
+            StepOutcome::Crossed(step)
+        } else {
+            StepOutcome::Said(messages.text(MessageId::SourceDiagnosticNone))
+        };
     };
+    if wrapped && crosses_files {
+        return StepOutcome::Crossed(step);
+    }
     let (line, column) = places[index];
     reveal_source_location(context, editor_id, line, column.unwrap_or(1));
     let finding = located[index];
-    problem_step_announcement(
+    StepOutcome::Said(problem_step_announcement(
         messages,
         finding.severity,
         index,
         located.len(),
         line,
         &finding.message,
-    )
+    ))
 }
 
 fn show_code_document_impl(
@@ -401,13 +450,17 @@ fn show_code_document_impl(
     diagnostic_path: Option<&str>,
     editable: bool,
     messages: crate::workbench::MessageCatalog,
-    include_files: &[String],
     // The page searches the bundle's other files: the find bar offers
     // Find in all files.
     searches_bundle: bool,
-    // The editor's reading of a Verilog-A source, once there is one.
-    reading: Option<&super::veriloga_reading::FileReading>,
+    context: VerilogASourceContext<'_>,
 ) -> SourceDocumentInteraction {
+    let VerilogASourceContext {
+        include_files,
+        reading,
+        included,
+        crosses_files,
+    } = context;
     // The findings shown are the last check's, kept through the edits made
     // since it ran.
     let held_id = editor_id.with("held-findings");
@@ -421,12 +474,27 @@ fn show_code_document_impl(
             source_revision,
             std::ptr::from_ref(diagnostics).addr(),
             &diagnostics.view(diagnostic_path),
+            included,
         ),
         EditorFindings::Outdated => held.keep_through_edits(source, source_revision),
     }
     // Before the reveal is taken, so the step lands in this frame.
-    let announcement = take_problem_step(ui.ctx(), editor_id)
-        .map(|step| step_to_problem(ui.ctx(), editor_id, source, &held, step, messages));
+    let stepped = take_problem_step(ui.ctx(), editor_id).map(|step| {
+        step_to_problem(
+            ui.ctx(),
+            editor_id,
+            source,
+            &held,
+            step,
+            messages,
+            crosses_files,
+        )
+    });
+    let (announcement, cross_problem) = match stepped {
+        Some(StepOutcome::Said(said)) => (Some(said), None),
+        Some(StepOutcome::Crossed(step)) => (None, Some(step)),
+        None => (None, None),
+    };
     let revealed = take_reveal_line(ui, editor_id, || line_count_of(source));
     let requested_line =
         revealed.or_else(|| show_go_to_line(ui, editor_id, || line_count_of(source), messages));
@@ -636,6 +704,7 @@ fn show_code_document_impl(
         announcement,
         unanswered_history: output.unanswered_history,
         find_in_files: output.find_in_files,
+        cross_problem,
     }
 }
 

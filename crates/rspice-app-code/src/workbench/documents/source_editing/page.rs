@@ -136,6 +136,8 @@ pub struct VerilogAWorkbenchState {
     pub(crate) file_reading: Option<Arc<super::veriloga_reading::FileReading>>,
     /// The text of the file the editor shows, by bundle, revision and path.
     pub(crate) shown_text: Option<ShownText>,
+    /// What the file the editor shows marks of the other files' findings.
+    pub(crate) elsewhere: Option<super::veriloga_reading::ElsewhereFindings>,
 }
 
 /// A file's text as the editor shows it, with the bundle, the bundle's

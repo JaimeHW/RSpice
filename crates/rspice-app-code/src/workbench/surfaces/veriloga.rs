@@ -607,6 +607,18 @@ fn source_editor(
         "workbench.veriloga.source",
         &open,
     );
+    // The marks an include takes for the findings of the files it reaches,
+    // and whether a step through the findings goes on to other files.
+    let (included, crosses_files) = match diagnostics {
+        Some(findings) => crate::workbench::documents::source_editing::elsewhere_findings_for(
+            &mut cx.state.source_editing.veriloga,
+            reading.as_deref(),
+            active_path,
+            findings,
+            messages,
+        ),
+        None => (std::sync::Arc::default(), false),
+    };
     let interaction = egui::Frame::new()
         .fill(t.color.bg_inset)
         .show(ui, |ui| {
@@ -624,8 +636,12 @@ fn source_editor(
                 Some(active_path),
                 editable,
                 messages,
-                &include_files,
-                reading.as_deref(),
+                crate::workbench::documents::source_editing::VerilogASourceContext {
+                    include_files: &include_files,
+                    reading: reading.as_deref(),
+                    included: &included,
+                    crosses_files,
+                },
             );
             if editable && interaction.changed {
                 match crate::workbench::documents::source_editing::replace_selected_veriloga_file(
@@ -672,6 +688,21 @@ fn source_editor(
     }
     if let Some(announcement) = interaction.announcement.clone() {
         cx.wb.prompt(announcement);
+    }
+    if let (Some(step), Some(findings)) = (interaction.cross_problem, diagnostics)
+        && let Some(said) =
+            crate::workbench::documents::source_editing::step_to_problem_in_next_file(
+                ui.ctx(),
+                &cx.model.workspace,
+                &mut cx.state.source_editing,
+                selected.bundle(),
+                active_path,
+                findings,
+                step,
+                messages,
+            )
+    {
+        cx.wb.prompt(said);
     }
     if !editable {
         return pressed;

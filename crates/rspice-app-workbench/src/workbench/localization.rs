@@ -587,6 +587,8 @@ define_messages! {
     SourceDiagnosticSeverityInformation => "Information",
     SourceDiagnosticSeverityHint => "Hint",
     SourceDiagnosticStep => "{severity} {index} of {count}, line {line}: {message}",
+    SourceDiagnosticStepInFile => "{severity} {index} of {count} in {file}, line {line}: {message}",
+    SourceIncludedFinding => "In {file}, line {line}: {message}",
     SourceDiagnosticAtColumn => "{severity} at line {line}, column {column}: {message}",
     SourceDiagnosticAtLine => "{severity} at line {line}: {message}",
     SourceDiagnosticUnplaced => "{severity}: {message}",
