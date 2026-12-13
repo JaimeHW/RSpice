@@ -7020,6 +7020,18 @@ endmodule
                         native_variables.as_ptr(),
                     )
                 }
+                WasmJitValueRole::NoiseGain {
+                    noise_index,
+                    injection_index,
+                } => native.run_noise_gain(
+                    *noise_index as usize,
+                    *injection_index as usize,
+                    &native_context,
+                    native_variables.as_ptr(),
+                ),
+                // The metadata publishes past the module's variables, which
+                // this frame does not reserve; its own test measures it.
+                WasmJitValueRole::NoiseMetadata => continue,
             }
             .expect("native manifest entry");
             let function = instance
