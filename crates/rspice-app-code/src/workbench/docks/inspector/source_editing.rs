@@ -2,8 +2,10 @@
 //! where that text comes from: the deck's file, an include, the generated
 //! netlist's design, the Added lines' design, or the run a run input is of.
 
-use egui::{Color32, Pos2, Rect, Sense, Stroke, Ui, Vec2};
-use rspice_ui_kit::panels::{Problem, code_inspector_section, panel_inset, section_header};
+use egui::{Color32, Pos2, Rect, Sense, Ui, Vec2};
+use rspice_ui_kit::panels::{
+    Problem, code_inspector_section, panel_bleed, panel_inset, rule_over_row, section_header,
+};
 
 use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
@@ -85,18 +87,25 @@ pub(in crate::workbench) fn source_editing_inspector(
             Some(&count.to_string()),
             problem,
             |ui| {
-                for diagnostic in diagnostics
+                for (index, diagnostic) in diagnostics
                     .iter()
                     .filter(|diagnostic| {
                         diagnostic.is_current() && section_of(diagnostic.severity) == title
                     })
                     .take(DIAGNOSTIC_PREVIEW_LIMIT)
+                    .enumerate()
                 {
-                    if let Some(press) = diagnostic_row(ui, diagnostic, messages) {
+                    if let Some(press) = diagnostic_row(ui, diagnostic, index > 0, messages) {
                         pressed = Some(press);
                     }
                 }
                 if count > DIAGNOSTIC_PREVIEW_LIMIT {
+                    // The note is the list's last row, ruled off the one
+                    // above it like any other.
+                    rule_over_row(
+                        ui,
+                        Rect::from_min_size(ui.cursor().min, Vec2::new(ui.available_width(), 0.0)),
+                    );
                     empty_diagnostic_row(
                         ui,
                         &messages.format(
@@ -144,10 +153,13 @@ fn section_of(
 }
 
 /// One finding: its message, the file and line it is on, and the fix it
-/// offers. Pressing the row goes there; what was pressed.
+/// offers. `ruled` rows are ruled off the row above, across the section's
+/// full width; nothing follows the last. Pressing the row goes there; what
+/// was pressed.
 fn diagnostic_row(
     ui: &mut Ui,
     diagnostic: &crate::state::netlist_diagnostics::Diagnostic,
+    ruled: bool,
     messages: MessageCatalog,
 ) -> Option<FindingPress> {
     const ICON_COLUMN_W: f32 = 14.0;
@@ -174,7 +186,19 @@ fn diagnostic_row(
     );
     let message_height = message_galley.size().y;
     let height = PADDING_Y * 2.0 + message_height + DETAIL_GAP + location_galley.size().y;
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, height), Sense::click());
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
+    // The row reaches the section's edges, as its rule does: the wash, the
+    // press and the focus ring all take the whole width.
+    let row = panel_bleed(ui, rect);
+    if ruled {
+        rule_over_row(ui, rect);
+    }
+    let response = ui.interact(
+        row,
+        ui.id()
+            .with(("netlist-finding", diagnostic.canonical.diagnostic_id)),
+        Sense::click(),
+    );
     response.widget_info(|| {
         egui::WidgetInfo::labeled(
             egui::WidgetType::Button,
@@ -187,9 +211,9 @@ fn diagnostic_row(
         )
     });
     if response.hovered() {
-        ui.painter().rect_filled(rect, 0.0, t.color.bg_hover);
+        ui.painter().rect_filled(row, 0.0, t.color.bg_hover);
     }
-    rspice_ui_kit::theme::paint_focus_ring(ui, &response, rect);
+    rspice_ui_kit::theme::paint_focus_ring(ui, &response, row);
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
 
     let mark = Rect::from_min_size(
@@ -224,7 +248,6 @@ fn diagnostic_row(
     let mut pressed = response.clicked().then_some(FindingPress::Row(id));
     // The fix a finding offers stands under it, as on its Problems row: a
     // current finding's only, since a fix reads the text it was found in.
-    let mut bottom = rect.bottom();
     if let Some(fix) = diagnostic
         .is_current()
         .then(|| diagnostic.canonical.quick_fixes.first())
@@ -248,10 +271,7 @@ fn diagnostic_row(
         {
             pressed = Some(FindingPress::Fix(id));
         }
-        bottom = band.bottom();
     }
-    ui.painter()
-        .hline(rect.x_range(), bottom, Stroke::new(1.0, t.color.border));
     pressed
 }
 

@@ -15,7 +15,7 @@ mod section;
 pub(crate) use body::end_flush_band;
 pub use body::{
     PANEL_INSET, PANEL_ROW_H, PANEL_SECTION_GAP, panel_bleed, panel_body, panel_inset,
-    property_row_height, section_block_gap,
+    property_row_height, rule_over_row, section_block_gap,
 };
 pub use captioned::{
     PropertyRowCaption, property_row_captioned, property_row_captioned_default,

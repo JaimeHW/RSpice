@@ -149,6 +149,21 @@ pub fn panel_bleed(ui: &Ui, rect: Rect) -> Rect {
     }
 }
 
+/// The rule between two rows of a list in a panel: on the pixel row over
+/// `row`, across the panel's full width, as a section header's band reaches.
+///
+/// A list paints it over every row but its first. Nothing follows the last
+/// row: the section's own edge closes the list, and a rule there would be a
+/// second edge.
+pub fn rule_over_row(ui: &Ui, row: Rect) {
+    let border = crate::tokens::Tokens::get(ui.ctx()).color.border;
+    ui.painter().hline(
+        panel_bleed(ui, row).x_range(),
+        row.top() - 0.5,
+        egui::Stroke::new(1.0, border),
+    );
+}
+
 /// How tall one panel row is under the active density: [`PANEL_ROW_H`] when
 /// compact, the control height less the field padding a row gives up when
 /// relaxed, the whole touch target laid out for a finger, and the grid's row
