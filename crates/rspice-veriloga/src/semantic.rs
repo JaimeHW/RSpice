@@ -9494,7 +9494,7 @@ impl SemanticAnalyzer {
                     })))
                 }
                 None => invalid(
-                    "idt with an assert that can change during the simulation is not supported: restarting the integral from its initial condition is not implemented, so only an assert that is fixed for the instance (a constant or parameters) is accepted".into(),
+                    "an idt whose assert can change during the simulation cannot be used here; assign it to a variable first and use the variable".into(),
                     assert.span(),
                 ),
             };

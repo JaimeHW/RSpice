@@ -2236,7 +2236,7 @@ impl<'a> ExprConverter<'a> {
                 None => {
                     return Err(CodeGenError::with_span(
                         CodeGenErrorKind::UnsupportedFeature(format!(
-                            "{operator} {role} values must be fixed for the instance: literals, parameters, localparams and parameter arrays, not variables or probes"
+                            "{operator} {role} values must be fixed for the instance: literals, parameters, localparams, parameter arrays, or a variable assigned from those alone on every evaluation before the filter; not other variables or probes"
                         )),
                         element.span(),
                     )
