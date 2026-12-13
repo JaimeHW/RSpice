@@ -1658,18 +1658,17 @@ impl NativeModel {
         &self.noise
     }
 
-    /// Runs the noise replay into `vars`. Returns `false` when the plan had
-    /// none, which is when no gain reads a variable.
-    pub(crate) fn run_noise_replay(&self, ctx: &EvalContext, vars: *mut f64) -> bool {
+    /// Runs the noise replay into `vars`; a no-op when the image has none,
+    /// which is when no gain reads a variable.
+    pub(crate) fn run_noise_replay(&self, ctx: &EvalContext, vars: *mut f64) {
         let Some(offset) = self.noise.replay else {
-            return false;
+            return;
         };
         // Safety: construction validated that `offset` is a recorded function
         // start emitted with the AssignmentEntry ABI.
         let entry: AssignmentEntry = unsafe { std::mem::transmute(self.entry_ptr(offset)) };
         // Safety: callers provide pointers matching the native assignment ABI.
         unsafe { entry(ctx as *const EvalContext, vars) };
-        true
     }
 
     /// One injection's gain, or `None` when the image has no such entry.
@@ -1689,11 +1688,11 @@ impl NativeModel {
     }
 
     /// Runs the grouped-noise metadata into `vars`, which the caller sized to
-    /// `num_variables` plus the entry's outputs. Returns `false` when the image
-    /// has no compiled metadata.
-    pub(crate) fn run_noise_metadata(&self, ctx: &EvalContext, vars: &mut [f64]) -> bool {
+    /// `num_variables` plus the entry's outputs; a no-op when the image has no
+    /// compiled metadata, which the caller has already refused.
+    pub(crate) fn run_noise_metadata(&self, ctx: &EvalContext, vars: &mut [f64]) {
         let NativeNoiseMetadataEntry::Compiled { entry, outputs } = self.noise.metadata else {
-            return false;
+            return;
         };
         assert!(
             vars.len() >= self.num_variables + outputs,
@@ -1704,7 +1703,6 @@ impl NativeModel {
         // The value ABI: the entry publishes through the variable array and
         // returns a constant nothing reads.
         self.run_value_entry(entry, ctx, vars.as_mut_ptr());
-        true
     }
 
     fn run_value_entry(&self, offset: CodeOffset, ctx: &EvalContext, vars: *const f64) -> f64 {
