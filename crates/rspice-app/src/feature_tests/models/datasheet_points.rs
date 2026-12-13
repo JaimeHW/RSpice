@@ -21,6 +21,10 @@ const CARD: &str = ".model 2N3904 NPN(IS=6.734f BF=416.4 VAF=74.03 IKF=66.78m IS
 /// hFE against IC as a datasheet's plot gives it, IC in milliamps.
 const HFE: &str = "Ic (mA), hFE\n0.1, 150\n1, 190\n10, 210\n50, 120\n";
 
+/// The gain of a 2N3904 read off its datasheet, IC in milliamps.
+const GAIN: &str = "Ic (mA), hFE\n0.1, 152\n0.3, 171\n1, 188\n3, 200\n10, 206\n30, 168\n\
+                    60, 112\n100, 71\n";
+
 /// A vendor's file holding the 2N3904, in a folder of its own which goes
 /// when dropped.
 struct Vendor {
@@ -565,4 +569,87 @@ fn a_symbol_left_open_in_design_takes_no_keys_on_the_datasheet_tab() {
     assert_eq!(drawn(&replay), before, "Ctrl+V leaves the symbol alone");
     let carried = replay.app.state.design.symbol.editor.carry.is_some();
     assert!(!carried, "no copy of the symbol's drawing floats in it");
+}
+
+/// The text of the model being edited, and how many steps Undo has.
+fn edited(replay: &Replay) -> (String, usize) {
+    let edit = replay.app.state.models.workspace.editing.as_ref();
+    let edit = edit.expect("a model is being edited");
+    (edit.text.to_string(), edit.undo.len())
+}
+
+/// Whether a button named `label` is on the page.
+fn has_button(shown: &[crate::feature_tests::replay::Control], label: &str) -> bool {
+    shown
+        .iter()
+        .any(|control| control.role == Role::Button && control.label == label)
+}
+
+/// What the page paints once a fit under way has its answer.
+fn fitted(replay: &mut Replay) -> String {
+    let deadline = Instant::now() + Duration::from_secs(600);
+    loop {
+        let shown = replay.frames(Vec::new());
+        if !has_button(&shown, "Stop") {
+            return settled(replay);
+        }
+        assert!(Instant::now() < deadline, "the fit never finished");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Fit on the points read off a datasheet: the values it finds are written
+/// into the card, to four figures, as one step Undo takes back, and the
+/// status line names them with the error before and after. Stopped while it
+/// runs, it leaves the model as it was.
+#[test]
+fn a_fit_writes_its_values_as_one_step_and_a_stopped_one_leaves_the_model() {
+    let vendor = Vendor::new();
+    let (mut replay, _) = models_page(&vendor);
+    replay.click("Edit a copy in this project", Role::Button);
+    settled(&mut replay);
+    give(&mut replay, GAIN);
+    settled(&mut replay);
+    let (before, steps) = edited(&replay);
+
+    replay.click("Fit", Role::Button);
+    assert!(
+        has_button(&replay.frames(Vec::new()), "Stop"),
+        "Fit reads Stop while it runs"
+    );
+    replay.click("Stop", Role::Button);
+    let stopped = settled(&mut replay);
+    assert_eq!(
+        edited(&replay),
+        (before.clone(), steps),
+        "Stop puts back what was there"
+    );
+    assert!(
+        stopped.contains("Fit was stopped, and the model is as it was."),
+        "the status line says so: {stopped}"
+    );
+
+    replay.click("Fit", Role::Button);
+    let said = fitted(&mut replay);
+    let (after, now) = edited(&replay);
+    assert_eq!(now, steps + 1, "the fit is one step: {said}");
+    let line = said
+        .lines()
+        .find(|line| line.starts_with("Fit changed"))
+        .unwrap_or_else(|| panic!("the status line says what Fit changed: {said}"));
+    assert!(
+        line.contains("BF") && line.contains("the error fell from"),
+        "it names the parameters and the error before and after: {line}"
+    );
+    let gain = after
+        .split([' ', '(', ')'])
+        .find_map(|word| word.strip_prefix("BF="))
+        .expect("the card writes BF");
+    let figures = gain.chars().filter(char::is_ascii_digit).count();
+    assert!(
+        gain != "416.4" && figures <= 4,
+        "BF is written to four figures: {after}"
+    );
+    replay.click("Undo", Role::Button);
+    assert_eq!(edited(&replay).0, before, "Undo takes the fit back");
 }

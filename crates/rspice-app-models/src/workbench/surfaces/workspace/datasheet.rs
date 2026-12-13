@@ -10,6 +10,7 @@
 
 mod choose;
 mod columns;
+mod fit;
 mod grid;
 mod heading;
 mod sheet;
@@ -35,6 +36,8 @@ use super::super::model_curves::{Answer, BenchShown, PointPlace};
 use super::editor::ModelEdit;
 use choose::{Choose, Chosen};
 use columns::{Bench, Columns, Given, well};
+pub(crate) use fit::FitCard;
+use fit::FitView;
 pub use sheet::Sheet;
 use sheet::{Band, BandRead, BenchSheet};
 
@@ -76,6 +79,7 @@ pub struct DatasheetView {
     /// press elsewhere takes the keyboard from its first well.
     adding: bool,
     choosing: Option<Choose>,
+    fit: FitView,
 }
 
 #[derive(Debug, Clone)]
@@ -232,8 +236,30 @@ pub(super) fn show_dialog(ctx: &Context, cx: &mut Cx<'_, ModelsFeature>) {
     outcome.apply(cx);
 }
 
+/// Follow Fit for a frame, whichever tab is open: what the bar asked of it,
+/// which parameters the points decide, and how a fit stands. `make` builds
+/// the model a text writes.
+pub(super) fn follow_fit(
+    ctx: &Context,
+    edit: &mut ModelEdit,
+    card: &FitCard<'_>,
+    make: &dyn Fn(&str) -> Result<rspice_simulation::model_curves::CurveModel, String>,
+) -> Outcome {
+    let mut view = std::mem::take(&mut edit.datasheet);
+    let bench = view
+        .shown
+        .as_ref()
+        .map(|shown| (shown.device, shown.fixture));
+    let said = view.fit.follow(ctx, edit, card, bench, make);
+    edit.datasheet = view;
+    Outcome {
+        said,
+        turn_to: None,
+    }
+}
+
 /// The tab, in all of `ui`'s room.
-pub(super) fn show(ui: &mut Ui, edit: &mut ModelEdit) -> Outcome {
+pub(super) fn show(ui: &mut Ui, edit: &mut ModelEdit, card: &FitCard<'_>) -> Outcome {
     if let Some(refusal) = edit.points_refusal() {
         crate::workbench::design_system::empty_state(
             ui,
@@ -244,7 +270,7 @@ pub(super) fn show(ui: &mut Ui, edit: &mut ModelEdit) -> Outcome {
         return Outcome::default();
     }
     let mut view = std::mem::take(&mut edit.datasheet);
-    let outcome = view.show(ui, edit);
+    let outcome = view.show(ui, edit, card);
     edit.datasheet = view;
     outcome
 }
@@ -265,6 +291,12 @@ impl DatasheetView {
             self.table = TableState::default();
         }
         self.shown = bench;
+    }
+
+    /// The model as a fit under way last stood, which the curve beside the
+    /// tab draws in place of the text.
+    pub(super) fn fit_shown(&self) -> Option<&str> {
+        self.fit.shown()
     }
 
     /// Whether the part has a bench to give points to.
@@ -478,7 +510,7 @@ impl DatasheetView {
         self.reveal = true;
     }
 
-    fn show(&mut self, ui: &mut Ui, edit: &mut ModelEdit) -> Outcome {
+    fn show(&mut self, ui: &mut Ui, edit: &mut ModelEdit, card: &FitCard<'_>) -> Outcome {
         let mut outcome = Outcome::default();
         self.settle(edit);
         if std::mem::take(&mut self.adding) {
@@ -488,7 +520,7 @@ impl DatasheetView {
             outcome = self.offer(edit, &text, None);
             self.settle(edit);
         }
-        match self.bar(ui, edit) {
+        match self.bar(ui, edit, card) {
             Some(BarAction::AddCurve) => {
                 self.adding = true;
                 ui.ctx().request_repaint();

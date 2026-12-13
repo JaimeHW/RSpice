@@ -12,16 +12,17 @@ use crate::ui::widgets::table::{
     Cell, CellEditor, Column, DataTable, Group, LineHeights, TextRun, Tone, scroll_room,
 };
 use crate::ui::widgets::{
-    Button, PAGE_BAR_GAP, bar_actions, bar_button, compact_height, compact_page_bar_height, select,
-    select_width,
+    Button, PAGE_BAR_GAP, bar_actions, bar_actions_least, bar_button, compact_height,
+    compact_page_bar_height, select, select_width,
 };
 
 use super::super::super::model_curves::strip::{self, GROUP_GAP, NAME_GAP, WellRow};
 use super::super::editor::{ModelEdit, keep_escape};
 use super::columns::{Bench, figures};
+use super::fit::FitView;
 use super::sheet::BenchSheet;
 use super::table::number;
-use super::{BandShown, BarAction, DatasheetView, Menu, Place, TABLE_ID, Well, places};
+use super::{BandShown, BarAction, DatasheetView, FitCard, Menu, Place, TABLE_ID, Well, places};
 
 /// The column of the rows' numbers, and the least one of values is made.
 const NUMBER_WIDTH: f32 = 47.0;
@@ -56,8 +57,13 @@ struct Left {
 impl DatasheetView {
     /// The bar over the table: the biases every curve was taken at and the
     /// unit of each column, spaced as the bias strip beside it is, then what
-    /// the tab does.
-    pub(super) fn bar(&mut self, ui: &mut Ui, edit: &mut ModelEdit) -> Option<BarAction> {
+    /// the tab does, and Fit at the bar's end.
+    pub(super) fn bar(
+        &mut self,
+        ui: &mut Ui,
+        edit: &mut ModelEdit,
+        card: &FitCard<'_>,
+    ) -> Option<BarAction> {
         let t = Tokens::get(ui.ctx());
         let bench = self.listed(edit)?;
         let size = vec2(ui.available_width(), compact_page_bar_height(ui));
@@ -114,7 +120,26 @@ impl DatasheetView {
             .iter()
             .map(|action| Button::new(label(*action)).measured_width(ui));
         let width = widths.sum::<f32>() + PAGE_BAR_GAP * (actions.len() - 1) as f32;
-        let right = rect.right() - PANEL_INSET;
+        // Fit stands at the bar's end; the tab's own actions fold before it.
+        let end = rect.right() - PANEL_INSET;
+        let right = match self
+            .shown
+            .as_ref()
+            .map(|shown| (shown.device, shown.fixture))
+        {
+            Some((device, fixture)) => {
+                let text = edit.text.to_string();
+                let offered = self.fit.offered(card, &text, &edit.points, device, fixture);
+                let usual = FitView::usual(card, &edit.points, device, fixture);
+                let refusal = FitView::refusal(card, &edit.points);
+                // The tab's actions fold into their More button before the
+                // select narrows past it.
+                let span = egui::Rangef::new(used + bar_actions_least(ui), end);
+                self.fit
+                    .bar_end(ui, span, centre, &usual, &offered, refusal)
+            }
+            None => end,
+        };
         let room = Rect::from_min_max(
             pos2((right - width).max(used).min(right), rect.top()),
             pos2(right, rect.bottom() - 1.0),

@@ -32,7 +32,7 @@ use rspice_app_workbench::workbench::text_editor::virtual_text_editor::{
     SourceMark, VirtualEditorStyle, show_virtual_text_editor,
 };
 
-use super::super::model_curves::{RunReads, TextPart};
+use super::super::model_curves::{NoBench, RunReads, TextPart};
 use super::card::{self, ParameterRow};
 use super::catalog::{Catalog, Kept, PartForm, PartRow};
 use super::datasheet::{self, DatasheetView, Sheet};
@@ -166,7 +166,7 @@ impl ModelEdit {
         }
     }
 
-    fn replace_text(&mut self, text: String) {
+    pub(super) fn replace_text(&mut self, text: String) {
         self.replace(Step {
             text,
             points: Arc::clone(&self.points),
@@ -624,6 +624,22 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalo
         view.leave(edit);
         edit.datasheet = view;
     }
+    let fit_card = datasheet::FitCard {
+        rows: &rows,
+        spice_type: read.spice_type.as_deref(),
+        level: read.level,
+        subcircuit,
+        refusal: if edit.read_only {
+            Some(
+                "Fit changes only a model kept in this project, so make a copy here with Edit a \
+                 copy in this project.",
+            )
+        } else if problem {
+            Some("Fit cannot run while the text has a problem.")
+        } else {
+            None
+        },
+    };
     let mut points_asked = datasheet::Outcome::default();
     match edit.tab {
         EditTab::Text => {
@@ -634,10 +650,31 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalo
             text_page(&mut left_ui, edit, &read, messages);
         }
         EditTab::Parameters => parameters_page(&mut left_ui, edit, &rows, subcircuit),
-        EditTab::Datasheet => points_asked = datasheet::show(&mut left_ui, edit),
+        EditTab::Datasheet => points_asked = datasheet::show(&mut left_ui, edit, &fit_card),
     }
-    // The curves, from the text as it stands.
-    let now = edit.text.to_string();
+    let fit_said = {
+        let reads = RunReads::of(cx.model);
+        let make = |text: &str| {
+            TextPart {
+                library,
+                part_id: &card_name,
+                kind,
+                spice_type: spice_type.as_deref(),
+                text,
+                saved: "",
+                datasheet: &[],
+            }
+            .curve_model(&reads)
+            .map_err(|NoBench(why)| why)
+        };
+        datasheet::follow_fit(ui.ctx(), edit, &fit_card, &make)
+    };
+    // The curves, from the text as it stands, or as a fit under way last
+    // left it.
+    let now = edit
+        .datasheet
+        .fit_shown()
+        .map_or_else(|| edit.text.to_string(), str::to_owned);
     if curves_width > 0.0 {
         let mut right_ui = ui.new_child(
             UiBuilder::new()
@@ -682,6 +719,7 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalo
     }
     ui.allocate_rect(body, egui::Sense::hover());
     points_asked.apply(cx);
+    fit_said.apply(cx);
     let workspace = &mut cx.state.workspace;
     if back {
         workspace.show_parts();
@@ -957,7 +995,7 @@ fn report(edit: &ModelEdit, read: &card::ReadCard) -> (String, Option<Problem>) 
 
 /// `text` with `parameter` set to `value`: where the card writes it, in
 /// place; where it does not, added to the card's last line.
-fn set_parameter(text: &str, parameter: &ParameterRow, value: &str) -> String {
+pub(super) fn set_parameter(text: &str, parameter: &ParameterRow, value: &str) -> String {
     let mut lines = text.lines().map(str::to_owned).collect::<Vec<_>>();
     if let Some(written) = &parameter.written {
         if let Some(line) = lines.get_mut(written.line) {

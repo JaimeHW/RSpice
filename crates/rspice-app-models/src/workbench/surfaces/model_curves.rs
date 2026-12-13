@@ -13,6 +13,7 @@
 //! answers kept are the ones the reader asked for in this session; nothing
 //! else is solved.
 
+pub(crate) mod fitting;
 pub(super) mod panes;
 mod solving;
 pub(super) mod strip;
@@ -372,6 +373,19 @@ pub struct TextPart<'a> {
 }
 
 impl TextPart<'_> {
+    /// The model as the text writes it, among what a run of the open test
+    /// `reads`: what a fit of its parameters measures.
+    pub fn curve_model(&self, reads: &RunReads<'_>) -> Result<CurveModel, NoBench> {
+        subject::curve_model_of_text(
+            reads,
+            self.library,
+            self.part_id,
+            self.kind,
+            self.spice_type,
+            self.text,
+        )
+    }
+
     /// Draw the part's curves in all of `ui`'s room, its text read in place
     /// of what its file holds among what a run of the open test `reads`, so
     /// they follow the text as it is edited, with the datasheet points
