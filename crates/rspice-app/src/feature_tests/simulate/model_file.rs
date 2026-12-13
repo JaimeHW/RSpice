@@ -123,6 +123,40 @@ fn a_model_file_from_the_page_is_listed_and_runs_the_section_its_row_picks() {
     );
 }
 
+/// Two sections that each define the diode its own way, both chosen: the
+/// row says which two and what they define, as the run that refuses them
+/// does, until one of them is chosen.
+#[test]
+fn a_row_says_which_two_sections_define_one_card_two_ways() {
+    use rspice_app_simulate::workbench::surfaces::simulate::page_models::{
+        ModelFileAction, apply_model_file_action,
+    };
+
+    let file = Scratch::new("diodes.lib", SECTIONED);
+    let mut e = Engineer::new_project("diodes");
+    e.add_model_file(&file.0).expect("the file is listed");
+    for (sections, says_so) in [(&["tt", "ff"][..], true), (&["ff"][..], false)] {
+        apply_model_file_action(
+            &mut crate::workbench::features::cx(&mut e.replay.app),
+            ModelFileAction::SetSections {
+                index: 0,
+                sections: sections.iter().map(|name| (*name).to_owned()).collect(),
+            },
+        );
+        let shown = e.step(Vec::new()).to_vec();
+        let row = shown
+            .iter()
+            .find(|control| control.role == Role::Row && control.label.contains("diodes.lib"))
+            .expect("the file's row");
+        assert_eq!(
+            row.label.contains("tt and ff both define dx"),
+            says_so,
+            "{}",
+            row.label
+        );
+    }
+}
+
 /// A foundry file's own section names: `typical`, `ff` and `ss`, and none
 /// named `tt`.
 const FOUNDRY: &str = "* One diode in a foundry's sections.\n\

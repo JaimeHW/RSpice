@@ -134,16 +134,26 @@ struct Row {
     status: Option<ModelFileStatus>,
     /// The section the row picks that the file does not declare.
     section_missing: Option<String>,
+    /// Two of the sections the row picks that define one card two ways, in a
+    /// few words and then in full, which a run refuses.
+    clash: Option<(String, String)>,
 }
 
 impl Row {
     fn of(model: &Model, library: &ModelLibrary) -> Self {
         let choices = &model.sim_setup.model_file_choices;
         let choice = model_file_choice(choices, &library.name);
+        let file = model.plan_model_file(&library.name);
+        let clashes = model.section_clashes();
+        let clash = clashes
+            .iter()
+            .find(|clash| clash.library == library.name && clash.run_set_row.is_none())
+            .map(|clash| (clash.label(), clash.sentence(file_name(&file))));
         Self {
+            clash,
             library: library.name.clone(),
             enabled: choice.is_none_or(|choice| choice.enabled),
-            file: model.plan_model_file(&library.name),
+            file,
             origin: model.plan_model_origin(&library.name),
             sections: model.plan_model_sections(&library.name),
             chosen: crate::state::model_library::corners_read(library, choices)
@@ -166,8 +176,9 @@ impl Row {
     }
 
     /// The row's Status: the file's status when it is a problem, else the
-    /// section it picks that the file does not declare, else its status in
-    /// Dependencies' words, with the names it shares with another file. A
+    /// section it picks that the file does not declare, else the two it picks
+    /// that define one card two ways, else its status in Dependencies'
+    /// words, with the names it shares with another file. A
     /// ticked file that a run cannot read stops the run; an unticked one is
     /// left out of it, and a changed one is read as it is now, so those only
     /// warn.
@@ -193,6 +204,9 @@ impl Row {
                 format!("Section {section} is not in this file"),
                 stops(self.enabled),
             );
+        }
+        if let Some((label, sentence)) = &self.clash {
+            return Cell::problem(label.clone(), Problem::Failure).hint(sentence.clone());
         }
         if self.unchosen() {
             return Cell::problem(CHOOSE_A_SECTION, stops(self.enabled)).hint(format!(

@@ -50,6 +50,7 @@ impl Model {
             veriloga_compile_log: Default::default(),
             veriloga_run_sources: Default::default(),
             sections_in_effect_memo: Default::default(),
+            section_clashes_memo: Default::default(),
             shared_names_memo: Default::default(),
             unsaved_pin_renames: Default::default(),
             symbol_rewired_sheets: Default::default(),

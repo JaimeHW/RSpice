@@ -29,6 +29,7 @@ mod plan_model_files;
 mod plan_outcome;
 mod run_specifications;
 mod schematic_sync;
+mod section_clashes;
 mod sections_in_effect;
 mod session_start;
 mod sheet_catalog;
@@ -179,6 +180,9 @@ pub struct Model {
     /// The section each ticked model file of the open test runs, as last
     /// read, and what it was read from. Runtime only.
     sections_in_effect_memo: sections_in_effect::SectionsInEffectMemo,
+    /// The sections a run reads together that define one card two ways, as
+    /// last read, and what they were read from. Runtime only.
+    section_clashes_memo: section_clashes::SectionClashesMemo,
     /// The names each model file shares with another source the open test
     /// reads, as last read, and what they were read from. Runtime only.
     shared_names_memo: model_file_status::SharedNamesMemo,
