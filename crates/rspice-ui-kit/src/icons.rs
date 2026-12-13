@@ -105,6 +105,9 @@ pub enum Icon {
     Close,
     /// Read-only: a padlock.
     Lock,
+    /// Put a device down on a schematic: an arrow coming down onto a bar,
+    /// the workbench's Place glyph.
+    Place,
     /// Application brand mark (the RSpice package: a DIP outline).
     Brand,
 }
@@ -161,6 +164,7 @@ impl Icon {
             Self::ChevronRight => "Next",
             Self::Close => "Close",
             Self::Lock => "Read-only",
+            Self::Place => "Place",
             Self::Brand => "RSpice",
         }
     }
@@ -376,6 +380,11 @@ impl Icon {
                 Line(&[[8.5, 11.0], [8.5, 8.0]]),
                 Arc([12.0, 8.0], 3.5, 180.0, 180.0),
                 Line(&[[15.5, 8.0], [15.5, 11.0]]),
+            ],
+            Icon::Place => &[
+                Line(&[[12.0, 4.0], [12.0, 15.0]]),
+                Line(&[[7.5, 10.5], [12.0, 15.0], [16.5, 10.5]]),
+                Line(&[[5.0, 20.0], [19.0, 20.0]]),
             ],
             Icon::Brand => &[
                 Line(&[

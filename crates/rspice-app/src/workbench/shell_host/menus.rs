@@ -1205,6 +1205,7 @@ pub(in crate::workbench) fn feature_command_icon(key: CommandKey) -> Option<Work
             SourceCommand::CompileVerilogA => Some(WorkbenchIcon::Netlist),
             SourceCommand::CancelVerilogACompile => Some(WorkbenchIcon::Stop),
             SourceCommand::VerilogABuildSettings => Some(WorkbenchIcon::Sliders),
+            SourceCommand::VerilogAPlace => Some(WorkbenchIcon::Place),
             SourceCommand::FindCodeDocument => Some(WorkbenchIcon::Search),
             SourceCommand::CompareGeneratedRevisions => Some(WorkbenchIcon::Compare),
             SourceCommand::ExportNetlist => Some(WorkbenchIcon::Export),

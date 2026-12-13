@@ -41,6 +41,7 @@ pub(super) fn feature_palette_icon(key: CommandKey) -> Option<Icon> {
             | SourceCommand::ExportNetlist
             | SourceCommand::ExportDeck
             | SourceCommand::ExportDeckFiles => Some(Icon::File),
+            SourceCommand::VerilogAPlace => Some(Icon::Place),
             _ => None,
         };
     }

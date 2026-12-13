@@ -81,6 +81,10 @@ pub enum WorkbenchIcon {
     Console,
     Select,
     Instance,
+    /// An arrow coming down onto a bar: put a device down on a schematic
+    /// from its own view. Distinct from [`Self::Instance`], the way to the
+    /// device's symbol beside it.
+    Place,
     Wire,
     Bus,
     BusTap,
@@ -428,6 +432,11 @@ impl WorkbenchIcon {
                 line(&[(3.0, 15.0), (7.0, 15.0)]);
                 line(&[(17.0, 9.0), (21.0, 9.0)]);
                 line(&[(17.0, 15.0), (21.0, 15.0)]);
+            }
+            Self::Place => {
+                line(&[(12.0, 4.0), (12.0, 15.0)]);
+                line(&[(7.5, 10.5), (12.0, 15.0), (16.5, 10.5)]);
+                line(&[(5.0, 20.0), (19.0, 20.0)]);
             }
             Self::Wire => {
                 line(&[(4.0, 18.0), (11.0, 18.0), (11.0, 6.0), (20.0, 6.0)]);

@@ -91,7 +91,7 @@ const VERILOGA: &[ToolbarEntry<SourceFeature>] = &[
         show: veriloga_place_tool,
         overflow: Some(ToolbarIcon {
             key: SourceCommand::VerilogAPlace.key(),
-            icon: WorkbenchIcon::Instance,
+            icon: WorkbenchIcon::Place,
             label: None,
             pressed: None,
         }),
@@ -150,7 +150,7 @@ fn veriloga_place_tool(cx: &mut Cx<'_, SourceFeature>, ui: &mut egui::Ui, layout
                     if layout.toolbar_labels {
                         labeled_icon_button_sized(
                             ui,
-                            WorkbenchIcon::Instance,
+                            WorkbenchIcon::Place,
                             label,
                             false,
                             explicit_label_width(ui, label, false),
@@ -159,7 +159,7 @@ fn veriloga_place_tool(cx: &mut Cx<'_, SourceFeature>, ui: &mut egui::Ui, layout
                     } else {
                         icon_button(
                             ui,
-                            WorkbenchIcon::Instance,
+                            WorkbenchIcon::Place,
                             label,
                             false,
                             toolbar_icon_button_size(layout),
