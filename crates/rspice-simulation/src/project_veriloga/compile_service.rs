@@ -7,7 +7,7 @@ use rspice_design::project_sources::ProjectSourceBundle;
 use rspice_veriloga::canonical_ir::digital::DigitalDelaySelect;
 use rspice_veriloga::{ExternalCell, PipelineControl, RuntimeCompileReport};
 use rspice_vocabulary::diagnostics::{DiagnosticSeverity, SourceDiagnostic};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Weak, mpsc};
 
 #[cfg(any(target_arch = "wasm32", test))]
@@ -34,6 +34,49 @@ pub enum VerilogACompileOutcome {
 pub struct CompileCancellation {
     stopped: Arc<AtomicBool>,
     requester: Arc<Requester>,
+    stage: Arc<AtomicU8>,
+}
+
+/// How far a running compile has come, for the editor to show beside the
+/// time it has taken.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CompileStage {
+    /// Reading the source and every file it includes. A module the store
+    /// already holds is read back here and goes no further.
+    Reading,
+    /// Checking the text: parsing it and analysing its modules.
+    Checking,
+    /// Building the compiled module from the checked text.
+    Building,
+}
+
+impl CompileStage {
+    const fn from_code(code: u8) -> Self {
+        match code {
+            0 => Self::Reading,
+            1 => Self::Checking,
+            _ => Self::Building,
+        }
+    }
+
+    const fn code(self) -> u8 {
+        match self {
+            Self::Reading => 0,
+            Self::Checking => 1,
+            Self::Building => 2,
+        }
+    }
+
+    /// The stage a compile is in once `phase` has completed.
+    fn after(phase: rspice_veriloga::PipelinePhase) -> Option<Self> {
+        use rspice_veriloga::PipelinePhase;
+        match phase {
+            PipelinePhase::Preprocess => Some(Self::Checking),
+            PipelinePhase::Lex | PipelinePhase::Parse => None,
+            // Analysis ends the checking; every later phase builds.
+            _ => Some(Self::Building),
+        }
+    }
 }
 
 /// The requester's interest in one compile. In the browser it names the
@@ -78,7 +121,14 @@ impl CompileCancellation {
         CompileJob {
             stopped: Arc::clone(&self.stopped),
             requester: Arc::downgrade(&self.requester),
+            stage: Arc::clone(&self.stage),
         }
+    }
+
+    /// The stage the compile has reached. A browser compile runs in its
+    /// worker, which reports no stage, so it reads as reading throughout.
+    pub fn stage(&self) -> CompileStage {
+        CompileStage::from_code(self.stage.load(Ordering::Relaxed))
     }
 }
 
@@ -94,6 +144,7 @@ impl PipelineControl for CompileCancellation {
 pub struct CompileJob {
     stopped: Arc<AtomicBool>,
     requester: Weak<Requester>,
+    stage: Arc<AtomicU8>,
 }
 
 impl CompileJob {
@@ -108,6 +159,18 @@ impl CompileJob {
 impl PipelineControl for CompileJob {
     fn is_cancelled(&self) -> bool {
         self.stopped.load(Ordering::Relaxed) || self.requester.strong_count() == 0
+    }
+
+    fn phase_completed(
+        &self,
+        timing: rspice_veriloga::PhaseTiming,
+        _metrics: &rspice_veriloga::PipelineMetrics,
+    ) {
+        if let Some(stage) = CompileStage::after(timing.phase) {
+            // A stage only moves on: a module built in several passes never
+            // reads as checking again.
+            self.stage.fetch_max(stage.code(), Ordering::Relaxed);
+        }
     }
 }
 
@@ -315,6 +378,36 @@ mod tests {
             answer(&abandoned),
             VerilogACompileOutcome::Failure(_)
         ));
+    }
+
+    /// A compile reads, then checks, then builds, and never goes back.
+    #[test]
+    fn a_compile_reports_its_stage() {
+        use rspice_veriloga::{PhaseTiming, PipelineMetrics, PipelinePhase};
+        let cancellation = CompileCancellation::default();
+        assert_eq!(cancellation.stage(), CompileStage::Reading);
+        let job = cancellation.job();
+        let completed = |phase| {
+            job.phase_completed(
+                PhaseTiming {
+                    phase,
+                    elapsed_nanos: 0,
+                },
+                &PipelineMetrics::default(),
+            );
+        };
+        completed(PipelinePhase::Preprocess);
+        assert_eq!(cancellation.stage(), CompileStage::Checking);
+        completed(PipelinePhase::Parse);
+        assert_eq!(cancellation.stage(), CompileStage::Checking);
+        completed(PipelinePhase::Semantic);
+        assert_eq!(cancellation.stage(), CompileStage::Building);
+        completed(PipelinePhase::Preprocess);
+        assert_eq!(
+            cancellation.stage(),
+            CompileStage::Building,
+            "a stage only moves on"
+        );
     }
 
     #[test]
