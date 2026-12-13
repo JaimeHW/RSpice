@@ -9,21 +9,23 @@ use rspice_ui_kit::plot::paint_marker_swatch;
 use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
 use crate::ui::widgets::table::{
-    Align, Cell, CellEditor, Column, DataTable, Group, LineHeights, TextRun, Tone,
-    fitted_standard_width,
+    Align, CELL_PAD, Cell, CellEditor, Column, DataTable, Group, LineHeights, TABLE_EDGE_INSET,
+    TextRun, Tone, fitted_standard_width, scroll_room,
 };
 use crate::ui::widgets::{
     Button, PAGE_BAR_GAP, bar_actions, bar_actions_least, bar_button, compact_height,
     compact_page_bar_height, select, select_width,
 };
 
-use super::super::super::model_curves::strip::{self, GROUP_GAP, NAME_GAP, WellRow};
+use super::super::super::model_curves::strip::{self, GROUP_GAP, NAME_GAP, RowSpan, WellRow};
 use super::super::editor::{ModelEdit, keep_escape};
 use super::columns::Bench;
 use super::fit::FitView;
 use super::sheet::BenchSheet;
 use super::table::number;
-use super::{BandShown, BarAction, DatasheetView, FitCard, Menu, Place, TABLE_ID, Well, places};
+use super::{
+    BandShown, BarAction, DatasheetView, FitCard, Menu, Place, TABLE_ID, WantedOf, Well, places,
+};
 
 /// The column of the rows' numbers, and the least one of values is made.
 const NUMBER_WIDTH: f32 = 47.0;
@@ -32,6 +34,8 @@ const VALUE_WIDTH: f32 = 72.0;
 const X_COLUMN: usize = 1;
 /// The side of a band's mark, as the legend draws one.
 const MARK_SIDE: f32 = 8.0;
+/// The side of the mark a band folds by, as the table draws it.
+const FOLD_MARK_SIDE: f32 = 12.0;
 const ADD_CURVE: &str = "Add curve";
 const OPEN_FILE: &str = "Open CSV file\u{2026}";
 const NO_POINTS: &str = "Type points read off the datasheet, or press Ctrl+V to paste rows of \
@@ -107,20 +111,10 @@ impl DatasheetView {
             row.x += GROUP_GAP;
         }
         let used = row.x;
-        let mut actions = vec![BarAction::OpenFile];
-        if !self.is_empty(edit) && bench.takes_more_curves() {
-            actions.insert(0, BarAction::AddCurve);
-        }
-        let label = |action: BarAction| match action {
-            BarAction::AddCurve => ADD_CURVE,
-            BarAction::OpenFile => OPEN_FILE,
-        };
+        let actions = self.actions(edit, &bench);
         // One group at the bar's right end, from the units on where it does
         // not all fit.
-        let widths = actions
-            .iter()
-            .map(|action| Button::new(label(*action)).measured_width(ui));
-        let width = widths.sum::<f32>() + PAGE_BAR_GAP * (actions.len() - 1) as f32;
+        let width = actions_width(ui, &actions);
         // Fit stands at the bar's end; the tab's own actions fold before it.
         let end = rect.right() - PANEL_INSET;
         let right = match self
@@ -155,7 +149,7 @@ impl DatasheetView {
             "workbench.models.datasheet.bar",
             &actions,
             |ui, action, place| {
-                if bar_button(ui, place, label(action), None).clicked() {
+                if bar_button(ui, place, action_label(action), None).clicked() {
                     asked = Some(action);
                 }
             },
@@ -173,6 +167,97 @@ impl DatasheetView {
             });
         }
         asked
+    }
+
+    /// What the bar offers: Add curve once the bench has a curve of the
+    /// reader's and takes another, and Open CSV file.
+    fn actions(&mut self, edit: &ModelEdit, bench: &BenchSheet) -> Vec<BarAction> {
+        let mut actions = vec![BarAction::OpenFile];
+        if !self.is_empty(edit) && bench.takes_more_curves() {
+            actions.insert(0, BarAction::AddCurve);
+        }
+        actions
+    }
+
+    /// How wide the tab stands with nothing in it cut: its bar with each
+    /// control at its own width, and its table with each column as wide as
+    /// its values and each band's words, count and error whole. Measured
+    /// again only when the points, what they come to or the text change.
+    pub(in super::super) fn width_wanted(
+        &mut self,
+        ui: &Ui,
+        edit: &ModelEdit,
+        card: &FitCard<'_>,
+    ) -> f32 {
+        if edit.points_refusal().is_some() {
+            return 0.0;
+        }
+        let Some((sheet, _)) = self.stored(edit) else {
+            return 0.0;
+        };
+        let of = WantedOf {
+            text: edit.text.revision(),
+            sheet,
+            bands: self.bands_shown(edit),
+            added: self.added.clone(),
+        };
+        if let Some((held, width)) = &self.wanted
+            && held.is(&of)
+        {
+            return *width;
+        }
+        let width = self.listed(edit).map_or(0.0, |bench| {
+            let bar = self.bar_wanted(ui, edit, card, &bench);
+            bar.max(table_wanted(ui, &bench, &of.bands))
+        });
+        self.wanted = Some((of, width));
+        width
+    }
+
+    /// How wide [`Self::bar`] stands with each of its controls at its own
+    /// width.
+    fn bar_wanted(
+        &mut self,
+        ui: &Ui,
+        edit: &ModelEdit,
+        card: &FitCard<'_>,
+        bench: &BenchSheet,
+    ) -> f32 {
+        let mut row = RowSpan::new(ui, PANEL_INSET);
+        for (at, quantity) in bench.bench.plots.conditions.iter().enumerate() {
+            row.name(&bench.bench.shown(*quantity));
+            row.well(&bench.conditions[at]);
+            row.unit(quantity.unit);
+            row.x += GROUP_GAP;
+        }
+        for column in unit_columns(&bench.bench) {
+            let units = units_of(column.plain);
+            if units.len() < 2 {
+                continue;
+            }
+            row.name(&format!("{} in", column.names));
+            let options = units
+                .iter()
+                .map(|unit| (*unit).to_owned())
+                .collect::<Vec<_>>();
+            row.room(select_width(ui, &options));
+            row.x += GROUP_GAP;
+        }
+        let actions = self.actions(edit, bench);
+        let fit = match self
+            .shown
+            .as_ref()
+            .map(|shown| (shown.device, shown.fixture))
+        {
+            Some((device, fixture)) => {
+                let text = edit.text.to_string();
+                let offered = self.fit.offered(card, &text, &edit.points, device, fixture);
+                let usual = FitView::usual(card, &edit.points, device, fixture);
+                FitView::bar_end_width(ui, &usual, offered.len())
+            }
+            None => 0.0,
+        };
+        row.x + actions_width(ui, &actions) + fit + PANEL_INSET
     }
 
     /// The well of one bias, its text kept while it has the keyboard.
@@ -369,6 +454,112 @@ impl DatasheetView {
     }
 }
 
+/// How wide band `at`'s words stand, as [`DatasheetView::band_words`] sets
+/// them with each well holding what is kept in it.
+fn band_words_width(ui: &Ui, bench: &BenchSheet, shown: &[BandShown], at: usize) -> f32 {
+    let band = &bench.bands[at];
+    let plots = &bench.bench.plots;
+    let marked = shown.get(at).and_then(|read| read.mark).is_some();
+    let mut row = RowSpan::new(ui, if marked { MARK_SIDE + NAME_GAP } else { 0.0 });
+    let mut end = None;
+    if plots.curves.len() > 1 {
+        let curves = plots.curves.iter();
+        let names = curves
+            .map(|curve| bench.bench.shown(*curve))
+            .collect::<Vec<_>>();
+        row.room(select_width(ui, &names));
+        end = Some(row.x);
+    }
+    let temperature = bench.bench.fixture.temperature_family();
+    let wells = [
+        plots.step.map(|step| (&band.step, step)),
+        temperature.then_some((&band.temperature, TEMPERATURE)),
+    ];
+    for (stored, quantity) in wells.into_iter().flatten() {
+        if end.is_some() {
+            row.x += GROUP_GAP;
+        }
+        row.name(&bench.bench.shown(quantity));
+        row.well(stored);
+        row.unit(quantity.unit);
+        end = Some(row.x);
+    }
+    end.unwrap_or_else(|| {
+        row.words(&bench.bench.shown(plots.curves[band.quantity]));
+        row.x
+    })
+}
+
+/// How wide the table stands with each column as wide as its values and
+/// its head, and each band's head whole.
+fn table_wanted(ui: &Ui, bench: &BenchSheet, shown: &[BandShown]) -> f32 {
+    // Each row as it stands when not open for typing, but for the words of
+    // a value refused, which run on over the cells after it and ask for no
+    // room of their own.
+    let rows = places(bench)
+        .into_iter()
+        .map(|place| point_cells(bench, shown, place, true))
+        .collect::<Vec<_>>();
+    let least = value_least(ui, &heads(&bench.bench));
+    let columns = columns(ui, &bench.bench);
+    let widths = columns.iter().enumerate().map(|(at, column)| {
+        let cells = rows.iter().filter_map(|cells| cells.get(at));
+        let least = if at == 0 { NUMBER_WIDTH } else { least };
+        fitted_standard_width(ui, column.head(), cells).max(least)
+    });
+    let bands = (0..bench.bands.len()).map(|at| band_width(ui, bench, shown, at));
+    let columns = widths.sum::<f32>() + scroll_room(ui);
+    bands.fold(columns, f32::max)
+}
+
+/// How wide band `at`'s head stands whole: its fold mark, its words, its
+/// count and its facts, then the table's edge and the room it keeps clear
+/// of its scroll bar.
+fn band_width(ui: &Ui, bench: &BenchSheet, shown: &[BandShown], at: usize) -> f32 {
+    let width = |text: &str, font: egui::FontId| {
+        ui.painter()
+            .layout_no_wrap(text.to_owned(), font, egui::Color32::PLACEHOLDER)
+            .size()
+            .x
+    };
+    let read = shown.get(at);
+    let count = match read.map_or(0, |read| read.read.rows.len()) {
+        0 => 0.0,
+        count => {
+            width(
+                &count.to_string(),
+                theme::mono(tokens::FS_0, FontWeight::Regular),
+            ) + CELL_PAD
+        }
+    };
+    let facts = read.and_then(band_facts).map_or(0.0, |(said, _)| {
+        width(said.text(), theme::sans(tokens::FS_0, FontWeight::Regular)) + 2.0 * CELL_PAD
+    });
+    let words = TABLE_EDGE_INSET + FOLD_MARK_SIDE + CELL_PAD * 0.5;
+    words
+        + band_words_width(ui, bench, shown, at)
+        + count
+        + facts
+        + TABLE_EDGE_INSET
+        + scroll_room(ui)
+}
+
+/// What the bar's `action` is called.
+const fn action_label(action: BarAction) -> &'static str {
+    match action {
+        BarAction::AddCurve => ADD_CURVE,
+        BarAction::OpenFile => OPEN_FILE,
+    }
+}
+
+/// How wide the bar's `actions` stand side by side.
+fn actions_width(ui: &Ui, actions: &[BarAction]) -> f32 {
+    let widths = actions
+        .iter()
+        .map(|action| Button::new(action_label(*action)).measured_width(ui));
+    widths.sum::<f32>() + PAGE_BAR_GAP * actions.len().saturating_sub(1) as f32
+}
+
 /// A select on a row of wells, as wide as its widest choice.
 fn row_select(
     row: &mut WellRow<'_>,
@@ -389,14 +580,8 @@ fn row_select(
 /// width, close enough to read a row across, until a longer value lands; the
 /// width they leave stays empty after the last.
 fn columns(ui: &Ui, bench: &Bench) -> Vec<Column> {
-    let units = unit_columns(bench);
-    let curves = units[1..].iter().map(UnitColumn::head).collect::<Vec<_>>();
-    let heads = [units[0].head(), curves.join(", ")];
-    let least = heads
-        .iter()
-        .map(|head| fitted_standard_width(ui, head, []))
-        .fold(VALUE_WIDTH, f32::max)
-        .ceil();
+    let heads = heads(bench);
+    let least = value_least(ui, &heads);
     let number = |head: &str| Column::name(head, least).align(Align::Right).unsortable();
     vec![
         Column::number("", NUMBER_WIDTH).unsortable(),
@@ -405,6 +590,34 @@ fn columns(ui: &Ui, bench: &Bench) -> Vec<Column> {
         number("Model").tooltip("What the model gives at the point."),
         number("Error").tooltip("How far the model is from the point, relative to it."),
     ]
+}
+
+/// The heads of the columns of a point's two values: the X axis's
+/// quantity, then those the curves plot.
+fn heads(bench: &Bench) -> [String; 2] {
+    let units = unit_columns(bench);
+    let curves = units[1..].iter().map(UnitColumn::head).collect::<Vec<_>>();
+    [units[0].head(), curves.join(", ")]
+}
+
+/// The least a column of values stands at: as wide as the widest of the
+/// values' `heads`, and never narrower than a value.
+fn value_least(ui: &Ui, heads: &[String; 2]) -> f32 {
+    heads
+        .iter()
+        .map(|head| fitted_standard_width(ui, head, []))
+        .fold(VALUE_WIDTH, f32::max)
+        .ceil()
+}
+
+/// What a band's head says at its end: why its points are not drawn, or
+/// how far the model is from them.
+fn band_facts(read: &BandShown) -> Option<(TextRun, Tone)> {
+    if let Some(refusal) = &read.read.refusal {
+        return Some((TextRun::Value(refusal.clone()), Tone::Error));
+    }
+    let said = |fit: f64| TextRun::Muted(format!("error {fit:.1} %"));
+    read.fit.map(|fit| (said(fit), Tone::Neutral))
 }
 
 /// The bands: how many points each has, and at its end how far the model is
@@ -429,13 +642,8 @@ fn groups(bench: &BenchSheet, shown: &[BandShown]) -> Vec<Group> {
             0 => group.uncounted(),
             count => group.counting(count),
         };
-        if let Some(read) = shown.get(at) {
-            if let Some(refusal) = &read.read.refusal {
-                group = group.facts(vec![TextRun::Value(refusal.clone())], Tone::Error);
-            } else if let Some(fit) = read.fit {
-                let said = TextRun::Muted(format!("error {fit:.1} %"));
-                group = group.facts(vec![said], Tone::Neutral);
-            }
+        if let Some((said, tone)) = shown.get(at).and_then(band_facts) {
+            group = group.facts(vec![said], tone);
         }
         groups.push(group);
         first_row += band.rows.len() + 1;

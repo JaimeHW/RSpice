@@ -80,6 +80,27 @@ pub struct DatasheetView {
     adding: bool,
     choosing: Option<Choose>,
     fit: FitView,
+    /// How wide the tab stands whole, with what it was measured from.
+    wanted: Option<(WantedOf, f32)>,
+}
+
+/// What the tab's width was measured from: the text, the points, what they
+/// come to on the curves and the curve added after them.
+#[derive(Debug, Clone)]
+struct WantedOf {
+    text: u64,
+    sheet: Arc<Sheet>,
+    bands: Arc<Vec<BandShown>>,
+    added: Option<Band>,
+}
+
+impl WantedOf {
+    fn is(&self, other: &Self) -> bool {
+        self.text == other.text
+            && Arc::ptr_eq(&self.sheet, &other.sheet)
+            && Arc::ptr_eq(&self.bands, &other.bands)
+            && self.added == other.added
+    }
 }
 
 #[derive(Debug, Clone)]

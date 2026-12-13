@@ -496,22 +496,7 @@ pub(super) fn parameter_table(
     editor: Option<crate::ui::widgets::table::CellEditor<'_>>,
     subcircuit: bool,
 ) -> crate::ui::widgets::table::TableResponse {
-    let device_columns = [
-        Column::name("Parameter", 84.0),
-        Column::number("Value", 84.0),
-        Column::number("Default", 76.0),
-        Column::words("Unit", 56.0),
-        Column::reading("Meaning", 160.0),
-    ];
-    let subcircuit_columns = [
-        Column::name("Parameter", 120.0),
-        Column::reading("Value", 160.0),
-    ];
-    let columns: &[Column] = if subcircuit {
-        &subcircuit_columns
-    } else {
-        &device_columns
-    };
+    let columns = parameter_columns(subcircuit);
     let mut groups = Vec::new();
     let mut last = None;
     for (index, row) in rows.iter().enumerate() {
@@ -528,7 +513,7 @@ pub(super) fn parameter_table(
         .iter()
         .map(|row| RowKey::Text(row.name.clone()))
         .collect::<Vec<_>>();
-    DataTable::new("workbench.models.parameters", columns, rows.len())
+    DataTable::new("workbench.models.parameters", &columns, rows.len())
         .state(state)
         .keys(&keys)
         .groups(&groups)
@@ -536,46 +521,100 @@ pub(super) fn parameter_table(
         .editing(editor)
         .max_height(ui.available_height())
         .show(ui, |index| {
-            let Some(row) = rows.get(index) else {
-                return Vec::new();
-            };
-            let set = row.written.is_some();
-            let mut name = Cell::code(&row.name);
-            if !set {
-                name = name.secondary();
-            }
-            let mut value = match &row.value {
-                Some(value) if subcircuit => Cell::code(value).strong(),
-                Some(value) => Cell::quantity(value).strong(),
-                None => Cell::absent(),
-            };
-            if let Some(problem) = &row.problem {
-                value = value.marked(Problem::Failure).hint(problem.clone());
-            }
-            if row.unread {
-                name = name.marked(Problem::Warning);
-            }
-            if subcircuit {
-                return vec![name, value.editable()];
-            }
-            vec![
-                name,
-                value.editable(),
-                row.default
-                    .as_deref()
-                    .map_or_else(Cell::absent, Cell::faint),
-                if row.unit.is_empty() {
-                    Cell::empty()
-                } else {
-                    Cell::text(&row.unit).secondary()
-                },
-                if row.meaning.is_empty() {
-                    Cell::empty()
-                } else {
-                    Cell::text(&row.meaning).secondary()
-                },
-            ]
+            rows.get(index)
+                .map_or_else(Vec::new, |row| parameter_cells(row, subcircuit))
         })
+}
+
+/// The least widths of a device's parameter columns: its name, value,
+/// default, unit and meaning.
+const DEVICE_WIDTHS: [f32; 5] = [84.0, 84.0, 76.0, 56.0, 160.0];
+/// The least widths of a subcircuit's: its name and value.
+const SUBCIRCUIT_WIDTHS: [f32; 2] = [120.0, 160.0];
+
+/// The parameter table's columns, a device's or a subcircuit's.
+fn parameter_columns(subcircuit: bool) -> Vec<Column> {
+    if subcircuit {
+        let [name, value] = SUBCIRCUIT_WIDTHS;
+        return vec![
+            Column::name("Parameter", name),
+            Column::reading("Value", value),
+        ];
+    }
+    let [name, value, default, unit, meaning] = DEVICE_WIDTHS;
+    vec![
+        Column::name("Parameter", name),
+        Column::number("Value", value),
+        Column::number("Default", default),
+        Column::words("Unit", unit),
+        Column::reading("Meaning", meaning),
+    ]
+}
+
+/// A parameter's row in the table.
+fn parameter_cells(row: &card::ParameterRow, subcircuit: bool) -> Vec<Cell> {
+    let set = row.written.is_some();
+    let mut name = Cell::code(&row.name);
+    if !set {
+        name = name.secondary();
+    }
+    let mut value = match &row.value {
+        Some(value) if subcircuit => Cell::code(value).strong(),
+        Some(value) => Cell::quantity(value).strong(),
+        None => Cell::absent(),
+    };
+    if let Some(problem) = &row.problem {
+        value = value.marked(Problem::Failure).hint(problem.clone());
+    }
+    if row.unread {
+        name = name.marked(Problem::Warning);
+    }
+    if subcircuit {
+        return vec![name, value.editable()];
+    }
+    vec![
+        name,
+        value.editable(),
+        row.default
+            .as_deref()
+            .map_or_else(Cell::absent, Cell::faint),
+        if row.unit.is_empty() {
+            Cell::empty()
+        } else {
+            Cell::text(&row.unit).secondary()
+        },
+        if row.meaning.is_empty() {
+            Cell::empty()
+        } else {
+            Cell::text(&row.meaning).secondary()
+        },
+    ]
+}
+
+/// How wide [`parameter_table`] stands with every column whole: each as
+/// wide as its head and its widest words, meanings and all, and the room
+/// the table keeps clear of its scroll bar.
+pub(super) fn parameter_table_width(ui: &Ui, rows: &[card::ParameterRow], subcircuit: bool) -> f32 {
+    let cells = rows
+        .iter()
+        .map(|row| parameter_cells(row, subcircuit))
+        .collect::<Vec<_>>();
+    let least: &[f32] = if subcircuit {
+        &SUBCIRCUIT_WIDTHS
+    } else {
+        &DEVICE_WIDTHS
+    };
+    let columns = parameter_columns(subcircuit);
+    let widths = columns
+        .iter()
+        .zip(least)
+        .enumerate()
+        .map(|(at, (column, least))| {
+            let column_cells = cells.iter().filter_map(|row| row.get(at));
+            crate::ui::widgets::table::fitted_standard_width(ui, column.head(), column_cells)
+                .max(*least)
+        });
+    widths.sum::<f32>() + crate::ui::widgets::table::scroll_room(ui)
 }
 
 /// A part's text as its file writes it, numbered from its first line, set

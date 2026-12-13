@@ -117,6 +117,48 @@ impl<'u> WellRow<'u> {
     }
 }
 
+/// How far a [`WellRow`] runs, measured without drawing it: the row's own
+/// steps, for a page that sizes itself to the row before drawing it.
+pub(in crate::workbench::surfaces) struct RowSpan<'u> {
+    ui: &'u Ui,
+    /// Where the next thing on the row would stand.
+    pub(in crate::workbench::surfaces) x: f32,
+}
+
+impl<'u> RowSpan<'u> {
+    /// A row from `left`.
+    pub(in crate::workbench::surfaces) const fn new(ui: &'u Ui, left: f32) -> Self {
+        Self { ui, x: left }
+    }
+
+    /// As [`WellRow::words`].
+    pub(in crate::workbench::surfaces) fn words(&mut self, text: &str) {
+        self.x += bar_words(self.ui, text).size().x;
+    }
+
+    /// As [`WellRow::name`].
+    pub(in crate::workbench::surfaces) fn name(&mut self, name: &str) {
+        self.words(name);
+        self.x += NAME_GAP;
+    }
+
+    /// As [`WellRow::unit`].
+    pub(in crate::workbench::surfaces) fn unit(&mut self, unit: &str) {
+        self.x += UNIT_GAP;
+        self.words(unit);
+    }
+
+    /// As [`WellRow::room`].
+    pub(in crate::workbench::surfaces) fn room(&mut self, width: f32) {
+        self.x += width;
+    }
+
+    /// As [`WellRow::well`], holding `text`.
+    pub(in crate::workbench::surfaces) fn well(&mut self, text: &str) {
+        self.x += well_width(self.ui, text);
+    }
+}
+
 /// How wide the well of `text` stands.
 fn well_width(ui: &Ui, text: &str) -> f32 {
     let figures = |text: &str| {

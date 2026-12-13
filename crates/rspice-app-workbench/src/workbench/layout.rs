@@ -295,11 +295,17 @@ impl LayoutSpec {
         (page * 0.43).clamp(400.0, 820.0).min(page * 0.6)
     }
 
-    /// The curves beside a model's text on a page `page` wide: none where the
-    /// text would have less than a card's width left.
+    /// The curves beside a model's pages on a page `page` wide, where the
+    /// pages need `needs` to show whole: what the pages leave, they taking
+    /// half the page or what they need where that is more. The curves keep
+    /// a card's width while the pages have room, and are none where the
+    /// pages would have less than a card's width left.
     #[must_use]
-    pub fn model_curves_width(page: f32) -> f32 {
-        (page * 0.42).clamp(360.0, 760.0).min(page - 420.0).max(0.0)
+    pub fn model_curves_width(page: f32, needs: f32) -> f32 {
+        (page - needs.max(page * 0.5))
+            .max(360.0)
+            .min(page - 420.0)
+            .max(0.0)
     }
 
     /// The room left at each side of the words that stand in an empty pane

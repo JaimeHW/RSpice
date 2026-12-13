@@ -82,6 +82,9 @@ pub struct ModelEdit {
     pub table: TableState,
     /// The tab the left column has open.
     tab: EditTab,
+    /// How wide the Parameters table stands whole, and the revision of the
+    /// text it was measured from.
+    parameters_wanted: Option<(u64, f32)>,
 }
 
 /// The model as it stood at one step of its editing.
@@ -203,6 +206,47 @@ impl ModelEdit {
         }
     }
 
+    /// How wide the page shown beside the curves stands with nothing in it
+    /// cut: the Parameters table with every column whole, or the Datasheet
+    /// tab's bar and table. The text scrolls, so it asks for nothing. Each
+    /// is measured again only when what it lists changes.
+    fn needs(
+        &mut self,
+        ui: &Ui,
+        rows: &[ParameterRow],
+        subcircuit: bool,
+        card: &datasheet::FitCard<'_>,
+    ) -> f32 {
+        match self.tab {
+            EditTab::Text => 0.0,
+            EditTab::Parameters => {
+                let revision = self.text.revision();
+                match self.parameters_wanted {
+                    Some((measured, width)) if measured == revision => width,
+                    _ => {
+                        let width = if rows.is_empty() {
+                            0.0
+                        } else {
+                            super::detail::parameter_table_width(ui, rows, subcircuit)
+                        };
+                        self.parameters_wanted = Some((revision, width));
+                        width
+                    }
+                }
+            }
+            EditTab::Datasheet => {
+                let mut view = std::mem::take(&mut self.datasheet);
+                let width = if view.has_bench() {
+                    view.width_wanted(ui, self, card)
+                } else {
+                    0.0
+                };
+                self.datasheet = view;
+                width
+            }
+        }
+    }
+
     /// Why the model can keep no datasheet points; none where it can.
     pub(super) fn points_refusal(&self) -> Option<&'static str> {
         (self.read_only && self.library.is_none()).then_some(
@@ -309,6 +353,7 @@ pub(super) fn recover(
         editing: None,
         table: TableState::default(),
         tab: EditTab::Text,
+        parameters_wanted: None,
     });
     workspace.switching = None;
     workspace.editor_shown = true;
@@ -352,6 +397,7 @@ fn edit_of(catalog: &Catalog, part: &PartRow, copy: bool) -> ModelEdit {
         editing: None,
         table: TableState::default(),
         tab: EditTab::Text,
+        parameters_wanted: None,
     }
 }
 
@@ -379,6 +425,7 @@ fn new_card(name: &str, spice_type: &str) -> ModelEdit {
         editing: None,
         table: TableState::default(),
         tab: EditTab::Text,
+        parameters_wanted: None,
     }
 }
 
@@ -560,9 +607,33 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalo
     let problem = !read.problems.is_empty();
     let bench = part.bench(&RunReads::of(cx.model), &mut cx.state.model_curves);
     let curves = problem || bench.is_some();
+    let Some(edit) = cx.state.workspace.editing.as_mut() else {
+        return;
+    };
+    edit.datasheet.turn_to(bench, problem);
+    let fit_card = datasheet::FitCard {
+        rows: &rows,
+        spice_type: read.spice_type.as_deref(),
+        level: read.level,
+        subcircuit,
+        refusal: if edit.read_only {
+            Some(
+                "Fit changes only a model kept in this project, so make a copy here with Edit a \
+                 copy in this project.",
+            )
+        } else if problem {
+            Some("Fit cannot run while the text has a problem.")
+        } else {
+            None
+        },
+    };
     let body = ui.available_rect_before_wrap();
+    // The divider stands where the page shown asks; one turned to below
+    // moves it on the next frame.
+    let split_for = edit.tab;
     let curves_width = if curves {
-        crate::workbench::layout::LayoutSpec::model_curves_width(body.width())
+        let needs = edit.needs(ui, &rows, subcircuit, &fit_card);
+        crate::workbench::layout::LayoutSpec::model_curves_width(body.width(), needs)
     } else {
         0.0
     };
@@ -590,7 +661,6 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalo
     // takes no parameters has none to list, one no bench draws has no curve
     // to give points to, and a page alone stands under no tabs.
     let mut view = std::mem::take(&mut edit.datasheet);
-    view.turn_to(bench, problem);
     let mut pages = vec![EditTab::Text];
     let mut tabs = vec![StripTab::new("Text").problem(problem.then_some(Problem::Failure))];
     if !rows.is_empty() {
@@ -624,22 +694,6 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalo
         view.leave(edit);
         edit.datasheet = view;
     }
-    let fit_card = datasheet::FitCard {
-        rows: &rows,
-        spice_type: read.spice_type.as_deref(),
-        level: read.level,
-        subcircuit,
-        refusal: if edit.read_only {
-            Some(
-                "Fit changes only a model kept in this project, so make a copy here with Edit a \
-                 copy in this project.",
-            )
-        } else if problem {
-            Some("Fit cannot run while the text has a problem.")
-        } else {
-            None
-        },
-    };
     let mut points_asked = datasheet::Outcome::default();
     match edit.tab {
         EditTab::Text => {
@@ -716,6 +770,9 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalo
                 edit.tab = EditTab::Datasheet;
             }
         }
+    }
+    if curves_width > 0.0 && edit.tab != split_for {
+        ui.ctx().request_repaint();
     }
     ui.allocate_rect(body, egui::Sense::hover());
     points_asked.apply(cx);

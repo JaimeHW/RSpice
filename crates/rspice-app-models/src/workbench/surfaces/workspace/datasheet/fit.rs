@@ -25,6 +25,27 @@ use super::super::editor::{ModelEdit, set_parameter};
 
 const FIT: &str = "Fit";
 const STOP: &str = "Stop";
+
+/// How wide Fit's button stands, as wide where it reads Stop.
+fn fit_width(ui: &Ui) -> f32 {
+    Button::new(FIT)
+        .measured_width(ui)
+        .max(Button::new(STOP).measured_width(ui))
+}
+
+/// What the select says where it counts the parameters it holds.
+fn counted(count: usize) -> String {
+    match count {
+        0 => "No parameters".to_owned(),
+        1 => "1 parameter".to_owned(),
+        count => format!("{count} parameters"),
+    }
+}
+
+/// The least the select stands at: wide enough to count what is `offered`.
+fn counted_width(ui: &Ui, offered: usize) -> f32 {
+    select_width(ui, &[counted(offered.max(2)), counted(0)])
+}
 const SELECT_ID: &str = "workbench.models.datasheet.fit.parameters";
 
 /// The devices whose parameters Fit knows which benches decide.
@@ -433,9 +454,7 @@ impl FitView {
         let t = Tokens::get(ui.ctx());
         let height = compact_height(&t.metrics);
         let running = self.running.is_some();
-        let button = Button::new(FIT)
-            .measured_width(ui)
-            .max(Button::new(STOP).measured_width(ui));
+        let button = fit_width(ui);
         let ticked = offered
             .iter()
             .filter(|offer| offer.ticked)
@@ -444,20 +463,15 @@ impl FitView {
         // The well holds the names of the parameters the bench usually
         // takes, where the bar has room for them; more than fit there are
         // counted.
-        let count = |count: usize| match count {
-            0 => "No parameters".to_owned(),
-            1 => "1 parameter".to_owned(),
-            count => format!("{count} parameters"),
-        };
-        let counted = select_width(ui, &[count(offered.len().max(2)), count(0)]);
+        let least = counted_width(ui, offered.len());
         let named = select_width(ui, &[usual.join(", ")]);
         let fit_left = span.max - button;
         // The select, a gap, the rule and a gap stand after what is before.
         let room = fit_left - PAGE_BAR_GAP - (span.min + PAGE_BAR_GAP * 2.0 + 1.0);
-        let well = named.min(room).max(counted);
+        let well = named.min(room).max(least);
         let joined = ticked.join(", ");
         let label = if ticked.is_empty() || select_width(ui, std::slice::from_ref(&joined)) > well {
-            count(ticked.len())
+            counted(ticked.len())
         } else {
             joined
         };
@@ -534,6 +548,14 @@ impl FitView {
             self.asked = Some(if running { Asked::Stop } else { Asked::Start });
         }
         rule - PAGE_BAR_GAP
+    }
+
+    /// How wide [`Self::bar_end`] stands where the bar has room for the
+    /// names of the parameters the bench usually takes: the rule, the
+    /// select and Fit, with the air between them.
+    pub(super) fn bar_end_width(ui: &Ui, usual: &[&str], offered: usize) -> f32 {
+        let named = select_width(ui, &[usual.join(", ")]);
+        PAGE_BAR_GAP * 3.0 + 0.5 + named.max(counted_width(ui, offered)) + fit_width(ui)
     }
 
     /// Why Fit cannot run now: the card's own reason, or the points'.
