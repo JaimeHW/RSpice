@@ -3,10 +3,11 @@
 //! columns of a run of like declarations aligned.
 //!
 //! Only blanks at the start of a line and between the words of a single-line
-//! declaration ever change: the formatted text lexes to the same tokens as
-//! the original, or the original is kept. What cannot be moved safely is left
-//! exactly as written: the inside of a block comment, a string continued over
-//! lines, and a line a macro's text continues.
+//! declaration ever change: the formatted text lexes to the same tokens and
+//! holds the same comments as the original, or the original is kept. What
+//! cannot be moved safely is left exactly as written: the inside of a block
+//! comment, a string continued over lines, and a line a macro's text
+//! continues.
 
 use std::collections::HashMap;
 
@@ -73,11 +74,31 @@ pub(crate) fn format_source(source: &str) -> String {
         }
         output.push_str(line.ending);
     }
-    if tokens(source) == tokens(&output) {
+    if tokens(source) == tokens(&output) && comments(source) == comments(&output) {
         output
     } else {
         source.to_owned()
     }
+}
+
+/// The text of each comment in `text`, line by line, in order and without
+/// the blanks that end its lines: the lexer's tokens hold none, so a
+/// formatting that lost one would lex the same.
+fn comments(text: &str) -> Vec<&str> {
+    let mut state = LineState::default();
+    let mut found = Vec::new();
+    for line in text.lines() {
+        let (spans, exit) = tokenize_line(line, state);
+        state = exit;
+        found.extend(
+            spans
+                .iter()
+                .filter(|span| span.class == SyntaxClass::Comment)
+                .map(|span| line[span.range.clone()].trim_end())
+                .filter(|comment| !comment.is_empty()),
+        );
+    }
+    found
 }
 
 /// The tokens `text` lexes to, by kind and text, as far as it lexes.
@@ -351,6 +372,15 @@ fn row_of<'a>(line: &'a Line<'a>) -> Option<(&'a str, Row<'a>)> {
         return None;
     }
     let (keyword, keywords, name) = declared_name(line)?;
+    // The columns are rebuilt from the words alone: a comment among them
+    // would be lost, so its line keeps its own spacing.
+    if line
+        .spans
+        .iter()
+        .any(|span| span.class == SyntaxClass::Comment && span.range.start < name.range.end)
+    {
+        return None;
+    }
     Some((
         keyword,
         Row {
@@ -494,6 +524,46 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_comment_among_a_declarations_words_is_kept() {
+        let source = "module m;\ninput /* clock */ clk;\ninput /* data */ d;\nparameter real /* gain */ a = 1;\nparameter real bb = 2;\nendmodule\n";
+        assert_eq!(
+            format_source(source),
+            "module m;\n    input /* clock */ clk;\n    input /* data */ d;\n    parameter real /* gain */ a = 1;\n    parameter real bb = 2;\nendmodule\n"
+        );
+    }
+
+    /// The guard behind every format: a text that lexes to the same tokens
+    /// but has lost or changed a comment is not the same text.
+    #[test]
+    fn the_guard_reads_every_comment() {
+        let source = "real a; /* one */ // two\n/* three\n   four */ real b;\n(* desc=\"no comment\" *) real c;\n";
+        assert_eq!(
+            comments(source),
+            ["/* one */ // two", "/* three", "   four */"]
+        );
+        assert_ne!(comments(source), comments(&source.replace("one", "1")));
+        assert_eq!(tokens(source), tokens(&source.replace("/* one */", "")));
+        assert_ne!(comments(source), comments(&source.replace("/* one */", "")));
+    }
+
+    #[test]
+    fn trailing_blanks_go_after_an_apostrophe() {
+        let source = "module m;  \n// don't  \nreal x = 4'b1010;  \nreal y;  \nendmodule\n";
+        assert_eq!(
+            formatted_verilog_a("m.va", source).expect("formatted"),
+            "module m;\n    // don't\n    real x = 4'b1010;\n    real y;\nendmodule\n"
+        );
+    }
+
+    #[test]
+    fn the_blanks_ending_a_line_inside_a_string_are_kept() {
+        let source = "module m;  \nparameter string s = \"a  \n b\";  \nendmodule\n";
+        let formatted = formatted_verilog_a("m.va", source).expect("formatted");
+        assert!(formatted.contains("\"a  \n b\";\n"), "{formatted:?}");
+        assert!(formatted.starts_with("module m;\n"), "{formatted:?}");
+    }
+
     fn sources_under(root: &Path) -> Vec<PathBuf> {
         let mut found = Vec::new();
         let mut pending = vec![root.to_path_buf()];
@@ -525,7 +595,7 @@ mod tests {
 
     /// Every shipped CMC source, through the whole command: it is not
     /// refused, formatting again changes nothing, and the text still lexes
-    /// to the same tokens.
+    /// to the same tokens and holds the same comments.
     #[test]
     fn every_shipped_cmc_source_formats_to_the_same_tokens_and_stays_formatted() {
         let sources = sources_under(&cmc_root());
@@ -536,6 +606,11 @@ mod tests {
             let once = formatted_verilog_a(&name.to_string(), &source)
                 .unwrap_or_else(|refusal| panic!("{name} was refused: {refusal}"));
             assert_eq!(tokens(&source), tokens(&once), "{name} keeps its tokens");
+            assert_eq!(
+                comments(&source),
+                comments(&once),
+                "{name} keeps its comments"
+            );
             assert_eq!(format_source(&once), once, "{name} is stable");
         }
     }

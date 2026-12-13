@@ -1064,41 +1064,30 @@ fn too_many_edits(messages: MessageCatalog) -> String {
     )
 }
 
+/// The lines whose ends lie inside a string: the blanks before their line
+/// breaks are part of it. The source is read by the compiler's own lexer, so
+/// an apostrophe in a comment or a based number opens nothing.
 fn protected_string_lines(source: &str) -> BTreeSet<usize> {
+    let source_id = rspice_veriloga::SourceMap::new().add_source("format", String::new());
+    let mut lexer = rspice_veriloga::Lexer::new(source, source_id);
     let mut protected = BTreeSet::new();
-    let mut quote: Option<char> = None;
-    let mut escaped = false;
-    let mut line = 0_usize;
-    for character in source.chars() {
-        if quote.is_some() {
-            protected.insert(line);
-            if character == '\n' {
-                line += 1;
-                continue;
-            }
-            if escaped {
-                escaped = false;
-                continue;
-            }
-            if character == '\\' {
-                escaped = true;
-                continue;
-            }
-            if Some(character) == quote {
-                quote = None;
-            }
-            continue;
+    let mut line = 0;
+    let mut counted = 0;
+    let mut line_of = |byte: usize| {
+        line += source[counted..byte].matches('\n').count();
+        counted = byte;
+        line
+    };
+    while let Ok(token) = lexer.next_token() {
+        if token.kind == rspice_veriloga::TokenKind::Eof {
+            break;
         }
-        if character == '\n' {
-            line += 1;
-            continue;
-        }
-        if matches!(character, '\'' | '"') {
-            quote = Some(character);
-            protected.insert(line);
+        if token.kind == rspice_veriloga::TokenKind::StringLiteral {
+            let first = line_of(token.span.start as usize);
+            let last = line_of(token.span.end as usize);
+            protected.extend(first..last);
         }
     }
-
     protected
 }
 
