@@ -505,27 +505,34 @@ pub fn nav_row_indented_styled_with_metrics(
             t.color.text_dim
         },
     );
-    let meta_width = meta.map_or(0.0, |meta| {
-        ui.painter()
-            .layout_no_wrap(
-                meta.to_owned(),
-                theme::mono(meta_size, FontWeight::Regular),
-                t.color.text_faint,
-            )
-            .size()
-            .x
-    });
     let label_left =
         rect.left() + child_offset + if schematic_metrics { 47.0 } else { 45.0 } + indent;
-    let label_right = if meta.is_some() {
-        rect.right() - 14.0 - meta_width
-    } else {
-        rect.right() - 8.0
-    };
     let label_font = if mono {
         theme::mono(label_size, FontWeight::Regular)
     } else {
         theme::sans(label_size, FontWeight::Regular)
+    };
+    let meta_font = theme::mono(meta_size, FontWeight::Regular);
+    let width_of = |text: &str, font: &egui::FontId| {
+        let galley = ui
+            .painter()
+            .layout_no_wrap(text.to_owned(), font.clone(), t.color.text);
+        galley.size().x
+    };
+    // The name keeps the width it needs and the meta takes what is left,
+    // never less than two fifths of the row: a meta too long for that ends
+    // in an ellipsis instead of running over the name.
+    let room = (rect.right() - 8.0 - label_left).max(0.0);
+    let meta = meta.map(|meta| {
+        let left = room - 6.0 - width_of(label, &label_font);
+        crate::ui::panels::elide_text(ui, meta, &meta_font, left.max(room * 0.4))
+    });
+    let meta = meta.as_deref();
+    let meta_width = meta.map_or(0.0, |meta| width_of(meta, &meta_font));
+    let label_right = if meta.is_some() {
+        rect.right() - 14.0 - meta_width
+    } else {
+        rect.right() - 8.0
     };
     // A name too long for the row ends in an ellipsis, so a cut name never
     // reads as a whole one; the announcement above keeps it whole.
@@ -547,7 +554,7 @@ pub fn nav_row_indented_styled_with_metrics(
             egui::pos2(rect.right() - 8.0, rect.center().y),
             egui::Align2::RIGHT_CENTER,
             meta,
-            theme::mono(meta_size, FontWeight::Regular),
+            meta_font,
             t.color.text_faint,
         );
     }
