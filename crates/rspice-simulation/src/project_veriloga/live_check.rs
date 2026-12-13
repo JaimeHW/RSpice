@@ -155,8 +155,7 @@ fn answer_check(
 ) -> CheckAnswer {
     let reading = read_source_for_editor(bundle, control);
     CheckAnswer {
-        findings: findings
-            .then(|| check_source_with_control(bundle, selected_module, control)),
+        findings: findings.then(|| check_source_with_control(bundle, selected_module, control)),
         reading,
     }
 }
