@@ -157,6 +157,31 @@ pub fn veriloga_compile_status(
 
 /// How long the module's last compile took, where it compiled the text as it
 /// stands and was timed.
+/// How far the compile of the module `selected` names has come, while it
+/// runs. The browser compiles in a worker that reports no stage, so there
+/// it says none rather than reading as reading throughout.
+fn veriloga_compile_stage(
+    state: &VerilogAWorkbenchState,
+    selected: &SelectedVerilogASource,
+    messages: MessageCatalog,
+) -> Option<String> {
+    use rspice_simulation::project_veriloga::compile_service::CompileStage;
+
+    if cfg!(target_arch = "wasm32") {
+        return None;
+    }
+    let key = VerilogAModuleKey::of(selected);
+    let running = state
+        .compiles
+        .running()
+        .filter(|running| running.key == key)?;
+    Some(messages.text(match running.cancellation.stage() {
+        CompileStage::Reading => MessageId::VerilogACompileStageReading,
+        CompileStage::Checking => MessageId::VerilogACompileStageChecking,
+        CompileStage::Building => MessageId::VerilogACompileStageBuilding,
+    }))
+}
+
 fn veriloga_compile_took(
     state: &VerilogAWorkbenchState,
     selected: &SelectedVerilogASource,
@@ -594,7 +619,15 @@ fn module_section(
     // words; a clean compile whose time is not known still says it compiled.
     // Ports that differ from the schematic are a failure of the compile, so
     // this row is where they are stated.
+    // A compile under way says how far it has come beside its time.
     let compile = veriloga_compile_status(state, selected, messages).map(|(status, problem)| {
+        let status = match veriloga_compile_stage(state, selected, messages) {
+            Some(stage) => messages.format(
+                MessageId::VerilogAStatusStage,
+                &[("status", &status), ("stage", &stage)],
+            ),
+            None => status,
+        };
         match veriloga_compile_took(state, selected) {
             Some(duration) => (
                 messages.format(
