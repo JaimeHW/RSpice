@@ -487,25 +487,33 @@ fn is_rule(body: &str) -> bool {
         && body.len() >= 3
 }
 
-/// The length of the list marker `body` opens with, with its trailing space:
-/// "- ", "* ", "1. " or "(a) ".
+/// The length of the list marker `body` opens with, with the spaces after it:
+/// "- ", "* ", "1. " or "(a) ". A marker padded to line its text up with a
+/// longer sibling's, "(i)  " above "(ii) ", keeps its padding, so the item's
+/// further lines, which the file indents to that text, join it.
 fn list_marker(body: &str) -> Option<usize> {
-    if body.starts_with("- ") || body.starts_with("* ") {
-        return Some(2);
-    }
-    let (open, close) = if body.starts_with('(') {
-        (1, ')')
+    let end = if body.starts_with("- ") || body.starts_with("* ") {
+        1
     } else {
-        (0, '.')
+        let (open, close) = if body.starts_with('(') {
+            (1, ')')
+        } else {
+            (0, '.')
+        };
+        let label = &body[open..];
+        let end = label.find(close)?;
+        let name = &label[..end];
+        let numbered = !name.is_empty()
+            && name.len() <= 4
+            && name.chars().all(|c| c.is_ascii_alphanumeric())
+            && (open == 1 || name.chars().all(|c| c.is_ascii_digit()));
+        if !(numbered && label[end + 1..].starts_with(' ')) {
+            return None;
+        }
+        open + end + 1
     };
-    let label = &body[open..];
-    let end = label.find(close)?;
-    let name = &label[..end];
-    let numbered = !name.is_empty()
-        && name.len() <= 4
-        && name.chars().all(|c| c.is_ascii_alphanumeric())
-        && (open == 1 || name.chars().all(|c| c.is_ascii_digit()));
-    (numbered && label[end + 1..].starts_with(' ')).then_some(open + end + 2)
+    let spaces = &body[end..];
+    Some(end + spaces.len() - spaces.trim_start_matches(' ').len())
 }
 
 fn legal_text(source: &'static str) -> std::borrow::Cow<'static, str> {
@@ -652,7 +660,8 @@ fn section_heading(ui: &mut egui::Ui, text: &str) {
 mod tests {
     /// The notices' hard-wrapped paragraphs read as one block each, and a
     /// list item keeps its marker and its indent with its wrapped lines
-    /// joined behind them.
+    /// joined behind them, a marker padded to line up with its siblings'
+    /// included.
     #[test]
     fn legal_files_reflow_into_paragraphs_and_hanging_items() {
         let blocks = super::legal_blocks(&super::legal_text(super::THIRD_PARTY_NOTICES));
@@ -691,6 +700,19 @@ mod tests {
             definition.text.ends_with("with its documentation."),
             "{:?}",
             definition.text
+        );
+        // "(i)  " is padded to line its text up with "(ii) " below it; its
+        // wrapped lines, indented to that text, still join it.
+        let padded = blocks
+            .iter()
+            .flatten()
+            .find(|block| block.text.starts_with("every analysis that finds"))
+            .expect("the first Advanced Feature");
+        assert_eq!((padded.indent, padded.marker.as_str()), (4, "(i)  "));
+        assert!(
+            padded.text.ends_with("the circuit has settled; and"),
+            "{:?}",
+            padded.text
         );
         assert!(
             blocks
