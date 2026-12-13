@@ -54,6 +54,9 @@ pub struct SourceDocumentInteraction {
     /// Undo or Redo the editor's own history had no step for: the page steps
     /// the history of the edits it made across the bundle.
     pub unanswered_history: Option<StandardCommand>,
+    /// Find in all files was pressed: the page lists the matches in each
+    /// file of the bundle.
+    pub find_in_files: Option<crate::workbench::text_editor::virtual_text_editor::FindInFiles>,
 }
 
 /// Where the text an editor shows stands with the last check of it.
@@ -88,6 +91,7 @@ pub fn show_code_document_interaction_versioned(
         editable,
         messages,
         &[],
+        false,
     )
 }
 
@@ -116,6 +120,7 @@ pub fn show_veriloga_document_versioned(
         editable,
         messages,
         include_files,
+        editable && language == SourceEditorLanguage::VerilogA,
     )
 }
 
@@ -394,6 +399,9 @@ fn show_code_document_impl(
     editable: bool,
     messages: crate::workbench::MessageCatalog,
     include_files: &[String],
+    // The page searches the bundle's other files: the find bar offers
+    // Find in all files.
+    searches_bundle: bool,
 ) -> SourceDocumentInteraction {
     // The findings shown are the last check's, kept through the edits made
     // since it ran.
@@ -456,6 +464,7 @@ fn show_code_document_impl(
         marks_outdated: held.is_outdated(),
         occurrences: &[],
         owner_history: false,
+        find_in_files: searches_bundle,
     };
     // The reading of each line is kept between frames, so a frame reads
     // only the lines it shows.
@@ -570,6 +579,7 @@ fn show_code_document_impl(
         response: output.response,
         announcement,
         unanswered_history: output.unanswered_history,
+        find_in_files: output.find_in_files,
     }
 }
 

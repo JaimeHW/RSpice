@@ -22,6 +22,7 @@ pub use accessibility::speak_caret_lines;
 use accessibility::{consume_accesskit_text_selection, update_accesskit_text_state};
 use context_menu::{context_menu_id, take_menu_keys};
 pub use context_menu::{context_menu_may_show, context_menu_open};
+pub use find_bar::FindInFiles;
 pub use find_bar::queue_open as queue_find_bar;
 pub use view::EditorView;
 pub use view::queue_view;
@@ -233,6 +234,9 @@ pub struct VirtualEditorStyle<'a> {
     /// The document's owner keeps its one history, which the editor's
     /// changes join: Undo and Redo are reported to it, never taken here.
     pub owner_history: bool,
+    /// The owner searches its other files too: the find bar offers Find in
+    /// all files, which the output hands back.
+    pub find_in_files: bool,
 }
 
 /// The stretch of one line a finding covers.
@@ -337,6 +341,9 @@ pub struct VirtualEditorOutput {
     pub caret_anchor: Option<egui::Pos2>,
     /// What the editor shows of its document, for a session to keep.
     pub view: EditorView,
+    /// Find in all files was pressed in the find bar: the owner lists the
+    /// matches in each of its files.
+    pub find_in_files: Option<find_bar::FindInFiles>,
     pub response: Response,
 }
 
@@ -1457,6 +1464,7 @@ pub fn show_virtual_text_editor(
         editor_id,
         &session.model,
     );
+    let find_in_files = session.find.take_files_request();
     ui.ctx()
         .data_mut(|data| data.insert_temp(session_id, session));
     VirtualEditorOutput {
@@ -1471,6 +1479,7 @@ pub fn show_virtual_text_editor(
         paste_refused,
         caret_anchor,
         view,
+        find_in_files,
         response,
     }
 }

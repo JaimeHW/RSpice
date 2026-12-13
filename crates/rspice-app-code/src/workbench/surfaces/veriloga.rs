@@ -635,6 +635,13 @@ fn source_editor(
     // language-wide default: Find, Format and the language tools must act on
     // the cell view in front of the reader.
     let bundle_id = selected.bundle().id();
+    if let Some(search) = interaction.find_in_files.as_ref() {
+        crate::workbench::documents::source_editing::list_matches_in_bundle(
+            cx.wb,
+            selected.bundle(),
+            search,
+        );
+    }
     if let Some(step) = interaction.unanswered_history {
         match cx.state.source_editing.source_edit_history.step(
             &mut cx.model.workspace.content,

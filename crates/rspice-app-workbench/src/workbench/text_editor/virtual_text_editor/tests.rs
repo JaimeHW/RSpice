@@ -33,6 +33,7 @@ pub(super) fn test_style<'a>(
         marks_outdated: false,
         occurrences: &[],
         owner_history: false,
+        find_in_files: false,
     }
 }
 

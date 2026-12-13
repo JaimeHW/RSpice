@@ -166,6 +166,8 @@ pub enum WorkbenchIcon {
     WholeWord,
     /// Find: a regular expression. A dot and a star.
     RegularExpression,
+    /// Find: in the selection. Lines of text inside a frame.
+    FindInSelection,
     /// A calendar page: fill in today's date.
     Calendar,
     /// An analysis of the circuit at rest, an operating point or a DC
@@ -808,6 +810,11 @@ impl WorkbenchIcon {
                 line(&[(13.5, 4.0), (13.5, 14.0)]);
                 painter.circle_stroke(p(16.5, 11.0), 3.0 * scale, stroke);
                 line(&[(3.0, 16.5), (3.0, 19.5), (21.0, 19.5), (21.0, 16.5)]);
+            }
+            Self::FindInSelection => {
+                closed(&[(3.0, 5.0), (21.0, 5.0), (21.0, 19.0), (3.0, 19.0)]);
+                line(&[(7.0, 9.5), (17.0, 9.5)]);
+                line(&[(7.0, 14.5), (13.0, 14.5)]);
             }
             Self::RegularExpression => {
                 line(&[(15.0, 4.0), (15.0, 13.0)]);

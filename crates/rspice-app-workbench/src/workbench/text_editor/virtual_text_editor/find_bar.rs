@@ -1,8 +1,10 @@
 //! The find bar over a source editor. One row holds the search, the match
-//! case, whole word and regular expression toggles, where the selected match
-//! stands among them ("3 of 17"), Previous, Next and Close; where the text
-//! may change, a second row holds the replacement, Replace and Replace all.
-//! Every match is marked in the text and on the scroll bar.
+//! case, whole word, regular expression and find in selection toggles,
+//! where the selected match stands among them ("3 of 17"), Previous, Next,
+//! Find in all files where the owner can search its other files, and Close;
+//! where the text may change, a second row holds the replacement, Replace
+//! and Replace all. Every match is marked in the text and on the scroll
+//! bar, and the stretch a find in selection searches is shaded.
 
 use std::ops::Range;
 
@@ -10,7 +12,8 @@ use egui::{Align, Id, Key, Layout, Sense, Stroke, Ui, UiBuilder, Vec2};
 
 use super::super::text_document_model::{TextDocumentModel, TextSelection};
 use super::{VirtualEditorSession, VirtualEditorStyle};
-use crate::state::{FindError, FindOptions, find_all_in_source_bounded, replace_source_ranges};
+pub use crate::state::FindOptions;
+use crate::state::{FindError, find_all_in_source_bounded, replace_source_ranges};
 use crate::ui::tokens::Tokens;
 use crate::ui::widgets::{Button, compact_height};
 use crate::workbench::design_system::{WorkbenchIcon, icon_button};
@@ -26,6 +29,9 @@ const FIELD_WIDTH: f32 = 260.0;
 /// How much of the accent a match's fill keeps, and the selected match's.
 const MATCH_FILL: f32 = 0.22;
 const SELECTED_MATCH_FILL: f32 = 0.45;
+/// How strongly the stretch a find in selection searches is shaded, as a
+/// share of the selection's own wash.
+const SCOPE_FILL: f32 = 0.45;
 /// The scroll bar's marks: their width in from the editor's right edge,
 /// their height, and the least room between two before the second is
 /// left out.
@@ -48,7 +54,95 @@ pub(super) struct FindBar {
     regular_expression: bool,
     /// The search field takes the keyboard on the next frame.
     focus_query: bool,
+    /// Find in selection: the search is held to this stretch of the text.
+    scope: Option<Scope>,
+    /// Find in all files was pressed: the owner lists the matches in each
+    /// of its files.
+    files_request: Option<FindInFiles>,
     found: Found,
+}
+
+/// A search the owner of the editor runs over every file it holds, asked
+/// for from the find bar.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FindInFiles {
+    pub query: String,
+    pub options: FindOptions,
+}
+
+/// The stretch of text a find in selection searches, as characters of the
+/// text at `revision`, which is kept to follow the edits made since.
+#[derive(Clone, Debug)]
+struct Scope {
+    range: Range<usize>,
+    revision: u64,
+    text: ropey::Rope,
+}
+
+impl Scope {
+    /// The primary selection, or with nothing selected the caret's line.
+    fn of_selection(model: &TextDocumentModel) -> Self {
+        let selected = model
+            .selections()
+            .last()
+            .map_or(0..0, |selection| selection.range());
+        let range = if selected.is_empty() {
+            let line = model.line_column_for_char(selected.start).0;
+            model
+                .line_content_char_range(line)
+                .unwrap_or(selected)
+        } else {
+            selected
+        };
+        Self {
+            range,
+            revision: model.revision(),
+            text: model.rope().clone(),
+        }
+    }
+
+    /// Move the stretch through the edits made since it was taken: text
+    /// put in or taken out before it shifts it, and an edit that reaches
+    /// into it, or puts text in at its end, takes the edit in.
+    fn follow(&mut self, model: &TextDocumentModel) {
+        if model.revision() == self.revision {
+            return;
+        }
+        let (old, new) = (&self.text, model.rope());
+        let (old_length, new_length) = (old.len_chars(), new.len_chars());
+        let prefix = old
+            .chars()
+            .zip(new.chars())
+            .take_while(|(was, is)| was == is)
+            .count();
+        let suffix = old
+            .chars_at(old_length)
+            .reversed()
+            .zip(new.chars_at(new_length).reversed())
+            .take(old_length.min(new_length) - prefix)
+            .take_while(|(was, is)| was == is)
+            .count();
+        let (old_end, new_end) = (old_length - suffix, new_length - suffix);
+        let start = self.range.start;
+        let end = self.range.end;
+        let start = if start <= prefix {
+            start
+        } else if start >= old_end {
+            start - old_end + new_end
+        } else {
+            new_end
+        };
+        let end = if end < prefix {
+            end
+        } else if end >= old_end && end > prefix {
+            end - old_end + new_end
+        } else {
+            new_end
+        };
+        self.range = start..end.max(start);
+        self.revision = model.revision();
+        self.text = new.clone();
+    }
 }
 
 /// What a session keeps of the bar: whether it is open, with its replace
@@ -68,7 +162,7 @@ pub(super) struct FindView {
 /// The matches of one search in one revision of the text.
 #[derive(Clone, Debug, Default)]
 struct Found {
-    key: Option<(u64, String, FindOptions)>,
+    key: Option<(u64, String, FindOptions, Option<Range<usize>>)>,
     /// Each match as a byte range of the text and as a character range.
     bytes: Vec<Range<usize>>,
     chars: Vec<Range<usize>>,
@@ -108,6 +202,11 @@ impl FindBar {
         };
     }
 
+    /// Find in all files, when it was pressed since the owner last asked.
+    pub(super) fn take_files_request(&mut self) -> Option<FindInFiles> {
+        self.files_request.take()
+    }
+
     fn options(&self) -> FindOptions {
         FindOptions {
             match_case: self.match_case,
@@ -126,18 +225,25 @@ impl FindBar {
     /// changed since they were found.
     fn refresh(&mut self, model: &TextDocumentModel) {
         let options = self.options();
+        if let Some(scope) = self.scope.as_mut() {
+            scope.follow(model);
+        }
+        let scope = self.scope.as_ref().map(|scope| scope.range.clone());
         if self
             .found
             .key
             .as_ref()
-            .is_some_and(|(revision, query, found_with)| {
-                *revision == model.revision() && *query == self.query && *found_with == options
+            .is_some_and(|(revision, query, found_with, found_in)| {
+                *revision == model.revision()
+                    && *query == self.query
+                    && *found_with == options
+                    && *found_in == scope
             })
         {
             return;
         }
         self.found = Found {
-            key: Some((model.revision(), self.query.clone(), options)),
+            key: Some((model.revision(), self.query.clone(), options, scope.clone())),
             ..Found::default()
         };
         if self.query.is_empty() {
@@ -162,6 +268,12 @@ impl FindBar {
             let start = char;
             char += text[bytes.clone()].chars().count();
             byte = bytes.end;
+            if scope
+                .as_ref()
+                .is_some_and(|scope| start < scope.start || char > scope.end)
+            {
+                continue;
+            }
             let place = model.line_column_for_char(start);
             if self.found.places.last().map(|(line, _)| *line) != Some(place.0) {
                 self.found.places.push(place);
@@ -271,6 +383,7 @@ pub(super) fn show(
     match step {
         Some(Step::Close) => {
             session.find.open = false;
+            session.find.scope = None;
             ui.memory_mut(|memory| memory.request_focus(editor_id));
             false
         }
@@ -384,6 +497,22 @@ fn bar_rows(
                 *on = !*on;
             }
         }
+        let label = messages.text(MessageId::EditorFindInSelection);
+        if icon_button(
+            ui,
+            WorkbenchIcon::FindInSelection,
+            &label,
+            bar.scope.is_some(),
+            square,
+        )
+        .on_hover_text(&label)
+        .clicked()
+        {
+            bar.scope = match bar.scope {
+                Some(_) => None,
+                None => Some(Scope::of_selection(model)),
+            };
+        }
         // The search as edited this frame, so what the bar says and what a
         // step acts on are its matches.
         bar.refresh(model);
@@ -446,6 +575,20 @@ fn bar_rows(
                 }
             }
         });
+        if style.find_in_files {
+            let label = messages.text(MessageId::EditorFindInAllFiles);
+            if Button::new(&label)
+                .compact()
+                .enabled(!bar.query.is_empty() && !bar.found.invalid)
+                .show(ui)
+                .clicked()
+            {
+                bar.files_request = Some(FindInFiles {
+                    query: bar.query.clone(),
+                    options: bar.options(),
+                });
+            }
+        }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             let label = messages.text(MessageId::EditorFindClose);
             if icon_button(ui, WorkbenchIcon::Close, &label, false, square)
@@ -642,13 +785,34 @@ pub(super) fn paint_matches(
     char_width: f32,
     style: &VirtualEditorStyle<'_>,
 ) {
+    let Some(span) = model.line_content_char_range(line) else {
+        return;
+    };
+    if let Some(scope) = bar.scope.as_ref().filter(|_| bar.open) {
+        let range = &scope.range;
+        let (start, end) = (range.start.max(span.start), range.end.min(span.end));
+        // A line break inside the stretch is shaded half a cell wide, so a
+        // blank line in it reads as searched.
+        let past_end = range.end > span.end && range.start <= span.end;
+        if start < end || (past_end && start <= end) {
+            let x0 = code_origin_x + model.cell_at(line, start - span.start) as f32 * char_width;
+            let x1 = code_origin_x
+                + model.cell_at(line, end.max(start) - span.start) as f32 * char_width
+                + if past_end { char_width * 0.5 } else { 0.0 };
+            painter.rect_filled(
+                egui::Rect::from_min_max(
+                    egui::pos2(x0, row_rect.top()),
+                    egui::pos2(x1, row_rect.bottom()),
+                ),
+                0.0,
+                style.selection_background.gamma_multiply(SCOPE_FILL),
+            );
+        }
+    }
     let matches = bar.matches();
     if matches.is_empty() {
         return;
     }
-    let Some(span) = model.line_content_char_range(line) else {
-        return;
-    };
     let selected = model.selections().last().map(|selection| selection.range());
     let first = matches.partition_point(|found| found.end <= span.start);
     for found in matches[first..]
@@ -721,5 +885,46 @@ pub(super) fn paint_ticks(
             0.0,
             style.accent,
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Find in selection keeps the matches to the selection it was turned
+    /// on with, and that stretch follows the edits made before and in it.
+    #[test]
+    fn find_in_selection_keeps_to_its_stretch_through_edits() {
+        let source = "v1 = V(a);\nv2 = V(b);\nv3 = V(c);\n";
+        let mut model = TextDocumentModel::from_source(source);
+        let second = source.find("v2").expect("the second line");
+        let third = source.find("v3").expect("the third line");
+        model.set_selections(vec![TextSelection {
+            anchor: second,
+            cursor: third,
+        }]);
+        let mut bar = FindBar {
+            open: true,
+            query: "V(".to_owned(),
+            ..FindBar::default()
+        };
+        bar.refresh(&model);
+        assert_eq!(bar.matches().len(), 3, "the whole text, before the scope");
+        bar.scope = Some(Scope::of_selection(&model));
+        bar.refresh(&model);
+        assert_eq!(bar.matches(), &[second + 5..second + 7]);
+
+        // Text put in before the stretch moves it, and a match there stays
+        // outside it.
+        model.replace_range_transaction(0..0, "// V(\n", vec![TextSelection::caret(0)]);
+        bar.refresh(&model);
+        let moved = second + 6;
+        assert_eq!(bar.matches(), &[moved + 5..moved + 7]);
+
+        // Text put in at its start is in it.
+        model.replace_range_transaction(moved..moved, "V(x) ", vec![TextSelection::caret(0)]);
+        bar.refresh(&model);
+        assert_eq!(bar.matches(), &[moved..moved + 2, moved + 10..moved + 12]);
     }
 }

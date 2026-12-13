@@ -810,6 +810,7 @@ fn text_page(
         marks_outdated: false,
         occurrences: &[],
         owner_history: true,
+        find_in_files: false,
     };
     // The text fills the page to the column's foot.
     let page = ui.available_rect_before_wrap();

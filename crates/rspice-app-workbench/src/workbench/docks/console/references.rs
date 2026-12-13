@@ -63,12 +63,20 @@ fn summary(list: &SourceReferences) -> String {
         .map(|row| row.logical_path.as_str())
         .collect::<std::collections::BTreeSet<_>>()
         .len();
-    format!(
-        "{count} reference{} to {} in {files} file{}",
-        if count == 1 { "" } else { "s" },
-        list.name,
-        if files == 1 { "" } else { "s" }
-    )
+    let files = format!("{files} file{}", if files == 1 { "" } else { "s" });
+    if list.text_matches {
+        format!(
+            "{count} match{} for '{}' in {files}",
+            if count == 1 { "" } else { "es" },
+            list.name
+        )
+    } else {
+        format!(
+            "{count} reference{} to {} in {files}",
+            if count == 1 { "" } else { "s" },
+            list.name
+        )
+    }
 }
 
 pub(super) fn references(ui: &mut Ui, app: &mut impl WorkbenchHost) {

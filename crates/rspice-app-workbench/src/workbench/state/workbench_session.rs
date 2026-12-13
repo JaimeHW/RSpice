@@ -508,6 +508,9 @@ pub struct SourceReferences {
     /// cannot read the revision itself.
     pub stale: bool,
     pub rows: Vec<SourceReference>,
+    /// The rows are the matches of a search for the text `name`, made by
+    /// Find in all files, rather than the uses of a name.
+    pub text_matches: bool,
     /// The row the keyboard stands on.
     pub selected: usize,
     /// The table takes the keyboard the next frame it is drawn.
@@ -527,8 +530,23 @@ impl SourceReferences {
             revision,
             stale: false,
             rows,
+            text_matches: false,
             selected: 0,
             take_focus: true,
+        }
+    }
+
+    /// The matches Find in all files found for `query` in the files of
+    /// `bundle` at `revision`.
+    pub fn matches(
+        query: String,
+        bundle: crate::state::ProjectSourceId,
+        revision: u64,
+        rows: Vec<SourceReference>,
+    ) -> Self {
+        Self {
+            text_matches: true,
+            ..Self::new(query, bundle, revision, rows)
         }
     }
 
@@ -540,6 +558,7 @@ impl SourceReferences {
             revision,
             stale: false,
             rows,
+            text_matches: false,
             selected: 0,
             take_focus: true,
         }

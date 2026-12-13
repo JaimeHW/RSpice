@@ -7,6 +7,7 @@
 //! asynchronous file or validation response from being applied to newer text.
 
 mod editor;
+mod find_in_files;
 mod language_services;
 mod page;
 mod source_edit_history;
@@ -35,6 +36,7 @@ pub use editor::{
     queue_problem_step, release_closed_code_editors, reveal_source_location, severity_title,
     show_veriloga_document_versioned, take_problem_step,
 };
+pub use find_in_files::list_matches_in_bundle;
 pub use language_services::{
     LanguageServiceIndex, SourceLanguageToolsState, commit_language_rename, extent_words,
     format_language_document, open_language_tools_in_bundle,

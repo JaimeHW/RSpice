@@ -296,6 +296,7 @@ pub fn show(
             marks_outdated: false,
             occurrences: &net_marks,
             owner_history: false,
+            find_in_files: false,
         };
         // The buffer holds the rope the editor gave it at the editor's
         // revision, so the editor takes it back as it left it: shared, with
