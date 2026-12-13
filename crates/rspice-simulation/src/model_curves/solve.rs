@@ -364,7 +364,7 @@ fn solve_member(
 
 /// `map` over every item: at once, on the pool the caller runs on, where the
 /// host has threads; one after another in the browser.
-fn each<T: Sync, R: Send>(items: &[T], map: impl Fn(&T) -> R + Sync + Send) -> Vec<R> {
+pub(super) fn each<T: Sync, R: Send>(items: &[T], map: impl Fn(&T) -> R + Sync + Send) -> Vec<R> {
     #[cfg(not(target_arch = "wasm32"))]
     {
         use rayon::prelude::*;

@@ -21,6 +21,7 @@ use sha2::{Digest as _, Sha256};
 
 mod datasheet;
 mod deck;
+mod fit;
 mod fixtures;
 #[cfg(not(target_arch = "wasm32"))]
 mod job;
@@ -32,9 +33,14 @@ pub use datasheet::{
     BenchPlots, DatasheetBiases, DatasheetPoints, PlottedQuantity, TEMPERATURE, curve_at,
     fit_error_percent, relative_error, unit_scale, units_of,
 };
+pub use fit::{
+    FitAnswer, FitOutcome, FitParameter, FitRequest, FitStep, FitTask, decode_fit_answer,
+    decode_fit_request, decode_fit_step, encode_fit_answer, encode_fit_request, encode_fit_step,
+    fit, four_figures, model_at, text_at,
+};
 pub use fixtures::{BiasField, BiasKind};
 #[cfg(not(target_arch = "wasm32"))]
-pub use job::CurveJob;
+pub use job::{CurveJob, FitJob};
 
 /// The revision of the request and answer the browser worker exchanges.
 /// Bumped whenever either changes shape.
