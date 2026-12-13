@@ -56,6 +56,7 @@ pub(in crate::workbench) fn source_editing_inspector(
     let diagnostics = std::sync::Arc::clone(&reads.netlist.diagnostics);
     let summary = diagnostics.summary();
     let mut pressed = None;
+    let mut listed = false;
 
     // Errors, then warnings, then notes, each its own section counting what
     // it lists, as the status bar counts them. A kind with nothing in it has
@@ -81,6 +82,7 @@ pub(in crate::workbench) fn source_editing_inspector(
         if count == 0 {
             continue;
         }
+        listed = true;
         code_inspector_section(
             ui,
             &messages.text(title),
@@ -128,11 +130,31 @@ pub(in crate::workbench) fn source_editing_inspector(
             crate::workbench::documents::netlist_document::NetlistTab::AddedLines => {
                 added_lines_facts(ui, reads);
             }
-            front => match front.root_kind() {
-                NetlistRoot::Deck => deck_file_provenance(ui, reads),
-                NetlistRoot::Comparison => comparison_facts(ui, reads),
-                _ => generated_provenance(ui, reads.model, messages),
-            },
+            front => {
+                let top = ui.cursor().min;
+                let headed = match front.root_kind() {
+                    NetlistRoot::Deck => {
+                        deck_file_provenance(ui, reads);
+                        false
+                    }
+                    NetlistRoot::Comparison => {
+                        comparison_facts(ui, reads);
+                        true
+                    }
+                    _ => {
+                        generated_provenance(ui, reads.model, messages);
+                        false
+                    }
+                };
+                // Facts with no header of their own are ruled off the last
+                // finding above them, where a header's band would be.
+                if listed && !headed && ui.cursor().min.y > top.y {
+                    rule_over_row(
+                        ui,
+                        Rect::from_min_size(top, Vec2::new(ui.available_width(), 0.0)),
+                    );
+                }
+            }
         }
     }
     pressed

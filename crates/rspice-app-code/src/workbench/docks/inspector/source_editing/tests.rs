@@ -55,7 +55,7 @@ fn a_finding_offers_its_fix_under_its_row() {
                 events,
                 ..egui::RawInput::default()
             },
-            |ui| pressed = diagnostic_row(ui, &diagnostic, messages),
+            |ui| pressed = diagnostic_row(ui, &diagnostic, false, messages),
         );
         (pressed, output)
     };
