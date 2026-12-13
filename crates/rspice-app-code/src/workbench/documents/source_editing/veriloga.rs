@@ -34,7 +34,7 @@ use crate::state::code_diagnostics::SourceDiagnosticCollection;
 #[derive(Debug, Clone)]
 pub struct SelectedVerilogASource {
     pub(super) view: crate::state::CellViewRef,
-    pub(super) bundle: ProjectSourceBundle,
+    pub(super) bundle: Arc<ProjectSourceBundle>,
     pub(super) selected_module: Option<String>,
 }
 
@@ -119,12 +119,8 @@ pub fn selected_veriloga_source_in(model: &Model) -> Result<SelectedVerilogASour
     };
     // A view that names no module yet is still its author's to edit: until
     // its source parses, it has no module to name.
-    let selected_module = match crate::state::workspace::project_veriloga_binding_for_view(
-        &model.workspace,
-        &model.library_manager,
-        reference,
-    ) {
-        Ok(binding) => Some(binding.selected_module().to_owned()),
+    let selected_module = match bound_module_of(model, reference) {
+        Ok(module) => Some(module),
         Err(_) if view_names_no_module(model, reference) => None,
         Err(error) => return Err(error),
     };
@@ -138,11 +134,8 @@ pub fn selected_veriloga_source_in(model: &Model) -> Result<SelectedVerilogASour
                 "{} has no project-owned Verilog-A source bundle.",
                 reference.display_path()
             )
-        })?
-        .clone();
-    bundle
-        .validate()
-        .map_err(|error| format!("The selected Verilog-A source bundle is invalid: {error}"))?;
+        })?;
+    let bundle = shared_bundle(model, bundle)?;
     Ok(SelectedVerilogASource {
         view: reference.clone(),
         bundle,
@@ -163,14 +156,111 @@ pub fn front_veriloga_module(model: &Model) -> Option<super::VerilogAModuleKey> 
         .project_sources
         .bundle_for_owner(&owner)?
         .id();
-    let module = crate::state::workspace::project_veriloga_binding_for_view(
-        &model.workspace,
-        &model.library_manager,
-        reference,
-    )
-    .ok()
-    .map(|binding| binding.selected_module().to_owned());
+    let module = bound_module_of(model, reference).ok();
     Some(super::VerilogAModuleKey { bundle_id, module })
+}
+
+/// What one bundle in the registry is, as far as a copy of it taken earlier
+/// can tell without reading its text: the project, the bundle and its
+/// revision, and where and how long its root's text is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct BundleStanding {
+    project: crate::product::ProjectId,
+    bundle: ProjectSourceId,
+    revision: u64,
+    root: (usize, usize),
+}
+
+impl BundleStanding {
+    fn of(model: &Model, bundle: &ProjectSourceBundle) -> Self {
+        let root = bundle.root().content();
+        Self {
+            project: model.workspace.content.project.id(),
+            bundle: bundle.id(),
+            revision: bundle.revision().get(),
+            root: (root.as_ptr() as usize, root.len()),
+        }
+    }
+}
+
+/// The bundle the views in front read, shared while it stands as it did:
+/// the editor, its bars and the rails ask for the source in front every
+/// frame, and a copy and a validation of a large source each time would
+/// cost every frame its length.
+fn shared_bundle(
+    model: &Model,
+    bundle: &ProjectSourceBundle,
+) -> Result<Arc<ProjectSourceBundle>, String> {
+    thread_local! {
+        static SHARED: std::cell::RefCell<Option<(BundleStanding, Arc<ProjectSourceBundle>)>> =
+            const { std::cell::RefCell::new(None) };
+    }
+    let standing = BundleStanding::of(model, bundle);
+    SHARED.with(|shared| {
+        if let Some((_, held)) = shared
+            .borrow()
+            .as_ref()
+            .filter(|(held, _)| *held == standing)
+        {
+            return Ok(Arc::clone(held));
+        }
+        bundle
+            .validate()
+            .map_err(|error| format!("The selected Verilog-A source bundle is invalid: {error}"))?;
+        let copy = Arc::new(bundle.clone());
+        *shared.borrow_mut() = Some((standing, Arc::clone(&copy)));
+        Ok(copy)
+    })
+}
+
+/// The module the Verilog-A view at `reference` binds, as the hierarchy
+/// resolves it, remembered while the view's binding and its source stand
+/// as they did: the resolution digests the whole source, and the views in
+/// front ask for it every frame.
+fn bound_module_of(model: &Model, reference: &crate::state::CellViewRef) -> Result<String, String> {
+    type Key = (
+        crate::state::CellViewRef,
+        Option<BundleStanding>,
+        Vec<Option<String>>,
+    );
+    thread_local! {
+        static BOUND: std::cell::RefCell<Option<(Key, Result<String, String>)>> =
+            const { std::cell::RefCell::new(None) };
+    }
+    let found = model
+        .library_manager
+        .get_library(&reference.library)
+        .and_then(|library| library.get_cell(&reference.cell))
+        .and_then(|cell| Some((cell, cell.get_view(&reference.view)?)));
+    let names = found.map_or_else(Vec::new, |(cell, view)| {
+        let mut names = vec![Some(format!("{:?}", view.view_type))];
+        for metadata in [&view.metadata, &cell.metadata] {
+            for key in ["veriloga.module", "netlist.module"] {
+                names.push(metadata.get(key).cloned());
+            }
+        }
+        names
+    });
+    let standing = model
+        .workspace
+        .content
+        .project_sources
+        .bundle_for_owner(&ProjectSourceOwner::cell_view(reference.clone()))
+        .map(|bundle| BundleStanding::of(model, bundle));
+    let key = (reference.clone(), standing, names);
+    BOUND.with(|bound| {
+        if let Some((_, answer)) = bound.borrow().as_ref().filter(|(held, _)| *held == key) {
+            return answer.clone();
+        }
+        let answer = crate::state::workspace::project_veriloga_binding_for_view(
+            &model.workspace,
+            &model.library_manager,
+            reference,
+        )
+        .map(|binding| binding.selected_module().to_owned());
+        *bound.borrow_mut() = Some((key, answer.clone()));
+        answer
+    })
 }
 
 /// Whether the Verilog-A view at `reference` exists and states no module.
@@ -505,7 +595,7 @@ fn start_veriloga_compile(
 
     let wake = repaint.clone();
     if let Err(error) = rspice_simulation::project_veriloga::compile_service::start_compile(
-        selected.bundle,
+        Arc::unwrap_or_clone(selected.bundle),
         selected.selected_module,
         cells,
         delay_select,
@@ -591,9 +681,8 @@ fn waiting_source(
         .workspace
         .content
         .project_sources
-        .get_bundle(waiting.key.bundle_id)?
-        .clone();
-    bundle.validate().ok()?;
+        .get_bundle(waiting.key.bundle_id)?;
+    let bundle = shared_bundle(model, bundle).ok()?;
     Some(SelectedVerilogASource {
         view: waiting.view.clone(),
         bundle,
