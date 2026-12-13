@@ -6739,11 +6739,14 @@ impl VerilogADevice {
             let program = &self.model.stamp_programs[program_idx];
             for entry in entries {
                 if let (Some(row), Some(col)) = (entry.row, entry.col) {
+                    // The row's kind in the top two bits, so the key is
+                    // one number on a 32-bit build as on a 64-bit one.
+                    const KIND: u32 = usize::BITS - 2;
                     let model_row = match program.jacobian_programs[entry.jacobian_idx].row {
                         StampIndex::Terminal(index) => index,
-                        StampIndex::Internal(index) => (1 << 40) | index,
-                        StampIndex::Branch(index) => (2 << 40) | index,
-                        StampIndex::Ground => 3 << 40,
+                        StampIndex::Internal(index) => (1 << KIND) | index,
+                        StampIndex::Branch(index) => (2 << KIND) | index,
+                        StampIndex::Ground => 3 << KIND,
                     };
                     layout.positions.push((row, col));
                     layout
