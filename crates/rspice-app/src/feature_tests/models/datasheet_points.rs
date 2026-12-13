@@ -333,6 +333,53 @@ fn points_are_typed_into_the_table_and_a_cell_that_is_none_is_never_lost() {
     assert_eq!(points(&replay, "T"), last, "Undo takes back the last cell");
 }
 
+/// Two columns of numbers with no headings, pasted into a tab with no
+/// points yet, are the bench's two quantities in the units the table shows.
+/// A curve of a family waits in the table for its step, the keyboard in
+/// the well it is typed into, and the line says so.
+#[test]
+fn two_bare_columns_pasted_into_an_empty_tab_land_and_a_familys_wait_for_its_step() {
+    let vendor = Vendor::new();
+    let (mut replay, _) = models_page(&vendor);
+    replay.click("Edit a copy in this project", Role::Button);
+    replay.click("Current gain", Role::RadioButton);
+    settled(&mut replay);
+    give(&mut replay, "0.1\t152\n1\t188\n");
+    let said = settled(&mut replay);
+    assert_eq!(
+        points(&replay, "T"),
+        vec![(Some(25.0), vec![(0.1, 152.0), (1.0, 188.0)])],
+        "the rows land: {said}"
+    );
+    assert!(
+        said.contains("The points are over the curves of 2N3904."),
+        "{said}"
+    );
+
+    let (mut replay, _) = models_page(&vendor);
+    replay.click("Edit a copy in this project", Role::Button);
+    replay.click("Output", Role::RadioButton);
+    settled(&mut replay);
+    give(&mut replay, "1\t3.5m\n5\t3.8m\n");
+    let said = settled(&mut replay);
+    assert!(points(&replay, "IB").is_empty(), "no curve stands yet");
+    assert!(
+        said.contains(
+            "The points are in the table but not yet over the curves. Give the IB this \
+             curve was drawn at."
+        ),
+        "the line says what they wait for: {said}"
+    );
+    replay.type_text("20u");
+    replay.key(egui::Key::Enter, egui::Modifiers::NONE);
+    settled(&mut replay);
+    assert_eq!(
+        points(&replay, "IB"),
+        vec![(Some(20.0e-6), vec![(1.0, 3.5e-3), (5.0, 3.8e-3)])],
+        "the IB typed straight after the paste stands the curve"
+    );
+}
+
 /// Rows go between the table and the clipboard as a spreadsheet's do, and a
 /// file whose headings do not say what its columns hold asks.
 #[test]

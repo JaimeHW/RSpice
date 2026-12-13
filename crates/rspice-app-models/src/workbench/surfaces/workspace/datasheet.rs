@@ -940,6 +940,11 @@ impl DatasheetView {
                 false,
             );
         }
+        // Each band as it was, so the line can tell those the paste filled.
+        let before = self
+            .listed(edit)
+            .map(|sheet| sheet.bands)
+            .unwrap_or_default();
         let after = into.map(|place| (place.band, place.row));
         let took = match self.change(edit, |bench| bench.take(given, after)) {
             Some(Ok(took)) => took,
@@ -964,6 +969,40 @@ impl DatasheetView {
             }
         }
         let bands = self.bands_shown(edit);
+        // Rows no curve stands on yet, as those of a family's curve with no
+        // step given, are in the table and drawn nowhere: the line says what
+        // they wait for, and the keyboard goes where it is given.
+        let sheet = self.listed(edit);
+        let held = |at: usize| sheet.as_ref().and_then(|sheet| sheet.bands.get(at));
+        let filled = |band: &Band| {
+            !band.rows.is_empty()
+                && !before.iter().any(|was| {
+                    was.quantity == band.quantity
+                        && was.step == band.step
+                        && was.temperature == band.temperature
+                        && was.rows.len() >= band.rows.len()
+                })
+        };
+        let waiting = bands.iter().enumerate().find(|(at, band)| {
+            band.read.curve.is_none()
+                && band.read.refusal.is_some()
+                && held(*at).is_some_and(filled)
+        });
+        if let Some((at, band)) = waiting {
+            let stepped = sheet
+                .as_ref()
+                .is_some_and(|sheet| sheet.bench.plots.step.is_some());
+            if stepped && held(at).is_some_and(|band| band.step.trim().is_empty()) {
+                self.focus = Some(Well::Step(at));
+            }
+            let why = band.read.refusal.as_deref().unwrap_or_default();
+            return Outcome {
+                said: Some(format!(
+                    "The points are in the table but not yet over the curves. {why}"
+                )),
+                turn_to: into.is_none().then_some(bench.fixture),
+            };
+        }
         let unread = bands.iter().map(|band| band.read.refused.len());
         let over = format!("The points are over the curves of {}.", edit.name);
         Outcome {
