@@ -58,7 +58,7 @@ fn relocated_sources(
     workspace: &crate::state::ProjectWorkspace,
     libraries: &[ModelLibraryVerilogAFiles],
     deck_stem: &str,
-) -> (HashMap<String, String>, Vec<ExportedSource>) {
+) -> (HashMap<String, Relocated>, Vec<ExportedSource>) {
     let project = workspace.content.project.id();
     let registry = &workspace.content.project_sources;
     let mut relocated = HashMap::new();
@@ -83,7 +83,21 @@ fn relocated_sources(
                 relative_path: format!("{folder}/{}", file.logical_path()),
                 content: file.content().to_owned(),
             }));
-            relocated.insert(key, root);
+            // The source compiles in the project under its build profile's
+            // macros; outside it the card has to carry them.
+            let defines =
+                rspice_simulation::project_veriloga::build_profile::resolve_veriloga_build_profile(
+                    bundle,
+                )
+                .map(|resolved| resolved.profile.preprocessor.defines)
+                .unwrap_or_default();
+            relocated.insert(
+                key,
+                Relocated {
+                    path: root,
+                    defines: defines.into_iter().collect(),
+                },
+            );
             continue;
         }
         let Some((index, library)) = libraries
@@ -114,25 +128,49 @@ fn relocated_sources(
             }));
             folder
         });
-        relocated.insert(key, format!("{folder}/{}", library.root));
+        relocated.insert(
+            key,
+            Relocated {
+                path: format!("{folder}/{}", library.root),
+                defines: Vec::new(),
+            },
+        );
     }
     (relocated, sources)
 }
 
+/// Where a source the deck names is written, and the macros it compiles
+/// under.
+struct Relocated {
+    /// Relative to the deck, with `/` separators.
+    path: String,
+    /// The build profile's `define`s, by name, with their values.
+    defines: Vec<(String, String)>,
+}
+
 /// A `.veriloga` card naming a relocated source by its new path, keeping
-/// the module name the card gives it.
-fn relocated_veriloga_line(line: &str, relocated: &HashMap<String, String>) -> String {
-    let Some((key, path)) = parse_veriloga_include_path(line)
-        .and_then(|key| relocated.get(&key).map(|path| (key, path)))
+/// the module name the card gives it, and carrying as `define=` the macros
+/// the project compiles the source under.
+fn relocated_veriloga_line(line: &str, relocated: &HashMap<String, Relocated>) -> String {
+    let Some((key, target)) = parse_veriloga_include_path(line)
+        .and_then(|key| relocated.get(&key).map(|target| (key, target)))
     else {
         return line.to_owned();
     };
     let quoted = quote_netlist_path(&key);
-    if line.contains(&quoted) {
-        line.replacen(&quoted, &quote_netlist_path(path), 1)
+    let mut card = if line.contains(&quoted) {
+        line.replacen(&quoted, &quote_netlist_path(&target.path), 1)
     } else {
-        line.replacen(&key, &quote_netlist_path(path), 1)
+        line.replacen(&key, &quote_netlist_path(&target.path), 1)
+    };
+    for (name, value) in &target.defines {
+        if value.is_empty() {
+            card.push_str(&format!(" define={name}"));
+        } else {
+            card.push_str(&format!(" define={name}={value}"));
+        }
     }
+    card
 }
 
 /// `<deck>_veriloga/<cell>`, the way a library keeps one folder per cell.
@@ -208,4 +246,37 @@ pub(super) fn parse_veriloga_include_path(line: &str) -> Option<String> {
 pub(super) fn quote_netlist_path(path: &str) -> String {
     let escaped = path.replace('"', "\\\"");
     format!("\"{}\"", escaped)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Relocated, relocated_veriloga_line};
+    use std::collections::HashMap;
+
+    /// An exported card names the copied source and carries the macros the
+    /// project compiles it under, so the deck compiles it the same way.
+    #[test]
+    fn an_exported_card_carries_the_build_profiles_defines() {
+        let relocated = HashMap::from([(
+            "__rspice_project__/p/b/amp.va".to_owned(),
+            Relocated {
+                path: "amp_veriloga/amp/amp.va".to_owned(),
+                defines: vec![
+                    ("FAST".to_owned(), String::new()),
+                    ("GAIN".to_owned(), "10".to_owned()),
+                ],
+            },
+        )]);
+        assert_eq!(
+            relocated_veriloga_line(
+                ".VERILOGA \"__rspice_project__/p/b/amp.va\" amp",
+                &relocated
+            ),
+            ".VERILOGA \"amp_veriloga/amp/amp.va\" amp define=FAST define=GAIN=10"
+        );
+        assert_eq!(
+            relocated_veriloga_line(".VERILOGA \"elsewhere.va\" amp", &relocated),
+            ".VERILOGA \"elsewhere.va\" amp"
+        );
+    }
 }
