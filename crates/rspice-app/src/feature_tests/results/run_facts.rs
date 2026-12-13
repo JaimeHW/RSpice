@@ -106,6 +106,13 @@ fn run_details_shown_keeping(run: SimulationRun, deck: Option<&str>) -> Shown {
             .map(|update| update.nodes)
             .unwrap_or_default();
     }
+    // The update lists its nodes in no set order; the rows read top to bottom
+    // as the dialog stands them.
+    nodes.sort_by(|(_, a), (_, b)| {
+        let top = |node: &egui::accesskit::Node| node.bounds().map_or((0.0, 0.0), |r| (r.y0, r.x0));
+        let (a, b) = (top(a), top(b));
+        a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1))
+    });
     Shown {
         rows: nodes
             .iter()
