@@ -15,7 +15,8 @@ use crate::workbench::models::ModelsFeature;
 
 use rspice_app_workbench::workbench::app::parts_table::{PartsList, PartsTable};
 
-use super::catalog::{Catalog, DeviceClass, FolderState, PartQuery, SourceKey};
+use super::catalog::{Catalog, DeviceClass, FolderState, PartQuery, Rating, SourceKey};
+use super::ratings::{self, RatingRanges};
 use super::{ModelsWorkspace, detail};
 
 /// The parts table, and the filter in the bar over it.
@@ -25,6 +26,8 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Arc<Ca
     let t = Tokens::get(ui.ctx());
     ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
     let shown = shown(&mut cx.state.workspace, catalog);
+    let stated = shown.stated.clone();
+    let shown = shown.list;
     hold_first(&mut cx.state.workspace, catalog, &shown);
     // The right of the page holds the part in hand, the file the navigator
     // chose, or, in a project with no model files, the way to add some.
@@ -41,7 +44,7 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Arc<Ca
         )
         || !has_parts_of_its_own(catalog);
     if !detail {
-        bar(ui, cx, catalog, shown.len());
+        bar(ui, cx, catalog, shown.len(), &stated);
         let body = ui.available_rect_before_wrap();
         ui.painter().rect_filled(body, 0.0, t.color.bg_app);
         let mut table_ui = ui.new_child(UiBuilder::new().max_rect(body).id_salt("parts-table"));
@@ -59,7 +62,7 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Arc<Ca
     let split = (page.right() - LayoutSpec::part_in_hand_width(page.width())).round();
     let across = split - page.left() < LayoutSpec::PARTS_NARROW;
     if across {
-        bar(ui, cx, catalog, shown.len());
+        bar(ui, cx, catalog, shown.len(), &stated);
         page = ui.available_rect_before_wrap();
     }
     let column = Rect::from_min_max(page.min, pos2(split, page.bottom()));
@@ -68,7 +71,7 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Arc<Ca
     if !across {
         let mut bar_ui = ui.new_child(UiBuilder::new().max_rect(column).id_salt("parts-bar"));
         bar_ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
-        bar(&mut bar_ui, cx, catalog, shown.len());
+        bar(&mut bar_ui, cx, catalog, shown.len(), &stated);
         left.min.y = bar_ui.min_rect().bottom();
     }
     // The parts stand on the body's ground, a step below the sources beside
@@ -113,24 +116,32 @@ fn has_parts_of_its_own(catalog: &Catalog) -> bool {
     catalog.has_files() || !catalog.folder_sources().is_empty()
 }
 
-/// The parts last listed, and the scope, type and filter that left them.
+/// The parts last listed, the scope, type, filter and ranges that left
+/// them, and the ratings the scope's parts of the type state.
 #[derive(Debug, Clone)]
 pub(super) struct Shown {
     scope: SourceKey,
     class: Option<DeviceClass>,
     filter: String,
+    ranges: RatingRanges,
     list: Arc<PartsList>,
+    stated: Arc<Vec<Rating>>,
 }
 
-/// The parts the scope, the type and the filter leave, worked out again only when one of them or the catalog changes.
-fn shown(workspace: &mut ModelsWorkspace, catalog: &Arc<Catalog>) -> Arc<PartsList> {
-    if let Some(shown) = &workspace.shown
-        && shown.list.is_of(catalog)
-        && shown.scope == workspace.scope
-        && shown.class == workspace.class
+/// The parts the scope, the type, the filter and the rating ranges leave,
+/// worked out again only when one of them or the catalog changes.
+fn shown(workspace: &mut ModelsWorkspace, catalog: &Arc<Catalog>) -> Shown {
+    let held = workspace.shown.take().filter(|shown| {
+        shown.list.is_of(catalog)
+            && shown.scope == workspace.scope
+            && shown.class == workspace.class
+    });
+    if let Some(shown) = &held
         && shown.filter == workspace.filter
+        && shown.ranges == workspace.ratings
     {
-        return Arc::clone(&shown.list);
+        workspace.shown = held.clone();
+        return shown.clone();
     }
     let class = workspace.class;
     let query = PartQuery::new(&workspace.filter);
@@ -139,20 +150,33 @@ fn shown(workspace: &mut ModelsWorkspace, catalog: &Arc<Catalog>) -> Arc<PartsLi
         &workspace.scope,
         &query,
         class,
-        |_| true,
+        workspace.ratings.kept(),
     ));
-    workspace.shown = Some(Shown {
+    let stated = held.map_or_else(
+        || Arc::new(ratings::stated(catalog, &workspace.scope, class)),
+        |held| held.stated,
+    );
+    let shown = Shown {
         scope: workspace.scope.clone(),
         class,
         filter: workspace.filter.clone(),
-        list: Arc::clone(&list),
-    });
-    list
+        ranges: workspace.ratings.clone(),
+        list,
+        stated,
+    };
+    workspace.shown = Some(shown.clone());
+    shown
 }
 
-/// The page's bar: where the parts come from and how many, the filter and
-/// the type.
-fn bar(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog, count: usize) {
+/// The page's bar: where the parts come from and how many, the filter, the
+/// type and the ranges of the ratings it states.
+fn bar(
+    ui: &mut Ui,
+    cx: &mut Cx<'_, ModelsFeature>,
+    catalog: &Catalog,
+    count: usize,
+    stated: &[Rating],
+) {
     let workspace = &mut cx.state.workspace;
     let title = match &workspace.scope {
         SourceKey::All => "All parts".to_owned(),
@@ -169,6 +193,7 @@ fn bar(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog, count: us
     let filter =
         PageBarFilter::new(TABLE_ID, "Filter parts").hint("Filter by name or rating\u{2026}");
     let mut class = workspace.class;
+    let mut ranges = workspace.ratings.clone();
     PageBar::new()
         .height(super::top_bar_height(ui))
         .title(title)
@@ -188,11 +213,16 @@ fn bar(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog, count: us
             {
                 class = DeviceClass::FILTER[picked];
             }
+            ratings::ratings_filter(ui, stated, &mut ranges);
         });
     let workspace = &mut cx.state.workspace;
     workspace.filter = query;
+    workspace.ratings = ranges;
+    // The ranges are of the type's ratings, which another type does not
+    // state.
     if class != workspace.class {
         workspace.class = class;
+        workspace.ratings = RatingRanges::default();
         workspace.table = Default::default();
     }
 }
@@ -271,6 +301,11 @@ fn no_parts(ui: &mut Ui, workspace: &mut ModelsWorkspace, catalog: &Catalog) {
                 "The table beside this says what each of its files holds.".to_owned(),
             ),
         }
+    } else if workspace.ratings.is_set() {
+        (
+            "No part has ratings in that range".to_owned(),
+            "Widen the range under Ratings, or clear it.".to_owned(),
+        )
     } else if !typed.is_empty() {
         (
             format!("No part matches \u{201c}{typed}\u{201d}"),
@@ -295,7 +330,8 @@ fn no_parts(ui: &mut Ui, workspace: &mut ModelsWorkspace, catalog: &Catalog) {
     };
     let mut clear = false;
     empty_state_with_actions(ui, WorkbenchIcon::Search, &title, &words, |ui| {
-        if folder.is_none() && (!typed.is_empty() || workspace.class.is_some()) {
+        let narrowed = !typed.is_empty() || workspace.class.is_some() || workspace.ratings.is_set();
+        if folder.is_none() && narrowed {
             clear = crate::ui::widgets::Button::new("Clear the filter")
                 .show(ui)
                 .clicked();
@@ -304,5 +340,6 @@ fn no_parts(ui: &mut Ui, workspace: &mut ModelsWorkspace, catalog: &Catalog) {
     if clear {
         workspace.filter.clear();
         workspace.class = None;
+        workspace.ratings = RatingRanges::default();
     }
 }

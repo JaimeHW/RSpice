@@ -93,7 +93,11 @@ pub fn filter_field_clear(ui: &mut Ui, field: &Response, query: &mut String) {
     if query.is_empty() {
         return;
     }
-    let cleared = clear_mark(ui, field);
+    let centre = egui::pos2(
+        field.rect.right() - f32::from(FILTER_CLEAR_INSET) * 0.5 - 2.0,
+        field.rect.center().y,
+    );
+    let cleared = clear_mark(ui, field.id.with("clear"), centre, "Clear the filter");
     // `lost_focus` as well as `has_focus`: egui takes the focus off a text
     // field the moment it reads the Escape, so by the time the field is
     // painted the press has already cost it the focus it is being asked about.
@@ -107,26 +111,18 @@ pub fn filter_field_clear(ui: &mut Ui, field: &Response, query: &mut String) {
     }
 }
 
+/// The mark that empties a field or a filter, centred on `centre`, which
+/// assistive technology calls `name`. Returns whether it was pressed.
+///
 /// The mark is [`WorkbenchIcon::Close`], the same crossing strokes every other
 /// dismissal in the workbench paints, rather than a `\u{2715}` set in text, so it
 /// matches them stroke for stroke whichever face holds the character.
-fn clear_mark(ui: &mut Ui, field: &Response) -> bool {
+pub(super) fn clear_mark(ui: &Ui, id: Id, centre: egui::Pos2, name: &str) -> bool {
     let t = Tokens::get(ui.ctx());
-    let rect = egui::Rect::from_center_size(
-        egui::pos2(
-            field.rect.right() - f32::from(FILTER_CLEAR_INSET) * 0.5 - 2.0,
-            field.rect.center().y,
-        ),
-        egui::Vec2::splat(FILTER_CLEAR_TARGET),
-    );
-    let response = ui.interact(rect, field.id.with("clear"), Sense::click());
-    response.widget_info(|| {
-        egui::WidgetInfo::labeled(
-            egui::WidgetType::Button,
-            ui.is_enabled(),
-            "Clear the filter",
-        )
-    });
+    let rect = Rect::from_center_size(centre, Vec2::splat(FILTER_CLEAR_TARGET));
+    let response = ui.interact(rect, id, Sense::click());
+    response
+        .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), name));
     WorkbenchIcon::Close.paint(
         ui.painter(),
         egui::Rect::from_center_size(rect.center(), egui::Vec2::splat(FILTER_CLEAR_MARK)),

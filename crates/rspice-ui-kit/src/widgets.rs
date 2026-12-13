@@ -145,6 +145,7 @@ pub use searchable_select::{SelectGroup, searchable_select};
 pub use segmented::{
     SegmentedWidth, segmented, segmented_fitted_width, segmented_natural_width, segmented_where,
 };
+pub use select::{ConditionPanel, condition_panel};
 pub use select::{
     EditableSelectOutput, SelectSwitch, compact_select_mono_width,
     compact_select_mono_with_details, compact_select_mono_with_response,

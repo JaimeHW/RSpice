@@ -23,6 +23,7 @@ mod in_hand;
 mod menu;
 mod navigator;
 mod parts;
+mod ratings;
 mod save;
 mod update;
 mod users;
@@ -68,6 +69,8 @@ pub struct ModelsWorkspace {
     pub class: Option<DeviceClass>,
     /// What is typed in the bar's filter.
     pub filter: String,
+    /// The ranges the parts' ratings are kept in.
+    pub ratings: ratings::RatingRanges,
     pub table: TableState,
     pub tab: DetailTab,
     pub parameters: TableState,
@@ -202,6 +205,7 @@ pub(crate) fn reveal_undefined(workspace: &mut ModelsWorkspace, model: &Model, n
     workspace.scope = SourceKey::UsedInDesign;
     workspace.filter.clear();
     workspace.class = None;
+    workspace.ratings = Default::default();
     workspace.selected = catalog
         .undefined
         .iter()

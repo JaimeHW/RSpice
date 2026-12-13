@@ -15,5 +15,6 @@ mod moved_project;
 mod parts_lists;
 #[cfg(not(target_arch = "wasm32"))]
 mod placing;
+mod ratings;
 mod search;
 mod studio;

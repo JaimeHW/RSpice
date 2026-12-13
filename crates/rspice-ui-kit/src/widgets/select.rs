@@ -723,16 +723,98 @@ pub fn select_panel<R>(
     theme::paint_focus_ring_outset(ui, &response, rect);
 
     let popup_id = ui.make_persistent_id(("rspice.select_panel", id_salt));
-    if response.clicked() {
+    let shown = panel_under(ui, &response, popup_id, selected, span, add);
+    (response, shown)
+}
+
+/// What a [`condition_panel`] answered this frame.
+pub struct ConditionPanel<R> {
+    /// The mark that clears the condition was pressed.
+    pub cleared: bool,
+    /// What the panel's contents returned, while it is open.
+    pub shown: Option<R>,
+}
+
+/// A filter whose condition is set in a panel of its own: a well as wide as
+/// its words, which says `name` while no condition is set, and the
+/// condition in its place once one is, with the mark that clears it where
+/// the chevron stood. A press on the well opens the panel, `width` wide,
+/// which holds whatever `add` draws; `add` is told when the panel has just
+/// opened, to give its first field the keyboard.
+pub fn condition_panel<R>(
+    ui: &mut Ui,
+    id_salt: &str,
+    name: &str,
+    condition: Option<&str>,
+    width: f32,
+    add: impl FnOnce(&mut Ui, bool) -> R,
+) -> ConditionPanel<R> {
+    let t = Tokens::get(ui.ctx());
+    let font = theme::field_sans();
+    let words = condition.unwrap_or(name);
+    let size = vec2(value_width(ui, words, &font), super::control_height(ui));
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    response.widget_info(|| WidgetInfo::labeled(WidgetType::ComboBox, ui.is_enabled(), name));
+    let hover =
+        ui.ctx()
+            .animate_bool_with_time(response.id, response.hovered(), ui.style().animation_time);
+    let painter = ui.painter();
+    // One that is set stands out from the wells beside it as one under the
+    // pointer does.
+    paint_well(
+        painter,
+        &t,
+        rect,
+        if condition.is_some() { 1.0 } else { hover },
+    );
+    painter.text(
+        egui::pos2(rect.left() + VALUE_INSET, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        words,
+        font,
+        t.color.text,
+    );
+    let mark = egui::pos2(rect.right() - 12.0, rect.center().y);
+    let cleared = if condition.is_some() {
+        let id = response.id.with("clear");
+        super::filter_clear::clear_mark(ui, id, mark, &format!("Clear {name}"))
+    } else {
+        paint_select_chevron(painter, mark, t.color.text_dim);
+        false
+    };
+    theme::paint_focus_ring_outset(ui, &response, rect);
+    let popup_id = ui.make_persistent_id(("rspice.condition_panel", id_salt));
+    let opened = response.clicked() && !egui::Popup::is_id_open(ui.ctx(), popup_id);
+    let span = |_: &Ui| egui::Rangef::new(rect.left(), rect.left() + width);
+    let value = condition.unwrap_or_default();
+    let shown = panel_under(ui, &response, popup_id, value, span, |ui, _| {
+        add(ui, opened)
+    });
+    ConditionPanel { cleared, shown }
+}
+
+/// The panel `popup_id` names, which a press on `well` opens and closes,
+/// while it is open: across what `span` answers, and above the well when
+/// there is more room there. `value` is what the well says.
+fn panel_under<R>(
+    ui: &Ui,
+    well: &egui::Response,
+    popup_id: Id,
+    value: &str,
+    span: impl FnOnce(&Ui) -> egui::Rangef,
+    add: impl FnOnce(&mut Ui, f32) -> R,
+) -> Option<R> {
+    let rect = well.rect;
+    if well.clicked() {
         egui::Popup::toggle_id(ui.ctx(), popup_id);
     }
     let open = egui::Popup::is_id_open(ui.ctx(), popup_id);
-    ui.ctx().accesskit_node_builder(response.id, |node| {
-        node.set_value(selected);
+    ui.ctx().accesskit_node_builder(well.id, |node| {
+        node.set_value(value);
         node.set_expanded(open);
     });
     if !open {
-        return (response, None);
+        return None;
     }
     let span = span(ui);
     let screen = ui.ctx().content_rect();
@@ -758,7 +840,7 @@ pub fn select_panel<R>(
             ui.spacing_mut().item_spacing.y = 0.0;
             add(ui, room)
         });
-    (response, shown.map(|shown| shown.inner))
+    shown.map(|shown| shown.inner)
 }
 
 // The caller independently supplies the control identity, content, style,
