@@ -1,6 +1,8 @@
 use super::*;
 use crate::constants::PhysicalConstants;
 
+mod periodic;
+
 //=============================================================================
 // Stamp Indices for O(1) Matrix Access
 //=============================================================================
