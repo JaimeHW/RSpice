@@ -283,18 +283,17 @@ fn kits_folder() -> PathBuf {
         .join("process-kits")
 }
 
-/// `release`'s kit root, when the conformance test has fetched it.
-#[allow(clippy::print_stdout)] // a run that skipped a kit has to say so
-fn fetched(kit: &str, release: &str, root: &str) -> Option<PathBuf> {
+/// `release`'s kit root, when the conformance test has fetched it, or why
+/// a test of the kit is skipped.
+fn fetched(release: &str, root: &str) -> Result<PathBuf, String> {
     let folder = kits_folder().join(release);
     if folder.join(".fetched").is_file() {
-        Some(folder.join(root))
+        Ok(folder.join(root))
     } else {
-        println!(
-            "{kit} skipped: not fetched to {}; the process-kit conformance test fetches it",
+        Err(format!(
+            "not fetched to {}; the process-kit conformance test fetches it",
             folder.display()
-        );
-        None
+        ))
     }
 }
 
@@ -400,9 +399,14 @@ fn vout(engineer: &Engineer) -> f64 {
 /// transistors: written as the kit's `X` lines, whose `w`, `l` and `nf` the
 /// subcircuits declare in their bodies, they give ngspice's output at `tt`.
 #[test]
+#[allow(clippy::print_stdout)] // a run that skips the kit says so
 fn built_in_transistors_naming_sky130s_subcircuits_run_as_ngspice_does() {
-    let Some(root) = fetched("SKY130", SKY130_RELEASE, "sky130A") else {
-        return;
+    let root = match fetched(SKY130_RELEASE, "sky130A") {
+        Ok(root) => root,
+        Err(why) => {
+            println!("SKY130 skipped: {why}");
+            return;
+        }
     };
     let mut e = Engineer::new_project("sky130-built-in-transistors");
     e.add_model_files(&[root.join("libs.tech/ngspice/sky130.lib.spice")])
@@ -438,10 +442,15 @@ fn built_in_transistors_naming_sky130s_subcircuits_run_as_ngspice_does() {
 /// fingers the part sets as `nf` go to the subcircuit as its `ng`, and the
 /// inverter gives ngspice's output at `mos_tt`.
 #[test]
+#[allow(clippy::print_stdout)] // a run that skips the kit says so
 fn built_in_transistors_naming_ihps_subcircuits_run_as_ngspice_does() {
     let release = format!("ihp-{}", &IHP_COMMIT[..12]);
-    let Some(root) = fetched("IHP SG13G2", &release, "ihp-sg13g2") else {
-        return;
+    let root = match fetched(&release, "ihp-sg13g2") {
+        Ok(root) => root,
+        Err(why) => {
+            println!("IHP SG13G2 skipped: {why}");
+            return;
+        }
     };
     let mut e = Engineer::new_project("ihp-built-in-transistors");
     e.add_model_files(&[root.join("libs.tech/ngspice/models/cornerMOSlv.lib")])

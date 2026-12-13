@@ -153,8 +153,12 @@ fn gf180mcu_runs_over_its_corners_and_monte_carlo_as_ngspice_does() {
 
 #[test]
 fn sky130_runs_over_its_corners_and_monte_carlo_as_ngspice_does() {
-    let Some(root) = fetched_sky130() else {
-        return;
+    let root = match fetched_sky130() {
+        Ok(root) => root,
+        Err(why) => {
+            println!("SKY130 skipped: {why}");
+            return;
+        }
     };
     let kit = Kit {
         name: KitName::Sky130,
@@ -166,10 +170,17 @@ fn sky130_runs_over_its_corners_and_monte_carlo_as_ngspice_does() {
 #[test]
 fn ihp_sg13g2_runs_its_own_verilog_a_over_its_corners_and_monte_carlo_as_ngspice_does() {
     if !compiles_verilog_a() {
+        println!(
+            "IHP SG13G2 skipped: this build has no Verilog-A compiler (feature verilog-digital)"
+        );
         return;
     }
-    let Some(root) = fetched_ihp() else {
-        return;
+    let root = match fetched_ihp() {
+        Ok(root) => root,
+        Err(why) => {
+            println!("IHP SG13G2 skipped: {why}");
+            return;
+        }
     };
     let kit = Kit {
         name: KitName::Ihp,
@@ -184,10 +195,17 @@ fn ihp_sg13g2_runs_its_own_verilog_a_over_its_corners_and_monte_carlo_as_ngspice
 #[test]
 fn ihp_sg13g2_resistors_run_its_own_r3_cmc_as_ngspice_does() {
     if !compiles_verilog_a() {
+        println!(
+            "IHP SG13G2 skipped: this build has no Verilog-A compiler (feature verilog-digital)"
+        );
         return;
     }
-    let Some(root) = fetched_ihp() else {
-        return;
+    let root = match fetched_ihp() {
+        Ok(root) => root,
+        Err(why) => {
+            println!("IHP SG13G2 skipped: {why}");
+            return;
+        }
     };
     let reference = Table::read(&references().join("ihp-sg13g2-resistors.tsv"));
     let mut failures = Vec::new();
@@ -246,13 +264,7 @@ fn ihp_sg13g2_resistors_run_its_own_r3_cmc_as_ngspice_does() {
 /// Whether this build compiles a deck's own Verilog-A, which IHP's devices
 /// need: the `verilog-digital` feature links the compiler.
 fn compiles_verilog_a() -> bool {
-    let compiles = cfg!(feature = "verilog-digital");
-    if !compiles {
-        println!(
-            "IHP SG13G2 skipped: this build has no Verilog-A compiler (feature verilog-digital)"
-        );
-    }
-    compiles
+    cfg!(feature = "verilog-digital")
 }
 
 fn ihp_resistors(root: &Path, section: &str, simulator: Simulator) -> String {
@@ -600,11 +612,12 @@ fn ngspice_sweep(
 }
 
 /// The SKY130 kit's root, fetched once from the volare release.
-fn fetched_sky130() -> Option<PathBuf> {
+fn fetched_sky130() -> Result<PathBuf, String> {
     let folder = kits_folder().join(SKY130_RELEASE);
     let root = folder.join("sky130A");
     if !folder.join(".fetched").is_file() {
-        std::fs::create_dir_all(&folder).ok()?;
+        std::fs::create_dir_all(&folder)
+            .map_err(|error| format!("{} could not be made: {error}", folder.display()))?;
         for asset in ["common.tar.zst", "sky130_fd_pr.tar.zst"] {
             let archive = folder.join(asset);
             let url = format!(
@@ -623,22 +636,24 @@ fn fetched_sky130() -> Option<PathBuf> {
                     // The release builds sky130B too; the cards here are sky130A's.
                     .arg("sky130A"))
             }) {
-                return skipped("SKY130", &why);
+                return Err(format!("the kit could not be fetched ({why})"));
             }
             let _ = std::fs::remove_file(&archive);
         }
-        std::fs::write(folder.join(".fetched"), SKY130_RELEASE).ok()?;
+        std::fs::write(folder.join(".fetched"), SKY130_RELEASE)
+            .map_err(|error| format!("{} could not be written: {error}", folder.display()))?;
     }
-    Some(root)
+    Ok(root)
 }
 
 /// The IHP SG13G2 kit's root, its ngspice models and Verilog-A sources
 /// fetched once from IHP-Open-PDK at the pinned commit.
-fn fetched_ihp() -> Option<PathBuf> {
+fn fetched_ihp() -> Result<PathBuf, String> {
     let folder = kits_folder().join(format!("ihp-{}", &IHP_COMMIT[..12]));
     let root = folder.join("ihp-sg13g2");
     if !folder.join(".fetched").is_file() {
-        std::fs::create_dir_all(&folder).ok()?;
+        std::fs::create_dir_all(&folder)
+            .map_err(|error| format!("{} could not be made: {error}", folder.display()))?;
         let git = |args: &[&str]| run(Command::new("git").arg("-C").arg(&folder).args(args));
         let fetched = git(&["init", "-q"])
             .and_then(|()| {
@@ -680,16 +695,12 @@ fn fetched_ihp() -> Option<PathBuf> {
                 ])
             });
         if let Err(why) = fetched {
-            return skipped("IHP SG13G2", &why);
+            return Err(format!("the kit could not be fetched ({why})"));
         }
-        std::fs::write(folder.join(".fetched"), IHP_COMMIT).ok()?;
+        std::fs::write(folder.join(".fetched"), IHP_COMMIT)
+            .map_err(|error| format!("{} could not be written: {error}", folder.display()))?;
     }
-    Some(root)
-}
-
-fn skipped(kit: &str, why: &str) -> Option<PathBuf> {
-    println!("{kit} skipped: the kit could not be fetched ({why})");
-    None
+    Ok(root)
 }
 
 fn run(command: &mut Command) -> Result<(), String> {
