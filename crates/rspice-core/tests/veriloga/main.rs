@@ -55,6 +55,8 @@ mod hdl_external_paths;
 #[cfg(feature = "veriloga")]
 mod hdl_unseen_activity;
 #[cfg(feature = "veriloga")]
+mod language_forms;
+#[cfg(feature = "veriloga")]
 mod measure_event_operands;
 #[cfg(feature = "veriloga")]
 mod mixed_bit_aliases;

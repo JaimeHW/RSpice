@@ -1,0 +1,404 @@
+//! Verilog-A as the books and older libraries write it, against closed forms:
+//! analog operators inside a genvar loop, contributions inside a loop bounded
+//! by a parameter, brace lists as filter vectors, filter coefficients worked
+//! out of parameters in a variable, integer constants times real operators,
+//! a transport delay that lands a time point on each delayed corner, an
+//! integrator reset by an assert, and a module's own AC stimulus.
+
+use num_complex::Complex64;
+use rspice_core::{Engine, Netlist};
+use std::f64::consts::PI;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
+/// A module source on disk for one test, removed when the test ends.
+struct Model(PathBuf);
+
+impl Model {
+    fn new(source: &str) -> Self {
+        let path = std::env::temp_dir().join(format!(
+            "rspice_language_forms_{}_{}.va",
+            std::process::id(),
+            SEQUENCE.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::write(&path, source).expect("write the module");
+        Self(path)
+    }
+
+    fn deck_path(&self) -> String {
+        self.0.display().to_string().replace('\\', "/")
+    }
+}
+
+impl Drop for Model {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+fn netlist(model: &Model, body: &str) -> Netlist {
+    let deck = format!(
+        "* language forms\n.va \"{}\"\n{body}.end\n",
+        model.deck_path()
+    );
+    Netlist::parse(&deck).unwrap_or_else(|error| panic!("deck parses: {error}\n{deck}"))
+}
+
+/// The phasor of `node` at each frequency.
+fn ac(netlist: &Netlist, frequencies: &[f64], node: &str) -> Vec<Complex64> {
+    let results = Engine::default()
+        .run_ac(netlist, frequencies)
+        .unwrap_or_else(|error| panic!("the AC sweep solves: {error}"));
+    results
+        .iter()
+        .map(|result| {
+            let index = result
+                .node_names
+                .iter()
+                .position(|name| name.eq_ignore_ascii_case(node))
+                .unwrap_or_else(|| panic!("node {node} in {:?}", result.node_names));
+            result.voltages[index]
+        })
+        .collect()
+}
+
+fn assert_close(found: f64, expected: f64, tolerance: f64, what: &str) {
+    assert!(
+        (found - expected).abs() <= tolerance * expected.abs().max(1.0),
+        "{what}: found {found}, expected {expected}"
+    );
+}
+
+/// The textbook RC ladder, one section per pass of a genvar loop with `ddt`
+/// in its body, against the same ladder in R and C and against its ABCD
+/// closed form.
+#[test]
+fn an_rc_ladder_in_a_genvar_loop_matches_the_ladder_in_r_and_c() {
+    let model = Model::new(
+        r#"`include "disciplines.vams"
+module genvar_ladder(in, out);
+  inout in, out; electrical in, out;
+  parameter integer n = 4 from [1:64];
+  parameter real r = 1k, c = 1p;
+  electrical [0:n] w;
+  genvar i;
+  analog begin
+    V(in, w[0]) <+ 0;
+    for (i = 0; i < n; i = i + 1) begin
+      I(w[i], w[i+1]) <+ V(w[i], w[i+1]) / r;
+      I(w[i+1]) <+ ddt(c * V(w[i+1]));
+    end
+    V(w[n], out) <+ 0;
+  end
+endmodule
+"#,
+    );
+    let deck = netlist(
+        &model,
+        "V1 in 0 dc 0 ac 1\nX1 in out genvar_ladder n=4 r=1k c=1p\n\
+         R1 in a1 1k\nC1 a1 0 1p\nR2 a1 a2 1k\nC2 a2 0 1p\n\
+         R3 a2 a3 1k\nC3 a3 0 1p\nR4 a3 a4 1k\nC4 a4 0 1p\n",
+    );
+    let frequencies = [1.0e7, 1.0e8];
+    let module = ac(&deck, &frequencies, "out");
+    let built_in = ac(&deck, &frequencies, "a4");
+    for (index, frequency) in frequencies.iter().enumerate() {
+        // Series R then shunt C, four times, open at the far end.
+        let s = Complex64::new(0.0, 2.0 * PI * frequency);
+        let (mut a, mut b, mut c, mut d) = (
+            Complex64::new(1.0, 0.0),
+            Complex64::new(0.0, 0.0),
+            Complex64::new(0.0, 0.0),
+            Complex64::new(1.0, 0.0),
+        );
+        for _ in 0..4 {
+            (b, d) = (a * 1.0e3 + b, c * 1.0e3 + d);
+            let y = s * 1.0e-12;
+            (a, c) = (a + b * y, c + d * y);
+        }
+        let closed = 1.0 / a;
+        for (found, what) in [(module[index], "module"), (built_in[index], "R and C")] {
+            assert_close(
+                found.re,
+                closed.re,
+                1e-9,
+                &format!("{what} real part at {frequency}"),
+            );
+            assert_close(
+                found.im,
+                closed.im,
+                1e-9,
+                &format!("{what} imaginary part at {frequency}"),
+            );
+        }
+    }
+}
+
+/// A Fourier-series square wave whose terms a loop bounded by a parameter
+/// contributes to one branch; the source equals its series at every point.
+#[test]
+fn a_fourier_source_summed_in_a_parameter_bounded_loop_equals_its_series() {
+    let model = Model::new(
+        r#"`include "disciplines.vams"
+`include "constants.vams"
+module fourier_loop(out);
+  inout out; electrical out;
+  parameter integer nharm = 5 from [1:inf);
+  parameter real f0 = 1e6;
+  integer k;
+  analog begin
+    for (k = 1; k <= nharm; k = k + 2)
+      V(out) <+ (4 / `M_PI) / k * sin(`M_TWO_PI * k * f0 * $abstime);
+  end
+endmodule
+"#,
+    );
+    let deck = netlist(&model, "X1 out fourier_loop nharm=5\nR1 out 0 1k\n");
+    let result = Engine::default()
+        .run_tran(&deck, 1.0e-6, 5.0e-9)
+        .expect("the transient solves");
+    let index = result
+        .node_names
+        .iter()
+        .position(|name| name.eq_ignore_ascii_case("out"))
+        .expect("node out");
+    for (time, voltage) in result.time.iter().zip(&result.voltages[index]) {
+        let series: f64 = [1.0, 3.0, 5.0]
+            .iter()
+            .map(|k| 4.0 / PI / k * (2.0 * PI * k * 1.0e6 * time).sin())
+            .sum();
+        assert_close(*voltage, series, 1e-9, &format!("V(out) at {time}"));
+    }
+}
+
+/// Filter coefficients written the way pre-2.3 libraries write them: brace
+/// lists, with the pole worked out of the parameters in a variable first. A
+/// first-order low-pass is down 3 dB at its pole; a second-order one has
+/// gain Q at its natural frequency.
+#[test]
+fn filter_coefficients_from_brace_lists_and_parameter_variables_set_the_poles() {
+    let model = Model::new(
+        r#"`include "disciplines.vams"
+`include "constants.vams"
+module legacy_filters(in, lp1, lp2);
+  inout in, lp1, lp2; electrical in, lp1, lp2;
+  parameter real gain = 1e5, gbw = 1e6;
+  parameter real f0 = 1e6, q = 0.707;
+  real fp, w0;
+  analog begin
+    fp = gbw / gain;
+    w0 = `M_TWO_PI * f0;
+    V(lp1) <+ laplace_nd(V(in), '{1.0}, '{1.0, 1.0 / (`M_TWO_PI * fp)});
+    V(lp2) <+ laplace_nd(V(in), {1}, {1, 1 / (q * w0), 1 / (w0 * w0)});
+  end
+endmodule
+"#,
+    );
+    let deck = netlist(
+        &model,
+        "V1 in 0 dc 1 ac 1\nX1 in lp1 lp2 legacy_filters\nR1 lp1 0 1k\nR2 lp2 0 1k\n",
+    );
+    // fp = gbw / gain = 10 Hz.
+    let first = ac(&deck, &[10.0, 1.0e3], "lp1");
+    assert_close(
+        first[0].norm(),
+        std::f64::consts::FRAC_1_SQRT_2,
+        1e-9,
+        "|H1| at fp",
+    );
+    assert_close(
+        first[0].arg().to_degrees(),
+        -45.0,
+        1e-9,
+        "phase of H1 at fp",
+    );
+    assert_close(
+        first[1].norm(),
+        1.0 / (1.0f64 + 1e4).sqrt(),
+        1e-9,
+        "|H1| at 100 fp",
+    );
+    let second = ac(&deck, &[1.0e6], "lp2");
+    assert_close(second[0].norm(), 0.707, 1e-9, "|H2| at f0");
+    assert_close(
+        second[0].arg().to_degrees(),
+        -90.0,
+        1e-9,
+        "phase of H2 at f0",
+    );
+}
+
+/// `3*transition(...)` multiplies a real: the small-signal gain of
+/// `3*transition(V(in)) + V(in)` is four on every route.
+#[test]
+fn an_integer_times_a_transition_is_real_in_small_signal() {
+    let model = Model::new(
+        r#"`include "disciplines.vams"
+module integer_times_transition(in, out);
+  inout in, out; electrical in, out;
+  analog V(out) <+ 3 * transition(V(in), 0, 1n) + V(in);
+endmodule
+"#,
+    );
+    let deck = netlist(
+        &model,
+        "V1 in 0 dc 0 ac 1\nX1 in out integer_times_transition\nR1 out 0 1k\n",
+    );
+    let gain = ac(&deck, &[1.0e3], "out");
+    assert_close(gain[0].re, 4.0, 1e-12, "small-signal gain");
+    assert_close(gain[0].im, 0.0, 1e-12, "small-signal phase");
+}
+
+/// The value at `time` by straight lines between solved points, as `.meas`
+/// reads it: where V(out) first rises through `level`.
+fn rising_crossing(times: &[f64], values: &[f64], level: f64) -> f64 {
+    times
+        .windows(2)
+        .zip(values.windows(2))
+        .find(|(_, v)| v[0] < level && v[1] >= level)
+        .map(|(t, v)| t[0] + (level - v[0]) * (t[1] - t[0]) / (v[1] - v[0]))
+        .expect("the output rises through the level")
+}
+
+/// `absdelay` puts a time point on each corner of its delayed input: the
+/// ramp of a pulse that starts at 100 ns and rises in 1 ns comes out between
+/// time points at 200 ns and 201 ns, so its 50 % crossing reads 200.5 ns
+/// whatever step the solver takes around it.
+#[test]
+fn an_absdelay_output_crosses_half_way_where_its_delayed_ramp_does() {
+    let model = Model::new(
+        r#"`include "disciplines.vams"
+module transport(in, out);
+  inout in, out; electrical in, out;
+  parameter real td = 100n;
+  analog V(out) <+ absdelay(V(in), td);
+endmodule
+"#,
+    );
+    let deck = netlist(
+        &model,
+        "V1 in 0 pulse(0 1 100n 1n 1n 300n 10u)
+X1 in out transport td=100n
+R1 out 0 1k
+",
+    );
+    let result = Engine::default()
+        .run_tran(&deck, 1.0e-6, 0.7e-9)
+        .expect("the transient solves");
+    let node = |name: &str| {
+        result
+            .node_names
+            .iter()
+            .position(|candidate| candidate.eq_ignore_ascii_case(name))
+            .unwrap_or_else(|| panic!("node {name}"))
+    };
+    let input = rising_crossing(&result.time, &result.voltages[node("in")], 0.5);
+    let output = rising_crossing(&result.time, &result.voltages[node("out")], 0.5);
+    for (found, expected, what) in [(input, 100.5e-9, "input"), (output, 200.5e-9, "output")] {
+        assert!(
+            (found / expected - 1.0).abs() < 1e-6,
+            "{what} crosses 0.5 at {found}, expected {expected}"
+        );
+    }
+    for corner in [200.0e-9, 201.0e-9] {
+        assert!(
+            result
+                .time
+                .iter()
+                .any(|time| (time - corner).abs() <= 1e-9 * corner),
+            "a time point at {corner}"
+        );
+    }
+}
+
+/// The value of `values` at `at`, by straight lines between solved points.
+fn value_at(times: &[f64], values: &[f64], at: f64) -> f64 {
+    let after = times
+        .partition_point(|&time| time < at)
+        .min(times.len() - 1);
+    let before = after.saturating_sub(1);
+    if after == before || times[after] == times[before] {
+        return values[after];
+    }
+    values[before]
+        + (values[after] - values[before]) * (at - times[before]) / (times[after] - times[before])
+}
+
+/// `idt(x, ic, assert)` with an assert that changes during the run: the
+/// integral of a constant 1e6 V/s from 0.25 V, held at 0.25 V while a reset
+/// pulse is high (401 ns to 601 ns, through 0.5 V at 400.5 ns and 601.5 ns)
+/// and restarted from 0.25 V when it falls.
+#[test]
+fn an_idt_reset_by_a_changing_assert_restarts_from_its_initial_condition() {
+    let model = Model::new(
+        r#"`include "disciplines.vams"
+module reset_integrator(in, rst, out);
+  inout in, rst, out; electrical in, rst, out;
+  analog V(out) <+ idt(1e6 * V(in), 0.25, V(rst) > 0.5);
+endmodule
+"#,
+    );
+    let deck = netlist(
+        &model,
+        "V1 in 0 dc 1\nV2 rst 0 pulse(0 1 0.4u 1n 1n 0.2u 10u)\n\
+         X1 in rst out reset_integrator\nR1 out 0 1k\n",
+    );
+    let result = Engine::default()
+        .run_tran(&deck, 1.0e-6, 5.0e-9)
+        .expect("the transient solves");
+    let out = result
+        .node_names
+        .iter()
+        .position(|name| name.eq_ignore_ascii_case("out"))
+        .expect("node out");
+    let at = |time: f64| value_at(&result.time, &result.voltages[out], time);
+    // Before the reset, while it holds, and after it: the release is resolved
+    // to the step taken through the falling edge, well under a nanosecond of
+    // integral here.
+    assert_close(at(0.39e-6), 0.64, 1e-9, "before the reset");
+    assert_close(at(0.5e-6), 0.25, 1e-9, "while the reset holds");
+    assert!(
+        (at(1.0e-6) - (0.25 + 1.0e6 * (1.0e-6 - 601.5e-9))).abs() < 2e-3,
+        "after the reset: {}",
+        at(1.0e-6)
+    );
+}
+
+/// `ac_stim` drives the AC sweep: magnitude one by default, the given
+/// magnitude and phase (in radians) otherwise, into a potential or out of a
+/// node as a current. It is zero in a transient run.
+#[test]
+fn an_ac_stim_drives_the_ac_sweep_and_nothing_else() {
+    let model = Model::new(
+        r#"`include "disciplines.vams"
+module stimulus(o1, o2, o3);
+  inout o1, o2, o3; electrical o1, o2, o3;
+  analog begin
+    V(o1) <+ ac_stim();
+    V(o2) <+ ac_stim("ac", 2.0, 1.5707963267948966);
+    I(o3) <+ ac_stim("ac", 1m);
+  end
+endmodule
+"#,
+    );
+    let deck = netlist(
+        &model,
+        "X1 o1 o2 o3 stimulus\nR1 o1 0 1k\nR2 o2 0 1k\nR3 o3 0 1k\n",
+    );
+    let [o1, o2, o3] = ["o1", "o2", "o3"].map(|node| ac(&deck, &[1.0e3], node)[0]);
+    for (found, expected, what) in [
+        (o1, Complex64::new(1.0, 0.0), "the default stimulus"),
+        (o2, Complex64::new(0.0, 2.0), "magnitude 2 at 90 degrees"),
+        (o3, Complex64::new(-1.0, 0.0), "1 mA out of o3 into 1 kOhm"),
+    ] {
+        assert!((found - expected).norm() < 1e-12, "{what}: {found}");
+    }
+    let result = Engine::default()
+        .run_tran(&deck, 1.0e-6, 1.0e-7)
+        .expect("the transient solves");
+    for voltages in &result.voltages {
+        assert!(voltages.iter().all(|voltage| *voltage == 0.0));
+    }
+}
