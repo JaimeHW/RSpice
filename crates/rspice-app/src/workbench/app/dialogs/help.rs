@@ -678,7 +678,7 @@ mod tests {
         let heading = blocks
             .iter()
             .flatten()
-            .find(|block| block.text == "GRANT OF LICENSE")
+            .find(|block| block.text == "DEFINITIONS")
             .expect("a short heading stands alone");
         assert_eq!(heading.marker, "2. ");
         let definition = blocks
@@ -686,7 +686,12 @@ mod tests {
             .flatten()
             .find(|block| block.text.starts_with("\"Software\" means"))
             .expect("the first definition");
-        assert_eq!((definition.indent, definition.marker.as_str()), (3, "(a) "));
+        assert_eq!((definition.indent, definition.marker.as_str()), (0, "(a) "));
+        assert!(
+            definition.text.ends_with("with its documentation."),
+            "{:?}",
+            definition.text
+        );
         assert!(
             blocks
                 .iter()
