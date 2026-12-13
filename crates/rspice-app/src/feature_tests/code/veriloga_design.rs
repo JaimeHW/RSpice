@@ -539,16 +539,13 @@ fn a_manual_deck_design_over_a_deck_cell_validates_and_runs() {
 fn paints_error_count(shape: &egui::Shape) -> bool {
     match shape {
         egui::Shape::Vec(shapes) => shapes.iter().any(paints_error_count),
-        egui::Shape::Text(painted) => {
-            painted
-                .galley
-                .text()
-                .split_once(' ')
-                .is_some_and(|(count, word)| {
-                    count.parse::<usize>().is_ok_and(|count| count > 0)
-                        && matches!(word, "error" | "errors")
-                })
-        }
+        // "Compile failed: 2 errors", or "2 errors" alone.
+        egui::Shape::Text(painted) => painted.galley.text().split([':', ',']).any(|part| {
+            part.trim().split_once(' ').is_some_and(|(count, word)| {
+                count.parse::<usize>().is_ok_and(|count| count > 0)
+                    && matches!(word, "error" | "errors")
+            })
+        }),
         _ => false,
     }
 }
@@ -646,7 +643,7 @@ fn a_failed_compile_is_on_screen_without_opening_anything() {
             .shapes
             .iter()
             .any(|clipped| paints_error_count(&clipped.shape)),
-        "the inspector's diagnostics state the failure"
+        "the inspector states the failure"
     );
     assert!(
         app.state

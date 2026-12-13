@@ -17,7 +17,7 @@ use rspice_simulation::project_veriloga::compile_service::CompileCancellation;
 const COMPILE: &str = "Compile Verilog-A/AMS (F7)";
 const CANCEL: &str = "Cancel Verilog-A/AMS compile";
 const EDITED: &str = "Edited since the last compile";
-const DISCARDED: &str = "The source changed during the compile, so its result was discarded.";
+const DISCARDED: &str = "opamp_bhv changed while it compiled, so that compile was not kept.";
 
 /// A compile three seconds in, which answers only when the test sends.
 fn running_compile(user: &mut User) -> (mpsc::Sender<VerilogACompileOutcome>, CompileCancellation) {
@@ -201,9 +201,26 @@ fn a_result_for_a_source_that_moved_on_is_discarded_aloud() {
     assert_eq!(strip(&user).as_deref(), Some(EDITED));
 }
 
+/// Whether the last frame painted `text` as one run of text.
+fn painted(user: &User, text: &str) -> bool {
+    fn holds(shape: &egui::Shape, text: &str) -> bool {
+        match shape {
+            egui::Shape::Vec(shapes) => shapes.iter().any(|shape| holds(shape, text)),
+            egui::Shape::Text(painted) => painted.galley.text() == text,
+            _ => false,
+        }
+    }
+    user.shapes
+        .iter()
+        .any(|clipped| holds(&clipped.shape, text))
+}
+
+/// The inspector's Compile row says how long the compile of the text as it
+/// stands took; the editor's strip says only where the module stands.
 #[test]
 fn a_finished_compile_says_how_long_it_took_until_the_source_changes() {
     let mut user = op_amp();
+    user.app.state.workbench.inspector_visible = true;
     compile(&mut user);
     let measured = user
         .app
@@ -216,12 +233,17 @@ fn a_finished_compile_says_how_long_it_took_until_the_source_changes() {
         .expect("the compile was kept");
     measured.duration = Some(Duration::from_millis(1500));
     user.settle();
-    assert_eq!(strip(&user).as_deref(), Some("Compiled · 1.5 s"));
+    assert_eq!(strip(&user).as_deref(), Some("Compiled"));
+    assert!(
+        painted(&user, "Compiled · 1.5 s"),
+        "the inspector's Compile row says how long it took"
+    );
 
     let text = source(&user);
     super::super::veriloga_interface_tests::edit_source(&mut user.app, &format!("{text}// x\n"));
     user.settle();
-    assert_ne!(strip(&user).as_deref(), Some("Compiled · 1.5 s"));
+    assert!(!painted(&user, "Compiled · 1.5 s"));
+    assert_eq!(strip(&user).as_deref(), Some(EDITED));
 }
 
 /// A compile the editor starts that is held in a constant function that

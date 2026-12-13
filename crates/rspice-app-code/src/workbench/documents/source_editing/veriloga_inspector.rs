@@ -97,8 +97,71 @@ pub fn veriloga_compile_status(
     selected: &SelectedVerilogASource,
     messages: MessageCatalog,
 ) -> Option<(String, Option<Problem>)> {
+    let found = |status: MessageId, counts: Option<(String, Option<Problem>)>| match counts {
+        Some((findings, problem)) => (
+            messages.format(
+                MessageId::VerilogAStatusFound,
+                &[("status", &messages.text(status)), ("findings", &findings)],
+            ),
+            problem,
+        ),
+        None => (messages.text(status), None),
+    };
+    Some(match veriloga_standing(state, selected) {
+        VerilogAModuleStanding::Compiling(elapsed) => {
+            let elapsed = super::veriloga::compile_time_text(elapsed);
+            (
+                messages.format(MessageId::VerilogAStatusCompiling, &[("elapsed", &elapsed)]),
+                None,
+            )
+        }
+        VerilogAModuleStanding::Waiting => (messages.text(MessageId::VerilogAStatusWaiting), None),
+        VerilogAModuleStanding::Failed { errors } => {
+            let errors = counted_findings(errors.max(1), 0, 0, messages);
+            found(MessageId::VerilogAStatusFailed, errors)
+        }
+        // Text no compile has read says what the check found in it.
+        standing @ (VerilogAModuleStanding::NotCompiled | VerilogAModuleStanding::Edited) => {
+            let checked = veriloga_current_diagnostics(state, selected).and_then(|findings| {
+                let summary = findings.summary();
+                counted_findings(
+                    summary.errors,
+                    summary.warnings,
+                    summary.information + summary.hints,
+                    messages,
+                )
+            });
+            let status = if matches!(standing, VerilogAModuleStanding::NotCompiled) {
+                MessageId::VerilogAStatusNotCompiled
+            } else {
+                MessageId::VerilogAStatusModified
+            };
+            found(status, checked)
+        }
+        // The module compiled, but it is not the cell its schematic defines.
+        VerilogAModuleStanding::Compiled {
+            ports_differ: true, ..
+        } => (
+            messages.text(MessageId::VerilogAStatusPortsDiffer),
+            Some(Problem::Failure),
+        ),
+        VerilogAModuleStanding::Compiled {
+            warnings, notes, ..
+        } => found(
+            MessageId::VerilogAStatusCompiled,
+            counted_findings(0, warnings, notes, messages),
+        ),
+    })
+}
+
+/// How long the module's last compile took, where it compiled the text as it
+/// stands and was timed.
+fn veriloga_compile_took(
+    state: &VerilogAWorkbenchState,
+    selected: &SelectedVerilogASource,
+) -> Option<String> {
     let key = VerilogAModuleKey::of(selected);
-    let duration = state
+    state
         .compiles
         .record(&key)
         .and_then(|record| record.compile.as_ref())
@@ -106,64 +169,75 @@ pub fn veriloga_compile_status(
             compile.token.closure_digest == state.compiles.digest_of(selected.bundle())
         })
         .and_then(|compile| compile.duration)
-        .map(|duration| super::veriloga::compile_time_text(duration, true));
-    let timed = |status: String| match &duration {
-        Some(duration) => messages.format(
-            MessageId::VerilogAStatusTimed,
-            &[("status", &status), ("duration", duration)],
-        ),
-        None => status,
+        .map(|duration| {
+            rspice_app_state::workbench::app_state::model::compile_duration_text(
+                u64::try_from(duration.as_millis()).unwrap_or(u64::MAX),
+            )
+        })
+}
+
+/// What a compile or the check found, counted as the Problems page counts
+/// it, with the mark its worst finding takes: "2 errors", "1 warning,
+/// 2 notes". `None` when it found nothing.
+fn counted_findings(
+    errors: usize,
+    warnings: usize,
+    notes: usize,
+    messages: MessageCatalog,
+) -> Option<(String, Option<Problem>)> {
+    let counted = |count: usize, one: MessageId, many: MessageId| {
+        (count > 0).then(|| {
+            messages.format(
+                if count == 1 { one } else { many },
+                &[("count", &count.to_string())],
+            )
+        })
     };
-    match veriloga_standing(state, selected) {
-        VerilogAModuleStanding::Compiling(elapsed) => {
-            let elapsed = super::veriloga::compile_time_text(elapsed, false);
-            Some((
-                messages.format(MessageId::VerilogAStatusCompiling, &[("elapsed", &elapsed)]),
-                None,
-            ))
-        }
-        VerilogAModuleStanding::Waiting => Some((
-            messages.format(MessageId::VerilogAStatusCompiling, &[("elapsed", "0 s")]),
-            None,
-        )),
-        VerilogAModuleStanding::Failed { .. } => Some((
-            timed(messages.text(MessageId::VerilogAStatusFailed)),
-            Some(Problem::Failure),
-        )),
-        VerilogAModuleStanding::NotCompiled | VerilogAModuleStanding::Edited => {
-            Some((messages.text(MessageId::VerilogAStatusModified), None))
-        }
-        // The module compiled, but it is not the cell its schematic defines.
-        VerilogAModuleStanding::Compiled {
-            ports_differ: true, ..
-        } => Some((
-            timed(messages.text(MessageId::VerilogAStatusPortsDiffer)),
-            Some(Problem::Failure),
-        )),
-        VerilogAModuleStanding::Compiled {
-            warnings, notes, ..
-        } => match warnings + notes {
-            0 => Some((
-                timed(messages.text(MessageId::VerilogAStatusCompiled)),
-                None,
-            )),
-            advisories => {
-                let count = advisories.to_string();
-                Some((
-                    timed(messages.format(
-                        if advisories == 1 {
-                            MessageId::VerilogAStatusPassAdvisorySingular
-                        } else {
-                            MessageId::VerilogAStatusPassAdvisories
-                        },
-                        &[("count", &count)],
-                    )),
-                    // Information is advice, not a warning.
-                    (warnings > 0).then_some(Problem::Warning),
-                ))
-            }
-        },
-    }
+    let counts = [
+        counted(
+            errors,
+            MessageId::VerilogAErrorSingular,
+            MessageId::VerilogAErrors,
+        ),
+        counted(
+            warnings,
+            MessageId::VerilogAWarningSingular,
+            MessageId::VerilogAWarnings,
+        ),
+        counted(
+            notes,
+            MessageId::VerilogANoteSingular,
+            MessageId::VerilogANotes,
+        ),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>();
+    // A note is advice, not a warning.
+    let problem = if errors > 0 {
+        Some(Problem::Failure)
+    } else if warnings > 0 {
+        Some(Problem::Warning)
+    } else {
+        None
+    };
+    (!counts.is_empty()).then(|| (counts.join(", "), problem))
+}
+
+/// [`counted_findings`] of a compile's findings, for the status bar's word
+/// on it.
+pub(super) fn counted_compile_findings(
+    findings: &SourceDiagnosticCollection,
+    messages: MessageCatalog,
+) -> Option<String> {
+    let summary = findings.summary();
+    counted_findings(
+        summary.errors,
+        summary.warnings,
+        summary.information + summary.hints,
+        messages,
+    )
+    .map(|(counts, _)| counts)
 }
 
 /// What the reader asked the inspector to do.
@@ -503,7 +577,18 @@ fn module_section(
     // words; a clean compile whose time is not known still says it compiled.
     // Ports that differ from the schematic are a failure of the compile, so
     // this row is where they are stated.
-    let compile = veriloga_compile_status(state, selected, messages);
+    let compile = veriloga_compile_status(state, selected, messages).map(|(status, problem)| {
+        match veriloga_compile_took(state, selected) {
+            Some(duration) => (
+                messages.format(
+                    MessageId::VerilogAStatusTimed,
+                    &[("status", &status), ("duration", &duration)],
+                ),
+                problem,
+            ),
+            None => (status, problem),
+        }
+    });
     let line_endings = crate::workbench::documents::deck_files::LineEnding::detect(
         selected
             .bundle()
@@ -561,67 +646,29 @@ fn shown_file<'a>(
         })
 }
 
-/// What the last compile of this source found. A clean compile has nothing to
-/// list, so it has no section. Returns the finding the reader activated.
+/// What was found in the module's text as it stands, all of it, scrolling
+/// with the inspector. Text found clean has nothing to list, so it has no
+/// section; the Compile row above counts what is listed. Returns the finding
+/// the reader activated.
 fn diagnostics_section(
     ui: &mut Ui,
     diagnostics: &SourceDiagnosticCollection,
     messages: MessageCatalog,
 ) -> Option<SourceEditorDiagnostic> {
-    const INSPECTOR_DIAGNOSTIC_PREVIEW: usize = 50;
-
     if diagnostics.is_empty() {
         return None;
     }
-    let summary = diagnostics.summary();
-    let error_count = summary.errors;
-    let advisory_count = summary.total().saturating_sub(error_count);
-    let (status, problem) = if error_count > 0 {
-        let count = error_count.to_string();
-        (
-            messages.format(
-                if error_count == 1 {
-                    MessageId::VerilogAErrorSingular
-                } else {
-                    MessageId::VerilogAErrors
-                },
-                &[("count", &count)],
-            ),
-            Some(Problem::Failure),
-        )
-    } else {
-        let count = advisory_count.to_string();
-        (
-            messages.format(
-                if advisory_count == 1 {
-                    MessageId::VerilogAAdvisorySingular
-                } else {
-                    MessageId::VerilogAAdvisories
-                },
-                &[("count", &count)],
-            ),
-            // Information is advice, not a warning.
-            (summary.warnings > 0).then_some(Problem::Warning),
-        )
-    };
     let mut activated = None;
     code_inspector_section(
         ui,
         &messages.text(MessageId::VerilogADiagnostics),
-        Some(&status),
-        problem,
+        None,
+        None,
         |ui| {
-            for diagnostic in diagnostics.iter().take(INSPECTOR_DIAGNOSTIC_PREVIEW) {
+            for diagnostic in diagnostics.iter() {
                 if diagnostic_row(ui, diagnostic, messages) {
                     activated = Some(diagnostic.clone());
                 }
-            }
-            if diagnostics.len() > INSPECTOR_DIAGNOSTIC_PREVIEW {
-                let remaining = (diagnostics.len() - INSPECTOR_DIAGNOSTIC_PREVIEW).to_string();
-                muted_row(
-                    ui,
-                    &messages.format(MessageId::VerilogADiagnosticsMore, &[("count", &remaining)]),
-                );
             }
         },
     );

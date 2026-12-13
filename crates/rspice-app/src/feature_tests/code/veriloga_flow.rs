@@ -290,7 +290,7 @@ fn a_reviewed_op_amp_compiles_clean_and_each_of_its_errors_is_reached_where_it_w
     compile(&mut user);
     assert_eq!(
         user.prompt(),
-        "Compiled opamp_bhv: 5 ports, 5 parameters, 1 advisory"
+        "Compiled opamp_bhv: 5 ports, 5 parameters, 1 note"
     );
     user.expect("Information at line 30, column 36: Denominator can reach zero");
     let selected =
@@ -312,7 +312,7 @@ fn a_reviewed_op_amp_compiles_clean_and_each_of_its_errors_is_reached_where_it_w
                 .to_owned(),
             problem
         )),
-        Some(("1 advisory".to_owned(), None)),
+        Some(("Compiled: 1 note".to_owned(), None)),
         "advice is not a warning"
     );
 

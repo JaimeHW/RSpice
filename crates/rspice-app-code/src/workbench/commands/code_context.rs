@@ -68,7 +68,7 @@ pub(crate) fn veriloga_compile_refusal(
     } else if !model.workspace.content.active_view_is_hdl_source() {
         "open a Verilog-A cell view in Design"
     } else if front_module_compiling(model, code) {
-        "a Verilog-A compile is already running"
+        "this module is compiling now"
     } else {
         "the Verilog-A cell view has no source to compile"
     }

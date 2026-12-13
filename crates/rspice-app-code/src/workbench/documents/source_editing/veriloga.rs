@@ -527,14 +527,12 @@ pub fn cancel_veriloga_compile(
     }
 }
 
-/// Time as the compile status gives it: whole seconds while the count runs,
-/// tenths once it is the duration of something finished.
-pub(crate) fn compile_time_text(elapsed: Duration, tenths: bool) -> String {
+/// A running compile's time as its status counts it: whole seconds, then
+/// minutes and seconds.
+pub(crate) fn compile_time_text(elapsed: Duration) -> String {
     let seconds = elapsed.as_secs();
     if seconds >= 60 {
         format!("{} min {:02} s", seconds / 60, seconds % 60)
-    } else if tenths {
-        format!("{:.1} s", elapsed.as_secs_f64())
     } else {
         format!("{seconds} s")
     }
@@ -749,7 +747,10 @@ pub fn poll_veriloga_compile(
                 }
                 None => receipt,
             };
-            let summary = receipt.diagnostics.summary();
+            let compiled_findings = super::veriloga_inspector::counted_compile_findings(
+                &receipt.diagnostics,
+                wb.messages(),
+            );
             code.veriloga.compiles.land(
                 landed.key,
                 super::VerilogAModuleCompile {
@@ -762,16 +763,14 @@ pub fn poll_veriloga_compile(
                 LogSeverity::Info,
                 LogSource::Studio,
                 format!(
-                    "Compiled Verilog-A module {} for every qualified runtime target in {}.",
+                    "Compiled {} in {}.",
                     report.abi.module_name,
-                    compile_time_text(duration, true),
+                    rspice_app_state::workbench::app_state::model::compile_duration_text(
+                        u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
+                    ),
                 ),
             );
-            announce_compiled(
-                wb,
-                &report.abi,
-                summary.total().saturating_sub(summary.errors),
-            );
+            announce_compiled(wb, &report.abi, compiled_findings);
         }
         Ok(VerilogACompileOutcome::Failure(diagnostics)) => {
             let diagnostics = diagnostics
@@ -856,10 +855,19 @@ fn land_failure(
             ),
         );
     }
+    let errors = failure.summary().errors.max(1);
     model.record(
         LogSeverity::Error,
         LogSource::Studio,
-        "Verilog-A compilation failed. Review the source diagnostics.",
+        format!(
+            "Compile of {} failed: {errors} {}, listed on the Console's Compile channel.",
+            landed
+                .key
+                .module
+                .as_deref()
+                .unwrap_or_else(|| bundle.root().logical_path()),
+            if errors == 1 { "error" } else { "errors" },
+        ),
     );
     announce_compile_failed(wb, &failure);
     code.veriloga.compiles.land(
@@ -877,7 +885,7 @@ fn land_failure(
 fn announce_compiled(
     workbench: &mut WorkbenchSession,
     abi: &rspice_veriloga::RuntimeAbiSummary,
-    advisories: usize,
+    findings: Option<String>,
 ) {
     let messages = workbench.messages();
     let counted = |count: usize, one: MessageId, many: MessageId| {
@@ -901,18 +909,12 @@ fn announce_compiled(
         ("ports", ports),
         ("parameters", parameters),
     ];
-    let template = if advisories == 0 {
-        MessageId::VerilogACompiledAnnouncement
-    } else {
-        arguments.push((
-            "advisories",
-            counted(
-                advisories,
-                MessageId::VerilogAAdvisorySingular,
-                MessageId::VerilogAAdvisories,
-            ),
-        ));
-        MessageId::VerilogACompiledWithAdvisoriesAnnouncement
+    let template = match findings {
+        None => MessageId::VerilogACompiledAnnouncement,
+        Some(findings) => {
+            arguments.push(("findings", findings));
+            MessageId::VerilogACompiledWithFindingsAnnouncement
+        }
     };
     let arguments = arguments
         .iter()
