@@ -567,21 +567,22 @@ fn a_second_install_holds_the_installed_artifact_without_reading_its_payload() {
 }
 
 /// The digest of an artifact that names no min:typ:max selection:
-/// `rspice.project-veriloga-runtime/v4` over its six fields, each
-/// length-prefixed, and nothing after them.
+/// `rspice.project-veriloga-runtime/v5` over its six fields, the payload as
+/// its hash, each length-prefixed, and nothing after them.
 fn digest_without_a_selection(
     runtime: &PreparedVerilogARuntime,
 ) -> rspice_vocabulary::product::ContentDigest {
     use sha2::{Digest as _, Sha256};
     assert!(runtime.external_cells.is_none(), "a fixture without leaves");
     let mut hasher = Sha256::new();
-    hasher.update(b"rspice.project-veriloga-runtime/v4\0");
+    hasher.update(b"rspice.project-veriloga-runtime/v5\0");
+    let payload = rspice_core::veriloga_store::sealed_payload_hash(runtime.artifact.as_bytes());
     for bytes in [
         runtime.source_key.as_bytes(),
         runtime.source_digest.as_bytes(),
         runtime.module_name.as_bytes(),
         runtime.netlist_alias.as_bytes(),
-        runtime.artifact.as_bytes(),
+        &payload,
         runtime.artifact_fingerprint.as_bytes(),
     ] {
         hasher.update((bytes.len() as u64).to_le_bytes());
