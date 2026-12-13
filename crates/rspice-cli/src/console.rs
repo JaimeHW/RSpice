@@ -193,8 +193,8 @@ impl HdlConsole {
                 format!("{} more times", repeated.count)
             };
             let text = format!(
-                "{task} {} reported {times} after its first report; the last report was: {}\n",
-                origin_of(&last),
+                "{task}{} reported {times} after its first report; the last report was: {}\n",
+                place(&last),
                 last.text.trim_end_matches(['\r', '\n'])
             );
             let mut err = io::stderr().lock();
@@ -334,22 +334,22 @@ impl HdlOutputSink for HdlConsole {
     }
 }
 
-/// `(file:line, scope)`.
-fn origin_of(record: &HdlOutputRecord) -> String {
+/// ` (file:line, scope)`, the file by its name alone; what a record does not
+/// carry is left out.
+fn place(record: &HdlOutputRecord) -> String {
     let origin = &record.origin;
-    format!("({}:{}, {})", origin.file, origin.line, origin.scope)
+    let file = origin.file.rsplit(['/', '\\']).next().unwrap_or_default();
+    match (file.is_empty() || origin.line == 0, origin.scope.is_empty()) {
+        (true, true) => String::new(),
+        (true, false) => format!(" ({})", origin.scope),
+        (false, true) => format!(" ({file}:{})", origin.line),
+        (false, false) => format!(" ({file}:{}, {})", origin.line, origin.scope),
+    }
 }
 
 /// `at t (file:line, scope)`.
 fn located(record: &HdlOutputRecord) -> String {
-    let origin = &record.origin;
-    format!(
-        "at {} ({}:{}, {})",
-        si_seconds(record.seconds),
-        origin.file,
-        origin.line,
-        origin.scope
-    )
+    format!("at {}{}", si_seconds(record.seconds), place(record))
 }
 
 /// `text` with each number in it written `#`: `t=1e-06 v=1` is `t=# v=#`.
