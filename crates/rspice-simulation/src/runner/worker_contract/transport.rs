@@ -370,6 +370,14 @@ pub(crate) struct WorkerPeriodicWaveformTransport {
     values: WorkerF64Series,
 }
 
+/// One device value over the period (`X1:gm`), as the PSS result keeps it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub(crate) struct WorkerPeriodicDeviceTraceTransport {
+    device: String,
+    parameter: String,
+    values: WorkerF64Series,
+}
+
 /// Scalar metadata plus transferable numerical arrays for a retained PSS
 /// operating point. No orbit, monodromy, Floquet, or shooting-state array is
 /// serialized into the browser worker's JSON response metadata.
@@ -386,6 +394,7 @@ pub(crate) struct WorkerPssOperatingPointTransport {
     result_time: WorkerF64Series,
     result_waveforms: Vec<WorkerPeriodicWaveformTransport>,
     result_branch_waveforms: Vec<WorkerPeriodicWaveformTransport>,
+    result_device_traces: Vec<WorkerPeriodicDeviceTraceTransport>,
     result_period_detected: bool,
     result_floquet_real: WorkerF64Series,
     result_floquet_imag: WorkerF64Series,
@@ -439,6 +448,15 @@ impl WorkerPssOperatingPointTransport {
                 values: WorkerF64Series::from_vec(waveform.values.clone(), buffers),
             })
             .collect();
+        let result_device_traces = result
+            .device_traces
+            .iter()
+            .map(|trace| WorkerPeriodicDeviceTraceTransport {
+                device: trace.device.clone(),
+                parameter: trace.parameter.clone(),
+                values: WorkerF64Series::from_vec(trace.values.clone(), buffers),
+            })
+            .collect();
         let (result_floquet_real, result_floquet_imag): (Vec<_>, Vec<_>) = result
             .floquet_multipliers
             .iter()
@@ -459,6 +477,7 @@ impl WorkerPssOperatingPointTransport {
             result_time: WorkerF64Series::from_vec(result.time.clone(), buffers),
             result_waveforms,
             result_branch_waveforms,
+            result_device_traces,
             result_period_detected: result.period_detected,
             result_floquet_real: WorkerF64Series::from_vec(result_floquet_real, buffers),
             result_floquet_imag: WorkerF64Series::from_vec(result_floquet_imag, buffers),
@@ -495,6 +514,7 @@ impl WorkerPssOperatingPointTransport {
     ) -> Result<rspice_core::engine::PssOperatingPoint, String> {
         if self.result_waveforms.len() > 65_536
             || self.result_branch_waveforms.len() > 65_536
+            || self.result_device_traces.len() > 65_536
             || self.analysis_monodromy.len() > 65_536
         {
             return Err("retained PSS worker metadata exceeds structural limits".to_owned());
@@ -515,6 +535,28 @@ impl WorkerPssOperatingPointTransport {
                 waveform.values.into_vec(buffers)?,
             ));
         }
+        let time = self.result_time.into_vec(buffers)?;
+        let device_traces = self
+            .result_device_traces
+            .into_iter()
+            .map(|trace| {
+                let values = trace.values.into_vec(buffers)?;
+                if values.len() != time.len() {
+                    return Err(format!(
+                        "retained PSS worker device trace '{}:{}' has {} samples; the period has {}",
+                        trace.device,
+                        trace.parameter,
+                        values.len(),
+                        time.len()
+                    ));
+                }
+                Ok(rspice_core::analysis::pss::PssDeviceTrace {
+                    device: trace.device,
+                    parameter: trace.parameter,
+                    values,
+                })
+            })
+            .collect::<Result<Vec<_>, String>>()?;
         let result_floquet_multipliers = worker_join_complex(
             "PSS result Floquet",
             self.result_floquet_real.into_vec(buffers)?,
@@ -537,7 +579,7 @@ impl WorkerPssOperatingPointTransport {
             frequency: self.result_frequency,
             iterations: self.result_iterations,
             residual_norm: self.result_residual_norm,
-            time: self.result_time.into_vec(buffers)?,
+            time,
             waveforms,
             node_names,
             branch_names,
@@ -547,7 +589,7 @@ impl WorkerPssOperatingPointTransport {
             floquet_evidence: self.result_floquet_evidence,
             floquet_orbit_kind: self.result_floquet_orbit_kind,
             trivial_floquet_multiplier_index: self.result_trivial_floquet_multiplier_index,
-            device_traces: Vec::new(),
+            device_traces,
         };
         let computed_verdict = result.stability_verdict();
         let computed_authenticated =
@@ -1466,6 +1508,7 @@ mod pss_floquet_contract_tests {
             "producer_identity",
             "shooting_state_basis",
             "result_branch_waveforms",
+            "result_device_traces",
         ] {
             let mut missing = encoded.clone();
             missing.as_object_mut().unwrap().remove(field);

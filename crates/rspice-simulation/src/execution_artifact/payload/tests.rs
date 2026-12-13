@@ -137,6 +137,13 @@ fn pss_spec(method: PssMethod) -> AnalysisSpec {
 }
 
 fn periodic_result() -> SimulationResult {
+    periodic_result_reading(Vec::new())
+}
+
+/// The periodic result, with the device values a deck read over its period.
+fn periodic_result_reading(
+    device_traces: Vec<rspice_core::analysis::pss::PssDeviceTrace>,
+) -> SimulationResult {
     let config = rspice_core::analysis::PssConfig::new(1.0)
         .with_harmonics(8)
         .with_tolerance(1.0e-6)
@@ -173,7 +180,7 @@ fn periodic_result() -> SimulationResult {
         floquet_evidence: rspice_core::analysis::FloquetSpectrumEvidence::Qualified { certificate },
         floquet_orbit_kind: rspice_core::analysis::FloquetOrbitKind::Driven,
         trivial_floquet_multiplier_index: None,
-        device_traces: Vec::new(),
+        device_traces,
     };
     let analysis = rspice_core::engine::PssAnalysisResult {
         result,
@@ -981,6 +988,53 @@ fn prepared_phase_pnoise_requires_an_autonomous_pss_artifact() {
         &autonomous,
     )
     .expect("phase PNOISE accepts an autonomous shooting-PSS artifact");
+}
+
+/// The device values a PSS run read over its period (`X1:gm`) travel with the
+/// periodic-state artifact that a later analysis or a reopened run reads.
+#[test]
+fn periodic_state_transfer_carries_device_values_over_the_period() {
+    let traces = vec![rspice_core::analysis::pss::PssDeviceTrace {
+        device: "X1".to_owned(),
+        parameter: "gm".to_owned(),
+        values: (0..=16).map(|index| 1.0e-3 * index as f64).collect(),
+    }];
+    let producer = AnalysisInstanceId::new();
+    let revision = ObjectRevision::new(9).unwrap();
+    let snapshot = digest(21);
+    let config_digest = digest(22);
+    let binding = PreparedDependencyBinding::periodic_state(producer, revision, config_digest);
+    let artifact = ExecutionArtifactEnvelope::from_periodic_result(
+        snapshot,
+        producer,
+        revision,
+        config_digest,
+        &pss_spec(PssMethod::Shooting),
+        &periodic_result_reading(traces.clone()),
+    )
+    .unwrap()
+    .unwrap();
+    let resolved = ResolvedExecutionDependencies::resolve(
+        snapshot,
+        vec![binding],
+        &HashMap::from([(producer, artifact)]),
+    )
+    .unwrap();
+
+    let (metadata, buffers) = resolved.encode_transfer().unwrap();
+    let restored = ResolvedExecutionDependencies::decode_transfer(&metadata, buffers)
+        .expect("the periodic state reconstructs with its device values");
+    assert_eq!(restored, resolved);
+    assert_eq!(
+        restored
+            .periodic_state()
+            .unwrap()
+            .operating_point()
+            .analysis()
+            .result
+            .device_traces,
+        traces
+    );
 }
 
 #[test]

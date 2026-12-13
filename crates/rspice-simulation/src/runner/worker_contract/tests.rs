@@ -646,6 +646,13 @@ fn a_runtime_the_browser_jit_cannot_take_is_refused_by_module_file_and_reason() 
 }
 
 pub(super) fn retained_pss_operating_point() -> rspice_core::engine::PssOperatingPoint {
+    retained_pss_operating_point_reading(Vec::new())
+}
+
+/// The retained PSS point, with the device values a deck read over its period.
+fn retained_pss_operating_point_reading(
+    device_traces: Vec<rspice_core::analysis::pss::PssDeviceTrace>,
+) -> rspice_core::engine::PssOperatingPoint {
     let config = rspice_core::analysis::PssConfig::new(1.0)
         .with_harmonics(4)
         .with_points_per_period(16);
@@ -679,7 +686,7 @@ pub(super) fn retained_pss_operating_point() -> rspice_core::engine::PssOperatin
         floquet_evidence: rspice_core::analysis::FloquetSpectrumEvidence::Qualified { certificate },
         floquet_orbit_kind: rspice_core::analysis::FloquetOrbitKind::Driven,
         trivial_floquet_multiplier_index: None,
-        device_traces: Vec::new(),
+        device_traces,
     };
     rspice_core::engine::PssOperatingPoint::try_from_parts(
         config,
@@ -697,6 +704,40 @@ pub(super) fn retained_pss_operating_point() -> rspice_core::engine::PssOperatin
         vec![0.25],
     )
     .unwrap()
+}
+
+/// A module variable and a terminal current over the period (`X1:gm`,
+/// `X1:p`) cross the browser worker's transport with the orbit they were
+/// sampled on, so a PSS run in the browser reads what the command line does.
+#[test]
+fn worker_transport_carries_pss_device_values_over_the_period() {
+    let samples = |scale: f64| (0..=16).map(|index| scale * index as f64).collect::<Vec<_>>();
+    let traces = vec![
+        rspice_core::analysis::pss::PssDeviceTrace {
+            device: "X1".to_owned(),
+            parameter: "gm".to_owned(),
+            values: samples(1.0e-3),
+        },
+        rspice_core::analysis::pss::PssDeviceTrace {
+            device: "X1".to_owned(),
+            parameter: "p".to_owned(),
+            values: samples(-2.0e-6),
+        },
+    ];
+    let produced = retained_pss_operating_point_reading(traces.clone());
+
+    let mut buffers = Vec::new();
+    let transport =
+        WorkerPssOperatingPointTransport::from_operating_point(produced.clone(), &mut buffers);
+    let encoded = serde_json::to_value(&transport).expect("transport serializes");
+    let decoded: WorkerPssOperatingPointTransport =
+        serde_json::from_value(encoded).expect("transport parses");
+    let restored = decoded
+        .into_operating_point(&buffers)
+        .expect("the retained point round-trips");
+
+    assert_eq!(restored.analysis().result.device_traces, traces);
+    assert_eq!(restored, produced);
 }
 
 pub(super) fn retained_hb_operating_point() -> rspice_core::engine::HbOperatingPoint {

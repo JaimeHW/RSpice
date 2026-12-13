@@ -967,14 +967,16 @@ impl PeriodicStateArtifact {
         )?;
 
         let mut value_count = analysis.result.time.len();
-        for waveform in analysis
+        for values in analysis
             .result
             .waveforms
             .iter()
             .chain(&analysis.result.branch_waveforms)
+            .map(|waveform| &waveform.values)
+            .chain(analysis.result.device_traces.iter().map(|trace| &trace.values))
         {
             value_count = value_count
-                .checked_add(waveform.values.len())
+                .checked_add(values.len())
                 .ok_or_else(|| {
                     ExecutionArtifactError::InvalidPayload(
                         "periodic-state numeric payload size overflows this platform".to_owned(),
@@ -1077,6 +1079,20 @@ impl PeriodicStateArtifact {
                 writer.string(name);
                 writer.sequence(waveform.values.len());
                 for value in &waveform.values {
+                    writer.f64(*value);
+                }
+            }
+        }
+        // A state that keeps no device values digests as it did before they
+        // existed.
+        if !result.device_traces.is_empty() {
+            writer.string("device-traces");
+            writer.sequence(result.device_traces.len());
+            for trace in &result.device_traces {
+                writer.string(&trace.device);
+                writer.string(&trace.parameter);
+                writer.sequence(trace.values.len());
+                for value in &trace.values {
                     writer.f64(*value);
                 }
             }
@@ -1863,6 +1879,14 @@ struct PeriodicWaveformTransferMetadata {
     values: TransferBufferRef,
 }
 
+/// One device value over the period (`X1:gm`), as the PSS result keeps it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct PeriodicDeviceTraceTransferMetadata {
+    device: String,
+    parameter: String,
+    values: TransferBufferRef,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 struct PeriodicStateTransferMetadata {
     environment: Option<PeriodicOperatingEnvironment>,
@@ -1889,6 +1913,7 @@ struct PeriodicStateTransferMetadata {
     time: TransferBufferRef,
     waveforms: Vec<PeriodicWaveformTransferMetadata>,
     branch_waveforms: Vec<PeriodicWaveformTransferMetadata>,
+    device_traces: Vec<PeriodicDeviceTraceTransferMetadata>,
     period_detected: bool,
     result_floquet_real: TransferBufferRef,
     result_floquet_imag: TransferBufferRef,

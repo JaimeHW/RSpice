@@ -407,6 +407,40 @@ fn pss_retained_state_identity(
             }
         }
     }
+    // The device values a deck reads over the period travel with the orbit,
+    // so they are authenticated with it. A result that keeps none digests as
+    // it did before they existed.
+    if !analysis.result.device_traces.is_empty() {
+        pss_identity_field(
+            &mut hasher,
+            "result.device.count",
+            &(analysis.result.device_traces.len() as u64).to_le_bytes(),
+        );
+        for (index, trace) in analysis.result.device_traces.iter().enumerate() {
+            pss_identity_field(
+                &mut hasher,
+                &format!("result.device[{index}].device"),
+                trace.device.as_bytes(),
+            );
+            pss_identity_field(
+                &mut hasher,
+                &format!("result.device[{index}].parameter"),
+                trace.parameter.as_bytes(),
+            );
+            pss_identity_field(
+                &mut hasher,
+                &format!("result.device[{index}].count"),
+                &(trace.values.len() as u64).to_le_bytes(),
+            );
+            for (sample, value) in trace.values.iter().enumerate() {
+                pss_identity_field(
+                    &mut hasher,
+                    &format!("result.device[{index}].value[{sample}]"),
+                    &value.to_bits().to_le_bytes(),
+                );
+            }
+        }
+    }
     pss_identity_field(
         &mut hasher,
         "result.floquet.count",

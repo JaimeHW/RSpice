@@ -360,6 +360,15 @@ impl ResolvedExecutionDependencies {
                                 values: push_transfer_slice(&mut buffers, &waveform.values),
                             })
                             .collect();
+                        let device_traces = result
+                            .device_traces
+                            .iter()
+                            .map(|trace| PeriodicDeviceTraceTransferMetadata {
+                                device: trace.device.clone(),
+                                parameter: trace.parameter.clone(),
+                                values: push_transfer_slice(&mut buffers, &trace.values),
+                            })
+                            .collect();
                         let result_floquet_real =
                             push_transfer_slice(&mut buffers, &periodic.result_floquet_real);
                         let result_floquet_imag =
@@ -416,6 +425,7 @@ impl ResolvedExecutionDependencies {
                                 time,
                                 waveforms,
                                 branch_waveforms,
+                                device_traces,
                                 period_detected: result.period_detected,
                                 result_floquet_real,
                                 result_floquet_imag,
@@ -669,6 +679,24 @@ impl ResolvedExecutionDependencies {
                                 ),
                             );
                         }
+                        let mut device_traces = Vec::with_capacity(metadata.device_traces.len());
+                        for trace in metadata.device_traces {
+                            let values = take_transfer_buffer(&mut buffers, trace.values)?;
+                            if values.len() != time.len() {
+                                return Err(ExecutionArtifactError::InvalidPayload(format!(
+                                    "periodic-state device trace '{}:{}' has {} samples; the period has {}",
+                                    trace.device,
+                                    trace.parameter,
+                                    values.len(),
+                                    time.len()
+                                )));
+                            }
+                            device_traces.push(rspice_core::analysis::pss::PssDeviceTrace {
+                                device: trace.device,
+                                parameter: trace.parameter,
+                                values,
+                            });
+                        }
                         let result_floquet_real = take_transfer_buffer(
                             &mut buffers,
                             metadata.result_floquet_real,
@@ -719,7 +747,7 @@ impl ResolvedExecutionDependencies {
                             floquet_orbit_kind: metadata.floquet_orbit_kind,
                             trivial_floquet_multiplier_index: metadata
                                 .trivial_floquet_multiplier_index,
-                            device_traces: Vec::new(),
+                            device_traces,
                         };
                         let computed_verdict = result.stability_verdict();
                         let computed_authenticated =
