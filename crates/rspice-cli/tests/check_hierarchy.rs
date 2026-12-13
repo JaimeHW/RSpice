@@ -269,7 +269,7 @@ fn a_node_with_no_dc_path_to_an_automatic_reference_is_warned() {
             .collect::<Vec<_>>();
         assert_eq!(
             warned,
-            ["[base] Voltage Node (MID) does not have a DC path to ground"],
+            ["Voltage Node (MID) does not have a DC path to ground"],
             "ground {ground}: {report}"
         );
     }

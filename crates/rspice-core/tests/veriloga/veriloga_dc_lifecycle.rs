@@ -293,7 +293,7 @@ module second_load(p,n); inout p,n; electrical p,n; analog I(p,n)<+2.0*V(p,n); e
         let error = Engine::default()
             .run_dc_op(&netlist)
             .expect_err("missing, ambiguous and case-mismatched selectors must fail");
-        assert!(error.to_string().contains("Module selection"), "{error}");
+        assert!(error.to_string().contains("VA-MODULE-SELECTION"), "{error}");
     }
     let _ = std::fs::remove_file(model);
 }

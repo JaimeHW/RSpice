@@ -239,10 +239,12 @@ fn a_define_reaches_the_preprocessor_and_changes_the_key() {
     );
     assert_eq!(refusal.line, 2);
     // The source does not parse, so no module was selected yet, and the
-    // parser's message carries an offset, not a `file:line`: the location
-    // is the file.
+    // parser's sentence names no `file:line`: the location is the file.
     assert_eq!(refusal.module, None, "{refusal}");
-    assert!(refusal.detail.contains("Parse error"), "{refusal}");
+    assert!(
+        refusal.detail.contains("Expected ';', found 'not'"),
+        "{refusal}"
+    );
     assert_eq!(refusal.location(), refusal.path.display().to_string());
 }
 
