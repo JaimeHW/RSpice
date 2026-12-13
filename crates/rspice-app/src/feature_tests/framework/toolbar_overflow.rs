@@ -4,23 +4,13 @@
 use crate::workbench::RSpiceApp;
 use egui::{Event, Key, Pos2, Stroke};
 use egui::{Rect, Vec2};
+use rspice_app_design::workbench::design::commands::DesignCommand;
 use rspice_app_state::state::Tool;
 use rspice_app_workbench::ui::panels::WorkbenchIcon;
 use rspice_app_workbench::ui::tokens::Tokens;
+use rspice_app_workbench::workbench::chrome::toolbar::ToolbarCommandPresentation;
 use rspice_app_workbench::workbench::chrome::toolbar::overflow::*;
 use rspice_app_workbench::workbench::layout::LayoutSpec;
-
-/// A row of More tools that arms a schematic tool.
-struct Arm(Tool);
-
-impl OverflowRun<RSpiceApp> for Arm {
-    fn run(&self, app: &mut RSpiceApp) {
-        app.state.model.schematic.session.editor.tool = self.0;
-    }
-}
-
-static DRAW_WIRE: Arm = Arm(Tool::Wire);
-static PLACE_PROBE: Arm = Arm(Tool::Probe);
 
 /// The toolbar's last slot with two tools set aside, driven by real frames
 /// and read back through the AccessKit tree.
@@ -92,19 +82,26 @@ impl Strip {
                 ..Default::default()
             },
             |ui| {
-                reset::<RSpiceApp>(ui);
-                for (label, icon, arm) in [
-                    ("Draw wire", WorkbenchIcon::Wire, &DRAW_WIRE),
-                    ("Place probe", WorkbenchIcon::Probe, &PLACE_PROBE),
+                reset(ui);
+                for (label, icon, command) in [
+                    ("Draw wire", WorkbenchIcon::Wire, DesignCommand::PlaceWire),
+                    (
+                        "Place probe",
+                        WorkbenchIcon::Probe,
+                        DesignCommand::PlaceProbe,
+                    ),
                 ] {
                     set_aside(
                         ui,
-                        OverflowTool {
-                            action: OverflowAction::Run(arm),
-                            icon,
-                            label: label.to_owned(),
-                            selected: false,
-                        },
+                        OverflowTool::command(
+                            &*app,
+                            command.key(),
+                            ToolbarCommandPresentation::Icon {
+                                icon,
+                                selected: false,
+                                label: Some(label),
+                            },
+                        ),
                     );
                 }
                 more_tools(ui, app, *layout);

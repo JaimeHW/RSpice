@@ -19,53 +19,20 @@ use crate::workbench::framework::command_registry::CommandAvailability;
 use crate::workbench::framework::workbench_host::WorkbenchHost;
 use crate::workbench::layout::LayoutSpec;
 
-/// A tool the row had no slot for this frame, run over the host `H`.
-pub struct OverflowTool<H: 'static> {
-    pub action: OverflowAction<H>,
+/// A command the row had no slot for this frame.
+#[derive(Clone)]
+pub struct OverflowTool {
+    pub command: CommandKey,
+    /// The way the row draws the command.
+    pub presentation: ToolbarCommandPresentation,
     pub icon: WorkbenchIcon,
     pub label: String,
     pub selected: bool,
 }
 
-// By hand: a derive would ask the host itself to be `Clone`.
-impl<H: 'static> Clone for OverflowTool<H> {
-    fn clone(&self) -> Self {
-        Self {
-            action: self.action,
-            icon: self.icon,
-            label: self.label.clone(),
-            selected: self.selected,
-        }
-    }
-}
-
-pub enum OverflowAction<H: 'static> {
-    /// A command, with the way the row draws it.
-    Command(CommandKey, ToolbarCommandPresentation),
-    /// A toolbar action that is not a command, such as opening the
-    /// generated deck, carried out over the host. Always available.
-    Run(&'static (dyn OverflowRun<H> + Sync)),
-}
-
-// By hand: a derive would ask the host itself to be `Clone` and `Copy`.
-impl<H: 'static> Clone for OverflowAction<H> {
-    fn clone(&self) -> Self {
-        *self
-    }
-}
-
-impl<H: 'static> Copy for OverflowAction<H> {}
-
-/// What a row that is not a command carries out over the host `H`. The row
-/// holds it by a `'static` reference: a feature's toolbar action is the
-/// entry it registered, so setting one aside builds nothing.
-pub trait OverflowRun<H> {
-    fn run(&self, app: &mut H);
-}
-
-impl<H: WorkbenchHost> OverflowTool<H> {
+impl OverflowTool {
     pub fn command(
-        host: &H,
+        host: &impl WorkbenchHost,
         command: CommandKey,
         presentation: ToolbarCommandPresentation,
     ) -> Self {
@@ -78,7 +45,8 @@ impl<H: WorkbenchHost> OverflowTool<H> {
             ToolbarCommandPresentation::Text { icon, label } => (icon, label, false),
         };
         Self {
-            action: OverflowAction::Command(command, presentation),
+            command,
+            presentation,
             icon,
             label: label.to_owned(),
             selected,
@@ -86,10 +54,7 @@ impl<H: WorkbenchHost> OverflowTool<H> {
     }
 
     fn availability(&self, app: &impl WorkbenchHost) -> CommandAvailability {
-        match self.action {
-            OverflowAction::Command(command, _) => app.availability(command),
-            OverflowAction::Run(_) => CommandAvailability::Available,
-        }
+        app.availability(self.command)
     }
 }
 
@@ -97,15 +62,15 @@ fn overflow_id() -> egui::Id {
     egui::Id::new("workbench.context_toolbar.overflow_tools")
 }
 
-/// Start a frame's toolbar with nothing set aside for the host `H`.
-pub fn reset<H: 'static>(ui: &egui::Ui) {
-    ui.data_mut(|data| data.remove::<Vec<OverflowTool<H>>>(overflow_id()));
+/// Start a frame's toolbar with nothing set aside.
+pub fn reset(ui: &egui::Ui) {
+    ui.data_mut(|data| data.remove::<Vec<OverflowTool>>(overflow_id()));
 }
 
 /// Set aside a tool the row had no slot for.
-pub fn set_aside<H: 'static>(ui: &egui::Ui, tool: OverflowTool<H>) {
+pub fn set_aside(ui: &egui::Ui, tool: OverflowTool) {
     ui.data_mut(|data| {
-        data.get_temp_mut_or_default::<Vec<OverflowTool<H>>>(overflow_id())
+        data.get_temp_mut_or_default::<Vec<OverflowTool>>(overflow_id())
             .push(tool);
     });
 }
@@ -114,22 +79,12 @@ pub fn set_aside<H: 'static>(ui: &egui::Ui, tool: OverflowTool<H>) {
 /// frame, the one tool itself when it set one aside, nothing otherwise.
 pub fn more_tools<H: WorkbenchHost>(ui: &mut egui::Ui, app: &mut H, layout: LayoutSpec) {
     let tools = ui
-        .data_mut(|data| data.remove_temp::<Vec<OverflowTool<H>>>(overflow_id()))
+        .data_mut(|data| data.remove_temp::<Vec<OverflowTool>>(overflow_id()))
         .unwrap_or_default();
-    let size = super::toolbar_icon_button_size(layout);
     if let [tool] = &tools[..] {
-        match tool.action {
-            OverflowAction::Command(command, presentation) => {
-                // Hand the room kept for More tools back to the row.
-                super::hand_back_the_last_slot(ui);
-                super::toolbar_command(ui, app, command, layout, presentation);
-            }
-            OverflowAction::Run(run) => {
-                if icon_button(ui, tool.icon, &tool.label, tool.selected, size).clicked() {
-                    run.run(app);
-                }
-            }
-        }
+        // Hand the room kept for More tools back to the row.
+        super::hand_back_the_last_slot(ui);
+        super::toolbar_command(ui, app, tool.command, layout, tool.presentation);
         return;
     }
     if tools.is_empty() {
@@ -137,18 +92,14 @@ pub fn more_tools<H: WorkbenchHost>(ui: &mut egui::Ui, app: &mut H, layout: Layo
     }
     let popup_id = ui.id().with("more-tools");
     let open = Popup::is_id_open(ui.ctx(), popup_id);
+    let size = super::toolbar_icon_button_size(layout);
     let response = icon_button(ui, WorkbenchIcon::More, "More tools", open, size);
     let row_height = 28.0;
     crate::ui::widgets::menu_popup(&response).id(popup_id).width(240.0).show(|ui| {
         ui.spacing_mut().item_spacing = Vec2::ZERO;
         for tool in &tools {
             if tool_row(ui, app, tool, row_height) {
-                match tool.action {
-                    OverflowAction::Command(command, _) => {
-                        app.execute(command);
-                    }
-                    OverflowAction::Run(run) => run.run(app),
-                }
+                app.execute(tool.command);
                 crate::workbench::app_state::session::shortcuts::return_engineering_canvas_focus(
                     ui.ctx(),
                 );
@@ -163,7 +114,7 @@ pub fn more_tools<H: WorkbenchHost>(ui: &mut egui::Ui, app: &mut H, layout: Layo
 fn tool_row<H: WorkbenchHost>(
     ui: &mut egui::Ui,
     app: &H,
-    tool: &OverflowTool<H>,
+    tool: &OverflowTool,
     height: f32,
 ) -> bool {
     let t = Tokens::get(ui.ctx());
