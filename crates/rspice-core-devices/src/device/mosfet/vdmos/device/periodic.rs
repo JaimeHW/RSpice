@@ -445,30 +445,37 @@ mod tests {
     }
 
     #[test]
-    fn periodic_charges_differentiate_to_their_capacitances() {
+    fn periodic_currents_and_charges_differentiate_to_their_jacobians() {
         for vdmos_type in [VdmosType::NVdmos, VdmosType::PVdmos] {
             let vdmos = power_device(vdmos_type);
             for bias in biases(vdmos.polarity()) {
-                let charges = |bias: &[Value]| {
+                let stamp = |bias: &[Value]| {
                     let (mut f, mut q) = (Dense::new(7), Dense::new(7));
                     vdmos.stamp_periodic_fq(bias, &mut f, &mut q).unwrap();
-                    q
+                    (f, q)
                 };
-                let at = charges(&bias);
+                let (f, q) = stamp(&bias);
                 for col in 0..7 {
                     let step = 1.0e-6;
                     let mut high = bias;
                     high[col] += step;
                     let mut low = bias;
                     low[col] -= step;
-                    let (high, low) = (charges(&high), charges(&low));
-                    for row in 0..7 {
-                        let derivative = -(high.rhs[row] - low.rhs[row]) / (2.0 * step);
-                        let expected = at.matrix[row][col];
-                        assert!(
-                            (derivative - expected).abs() <= 1.0e-5 * expected.abs() + 1.0e-18,
-                            "{vdmos_type:?} {bias:?} ({row}, {col}): {derivative} vs {expected}"
-                        );
+                    let ((f_high, q_high), (f_low, q_low)) = (stamp(&high), stamp(&low));
+                    // A current's difference quotient carries the rounding
+                    // of currents up to a kiloampere over the step.
+                    for (what, at, high, low, floor) in [
+                        ("current", &f, &f_high, &f_low, 1.0e-6),
+                        ("charge", &q, &q_high, &q_low, 1.0e-18),
+                    ] {
+                        for row in 0..7 {
+                            let derivative = -(high.rhs[row] - low.rhs[row]) / (2.0 * step);
+                            let expected = at.matrix[row][col];
+                            assert!(
+                                (derivative - expected).abs() <= 1.0e-5 * expected.abs() + floor,
+                                "{vdmos_type:?} {bias:?} {what} ({row}, {col}): {derivative} vs {expected}"
+                            );
+                        }
                     }
                 }
             }
