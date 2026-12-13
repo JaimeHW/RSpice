@@ -1196,7 +1196,7 @@ impl MosfetTransientHistory {
 }
 
 #[derive(Debug, Clone, Default)]
-pub(super) struct VdmosTransientHistory {
+pub(in crate::engine) struct VdmosTransientHistory {
     pub(super) vgs_prev: Vec<Value>,
     pub(super) vgs_prev_prev: Vec<Value>,
     pub(super) qgs_prev: Vec<Value>,

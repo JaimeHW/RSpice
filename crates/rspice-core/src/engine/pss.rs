@@ -5045,6 +5045,7 @@ impl Engine {
             bjt_history,
             jfet_history,
             mosfet_history,
+            vdmos_history,
             bsim3_history,
             bsim4_history,
             bjt_snapshot_cache,
@@ -5275,6 +5276,18 @@ impl Engine {
                     dt,
                 },
                 mosfet_history,
+                physical_probe,
+            );
+            Self::stamp_vdmos_shooting_companions(
+                super::transient::TransientCompanionStamp {
+                    circuit,
+                    matrix,
+                    rhs,
+                    voltages: linearize_at,
+                    coeff,
+                    dt,
+                },
+                vdmos_history,
                 physical_probe,
             );
             Self::stamp_bsim3_transient_companions(
@@ -5812,6 +5825,7 @@ impl Engine {
                     bjt_history,
                     jfet_history,
                     mosfet_history,
+                    vdmos_history,
                     bsim3_history,
                     bsim4_history,
                     bjt_snapshot_cache,
@@ -5844,6 +5858,10 @@ impl Engine {
                     &coeff,
                     dt,
                 );
+                for device in &mut circuit.vdmoses.devices {
+                    device.seed_accepted_periodic_bias(&new_solution);
+                }
+                Self::accept_vdmos_history(circuit, vdmos_history, &new_solution, &coeff, dt);
                 Self::update_bsim3_history(circuit, &new_solution, &coeff, dt, bsim3_history);
                 Self::update_bsim4_history(
                     circuit,

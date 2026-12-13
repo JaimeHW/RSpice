@@ -1143,6 +1143,7 @@ use history::*;
 pub(in crate::engine) use history::{
     AcceptedJunctionHistories, BjtTransientHistory, Bsim3TransientHistory, Bsim4TransientHistory,
     JfetTransientHistory, MosfetPeriodicChargeIncrements, MosfetTransientHistory,
+    VdmosTransientHistory,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

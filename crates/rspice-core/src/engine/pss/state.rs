@@ -68,6 +68,12 @@ enum ChargeBranch {
         pos: usize,
         neg: usize,
     },
+    Vdmos {
+        device: usize,
+        charge: usize,
+        pos: usize,
+        neg: usize,
+    },
     Mosfet {
         device: usize,
         port: usize,
@@ -427,6 +433,24 @@ impl PssStateBasis {
                 }
             }
         }
+        for (device, vdmos) in circuit.vdmoses.devices.iter().enumerate() {
+            for (charge, nodes) in vdmos
+                .shooting_charge_storage_nodes()
+                .into_iter()
+                .enumerate()
+            {
+                if let Some((pos, neg)) = nodes
+                    && add(pos, neg, ForestValue::State(charge_branches.len()))?
+                {
+                    charge_branches.push(ChargeBranch::Vdmos {
+                        device,
+                        charge,
+                        pos,
+                        neg,
+                    });
+                }
+            }
+        }
         for (device, mos) in circuit.mosfets.devices.iter().enumerate() {
             for (port, nodes) in mos
                 .shooting_terminal_storage_nodes()
@@ -648,6 +672,13 @@ impl PssStateBasis {
                         ["vgs", "vgd", "vgb", "vbs", "vbd"][port]
                     )
                 }
+                ChargeBranch::Vdmos { device, charge, .. } => {
+                    format!(
+                        "M:{}:{}",
+                        circuit.vdmoses.devices[device].name,
+                        ["vgs", "vgd", "vgb", "vds", "vbs", "vbd", "vd1"][charge]
+                    )
+                }
                 ChargeBranch::Bsim3 { device, port, .. } => {
                     format!(
                         "M:{}:{}",
@@ -718,6 +749,7 @@ impl PssStateBasis {
             }
             ChargeBranch::Bjt { pos, neg, .. }
             | ChargeBranch::Jfet { pos, neg, .. }
+            | ChargeBranch::Vdmos { pos, neg, .. }
             | ChargeBranch::Mosfet { pos, neg, .. }
             | ChargeBranch::Bsim3 { pos, neg, .. }
             | ChargeBranch::Bsim4 { pos, neg, .. }
@@ -743,6 +775,7 @@ pub(in crate::engine) struct PssCircuit {
     pub(super) bjt_history: super::super::transient::BjtTransientHistory,
     pub(super) jfet_history: super::super::transient::JfetTransientHistory,
     pub(super) mosfet_history: super::super::transient::MosfetTransientHistory,
+    pub(super) vdmos_history: super::super::transient::VdmosTransientHistory,
     pub(super) bsim3_history: super::super::transient::Bsim3TransientHistory,
     pub(super) bsim4_history: super::super::transient::Bsim4TransientHistory,
     pub(super) bjt_snapshot_cache: Vec<Option<crate::device::semiconductor::BjtChargeSnapshot>>,
@@ -911,6 +944,7 @@ impl PssCircuit {
             &solution_scratch[1..],
             super::super::transient::ReactiveHistorySeed::SolvedBias,
         );
+        let vdmos_history = Engine::initialize_vdmos_history(&circuit, &solution_scratch[1..]);
         let bsim3_history = Engine::initialize_bsim3_history(&circuit, &solution_scratch[1..]);
         let bsim4_history = Engine::initialize_bsim4_history(&circuit, &solution_scratch[1..]);
         let generated_integrals = PssGeneratedIntegrals::new(&circuit);
@@ -928,6 +962,7 @@ impl PssCircuit {
             bjt_history,
             jfet_history,
             mosfet_history,
+            vdmos_history,
             bsim3_history,
             bsim4_history,
             bjt_snapshot_cache,
@@ -1199,6 +1234,7 @@ impl PssCircuit {
                 ChargeBranch::Diode(index) => self.diode_history.vd_prev[index],
                 ChargeBranch::Bjt { pos, neg, .. }
                 | ChargeBranch::Jfet { pos, neg, .. }
+                | ChargeBranch::Vdmos { pos, neg, .. }
                 | ChargeBranch::Mosfet { pos, neg, .. }
                 | ChargeBranch::Bsim3 { pos, neg, .. }
                 | ChargeBranch::Bsim4 { pos, neg, .. }
@@ -1379,6 +1415,10 @@ impl PssCircuit {
         for device in &mut circuit.bsim4v8.devices {
             device.seed_accepted_periodic_bias(&self.solution_scratch[1..]);
         }
+        for device in &mut circuit.vdmoses.devices {
+            device.seed_accepted_periodic_bias(&self.solution_scratch[1..]);
+        }
+        self.vdmos_history = Engine::initialize_vdmos_history(circuit, &self.solution_scratch[1..]);
         self.bsim3_history = Engine::initialize_bsim3_history(circuit, &self.solution_scratch[1..]);
         self.bsim4_history = Engine::initialize_bsim4_history(circuit, &self.solution_scratch[1..]);
         self.generated_integrals.seed(
@@ -1431,6 +1471,10 @@ impl PssCircuit {
         for device in &mut self.circuit.bsim4v8.devices {
             device.seed_accepted_periodic_bias(solution);
         }
+        for device in &mut self.circuit.vdmoses.devices {
+            device.seed_accepted_periodic_bias(solution);
+        }
+        self.vdmos_history = Engine::initialize_vdmos_history(&self.circuit, solution);
         self.bsim3_history = Engine::initialize_bsim3_history(&self.circuit, solution);
         self.bsim4_history = Engine::initialize_bsim4_history(&self.circuit, solution);
         let integrals = self.generated_integrals.extract(&self.circuit);
@@ -1529,6 +1573,7 @@ impl PssCircuit {
                 ChargeBranch::Diode(index) => self.diode_history.vd_prev[index],
                 ChargeBranch::Bjt { pos, neg, .. }
                 | ChargeBranch::Jfet { pos, neg, .. }
+                | ChargeBranch::Vdmos { pos, neg, .. }
                 | ChargeBranch::Mosfet { pos, neg, .. }
                 | ChargeBranch::Bsim3 { pos, neg, .. }
                 | ChargeBranch::Bsim4 { pos, neg, .. }
@@ -1555,6 +1600,7 @@ impl PssCircuit {
                 ChargeBranch::Diode(_)
                 | ChargeBranch::Bjt { .. }
                 | ChargeBranch::Jfet { .. }
+                | ChargeBranch::Vdmos { .. }
                 | ChargeBranch::Mosfet { .. }
                 | ChargeBranch::Bsim3 { .. }
                 | ChargeBranch::Bsim3Nqs { .. }
@@ -1756,6 +1802,18 @@ impl PssCircuit {
                 },
                 &self.jfet_history,
                 false,
+            );
+            Engine::stamp_vdmos_shooting_companions(
+                super::super::transient::TransientCompanionStamp {
+                    circuit: &self.circuit,
+                    matrix: charge,
+                    rhs: unused_rhs,
+                    voltages: solution,
+                    coeff: &coeff,
+                    dt: 1.0,
+                },
+                &self.vdmos_history,
+                physical_probe,
             );
             for device in &self.circuit.mosfets.devices {
                 // These storage ports fix all native MOS charge controls.

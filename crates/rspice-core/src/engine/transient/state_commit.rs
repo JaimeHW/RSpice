@@ -959,6 +959,164 @@ impl Engine {
         Ok(())
     }
 
+    /// Advance every VDMOS's seven branch charges to `accepted_solution`,
+    /// the step the transient accepted on `coeff` over `dt`. Native
+    /// shooting's steps accept theirs here too.
+    pub(in crate::engine) fn accept_vdmos_history(
+        circuit: &crate::circuit::CircuitData,
+        vdmos_history: &mut VdmosTransientHistory,
+        accepted_solution: &[Value],
+        coeff: &CompanionCoefficients,
+        dt: Value,
+    ) {
+        for (idx, vdmos) in circuit.vdmoses.devices.iter().enumerate() {
+            let (vgs, vgd, vgb, vds) = vdmos.transient_charge_branch_voltages_at(accepted_solution);
+            let vd1 = vdmos.d1_charge_branch_voltage_at(accepted_solution);
+            let (vbs, vbd) = vdmos.body_charge_branch_voltages_at(accepted_solution);
+            let (cgs, cgd, cds) = vdmos.capacitances(vgs, vds);
+            let cgb = vdmos.gate_bulk_capacitance();
+            let (qbs_exact, cbs) = vdmos.body_source_transient_charge_and_capacitance_at(vbs);
+            let (qbd_exact, cbd) = vdmos.body_drain_transient_charge_and_capacitance_at(vbd);
+            let (qd1_exact, cd1) = vdmos.d1_charge_and_capacitance_at(vd1);
+
+            vdmos_history.vgs_prev_prev[idx] = vdmos_history.vgs_prev[idx];
+            vdmos_history.vgs_prev[idx] = vgs;
+            let (_geq_gs, _ieq_gs, qgs_curr, cqgs_curr) = Self::jfet_companion_terms(
+                coeff,
+                dt,
+                cgs,
+                vgs,
+                vdmos_history.vgs_prev_prev[idx],
+                BranchChargeHistory {
+                    q_prev: vdmos_history.qgs_prev[idx],
+                    q_prev_prev: vdmos_history.qgs_prev_prev[idx],
+                    cq_prev: vdmos_history.cqgs_prev[idx],
+                },
+            );
+            vdmos_history.qgs_prev_prev_prev[idx] = vdmos_history.qgs_prev_prev[idx];
+            vdmos_history.qgs_prev_prev[idx] = vdmos_history.qgs_prev[idx];
+            vdmos_history.qgs_prev[idx] = qgs_curr;
+            vdmos_history.cqgs_prev[idx] = cqgs_curr;
+
+            vdmos_history.vgd_prev_prev[idx] = vdmos_history.vgd_prev[idx];
+            vdmos_history.vgd_prev[idx] = vgd;
+            let (_geq_gd, _ieq_gd, qgd_curr, cqgd_curr) =
+                Self::charge_or_capacitance_companion_terms(
+                    coeff,
+                    dt,
+                    cgd,
+                    (vgd, vdmos_history.vgd_prev_prev[idx]),
+                    vdmos.gate_drain_charge_at(vgd),
+                    BranchChargeHistory {
+                        q_prev: vdmos_history.qgd_prev[idx],
+                        q_prev_prev: vdmos_history.qgd_prev_prev[idx],
+                        cq_prev: vdmos_history.cqgd_prev[idx],
+                    },
+                );
+            vdmos_history.qgd_prev_prev_prev[idx] = vdmos_history.qgd_prev_prev[idx];
+            vdmos_history.qgd_prev_prev[idx] = vdmos_history.qgd_prev[idx];
+            vdmos_history.qgd_prev[idx] = qgd_curr;
+            vdmos_history.cqgd_prev[idx] = cqgd_curr;
+
+            vdmos_history.vgb_prev_prev[idx] = vdmos_history.vgb_prev[idx];
+            vdmos_history.vgb_prev[idx] = vgb;
+            let (_geq_gb, _ieq_gb, qgb_curr, cqgb_curr) = Self::jfet_companion_terms(
+                coeff,
+                dt,
+                cgb,
+                vgb,
+                vdmos_history.vgb_prev_prev[idx],
+                BranchChargeHistory {
+                    q_prev: vdmos_history.qgb_prev[idx],
+                    q_prev_prev: vdmos_history.qgb_prev_prev[idx],
+                    cq_prev: vdmos_history.cqgb_prev[idx],
+                },
+            );
+            vdmos_history.qgb_prev_prev_prev[idx] = vdmos_history.qgb_prev_prev[idx];
+            vdmos_history.qgb_prev_prev[idx] = vdmos_history.qgb_prev[idx];
+            vdmos_history.qgb_prev[idx] = qgb_curr;
+            vdmos_history.cqgb_prev[idx] = cqgb_curr;
+
+            vdmos_history.vds_prev_prev[idx] = vdmos_history.vds_prev[idx];
+            vdmos_history.vds_prev[idx] = vds;
+            let (_geq_ds, _ieq_ds, qds_curr, cqds_curr) = Self::jfet_companion_terms(
+                coeff,
+                dt,
+                cds,
+                vds,
+                vdmos_history.vds_prev_prev[idx],
+                BranchChargeHistory {
+                    q_prev: vdmos_history.qds_prev[idx],
+                    q_prev_prev: vdmos_history.qds_prev_prev[idx],
+                    cq_prev: vdmos_history.cqds_prev[idx],
+                },
+            );
+            vdmos_history.qds_prev_prev_prev[idx] = vdmos_history.qds_prev_prev[idx];
+            vdmos_history.qds_prev_prev[idx] = vdmos_history.qds_prev[idx];
+            vdmos_history.qds_prev[idx] = qds_curr;
+            vdmos_history.cqds_prev[idx] = cqds_curr;
+
+            vdmos_history.vbs_prev_prev[idx] = vdmos_history.vbs_prev[idx];
+            vdmos_history.vbs_prev[idx] = vbs;
+            let (_geq_bs, _ieq_bs, qbs_curr, cqbs_curr) = nonlinear_charge_companion_terms(
+                coeff,
+                dt,
+                cbs,
+                vbs,
+                qbs_exact,
+                BranchChargeHistory {
+                    q_prev: vdmos_history.qbs_prev[idx],
+                    q_prev_prev: vdmos_history.qbs_prev_prev[idx],
+                    cq_prev: vdmos_history.cqbs_prev[idx],
+                },
+            );
+            vdmos_history.qbs_prev_prev_prev[idx] = vdmos_history.qbs_prev_prev[idx];
+            vdmos_history.qbs_prev_prev[idx] = vdmos_history.qbs_prev[idx];
+            vdmos_history.qbs_prev[idx] = qbs_curr;
+            vdmos_history.cqbs_prev[idx] = cqbs_curr;
+
+            vdmos_history.vbd_prev_prev[idx] = vdmos_history.vbd_prev[idx];
+            vdmos_history.vbd_prev[idx] = vbd;
+            let (_geq_bd, _ieq_bd, qbd_curr, cqbd_curr) = nonlinear_charge_companion_terms(
+                coeff,
+                dt,
+                cbd,
+                vbd,
+                qbd_exact,
+                BranchChargeHistory {
+                    q_prev: vdmos_history.qbd_prev[idx],
+                    q_prev_prev: vdmos_history.qbd_prev_prev[idx],
+                    cq_prev: vdmos_history.cqbd_prev[idx],
+                },
+            );
+            vdmos_history.qbd_prev_prev_prev[idx] = vdmos_history.qbd_prev_prev[idx];
+            vdmos_history.qbd_prev_prev[idx] = vdmos_history.qbd_prev[idx];
+            vdmos_history.qbd_prev[idx] = qbd_curr;
+            vdmos_history.cqbd_prev[idx] = cqbd_curr;
+
+            vdmos_history.vd1_prev_prev[idx] = vdmos_history.vd1_prev[idx];
+            vdmos_history.vd1_prev[idx] = vd1;
+            let (_geq_d1, _ieq_d1, qd1_curr, cqd1_curr) = nonlinear_charge_companion_terms(
+                coeff,
+                dt,
+                cd1,
+                vd1,
+                qd1_exact,
+                BranchChargeHistory {
+                    q_prev: vdmos_history.qd1_prev[idx],
+                    q_prev_prev: vdmos_history.qd1_prev_prev[idx],
+                    cq_prev: vdmos_history.cqd1_prev[idx],
+                },
+            );
+            vdmos_history.qd1_prev_prev_prev[idx] = vdmos_history.qd1_prev_prev[idx];
+            vdmos_history.qd1_prev_prev[idx] = vdmos_history.qd1_prev[idx];
+            vdmos_history.qd1_prev[idx] = qd1_curr;
+            vdmos_history.cqd1_prev[idx] = cqd1_curr;
+        }
+        vdmos_history.accepted_dt_prev_prev = vdmos_history.accepted_dt_prev;
+        vdmos_history.accepted_dt_prev = dt;
+    }
+
     /// Consume preparation for this unchanged solution, integration policy and
     /// topology, on the preparing execution context. No fallible model work runs.
     #[allow(clippy::too_many_arguments)]
@@ -1600,152 +1758,7 @@ impl Engine {
             mosfet_history.accepted_dt_prev_prev = 0.0;
         }
 
-        for (idx, vdmos) in circuit.vdmoses.devices.iter().enumerate() {
-            let (vgs, vgd, vgb, vds) = vdmos.transient_charge_branch_voltages_at(accepted_solution);
-            let vd1 = vdmos.d1_charge_branch_voltage_at(accepted_solution);
-            let (vbs, vbd) = vdmos.body_charge_branch_voltages_at(accepted_solution);
-            let (cgs, cgd, cds) = vdmos.capacitances(vgs, vds);
-            let cgb = vdmos.gate_bulk_capacitance();
-            let (qbs_exact, cbs) = vdmos.body_source_transient_charge_and_capacitance_at(vbs);
-            let (qbd_exact, cbd) = vdmos.body_drain_transient_charge_and_capacitance_at(vbd);
-            let (qd1_exact, cd1) = vdmos.d1_charge_and_capacitance_at(vd1);
-
-            vdmos_history.vgs_prev_prev[idx] = vdmos_history.vgs_prev[idx];
-            vdmos_history.vgs_prev[idx] = vgs;
-            let (_geq_gs, _ieq_gs, qgs_curr, cqgs_curr) = Self::jfet_companion_terms(
-                coeff,
-                dt,
-                cgs,
-                vgs,
-                vdmos_history.vgs_prev_prev[idx],
-                BranchChargeHistory {
-                    q_prev: vdmos_history.qgs_prev[idx],
-                    q_prev_prev: vdmos_history.qgs_prev_prev[idx],
-                    cq_prev: vdmos_history.cqgs_prev[idx],
-                },
-            );
-            vdmos_history.qgs_prev_prev_prev[idx] = vdmos_history.qgs_prev_prev[idx];
-            vdmos_history.qgs_prev_prev[idx] = vdmos_history.qgs_prev[idx];
-            vdmos_history.qgs_prev[idx] = qgs_curr;
-            vdmos_history.cqgs_prev[idx] = cqgs_curr;
-
-            vdmos_history.vgd_prev_prev[idx] = vdmos_history.vgd_prev[idx];
-            vdmos_history.vgd_prev[idx] = vgd;
-            let (_geq_gd, _ieq_gd, qgd_curr, cqgd_curr) =
-                Self::charge_or_capacitance_companion_terms(
-                    coeff,
-                    dt,
-                    cgd,
-                    (vgd, vdmos_history.vgd_prev_prev[idx]),
-                    vdmos.gate_drain_charge_at(vgd),
-                    BranchChargeHistory {
-                        q_prev: vdmos_history.qgd_prev[idx],
-                        q_prev_prev: vdmos_history.qgd_prev_prev[idx],
-                        cq_prev: vdmos_history.cqgd_prev[idx],
-                    },
-                );
-            vdmos_history.qgd_prev_prev_prev[idx] = vdmos_history.qgd_prev_prev[idx];
-            vdmos_history.qgd_prev_prev[idx] = vdmos_history.qgd_prev[idx];
-            vdmos_history.qgd_prev[idx] = qgd_curr;
-            vdmos_history.cqgd_prev[idx] = cqgd_curr;
-
-            vdmos_history.vgb_prev_prev[idx] = vdmos_history.vgb_prev[idx];
-            vdmos_history.vgb_prev[idx] = vgb;
-            let (_geq_gb, _ieq_gb, qgb_curr, cqgb_curr) = Self::jfet_companion_terms(
-                coeff,
-                dt,
-                cgb,
-                vgb,
-                vdmos_history.vgb_prev_prev[idx],
-                BranchChargeHistory {
-                    q_prev: vdmos_history.qgb_prev[idx],
-                    q_prev_prev: vdmos_history.qgb_prev_prev[idx],
-                    cq_prev: vdmos_history.cqgb_prev[idx],
-                },
-            );
-            vdmos_history.qgb_prev_prev_prev[idx] = vdmos_history.qgb_prev_prev[idx];
-            vdmos_history.qgb_prev_prev[idx] = vdmos_history.qgb_prev[idx];
-            vdmos_history.qgb_prev[idx] = qgb_curr;
-            vdmos_history.cqgb_prev[idx] = cqgb_curr;
-
-            vdmos_history.vds_prev_prev[idx] = vdmos_history.vds_prev[idx];
-            vdmos_history.vds_prev[idx] = vds;
-            let (_geq_ds, _ieq_ds, qds_curr, cqds_curr) = Self::jfet_companion_terms(
-                coeff,
-                dt,
-                cds,
-                vds,
-                vdmos_history.vds_prev_prev[idx],
-                BranchChargeHistory {
-                    q_prev: vdmos_history.qds_prev[idx],
-                    q_prev_prev: vdmos_history.qds_prev_prev[idx],
-                    cq_prev: vdmos_history.cqds_prev[idx],
-                },
-            );
-            vdmos_history.qds_prev_prev_prev[idx] = vdmos_history.qds_prev_prev[idx];
-            vdmos_history.qds_prev_prev[idx] = vdmos_history.qds_prev[idx];
-            vdmos_history.qds_prev[idx] = qds_curr;
-            vdmos_history.cqds_prev[idx] = cqds_curr;
-
-            vdmos_history.vbs_prev_prev[idx] = vdmos_history.vbs_prev[idx];
-            vdmos_history.vbs_prev[idx] = vbs;
-            let (_geq_bs, _ieq_bs, qbs_curr, cqbs_curr) = nonlinear_charge_companion_terms(
-                coeff,
-                dt,
-                cbs,
-                vbs,
-                qbs_exact,
-                BranchChargeHistory {
-                    q_prev: vdmos_history.qbs_prev[idx],
-                    q_prev_prev: vdmos_history.qbs_prev_prev[idx],
-                    cq_prev: vdmos_history.cqbs_prev[idx],
-                },
-            );
-            vdmos_history.qbs_prev_prev_prev[idx] = vdmos_history.qbs_prev_prev[idx];
-            vdmos_history.qbs_prev_prev[idx] = vdmos_history.qbs_prev[idx];
-            vdmos_history.qbs_prev[idx] = qbs_curr;
-            vdmos_history.cqbs_prev[idx] = cqbs_curr;
-
-            vdmos_history.vbd_prev_prev[idx] = vdmos_history.vbd_prev[idx];
-            vdmos_history.vbd_prev[idx] = vbd;
-            let (_geq_bd, _ieq_bd, qbd_curr, cqbd_curr) = nonlinear_charge_companion_terms(
-                coeff,
-                dt,
-                cbd,
-                vbd,
-                qbd_exact,
-                BranchChargeHistory {
-                    q_prev: vdmos_history.qbd_prev[idx],
-                    q_prev_prev: vdmos_history.qbd_prev_prev[idx],
-                    cq_prev: vdmos_history.cqbd_prev[idx],
-                },
-            );
-            vdmos_history.qbd_prev_prev_prev[idx] = vdmos_history.qbd_prev_prev[idx];
-            vdmos_history.qbd_prev_prev[idx] = vdmos_history.qbd_prev[idx];
-            vdmos_history.qbd_prev[idx] = qbd_curr;
-            vdmos_history.cqbd_prev[idx] = cqbd_curr;
-
-            vdmos_history.vd1_prev_prev[idx] = vdmos_history.vd1_prev[idx];
-            vdmos_history.vd1_prev[idx] = vd1;
-            let (_geq_d1, _ieq_d1, qd1_curr, cqd1_curr) = nonlinear_charge_companion_terms(
-                coeff,
-                dt,
-                cd1,
-                vd1,
-                qd1_exact,
-                BranchChargeHistory {
-                    q_prev: vdmos_history.qd1_prev[idx],
-                    q_prev_prev: vdmos_history.qd1_prev_prev[idx],
-                    cq_prev: vdmos_history.cqd1_prev[idx],
-                },
-            );
-            vdmos_history.qd1_prev_prev_prev[idx] = vdmos_history.qd1_prev_prev[idx];
-            vdmos_history.qd1_prev_prev[idx] = vdmos_history.qd1_prev[idx];
-            vdmos_history.qd1_prev[idx] = qd1_curr;
-            vdmos_history.cqd1_prev[idx] = cqd1_curr;
-        }
-        vdmos_history.accepted_dt_prev_prev = vdmos_history.accepted_dt_prev;
-        vdmos_history.accepted_dt_prev = dt;
+        Self::accept_vdmos_history(circuit, vdmos_history, accepted_solution, coeff, dt);
 
         Self::update_b3soi_history(circuit, accepted_solution, coeff, dt, b3soi_history);
         Self::update_bsim3_history(circuit, accepted_solution, coeff, dt, bsim3_history);

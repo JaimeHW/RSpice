@@ -988,7 +988,7 @@ impl Engine {
     }
 
     #[inline]
-    pub(super) fn initialize_vdmos_history(
+    pub(in crate::engine) fn initialize_vdmos_history(
         circuit: &crate::circuit::CircuitData,
         solution: &[Value],
     ) -> VdmosTransientHistory {
@@ -2254,6 +2254,54 @@ impl Engine {
                         geq,
                         ieq,
                     );
+                }
+            }
+        }
+    }
+
+    /// [`Self::stamp_vdmos_transient_companions`] on a matrix whose positions
+    /// are found by node, as native shooting's steps stamp them. A Newton
+    /// iterate integrates the body diode's charge at the junction voltage
+    /// the load limited, as a junction diode's does, so an iterate far past
+    /// the junction's knee does not reach its exponential diffusion charge:
+    /// a step on shooting's fixed grid cannot shorten itself to recover from
+    /// one. A `physical_probe` takes every charge where it is.
+    pub(in crate::engine) fn stamp_vdmos_shooting_companions(
+        stamp: TransientCompanionStamp<'_, '_>,
+        history: &VdmosTransientHistory,
+        physical_probe: bool,
+    ) {
+        let TransientCompanionStamp {
+            circuit,
+            matrix,
+            rhs,
+            voltages,
+            coeff,
+            dt,
+        } = stamp;
+        for (idx, vdmos) in circuit.vdmoses.devices.iter().enumerate() {
+            let mut terms =
+                Self::vdmos_companion_branch_terms(vdmos, idx, voltages, coeff, dt, history);
+            if !physical_probe {
+                let vd1 = vdmos.limited_d1_charge_voltage(voltages);
+                let (qd1, cd1) = vdmos.d1_charge_and_capacitance_at(vd1);
+                let (geq, ieq, _, _) = nonlinear_charge_companion_terms(
+                    coeff,
+                    dt,
+                    cd1,
+                    vd1,
+                    qd1,
+                    BranchChargeHistory {
+                        q_prev: history.qd1_prev[idx],
+                        q_prev_prev: history.qd1_prev_prev[idx],
+                        cq_prev: history.cqd1_prev[idx],
+                    },
+                );
+                terms[6] = (geq, ieq);
+            }
+            for ((pos, neg), (geq, ieq)) in vdmos.charge_branch_nodes().into_iter().zip(terms) {
+                if geq > 0.0 {
+                    Self::stamp_two_terminal_companion(matrix, rhs, pos, neg, geq, ieq);
                 }
             }
         }
