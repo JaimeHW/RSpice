@@ -15,7 +15,8 @@
 //! still holds its state, and the switch changes at the start of the next
 //! step, which restarts integration as a breakpoint does: at order one, over
 //! a tenth of the step the mesh took there, after which the step to the
-//! mesh's target resumes the order held at the landing. No step then
+//! mesh's target resumes the order held at the landing once the segment's
+//! least resolved time is past ([`RESOLVED_SHARE`]). No step then
 //! averages the slopes on both sides of the change: a step that ended just
 //! past it took the closed slope at its end for the open one it followed,
 //! and its trapezoid carried half of the change's saltation into the period
@@ -29,6 +30,15 @@
 //! for a step after it before the target, it is halved until it does, and
 //! keeps that length; only where a thousandth does not fit either does the
 //! order-one step run on to the target.
+//!
+//! A switch that closes on a capacitance charges it in `Ron·C`, under a
+//! picosecond for 20 mohm and a diode's 30 pF. One order-one step of 2.7 ps
+//! left a tenth of the 10 V jump, which the trapezoid carried on from point
+//! to point, its sign alternating, until its steps were shorter than the
+//! charging itself, and the orbit's certificate halved every step of the
+//! period five times to see it gone. Nothing that fast is the orbit's to
+//! resolve, so order one, which damps it, holds through the steps that begin
+//! within the least resolved time of the change.
 //!
 //! A cut once accepted every candidate that fell short of the crossing, each
 //! closer than the last: steps a solver floor long, whose trapezoid turned
@@ -51,6 +61,9 @@ const RESTART_FRACTION: Value = 0.1;
 /// The shortest a step that leaves a landing is cut, as a share of the step
 /// the landing was found in.
 const SHORTEST_RESTART: Value = 1.0e-3;
+
+/// The least time a segment tells apart, as a share of its span.
+pub(in crate::engine) const RESOLVED_SHARE: Value = 1.0e-6;
 
 /// The `index`th ideal switch's control, voltage switches first, in circuit
 /// order: at a candidate as the crossing reads it, else as the solution
@@ -137,8 +150,10 @@ struct Landing {
     /// The interval the order-one step that leaves it takes, when that step
     /// is cut short of its target.
     restart: Option<Value>,
-    /// The integration order the step after that one resumes.
+    /// The integration order the steps after the order-one steps resume.
     order: Option<u8>,
+    /// Where the latest order-one step after the first begins.
+    damped: Option<Value>,
 }
 
 /// The crossings of one locked segment: the search inside the step from the
@@ -147,6 +162,8 @@ struct Landing {
 pub(super) struct SwitchCrossings {
     search: Option<Search>,
     landing: Option<Landing>,
+    /// The least time the segment resolves.
+    resolved: Value,
 }
 
 /// What a candidate of a locked step leaves the search to do.
@@ -177,6 +194,14 @@ fn estimate(
 }
 
 impl SwitchCrossings {
+    /// The crossings of a locked segment as long as `span`.
+    pub(super) fn over(span: Value) -> Self {
+        Self {
+            resolved: RESOLVED_SHARE * span,
+            ..Self::default()
+        }
+    }
+
     /// The end the next attempt from `t` solves to, while a search from `t`
     /// runs.
     pub(super) fn target(&self, t: Value) -> Option<Value> {
@@ -204,19 +229,29 @@ impl SwitchCrossings {
     }
 
     /// Hold `order`, the integration order at the landing at `t`, for the
-    /// step after the order-one step that leaves it.
+    /// steps after the order-one steps that leave it.
     pub(super) fn hold_order(&mut self, t: Value, order: u8) {
         if let Some(landing) = self.landing.as_mut().filter(|landing| landing.time == t) {
-            landing.order = Some(order);
+            landing.order = Some(landing.order.map_or(order, |held| held.max(order)));
         }
     }
 
-    /// The order the step after the one from a landing at `from` resumes.
-    pub(super) fn held_order(&self, from: Value) -> Option<u8> {
-        self.landing
-            .as_ref()
-            .filter(|landing| landing.time == from)
-            .and_then(|landing| landing.order)
+    /// The order of the step after the one from `from` to `to`, when that one
+    /// is an order-one step that left a landing or followed one that did:
+    /// order one within the least resolved time of the landing, and the order
+    /// held there after it.
+    pub(super) fn next_order(&mut self, from: Value, to: Value) -> Option<u8> {
+        let resolved = self.resolved;
+        let landing = self
+            .landing
+            .as_mut()
+            .filter(|landing| landing.time == from || landing.damped == Some(from))?;
+        landing.damped = (to < landing.time + resolved).then_some(to);
+        if landing.damped.is_some() {
+            Some(1)
+        } else {
+            landing.order
+        }
     }
 
     /// The end of the order-one step from a landing at `t` toward `target`:
@@ -373,13 +408,21 @@ impl SwitchCrossings {
                 })
                 .min_by(|a, b| a.0.total_cmp(&b.0))
                 .map(|(_, index)| index);
+            // A landing in the steps that leave another one takes over the
+            // order that one held.
+            let order = self
+                .landing
+                .as_ref()
+                .filter(|landing| landing.time == t || landing.damped == Some(t))
+                .and_then(|landing| landing.order);
             self.landing = Some(Landing {
                 time: step_time,
                 start: t,
                 crossed,
                 dated_by,
                 restart: None,
-                order: None,
+                order,
+                damped: None,
             });
             return SwitchCrossingStep::Accept;
         }

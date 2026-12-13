@@ -884,7 +884,7 @@ impl Engine {
         })?;
         let provisional = ShootingBasis::of(last)?;
         let history = boundary::events(&provisional, &probes);
-        let guard = 1.0e-6 * period;
+        let guard = super::transient::switch_crossing::RESOLVED_SHARE * period;
         let candidate_probes: Vec<(Value, &basis::Probe)> = images
             .iter()
             .filter_map(|image| {

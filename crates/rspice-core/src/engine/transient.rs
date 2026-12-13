@@ -1097,7 +1097,7 @@ mod state_transmission_lines;
 mod steady_state;
 mod step_control;
 mod step_proposal;
-mod switch_crossing;
+pub(in crate::engine) mod switch_crossing;
 mod wave_out;
 use step_proposal::{
     PhysicalStepWindow, StepProposal, XYCE_FINISH_TOLERANCE, canonical_transient_step_time,
@@ -6815,11 +6815,12 @@ impl Engine {
         let segment_from_image = locked_grid.is_some() && image.is_some();
         let splits_switch_thresholds =
             segment_from_image && (!circuit.vswitches.is_empty() || !circuit.iswitches.is_empty());
-        let mut switch_crossings = switch_crossing::SwitchCrossings::default();
         let tstop = match locked_grid.as_ref().and_then(|grid| grid.last()) {
             Some(&last) => last.min(tstop),
             None => tstop,
         };
+        let mut switch_crossings =
+            switch_crossing::SwitchCrossings::over(image.map_or(0.0, |image| tstop - image.time));
         const LOCKED_MAX_RETRIES: usize = 8;
         // Order-matching variant of the locked mode: the reference grid
         // encodes the producing binary's dt dynamics but not its integration
@@ -14027,12 +14028,14 @@ impl Engine {
             // A step landed short of a switch's crossing ends where the
             // switch still holds its state. It changes at the start of the
             // next step, which leaves at order one as a breakpoint's does, so
-            // no step averages the slopes on both sides of the change, and
-            // the step after that one resumes the order held here.
+            // no step averages the slopes on both sides of the change. The
+            // steps after it resume the order held here, or a breakpoint's.
             if switch_crossings.landed_at(step_time) {
                 switch_crossings.hold_order(step_time, trap_order);
                 trap_order = xyce_startup_or_restart_order(xyce_min_order);
-            } else if let Some(order) = switch_crossings.held_order(accepted_from) {
+            } else if let Some(order) = switch_crossings.next_order(accepted_from, step_time)
+                && !hit_breakpoint
+            {
                 trap_order = order;
             }
 
