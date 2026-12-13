@@ -60,10 +60,10 @@ pub fn offered_veriloga_placement(
 /// Take the offered placement, withdrawing the offer: the schematic to
 /// switch to and the device to arm there, as the shelf arms a cell.
 pub fn take_offered_veriloga_placement(
-    receipt: &mut Option<VerilogACompileReceipt>,
+    mut receipt: Option<&mut VerilogACompileReceipt>,
     model: &Model,
 ) -> Result<(CellViewRef, LibraryCellInstance), String> {
-    let (handoff, target) = offered_veriloga_placement(receipt.as_ref(), model)
+    let (handoff, target) = offered_veriloga_placement(receipt.as_deref(), model)
         .ok_or_else(|| "No schematic is open to place the device in.".to_owned())?;
     let candidate = ready_candidate(&handoff, model)?;
     if let Some(receipt) = receipt.as_mut() {

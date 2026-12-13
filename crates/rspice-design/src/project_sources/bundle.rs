@@ -193,6 +193,39 @@ impl ProjectSourceBundle {
         &self.qualifications
     }
 
+    /// The last compile of `module` of the text this bundle holds now, if
+    /// one is on record; `None` for any module the view leaves to the
+    /// compiler.
+    #[must_use]
+    pub fn current_qualification_of(
+        &self,
+        module: Option<&str>,
+    ) -> Option<&ProjectSourceQualificationRecord> {
+        self.qualification_at(module, self.closure_digest())
+    }
+
+    /// The last compile of `module` of the text whose closure digest is
+    /// `digest`, for a caller that already knows the digest.
+    #[must_use]
+    pub fn qualification_at(
+        &self,
+        module: Option<&str>,
+        digest: ContentDigest,
+    ) -> Option<&ProjectSourceQualificationRecord> {
+        self.qualifications
+            .iter()
+            .rev()
+            .find(|record| record.source_closure_digest == digest && record.is_of_module(module))
+    }
+
+    /// Whether `module` was ever compiled from any text of this bundle.
+    #[must_use]
+    pub fn ever_qualified(&self, module: Option<&str>) -> bool {
+        self.qualifications
+            .iter()
+            .any(|record| record.is_of_module(module))
+    }
+
     /// Append immutable qualification evidence for the exact current source
     /// identity. Evidence never rewrites or deletes prior attempts.
     pub fn append_qualification(
@@ -225,6 +258,9 @@ impl ProjectSourceBundle {
             checks: record.checks,
             error_count: record.error_count,
             warning_count: record.warning_count,
+            duration_ms: record.duration_ms,
+            findings: record.findings,
+            trigger: record.trigger,
         };
         record.validate()?;
         self.qualifications.push(record);

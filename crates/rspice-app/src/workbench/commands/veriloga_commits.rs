@@ -90,7 +90,12 @@ impl RSpiceApp {
         // The module is a view of the cell, so it opens as a Design document.
         state.open_workspace_view(created.reference.clone());
         state.workbench.activate(Workspace::Design);
-        state.code.source_editing.veriloga.receipt = Some(created.receipt);
+        state
+            .code
+            .source_editing
+            .veriloga
+            .compiles
+            .keep_receipt(created.receipt);
         state.record(LogSeverity::Info, LogSource::Studio, created.record);
         Ok(created.reference)
     }

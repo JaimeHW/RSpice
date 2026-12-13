@@ -331,25 +331,35 @@ pub(crate) fn view_selecting_module<'a>(
         .or_else(|| bundle.cell_views().next())
 }
 
-/// The design check's finding for a retained compile whose module disagrees
-/// with its cell's schematic: the view it names, and what to tell the reader.
+/// The design check's finding for a compile kept this session whose module
+/// disagrees with its cell's schematic: the view it names, and what to tell
+/// the reader.
 pub fn interface_check_finding(
     state: &VerilogAWorkbenchState,
     sources: &ProjectSourceRegistry,
     libraries: &LibraryManager,
 ) -> Option<(CellViewRef, String)> {
-    let receipt = state.receipt.as_ref()?;
+    state.compiles.records().find_map(|(key, record)| {
+        let receipt = record.compile.as_ref()?.receipt()?;
+        let bundle = sources.get_bundle(key.bundle_id)?;
+        // A receipt speaks for the exact text it compiled; an edit since
+        // has made it history, and its finding with it.
+        (receipt.compilation.token().closure_digest == state.compiles.digest_of(bundle))
+            .then(|| receipt_interface_finding(receipt, bundle, libraries))
+            .flatten()
+    })
+}
+
+fn receipt_interface_finding(
+    receipt: &VerilogACompileReceipt,
+    bundle: &ProjectSourceBundle,
+    libraries: &LibraryManager,
+) -> Option<(CellViewRef, String)> {
     let Some(VerilogAInterfaceOutcome::SchematicMismatch { schematic, module }) =
         receipt.interface.as_ref()
     else {
         return None;
     };
-    // A receipt speaks for the exact revision it compiled; an edit since
-    // has made it history, and its finding with it.
-    let token = receipt.compilation.token();
-    let bundle = sources.get_bundle(token.bundle_id).filter(|bundle| {
-        bundle.revision().get() == token.revision && bundle.closure_digest() == token.closure_digest
-    })?;
     let compiled = receipt.compilation.report().abi.module_name.to_string();
     let reference = view_selecting_module(libraries, bundle, &compiled)?;
     Some((

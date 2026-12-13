@@ -245,11 +245,14 @@ fn a_reviewed_op_amp_compiles_clean_and_each_of_its_errors_is_reached_where_it_w
 
     let veriloga = &user.app.state.code.source_editing.veriloga;
     assert!(
-        veriloga.last_failure.is_empty(),
+        veriloga.compiles.latest_failure().is_none(),
         "a valid module compiles: {:#?}",
-        veriloga.last_failure
+        veriloga.compiles.latest_failure()
     );
-    let receipt = veriloga.receipt.as_ref().expect("the module compiled");
+    let receipt = veriloga
+        .compiles
+        .latest_receipt()
+        .expect("the module compiled");
     let codes = receipt
         .diagnostics
         .iter()
@@ -298,7 +301,6 @@ fn a_reviewed_op_amp_compiles_clean_and_each_of_its_errors_is_reached_where_it_w
     assert_eq!(
         rspice_app_code::workbench::documents::source_editing::veriloga_compile_status(
             &user.app.state.code.source_editing.veriloga,
-            user.app.state.model.workspace.content.project.id(),
             &selected,
             user.app.state.workbench.messages(),
         )
@@ -321,7 +323,16 @@ fn a_reviewed_op_amp_compiles_clean_and_each_of_its_errors_is_reached_where_it_w
     super::veriloga_interface_tests::edit_source(&mut user.app, &broken);
     user.settle();
     compile(&mut user);
-    let failure = std::sync::Arc::clone(&user.app.state.code.source_editing.veriloga.last_failure);
+    let failure = std::sync::Arc::clone(
+        user.app
+            .state
+            .code
+            .source_editing
+            .veriloga
+            .compiles
+            .latest_failure()
+            .expect("the compile failed"),
+    );
     let mut errors = failure
         .iter()
         .filter(|diagnostic| diagnostic.severity == SourceEditorSeverity::Error)
@@ -416,7 +427,16 @@ fn a_failed_compiles_errors_follow_their_text_through_edits_until_it_is_deleted(
     .document()
     .logical_path()
     .to_owned();
-    let failure = std::sync::Arc::clone(&user.app.state.code.source_editing.veriloga.last_failure);
+    let failure = std::sync::Arc::clone(
+        user.app
+            .state
+            .code
+            .source_editing
+            .veriloga
+            .compiles
+            .latest_failure()
+            .expect("the compile failed"),
+    );
     let located = failure.view(Some(&path)).located();
     let count = located.len();
     let (code, gbww) = located
@@ -512,8 +532,9 @@ fn a_pause_in_writing_checks_a_long_module_and_finds_the_error_typed_into_it() {
             .code
             .source_editing
             .veriloga
-            .last_failure
-            .is_empty()
+            .compiles
+            .latest_failure()
+            .is_none_or(|failure| failure.is_empty())
     );
     let checking = |app: &RSpiceApp| {
         app.state
@@ -545,7 +566,8 @@ fn a_pause_in_writing_checks_a_long_module_and_finds_the_error_typed_into_it() {
                 .code
                 .source_editing
                 .veriloga
-                .pending
+                .compiles
+                .running()
                 .is_none(),
             "nothing was compiled"
         );
@@ -566,10 +588,18 @@ fn a_pause_in_writing_checks_a_long_module_and_finds_the_error_typed_into_it() {
         said.starts_with(&format!("Error 1 of 1, line {line}: ")) && said.contains("'y'"),
         "{said:?}"
     );
-    assert_eq!(
-        pause_then_check(&mut user, &module),
-        "No problems in this document."
+    // The text put back is the text compiled: its compile speaks for it at
+    // once, with nothing checked.
+    super::veriloga_interface_tests::edit_source(&mut user.app, &module);
+    user.settle();
+    assert!(
+        !checking(&user.app),
+        "the compile of this text speaks for it"
     );
+    user.app
+        .execute_command_key(SourceCommand::NextProblem.key());
+    user.settle();
+    assert_eq!(user.prompt(), "No problems in this document.");
 }
 
 /// Four compact models as their authors ship them, each a root with its
@@ -635,9 +665,9 @@ fn compact_models_import_from_their_source_folders_compile_and_place() {
         compile(&mut user);
         let veriloga = &user.app.state.code.source_editing.veriloga;
         assert!(
-            veriloga.receipt.is_some(),
+            veriloga.compiles.latest_receipt().is_some(),
             "{root} compiles: {:?}",
-            veriloga.last_failure
+            veriloga.compiles.latest_failure()
         );
 
         // The library shelf arms the cell as its row does, then a click on
@@ -756,9 +786,9 @@ fn a_builtin_model_copied_from_the_library_page_compiles_and_places() {
     compile(&mut user);
     let veriloga = &user.app.state.code.source_editing.veriloga;
     assert!(
-        veriloga.receipt.is_some(),
+        veriloga.compiles.latest_receipt().is_some(),
         "the copy compiles: {:?}",
-        veriloga.last_failure
+        veriloga.compiles.latest_failure()
     );
     let selected =
         rspice_app_code::workbench::documents::source_editing::selected_veriloga_source_in(
@@ -821,6 +851,7 @@ mod editing;
 mod file_forms;
 mod keyboard_reach;
 mod language_tools;
+mod module_records;
 mod size_and_zoom;
 
 /// A placed device's symbol is edited in place as any cell's is: the

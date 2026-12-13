@@ -12,15 +12,13 @@
 
 use std::sync::Arc;
 
-use rspice_simulation::project_veriloga::VerilogASourceOperationToken;
-
 use super::FindingKey;
 use crate::state::code_diagnostics::SourceDiagnosticCollection;
 use crate::state::netlist_diagnostics::NetlistDiagnosticCollection;
 use crate::workbench::app_state::model::Model;
 
 /// The source editors' findings, as the store reads them where the editors
-/// keep them: the netlist editor's, and the Verilog-A compiler's.
+/// keep them: the netlist editor's, and each Verilog-A module's.
 ///
 /// Taken from the source feature's state by whoever holds it, since the model
 /// does not reach up into a feature for them.
@@ -31,28 +29,33 @@ pub struct SourceCollections<'a> {
     pub netlist_revision: u64,
     /// The buffer revision the netlist editor last validated, if it did.
     pub netlist_validated: Option<u64>,
-    /// The diagnostics of the last Verilog-A compile that produced a
-    /// receipt.
-    pub veriloga: Option<&'a Arc<SourceDiagnosticCollection>>,
-    /// The token that compile was authorized under, where there is one.
-    pub veriloga_token: Option<VerilogASourceOperationToken>,
-    /// The diagnostics of the last Verilog-A compile that failed before it
-    /// could produce a receipt.
-    pub veriloga_failure: &'a Arc<SourceDiagnosticCollection>,
-    /// The token that failed compile was authorized under.
-    pub veriloga_failure_token: Option<&'a VerilogASourceOperationToken>,
+    /// What stands for each Verilog-A module: its compile's findings, or
+    /// the check's made while its text is written.
+    pub veriloga: &'a [VerilogACollection],
 }
 
-/// One source editor's collection of findings.
+/// The findings that stand for one Verilog-A module.
+#[derive(Debug, Clone)]
+pub struct VerilogACollection {
+    /// The source that holds the module.
+    pub bundle: crate::state::ProjectSourceId,
+    pub findings: Arc<SourceDiagnosticCollection>,
+    /// Whether they are of the text the source holds now.
+    pub current: bool,
+}
+
+/// One source editor's collection of findings: the netlist editor's, or one
+/// Verilog-A module's by its place in the list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum SourceSegment {
     Netlist,
-    VerilogA,
-    VerilogAFailure,
+    VerilogA(usize),
 }
 
 impl SourceSegment {
-    const ALL: [Self; 3] = [Self::Netlist, Self::VerilogA, Self::VerilogAFailure];
+    fn all(sources: &SourceCollections<'_>) -> impl Iterator<Item = Self> {
+        std::iter::once(Self::Netlist).chain((0..sources.veriloga.len()).map(Self::VerilogA))
+    }
 }
 
 /// Where the current finding was last seen among the source editors'
@@ -73,7 +76,8 @@ pub(super) struct SourceAnchor {
 /// every edit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct SourceFingerprint {
-    collections: [usize; 3],
+    /// The netlist collection's allocation, then each module's, folded.
+    collections: u64,
     netlist_revision: u64,
 }
 
@@ -151,23 +155,23 @@ impl Records<'_> {
 fn records<'a>(sources: &SourceCollections<'a>, segment: SourceSegment) -> Option<Records<'a>> {
     match segment {
         SourceSegment::Netlist => Some(Records::Netlist(sources.netlist.as_ref())),
-        SourceSegment::VerilogA => sources
+        SourceSegment::VerilogA(index) => sources
             .veriloga
-            .map(|diagnostics| Records::Code(diagnostics.as_ref())),
-        SourceSegment::VerilogAFailure => Some(Records::Code(sources.veriloga_failure.as_ref())),
+            .get(index)
+            .map(|module| Records::Code(module.findings.as_ref())),
     }
 }
 
 fn fingerprint(sources: &SourceCollections<'_>) -> SourceFingerprint {
-    let address = |collection: Option<&Arc<SourceDiagnosticCollection>>| {
-        collection.map_or(0, |collection| Arc::as_ptr(collection) as usize)
-    };
+    // Folded the way FNV folds bytes: the identity of the allocations, not
+    // their contents, so a frame pays one multiply a collection.
+    let fold = |hash: u64, address: usize| (hash ^ address as u64).wrapping_mul(0x0100_0000_01b3);
+    let collections = sources.veriloga.iter().fold(
+        fold(0xcbf2_9ce4_8422_2325, Arc::as_ptr(sources.netlist) as usize),
+        |hash, module| fold(hash, Arc::as_ptr(&module.findings) as usize),
+    );
     SourceFingerprint {
-        collections: [
-            Arc::as_ptr(sources.netlist) as usize,
-            address(sources.veriloga),
-            address(Some(sources.veriloga_failure)),
-        ],
+        collections,
         netlist_revision: sources.netlist_revision,
     }
 }
@@ -241,7 +245,7 @@ fn find(
     sources: &SourceCollections<'_>,
     wanted: impl Fn(&Records<'_>, usize) -> bool,
 ) -> Option<(SourceSegment, usize)> {
-    SourceSegment::ALL.into_iter().find_map(|segment| {
+    SourceSegment::all(sources).find_map(|segment| {
         let records = records(sources, segment)?;
         (0..records.len())
             .find(|&index| wanted(&records, index))

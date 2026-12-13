@@ -510,7 +510,7 @@ impl CommandSet for SourceCommand {
                 veriloga_compile_refusal(model, code, reads.platform),
             ),
             Self::CancelVerilogACompile => (
-                code.veriloga.pending.is_some(),
+                code.veriloga.compiles.busy(),
                 "no Verilog-A compile is running",
             ),
             // Build settings opens on a read-only project too, to be read;
@@ -589,7 +589,7 @@ impl CommandSet for SourceCommand {
                     netlist.generated_history.len().saturating_sub(1);
             }
             Self::CancelVerilogACompile => {
-                cancel_veriloga_compile(&mut cx.state.source_editing, cx.wb);
+                cancel_veriloga_compile(cx.model, &mut cx.state.source_editing, cx.wb);
             }
             // The focused editor's page takes the step as it draws.
             Self::NextProblem => cx.wb.outbox.push(ProblemStep::Next),
@@ -1008,7 +1008,7 @@ impl SourceFeature {
     /// Build settings.
     fn render_veriloga_build_settings(cx: &mut Cx<'_, Self>, ctx: &Context) {
         let messages = cx.wb.messages();
-        let compiling = cx.state.source_editing.veriloga.pending.is_some();
+        let compiling = cx.state.source_editing.veriloga.compiles.busy();
         if let Some(compile) = veriloga_build_settings::render_veriloga_build_settings(
             &mut cx.state.veriloga_build_settings,
             cx.model,

@@ -37,7 +37,12 @@ fn case_altered_project_veriloga_key_is_rejected_before_dispatch() {
     let receipt =
         compile_project_bundle_receipt(state.model.workspace.content.project.id(), bundle, None)
             .expect("compile project Verilog-A source");
-    state.code.source_editing.veriloga.receipt = Some(receipt);
+    state
+        .code
+        .source_editing
+        .veriloga
+        .compiles
+        .keep_receipt(receipt);
 
     let bundle = state
         .model
@@ -61,8 +66,8 @@ fn case_altered_project_veriloga_key_is_rejected_before_dispatch() {
             .code
             .source_editing
             .veriloga
-            .receipt
-            .as_ref()
+            .compiles
+            .latest_receipt()
             .map(|receipt| &receipt.compilation),
         &exact_directive,
         rspice_core::ResourceLimits::default(),
@@ -87,8 +92,8 @@ fn case_altered_project_veriloga_key_is_rejected_before_dispatch() {
             .code
             .source_editing
             .veriloga
-            .receipt
-            .as_ref()
+            .compiles
+            .latest_receipt()
             .map(|receipt| &receipt.compilation),
         &altered_directive,
         rspice_core::ResourceLimits::default(),

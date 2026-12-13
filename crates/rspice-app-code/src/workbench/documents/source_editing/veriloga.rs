@@ -6,8 +6,7 @@
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
-use rspice_veriloga::{RuntimeCompileReport, RuntimeTargetMaturity, RuntimeTargetReadiness};
-use sha2::Digest as _;
+use rspice_veriloga::RuntimeCompileReport;
 
 use crate::diagnostics::{LogSeverity, LogSource};
 use crate::state::{ProjectSourceBundle, ProjectSourceFile, ProjectSourceId, ProjectSourceOwner};
@@ -17,8 +16,8 @@ use rspice_app_workbench::workbench::state::WorkbenchSession;
 use crate::workbench::documents::source_editing::SourceEditingParts;
 use rspice_app_state::workbench::app_state::model::Model;
 use rspice_app_state::workbench::app_state::model::{
-    apply_compiled_interface, diagnostic_capacity_failure, receipt_from_report,
-    with_interface_outcome,
+    CompileRecordInputs, apply_compiled_interface, compile_record, diagnostic_capacity_failure,
+    receipt_from_report, with_interface_outcome,
 };
 use rspice_simulation::project_veriloga::VerilogASourceOperationToken;
 
@@ -133,6 +132,29 @@ pub fn selected_veriloga_source_in(model: &Model) -> Result<SelectedVerilogASour
     })
 }
 
+/// The module of the Verilog-A view in front, read without taking a copy of
+/// its source: what the compile controls ask about every frame.
+pub fn front_veriloga_module(model: &Model) -> Option<super::VerilogAModuleKey> {
+    let owner = model.workspace.active_source_owner()?;
+    let ProjectSourceOwner::CellView { reference } = &owner else {
+        return None;
+    };
+    let bundle_id = model
+        .workspace
+        .content
+        .project_sources
+        .bundle_for_owner(&owner)?
+        .id();
+    let module = crate::state::workspace::project_veriloga_binding_for_view(
+        &model.workspace,
+        &model.library_manager,
+        reference,
+    )
+    .ok()
+    .map(|binding| binding.selected_module().to_owned());
+    Some(super::VerilogAModuleKey { bundle_id, module })
+}
+
 /// Whether the Verilog-A view at `reference` exists and states no module.
 fn view_names_no_module(model: &Model, reference: &crate::state::CellViewRef) -> bool {
     model
@@ -223,9 +245,9 @@ pub fn viewed_veriloga_header(
         .and_then(|header| super::builtin_header(header.identity))
 }
 
-/// Record that `bundle_id` changed: compile evidence for it is void, the
-/// project has unsaved source, and the cell view that owns the bundle — whose
-/// document the bundle is part of — says so on its tab.
+/// Record that `bundle_id` changed: a compile of its old text still running
+/// is stopped, the project has unsaved source, and the cell view that owns
+/// the bundle — whose document the bundle is part of — says so on its tab.
 ///
 /// A save clears the tab the way it clears a schematic's: the lifecycle
 /// registry fingerprints a cell view's bundle as part of that view's document,
@@ -246,7 +268,7 @@ pub(crate) fn invalidate_veriloga_evidence_in(
     bundle_id: ProjectSourceId,
 ) {
     mark_bundle_unsaved(model, bundle_id);
-    code.veriloga.void_evidence();
+    code.veriloga.source_changed(bundle_id);
 }
 
 /// The persisted bundle changed: the project has unsaved source, and so does
@@ -309,19 +331,14 @@ pub(crate) fn replace_selected_veriloga_file_in(
     Ok(changed)
 }
 
-/// Ask for a compile of the source in front of the reader, as it stands now.
+/// Ask for a compile of the module in front of the reader.
 ///
-/// Compile asks nothing: the closure and its build profile are taken here, at
-/// the click, and the frame loop starts exactly that on its next pass. A
-/// source on the compiler's built-in defaults stays on them: a build profile
-/// document is written when its settings are changed, never by compiling.
+/// Compile asks nothing and is never refused because another compile runs:
+/// the module waits its turn, and is compiled from its text as it stands
+/// when its turn comes. A source on the compiler's built-in defaults stays
+/// on them: a build profile document is written when its settings are
+/// changed, never by compiling.
 pub fn request_veriloga_compile(parts: &mut SourceEditingParts<'_>) -> Result<(), String> {
-    if parts.code.veriloga.pending.is_some() {
-        return Err(parts
-            .wb
-            .messages()
-            .text(crate::workbench::MessageId::VerilogACompileAlreadyRunning));
-    }
     let selected = selected_veriloga_source_in(parts.model)?;
     let resolved = super::veriloga_profile::resolve_veriloga_build_profile(selected.bundle())?;
     let entry_modules = &resolved.profile.entry_modules;
@@ -333,7 +350,8 @@ pub fn request_veriloga_compile(parts: &mut SourceEditingParts<'_>) -> Result<()
             "Selected module '{module}' is not declared by the Verilog-A build profile."
         ));
     }
-    parts.code.veriloga.compile_request = Some(selected);
+    let key = super::VerilogAModuleKey::of(&selected);
+    parts.code.veriloga.compiles.ask(selected.view, key);
     Ok(())
 }
 
@@ -412,9 +430,10 @@ fn start_veriloga_compile(
     selected: SelectedVerilogASource,
     repaint: &egui::Context,
 ) {
-    if code.veriloga.pending.is_some() {
+    if code.veriloga.compiles.running.is_some() {
         return;
     }
+    let key = super::VerilogAModuleKey::of(&selected);
     let token = selected.token(model.workspace.content.project.id());
     // A design may instantiate the SPICE cells of the netlist its project's
     // run would build, and keeps the min:typ:max values it selects: a manual
@@ -432,8 +451,8 @@ fn start_veriloga_compile(
                             &prepared_run::run_preparation_inputs_in(
                                 model,
                                 code.veriloga
-                                    .receipt
-                                    .as_ref()
+                                    .compiles
+                                    .latest_receipt()
                                     .map(|receipt| &receipt.compilation),
                             ),
                             manual,
@@ -462,14 +481,9 @@ fn start_veriloga_compile(
         .map_or_else(Default::default, |(_, delay_select)| *delay_select);
     let cells = deck.map(|(cells, _)| Arc::<[_]>::from(cells));
     let (sender, receiver) = mpsc::channel();
-    let pending = PendingVerilogACompile::new(token, receiver, cells.clone(), delay_select);
+    let pending = PendingVerilogACompile::new(key, token, receiver, cells.clone(), delay_select);
     let cancellation = pending.cancellation.clone();
-    let veriloga = &mut code.veriloga;
-    Arc::make_mut(&mut veriloga.last_failure).clear();
-    veriloga.last_failure_token = None;
-    veriloga.compile_discarded = false;
-    veriloga.compile_discard_unannounced = false;
-    veriloga.pending = Some(pending);
+    code.veriloga.compiles.running = Some(pending);
 
     let wake = repaint.clone();
     if let Err(error) = rspice_simulation::project_veriloga::compile_service::start_compile(
@@ -488,17 +502,29 @@ fn start_veriloga_compile(
     }
 }
 
-/// Stop the running compile at the reader's request. The source keeps the
-/// standing it had: what the last finished compile proved is still proved.
-pub fn cancel_veriloga_compile(code: &mut SourceEditingState, wb: &mut WorkbenchSession) {
-    let Some(pending) = code.veriloga.pending.take() else {
+/// Stop the compile of the module in front of the reader, running or
+/// waiting, or else the one running. The module keeps the standing it had:
+/// what its last finished compile proved is still proved.
+pub fn cancel_veriloga_compile(
+    model: &Model,
+    code: &mut SourceEditingState,
+    wb: &mut WorkbenchSession,
+) {
+    let compiles = &mut code.veriloga.compiles;
+    let in_front = selected_veriloga_source_in(model)
+        .ok()
+        .map(|selected| super::VerilogAModuleKey::of(&selected))
+        .filter(|key| compiles.compiling(key));
+    let Some(key) = in_front.or_else(|| compiles.running().map(|running| running.key.clone()))
+    else {
         return;
     };
-    pending.cancellation.cancel();
-    let cancelled = wb
-        .messages()
-        .text(MessageId::VerilogACompileCancelledAnnouncement);
-    wb.prompt(cancelled);
+    if compiles.cancel(&key) {
+        let cancelled = wb
+            .messages()
+            .text(MessageId::VerilogACompileCancelledAnnouncement);
+        wb.prompt(cancelled);
+    }
 }
 
 /// Time as the compile status gives it: whole seconds while the count runs,
@@ -514,39 +540,72 @@ pub(crate) fn compile_time_text(elapsed: Duration, tenths: bool) -> String {
     }
 }
 
-/// Start the compile a Compile command asked for.
+/// Start the next compile waiting, once none runs.
 ///
-/// The command took the closure at the click; the frame loop starts it here,
-/// before any surface draws, with the context the worker wakes when it
-/// answers. Its result lands wherever the reader is by then.
+/// The frame loop starts it here, before any surface draws, with the context
+/// the worker wakes when it answers. It compiles the module's text as it
+/// stands now, and its result lands on that module wherever the reader is by
+/// then.
 pub fn consume_veriloga_compile_request(
     model: &Model,
     code: &mut SourceEditingState,
     deck: Option<rspice_app_runs::simulation::ManualDeck<'_>>,
     repaint: &egui::Context,
 ) {
-    if let Some(selected) = code.veriloga.compile_request.take() {
+    if code.veriloga.compiles.running.is_some() {
+        return;
+    }
+    while let Some(waiting) = code.veriloga.compiles.waiting.pop_front() {
+        // A source deleted, or broken past reading, while its compile waited
+        // has nothing left to compile.
+        let Some(selected) = waiting_source(model, &waiting) else {
+            continue;
+        };
         start_veriloga_compile(model, code, deck, selected, repaint);
+        return;
     }
 }
 
-/// Poll a pending compile and publish it only when its revision and digest
-/// still identify the exact visible project source.
+/// The source a waiting compile compiles: the module's text as it stands.
+fn waiting_source(
+    model: &Model,
+    waiting: &super::WaitingVerilogACompile,
+) -> Option<SelectedVerilogASource> {
+    let bundle = model
+        .workspace
+        .content
+        .project_sources
+        .get_bundle(waiting.key.bundle_id)?
+        .clone();
+    bundle.validate().ok()?;
+    Some(SelectedVerilogASource {
+        view: waiting.view.clone(),
+        bundle,
+        selected_module: waiting.key.module.clone(),
+    })
+}
+
+/// Take a finished compile in and keep it with its module.
 ///
-/// The frame loop runs this every frame, so a result is published whether or
-/// not an editor host is on screen when it lands.
+/// The frame loop runs this every frame, so a result lands on its module
+/// whatever is in front of the reader then. It is thrown away only when the
+/// module's text changed while it ran, and the reader is told so.
 pub fn poll_veriloga_compile(
     model: &mut Model,
     code: &mut SourceEditingState,
     wb: &mut WorkbenchSession,
 ) {
-    if std::mem::take(&mut code.veriloga.compile_discard_unannounced) {
-        let discarded = wb
-            .messages()
-            .text(MessageId::VerilogACompileDiscardedAnnouncement);
+    code.veriloga
+        .compiles
+        .sync(&model.workspace.content.project_sources);
+    if let Some(module) = code.veriloga.compiles.discarded_unannounced.take() {
+        let discarded = wb.messages().format(
+            MessageId::VerilogACompileDiscardedAnnouncement,
+            &[("module", &module)],
+        );
         wb.prompt(discarded);
     }
-    let Some(pending) = code.veriloga.pending.clone() else {
+    let Some(pending) = code.veriloga.compiles.running.clone() else {
         return;
     };
     let received = pending
@@ -562,58 +621,53 @@ pub fn poll_veriloga_compile(
         return;
     };
     let duration = pending.started.elapsed();
-    code.veriloga.pending = None;
+    code.veriloga.compiles.running = None;
 
-    let is_current = selected_veriloga_source_in(model).is_ok_and(|selected| {
-        selected.matches_token(model.workspace.content.project.id(), pending.token)
-    });
-    if !is_current {
-        // The editor exposes one active compile receipt. Once an in-flight
-        // result is rejected because its source/module contract changed, an
-        // older receipt must not remain as apparently current evidence.
-        code.veriloga.receipt = None;
-        code.veriloga.note_compile_discarded();
+    // The module's text as it stands is what the result must be of. A
+    // source deleted since has no module to keep it.
+    let Some(bundle) = model
+        .workspace
+        .content
+        .project_sources
+        .get_bundle(pending.token.bundle_id)
+        .filter(|_| pending.token.project_id == model.workspace.content.project.id())
+        .cloned()
+    else {
+        return;
+    };
+    if bundle.closure_digest() != pending.token.closure_digest {
+        code.veriloga.compiles.discarded_unannounced = Some(pending.module_name());
         return;
     }
-    code.veriloga.last_compile_duration = Some((pending.token, duration));
+    let landed = Landed {
+        key: pending.key.clone(),
+        token: pending.token,
+        duration,
+    };
 
     match received {
         Ok(VerilogACompileOutcome::Success(report)) => {
-            let receipt_bundle = model
-                .workspace
-                .content
-                .project_sources
-                .get_bundle(pending.token.bundle_id)
-                .cloned();
             let receipt = match receipt_from_report(
                 pending.token,
                 &report,
-                receipt_bundle.as_ref(),
+                Some(&bundle),
                 pending.cells.as_deref(),
                 pending.delay_select,
             ) {
                 Ok(receipt) => receipt,
                 Err(error) => {
                     let diagnostic = diagnostic_capacity_failure(pending.token, error);
-                    let diagnostics = [diagnostic.clone()];
-                    let _ = record_veriloga_qualification(model, pending.token, None, &diagnostics);
-                    code.veriloga.receipt = None;
-                    code.veriloga.last_failure = Arc::new(
+                    let failure = Arc::new(
                         SourceDiagnosticCollection::try_new(vec![diagnostic]).unwrap_or_default(),
                     );
-                    code.veriloga.last_failure_token = Some(pending.token);
-                    model.record(
-                        LogSeverity::Error,
-                        LogSource::Studio,
-                        "Verilog-A compilation produced more diagnostics than can be kept; the source was not validated.",
-                    );
-                    announce_compile_failed(wb, &code.veriloga.last_failure);
+                    land_failure(model, code, wb, &bundle, landed, failure);
                     return;
                 }
             };
             if let Err(error) = record_veriloga_qualification(
                 model,
-                pending.token,
+                &bundle,
+                &landed,
                 Some(&report),
                 receipt.diagnostics.as_slice(),
             ) {
@@ -622,118 +676,103 @@ pub fn poll_veriloga_compile(
                     LogSource::Studio,
                     format!("The compile succeeded, but its record could not be saved: {error}"),
                 );
-                code.veriloga.receipt = None;
-                return;
             }
-            match model
+            if let Err(error) = model
                 .workspace
                 .content
                 .project_sources
                 .mark_bundle_validated(pending.token.bundle_id)
             {
-                Ok(_) => {
-                    // The ports become the interface of the view that selects
-                    // the module: for a shared source, that module's cell.
-                    let selecting = receipt_bundle.as_ref().and_then(|bundle| {
-                        super::veriloga_interface::view_selecting_module(
-                            &model.library_manager,
-                            bundle,
-                            report.abi.module_name.as_ref(),
-                        )
-                        .cloned()
-                    });
-                    let receipt = match &selecting {
-                        Some(reference) => {
-                            let symbol = crate::state::CellViewRef::new(
-                                &reference.library,
-                                &reference.cell,
-                                "symbol",
-                            );
-                            let drawn = model.load_symbol_document(&symbol).ok();
-                            let applied = apply_compiled_interface(
-                                &mut model.library_manager,
-                                &model.workspace.content.schematic_buffers,
-                                reference,
-                                &report,
-                            );
-                            if applied.wrote {
-                                model.workspace.content.project_metadata_dirty = true;
-                                // Placed instances draw the module as it now
-                                // stands, their wires on the pins they kept.
-                                let redrawn = model.load_symbol_document(&symbol).ok();
-                                model.carry_placed_instances(
-                                    &symbol,
-                                    drawn.as_ref(),
-                                    redrawn.as_ref(),
-                                    &Default::default(),
-                                    None,
-                                );
-                            }
-                            if let crate::state::VerilogAInterfaceOutcome::Refused(reason) =
-                                &applied.outcome
-                            {
-                                model.record(
-                                    LogSeverity::Warning,
-                                    LogSource::Studio,
-                                    format!(
-                                        "The module compiled, but its ports did not become the cell's interface: {reason}."
-                                    ),
-                                );
-                            }
-                            let receipt =
-                                with_interface_outcome(receipt, reference, applied.outcome);
-                            super::veriloga_interface::offer_placement(
-                                &mut code.veriloga,
-                                receipt,
-                                reference,
-                                report.abi.formal_ports.len(),
-                            )
-                        }
-                        None => receipt,
-                    };
-                    Arc::make_mut(&mut code.veriloga.last_failure).clear();
-                    code.veriloga.last_failure_token = None;
-                    let summary = receipt.diagnostics.summary();
-                    code.veriloga.receipt = Some(receipt);
-                    model.record(
-                        LogSeverity::Info,
-                        LogSource::Studio,
-                        format!(
-                            "Compiled Verilog-A module {} for every qualified runtime target in {}.",
-                            report.abi.module_name,
-                            compile_time_text(duration, true),
-                        ),
-                    );
-                    announce_compiled(
-                        wb,
-                        &report.abi,
-                        summary.total().saturating_sub(summary.errors),
-                    );
-                }
-                Err(error) => {
-                    model.record(
-                        LogSeverity::Error,
-                        LogSource::Studio,
-                        format!(
-                            "The compiler succeeded, but the source could not be marked validated: {error}"
-                        ),
-                    );
-                }
-            }
-        }
-        Ok(VerilogACompileOutcome::Failure(diagnostics)) => {
-            if let Err(error) =
-                record_veriloga_qualification(model, pending.token, None, &diagnostics)
-            {
                 model.record(
                     LogSeverity::Error,
                     LogSource::Studio,
                     format!(
-                        "The failed Verilog-A compile could not be added to the compile record: {error}"
+                        "The compiler succeeded, but the source could not be marked validated: {error}"
                     ),
                 );
+                return;
             }
-            code.veriloga.receipt = None;
+            // The ports become the interface of the view that selects the
+            // module: for a shared source, that module's cell.
+            let selecting = super::veriloga_interface::view_selecting_module(
+                &model.library_manager,
+                &bundle,
+                report.abi.module_name.as_ref(),
+            )
+            .cloned();
+            let receipt = match &selecting {
+                Some(reference) => {
+                    let symbol = crate::state::CellViewRef::new(
+                        &reference.library,
+                        &reference.cell,
+                        "symbol",
+                    );
+                    let drawn = model.load_symbol_document(&symbol).ok();
+                    let applied = apply_compiled_interface(
+                        &mut model.library_manager,
+                        &model.workspace.content.schematic_buffers,
+                        reference,
+                        &report,
+                    );
+                    if applied.wrote {
+                        model.workspace.content.project_metadata_dirty = true;
+                        // Placed instances draw the module as it now stands,
+                        // their wires on the pins they kept.
+                        let redrawn = model.load_symbol_document(&symbol).ok();
+                        model.carry_placed_instances(
+                            &symbol,
+                            drawn.as_ref(),
+                            redrawn.as_ref(),
+                            &Default::default(),
+                            None,
+                        );
+                    }
+                    if let crate::state::VerilogAInterfaceOutcome::Refused(reason) =
+                        &applied.outcome
+                    {
+                        model.record(
+                            LogSeverity::Warning,
+                            LogSource::Studio,
+                            format!(
+                                "The module compiled, but its ports did not become the cell's interface: {reason}."
+                            ),
+                        );
+                    }
+                    let receipt = with_interface_outcome(receipt, reference, applied.outcome);
+                    super::veriloga_interface::offer_placement(
+                        &mut code.veriloga,
+                        receipt,
+                        reference,
+                        report.abi.formal_ports.len(),
+                    )
+                }
+                None => receipt,
+            };
+            let summary = receipt.diagnostics.summary();
+            code.veriloga.compiles.land(
+                landed.key,
+                super::VerilogAModuleCompile {
+                    token: landed.token,
+                    duration: Some(landed.duration),
+                    outcome: super::VerilogAModuleOutcome::Compiled(Box::new(receipt)),
+                },
+            );
+            model.record(
+                LogSeverity::Info,
+                LogSource::Studio,
+                format!(
+                    "Compiled Verilog-A module {} for every qualified runtime target in {}.",
+                    report.abi.module_name,
+                    compile_time_text(duration, true),
+                ),
+            );
+            announce_compiled(
+                wb,
+                &report.abi,
+                summary.total().saturating_sub(summary.errors),
+            );
+        }
+        Ok(VerilogACompileOutcome::Failure(diagnostics)) => {
             let diagnostics = diagnostics
                 .into_iter()
                 .map(|diagnostic| {
@@ -748,7 +787,7 @@ pub fn poll_veriloga_compile(
                     )
                 })
                 .collect();
-            code.veriloga.last_failure = Arc::new(
+            let failure = Arc::new(
                 SourceDiagnosticCollection::try_new(diagnostics).unwrap_or_else(|error| {
                     SourceDiagnosticCollection::try_new(vec![diagnostic_capacity_failure(
                         pending.token,
@@ -757,17 +796,10 @@ pub fn poll_veriloga_compile(
                     .unwrap_or_default()
                 }),
             );
-            code.veriloga.last_failure_token = Some(pending.token);
-            model.record(
-                LogSeverity::Error,
-                LogSource::Studio,
-                "Verilog-A compilation failed. Review the source diagnostics.",
-            );
-            announce_compile_failed(wb, &code.veriloga.last_failure);
+            land_failure(model, code, wb, &bundle, landed, failure);
         }
         Err(()) => {
-            code.veriloga.receipt = None;
-            code.veriloga.last_failure = Arc::new(
+            let failure = Arc::new(
                 SourceDiagnosticCollection::try_new(vec![
                     SourceEditorDiagnostic::current(
                         "rspice.veriloga.compiler-worker",
@@ -789,30 +821,54 @@ pub fn poll_veriloga_compile(
                 ])
                 .unwrap_or_default(),
             );
-            let worker_diagnostics = code.veriloga.last_failure.clone();
-            if let Err(error) = record_veriloga_qualification(
-                model,
-                pending.token,
-                None,
-                worker_diagnostics.as_slice(),
-            ) {
-                model.record(
-                    LogSeverity::Error,
-                    LogSource::Studio,
-                    format!(
-                        "The stopped compile could not be added to the compile record: {error}"
-                    ),
-                );
-            }
-            code.veriloga.last_failure_token = Some(pending.token);
-            model.record(
-                LogSeverity::Error,
-                LogSource::Studio,
-                "The Verilog-A compiler worker stopped before publishing a report.",
-            );
-            announce_compile_failed(wb, &code.veriloga.last_failure);
+            land_failure(model, code, wb, &bundle, landed, failure);
         }
     }
+}
+
+/// Which module a finished compile is of, of which text, and how long it
+/// took.
+struct Landed {
+    key: super::VerilogAModuleKey,
+    token: VerilogASourceOperationToken,
+    duration: Duration,
+}
+
+/// Keep a refused compile with its module, in the session and in the
+/// source's compile history, and say so on the status bar.
+fn land_failure(
+    model: &mut Model,
+    code: &mut SourceEditingState,
+    wb: &mut WorkbenchSession,
+    bundle: &ProjectSourceBundle,
+    landed: Landed,
+    failure: Arc<SourceDiagnosticCollection>,
+) {
+    if let Err(error) =
+        record_veriloga_qualification(model, bundle, &landed, None, failure.as_slice())
+    {
+        model.record(
+            LogSeverity::Error,
+            LogSource::Studio,
+            format!(
+                "The failed Verilog-A compile could not be added to the compile record: {error}"
+            ),
+        );
+    }
+    model.record(
+        LogSeverity::Error,
+        LogSource::Studio,
+        "Verilog-A compilation failed. Review the source diagnostics.",
+    );
+    announce_compile_failed(wb, &failure);
+    code.veriloga.compiles.land(
+        landed.key,
+        super::VerilogAModuleCompile {
+            token: landed.token,
+            duration: Some(landed.duration),
+            outcome: super::VerilogAModuleOutcome::Failed(failure),
+        },
+    );
 }
 
 /// Say on the status bar what a passing compile made, where a screen reader
@@ -885,137 +941,30 @@ fn announce_compile_failed(workbench: &mut WorkbenchSession, failure: &SourceDia
     workbench.prompt(announcement);
 }
 
+/// Keep a finished compile in its source's compile history, which is saved
+/// with the project.
 fn record_veriloga_qualification(
     model: &mut Model,
-    token: VerilogASourceOperationToken,
+    bundle: &ProjectSourceBundle,
+    landed: &Landed,
     report: Option<&RuntimeCompileReport>,
     diagnostics: &[SourceEditorDiagnostic],
 ) -> Result<u64, String> {
-    let selected = selected_veriloga_source_in(model)?;
-    if !selected.matches_token(model.workspace.content.project.id(), token) {
-        return Err("the compile result no longer matches the current source".to_owned());
-    }
-    let resolved = super::veriloga_profile::resolve_veriloga_build_profile(selected.bundle())?;
-    let selected_module = report
-        .map(|report| report.abi.module_name.to_string())
-        .or_else(|| selected.selected_module().map(str::to_owned))
-        .or_else(|| resolved.profile.entry_modules.first().cloned())
-        .unwrap_or_else(|| {
-            super::veriloga_profile::module_name_from_path(selected.bundle().root().logical_path())
-        });
-    let report_bytes = match report {
-        Some(report) => serde_json::to_vec(report),
-        None => serde_json::to_vec(diagnostics),
-    }
-    .map_err(|error| format!("could not encode the compile report: {error}"))?;
-    let report_digest =
-        crate::product::ContentDigest::from_bytes(sha2::Sha256::digest(&report_bytes).into());
-    let targets = report
-        .map(|report| {
-            report
-                .targets
-                .all()
-                .iter()
-                .map(|target| crate::state::ProjectSourceQualificationTarget {
-                    name: target.target.label().to_owned(),
-                    readiness: runtime_readiness_label(target.readiness).to_owned(),
-                    maturity: runtime_maturity_label(target.maturity).to_owned(),
-                    detail: target.detail.clone(),
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    let checks = report
-        .map(|report| {
-            report
-                .specialist
-                .checks
-                .iter()
-                .map(|check| crate::state::ProjectSourceQualificationCheck {
-                    name: specialist_check_label(check.kind).to_owned(),
-                    disposition: specialist_disposition_label(check.disposition).to_owned(),
-                    findings: check.findings,
-                    detail: check.detail.clone(),
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    let error_count = diagnostics
-        .iter()
-        .filter(|diagnostic| diagnostic.severity == SourceEditorSeverity::Error)
-        .count();
-    let warning_count = diagnostics
-        .iter()
-        .filter(|diagnostic| diagnostic.severity == SourceEditorSeverity::Warning)
-        .count();
-    let recorded_at_unix_ms = crate::time_compat::unix_epoch()
-        .as_millis()
-        .try_into()
-        .map_err(|_| "the compile time exceeds the range a record can hold".to_owned())?;
-    let record = crate::state::ProjectSourceQualificationAttempt {
-        attempt_id: uuid::Uuid::new_v4(),
-        recorded_at_unix_ms,
-        source_revision: token.revision,
-        source_closure_digest: token.closure_digest,
-        profile_digest: resolved.digest,
-        package_name: resolved.profile.package.name,
-        package_version: resolved.profile.package.version,
-        selected_module,
-        compiler_version: env!("CARGO_PKG_VERSION").to_owned(),
-        disposition: if report.is_some() {
-            crate::state::ProjectSourceQualificationDisposition::Passed
-        } else {
-            crate::state::ProjectSourceQualificationDisposition::Failed
+    let attempt = compile_record(
+        bundle,
+        CompileRecordInputs {
+            report,
+            diagnostics,
+            selected_module: landed.key.module.as_deref(),
+            duration: Some(landed.duration),
+            trigger: crate::state::ProjectSourceCompileTrigger::Compile,
         },
-        report_digest,
-        targets,
-        checks,
-        error_count,
-        warning_count,
-    };
-    let sequence = model
+    )?;
+    model
         .workspace
         .content
-        .append_project_source_qualification(token.bundle_id, record)
-        .map_err(|error| error.to_string())?;
-    Ok(sequence)
-}
-
-const fn runtime_readiness_label(readiness: RuntimeTargetReadiness) -> &'static str {
-    match readiness {
-        RuntimeTargetReadiness::Available => "available",
-        RuntimeTargetReadiness::Unavailable => "unavailable",
-        RuntimeTargetReadiness::Rejected => "rejected",
-    }
-}
-
-const fn runtime_maturity_label(maturity: RuntimeTargetMaturity) -> &'static str {
-    match maturity {
-        RuntimeTargetMaturity::Production => "production",
-        RuntimeTargetMaturity::Preview => "preview",
-        RuntimeTargetMaturity::QualificationOnly => "qualification-only",
-    }
-}
-
-const fn specialist_check_label(check: rspice_veriloga::SpecialistCheckKind) -> &'static str {
-    match check {
-        rspice_veriloga::SpecialistCheckKind::HiddenState => "hidden-state",
-        rspice_veriloga::SpecialistCheckKind::Discontinuity => "discontinuity",
-        rspice_veriloga::SpecialistCheckKind::UnitsAndRanges => "units-and-ranges",
-        rspice_veriloga::SpecialistCheckKind::Convergence => "convergence",
-        rspice_veriloga::SpecialistCheckKind::Portability => "portability",
-    }
-}
-
-const fn specialist_disposition_label(
-    disposition: rspice_veriloga::SpecialistCheckDisposition,
-) -> &'static str {
-    match disposition {
-        rspice_veriloga::SpecialistCheckDisposition::Evaluated => "evaluated",
-        rspice_veriloga::SpecialistCheckDisposition::Findings => "findings",
-        rspice_veriloga::SpecialistCheckDisposition::EvidenceOnly => "evidence-only",
-        rspice_veriloga::SpecialistCheckDisposition::NotEvaluated => "not-evaluated",
-    }
+        .append_project_source_qualification(bundle.id(), attempt)
+        .map_err(|error| error.to_string())
 }
 
 #[cfg(test)]
@@ -1050,6 +999,8 @@ mod tests {
         tests::{SourceHarness, harness},
     };
     use rspice_app_state::workbench::app_state::model::compile_project_bundle_receipt;
+
+    use super::super::veriloga_receipt;
 
     /// A `behavioral/<cell>/veriloga` view binding `module`, owning a
     /// one-file bundle at `root` that holds `source`.
@@ -1133,15 +1084,25 @@ mod tests {
 
         request_veriloga_compile(&mut SourceFeature::workspace_parts(&mut harness.cx())).unwrap();
 
-        let request = harness
+        let asked = harness
             .state
             .source_editing
             .veriloga
-            .compile_request
-            .clone()
-            .expect("the click took the closure");
-        assert_eq!(request.bundle().revision(), before);
-        assert!(request.bundle().build_profile_path().is_none());
+            .compiles
+            .waiting
+            .front()
+            .expect("the click asked for a compile")
+            .key
+            .clone();
+        let bundle = harness
+            .model
+            .workspace
+            .content
+            .project_sources
+            .get_bundle(asked.bundle_id)
+            .unwrap();
+        assert_eq!(bundle.revision(), before);
+        assert!(bundle.build_profile_path().is_none());
     }
 
     /// A build profile written over the one a bundle holds is an ordinary
@@ -1151,7 +1112,13 @@ mod tests {
     fn a_build_profile_is_written_over_the_document_the_bundle_holds() {
         let mut harness = portless_module();
         request_veriloga_compile(&mut SourceFeature::workspace_parts(&mut harness.cx())).unwrap();
-        harness.state.source_editing.veriloga.compile_request = None;
+        harness
+            .state
+            .source_editing
+            .veriloga
+            .compiles
+            .waiting
+            .clear();
         let selected = selected_veriloga_source_in(&harness.model).unwrap();
         let revision = selected.bundle().revision();
         let mut profile =
@@ -1209,16 +1176,23 @@ mod tests {
         )
         .unwrap();
 
+        let landed = Landed {
+            key: super::super::VerilogAModuleKey::of(&selected),
+            token,
+            duration: Duration::from_millis(40),
+        };
         let first = record_veriloga_qualification(
             &mut harness.model,
-            token,
+            selected.bundle(),
+            &landed,
             Some(&report),
             receipt.diagnostics.as_slice(),
         )
         .unwrap();
         let second = record_veriloga_qualification(
             &mut harness.model,
-            token,
+            selected.bundle(),
+            &landed,
             Some(&report),
             receipt.diagnostics.as_slice(),
         )
@@ -1233,6 +1207,13 @@ mod tests {
             .unwrap();
         assert_eq!((first, second), (1, 2));
         assert_eq!(bundle.qualifications().len(), 2);
+        let kept = &bundle.qualifications()[1];
+        assert_eq!(
+            kept.duration_ms,
+            Some(40),
+            "the history keeps how long it took"
+        );
+        assert_eq!(kept.findings.len(), receipt.diagnostics.len());
         assert_eq!(bundle.revision(), revision);
         assert_eq!(bundle.closure_digest(), closure_digest);
         bundle.validate().unwrap();
@@ -1515,7 +1496,13 @@ mod tests {
             selected.selected_module(),
         )
         .unwrap();
-        harness.state.source_editing.veriloga.receipt = Some(receipt);
+        harness
+            .state
+            .source_editing
+            .veriloga
+            .compiles
+            .keep_receipt(receipt);
+        assert!(veriloga_receipt(&harness.state.source_editing.veriloga, &selected).is_some());
         let before = selected.token(harness.model.workspace.content.project.id());
 
         assert!(
@@ -1535,7 +1522,14 @@ mod tests {
         assert!(after.revision > before.revision);
         assert_ne!(after.closure_digest, before.closure_digest);
         assert!(!edited.bundle().validation_is_current());
-        assert!(harness.state.source_editing.veriloga.receipt.is_none());
+        // The compile stays with the module, of the text it compiled, which
+        // the source no longer holds.
+        let veriloga = &harness.state.source_editing.veriloga;
+        assert!(veriloga_receipt(veriloga, &edited).is_none());
+        assert_eq!(
+            super::super::veriloga_standing(veriloga, &edited),
+            super::super::VerilogAModuleStanding::Edited
+        );
         assert!(harness.model.workspace.content.project_sources_dirty);
     }
 
@@ -1607,12 +1601,7 @@ mod tests {
                 (**receipt.compilation.report()).clone(),
             )))
             .unwrap();
-        harness.state.source_editing.veriloga.pending = Some(PendingVerilogACompile::new(
-            receipt.compilation.token(),
-            receiver,
-            None,
-            Default::default(),
-        ));
+        start_running(&mut harness, &selected, receiver, Default::default());
 
         poll_veriloga_compile(
             &mut harness.model,
@@ -1620,12 +1609,8 @@ mod tests {
             &mut harness.wb,
         );
 
-        let published = harness
-            .state
-            .source_editing
-            .veriloga
-            .receipt
-            .as_ref()
+        let veriloga = &harness.state.source_editing.veriloga;
+        let published = veriloga_receipt(veriloga, &selected)
             .expect("a pass carrying advisories still publishes a receipt");
         assert_eq!(published.diagnostics.summary().errors, 0);
         assert!(
@@ -1634,22 +1619,10 @@ mod tests {
                 .iter()
                 .any(|diagnostic| diagnostic.code() == "VA-SEM-NO-EFFECT-SYSTEM-TASK")
         );
-        assert!(
-            harness
-                .state
-                .source_editing
-                .veriloga
-                .last_failure
-                .is_empty()
-        );
-        assert!(
-            harness
-                .state
-                .source_editing
-                .veriloga
-                .last_failure_token
-                .is_none()
-        );
+        assert!(matches!(
+            super::super::veriloga_standing(veriloga, &selected),
+            super::super::VerilogAModuleStanding::Compiled { warnings: 1, .. }
+        ));
     }
 
     #[test]
@@ -1719,12 +1692,7 @@ mod tests {
                 (**receipt.compilation.report()).clone(),
             )))
             .unwrap();
-        harness.state.source_editing.veriloga.pending = Some(PendingVerilogACompile::new(
-            receipt.compilation.token(),
-            receiver,
-            None,
-            Default::default(),
-        ));
+        start_running(&mut harness, &selected, receiver, Default::default());
         poll_veriloga_compile(
             &mut harness.model,
             &mut harness.state.source_editing,
@@ -1732,12 +1700,7 @@ mod tests {
         );
 
         // Problems lists every diagnostic of the published receipt.
-        let published = harness
-            .state
-            .source_editing
-            .veriloga
-            .receipt
-            .as_ref()
+        let published = veriloga_receipt(&harness.state.source_editing.veriloga, &selected)
             .expect("a pass carrying a warning still publishes a receipt");
         let warning = published
             .diagnostics
@@ -1751,12 +1714,35 @@ mod tests {
         );
     }
 
+    /// Start `selected`'s compile as if Compile had been pressed, its result
+    /// to come from `receiver`.
+    fn start_running(
+        harness: &mut SourceHarness,
+        selected: &SelectedVerilogASource,
+        receiver: mpsc::Receiver<VerilogACompileOutcome>,
+        delay_select: rspice_veriloga::canonical_ir::digital::DigitalDelaySelect,
+    ) {
+        harness.state.source_editing.veriloga.compiles.running = Some(PendingVerilogACompile::new(
+            super::super::VerilogAModuleKey::of(selected),
+            selected.token(harness.model.workspace.content.project.id()),
+            receiver,
+            None,
+            delay_select,
+        ));
+    }
+
+    /// A compile lands on the module it compiled whatever is in front when
+    /// it finishes: the reader who moved on to another view finds the first
+    /// one compiled on coming back to it.
     #[test]
-    fn completed_async_compile_cannot_cross_publish_between_cell_views() {
+    fn a_compile_lands_on_its_own_module_whatever_view_is_in_front() {
         let mut harness = harness();
         let first = add_cell_bundle(&mut harness, "first");
         let second = add_cell_bundle(&mut harness, "second");
-        harness.model.workspace.open_view(first, ViewType::VerilogA);
+        harness
+            .model
+            .workspace
+            .open_view(first.clone(), ViewType::VerilogA);
         let first_selected = selected_veriloga_source_in(&harness.model).unwrap();
         let receipt = compile_project_bundle_receipt(
             harness.model.workspace.content.project.id(),
@@ -1770,13 +1756,7 @@ mod tests {
                 (**receipt.compilation.report()).clone(),
             )))
             .unwrap();
-        harness.state.source_editing.veriloga.receipt = None;
-        harness.state.source_editing.veriloga.pending = Some(PendingVerilogACompile::new(
-            receipt.compilation.token(),
-            receiver,
-            None,
-            Default::default(),
-        ));
+        start_running(&mut harness, &first_selected, receiver, Default::default());
         harness
             .model
             .workspace
@@ -1788,17 +1768,34 @@ mod tests {
             &mut harness.wb,
         );
 
-        assert!(harness.state.source_editing.veriloga.pending.is_none());
-        assert!(harness.state.source_editing.veriloga.receipt.is_none());
+        let veriloga = &harness.state.source_editing.veriloga;
+        assert!(veriloga.compiles.running().is_none());
         let second_selected = selected_veriloga_source_in(&harness.model).unwrap();
-        assert!(!second_selected.matches_token(
-            harness.model.workspace.content.project.id(),
-            receipt.compilation.token()
+        assert!(veriloga_receipt(veriloga, &second_selected).is_none());
+        assert_eq!(
+            super::super::veriloga_standing(veriloga, &second_selected),
+            super::super::VerilogAModuleStanding::NotCompiled
+        );
+        harness.model.workspace.open_view(first, ViewType::VerilogA);
+        let first_selected = selected_veriloga_source_in(&harness.model).unwrap();
+        let veriloga = &harness.state.source_editing.veriloga;
+        assert!(veriloga_receipt(veriloga, &first_selected).is_some());
+        assert!(matches!(
+            super::super::veriloga_standing(veriloga, &first_selected),
+            super::super::VerilogAModuleStanding::Compiled { .. }
         ));
+        assert_eq!(
+            first_selected.bundle().qualifications().len(),
+            1,
+            "the compile is kept in its own source's history"
+        );
     }
 
+    /// A compile whose view named another module while it ran is still a
+    /// compile of the module it compiled: it lands on that module, and the
+    /// view, which now names another, is not compiled by it.
     #[test]
-    fn completed_async_compile_cannot_publish_after_module_contract_changes() {
+    fn a_compile_lands_on_the_module_it_compiled_after_the_view_names_another() {
         let mut harness = harness();
         let reference = add_cell_bundle(&mut harness, "module_change");
         harness
@@ -1818,12 +1815,7 @@ mod tests {
                 (**receipt.compilation.report()).clone(),
             )))
             .unwrap();
-        harness.state.source_editing.veriloga.pending = Some(PendingVerilogACompile::new(
-            receipt.compilation.token(),
-            receiver,
-            None,
-            Default::default(),
-        ));
+        start_running(&mut harness, &selected, receiver, Default::default());
         harness
             .model
             .library_manager
@@ -1840,14 +1832,139 @@ mod tests {
             &mut harness.wb,
         );
 
-        assert!(harness.state.source_editing.veriloga.pending.is_none());
-        assert!(harness.state.source_editing.veriloga.receipt.is_none());
+        let veriloga = &harness.state.source_editing.veriloga;
+        assert!(veriloga.compiles.running().is_none());
+        assert!(
+            veriloga
+                .compiles
+                .receipt(&super::super::VerilogAModuleKey::of(&selected))
+                .is_some()
+        );
         let changed = selected_veriloga_source_in(&harness.model).unwrap();
-        assert!(!changed.matches_token(
+        assert!(veriloga_receipt(veriloga, &changed).is_none());
+        assert_eq!(
+            super::super::veriloga_standing(veriloga, &changed),
+            super::super::VerilogAModuleStanding::NotCompiled
+        );
+    }
+
+    /// A compile whose source's text changed while it ran is of text that
+    /// is gone: it is thrown away, and the reader is told which module's.
+    #[test]
+    fn a_compile_of_text_edited_while_it_ran_is_thrown_away_and_said_so() {
+        let mut harness = harness();
+        let reference = add_cell_bundle(&mut harness, "moving");
+        harness
+            .model
+            .workspace
+            .open_view(reference, ViewType::VerilogA);
+        let selected = selected_veriloga_source_in(&harness.model).unwrap();
+        let receipt = compile_project_bundle_receipt(
             harness.model.workspace.content.project.id(),
-            receipt.compilation.token()
-        ));
-        assert!(!changed.bundle().validation_is_current());
+            selected.bundle(),
+            selected.selected_module(),
+        )
+        .unwrap();
+        let (sender, receiver) = mpsc::channel();
+        sender
+            .send(VerilogACompileOutcome::Success(Box::new(
+                (**receipt.compilation.report()).clone(),
+            )))
+            .unwrap();
+        start_running(&mut harness, &selected, receiver, Default::default());
+        assert!(
+            replace_selected_veriloga_file(
+                &mut SourceFeature::workspace_parts(&mut harness.cx()),
+                &selected,
+                "shared.va",
+                "module shared_model(p, n); inout p, n; electrical p, n; real moved; endmodule\n"
+                    .to_owned(),
+            )
+            .unwrap()
+        );
+
+        poll_veriloga_compile(
+            &mut harness.model,
+            &mut harness.state.source_editing,
+            &mut harness.wb,
+        );
+
+        let veriloga = &harness.state.source_editing.veriloga;
+        assert!(veriloga.compiles.running().is_none());
+        let edited = selected_veriloga_source_in(&harness.model).unwrap();
+        assert_eq!(
+            super::super::veriloga_standing(veriloga, &edited),
+            super::super::VerilogAModuleStanding::NotCompiled
+        );
+        assert!(edited.bundle().qualifications().is_empty());
+    }
+
+    /// Compile pressed on one module while another compiles is never
+    /// refused: it waits its turn, and both land, each on its own module.
+    #[test]
+    fn a_compile_asked_while_another_runs_waits_and_both_land() {
+        let mut harness = harness();
+        let first = add_cell_bundle(&mut harness, "first");
+        let second = add_cell_bundle(&mut harness, "second");
+        harness
+            .model
+            .workspace
+            .open_view(first.clone(), ViewType::VerilogA);
+        request_veriloga_compile(&mut SourceFeature::workspace_parts(&mut harness.cx())).unwrap();
+        harness
+            .model
+            .workspace
+            .open_view(second.clone(), ViewType::VerilogA);
+        request_veriloga_compile(&mut SourceFeature::workspace_parts(&mut harness.cx()))
+            .expect("a second compile waits rather than being refused");
+        let ctx = egui::Context::default();
+        for _ in 0..2 {
+            let deck = None;
+            consume_veriloga_compile_request(
+                &harness.model,
+                &mut harness.state.source_editing,
+                deck,
+                &ctx,
+            );
+            assert!(
+                harness
+                    .state
+                    .source_editing
+                    .veriloga
+                    .compiles
+                    .running()
+                    .is_some()
+            );
+            let started = std::time::Instant::now();
+            while harness
+                .state
+                .source_editing
+                .veriloga
+                .compiles
+                .running()
+                .is_some()
+            {
+                assert!(started.elapsed() < Duration::from_secs(120), "compile hung");
+                std::thread::sleep(Duration::from_millis(10));
+                poll_veriloga_compile(
+                    &mut harness.model,
+                    &mut harness.state.source_editing,
+                    &mut harness.wb,
+                );
+            }
+        }
+        for reference in [first, second] {
+            harness
+                .model
+                .workspace
+                .open_view(reference, ViewType::VerilogA);
+            let selected = selected_veriloga_source_in(&harness.model).unwrap();
+            assert!(
+                veriloga_receipt(&harness.state.source_editing.veriloga, &selected).is_some(),
+                "{} compiled",
+                selected.view().display_path()
+            );
+        }
     }
 
     /// The published receipt names the min:typ:max selection its compile
@@ -1870,12 +1987,7 @@ mod tests {
         assert!(matches!(outcome, VerilogACompileOutcome::Success(_)));
         let (sender, receiver) = mpsc::channel();
         sender.send(outcome).unwrap();
-        harness.state.source_editing.veriloga.pending = Some(PendingVerilogACompile::new(
-            selected.token(harness.model.workspace.content.project.id()),
-            receiver,
-            None,
-            DigitalDelaySelect::Min,
-        ));
+        start_running(&mut harness, &selected, receiver, DigitalDelaySelect::Min);
 
         poll_veriloga_compile(
             &mut harness.model,
@@ -1883,12 +1995,7 @@ mod tests {
             &mut harness.wb,
         );
 
-        let published = &harness
-            .state
-            .source_editing
-            .veriloga
-            .receipt
-            .as_ref()
+        let published = &veriloga_receipt(&harness.state.source_editing.veriloga, &selected)
             .expect("the compile is published")
             .compilation;
         assert_eq!(published.delay_select(), DigitalDelaySelect::Min);

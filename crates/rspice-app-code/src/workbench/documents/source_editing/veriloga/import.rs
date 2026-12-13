@@ -695,7 +695,7 @@ pub fn import_dropped_veriloga_sources(
     if model.safe_mode.project_read_only() {
         return Err("The active project is read-only.".to_owned());
     }
-    if veriloga.import_requested || veriloga.pending.is_some() {
+    if veriloga.import_requested || veriloga.compiles.busy() {
         return Err("A Verilog-A/AMS import or compile transaction is already active.".to_owned());
     }
     if let Some(file) = dropped

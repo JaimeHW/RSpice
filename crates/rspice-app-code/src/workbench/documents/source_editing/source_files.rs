@@ -44,9 +44,8 @@ fn block_reason(
     } else if model.safe_mode.project_read_only() {
         Some(MessageId::SourceProjectReadOnly)
     } else {
-        code.veriloga
-            .pending
-            .is_some()
+        super::front_veriloga_module(model)
+            .is_some_and(|key| code.veriloga.compiles.compiling(&key))
             .then_some(MessageId::SourceWaitsForCompile)
     }
 }

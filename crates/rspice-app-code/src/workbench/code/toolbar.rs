@@ -108,8 +108,10 @@ const VERILOGA: &[ToolbarEntry<SourceFeature>] = &[
     icon(SourceCommand::FindCodeDocument.key(), WorkbenchIcon::Search),
 ];
 
+/// Whether the module in front is compiling or waiting to.
 fn compile_pending(reads: &Reads<'_, SourceFeature>) -> bool {
-    reads.state.source_editing.veriloga.pending.is_some()
+    crate::workbench::documents::source_editing::front_veriloga_module(reads.model)
+        .is_some_and(|key| reads.state.source_editing.veriloga.compiles.compiling(&key))
 }
 
 fn no_compile_pending(reads: &Reads<'_, SourceFeature>) -> bool {

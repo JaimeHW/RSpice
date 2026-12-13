@@ -499,6 +499,8 @@ pub fn seed_veriloga_view(
     bundle.mark_validated().map_err(|error| {
         format!("The compiled starter module could not keep its validation identity: {error}")
     })?;
+    super::veriloga_compile::record_starter_compile(&mut bundle, &receipt)
+        .map_err(|error| format!("The starter module's compile could not be kept: {error}"))?;
 
     // The view, then the source it owns, then the interface its compile
     // defines, which writes `veriloga.ports` and the generated symbol.

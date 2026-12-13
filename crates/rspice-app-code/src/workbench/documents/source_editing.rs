@@ -15,6 +15,7 @@ mod source_navigation;
 mod veriloga;
 mod veriloga_assist;
 mod veriloga_catalog;
+mod veriloga_compiles;
 mod veriloga_format;
 mod veriloga_inspector;
 mod veriloga_interface;
@@ -56,7 +57,7 @@ pub(crate) use source_navigation::{
 };
 pub use veriloga::{
     PickedSource, SelectedVerilogASource, active_veriloga_file_path, cancel_veriloga_compile,
-    close_veriloga_import_form, commit_veriloga_source_replacement,
+    close_veriloga_import_form, commit_veriloga_source_replacement, front_veriloga_module,
     import_dropped_veriloga_sources, invalidate_veriloga_evidence,
     project_bundle_closure_for_provenance, replace_selected_veriloga_file,
     request_veriloga_add_files, request_veriloga_compile, request_veriloga_import_locate,
@@ -67,11 +68,15 @@ pub use veriloga::{
 #[cfg(any(test, feature = "test-support"))]
 pub use veriloga::{complete_veriloga_file_pick, complete_veriloga_files_pick};
 pub use veriloga::{consume_veriloga_compile_request, poll_veriloga_compile, poll_veriloga_import};
+pub use veriloga_compiles::{
+    VerilogACompiles, VerilogAModuleCompile, VerilogAModuleFindings, VerilogAModuleKey,
+    VerilogAModuleOutcome, VerilogAModuleRecord, VerilogAModuleStanding, WaitingVerilogACompile,
+};
 #[cfg(any(test, feature = "test-support"))]
 pub use veriloga_inspector::veriloga_diagnostics;
 pub use veriloga_inspector::{
     VerilogAInspectorAction, show_veriloga_inspector, veriloga_compile_status,
-    veriloga_current_diagnostics, veriloga_receipt,
+    veriloga_current_diagnostics, veriloga_receipt, veriloga_standing,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use veriloga_interface::VerilogASymbolDrift;

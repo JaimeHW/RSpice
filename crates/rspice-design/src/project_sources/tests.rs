@@ -841,6 +841,9 @@ fn compile_attempt(bundle: &ProjectSourceBundle) -> ProjectSourceQualificationAt
         checks: Vec::new(),
         error_count: 0,
         warning_count: 0,
+        duration_ms: None,
+        findings: Vec::new(),
+        trigger: Default::default(),
     }
 }
 

@@ -343,9 +343,13 @@ fn source_collections_count_what_their_rows_say() {
         .mark_currentness(DiagnosticCurrentness::StaleSource);
     let mut waived_code = code("T-WAIVED-CODE");
     waived_code.canonical.suppression = Some(waiver());
-    state.code.source_editing.veriloga.last_failure = Arc::new(
-        SourceDiagnosticCollection::try_new(vec![stale_code, waived_code, code("T-CODE")])
-            .expect("the fixture collection is well formed"),
+    state.code.source_editing.veriloga.compiles.list_for_test(
+        rspice_app_state::state::ProjectSourceId::new(),
+        Arc::new(
+            SourceDiagnosticCollection::try_new(vec![stale_code, waived_code, code("T-CODE")])
+                .expect("the fixture collection is well formed"),
+        ),
+        true,
     );
 
     let listed = listing(&state);
@@ -504,7 +508,12 @@ fn a_clean_compile_reads_as_no_findings() {
         Some("gain"),
     )
     .expect("the module compiles");
-    state.code.source_editing.veriloga.receipt = Some(receipt);
+    state
+        .code
+        .source_editing
+        .veriloga
+        .compiles
+        .keep_receipt(receipt);
 
     let listed = listing(&state);
     assert_eq!(listed.len(), 0);
@@ -519,6 +528,13 @@ fn a_clean_compile_reads_as_no_findings() {
         .project_sources
         .replace_bundle_file_content(bundle_id, &root, format!("{root_content}\n"))
         .expect("the root accepts an added line");
+    // The next frame reads the source as it stands.
+    state
+        .code
+        .source_editing
+        .veriloga
+        .compiles
+        .sync(&state.model.workspace.content.project_sources);
     assert_eq!(*listing(&state).empty_reason(), EmptyReason::OutOfDate);
 }
 

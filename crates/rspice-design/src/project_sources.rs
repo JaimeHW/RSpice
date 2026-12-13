@@ -615,6 +615,50 @@ pub struct ProjectSourceQualificationCheck {
     pub detail: String,
 }
 
+/// How serious one finding of a compile is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ProjectSourceFindingSeverity {
+    Hint,
+    Information,
+    Warning,
+    Error,
+}
+
+/// One finding of a compile, kept with the compile in the history: what the
+/// compiler said and where, so a reopened project still lists it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectSourceQualificationFinding {
+    pub severity: ProjectSourceFindingSeverity,
+    /// Who raised it, and its code, as the compiler names them.
+    pub producer: String,
+    pub code: String,
+    pub message: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub detail: String,
+    /// The file of the source it is in, by its path in the bundle.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+    /// One-based.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<usize>,
+    /// One-based.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub column: Option<usize>,
+}
+
+/// What asked for a compile.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ProjectSourceCompileTrigger {
+    /// The author pressed Compile, or a command compiled the module for them.
+    #[default]
+    Compile,
+    /// A run compiled the module it was about to simulate.
+    Run,
+}
+
 /// Qualification evidence submitted for the current source identity.
 /// The bundle assigns its history sequence only after identity checks pass.
 #[derive(Debug)]
@@ -634,6 +678,10 @@ pub struct ProjectSourceQualificationAttempt {
     pub checks: Vec<ProjectSourceQualificationCheck>,
     pub error_count: usize,
     pub warning_count: usize,
+    /// How long the compile took, where it was timed.
+    pub duration_ms: Option<u64>,
+    pub findings: Vec<ProjectSourceQualificationFinding>,
+    pub trigger: ProjectSourceCompileTrigger,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -659,12 +707,29 @@ pub struct ProjectSourceQualificationRecord {
     pub error_count: usize,
     #[serde(default)]
     pub warning_count: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub findings: Vec<ProjectSourceQualificationFinding>,
+    #[serde(default, skip_serializing_if = "is_compile_trigger")]
+    pub trigger: ProjectSourceCompileTrigger,
+}
+
+fn is_compile_trigger(trigger: &ProjectSourceCompileTrigger) -> bool {
+    *trigger == ProjectSourceCompileTrigger::Compile
 }
 
 impl ProjectSourceQualificationRecord {
     #[must_use]
     pub const fn sequence(&self) -> u64 {
         self.sequence
+    }
+
+    /// Whether this compile was of `module`: the module it elaborated, or
+    /// any module where the view leaves the choice to the compiler.
+    #[must_use]
+    pub fn is_of_module(&self, module: Option<&str>) -> bool {
+        module.is_none_or(|module| self.selected_module == module)
     }
 
     fn validate(&self) -> Result<(), ProjectSourceError> {
@@ -705,6 +770,16 @@ impl ProjectSourceQualificationRecord {
                 || check.name.len() > MAX_PROJECT_SOURCE_LOGICAL_PATH_BYTES
                 || check.disposition.len() > MAX_PROJECT_SOURCE_LOGICAL_PATH_BYTES
                 || check.detail.len() > MAX_PROJECT_CODE_SOURCE_BYTES
+        }) || self.findings.iter().any(|finding| {
+            finding.code.trim().is_empty()
+                || finding.producer.len() > MAX_PROJECT_SOURCE_LOGICAL_PATH_BYTES
+                || finding.code.len() > MAX_PROJECT_SOURCE_LOGICAL_PATH_BYTES
+                || finding.message.len() > MAX_PROJECT_CODE_SOURCE_BYTES
+                || finding.detail.len() > MAX_PROJECT_CODE_SOURCE_BYTES
+                || finding
+                    .file
+                    .as_ref()
+                    .is_some_and(|file| file.len() > MAX_PROJECT_SOURCE_LOGICAL_PATH_BYTES)
         }) {
             return Err(ProjectSourceError::InvalidQualificationRecord);
         }

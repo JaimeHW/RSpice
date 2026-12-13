@@ -10,7 +10,7 @@
 
 use crate::{
     product::{ContentDigest, ProjectId},
-    state::{ProjectSourceId, VerilogACompileReceipt, VerilogAPlacementHandoff},
+    state::{ProjectSourceId, VerilogAPlacementHandoff},
 };
 use rspice_simulation::project_veriloga::VerilogASourceOperationToken;
 #[cfg(test)]
@@ -35,6 +35,8 @@ pub struct SourceFileDialogState {
 
 #[derive(Debug)]
 pub struct PendingVerilogACompile {
+    /// The module the compile is of.
+    pub key: super::VerilogAModuleKey,
     pub token: VerilogASourceOperationToken,
     pub receiver: Arc<Mutex<mpsc::Receiver<VerilogACompileOutcome>>>,
     /// The cells the design is compiled against, which its receipt names.
@@ -48,12 +50,14 @@ pub struct PendingVerilogACompile {
 
 impl PendingVerilogACompile {
     pub fn new(
+        key: super::VerilogAModuleKey,
         token: VerilogASourceOperationToken,
         receiver: mpsc::Receiver<VerilogACompileOutcome>,
         cells: Option<Arc<[rspice_veriloga::ExternalCell]>>,
         delay_select: rspice_veriloga::canonical_ir::digital::DigitalDelaySelect,
     ) -> Self {
         Self {
+            key,
             token,
             receiver: Arc::new(Mutex::new(receiver)),
             cells,
@@ -62,11 +66,21 @@ impl PendingVerilogACompile {
             cancellation: CompileCancellation::default(),
         }
     }
+
+    /// The module's name, as a sentence about the compile names it.
+    #[must_use]
+    pub fn module_name(&self) -> String {
+        self.key
+            .module
+            .clone()
+            .unwrap_or_else(|| "the module".to_owned())
+    }
 }
 
 impl Clone for PendingVerilogACompile {
     fn clone(&self) -> Self {
         Self {
+            key: self.key.clone(),
             token: self.token,
             receiver: Arc::clone(&self.receiver),
             cells: self.cells.clone(),
@@ -84,11 +98,6 @@ pub use rspice_simulation::project_veriloga::compile_service::{
 #[derive(Debug, Clone, Default)]
 pub struct VerilogAWorkbenchState {
     pub import_requested: bool,
-    /// A Compile the reader asked for: the source closure, build profile
-    /// included, exactly as it stood at the click. The frame loop starts it
-    /// on its next pass, where it has the egui context the worker wakes; a
-    /// result for a closure that has moved on since is stale like any other.
-    pub compile_request: Option<super::SelectedVerilogASource>,
     /// Add files is bound to the exact bundle revision and the file in front
     /// that launched the asynchronous picker.
     pub import_target: Option<VerilogAImportTarget>,
@@ -109,17 +118,8 @@ pub struct VerilogAWorkbenchState {
     /// A built-in standard header the editor well shows read-only in place of
     /// the selected file. Choosing a file of the bundle returns to editing.
     pub(crate) viewed_header: Option<VerilogAHeaderView>,
-    pub pending: Option<PendingVerilogACompile>,
-    pub receipt: Option<VerilogACompileReceipt>,
-    pub last_failure: Arc<crate::state::code_diagnostics::SourceDiagnosticCollection>,
-    pub last_failure_token: Option<VerilogASourceOperationToken>,
-    /// How long the last finished compile took, and of which source.
-    pub last_compile_duration: Option<(VerilogASourceOperationToken, std::time::Duration)>,
-    /// A compile's result was thrown away because the source moved on while
-    /// it ran. Stands until the next compile starts.
-    pub compile_discarded: bool,
-    /// The status bar has yet to say so.
-    pub compile_discard_unannounced: bool,
+    /// Each module's compiles, and the compiles running and waiting.
+    pub compiles: super::VerilogACompiles,
     /// Where the open view's cell symbol stands against its interface.
     pub symbol_standing: super::veriloga_interface::VerilogASymbolStanding,
     /// Devices New Verilog-A device… created whose module the reader has not
@@ -130,8 +130,9 @@ pub struct VerilogAWorkbenchState {
 }
 
 /// The source is checked, short of generating code, once its writer pauses:
-/// what the check finds is shown as the source's findings until it changes
-/// again or is compiled. The browser build has no thread to check on.
+/// what the check finds is kept with the module as its findings until the
+/// text changes again or is compiled. The browser build has no thread to
+/// check on.
 #[derive(Debug, Clone, Default)]
 pub struct VerilogALiveCheck {
     /// The source as it was last seen changed, and the frame time then.
@@ -140,16 +141,13 @@ pub struct VerilogALiveCheck {
     /// A check on its way, of the source its token names.
     #[cfg(not(target_arch = "wasm32"))]
     pub running: Option<RunningVerilogACheck>,
-    /// What the last check of the source its token names found.
-    pub findings: Option<(
-        VerilogASourceOperationToken,
-        Arc<crate::state::code_diagnostics::SourceDiagnosticCollection>,
-    )>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Debug, Clone)]
 pub struct RunningVerilogACheck {
+    /// The module it checks.
+    pub key: super::VerilogAModuleKey,
     pub token: VerilogASourceOperationToken,
     pub receiver: Arc<Mutex<mpsc::Receiver<Vec<super::SourceEditorDiagnostic>>>>,
     /// Stops the check; dropped with the last clone of this check (the
@@ -158,24 +156,15 @@ pub struct RunningVerilogACheck {
 }
 
 impl VerilogAWorkbenchState {
-    /// Drop what the last compile proved, and stop a compile still running:
-    /// the source either was of is not the source any more. The stopped work
-    /// never holds the next compile up, and the reader is told it is gone.
-    pub fn void_evidence(&mut self) {
-        if let Some(pending) = self.pending.take() {
-            pending.cancellation.cancel();
-            self.note_compile_discarded();
+    /// The text of `bundle_id` changed: a compile of its old text still
+    /// running is stopped, its result being of text that is gone, and the
+    /// reader is told so. What earlier compiles found stays with each
+    /// module, as of the text it was found in.
+    pub fn source_changed(&mut self, bundle_id: crate::state::ProjectSourceId) {
+        if let Some(module) = self.compiles.source_changed(bundle_id) {
+            self.compiles.discarded_unannounced = Some(module);
         }
-        self.receipt = None;
-        Arc::make_mut(&mut self.last_failure).clear();
-        self.last_failure_token = None;
-        self.last_compile_duration = None;
         self.live_check = VerilogALiveCheck::default();
-    }
-
-    pub(crate) fn note_compile_discarded(&mut self) {
-        self.compile_discarded = true;
-        self.compile_discard_unannounced = true;
     }
 }
 

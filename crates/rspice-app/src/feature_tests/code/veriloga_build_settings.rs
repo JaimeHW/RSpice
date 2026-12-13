@@ -290,7 +290,15 @@ fn undoing_build_settings_voids_the_compile_evidence_in_its_frame() {
         app.state.model.workspace.content.active_view_type(),
         Some(rspice_app_state::state::ViewType::Schematic)
     );
-    assert!(app.state.code.source_editing.veriloga.receipt.is_some());
+    assert!(
+        app.state
+            .code
+            .source_editing
+            .veriloga
+            .compiles
+            .latest_receipt()
+            .is_some()
+    );
 
     let z = |pressed| egui::Event::Key {
         key: egui::Key::Z,
@@ -316,8 +324,23 @@ fn undoing_build_settings_voids_the_compile_evidence_in_its_frame() {
         !app.state.model.can_undo_project_design() && app.state.model.can_redo_project_design(),
         "Ctrl+Z took the save back"
     );
-    assert!(
-        app.state.code.source_editing.veriloga.receipt.is_none(),
+    let compiles = &app.state.code.source_editing.veriloga.compiles;
+    let key = source_editing::VerilogAModuleKey::of_receipt(
+        compiles
+            .latest_receipt()
+            .expect("the compile is kept as its module's last"),
+    );
+    let bundle = app
+        .state
+        .model
+        .workspace
+        .content
+        .project_sources
+        .get_bundle(key.bundle_id)
+        .expect("the source");
+    assert_eq!(
+        compiles.standing(bundle, &key),
+        source_editing::VerilogAModuleStanding::Edited,
         "the compile of the saved source no longer stands"
     );
 }
@@ -505,7 +528,13 @@ fn save_and_compile_compiles_with_the_new_settings() {
     frame_with(&ctx, &mut app, DESKTOP, Vec::new());
     wait_for_compile(&ctx, &mut app);
     assert!(
-        app.state.code.source_editing.veriloga.receipt.is_none(),
+        app.state
+            .code
+            .source_editing
+            .veriloga
+            .compiles
+            .latest_receipt()
+            .is_none(),
         "without the define the module does not compile"
     );
     assert!(
@@ -513,8 +542,9 @@ fn save_and_compile_compiles_with_the_new_settings() {
             .code
             .source_editing
             .veriloga
-            .last_failure
-            .is_empty()
+            .compiles
+            .latest_failure()
+            .is_none_or(|failure| failure.is_empty())
     );
 
     app.execute_command_key(SourceCommand::VerilogABuildSettings.key());
@@ -551,11 +581,14 @@ fn save_and_compile_compiles_with_the_new_settings() {
     );
     let veriloga = &app.state.code.source_editing.veriloga;
     assert!(
-        veriloga.last_failure.is_empty(),
+        veriloga.compiles.latest_failure().is_none(),
         "{:?}",
-        veriloga.last_failure
+        veriloga.compiles.latest_failure()
     );
-    let receipt = veriloga.receipt.as_ref().expect("the module compiled");
+    let receipt = veriloga
+        .compiles
+        .latest_receipt()
+        .expect("the module compiled");
     assert!(
         selected.matches_token(
             app.state.model.workspace.content.project.id(),

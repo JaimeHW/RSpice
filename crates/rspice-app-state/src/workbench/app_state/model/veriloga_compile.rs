@@ -100,6 +100,247 @@ fn receipt_projection(
     })
 }
 
+/// What a compile of a module found and how it went, as the bundle's compile
+/// history keeps it.
+pub struct CompileRecordInputs<'a> {
+    /// The compiler's report of a compile that passed; `None` for one that
+    /// was refused.
+    pub report: Option<&'a RuntimeCompileReport>,
+    pub diagnostics: &'a [SourceEditorDiagnostic],
+    /// The module the view selects, where the compiler did not report one.
+    pub selected_module: Option<&'a str>,
+    pub duration: Option<std::time::Duration>,
+    pub trigger: crate::state::ProjectSourceCompileTrigger,
+}
+
+/// The compile history entry for a compile of `bundle` as it stands now.
+pub fn compile_record(
+    bundle: &ProjectSourceBundle,
+    inputs: CompileRecordInputs<'_>,
+) -> Result<crate::state::ProjectSourceQualificationAttempt, String> {
+    use sha2::Digest as _;
+
+    let CompileRecordInputs {
+        report,
+        diagnostics,
+        selected_module,
+        duration,
+        trigger,
+    } = inputs;
+    let resolved =
+        rspice_simulation::project_veriloga::build_profile::resolve_veriloga_build_profile(bundle)?;
+    let selected_module = report
+        .map(|report| report.abi.module_name.to_string())
+        .or_else(|| selected_module.map(str::to_owned))
+        .or_else(|| resolved.profile.entry_modules.first().cloned())
+        .unwrap_or_else(|| {
+            rspice_simulation::project_veriloga::build_profile::module_name_from_path(
+                bundle.root().logical_path(),
+            )
+        });
+    let report_bytes = match report {
+        Some(report) => serde_json::to_vec(report),
+        None => serde_json::to_vec(diagnostics),
+    }
+    .map_err(|error| format!("could not encode the compile report: {error}"))?;
+    let report_digest =
+        crate::product::ContentDigest::from_bytes(sha2::Sha256::digest(&report_bytes).into());
+    let targets = report
+        .map(|report| {
+            report
+                .targets
+                .all()
+                .iter()
+                .map(|target| crate::state::ProjectSourceQualificationTarget {
+                    name: target.target.label().to_owned(),
+                    readiness: runtime_readiness_label(target.readiness).to_owned(),
+                    maturity: runtime_maturity_label(target.maturity).to_owned(),
+                    detail: target.detail.clone(),
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let checks = report
+        .map(|report| {
+            report
+                .specialist
+                .checks
+                .iter()
+                .map(|check| crate::state::ProjectSourceQualificationCheck {
+                    name: specialist_check_label(check.kind).to_owned(),
+                    disposition: specialist_disposition_label(check.disposition).to_owned(),
+                    findings: check.findings,
+                    detail: check.detail.clone(),
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let count = |severity: SourceEditorSeverity| {
+        diagnostics
+            .iter()
+            .filter(|diagnostic| diagnostic.severity == severity)
+            .count()
+    };
+    let recorded_at_unix_ms = crate::time_compat::unix_epoch()
+        .as_millis()
+        .try_into()
+        .map_err(|_| "the compile time exceeds the range a record can hold".to_owned())?;
+    Ok(crate::state::ProjectSourceQualificationAttempt {
+        attempt_id: uuid::Uuid::new_v4(),
+        recorded_at_unix_ms,
+        source_revision: bundle.revision().get(),
+        source_closure_digest: bundle.closure_digest(),
+        profile_digest: resolved.digest,
+        package_name: resolved.profile.package.name,
+        package_version: resolved.profile.package.version,
+        selected_module,
+        compiler_version: env!("CARGO_PKG_VERSION").to_owned(),
+        disposition: if report.is_some() {
+            crate::state::ProjectSourceQualificationDisposition::Passed
+        } else {
+            crate::state::ProjectSourceQualificationDisposition::Failed
+        },
+        report_digest,
+        targets,
+        checks,
+        error_count: count(SourceEditorSeverity::Error),
+        warning_count: count(SourceEditorSeverity::Warning),
+        duration_ms: duration
+            .map(|duration| u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)),
+        findings: diagnostics.iter().map(recorded_finding).collect(),
+        trigger,
+    })
+}
+
+/// `diagnostic` as the compile history keeps it.
+fn recorded_finding(
+    diagnostic: &SourceEditorDiagnostic,
+) -> crate::state::ProjectSourceQualificationFinding {
+    use crate::state::ProjectSourceFindingSeverity as Severity;
+    crate::state::ProjectSourceQualificationFinding {
+        severity: match diagnostic.severity {
+            SourceEditorSeverity::Hint => Severity::Hint,
+            SourceEditorSeverity::Info => Severity::Information,
+            SourceEditorSeverity::Warning => Severity::Warning,
+            SourceEditorSeverity::Error => Severity::Error,
+        },
+        producer: diagnostic.canonical.source.to_string(),
+        code: diagnostic.code().to_owned(),
+        message: diagnostic.message.to_string(),
+        detail: diagnostic.detail.to_string(),
+        file: diagnostic.source_path.as_deref().map(str::to_owned),
+        line: diagnostic.line,
+        column: diagnostic.column,
+    }
+}
+
+/// The findings `record` keeps, as the editor's findings about the text it
+/// compiled: what a reopened project lists for a compile of an earlier
+/// session.
+pub fn recorded_findings(
+    bundle_id: crate::state::ProjectSourceId,
+    record: &crate::state::ProjectSourceQualificationRecord,
+) -> SourceDiagnosticCollection {
+    use crate::state::ProjectSourceFindingSeverity as Severity;
+    let findings = record
+        .findings
+        .iter()
+        .map(|finding| {
+            SourceEditorDiagnostic::current(
+                finding.producer.clone(),
+                finding.code.clone(),
+                match finding.severity {
+                    Severity::Hint => SourceEditorSeverity::Hint,
+                    Severity::Information => SourceEditorSeverity::Info,
+                    Severity::Warning => SourceEditorSeverity::Warning,
+                    Severity::Error => SourceEditorSeverity::Error,
+                },
+                finding.message.as_str(),
+                finding.detail.as_str(),
+                finding.file.clone(),
+                None,
+                None,
+                finding.line,
+                finding.column,
+            )
+            .bind_validation(
+                finding
+                    .file
+                    .clone()
+                    .unwrap_or_else(|| bundle_id.to_string()),
+                record.source_revision,
+                record.source_closure_digest.to_string(),
+            )
+        })
+        .collect();
+    SourceDiagnosticCollection::try_new(findings).unwrap_or_default()
+}
+
+const fn runtime_readiness_label(
+    readiness: rspice_veriloga::RuntimeTargetReadiness,
+) -> &'static str {
+    use rspice_veriloga::RuntimeTargetReadiness;
+    match readiness {
+        RuntimeTargetReadiness::Available => "available",
+        RuntimeTargetReadiness::Unavailable => "unavailable",
+        RuntimeTargetReadiness::Rejected => "rejected",
+    }
+}
+
+const fn runtime_maturity_label(maturity: rspice_veriloga::RuntimeTargetMaturity) -> &'static str {
+    use rspice_veriloga::RuntimeTargetMaturity;
+    match maturity {
+        RuntimeTargetMaturity::Production => "production",
+        RuntimeTargetMaturity::Preview => "preview",
+        RuntimeTargetMaturity::QualificationOnly => "qualification-only",
+    }
+}
+
+const fn specialist_check_label(check: rspice_veriloga::SpecialistCheckKind) -> &'static str {
+    use rspice_veriloga::SpecialistCheckKind;
+    match check {
+        SpecialistCheckKind::HiddenState => "hidden-state",
+        SpecialistCheckKind::Discontinuity => "discontinuity",
+        SpecialistCheckKind::UnitsAndRanges => "units-and-ranges",
+        SpecialistCheckKind::Convergence => "convergence",
+        SpecialistCheckKind::Portability => "portability",
+    }
+}
+
+const fn specialist_disposition_label(
+    disposition: rspice_veriloga::SpecialistCheckDisposition,
+) -> &'static str {
+    use rspice_veriloga::SpecialistCheckDisposition;
+    match disposition {
+        SpecialistCheckDisposition::Evaluated => "evaluated",
+        SpecialistCheckDisposition::Findings => "findings",
+        SpecialistCheckDisposition::EvidenceOnly => "evidence-only",
+        SpecialistCheckDisposition::NotEvaluated => "not-evaluated",
+    }
+}
+
+/// Keep the starter compile of a module made at its creation in `bundle`'s
+/// compile history, as every compile of it is kept.
+pub fn record_starter_compile(
+    bundle: &mut ProjectSourceBundle,
+    receipt: &VerilogACompileReceipt,
+) -> Result<(), String> {
+    let attempt = compile_record(
+        bundle,
+        CompileRecordInputs {
+            report: Some(receipt.compilation.report()),
+            diagnostics: receipt.diagnostics.as_slice(),
+            selected_module: None,
+            duration: None,
+            trigger: crate::state::ProjectSourceCompileTrigger::Compile,
+        },
+    )?;
+    bundle
+        .append_qualification(attempt)
+        .map(|_| ())
+        .map_err(|error| error.to_string())
+}
+
 /// The one finding that stands for a compile whose findings exceed what a
 /// diagnostic collection holds.
 pub fn diagnostic_capacity_failure(

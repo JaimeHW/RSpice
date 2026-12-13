@@ -228,8 +228,15 @@ pub fn place_offered_device(
     cx: &mut Cx<'_, SourceFeature>,
     ctx: &egui::Context,
 ) -> Result<(), String> {
-    let (target, binding) =
-        take_offered_veriloga_placement(&mut cx.state.source_editing.veriloga.receipt, cx.model)?;
+    let key = crate::workbench::documents::source_editing::selected_veriloga_source_in(cx.model)
+        .ok()
+        .map(|selected| {
+            crate::workbench::documents::source_editing::VerilogAModuleKey::of(&selected)
+        });
+    let receipt = key
+        .as_ref()
+        .and_then(|key| cx.state.source_editing.veriloga.compiles.receipt_mut(key));
+    let (target, binding) = take_offered_veriloga_placement(receipt, cx.model)?;
     cx.wb.outbox.push(VerilogAStripRequest::Place {
         target,
         binding: Box::new(binding),
@@ -354,7 +361,7 @@ fn source_editor(
     );
     let messages = cx.wb.messages();
     let toolbar_content_right = toolbar.right() - EDITOR_SCROLLBAR_INSET;
-    if cx.state.source_editing.veriloga.pending.is_some() {
+    if cx.state.source_editing.veriloga.compiles.busy() {
         // The strip counts the seconds of a running compile.
         ui.ctx()
             .request_repaint_after(std::time::Duration::from_millis(250));
@@ -363,7 +370,6 @@ fn source_editor(
     // compile leaves the corner empty and gives the whole row to the path.
     let status_left = crate::workbench::documents::source_editing::veriloga_compile_status(
         &cx.state.source_editing.veriloga,
-        cx.model.workspace.content.project.id(),
         selected,
         messages,
     )
@@ -633,7 +639,7 @@ fn interface_strip(
     let t = Tokens::get(ui.ctx());
     let messages = cx.wb.messages();
     let veriloga = &cx.state.source_editing.veriloga;
-    let receipt = veriloga_receipt(veriloga, cx.model.workspace.content.project.id(), selected);
+    let receipt = veriloga_receipt(veriloga, selected);
     let (text, tone, detail, action) = match interface_finding(veriloga, receipt, reference) {
         Some(VerilogAInterfaceFinding::SchematicMismatch { schematic, module }) => (
             messages.text(MessageId::VerilogAInterfaceMismatchStrip),
@@ -791,7 +797,6 @@ fn current_diagnostics(
 ) -> Option<std::sync::Arc<SourceDiagnosticCollection>> {
     crate::workbench::documents::source_editing::veriloga_current_diagnostics(
         &cx.state.source_editing.veriloga,
-        cx.model.workspace.content.project.id(),
         selected,
     )
 }

@@ -15,7 +15,7 @@ use crate::workbench::app::veriloga_design_tests::{
 use crate::workbench::app_state::AppState;
 use rspice_app_code::workbench::code::commands::SourceCommand;
 use rspice_app_code::workbench::documents::source_editing::{
-    self, PendingVerilogACompile, VerilogACompileOutcome,
+    self, PendingVerilogACompile, VerilogACompileOutcome, VerilogAModuleKey,
 };
 use rspice_app_state::state::{CellViewRef, ProjectSourceId};
 use rspice_app_state::workbench::workspace::Workspace;
@@ -368,37 +368,28 @@ fn a_compile_from_design_starts_without_a_dialog_and_is_published_while_design_i
     assert!(app.command_key_enabled(SourceCommand::CompileVerilogA.key()));
     app.execute_command_key(SourceCommand::CompileVerilogA.key());
     assert_eq!(app.state.workbench.workspace, Workspace::Design);
-    let clicked = app
+    let clicked = source_editing::selected_veriloga_source_in(&app.state.model).unwrap();
+    let asked = app
         .state
         .code
         .source_editing
         .veriloga
-        .compile_request
-        .clone()
-        .expect("the click took the closure");
-    assert_eq!(clicked.bundle().id(), bundle_id);
+        .compiles
+        .waiting()
+        .next()
+        .expect("the click asked for the compile")
+        .key
+        .clone();
+    assert_eq!(asked.bundle_id, bundle_id);
     app.prepare_frame(&ctx);
-    assert!(
-        app.state
-            .code
-            .source_editing
-            .veriloga
-            .compile_request
-            .is_none()
-    );
-    let started = app
-        .state
-        .code
-        .source_editing
-        .veriloga
-        .pending
-        .as_ref()
-        .expect("the frame started the compile");
+    let compiles = &app.state.code.source_editing.veriloga.compiles;
+    assert!(compiles.waiting().next().is_none());
+    let started = compiles.running().expect("the frame started the compile");
     assert_eq!(started.token.bundle_id, bundle_id);
     assert_eq!(
         started.token.closure_digest,
         clicked.bundle().closure_digest(),
-        "the compile is of the closure the click took"
+        "the compile is of the module's text as it stands"
     );
     assert!(app.state.code.veriloga_build_settings.is_none());
     assert!(
@@ -420,30 +411,39 @@ fn a_compile_from_design_starts_without_a_dialog_and_is_published_while_design_i
             (**receipt.compilation.report()).clone(),
         )))
         .unwrap();
-    app.state.code.source_editing.veriloga.pending = Some(PendingVerilogACompile::new(
-        receipt.compilation.token(),
-        receiver,
-        None,
-        Default::default(),
-    ));
-    frame(&ctx, &mut app, DESKTOP);
-
-    assert!(app.state.code.source_editing.veriloga.pending.is_none());
-    let published = app
-        .state
+    app.state
         .code
         .source_editing
         .veriloga
-        .receipt
-        .as_ref()
-        .expect("the result was published");
+        .compiles
+        .set_running(PendingVerilogACompile::new(
+            VerilogAModuleKey::of(&selected),
+            receipt.compilation.token(),
+            receiver,
+            None,
+            Default::default(),
+        ));
+    frame(&ctx, &mut app, DESKTOP);
+
+    assert!(
+        app.state
+            .code
+            .source_editing
+            .veriloga
+            .compiles
+            .running()
+            .is_none()
+    );
+    let published =
+        source_editing::veriloga_receipt(&app.state.code.source_editing.veriloga, &selected)
+            .expect("the result was published");
     assert_eq!(published.compilation.token().bundle_id, bundle_id);
 }
 
 /// Frame until the compile in flight answers, as the application would.
 pub(crate) fn wait_for_compile(ctx: &egui::Context, app: &mut RSpiceApp) {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(300);
-    while app.state.code.source_editing.veriloga.pending.is_some() {
+    while app.state.code.source_editing.veriloga.compiles.busy() {
         assert!(
             std::time::Instant::now() < deadline,
             "the compile never answered"
@@ -553,25 +553,18 @@ fn paints_error_count(shape: &egui::Shape) -> bool {
     }
 }
 
-/// A compile is of the closure the click took. Text typed after the click is
-/// not in it, so what comes back is stale: no receipt, no failure, and the
-/// source in front of the reader still reads as needing a compile.
+/// A compile asked for is of the module's text as it stands when the compile
+/// starts: text typed between the click and the start is in it, so what
+/// comes back is the edited source's.
 #[test]
-fn a_closure_edited_after_the_click_compiles_to_a_stale_result() {
+fn a_compile_takes_the_text_as_it_stands_when_it_starts() {
     let mut app = open_project_app();
     let (reference, _) = add_veriloga_cell(&mut app.state, "gain", "model.va", "gain");
     open_in_design(&mut app.state, &reference);
     let ctx = themed_context();
 
     app.execute_command_key(SourceCommand::CompileVerilogA.key());
-    let clicked = app
-        .state
-        .code
-        .source_editing
-        .veriloga
-        .compile_request
-        .clone()
-        .expect("the click took the closure");
+    let clicked = source_editing::selected_veriloga_source_in(&app.state.model).unwrap();
     // The reader types before the frame that starts the compile.
     let selected = source_editing::selected_veriloga_source_in(&app.state.model).unwrap();
     assert!(
@@ -589,38 +582,24 @@ fn a_closure_edited_after_the_click_compiles_to_a_stale_result() {
         .code
         .source_editing
         .veriloga
-        .pending
-        .as_ref()
+        .compiles
+        .running()
         .expect("the click's compile started")
         .token;
     let edited = source_editing::selected_veriloga_source_in(&app.state.model).unwrap();
-    assert_eq!(started.closure_digest, clicked.bundle().closure_digest());
-    assert_ne!(started.closure_digest, edited.bundle().closure_digest());
+    assert_ne!(started.closure_digest, clicked.bundle().closure_digest());
+    assert_eq!(started.closure_digest, edited.bundle().closure_digest());
     wait_for_compile(&ctx, &mut app);
 
     let veriloga = &app.state.code.source_editing.veriloga;
     assert!(
-        veriloga.receipt.is_none(),
-        "a result for the clicked closure is not the edited source's"
+        source_editing::veriloga_receipt(veriloga, &edited).is_some(),
+        "the result is the edited source's"
     );
-    assert!(veriloga.last_failure_token.is_none());
-    let messages = app.state.workbench.messages();
-    let (status, problem) = source_editing::veriloga_compile_status(
-        veriloga,
-        app.state.model.workspace.content.project.id(),
-        &edited,
-        messages,
-    )
-    .expect("an edited source has something to say");
-    assert_eq!(
-        status,
-        messages.text(
-            rspice_app_workbench::workbench::localization::MessageId::VerilogAStatusResultDiscarded
-        )
-    );
-    // Edited-since-the-last-compile is where the source is, not something
-    // wrong with it.
-    assert_eq!(problem, None);
+    assert!(matches!(
+        source_editing::veriloga_standing(veriloga, &edited),
+        source_editing::VerilogAModuleStanding::Compiled { .. }
+    ));
 }
 
 /// A compile that fails says so where the reader already is: the inspector's
@@ -649,16 +628,17 @@ fn a_failed_compile_is_on_screen_without_opening_anything() {
     let output = frame(&ctx, &mut app, DESKTOP);
 
     let veriloga = &app.state.code.source_editing.veriloga;
-    assert!(veriloga.receipt.is_none());
-    assert!(!veriloga.last_failure.is_empty(), "the findings are kept");
+    assert!(veriloga.compiles.latest_receipt().is_none());
+    assert!(
+        veriloga
+            .compiles
+            .latest_failure()
+            .is_some_and(|failure| !failure.is_empty()),
+        "the findings are kept"
+    );
     let current = source_editing::selected_veriloga_source_in(&app.state.model).unwrap();
     assert!(
-        !source_editing::veriloga_diagnostics(
-            veriloga,
-            app.state.model.workspace.content.project.id(),
-            &current
-        )
-        .is_empty(),
+        !source_editing::veriloga_diagnostics(veriloga, &current).is_empty(),
         "and are the editor's diagnostics for the source in front"
     );
     assert!(

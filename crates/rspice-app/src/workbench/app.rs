@@ -1897,7 +1897,6 @@ mod tests {
             )
             .expect("unique cell-view source");
         assert!(!state.model.workspace.content.project_sources.is_empty());
-        state.code.source_editing.veriloga.receipt = None;
 
         assert!(
             schematic_readiness(&state).is_none(),

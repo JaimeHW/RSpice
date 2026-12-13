@@ -517,7 +517,12 @@ pub(in crate::workbench) fn answer_project_request(app: &mut RSpiceApp, request:
                 && app.state.model.workspace.content.active_view == view
             {
                 app.state.workbench.activate(Workspace::Design);
-                app.state.code.source_editing.veriloga.receipt = Some(receipt);
+                app.state
+                    .code
+                    .source_editing
+                    .veriloga
+                    .compiles
+                    .keep_receipt(receipt);
             }
             if persist_global_veriloga {
                 persist_global_veriloga_library(&mut app.state.model);
@@ -534,7 +539,12 @@ pub(in crate::workbench) fn answer_project_request(app: &mut RSpiceApp, request:
             app.state.open_workspace_view(view);
             if let Some(receipt) = veriloga {
                 app.state.workbench.activate(Workspace::Design);
-                app.state.code.source_editing.veriloga.receipt = Some(*receipt);
+                app.state
+                    .code
+                    .source_editing
+                    .veriloga
+                    .compiles
+                    .keep_receipt(*receipt);
             }
             app.state
                 .record(LogSeverity::Info, LogSource::Studio, notice);

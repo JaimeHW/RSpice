@@ -108,19 +108,31 @@ pub(crate) fn compile_and_publish(app: &mut RSpiceApp) {
             (**receipt.compilation.report()).clone(),
         )))
         .expect("the channel is open");
-    app.state.code.source_editing.veriloga.pending = Some(PendingVerilogACompile::new(
-        receipt.compilation.token(),
-        receiver,
-        None,
-        Default::default(),
-    ));
+    app.state
+        .code
+        .source_editing
+        .veriloga
+        .compiles
+        .set_running(PendingVerilogACompile::new(
+            source_editing::VerilogAModuleKey::of(&selected),
+            receipt.compilation.token(),
+            receiver,
+            None,
+            Default::default(),
+        ));
     source_editing::poll_veriloga_compile(
         &mut app.state.model,
         &mut app.state.code.source_editing,
         &mut app.state.workbench,
     );
     assert!(
-        app.state.code.source_editing.veriloga.receipt.is_some(),
+        app.state
+            .code
+            .source_editing
+            .veriloga
+            .compiles
+            .latest_receipt()
+            .is_some(),
         "the compile was published"
     );
     source_editing::refresh_symbol_standing(
@@ -422,8 +434,8 @@ fn a_continuous_vector_is_one_bus_pin_whose_conductors_are_the_modules_terminals
         .code
         .source_editing
         .veriloga
-        .receipt
-        .as_ref()
+        .compiles
+        .latest_receipt()
         .expect("the receipt")
         .compilation
         .report()
@@ -598,8 +610,8 @@ fn a_discrete_vector_is_one_logic_bus_pin_with_a_conductor_per_bit() {
         .code
         .source_editing
         .veriloga
-        .receipt
-        .as_ref()
+        .compiles
+        .latest_receipt()
         .expect("the receipt")
         .compilation
         .report()
@@ -669,8 +681,8 @@ fn a_module_that_differs_from_its_cells_schematic_is_refused_and_writes_nothing(
         .code
         .source_editing
         .veriloga
-        .receipt
-        .as_ref()
+        .compiles
+        .latest_receipt()
         .expect("the module compiled");
     assert!(matches!(
         receipt.interface,
@@ -843,8 +855,8 @@ fn a_read_only_library_is_not_written_and_the_compile_says_so() {
             .code
             .source_editing
             .veriloga
-            .receipt
-            .as_ref()
+            .compiles
+            .latest_receipt()
             .and_then(|receipt| receipt.interface.as_ref()),
         Some(VerilogAInterfaceOutcome::Refused(reason)) if reason.contains("read-only")
     ));

@@ -512,6 +512,14 @@ fn create_hdl_cell_view(
         ));
         return false;
     }
+    if let Err(error) =
+        crate::workbench::app_state::model::record_starter_compile(&mut bundle, &receipt)
+    {
+        cx.state.new_view_error = Some(format!(
+            "The {language} starter module's compile could not be kept: {error}"
+        ));
+        return false;
+    }
 
     // Prepare both durable stores on clones. No live project mutation is
     // visible until the complete view/source transaction has succeeded.

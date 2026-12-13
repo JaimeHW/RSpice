@@ -10,13 +10,13 @@ use egui::Key;
 use super::language_tools::{CTRL_SHIFT, EDITOR, NONE, op_amp, source};
 use super::*;
 use rspice_app_code::workbench::documents::source_editing::{
-    self, PendingVerilogACompile, VerilogACompileOutcome,
+    self, PendingVerilogACompile, VerilogACompileOutcome, VerilogAModuleKey,
 };
 use rspice_simulation::project_veriloga::compile_service::CompileCancellation;
 
 const COMPILE: &str = "Compile Verilog-A/AMS (F7)";
 const CANCEL: &str = "Cancel Verilog-A/AMS compile";
-const STALE: &str = "Result discarded: the source changed";
+const EDITED: &str = "Edited since the last compile";
 const DISCARDED: &str = "The source changed during the compile, so its result was discarded.";
 
 /// A compile three seconds in, which answers only when the test sends.
@@ -25,10 +25,22 @@ fn running_compile(user: &mut User) -> (mpsc::Sender<VerilogACompileOutcome>, Co
         source_editing::selected_veriloga_source_in(&user.app.state.model).expect("the open view");
     let token = selected.token(user.app.state.model.workspace.content.project.id());
     let (sender, receiver) = mpsc::channel();
-    let mut pending = PendingVerilogACompile::new(token, receiver, None, Default::default());
+    let mut pending = PendingVerilogACompile::new(
+        VerilogAModuleKey::of(&selected),
+        token,
+        receiver,
+        None,
+        Default::default(),
+    );
     pending.started = web_time::Instant::now() - Duration::from_secs(3);
     let cancellation = pending.cancellation.clone();
-    user.app.state.code.source_editing.veriloga.pending = Some(pending);
+    user.app
+        .state
+        .code
+        .source_editing
+        .veriloga
+        .compiles
+        .set_running(pending);
     user.settle();
     (sender, cancellation)
 }
@@ -39,27 +51,25 @@ fn strip(user: &User) -> Option<String> {
         source_editing::selected_veriloga_source_in(&user.app.state.model).expect("the open view");
     source_editing::veriloga_compile_status(
         &user.app.state.code.source_editing.veriloga,
-        user.app.state.model.workspace.content.project.id(),
         &selected,
         user.app.state.workbench.messages(),
     )
     .map(|(status, _)| status)
 }
 
+/// Whether the module in front compiled as its text stands.
 fn compiled(user: &User) -> bool {
-    user.app
-        .state
-        .code
-        .source_editing
-        .veriloga
-        .receipt
-        .is_some()
+    let selected = source_editing::selected_veriloga_source_in(&user.app.state.model)
+        .expect("a Verilog-A view is open");
+    matches!(
+        source_editing::veriloga_standing(&user.app.state.code.source_editing.veriloga, &selected),
+        source_editing::VerilogAModuleStanding::Compiled { .. }
+    )
 }
 
 fn wait_for_the_result(user: &mut User) {
     user.wait_for("the compile result", |app| {
-        let veriloga = &app.state.code.source_editing.veriloga;
-        veriloga.compile_request.is_none() && veriloga.pending.is_none()
+        !app.state.code.source_editing.veriloga.compiles.busy()
     });
     user.settle();
 }
@@ -104,7 +114,8 @@ fn a_running_compile_counts_and_cancel_stops_it() {
             .code
             .source_editing
             .veriloga
-            .pending
+            .compiles
+            .running()
             .is_none()
     );
     assert!(
@@ -136,17 +147,18 @@ fn an_edit_under_a_running_compile_stops_it_and_says_so() {
             .code
             .source_editing
             .veriloga
-            .pending
+            .compiles
+            .running()
             .is_none()
     );
     assert!(rspice_veriloga::PipelineControl::is_cancelled(
         &cancellation
     ));
     assert_eq!(user.prompt(), DISCARDED);
-    assert_eq!(strip(&user).as_deref(), Some(STALE));
+    assert_eq!(strip(&user).as_deref(), Some(EDITED));
 
     compile(&mut user);
-    assert_ne!(strip(&user).as_deref(), Some(STALE));
+    assert_ne!(strip(&user).as_deref(), Some(EDITED));
     assert_ne!(user.prompt(), DISCARDED);
 }
 
@@ -181,11 +193,12 @@ fn a_result_for_a_source_that_moved_on_is_discarded_aloud() {
             .code
             .source_editing
             .veriloga
-            .pending
+            .compiles
+            .running()
             .is_none()
     );
     assert_eq!(user.prompt(), DISCARDED);
-    assert_eq!(strip(&user).as_deref(), Some(STALE));
+    assert_eq!(strip(&user).as_deref(), Some(EDITED));
 }
 
 #[test]
@@ -198,10 +211,10 @@ fn a_finished_compile_says_how_long_it_took_until_the_source_changes() {
         .code
         .source_editing
         .veriloga
-        .last_compile_duration
-        .as_mut()
-        .expect("the compile was timed");
-    measured.1 = Duration::from_millis(1500);
+        .compiles
+        .latest_mut()
+        .expect("the compile was kept");
+    measured.duration = Some(Duration::from_millis(1500));
     user.settle();
     assert_eq!(strip(&user).as_deref(), Some("Compiled · 1.5 s"));
 
@@ -228,7 +241,13 @@ fn a_compile_held_in_a_constant_function_ends_on_cancel_an_edit_or_closing() {
         user.click(EDITOR);
         user.key(Key::F7, NONE);
         user.wait_for("the compile to start", |app| {
-            app.state.code.source_editing.veriloga.pending.is_some()
+            app.state
+                .code
+                .source_editing
+                .veriloga
+                .compiles
+                .running()
+                .is_some()
         });
         let receiver = Arc::clone(
             &user
@@ -237,8 +256,8 @@ fn a_compile_held_in_a_constant_function_ends_on_cancel_an_edit_or_closing() {
                 .code
                 .source_editing
                 .veriloga
-                .pending
-                .as_ref()
+                .compiles
+                .running()
                 .expect("the compile is running")
                 .receiver,
         );

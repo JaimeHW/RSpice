@@ -530,7 +530,15 @@ fn creating_veriloga_view_atomically_retains_contract_and_opens_exact_editor() {
     assert_eq!(selected.bundle().id(), bundle.id());
     assert_eq!(selected.selected_module(), Some("precision_amp"));
     assert!(selected.bundle().validation_is_current());
-    assert!(app.state.code.source_editing.veriloga.receipt.is_some());
+    assert!(
+        app.state
+            .code
+            .source_editing
+            .veriloga
+            .compiles
+            .latest_receipt()
+            .is_some()
+    );
 }
 
 /// A cell with no schematic ports and no symbol pins has no interface yet,
@@ -757,7 +765,12 @@ fn carry_out_in_place(app: &mut RSpiceApp, seeded: SchematicState) {
                 state
                     .workbench
                     .activate(rspice_app_state::workbench::workspace::Workspace::Design);
-                state.code.source_editing.veriloga.receipt = Some(*receipt);
+                state
+                    .code
+                    .source_editing
+                    .veriloga
+                    .compiles
+                    .keep_receipt(*receipt);
             }
             state.record(
                 rspice_app_state::diagnostics::LogSeverity::Info,

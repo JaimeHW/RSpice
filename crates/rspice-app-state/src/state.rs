@@ -93,10 +93,12 @@ pub use project_sources::MAX_PROJECT_SOURCE_DEPENDENCIES;
 pub use project_sources::MAX_PROJECT_SOURCE_DEPENDENCY_DEPTH;
 pub use project_sources::{
     MAX_PROJECT_CODE_SOURCE_BYTES, MAX_PROJECT_SOURCE_BUNDLE_BYTES, MAX_PROJECT_SOURCE_FILES,
-    PROJECT_SOURCE_REGISTRY_SCHEMA_VERSION, ProjectSourceBundle, ProjectSourceDependency,
-    ProjectSourceDocument, ProjectSourceFile, ProjectSourceGraph, ProjectSourceId,
-    ProjectSourceOwner, ProjectSourceQualificationAttempt, ProjectSourceQualificationCheck,
-    ProjectSourceQualificationDisposition, ProjectSourceQualificationTarget, ProjectSourceRegistry,
+    PROJECT_SOURCE_REGISTRY_SCHEMA_VERSION, ProjectSourceBundle, ProjectSourceCompileTrigger,
+    ProjectSourceDependency, ProjectSourceDocument, ProjectSourceFile,
+    ProjectSourceFindingSeverity, ProjectSourceGraph, ProjectSourceId, ProjectSourceOwner,
+    ProjectSourceQualificationAttempt, ProjectSourceQualificationCheck,
+    ProjectSourceQualificationDisposition, ProjectSourceQualificationFinding,
+    ProjectSourceQualificationRecord, ProjectSourceQualificationTarget, ProjectSourceRegistry,
 };
 pub use project_sources::{
     canonical_cell_view_owner_key, project_source_path_key, project_source_paths_equal,

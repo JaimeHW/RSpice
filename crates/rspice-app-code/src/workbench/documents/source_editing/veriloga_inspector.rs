@@ -11,7 +11,6 @@ use std::sync::Arc;
 
 use egui::{Align, Color32, Layout, Sense, Stroke, Ui, Vec2};
 
-use crate::product::ProjectId;
 use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
 use crate::ui::widgets::{StatusMark, paint_status_mark};
@@ -25,61 +24,67 @@ use rspice_app_state::workbench::app_state::model::compiled_parameters;
 use rspice_design::library::metadata::{CellParameter, ParameterValueType};
 
 use super::page::VerilogAWorkbenchState;
-use super::{SelectedVerilogASource, SourceEditorDiagnostic, SourceEditorSeverity};
+use super::{
+    SelectedVerilogASource, SourceEditorDiagnostic, SourceEditorSeverity, VerilogAModuleKey,
+    VerilogAModuleStanding,
+};
+use crate::state::VerilogACompileReceipt;
 use crate::state::code_diagnostics::SourceDiagnosticCollection;
-use crate::state::{VerilogACompileReceipt, VerilogAInterfaceOutcome};
+use rspice_app_state::workbench::app_state::model::Model;
 
-/// The compile receipt for exactly this source, if the last compile was of it.
+/// The receipt of the last compile of the module `selected` names, if it
+/// compiled the text the source holds now.
 pub fn veriloga_receipt<'a>(
     state: &'a VerilogAWorkbenchState,
-    project_id: ProjectId,
     selected: &SelectedVerilogASource,
 ) -> Option<&'a VerilogACompileReceipt> {
+    let key = VerilogAModuleKey::of(selected);
+    let digest = state.compiles.digest_of(selected.bundle());
     state
-        .receipt
-        .as_ref()
-        .filter(|receipt| selected.matches_token(project_id, receipt.compilation.token()))
+        .compiles
+        .record(&key)
+        .and_then(|record| record.compile.as_ref())
+        .filter(|compile| compile.token.closure_digest == digest)
+        .and_then(super::VerilogAModuleCompile::receipt)
 }
 
-/// The diagnostics the last compile of exactly this source produced: the
-/// receipt's advisories after a pass, the failure's findings after a refusal.
+/// The findings that stand for the module `selected` names, of the text its
+/// source holds now: an empty list where nothing has been found in it.
+#[cfg(any(test, feature = "test-support"))]
 pub fn veriloga_diagnostics(
     state: &VerilogAWorkbenchState,
-    project_id: ProjectId,
     selected: &SelectedVerilogASource,
 ) -> Arc<SourceDiagnosticCollection> {
-    veriloga_current_diagnostics(state, project_id, selected)
+    veriloga_current_diagnostics(state, selected)
         .unwrap_or_else(|| Arc::new(SourceDiagnosticCollection::default()))
 }
 
-/// The findings of the last check of exactly this source, a compile's or
-/// the one made while it is written, or `None` when the source changed after
-/// it: the editor then keeps the last check's findings, outdated, rather
-/// than show the text as clean.
+/// The findings of the last look at exactly this text, a compile's or the
+/// check's made while it is written, or `None` when the text changed after
+/// it: the editor then keeps the last findings, outdated, rather than show
+/// the text as clean.
 pub fn veriloga_current_diagnostics(
     state: &VerilogAWorkbenchState,
-    project_id: ProjectId,
     selected: &SelectedVerilogASource,
 ) -> Option<Arc<SourceDiagnosticCollection>> {
-    veriloga_receipt(state, project_id, selected)
-        .map(|receipt| Arc::clone(&receipt.diagnostics))
-        .or_else(|| {
-            state
-                .last_failure_token
-                .filter(|token| selected.matches_token(project_id, *token))
-                .map(|_| Arc::clone(&state.last_failure))
-        })
-        .or_else(|| {
-            state
-                .live_check
-                .findings
-                .as_ref()
-                .filter(|(token, _)| selected.matches_token(project_id, *token))
-                .map(|(_, findings)| Arc::clone(findings))
-        })
+    state
+        .compiles
+        .findings(selected.bundle(), &VerilogAModuleKey::of(selected))
+        .filter(|found| found.current)
+        .map(|found| found.findings)
 }
 
-/// One phrase for where the source stands with the compiler, and whether the
+/// Where the module `selected` names stands with the compiler.
+pub fn veriloga_standing(
+    state: &VerilogAWorkbenchState,
+    selected: &SelectedVerilogASource,
+) -> VerilogAModuleStanding {
+    state
+        .compiles
+        .standing(selected.bundle(), &VerilogAModuleKey::of(selected))
+}
+
+/// One phrase for where the module stands with the compiler, and whether the
 /// reader has to act on it.
 ///
 /// The editor's status strip and the inspector's status row both read this,
@@ -89,27 +94,19 @@ pub fn veriloga_current_diagnostics(
 /// disagree with the schematic, and advisories left in Diagnostics do.
 pub fn veriloga_compile_status(
     state: &VerilogAWorkbenchState,
-    project_id: ProjectId,
     selected: &SelectedVerilogASource,
     messages: MessageCatalog,
 ) -> Option<(String, Option<Problem>)> {
-    if let Some(pending) = &state.pending {
-        let elapsed = super::veriloga::compile_time_text(pending.started.elapsed(), false);
-        return Some((
-            messages.format(MessageId::VerilogAStatusCompiling, &[("elapsed", &elapsed)]),
-            None,
-        ));
-    }
-    if state.compile_discarded {
-        return Some((
-            messages.text(MessageId::VerilogAStatusResultDiscarded),
-            None,
-        ));
-    }
+    let key = VerilogAModuleKey::of(selected);
     let duration = state
-        .last_compile_duration
-        .filter(|(token, _)| selected.matches_token(project_id, *token))
-        .map(|(_, duration)| super::veriloga::compile_time_text(duration, true));
+        .compiles
+        .record(&key)
+        .and_then(|record| record.compile.as_ref())
+        .filter(|compile| {
+            compile.token.closure_digest == state.compiles.digest_of(selected.bundle())
+        })
+        .and_then(|compile| compile.duration)
+        .map(|duration| super::veriloga::compile_time_text(duration, true));
     let timed = |status: String| match &duration {
         Some(duration) => messages.format(
             MessageId::VerilogAStatusTimed,
@@ -117,51 +114,55 @@ pub fn veriloga_compile_status(
         ),
         None => status,
     };
-    let failed = state
-        .last_failure_token
-        .is_some_and(|token| selected.matches_token(project_id, token));
-    match veriloga_receipt(state, project_id, selected) {
-        None if failed => Some((
+    match veriloga_standing(state, selected) {
+        VerilogAModuleStanding::Compiling(elapsed) => {
+            let elapsed = super::veriloga::compile_time_text(elapsed, false);
+            Some((
+                messages.format(MessageId::VerilogAStatusCompiling, &[("elapsed", &elapsed)]),
+                None,
+            ))
+        }
+        VerilogAModuleStanding::Waiting => Some((
+            messages.format(MessageId::VerilogAStatusCompiling, &[("elapsed", "0 s")]),
+            None,
+        )),
+        VerilogAModuleStanding::Failed { .. } => Some((
             timed(messages.text(MessageId::VerilogAStatusFailed)),
             Some(Problem::Failure),
         )),
-        None => Some((messages.text(MessageId::VerilogAStatusModified), None)),
+        VerilogAModuleStanding::NotCompiled | VerilogAModuleStanding::Edited => {
+            Some((messages.text(MessageId::VerilogAStatusModified), None))
+        }
         // The module compiled, but it is not the cell its schematic defines.
-        Some(VerilogACompileReceipt {
-            interface: Some(VerilogAInterfaceOutcome::SchematicMismatch { .. }),
-            ..
-        }) => Some((
+        VerilogAModuleStanding::Compiled {
+            ports_differ: true, ..
+        } => Some((
             timed(messages.text(MessageId::VerilogAStatusPortsDiffer)),
             Some(Problem::Failure),
         )),
-        Some(receipt) => {
-            let summary = receipt.diagnostics.summary();
-            match summary.total().saturating_sub(summary.errors) {
-                // A clean compile is the state the reader expects, so the
-                // strip says only how long it took.
-                0 => duration.is_some().then(|| {
-                    (
-                        timed(messages.text(MessageId::VerilogAStatusCompiled)),
-                        None,
-                    )
-                }),
-                advisories => {
-                    let count = advisories.to_string();
-                    Some((
-                        timed(messages.format(
-                            if advisories == 1 {
-                                MessageId::VerilogAStatusPassAdvisorySingular
-                            } else {
-                                MessageId::VerilogAStatusPassAdvisories
-                            },
-                            &[("count", &count)],
-                        )),
-                        // Information is advice, not a warning.
-                        (summary.warnings > 0).then_some(Problem::Warning),
-                    ))
-                }
+        VerilogAModuleStanding::Compiled {
+            warnings, notes, ..
+        } => match warnings + notes {
+            0 => Some((
+                timed(messages.text(MessageId::VerilogAStatusCompiled)),
+                None,
+            )),
+            advisories => {
+                let count = advisories.to_string();
+                Some((
+                    timed(messages.format(
+                        if advisories == 1 {
+                            MessageId::VerilogAStatusPassAdvisorySingular
+                        } else {
+                            MessageId::VerilogAStatusPassAdvisories
+                        },
+                        &[("count", &count)],
+                    )),
+                    // Information is advice, not a warning.
+                    (warnings > 0).then_some(Problem::Warning),
+                ))
             }
-        }
+        },
     }
 }
 
@@ -184,28 +185,20 @@ pub enum VerilogAInspectorAction {
 pub fn show_veriloga_inspector(
     ui: &mut Ui,
     state: &VerilogAWorkbenchState,
-    project_id: ProjectId,
+    model: &Model,
     selected: &SelectedVerilogASource,
     messages: MessageCatalog,
 ) -> Option<VerilogAInspectorAction> {
     let t = Tokens::get(ui.ctx());
     ui.set_width(ui.available_width());
-    let receipt = veriloga_receipt(state, project_id, selected);
-    module_section(ui, state, project_id, selected, receipt, messages);
+    let receipt = veriloga_receipt(state, selected);
+    module_section(ui, state, selected, receipt, messages);
     let mut action = None;
-    // Diagnostics exist only for a source the compiler has read. With neither
-    // a receipt nor a refusal for this exact revision there is nothing to
-    // list, and the strip already says the source needs a compile.
-    let compiled = receipt.is_some()
-        || state
-            .last_failure_token
-            .is_some_and(|token| selected.matches_token(project_id, token));
-    if compiled
-        && let Some(finding) = diagnostics_section(
-            ui,
-            &veriloga_diagnostics(state, project_id, selected),
-            messages,
-        )
+    // What was found in the text as it stands: a compile's findings, or the
+    // check's made while it is written. Text nothing has looked at yet has
+    // nothing to list.
+    if let Some(findings) = veriloga_current_diagnostics(state, selected)
+        && let Some(finding) = diagnostics_section(ui, &findings, messages)
         && let Some(line) = finding.line
     {
         // A finding in text read without a document name is in the root.
@@ -220,8 +213,28 @@ pub fn show_veriloga_inspector(
             column: finding.column,
         });
     }
-    parameters_section(ui, receipt, messages, &t);
+    let parameters = receipt
+        .map(|receipt| compiled_parameters(&receipt.compilation.report().abi))
+        .or_else(|| stated_parameters(model, selected.view()));
+    parameters_section(ui, parameters, messages, &t);
     action
+}
+
+/// The parameters the view states an instance takes: what its last compile
+/// wrote as its parameter contract, which instances read. `None` for a view
+/// no compile has stated them for.
+fn stated_parameters(
+    model: &Model,
+    view: &crate::state::CellViewRef,
+) -> Option<Vec<CellParameter>> {
+    let cell = model
+        .library_manager
+        .get_library(&view.library)?
+        .get_cell(&view.cell)?;
+    let view = cell.get_view(&view.view);
+    rspice_design::library::metadata::declares_parameter_contract(cell, view)
+        .then(|| rspice_design::library::metadata::cell_parameter_contract(cell, view).ok())
+        .flatten()
 }
 
 /// Gap between two columns of the parameter table. The table's rows are panel
@@ -235,11 +248,10 @@ const PARAMETER_COLUMN_GAP: f32 = 8.0;
 /// cannot disagree.
 fn parameters_section(
     ui: &mut Ui,
-    receipt: Option<&VerilogACompileReceipt>,
+    parameters: Option<Vec<CellParameter>>,
     messages: MessageCatalog,
     t: &Tokens,
 ) {
-    let parameters = receipt.map(|receipt| compiled_parameters(&receipt.compilation.report().abi));
     // A module that takes no parameters has no section to show it.
     if parameters
         .as_deref()
@@ -476,7 +488,6 @@ fn parameter_table(
 fn module_section(
     ui: &mut Ui,
     state: &VerilogAWorkbenchState,
-    project_id: ProjectId,
     selected: &SelectedVerilogASource,
     receipt: Option<&VerilogACompileReceipt>,
     messages: MessageCatalog,
@@ -492,8 +503,7 @@ fn module_section(
     // words; a clean compile whose time is not known still says it compiled.
     // Ports that differ from the schematic are a failure of the compile, so
     // this row is where they are stated.
-    let compile = veriloga_compile_status(state, project_id, selected, messages)
-        .or_else(|| receipt.map(|_| (messages.text(MessageId::VerilogAStatusCompiled), None)));
+    let compile = veriloga_compile_status(state, selected, messages);
     let line_endings = crate::workbench::documents::deck_files::LineEnding::detect(
         selected
             .bundle()

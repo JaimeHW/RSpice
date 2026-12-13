@@ -432,8 +432,7 @@ pub(crate) fn compile(user: &mut User) {
     user.app
         .execute_command_key(SourceCommand::CompileVerilogA.key());
     user.wait_for("the compile result", |app| {
-        let veriloga = &app.state.code.source_editing.veriloga;
-        veriloga.compile_request.is_none() && veriloga.pending.is_none()
+        !app.state.code.source_editing.veriloga.compiles.busy()
     });
     user.settle();
 }
@@ -458,10 +457,17 @@ pub(crate) fn wired_device() -> (User, Device) {
             .code
             .source_editing
             .veriloga
-            .last_failure
-            .is_empty(),
+            .compiles
+            .latest_failure()
+            .is_none(),
         "{:?}",
-        user.app.state.code.source_editing.veriloga.last_failure
+        user.app
+            .state
+            .code
+            .source_editing
+            .veriloga
+            .compiles
+            .latest_failure()
     );
     assert!(
         user.app
@@ -469,7 +475,8 @@ pub(crate) fn wired_device() -> (User, Device) {
             .code
             .source_editing
             .veriloga
-            .receipt
+            .compiles
+            .latest_receipt()
             .is_some()
     );
 

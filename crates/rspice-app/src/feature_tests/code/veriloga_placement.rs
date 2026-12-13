@@ -70,8 +70,8 @@ fn offered(app: &RSpiceApp) -> Option<VerilogAPlacementHandoff> {
         .code
         .source_editing
         .veriloga
-        .receipt
-        .as_ref()?
+        .compiles
+        .latest_receipt()?
         .placement
         .clone()
 }
@@ -105,7 +105,12 @@ fn a_new_devices_first_compile_with_a_port_offers_to_place_it_where_it_came_from
     );
     assert_eq!(
         offered_veriloga_placement(
-            app.state.code.source_editing.veriloga.receipt.as_ref(),
+            app.state
+                .code
+                .source_editing
+                .veriloga
+                .compiles
+                .latest_receipt(),
             &app.state.model
         )
         .map(|(_, target)| target),

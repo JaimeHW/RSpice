@@ -25,7 +25,7 @@ pub(in crate::workbench) fn show(
         Ok(selected) => source_editing::show_veriloga_inspector(
             ui,
             &source_editing.veriloga,
-            model.workspace.content.project.id(),
+            model,
             &selected,
             messages,
         ),

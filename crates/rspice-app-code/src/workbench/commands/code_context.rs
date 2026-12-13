@@ -25,7 +25,7 @@ pub(crate) fn resolve_veriloga_compile(
     if model.safe_mode.project_read_only()
         || !platform.project_lifecycle.is_open()
         || !model.workspace.content.active_view_is_hdl_source()
-        || code.veriloga.pending.is_some()
+        || front_module_compiling(model, code)
     {
         return false;
     }
@@ -46,6 +46,13 @@ pub(crate) fn resolve_veriloga_compile(
         })
 }
 
+/// Whether the module in front is compiling or waiting to: asked for once,
+/// it is not asked for again.
+fn front_module_compiling(model: &Model, code: &SourceEditingState) -> bool {
+    crate::workbench::documents::source_editing::front_veriloga_module(model)
+        .is_some_and(|key| code.veriloga.compiles.compiling(&key))
+}
+
 /// Why [`resolve_veriloga_compile`] finds nothing to compile, checked in its
 /// own order, so a grey Compile row names the reason the compile would have
 /// been refused.
@@ -60,7 +67,7 @@ pub(crate) fn veriloga_compile_refusal(
         "no project is open"
     } else if !model.workspace.content.active_view_is_hdl_source() {
         "open a Verilog-A cell view in Design"
-    } else if code.veriloga.pending.is_some() {
+    } else if front_module_compiling(model, code) {
         "a Verilog-A compile is already running"
     } else {
         "the Verilog-A cell view has no source to compile"

@@ -65,7 +65,8 @@ pub use rspice_project::UnsavedModelEdit;
 #[cfg(any(test, feature = "test-support"))]
 pub use schematic_sync::DRAWING_WRITES;
 pub use veriloga_compile::{
-    compile_project_bundle_receipt, diagnostic_capacity_failure, receipt_from_report,
+    CompileRecordInputs, compile_project_bundle_receipt, compile_record,
+    diagnostic_capacity_failure, receipt_from_report, record_starter_compile, recorded_findings,
 };
 pub use veriloga_interface::{
     AppliedInterface, apply_compiled_interface, compiled_parameters, interface_mismatch_detail,

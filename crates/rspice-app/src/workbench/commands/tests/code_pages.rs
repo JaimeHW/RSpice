@@ -76,16 +76,22 @@ fn compiling_veriloga_requests_the_compile_and_not_only_the_page() {
         rspice_app_workbench::workbench::routing::surface_catalog::SurfaceId::Design
     );
     assert_eq!(app.state.model.workspace.content.active_view, reference);
-    let request = app
+    let compiles = &app.state.code.source_editing.veriloga.compiles;
+    let asked = compiles
+        .running()
+        .map(|running| running.key.clone())
+        .or_else(|| compiles.waiting().next().map(|waiting| waiting.key.clone()))
+        .expect("the click asked for a compile of the view's module");
+    let bundle = app
         .state
-        .code
-        .source_editing
-        .veriloga
-        .compile_request
-        .as_ref()
-        .expect("the click took the view's closure for the compile");
+        .model
+        .workspace
+        .content
+        .project_sources
+        .get_bundle(asked.bundle_id)
+        .expect("the compile is of a project source");
     assert_eq!(
-        request.bundle().owner(),
+        bundle.owner(),
         &rspice_app_state::state::ProjectSourceOwner::cell_view(reference)
     );
 }

@@ -782,7 +782,7 @@ fn segments<'a>(
             validated,
         });
     }
-    for (bundle, collection, source_current) in code_collections(inputs) {
+    for (bundle, collection, source_current) in code_collections(inputs.sources.veriloga) {
         segments.push(Segment::Code {
             bundle,
             collection,
@@ -844,59 +844,28 @@ pub fn tally(segments: &[Segment<'_>]) -> (DiagnosticCounts, EmptyReason) {
     (counts, empty_reason)
 }
 
-/// The canonical collections the code editors publish, each with the source
-/// bundle its findings are about.
+/// The findings that stand for each Verilog-A module, each with the source
+/// bundle they are about and whether they are of its text as it stands.
 ///
-/// The Verilog-A page keeps two: the diagnostics of the last compile that
-/// produced a receipt, and the ones from the last compile that failed before
-/// it could. Both describe the current source — the page clears them when the
-/// source moves — so both stand, and each names its own bundle through the
-/// token the compile was authorized under rather than through whichever
-/// bundle happens to be selected now.
-///
-/// A collection is listed when it holds findings, or when the compile or
-/// validation that produced it is on record as having run: a clean compile is
-/// evidence that the source was looked at. A failure collection that is empty
-/// is no failure, and says nothing.
-///
-/// Each comes with whether the token it was produced under still names the
-/// bundle's revision. The page voids a collection when the source moves, but
-/// an edit made where the page did not see it would otherwise leave a clean
-/// compile of older source standing as evidence about this one.
-fn code_collections<'a>(
-    inputs: &ListingInputs<'a>,
-) -> Vec<(
-    Option<crate::state::ProjectSourceId>,
-    &'a SourceDiagnosticCollection,
-    bool,
-)> {
-    let code = &inputs.sources;
-    let model = inputs.model;
-    let project = model.workspace.content.project.id();
-    let sources = &model.workspace.content.project_sources;
-    let veriloga_current =
-        |token: &rspice_simulation::project_veriloga::VerilogASourceOperationToken| {
-            token.project_id == project
-                && sources
-                    .get_bundle(token.bundle_id)
-                    .is_some_and(|bundle| bundle.revision().get() == token.revision)
-        };
-    let mut collections: Vec<(Option<crate::state::ProjectSourceId>, _, bool)> =
-        Vec::with_capacity(2);
-    if let (Some(diagnostics), Some(token)) = (code.veriloga, code.veriloga_token.as_ref()) {
-        collections.push((
-            Some(token.bundle_id),
-            diagnostics.as_ref(),
-            veriloga_current(token),
-        ));
-    }
-    if !code.veriloga_failure.is_empty() {
-        let token = code.veriloga_failure_token;
-        collections.push((
-            token.map(|token| token.bundle_id),
-            code.veriloga_failure.as_ref(),
-            token.is_some_and(veriloga_current),
-        ));
-    }
-    collections
+/// Each module keeps its own: its compile's, or the check's made while its
+/// text is written, which stands in for a compile of older text. A module is
+/// listed when something was found in it, or when its findings are on record
+/// as a look that ran: a clean compile or check is evidence that the text
+/// was looked at.
+fn code_collections(
+    modules: &[super::VerilogACollection],
+) -> impl Iterator<
+    Item = (
+        Option<crate::state::ProjectSourceId>,
+        &SourceDiagnosticCollection,
+        bool,
+    ),
+> {
+    modules.iter().map(|module| {
+        (
+            Some(module.bundle),
+            module.findings.as_ref(),
+            module.current,
+        )
+    })
 }

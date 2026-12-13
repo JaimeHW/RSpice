@@ -276,10 +276,18 @@ pub fn step_history(cx: &mut Cx<'_, SourceFeature>, undo: bool) -> Result<Option
     }
 }
 
-/// Drop what the last Verilog-A compile proved, and stop a compile still
-/// running, as a history step that put back another source asks.
+/// Stop a compile of text a history step has since replaced: its result
+/// would be of text that is gone. What each module's compiles found stays
+/// with it, as of the text it was found in.
 pub fn void_veriloga_evidence(cx: &mut Cx<'_, SourceFeature>) {
-    cx.state.source_editing.veriloga.void_evidence();
+    let veriloga = &mut cx.state.source_editing.veriloga;
+    if let Some(module) = veriloga
+        .compiles
+        .stop_if_outdated(&cx.model.workspace.content.project_sources)
+    {
+        veriloga.compiles.discarded_unannounced = Some(module);
+    }
+    veriloga.live_check = Default::default();
 }
 
 /// Carry out what a file form or the Files rail handed over: a choice on a

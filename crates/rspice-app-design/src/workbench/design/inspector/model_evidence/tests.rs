@@ -503,6 +503,9 @@ fn a_module_without_a_current_compile_says_why() {
             checks: Vec::new(),
             error_count: if passed { 0 } else { 2 },
             warning_count: 0,
+            duration_ms: None,
+            findings: Vec::new(),
+            trigger: Default::default(),
         }
     };
     let failed = attempt(&state, false);

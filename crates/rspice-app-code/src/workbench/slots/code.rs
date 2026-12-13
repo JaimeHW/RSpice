@@ -53,16 +53,11 @@ impl SourceState {
     pub fn diagnostic_sources(
         &self,
     ) -> crate::workbench::app_state::diagnostic_store::SourceCollections<'_> {
-        let code = &self.source_editing;
-        let veriloga = code.veriloga.receipt.as_ref();
         crate::workbench::app_state::diagnostic_store::SourceCollections {
             netlist: &self.netlist.diagnostics,
             netlist_revision: self.netlist.revision,
             netlist_validated: self.netlist.validated_revision(),
-            veriloga: veriloga.map(|receipt| &receipt.diagnostics),
-            veriloga_token: veriloga.map(|receipt| receipt.compilation.token()),
-            veriloga_failure: &code.veriloga.last_failure,
-            veriloga_failure_token: code.veriloga.last_failure_token.as_ref(),
+            veriloga: self.source_editing.veriloga.compiles.listed(),
         }
     }
 
@@ -138,15 +133,15 @@ pub fn manual_deck_in(netlist: &NetlistDocumentState) -> Option<ManualDeck<'_>> 
         })
 }
 
-/// The receipt of the project's current Verilog-A compilation, as the
-/// Verilog-A editor's state holds it.
+/// The receipt of the Verilog-A compile that passed last, as the Verilog-A
+/// editor's state holds it.
 pub fn veriloga_compilation_in(
     source_editing: &SourceEditingState,
 ) -> Option<&ProjectCompileReceipt> {
     source_editing
         .veriloga
-        .receipt
-        .as_ref()
+        .compiles
+        .latest_receipt()
         .map(|receipt| &receipt.compilation)
 }
 

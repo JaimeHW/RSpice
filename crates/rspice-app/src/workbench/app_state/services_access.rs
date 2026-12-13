@@ -445,23 +445,7 @@ fn restore_project_structure_preserving_documents(state: &mut AppState, baseline
         );
     }
     let removed = project_lifecycle::retain_project_view_sources(&mut state.model);
-    if state
-        .code
-        .source_editing
-        .veriloga
-        .receipt
-        .as_ref()
-        .is_some_and(|receipt| removed.contains(&receipt.compilation.token().bundle_id))
-        || state
-            .code
-            .source_editing
-            .veriloga
-            .pending
-            .as_ref()
-            .is_some_and(|pending| removed.contains(&pending.token.bundle_id))
-    {
-        state.code.source_editing.veriloga = Default::default();
-    }
+    state.code.source_editing.veriloga.compiles.forget(&removed);
     state
         .model
         .workspace
