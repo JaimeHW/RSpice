@@ -1091,6 +1091,9 @@ pub fn show_virtual_text_editor(
                         .any(|fold| fold.start_line == line)
                         && fold_region_at(&mut session, syntax, line).is_some()
                 });
+            // The bracket or block word at the caret and its other end, each
+            // boxed, as long as the caret stays there.
+            let pair = session.pairs.at_caret(&session.model, syntax).cloned();
             for (line, span) in viewport_lines {
                 let row_top = origin.y + line.visible_row as f32 * style.line_height;
                 let row_rect = egui::Rect::from_min_size(
@@ -1165,6 +1168,18 @@ pub fn show_virtual_text_editor(
                     row_origin_x,
                     char_width,
                 );
+                if let Some(pair) = pair.as_ref() {
+                    paint_pair(
+                        &row_painter,
+                        &session.model,
+                        style,
+                        pair,
+                        line.logical_line,
+                        row_rect,
+                        row_origin_x,
+                        char_width,
+                    );
+                }
                 find_bar::paint_matches(
                     &row_painter,
                     &session.model,
@@ -3283,6 +3298,46 @@ fn paint_occurrences(
 /// How much of the accent an occurrence's box fill and edge keep.
 const OCCURRENCE_FILL: f32 = 0.16;
 const OCCURRENCE_EDGE: f32 = 0.55;
+
+/// Box the two ends of `pair` that stand on `line`: neutral, so a matched
+/// bracket never reads as an occurrence of a name or a found match.
+#[allow(clippy::too_many_arguments)]
+fn paint_pair(
+    painter: &egui::Painter,
+    model: &TextDocumentModel,
+    style: &VirtualEditorStyle<'_>,
+    pair: &pairs::Pair,
+    line: usize,
+    row_rect: egui::Rect,
+    code_origin_x: f32,
+    char_width: f32,
+) {
+    for end in [&pair.at, &pair.partner] {
+        let (on, start) = model.line_column_for_char(end.start);
+        if on != line {
+            continue;
+        }
+        let stop = start + (end.end - end.start);
+        let x0 = code_origin_x + model.cell_at(line, start) as f32 * char_width;
+        let x1 = code_origin_x + model.cell_at(line, stop) as f32 * char_width;
+        let rect = egui::Rect::from_min_max(
+            egui::pos2(x0, row_rect.top() + 1.0),
+            egui::pos2(x1.max(x0 + char_width), row_rect.bottom() - 1.0),
+        );
+        painter.rect_filled(rect, 2.0, style.text.gamma_multiply(PAIR_FILL));
+        painter.rect_stroke(
+            rect,
+            2.0,
+            Stroke::new(1.0, style.text_dim.gamma_multiply(PAIR_EDGE)),
+            egui::StrokeKind::Inside,
+        );
+    }
+}
+
+/// How much of the text's colour a matched pair's box fill keeps, and of
+/// the dimmed text's its edge.
+const PAIR_FILL: f32 = 0.10;
+const PAIR_EDGE: f32 = 0.70;
 
 fn paint_carets_and_ime(
     ui: &Ui,
