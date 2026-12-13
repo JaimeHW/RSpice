@@ -17,7 +17,10 @@
 
 use super::{SemanticAnalyzer, SymbolKind};
 use crate::analog_tasks::AnalogSystemCall;
-use crate::ast::{ConditionalExpr, Expression, Identifier, NumberLit};
+use crate::ast::{
+    AnalogStatement, CallStmt, CaseItem, CaseStmt, ConditionalExpr, Expression, Identifier, LValue,
+    Module, NumberLit, StringLit, VarType, VariableDecl,
+};
 use crate::error::{CompileError, CompileResult, SemanticError, SemanticErrorKind};
 use crate::source::Span;
 use crate::types::ValueType;
@@ -106,6 +109,195 @@ impl SemanticAnalyzer {
                 other.span(),
             )),
         }
+    }
+
+    /// Whether `expression` is a string: a string literal, a string parameter
+    /// or variable, or a condition choosing between strings.
+    pub(super) fn is_string_operand(&self, expression: &Expression) -> bool {
+        match expression {
+            Expression::StringLit(_) => true,
+            Expression::Identifier(identifier) => self.string_symbol(identifier).is_some(),
+            Expression::Conditional(conditional) => self.is_string_operand(&conditional.then_expr),
+            _ => false,
+        }
+    }
+
+    /// A string that `==`, `!=` or a `case` compares, as the index of its
+    /// text in the module's string table. Equal texts share one index, so
+    /// comparing the indices compares the strings, whichever of a literal, a
+    /// parameter or a variable holds each.
+    pub(super) fn string_comparison_operand(
+        &mut self,
+        expression: &Expression,
+    ) -> CompileResult<Expression> {
+        match expression {
+            Expression::Identifier(identifier)
+                if matches!(
+                    self.string_symbol(identifier),
+                    Some((SymbolKind::Variable, _))
+                ) =>
+            {
+                self.lower_non_operator_expression(expression)
+            }
+            Expression::Conditional(conditional) => Ok(Expression::Conditional(ConditionalExpr {
+                condition: Box::new(self.lower_expression(&conditional.condition)?),
+                then_expr: Box::new(self.string_comparison_operand(&conditional.then_expr)?),
+                else_expr: Box::new(self.string_comparison_operand(&conditional.else_expr)?),
+                span: conditional.span,
+            })),
+            _ => self.string_variable_value(expression),
+        }
+    }
+
+    /// Add every text a string variable of `module` is assigned to the
+    /// string table before any statement is read, so that the table is whole
+    /// wherever a call reads a variable: an assignment later in the source
+    /// can set the variable before the call runs again.
+    pub(super) fn intern_assigned_strings(&mut self, module: &Module) {
+        fn declared(variables: &[VariableDecl], names: &mut Vec<SmolStr>) {
+            names.extend(
+                variables
+                    .iter()
+                    .filter(|declaration| declaration.var_type == VarType::String)
+                    .flat_map(|declaration| &declaration.items)
+                    .map(|item| item.name.clone()),
+            );
+        }
+        fn texts(analyzer: &SemanticAnalyzer, value: &Expression, found: &mut Vec<SmolStr>) {
+            match value {
+                Expression::StringLit(literal) => found.push(literal.value.clone()),
+                Expression::Identifier(identifier) => {
+                    if let Some(text) = analyzer.string_parameter_values.get(&identifier.name) {
+                        found.push(text.clone());
+                    }
+                }
+                Expression::Conditional(conditional) => {
+                    texts(analyzer, &conditional.then_expr, found);
+                    texts(analyzer, &conditional.else_expr, found);
+                }
+                _ => {}
+            }
+        }
+        fn walk(
+            analyzer: &SemanticAnalyzer,
+            statement: &AnalogStatement,
+            names: &mut Vec<SmolStr>,
+            found: &mut Vec<SmolStr>,
+        ) {
+            match statement {
+                AnalogStatement::Assignment(assignment) => {
+                    if let LValue::Variable { name, .. } = &assignment.target
+                        && names.contains(name)
+                    {
+                        texts(analyzer, &assignment.value, found);
+                    }
+                }
+                AnalogStatement::Block(block) => {
+                    declared(&block.variables, names);
+                    for statement in &block.statements {
+                        walk(analyzer, statement, names, found);
+                    }
+                }
+                AnalogStatement::Conditional(conditional) => {
+                    walk(analyzer, &conditional.then_branch, names, found);
+                    if let Some(otherwise) = &conditional.else_branch {
+                        walk(analyzer, otherwise, names, found);
+                    }
+                }
+                AnalogStatement::Case(case) => {
+                    for item in &case.items {
+                        walk(analyzer, &item.statement, names, found);
+                    }
+                    if let Some(default) = &case.default {
+                        walk(analyzer, default, names, found);
+                    }
+                }
+                AnalogStatement::For(statement) => walk(analyzer, &statement.body, names, found),
+                AnalogStatement::While(statement) => {
+                    walk(analyzer, &statement.body, names, found);
+                }
+                AnalogStatement::Repeat(statement) => {
+                    walk(analyzer, &statement.body, names, found);
+                }
+                AnalogStatement::EventControl(statement) => {
+                    walk(analyzer, &statement.statement, names, found);
+                }
+                _ => {}
+            }
+        }
+        let mut names = Vec::new();
+        declared(&module.variables, &mut names);
+        let mut found = Vec::new();
+        for block in [
+            &module.analog_initial,
+            &module.analog_block,
+            &module.analog_final,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            for statement in &block.statements {
+                walk(self, statement, &mut names, &mut found);
+            }
+        }
+        for text in found {
+            self.intern_string(&text, module.span);
+        }
+    }
+
+    /// The text of a string literal or a string parameter, fixed when the
+    /// module is elaborated; `None` for anything else.
+    pub(super) fn fixed_string_text(&self, expression: &Expression) -> Option<SmolStr> {
+        match expression {
+            Expression::StringLit(literal) => Some(literal.value.clone()),
+            Expression::Identifier(identifier) => match self.string_symbol(identifier)? {
+                (SymbolKind::Parameter, name) => Some(
+                    self.string_parameter_values
+                        .get(&name)
+                        .cloned()
+                        .unwrap_or_default(),
+                ),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// An output call that prints a string variable, as one call per text
+    /// the variable can hold, chosen by a `case` on it: the host formats a
+    /// call's text, and a variable holds only its text's index. `None` when
+    /// every string the call prints is fixed.
+    pub(super) fn output_call_per_string(&self, call: &CallStmt) -> Option<AnalogStatement> {
+        let position = call.args.iter().position(|argument| {
+            self.is_string_operand(argument) && self.fixed_string_text(argument).is_none()
+        })?;
+        let items = self
+            .string_table
+            .iter()
+            .map(|text| {
+                let literal = Expression::StringLit(StringLit {
+                    value: text.clone(),
+                    span: call.args[position].span(),
+                });
+                let mut args = call.args.clone();
+                args[position] = literal.clone();
+                CaseItem {
+                    matches: vec![literal],
+                    statement: Box::new(AnalogStatement::Call(CallStmt {
+                        name: call.name.clone(),
+                        args,
+                        span: call.span,
+                    })),
+                    span: call.span,
+                }
+            })
+            .collect();
+        Some(AnalogStatement::Case(CaseStmt {
+            expr: call.args[position].clone(),
+            items,
+            default: None,
+            span: call.span,
+        }))
     }
 
     /// What the string argument `argument` of the call `name` names; `what`

@@ -495,8 +495,18 @@ fn execute_with_destinations(
         .filter(|meas| !meas.passed)
         .map(|meas| meas.name.as_str())
         .collect();
+    hdl_console.report_repeats();
     // An HDL `$error` or `$fatal` fails a self-checking testbench run.
     let hdl_failures = hdl_console.failures();
+    // A `$fatal` before an analysis has its first result ends that analysis
+    // with no result to show; the design's own report says why, and the run
+    // fails as the design asked.
+    let first_error = first_error.filter(|(_, details)| {
+        hdl_console.fatals() == 0
+            || details
+                .as_ref()
+                .is_none_or(|details| details.category != "model_control")
+    });
     // So does an ERROR-level `.ASSERT` violation, or an assertion that could
     // not be evaluated; the run's results are kept either way.
     let assertions = crate::checks::assertions();
@@ -979,7 +989,22 @@ fn run_recorded_deck(
 
     if !requested_mode {
         let mut ran_analysis = false;
-        for (idx, analysis) in analyses_in_execution_order(netlist).enumerate() {
+        let fatals = crate::console::hdl_console().fatals();
+        let analyses = analyses_in_execution_order(netlist).collect::<Vec<_>>();
+        for (idx, analysis) in analyses.iter().copied().enumerate() {
+            // A `$fatal` ends the run: the analyses after it are not started.
+            if crate::console::hdl_console().fatals() > fatals {
+                if !quiet {
+                    crate::console::line(format_args!(
+                        "The design reported $fatal, so the deck's remaining {} not run.",
+                        match analyses.len() - idx {
+                            1 => "analysis was".to_owned(),
+                            left => format!("{left} analyses were"),
+                        }
+                    ))?;
+                }
+                break;
+            }
             if verbose {
                 crate::console::line(format_args!(
                     "\nRunning analysis {}/{}: {:?}",

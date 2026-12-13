@@ -783,3 +783,66 @@ fn a_conditional_value_never_opens_its_potential_branch() {
         assert_eq!(matrix, [[g, -g, 0.0], [-g, g, 0.0], [0.0; 3]], "k={k}");
     }
 }
+
+/// A string literal, a string parameter and a string variable compare by
+/// their text in every combination, in `==`, `!=`, `?:`, `if` and `case`.
+#[test]
+fn strings_compare_by_their_text() {
+    let fixture = DeviceFixture::compile(
+        r#"`include "disciplines.vams"
+module strings(p,n);
+inout p,n; electrical p,n;
+parameter string mode = "fast";
+string s, t;
+real x, y;
+analog begin
+  s = "fast";
+  t = mode;
+  if (V(p,n) > 0.5) s = "slow";
+  x = (s == mode) + 2 * (t == "fast") + 4 * (s != "slow") + 8 * (mode == "fast")
+      + 16 * (s == t) + 32 * ((s == "fast") ? 1 : 0) + 64 * ("fast" == mode);
+  if (t != s) x = x + 128;
+  case (s)
+    "slow": y = 1;
+    mode: y = 2;
+    default: y = 3;
+  endcase
+  I(p,n) <+ x + 1000 * y;
+end
+endmodule"#,
+    );
+    let mut device = fixture.device("STRINGS", &[1, 0]);
+    // "fast": every comparison holds but `t != s`; "slow": only those of
+    // `t` and `mode` with "fast", and `t != s`.
+    for (voltage, expected) in [
+        (0.0, 127.0 + 2000.0),
+        (1.0, 2.0 + 8.0 + 64.0 + 128.0 + 1000.0),
+    ] {
+        device.update_voltages(&[voltage]);
+        assert_eq!(
+            device.try_evaluate().unwrap(),
+            vec![expected],
+            "V = {voltage}"
+        );
+    }
+}
+
+/// Strings are ordered by nothing: `<` and the like are refused, as is a
+/// string compared with a number.
+#[test]
+fn strings_compare_only_for_equality_and_only_with_strings() {
+    for comparison in ["s < \"b\"", "s == 1", "2 != s", "s + \"b\" == s"] {
+        let source = format!(
+            "module strings(p,n); inout p,n; electrical p,n; string s; real x;\n\
+             analog begin s = \"a\"; x = {comparison}; I(p,n) <+ x; end endmodule"
+        );
+        let error = rspice_veriloga::VerilogACompiler::default()
+            .compile(&source)
+            .map(|_| ())
+            .expect_err(comparison);
+        assert!(
+            error.to_string().contains("string"),
+            "{comparison}: {error}"
+        );
+    }
+}

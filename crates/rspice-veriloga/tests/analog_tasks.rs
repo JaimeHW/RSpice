@@ -574,3 +574,43 @@ fn stop_and_fatal_journal_their_level_and_message() {
         ]
     );
 }
+
+/// A string parameter or variable prints where `%s` takes it, beside the
+/// numbers of the same call, whichever text the variable holds.
+#[test]
+fn string_parameters_and_variables_print_through_percent_s() {
+    let fixture = DeviceFixture::compile(
+        r#"`include "disciplines.vams"
+module tasks(p,n);
+inout p,n; electrical p,n;
+parameter string label = "abc";
+string kind;
+analog begin
+  if (V(p,n) > 0.5) kind = "high"; else kind = "low";
+  $strobe("label=%s kind=%s v=%g", label, kind, V(p,n));
+  I(p,n) <+ V(p,n);
+end
+endmodule"#,
+    );
+    let mut device = fixture.device("STRINGS", &[1, 0]);
+    let real = |value: f64| AnalogTaskArgument::Real(value);
+    let text = |value: &str| AnalogTaskArgument::String(value.into());
+    for (voltage, kind) in [(1.0, "high"), (0.25, "low")] {
+        device.update_voltages(&[voltage]);
+        device.try_evaluate().unwrap();
+        device.try_advance_state().unwrap();
+        assert_eq!(
+            kinds_and_arguments(&accepted(&mut device)),
+            vec![(
+                AnalogTaskKind::Strobe,
+                vec![
+                    text("label=%s kind=%s v=%g"),
+                    text("abc"),
+                    text(kind),
+                    real(voltage)
+                ]
+            )],
+            "{kind}"
+        );
+    }
+}

@@ -109,10 +109,12 @@ fn debug_and_standard_stream_file_output_print_from_accepted_points() {
 }
 
 /// `$fatal` ends the run at the accepted point with its formatted message
-/// and source line; `$stop` ends it as a stop (LRM 2.4 section 9.7).
+/// and source line, and reports the message as a fatal report, as a digital
+/// `$fatal` does; `$stop` ends it as a stop (LRM 2.4 section 9.7).
 #[test]
 fn fatal_and_stop_end_the_run_with_their_source_line() {
     use rspice_core::ModelFinishTask;
+    use rspice_core::config::HdlSeverity;
     let directory = scratch("control");
     for (body, task, message) in [
         (
@@ -135,12 +137,28 @@ fn fatal_and_stop_end_the_run_with_their_source_line() {
         let source = finish.source.expect("the call's source");
         assert!(source.file.ends_with("tasks.va"), "{source:?}");
         assert_eq!(source.line, 5);
-        assert!(
-            records
-                .iter()
-                .any(|record| matches!(record.stream, HdlStream::Finish { .. })),
-            "{records:?}"
-        );
+        let reported = records.iter().find(|record| {
+            matches!(
+                record.stream,
+                HdlStream::Finish { .. }
+                    | HdlStream::Diagnostic {
+                        severity: HdlSeverity::Fatal
+                    }
+            )
+        });
+        let reported = reported.unwrap_or_else(|| panic!("{body}: {records:?}"));
+        match message {
+            Some(message) => {
+                assert_eq!(
+                    reported.stream,
+                    HdlStream::Diagnostic {
+                        severity: HdlSeverity::Fatal
+                    }
+                );
+                assert_eq!(reported.text, message);
+            }
+            None => assert!(matches!(reported.stream, HdlStream::Finish { .. })),
+        }
     }
 }
 

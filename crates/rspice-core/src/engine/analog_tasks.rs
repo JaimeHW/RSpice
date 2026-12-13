@@ -266,15 +266,18 @@ fn analog_file_task_name(kind: AnalogTaskKind) -> &'static str {
     }
 }
 
-/// The accepted `$finish` as the record a digital `$finish` writes (IEEE
-/// 1364-2005 section 17.4.1): empty text, the level, and the call's instance,
-/// file, line and time.
+/// The accepted `$finish` or `$stop` as the record a digital one writes
+/// (IEEE 1364-2005 section 17.4.1): empty text, the level, and the call's
+/// instance, file, line and time. An accepted `$fatal` is the record a
+/// digital `$fatal` writes: a fatal report carrying its message, which fails
+/// the run.
 fn analog_finish_record(
     event: &AnalogTaskEvent<'_>,
     point: ModelFinishPoint,
     level: u8,
+    fatal_message: Option<String>,
 ) -> crate::config::HdlOutputRecord {
-    use crate::config::{HdlOrigin, HdlOutputRecord, HdlPoint, HdlStream};
+    use crate::config::{HdlOrigin, HdlOutputRecord, HdlPoint, HdlSeverity, HdlStream};
     let (point, seconds) = match point {
         ModelFinishPoint::Initialization => (HdlPoint::Initialization, 0.0),
         ModelFinishPoint::OperatingPoint | ModelFinishPoint::Frequency { .. } => {
@@ -287,11 +290,16 @@ fn analog_finish_record(
         point,
         tick: 0,
         seconds,
-        stream: HdlStream::Finish {
-            stop: event.call.kind == AnalogTaskKind::Stop,
-            level,
+        stream: match fatal_message {
+            Some(_) => HdlStream::Diagnostic {
+                severity: HdlSeverity::Fatal,
+            },
+            None => HdlStream::Finish {
+                stop: event.call.kind == AnalogTaskKind::Stop,
+                level,
+            },
         },
-        text: String::new(),
+        text: fatal_message.unwrap_or_default(),
         origin: HdlOrigin {
             scope: event.instance.into(),
             file: event
@@ -558,6 +566,9 @@ impl Engine {
                 }
             };
             let level = finish.diagnostic_level;
+            let fatal_message = finish
+                .failed()
+                .then(|| finish.message.clone().unwrap_or_default());
             if !control.is_finished() {
                 control.request_finish(finish);
             }
@@ -569,7 +580,7 @@ impl Engine {
                 })
                 && control.claim_finish_report()
             {
-                sink.emit(&analog_finish_record(&event, point, level));
+                sink.emit(&analog_finish_record(&event, point, level, fatal_message));
             }
         });
         circuit.analog_monitor_values = monitors;

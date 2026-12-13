@@ -84,8 +84,12 @@ fn rewrite_operator_tree(
 
 /// Resolve each operator while its operand types are still available. The
 /// postorder type stack makes long arithmetic chains linear to lower.
+/// `authored` says the operands are as written, so a string compared with
+/// anything but a string by `==` or `!=` is refused; a lowered expression
+/// holds a string's index in the string table in its place.
 fn resolve_integer_operator_tree(
     expr: &Expression,
+    authored: bool,
     mut leaf: impl FnMut(&Expression) -> CompileResult<(Expression, ValueType)>,
 ) -> CompileResult<Expression> {
     let mut types: Vec<(ValueType, bool)> = Vec::new();
@@ -99,6 +103,26 @@ fn resolve_integer_operator_tree(
             OperatorRewrite::Binary(mut binary) => {
                 let (right, right_wide) = types.pop().expect("right operand typed");
                 let (left, left_wide) = types.pop().expect("left operand typed");
+                // A string is compared, by its index in the string table,
+                // and only with another string.
+                if authored
+                    && (left == ValueType::String || right == ValueType::String)
+                    && (left != right || !matches!(binary.op, BinaryOp::Eq | BinaryOp::Ne))
+                {
+                    let found = if left == right {
+                        "two strings joined by an operator other than == or !="
+                    } else {
+                        "a string compared with a number"
+                    };
+                    return Err(CompileError::Semantic(SemanticError::new(
+                        SemanticErrorKind::TypeMismatch {
+                            expected: "a string compared with another string by == or !=".into(),
+                            found: found.into(),
+                            context: "a comparison".into(),
+                        },
+                        binary.span,
+                    )));
+                }
                 let common = left.common_type(right);
                 let wide = left_wide || right_wide;
                 let arithmetic = match binary.op {
@@ -1201,6 +1225,7 @@ impl SemanticAnalyzer {
         let module = substituted.as_ref().unwrap_or(module);
         self.string_parameter_values = string_parameters::closed_values(module)?;
         self.string_table = vec![SmolStr::default()];
+        self.intern_assigned_strings(module);
         let original_source = module;
         self.in_connect_module = self.connect_modules.contains(&module.name);
         let (expanded, mut physical_nodes) = node_vectors::declarations(module, &self.disciplines)?;
@@ -3774,12 +3799,16 @@ impl SemanticAnalyzer {
                 // them so arm bodies cannot perturb later guards. Analog
                 // code cannot write discrete storage, so a bit comparison
                 // reads its selector where it compares.
+                let compares_strings = !compares_bits && self.is_string_operand(&case_stmt.expr);
                 let (selector, unsnapshotted_selector, mut dynamic_case) = if compares_bits {
                     let none = Self::number_expr(0.0, case_stmt.span);
                     (none.clone(), none, true)
                 } else {
-                    let selector =
-                        self.lower_expression_with_side_effects(&case_stmt.expr, module, sink)?;
+                    let selector = if compares_strings {
+                        self.string_comparison_operand(&case_stmt.expr)?
+                    } else {
+                        self.lower_expression_with_side_effects(&case_stmt.expr, module, sink)?
+                    };
                     let dynamic = !self.expression_is_simulation_invariant(&selector);
                     // The structured form keeps the comparisons as written; a
                     // case arm's condition is evaluated once at its branch, so
@@ -3801,8 +3830,21 @@ impl SemanticAnalyzer {
                                 self.lower_case_match(&case_stmt.expr, m, "case", m.span())?;
                             (matched.clone(), matched)
                         } else {
-                            let m_lowered =
-                                self.lower_expression_with_side_effects(m, module, sink)?;
+                            let m_lowered = if compares_strings {
+                                if !self.is_string_operand(m) {
+                                    return Err(CompileError::Semantic(SemanticError::new(
+                                        SemanticErrorKind::TypeMismatch {
+                                            expected: "a string, as the case selector is".into(),
+                                            found: "a value that is not a string".into(),
+                                            context: "a case item".into(),
+                                        },
+                                        m.span(),
+                                    )));
+                                }
+                                self.string_comparison_operand(m)?
+                            } else {
+                                self.lower_expression_with_side_effects(m, module, sink)?
+                            };
                             dynamic_case |= !self.expression_is_simulation_invariant(&m_lowered);
                             (
                                 Self::binary_expr(
@@ -4203,6 +4245,9 @@ impl SemanticAnalyzer {
             self.warn_no_effect_system_task(call);
             return Ok(());
         }
+        if let Some(per_string) = self.output_call_per_string(call) {
+            return self.analyze_statement(&per_string, module, sink);
+        }
         let kind = match call.name.as_str() {
             "$display" => AnalogTaskKind::Display,
             "$write" => AnalogTaskKind::Write,
@@ -4252,10 +4297,8 @@ impl SemanticAnalyzer {
         }
         for (position, argument) in leading.iter().enumerate() {
             let descriptor = position == 0 && kind.writes_file();
-            if let Expression::StringLit(text) = argument
-                && !descriptor
-            {
-                arguments.push(AnalogTaskOperand::String(text.value.clone()));
+            if !descriptor && let Some(text) = self.fixed_string_text(argument) {
+                arguments.push(AnalogTaskOperand::String(text));
                 continue;
             }
             let typed = self
@@ -7626,7 +7669,11 @@ impl SemanticAnalyzer {
     /// Operator chains retain their authored association and left-to-right
     /// lowering order without reserving a semantic-analysis frame per operand.
     fn lower_operator_expression(&mut self, expr: &Expression) -> CompileResult<Expression> {
-        resolve_integer_operator_tree(expr, |expression| {
+        resolve_integer_operator_tree(expr, true, |expression| {
+            if self.is_string_operand(expression) {
+                let index = self.string_comparison_operand(expression)?;
+                return Ok((index, ValueType::String));
+            }
             let expression = self.lower_non_operator_expression(expression)?;
             let value_type = self.infer_type(&expression)?;
             Ok((expression, value_type))
@@ -7736,7 +7783,7 @@ impl SemanticAnalyzer {
             }
             return Ok(Expression::ArrayLiteral(array));
         }
-        resolve_integer_operator_tree(expr, |expression| {
+        resolve_integer_operator_tree(expr, false, |expression| {
             if let Expression::SystemFunction(function) = expression
                 && let Some(resolved) = self.lower_module_query_function(function)?
             {

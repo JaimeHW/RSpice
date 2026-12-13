@@ -2,6 +2,7 @@
 
 use crate::cli::CliError;
 use rspice_core::config::{HdlOutputRecord, HdlOutputSink, HdlSeverity, HdlStream};
+use std::collections::BTreeMap;
 use std::fmt::Arguments;
 use std::io::{self, Write};
 use std::path::Path;
@@ -53,22 +54,44 @@ pub(crate) fn write_json(
 ///
 /// Records arrive at each accepted point, in emission order, and are written
 /// as they arrive: design text to stdout (to stderr when stdout carries a
-/// machine payload), severity reports and finish notices to stderr. The same
-/// rendering is kept as the transcript `<run>.hdl.log`.
+/// machine payload), severity reports and finish notices to stderr. A
+/// severity report is printed the first time its call reports; the later
+/// reports of the same call are counted and summed up once, when the run
+/// ends. The same rendering is kept as the transcript `<run>.hdl.log`.
 #[derive(Debug, Default)]
 pub(crate) struct HdlConsole {
     stdout_is_payload: AtomicBool,
     /// `$error` and `$fatal` reports, which fail the process (exit 3).
     failures: AtomicU32,
+    /// `$fatal` reports, each of which ends its deck's run.
+    fatals: AtomicU32,
     warnings: AtomicU32,
     transcript: Mutex<Transcript>,
-    /// The severity-task records, for the JSON summary, up to
-    /// [`MAX_DIAGNOSTIC_RECORDS`]; the transcript keeps every one.
-    diagnostics: Mutex<Vec<HdlOutputRecord>>,
+    /// The severity-task records, for the JSON summary, up to the bytes
+    /// [`kept_bytes`] allows.
+    diagnostics: Mutex<Kept>,
+    /// The severity reports a call made after its first, by call.
+    repeats: Mutex<BTreeMap<ReportingCall, Repeated>>,
 }
 
-/// How many severity-task records the JSON summary lists.
-const MAX_DIAGNOSTIC_RECORDS: usize = 10_000;
+/// The severity-task records kept for the JSON summary, and their bytes.
+#[derive(Debug, Default)]
+struct Kept {
+    records: Vec<HdlOutputRecord>,
+    bytes: usize,
+}
+
+/// A severity-task call of one instance: its file, line, instance and task,
+/// and what it reports with its numbers left out, which tells calls on one
+/// line apart.
+type ReportingCall = (String, u32, String, HdlSeverity, String);
+
+/// The reports a call made after its first: how many, and the last.
+#[derive(Debug)]
+struct Repeated {
+    count: u64,
+    last: Option<HdlOutputRecord>,
+}
 
 #[derive(Debug, Default)]
 struct Transcript {
@@ -76,8 +99,29 @@ struct Transcript {
     truncated: bool,
 }
 
-/// The transcript's bound, `ResourceLimits::max_hdl_output_bytes`'s default.
-const MAX_TRANSCRIPT_BYTES: usize = 64 << 20;
+/// How many bytes the transcript, and apart from it the JSON summary's
+/// records, may hold: an eighth of the memory installed, or 64 MiB where the
+/// machine cannot say.
+fn kept_bytes() -> usize {
+    static BYTES: OnceLock<usize> = OnceLock::new();
+    *BYTES.get_or_init(|| {
+        rspice_simulation::execution::run_memory::machine_memory().map_or(64 << 20, |memory| {
+            usize::try_from(memory.installed_bytes / 8).unwrap_or(usize::MAX)
+        })
+    })
+}
+
+/// `bytes` in the largest binary unit that keeps it a whole number of tenths.
+fn byte_size(bytes: usize) -> String {
+    const GIB: f64 = (1u64 << 30) as f64;
+    const MIB: f64 = (1u64 << 20) as f64;
+    let bytes = bytes as f64;
+    if bytes >= GIB {
+        format!("{:.1} GB", bytes / GIB)
+    } else {
+        format!("{:.0} MB", bytes / MIB)
+    }
+}
 
 /// The process's HDL console. One CLI process runs one command, so every run
 /// of a multi-run deck shares it, and the exit status sees all of them.
@@ -96,12 +140,18 @@ impl HdlConsole {
         self.failures.load(Ordering::Relaxed)
     }
 
+    /// How many `$fatal` reports the designs made.
+    pub(crate) fn fatals(&self) -> u32 {
+        self.fatals.load(Ordering::Relaxed)
+    }
+
     /// The severity-task records so far (`$info`, `$warning`, `$error`,
     /// `$fatal`), in emission order.
     pub(crate) fn diagnostics(&self) -> Vec<HdlOutputRecord> {
         self.diagnostics
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .records
             .clone()
     }
 
@@ -114,10 +164,81 @@ impl HdlConsole {
         (!transcript.text.is_empty()).then(|| {
             let mut text = transcript.text.clone();
             if transcript.truncated {
-                text.push_str("[HDL transcript truncated at 64 MiB]\n");
+                text.push_str(&format!(
+                    "The rest of the designs' output is not in this file: it holds the first {}, an eighth of this machine's memory.\n",
+                    byte_size(kept_bytes())
+                ));
             }
             text
         })
+    }
+
+    /// Print, once the run has ended, how often each severity-task call
+    /// reported after its first report, and its last report.
+    pub(crate) fn report_repeats(&self) {
+        let repeats = std::mem::take(
+            &mut *self
+                .repeats
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
+        for ((_, _, _, severity, _), repeated) in repeats {
+            let Some(last) = repeated.last else {
+                continue;
+            };
+            let task = format!("${}", severity.label().to_ascii_lowercase());
+            let times = if repeated.count == 1 {
+                "once more".to_owned()
+            } else {
+                format!("{} more times", repeated.count)
+            };
+            let text = format!(
+                "{task} {} reported {times} after its first report; the last report was: {}\n",
+                origin_of(&last),
+                last.text.trim_end_matches(['\r', '\n'])
+            );
+            let mut err = io::stderr().lock();
+            let _ = err.write_all(text.as_bytes()).and_then(|()| err.flush());
+            drop(err);
+            self.record(&text);
+        }
+    }
+
+    /// Whether `record`'s call reported before: then it is counted, not
+    /// printed.
+    fn repeats(&self, record: &HdlOutputRecord, severity: HdlSeverity) -> bool {
+        let origin = &record.origin;
+        if origin.file.is_empty() || origin.line == 0 {
+            return false;
+        }
+        let call = (
+            origin.file.clone(),
+            origin.line,
+            origin.scope.clone(),
+            severity,
+            without_numbers(&record.text),
+        );
+        let mut repeats = self
+            .repeats
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match repeats.get_mut(&call) {
+            Some(repeated) => {
+                repeated.count += 1;
+                repeated.last = Some(record.clone());
+                true
+            }
+            None => {
+                repeats.insert(
+                    call,
+                    Repeated {
+                        count: 0,
+                        last: None,
+                    },
+                );
+                false
+            }
+        }
     }
 
     fn record(&self, text: &str) {
@@ -125,7 +246,7 @@ impl HdlConsole {
             .transcript
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if transcript.text.len() + text.len() > MAX_TRANSCRIPT_BYTES {
+        if transcript.text.len() + text.len() > kept_bytes() {
             transcript.truncated = true;
         } else {
             transcript.text.push_str(text);
@@ -147,6 +268,9 @@ impl HdlOutputSink for HdlConsole {
             HdlStream::Diagnostic { severity } => {
                 match severity {
                     HdlSeverity::Error | HdlSeverity::Fatal => {
+                        if *severity == HdlSeverity::Fatal {
+                            self.fatals.fetch_add(1, Ordering::Relaxed);
+                        }
                         self.failures.fetch_add(1, Ordering::Relaxed);
                     }
                     HdlSeverity::Warning => {
@@ -158,10 +282,19 @@ impl HdlOutputSink for HdlConsole {
                     .diagnostics
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if diagnostics.len() < MAX_DIAGNOSTIC_RECORDS {
-                    diagnostics.push(record.clone());
+                let bytes = std::mem::size_of::<HdlOutputRecord>()
+                    + record.text.len()
+                    + record.origin.file.len()
+                    + record.origin.scope.len();
+                if diagnostics.bytes + bytes <= kept_bytes() {
+                    diagnostics.bytes += bytes;
+                    diagnostics.records.push(record.clone());
                 }
                 drop(diagnostics);
+                // A `$fatal` ends the run, so it is never a repeat.
+                if *severity != HdlSeverity::Fatal && self.repeats(record, *severity) {
+                    return;
+                }
                 let task = format!("${}", severity.label().to_ascii_lowercase());
                 (
                     format!("{task} {}: {}\n", located(record), record.text),
@@ -201,6 +334,12 @@ impl HdlOutputSink for HdlConsole {
     }
 }
 
+/// `(file:line, scope)`.
+fn origin_of(record: &HdlOutputRecord) -> String {
+    let origin = &record.origin;
+    format!("({}:{}, {})", origin.file, origin.line, origin.scope)
+}
+
 /// `at t (file:line, scope)`.
 fn located(record: &HdlOutputRecord) -> String {
     let origin = &record.origin;
@@ -211,6 +350,32 @@ fn located(record: &HdlOutputRecord) -> String {
         origin.line,
         origin.scope
     )
+}
+
+/// `text` with each number in it written `#`: `t=1e-06 v=1` is `t=# v=#`.
+fn without_numbers(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if !ch.is_ascii_digit() {
+            out.push(ch);
+            continue;
+        }
+        out.push('#');
+        let mut exponent = false;
+        while let Some(&next) = chars.peek() {
+            let number = next.is_ascii_digit()
+                || next == '.'
+                || (!exponent && matches!(next, 'e' | 'E'))
+                || (exponent && matches!(next, '+' | '-') && out.ends_with('#'));
+            if !number {
+                break;
+            }
+            exponent |= matches!(next, 'e' | 'E');
+            chars.next();
+        }
+    }
+    out
 }
 
 /// A time in seconds with an SI prefix: `65 ns`, `1.5 us`, `0 s`.
@@ -236,7 +401,7 @@ pub(crate) fn si_seconds(seconds: f64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::si_seconds;
+    use super::{si_seconds, without_numbers};
 
     #[test]
     fn hdl_times_print_with_an_si_prefix() {
@@ -245,5 +410,17 @@ mod tests {
         assert_eq!(si_seconds(1.5e-6), "1.5 us");
         assert_eq!(si_seconds(2.0), "2 s");
         assert_eq!(si_seconds(1e-18), "0.001 fs");
+    }
+
+    /// The reports of one call differ in their numbers; two checks on one
+    /// line differ in more.
+    #[test]
+    fn a_call_is_told_by_its_report_without_numbers() {
+        assert_eq!(without_numbers("WARN t=1e-06 v=1"), "WARN t=# v=#");
+        assert_eq!(without_numbers("WARN t=0 v=0.5"), "WARN t=# v=#");
+        assert_ne!(
+            without_numbers("$setup(d, posedge clk, 2) violated at 11 ns"),
+            without_numbers("$width(posedge clk, 3) violated at 12 ns")
+        );
     }
 }
