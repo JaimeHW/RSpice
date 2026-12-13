@@ -932,10 +932,7 @@ endmodule
         std::fs::create_dir_all(&root).expect("create the store");
         let source = SOURCE.replace("1000.0", "1002.0");
         let key = key_of(&source, &CompilerOptions::default());
-        pretend_volume_space_here(VolumeSpace {
-            available: 1,
-            total: 1 << 40,
-        });
+        pretend_volume_space_here(VolumeSpace { available: 1 });
         let filed = store_in(Some(&root), key, None, &compiled(&source), MEMORY);
         forget_volume_space_here();
         assert!(filed.is_ok(), "the run keeps what it compiled");

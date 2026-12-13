@@ -608,13 +608,13 @@ pub(super) const VERILOGA_CACHE_ABANDONED_TEMPORARY: Duration = Duration::from_s
 pub(super) const VERILOGA_CACHE_RENAME_RETRIES: u32 = 20;
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
 pub(super) const VERILOGA_CACHE_RENAME_BACKOFF: Duration = Duration::from_millis(25);
-/// What the store leaves free on its volume: one byte in this many of the
-/// volume's size. The store is the compiles it saves, so it grows only while
-/// everything else on the volume still has room, and gives up its least
-/// recently used files before it takes the volume below this: a sixteenth,
-/// the share of memory the shared caches keep, leaves a 256 GB drive 16 GB.
+/// The store holds at most one byte in this many of its room: what is free
+/// on its volume and what its own files take. Half, the share of free space
+/// browsers let the storage they keep for pages grow to, so the store never
+/// holds more than is left free beside it, shrinks as the volume fills, and
+/// has given up every file by the time the volume is full.
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
-const VOLUME_RESERVE_SHARE: u64 = 16;
+const STORE_ROOM_SHARE: u64 = 2;
 
 /// A refusal raised while resolving, compiling or reading back one Verilog-A
 /// source, with that source as the subject and the span.
@@ -1833,13 +1833,14 @@ pub(super) fn touch_cache_file(path: &Path) {
 
 /// Make room on disk for a store file of `bytes`: whether there is room.
 ///
-/// The store grows while its volume keeps a [`VOLUME_RESERVE_SHARE`]th of
-/// itself free, and past that gives up its least recently used files first:
-/// a hit refreshes its file's modification time, so the oldest files are the
-/// ones no run has read for longest. With nothing left to give up the file
-/// is refused, which this says, and the run goes on with what it compiled in
-/// memory. Where the host cannot say how much is free, the operating
-/// system's refusal of the write is the stop.
+/// The store grows while it holds no more than a [`STORE_ROOM_SHARE`]th of
+/// its room, and past that gives up its least recently used files first: a
+/// hit refreshes its file's modification time, so the oldest files are the
+/// ones no run has read for longest. A file that would not fit with every
+/// one given up is refused, and none is given up for it; this says so, and
+/// the run goes on with what it compiled in memory. Where the host cannot
+/// say how much is free, the operating system's refusal of the write is the
+/// stop.
 ///
 /// A temporary file is someone's write in progress until it has been
 /// abandoned long enough to be a crashed writer's. Several processes may
@@ -1862,10 +1863,21 @@ pub(super) fn make_room(cache_root: &Path, bytes: u64) -> Result<bool, String> {
     let Some(space) = volume_space(cache_root) else {
         return Ok(true);
     };
-    let needed = bytes.saturating_add(space.reserve());
-    let mut available = space.available;
-    if available >= needed {
+    let mut held: u64 = files.iter().map(|file| file.size_bytes).sum();
+    // Giving a file up frees what it held, so the room stays as it is.
+    let room = space.available.saturating_add(held) / STORE_ROOM_SHARE;
+    if held.saturating_add(bytes) <= room {
         return Ok(true);
+    }
+    if bytes > room {
+        log::debug!(
+            "Verilog-A store '{}' refused a {bytes} byte file: {} bytes are free and it holds \
+             {held}",
+            cache_root.display(),
+            space.available
+        );
+        warn_once_that_the_store_is_full();
+        return Ok(false);
     }
     files.sort_by(|a, b| {
         let left = a.modified_ns.unwrap_or(0);
@@ -1873,29 +1885,21 @@ pub(super) fn make_room(cache_root: &Path, bytes: u64) -> Result<bool, String> {
         left.cmp(&right).then_with(|| a.path.cmp(&b.path))
     });
     for file in files {
-        if available >= needed {
+        if held.saturating_add(bytes) <= room {
             break;
         }
         match std::fs::remove_file(&file.path) {
-            Ok(()) => available = available.saturating_add(file.size_bytes),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Ok(()) => held = held.saturating_sub(file.size_bytes),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                held = held.saturating_sub(file.size_bytes);
+            }
             Err(error) => log::debug!(
                 "failed to evict Verilog-A cache file '{}': {error}",
                 file.path.display()
             ),
         }
     }
-    if available >= needed {
-        return Ok(true);
-    }
-    log::debug!(
-        "Verilog-A store '{}' refused a {bytes} byte file: {available} bytes are free and it \
-         leaves {} free",
-        cache_root.display(),
-        space.reserve()
-    );
-    warn_once_that_the_store_is_full();
-    Ok(false)
+    Ok(held.saturating_add(bytes) <= room)
 }
 
 /// Say once a session that the store has stopped saving for want of room.
@@ -1911,21 +1915,12 @@ fn warn_once_that_the_store_is_full() {
     }
 }
 
-/// How much of a volume is free, and how large it is.
+/// How much of a volume is free.
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct VolumeSpace {
     /// Bytes the calling user may still write, quotas included.
     pub(super) available: u64,
-    pub(super) total: u64,
-}
-
-#[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
-impl VolumeSpace {
-    /// What the store leaves free on the volume.
-    pub(super) const fn reserve(self) -> u64 {
-        self.total / VOLUME_RESERVE_SHARE
-    }
 }
 
 #[cfg(all(test, feature = "veriloga", not(target_arch = "wasm32")))]
@@ -1976,7 +1971,6 @@ fn volume_space_of(path: &Path) -> Option<VolumeSpace> {
     #[allow(clippy::unnecessary_cast)]
     Some(VolumeSpace {
         available: (stat.f_bavail as u64).saturating_mul(block),
-        total: (stat.f_blocks as u64).saturating_mul(block),
     })
 }
 
@@ -1990,19 +1984,18 @@ fn volume_space_of(path: &Path) -> Option<VolumeSpace> {
     }
     wide.push(0);
     let mut available = 0_u64;
-    let mut total = 0_u64;
-    // SAFETY: `wide` is NUL-terminated and outlives the call, `available` and
-    // `total` are writable `u64`s the call fills when it succeeds, and the
-    // total it is not asked for is null.
+    // SAFETY: `wide` is NUL-terminated and outlives the call, `available` is
+    // a writable `u64` the call fills when it succeeds, and the totals it is
+    // not asked for are null.
     let succeeded = unsafe {
         windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(
             wide.as_ptr(),
             &mut available,
-            &mut total,
+            std::ptr::null_mut(),
             std::ptr::null_mut(),
         )
     };
-    (succeeded != 0).then_some(VolumeSpace { available, total })
+    (succeeded != 0).then_some(VolumeSpace { available })
 }
 
 #[cfg(all(
@@ -4578,9 +4571,10 @@ endmodule
         std::fs::remove_dir_all(root).expect("remove temporary cache root");
     }
 
-    /// The store grows while its volume keeps a sixteenth of itself free,
-    /// gives up its least recently used files to stay there, and refuses a
-    /// file only when giving up every one would not make room.
+    /// The store grows while it holds no more than half its room, what is
+    /// free and what it holds, gives up its least recently used files to
+    /// stay there, and refuses a file that would not fit with every one
+    /// given up without giving any up.
     #[test]
     fn the_store_makes_room_from_its_least_recently_used_files() {
         const MIB: u64 = 1 << 20;
@@ -4601,17 +4595,15 @@ endmodule
         let oldest = file("a.module", 300);
         let middle = file("b.module", 200);
         let newest = file("c.native", 100);
-        // A volume of 160 MiB leaves 10 MiB free.
-        let volume = |available| VolumeSpace {
-            available,
-            total: 160 * MIB,
-        };
+        let volume = |available| VolumeSpace { available };
 
+        // 20 MiB free and 3 MiB held: room for 11.5 MiB.
         pretend_volume_space_here(volume(20 * MIB));
-        assert!(make_room(&root, MIB).unwrap(), "room above the reserve");
+        assert!(make_room(&root, MIB).unwrap(), "room within half");
         assert!(oldest.exists() && middle.exists() && newest.exists());
 
-        pretend_volume_space_here(volume(10 * MIB));
+        // 4 MiB free and 3 MiB held: room for 3.5 MiB.
+        pretend_volume_space_here(volume(4 * MIB));
         assert!(
             make_room(&root, MIB).unwrap(),
             "room once the oldest file is given up"
@@ -4619,10 +4611,15 @@ endmodule
         assert!(!oldest.exists(), "the least recently used file goes first");
         assert!(middle.exists() && newest.exists());
 
+        // 1 MiB free and 2 MiB held: room for 1.5 MiB.
         pretend_volume_space_here(volume(MIB));
         assert!(
-            !make_room(&root, 20 * MIB).unwrap(),
+            !make_room(&root, 2 * MIB).unwrap(),
             "no room even with the store empty"
+        );
+        assert!(
+            middle.exists() && newest.exists(),
+            "and nothing is given up for a file that would not fit"
         );
         forget_volume_space_here();
         std::fs::remove_dir_all(root).expect("remove temporary cache root");
