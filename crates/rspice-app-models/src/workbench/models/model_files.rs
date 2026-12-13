@@ -85,7 +85,7 @@ const LIST_COLUMNS: usize = 4;
 const COLUMN_GAP: f32 = 24.0;
 /// Air between a name and the note after it.
 const NOTE_GAP: f32 = 6.0;
-/// Air between a detail's control and the rules above and below its row.
+/// Air between a detail's control and the edges of its row.
 const CONTROL_CLEAR: f32 = 4.0;
 /// The surface's border, outside the body its table measures.
 const SURFACE_BORDER: f32 = 1.0;
@@ -1234,9 +1234,10 @@ fn as_named(folder: Option<&Path>, path: &Path) -> String {
 
 /// The selected file's single facts, as Preferences states its settings:
 /// one label column as wide as the widest label any file's grid has, so
-/// every value starts at one x whichever file is selected; each row a list
-/// row tall, or as tall as its wrapped value; and a rule between rows, from
-/// edge to edge. The band over the first row closes it above.
+/// every value starts at one x whichever file is selected; and each row a
+/// list row tall, or as tall as its wrapped value. The rows are not ruled:
+/// the labels and values line up on their own, and the bands around the
+/// grid set it apart.
 struct Details {
     label_width: f32,
     rows: usize,
@@ -1266,9 +1267,10 @@ impl Details {
         (ui.available_width() - self.value_left() - DIALOG_BODY_INSET).max(1.0)
     }
 
-    /// One row with `room` of height under its rule: the rule, which the
-    /// first row leaves to the band above it, and the label, centred on the
-    /// row's first line. Returns the row under its rule.
+    /// One row with `room` of height under a pixel of air, which the first
+    /// row leaves to the band above it so that every row keeps a list row's
+    /// pitch, and the label, centred on the row's first line. Returns the
+    /// row under its air.
     fn frame(
         &mut self,
         ui: &mut Ui,
@@ -1277,24 +1279,16 @@ impl Details {
         spoken: &str,
     ) -> (egui::Rect, egui::Response) {
         let t = Tokens::get(ui.ctx());
-        let rule = if self.rows == 0 { 0.0 } else { 1.0 };
+        let air = if self.rows == 0 { 0.0 } else { 1.0 };
         self.rows += 1;
         let (rect, response) = ui.allocate_exact_size(
-            egui::vec2(ui.available_width(), rule + room),
+            egui::vec2(ui.available_width(), air + room),
             egui::Sense::hover(),
         );
         let words = format!("{label}: {spoken}");
         response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, &words));
-        let painter = ui.painter();
-        if rule > 0.0 {
-            painter.hline(
-                rect.x_range(),
-                rect.top() + 0.5,
-                egui::Stroke::new(1.0, t.color.border),
-            );
-        }
-        let under = egui::Rect::from_min_max(egui::pos2(rect.left(), rect.top() + rule), rect.max);
-        painter.text(
+        let under = egui::Rect::from_min_max(egui::pos2(rect.left(), rect.top() + air), rect.max);
+        ui.painter().text(
             egui::pos2(
                 under.left() + DIALOG_BODY_INSET,
                 under.top() + line_height(&t) * 0.5,
@@ -1349,8 +1343,8 @@ impl Details {
     }
 
     /// A row whose value is the control `control` draws, as wide as the
-    /// grid's controls and [`CONTROL_CLEAR`] clear of the rules above and
-    /// below it; `help` says what it chooses when the pointer rests on its
+    /// grid's controls and [`CONTROL_CLEAR`] clear of the row's top and
+    /// bottom; `help` says what it chooses when the pointer rests on its
     /// label.
     fn control<R>(
         &mut self,
@@ -1407,7 +1401,8 @@ impl Details {
     }
 }
 
-/// The height of one line of the details: a list row's, less its rule.
+/// The height of one line of the details: a list row's, less the pixel
+/// between rows.
 fn line_height(t: &Tokens) -> f32 {
     t.metrics.row_h - 1.0
 }
