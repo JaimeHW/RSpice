@@ -61,13 +61,21 @@ fn project_module_evidence(
         .content
         .project_sources
         .bundle_for_owner(&crate::state::ProjectSourceOwner::cell_view(reference));
-    Some(match bundle {
-        Some(bundle) if bundle.validation_is_current() => ComponentModelEvidence::resolved(module),
-        Some(bundle) => {
-            let (problem, text) = uncompiled_module_problem(bundle, view);
+    // What a compile proved is the module's own: a source that holds two
+    // modules has compiled one of them when its other was compiled.
+    let compiled = bundle.and_then(|bundle| bundle.current_qualification_of(Some(&module)));
+    Some(match (bundle, compiled) {
+        (Some(_), Some(record))
+            if record.disposition
+                == crate::state::ProjectSourceQualificationDisposition::Passed =>
+        {
+            ComponentModelEvidence::resolved(module)
+        }
+        (Some(bundle), compiled) => {
+            let (problem, text) = uncompiled_module_problem(bundle, &module, compiled, view);
             ComponentModelEvidence::failed(module, problem, text)
         }
-        None => ComponentModelEvidence::failed(
+        (None, _) => ComponentModelEvidence::failed(
             module,
             Problem::Failure,
             "No Verilog-A/AMS source for this view".to_owned(),
@@ -83,15 +91,14 @@ fn project_module_evidence(
 /// on any edit; a module that once compiled has stated its ports on the view.
 fn uncompiled_module_problem(
     bundle: &crate::state::ProjectSourceBundle,
+    module: &str,
+    compiled: Option<&crate::state::ProjectSourceQualificationRecord>,
     view: &crate::state::View,
 ) -> (Problem, String) {
     use crate::state::ProjectSourceQualificationDisposition;
-    let digest = bundle.closure_digest();
-    let attempts = bundle.qualifications();
-    if let Some(failed) = attempts.last().filter(|attempt| {
-        attempt.source_closure_digest == digest
-            && attempt.disposition == ProjectSourceQualificationDisposition::Failed
-    }) {
+    if let Some(failed) = compiled
+        .filter(|attempt| attempt.disposition == ProjectSourceQualificationDisposition::Failed)
+    {
         let errors = failed.error_count.max(1);
         let text = if errors == 1 {
             "Compile failed: 1 error".to_owned()
@@ -101,9 +108,10 @@ fn uncompiled_module_problem(
         return (Problem::Failure, text);
     }
     let compiled_once = view.metadata.contains_key("veriloga.ports")
-        || attempts
-            .iter()
-            .any(|attempt| attempt.disposition == ProjectSourceQualificationDisposition::Passed);
+        || bundle.qualifications().iter().any(|attempt| {
+            attempt.is_of_module(Some(module))
+                && attempt.disposition == ProjectSourceQualificationDisposition::Passed
+        });
     if compiled_once {
         (
             Problem::Warning,

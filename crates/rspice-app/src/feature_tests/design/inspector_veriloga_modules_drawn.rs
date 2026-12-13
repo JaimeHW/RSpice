@@ -151,7 +151,7 @@ pub(crate) fn app_with_owned_veriloga_instance() -> (RSpiceApp, Component) {
         .and_then(|library| library.get_cell_mut("amp"))
         .expect("the cell")
         .add_view(symbol);
-    let bundle = rspice_app_state::state::ProjectSourceBundle::try_new(
+    let mut bundle = rspice_app_state::state::ProjectSourceBundle::try_new(
         rspice_app_state::state::ProjectSourceOwner::cell_view(reference),
         "amp.va",
         "module amp(p, n);\n  inout p, n;\n  electrical p, n;\n  parameter real gain = 10;\n  analog I(p, n) <+ gain * V(p, n);\nendmodule\n",
@@ -159,6 +159,15 @@ pub(crate) fn app_with_owned_veriloga_instance() -> (RSpiceApp, Component) {
         [],
     )
     .expect("a cell-view bundle");
+    // Compiled, as its compile history keeps it.
+    let receipt = rspice_app_state::workbench::app_state::model::compile_project_bundle_receipt(
+        app.state.model.workspace.content.project.id(),
+        &bundle,
+        Some("amp"),
+    )
+    .expect("the module compiles");
+    rspice_app_state::workbench::app_state::model::record_starter_compile(&mut bundle, &receipt)
+        .expect("the compile is recorded");
     let id = bundle.id();
     let sources = &mut app.state.model.workspace.content.project_sources;
     sources
