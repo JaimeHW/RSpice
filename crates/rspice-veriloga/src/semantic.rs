@@ -490,6 +490,7 @@ mod parameter_constants;
 mod parameter_defaults;
 pub(crate) mod parameter_given;
 mod parameter_only_values;
+mod resettable_integral;
 mod retained_inputs;
 pub(crate) mod source_references;
 mod string_parameters;
@@ -7458,6 +7459,9 @@ impl SemanticAnalyzer {
                 {
                     return self.materialize_implicit_integrator(call, module, sink);
                 }
+                if self.is_resettable_integral(call) {
+                    return self.materialize_resettable_integral(call, module, sink);
+                }
                 if let Some(func) = self.user_function_for_call(call).cloned()
                     && self.function_should_materialize(&func)
                 {
@@ -7727,6 +7731,7 @@ impl SemanticAnalyzer {
                 .any(|child| self.expression_contains_output_function_call(child)),
             Expression::Call(call) => {
                 (call.name == "idt" && call.args.len() == 1)
+                    || self.is_resettable_integral(call)
                     || self
                         .user_function_for_call(call)
                         .is_some_and(|func| self.function_needs_materialization(func))
@@ -9420,8 +9425,9 @@ impl SemanticAnalyzer {
     /// output at its initial condition for the whole simulation, so the call
     /// is that initial condition; one that parameters fix for the instance
     /// chooses between the two. An assert that can change during the
-    /// simulation is refused by name: restarting the integral from its
-    /// initial condition is not implemented.
+    /// simulation resets the integral
+    /// ([`Self::materialize_resettable_integral`]) wherever a statement can
+    /// hold the reset; anywhere else it is refused by name.
     fn strip_integral_operator_options(
         &self,
         call: &CallExpr,

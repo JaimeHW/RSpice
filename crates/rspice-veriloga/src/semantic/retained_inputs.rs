@@ -55,7 +55,11 @@ pub(super) fn record(module: &mut AnalyzedModule) -> Vec<RetainedVariable> {
         module.variables[slot].retains_input = true;
         module.variables[slot].is_state = true;
         module.event_state_variables.push(slot);
-        reported.push((slot, first_read));
+        // A variable the compiler made, as for a resetting `idt`, is
+        // retained by design and is not the author's to hear about.
+        if !module.variables[slot].name.starts_with("$rspice$") {
+            reported.push((slot, first_read));
+        }
     }
     module.event_state_variables.sort_unstable();
     module.event_state_variables.dedup();

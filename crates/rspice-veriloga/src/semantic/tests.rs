@@ -3836,3 +3836,34 @@ fn an_integer_times_a_built_in_operator_is_a_real_multiply() {
     assert!(operators.contains(&BinaryOp::Mul), "{operators:?}");
     assert!(!operators.contains(&BinaryOp::IntMul), "{operators:?}");
 }
+
+/// An `idt` assert that changes during the run is lowered to an integral
+/// that restarts from its initial condition. The value it keeps from the
+/// last accepted point is the compiler's, so no warning names it; an assert
+/// fixed for the instance keeps its simpler form.
+#[test]
+fn an_idt_assert_that_changes_is_lowered_to_a_restarting_integral() {
+    let file = analyze(&module_src(
+        "analog V(p, n) <+ idt(V(p), 0.25, V(p) > 0.5) + idt(V(p), 0.0, 0);",
+    ))
+    .expect("a changing assert resets the integral");
+    assert!(
+        file.warnings
+            .iter()
+            .all(|warning| warning.code != RETAINED_VARIABLE_CODE),
+        "{:?}",
+        file.warnings
+    );
+    let module = file.modules.into_values().next().unwrap();
+    let retained: Vec<_> = module
+        .variables
+        .iter()
+        .filter(|variable| variable.retains_input)
+        .map(|variable| variable.name.as_str())
+        .collect();
+    assert_eq!(retained.len(), 1, "{retained:?}");
+    assert!(
+        retained[0].starts_with("$rspice$idt_start$"),
+        "{retained:?}"
+    );
+}

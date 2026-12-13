@@ -3659,17 +3659,58 @@ endmodule
     }
 }
 
-/// What the optional operands may not be: an assert that changes during the
-/// simulation (the reset is not implemented, and dropping it would integrate
-/// straight through), a tolerance read from a probe, or a tolerance that is
-/// not positive.
+/// An `idt` assert that changes during the run resets the integral: while
+/// it holds, the output is the initial condition, and once released the
+/// integral restarts from it at the last point the assert held.
+#[test]
+fn an_idt_assert_that_changes_resets_the_integral() {
+    let model = compile(
+        r#"
+`include "disciplines.vams"
+module resetting(p, r, n);
+    inout p, r, n;
+    electrical p, r, n;
+    parameter real rate = 1.0e6;
+    analog I(p, n) <+ idt(rate, 0.25, V(r, n) > 0.5, 1.0e-9);
+endmodule
+"#,
+    );
+    let mut device = model.device("RST1", &[1, 2, 0]);
+    device.update_voltages(&[0.0, 0.0]);
+    assert_eq!(
+        device.evaluate()[0],
+        0.25,
+        "the operating point reads the IC"
+    );
+    device.advance_state();
+    device.set_analysis_type(2);
+    device.set_timestep(0.25e-6);
+    // Released, held, held, released, released: 0.25 V of integral a step.
+    for (step, (reset, expected)) in [
+        (0.0, 0.5),
+        (1.0, 0.25),
+        (1.0, 0.25),
+        (0.0, 0.5),
+        (0.0, 0.75),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        device.update_voltages(&[0.0, reset]);
+        let found = device.evaluate()[0];
+        assert!(
+            (found - expected).abs() < 1e-12,
+            "step {step}: {found}, expected {expected}"
+        );
+        device.advance_state();
+    }
+}
+
+/// What the optional operands may not be: a tolerance read from a probe, or
+/// a tolerance that is not positive.
 #[test]
 fn integral_operator_options_refuse_what_they_cannot_honour() {
     for (call, expected) in [
-        (
-            "idt(V(p, n), 0.0, V(p, n) > 0.5)",
-            "idt with an assert that can change during the simulation is not supported",
-        ),
         (
             "ddt(V(p, n), V(p, n))",
             "ddt tolerance must be a constant expression or a nature",

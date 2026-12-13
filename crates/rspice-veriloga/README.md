@@ -128,10 +128,11 @@ the machine has memory is refused (`VA-INPUT-NESTING`) before it is read.
   optional absolute tolerance or nature operand (a positive constant, or a nature or
   its access function); it is advisory, since these operators are companion
   evaluations with no state unknown of their own for it to converge. The
-  `idt` assert must be fixed for the instance (a constant or parameters): a
-  nonzero assert holds the output at the initial condition. An assert that
-  can change during the simulation is refused by name, because restarting the
-  integral from its initial condition is not implemented. The integration
+  `idt` assert may change during the run: while it is nonzero the output is
+  the initial condition, and once it is released the integral restarts from
+  the value the initial condition had then. The release takes effect at the
+  first time point after it (an assert a `cross` or `timer` event sets lands
+  on the event's point). The integration
   rule for `ddt`/`idt` is not a compile-time choice: the engine supplies companion coefficients per
   timestep, so one compiled model runs under backward Euler or
   Gear-2/trapezoidal.
