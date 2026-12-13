@@ -442,3 +442,80 @@ fn a_curve_is_added_from_the_keyboard_and_a_point_in_the_plot_finds_its_row() {
         "the highest point's row is selected: {commands:?}"
     );
 }
+
+/// A symbol left open in Design is not in front while Models is: on a
+/// part's Datasheet tab, Edit > Delete takes nothing out of the symbol's
+/// selection, and Ctrl+V, as the browser delivers it, puts the rows into the
+/// table and leaves no copy of the symbol's drawing floating in it.
+#[test]
+fn a_symbol_left_open_in_design_takes_no_keys_on_the_datasheet_tab() {
+    use crate::workbench::app::project_transactions::open_new_project_dialog;
+    use rspice_app_project::workbench::project::commands::ProjectCommand;
+    use rspice_app_workbench::workbench::framework::command_registry::ids;
+
+    let vendor = Vendor::new();
+    let mut app = RSpiceApp::test_instance();
+    open_new_project_dialog(&mut app.state);
+    app.state.project.new_project.name = "untitled".to_owned();
+    let params = app.state.project.new_project.params();
+    app.state
+        .create_new_project_with(&params)
+        .expect("the default identity creates a project");
+    app.state.project.new_project = Default::default();
+    app.state.workbench.activate(Workspace::Design);
+    let mut replay = Replay::of(app).sized(egui::vec2(1600.0, 900.0));
+    replay.frames(Vec::new());
+    replay
+        .app
+        .execute_command_key(ProjectCommand::CreateSymbol.key());
+    replay.frames(Vec::new());
+    replay.app.execute_command_key(ids::SELECT_ALL);
+    replay.app.execute_command_key(ids::COPY);
+    replay.frames(Vec::new());
+    let symbol = replay.app.state.model.workspace.content.active_view.clone();
+    let selected = replay.app.state.design.symbol.editor.effective_selection();
+    assert!(!selected.is_empty(), "the symbol's drawing is selected");
+    let drawn = |replay: &Replay| {
+        replay
+            .app
+            .state
+            .model
+            .load_symbol_document(&symbol)
+            .expect("the symbol loads")
+    };
+    let before = drawn(&replay);
+
+    let state = &mut replay.app.state;
+    let library = state
+        .model
+        .model_library_manager
+        .load_library_file(&vendor.file, None)
+        .expect("the vendor's file reads");
+    state.workbench.activate(Workspace::Models);
+    state.models.workspace.selected = Some(format!("{library}\u{1f}2N3904"));
+    replay.frames(Vec::new());
+    replay.choose_command("Edit model");
+    settled(&mut replay);
+    open_tab(&mut replay);
+
+    replay.app.execute_command_key(ids::DELETE);
+    replay.frames(Vec::new());
+    assert_eq!(drawn(&replay), before, "Delete leaves the symbol alone");
+
+    replay.frames(vec![
+        egui::Event::Key {
+            key: egui::Key::V,
+            physical_key: Some(egui::Key::V),
+            pressed: true,
+            repeat: false,
+            modifiers: PRIMARY,
+        },
+        egui::Event::Paste("Ic (mA), hFE\n1, 190\n10, 210\n".to_owned()),
+    ]);
+    let curves = points(&replay, "T");
+    assert_eq!(curves.len(), 1, "{curves:?}");
+    assert_eq!(curves[0].1.len(), 2, "both rows are in the table");
+    assert_eq!(drawn(&replay), before, "Ctrl+V leaves the symbol alone");
+    let carried = replay.app.state.design.symbol.editor.carry.is_some();
+    assert!(!carried, "no copy of the symbol's drawing floats in it");
+}

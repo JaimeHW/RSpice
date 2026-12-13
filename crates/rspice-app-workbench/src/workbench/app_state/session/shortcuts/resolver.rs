@@ -524,16 +524,14 @@ fn context_is_active(context: ShortcutContext, environment: ShortcutEnvironment)
                 )
         }
         ShortcutContext::SymbolCanvas => {
-            matches!(environment.workspace, Workspace::Design | Workspace::Models)
+            environment.workspace == Workspace::Design
                 && environment.active_view == Some(ViewType::Symbol)
         }
         ShortcutContext::DrawingCanvas => match environment.active_view {
             Some(ViewType::Schematic | ViewType::Testbench) => {
                 environment.workspace == Workspace::Design
             }
-            Some(ViewType::Symbol) => {
-                matches!(environment.workspace, Workspace::Design | Workspace::Models)
-            }
+            Some(ViewType::Symbol) => environment.workspace == Workspace::Design,
             _ => false,
         },
         ShortcutContext::DesignWorkspace => environment.workspace == Workspace::Design,

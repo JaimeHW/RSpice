@@ -65,9 +65,9 @@ fn results() -> ShortcutEnvironment {
     }
 }
 
-fn models_symbol(canvas_focus: bool) -> ShortcutEnvironment {
+fn design_symbol(canvas_focus: bool) -> ShortcutEnvironment {
     ShortcutEnvironment {
-        workspace: Workspace::Models,
+        workspace: Workspace::Design,
         active_view: Some(ViewType::Symbol),
         canvas_focus,
         source_editor_focus: false,
@@ -467,17 +467,17 @@ fn canvas_focus_policy_requires_exact_canvas_focus() {
     );
     assert_eq!(focused.command, Some(DesignCommand::PlaceWire.key()));
 
-    let model_symbol = state.resolve(
+    let symbol = state.resolve(
         &snapshot(&[event(Key::L, Modifiers::NONE, false)], false),
         &profile,
         &CommandRegistry,
         CommandPlatform::Desktop,
-        models_symbol(true),
+        design_symbol(true),
         Duration::from_millis(2),
         |_| true,
     );
     assert_eq!(
-        model_symbol.command,
+        symbol.command,
         Some(DesignCommand::SymbolPolylineTool.key())
     );
 }
@@ -498,7 +498,7 @@ fn complete_symbol_tool_surface_resolves_through_the_central_registry() {
             &profile,
             &CommandRegistry,
             CommandPlatform::Desktop,
-            models_symbol(true),
+            design_symbol(true),
             Duration::from_millis(time),
             |_| true,
         );
@@ -528,7 +528,7 @@ fn plain_s_resolves_stretch_on_every_drawing_canvas() {
     };
 
     // A symbol is stretched as a schematic is.
-    for environment in [design(true), models_symbol(true)] {
+    for environment in [design(true), design_symbol(true)] {
         assert_eq!(
             resolve(environment).command,
             Some(DesignCommand::StretchSelection.key())
@@ -565,10 +565,10 @@ fn shift_p_resolves_schematic_place_pin_without_breaking_plain_p_contexts() {
         Some(DesignCommand::PlaceProbe.key())
     );
     assert_eq!(
-        resolve(Key::P, Modifiers::NONE, models_symbol(true)).command,
+        resolve(Key::P, Modifiers::NONE, design_symbol(true)).command,
         Some(DesignCommand::SymbolPinTool.key())
     );
-    assert_eq!(resolve(Key::P, shift, models_symbol(true)).command, None);
+    assert_eq!(resolve(Key::P, shift, design_symbol(true)).command, None);
 }
 
 #[test]
@@ -598,7 +598,7 @@ fn shift_t_resolves_schematic_text_without_breaking_plain_bus_tap() {
         resolve(Modifiers::NONE, design(true)).command,
         Some(DesignCommand::PlaceBusTap.key())
     );
-    assert_eq!(resolve(shift, models_symbol(true)).command, None);
+    assert_eq!(resolve(shift, design_symbol(true)).command, None);
 }
 
 /// Ctrl+Alt+N on the schematic canvas adds a sheet.
@@ -650,40 +650,39 @@ fn the_symbol_canvas_keys_have_one_owner_each() {
             )
             .command
     };
-    let design_symbol = ShortcutEnvironment {
-        workspace: Workspace::Design,
-        active_view: Some(ViewType::Symbol),
-        canvas_focus: true,
-        source_editor_focus: false,
-    };
-    for environment in [design_symbol, models_symbol(true)] {
-        for (key, modifiers, expected) in [
-            (Key::G, Modifiers::NONE, DesignCommand::CycleGrid),
-            (Key::L, shift, DesignCommand::SymbolPolygonTool),
-            (Key::R, primary(), DesignCommand::RotateSelection),
-            (
-                Key::R,
-                primary_shift,
-                DesignCommand::RotateSelectionCounterClockwise,
-            ),
-            (Key::M, primary(), DesignCommand::MirrorSelectionHorizontal),
-            (
-                Key::M,
-                primary_shift,
-                DesignCommand::MirrorSelectionVertical,
-            ),
-        ] {
-            assert_eq!(
-                resolve(key, modifiers, environment),
-                Some(expected.key()),
-                "{key:?} {modifiers:?} in {environment:?}"
-            );
-        }
+    let environment = design_symbol(true);
+    for (key, modifiers, expected) in [
+        (Key::G, Modifiers::NONE, DesignCommand::CycleGrid),
+        (Key::L, shift, DesignCommand::SymbolPolygonTool),
+        (Key::R, primary(), DesignCommand::RotateSelection),
+        (
+            Key::R,
+            primary_shift,
+            DesignCommand::RotateSelectionCounterClockwise,
+        ),
+        (Key::M, primary(), DesignCommand::MirrorSelectionHorizontal),
+        (
+            Key::M,
+            primary_shift,
+            DesignCommand::MirrorSelectionVertical,
+        ),
+    ] {
+        assert_eq!(
+            resolve(key, modifiers, environment),
+            Some(expected.key()),
+            "{key:?} {modifiers:?} in {environment:?}"
+        );
     }
     assert_eq!(
         resolve(Key::G, Modifiers::NONE, design(true)),
         Some(DesignCommand::CycleGrid.key())
     );
+    // A symbol left open in Design is not in front while Models is.
+    let models = ShortcutEnvironment {
+        workspace: Workspace::Models,
+        ..design_symbol(true)
+    };
+    assert_eq!(resolve(Key::L, shift, models), None);
 }
 
 #[test]

@@ -178,7 +178,7 @@ pub fn engineering_canvas(
     workspace: Workspace,
     active_view: Option<ViewType>,
 ) -> Option<Id> {
-    if !matches!(workspace, Workspace::Design | Workspace::Models)
+    if workspace != Workspace::Design
         || !matches!(
             active_view,
             Some(ViewType::Schematic | ViewType::Testbench | ViewType::Symbol)

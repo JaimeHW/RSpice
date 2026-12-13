@@ -207,12 +207,12 @@ pub(super) const fn workspace_available(project_open: bool, workspace: Workspace
     project_open || matches!(workspace, Workspace::Project)
 }
 
+/// Whether a symbol is in front in the Design workspace, the one workspace
+/// that draws the symbol editor.
 pub(super) fn active_symbol_editor(app: &RSpiceApp) -> bool {
-    matches!(
-        app.state.workbench.workspace,
-        Workspace::Design | Workspace::Models
-    ) && app.state.model.workspace.content.active_view_type()
-        == Some(rspice_app_state::state::ViewType::Symbol)
+    app.state.workbench.workspace == Workspace::Design
+        && app.state.model.workspace.content.active_view_type()
+            == Some(rspice_app_state::state::ViewType::Symbol)
 }
 
 pub(in crate::workbench) fn active_schematic_editor(app: &RSpiceApp) -> bool {

@@ -148,9 +148,9 @@ fn symbol_selection_summary(symbol: &SymbolUiState, model: &Model) -> String {
 }
 
 /// The canvas zoom behind the percentage chip, while a drawn canvas is in
-/// front: a schematic or testbench in Design, or a symbol in Design or
-/// Models, where a symbol edited in place reads the in-place view, which
-/// frames its parent sheet. A page with no canvas, or a source editor in
+/// front in the Design workspace: a schematic, a testbench or a symbol,
+/// where a symbol edited in place reads the in-place view, which frames its
+/// parent sheet. A page with no canvas, or a source editor in
 /// front (whose text the zoom keys size), has no chip. The Results
 /// workspace never reaches here: its chip reports plot magnification.
 pub fn zoom_factor(symbol: &SymbolUiState, model: &Model, wb: &WorkbenchSession) -> Option<f64> {
@@ -158,7 +158,7 @@ pub fn zoom_factor(symbol: &SymbolUiState, model: &Model, wb: &WorkbenchSession)
         return None;
     }
     match (wb.workspace, model.workspace.content.active_view_type()) {
-        (Workspace::Design | Workspace::Models, Some(crate::state::ViewType::Symbol)) => Some(
+        (Workspace::Design, Some(crate::state::ViewType::Symbol)) => Some(
             in_place_session(&symbol.in_place, model)
                 .map_or(f64::from(symbol.editor.zoom), |session| session.zoom),
         ),

@@ -48,16 +48,14 @@ impl ShortcutContextMatch for ShortcutContext {
                     )
             }
             Self::SymbolCanvas => {
-                matches!(workbench.workspace, Workspace::Design | Workspace::Models)
+                workbench.workspace == Workspace::Design
                     && model.workspace.content.active_view_type() == Some(ViewType::Symbol)
             }
             Self::DrawingCanvas => match model.workspace.content.active_view_type() {
                 Some(ViewType::Schematic | ViewType::Testbench) => {
                     workbench.workspace == Workspace::Design
                 }
-                Some(ViewType::Symbol) => {
-                    matches!(workbench.workspace, Workspace::Design | Workspace::Models)
-                }
+                Some(ViewType::Symbol) => workbench.workspace == Workspace::Design,
                 _ => false,
             },
             Self::DesignWorkspace => workbench.workspace == Workspace::Design,

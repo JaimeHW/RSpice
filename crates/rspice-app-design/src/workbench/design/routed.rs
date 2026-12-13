@@ -236,10 +236,11 @@ pub(super) const ROUTED_REFUSALS: &[RoutedRefusal<DesignFeature>] = &[
     },
 ];
 
-/// Whether the symbol editor is in front: a symbol open in the Design or
-/// Models workspace.
+/// Whether the symbol editor is in front: a symbol open in the Design
+/// workspace, the one workspace that draws it. A symbol left open there is
+/// not in front while another workspace is.
 pub(super) fn symbol_editor(workspace: Workspace, model: &Model) -> bool {
-    matches!(workspace, Workspace::Design | Workspace::Models)
+    workspace == Workspace::Design
         && model.workspace.content.active_view_type() == Some(ViewType::Symbol)
 }
 
