@@ -130,9 +130,11 @@ the machine has memory is refused (`VA-INPUT-NESTING`) before it is read.
   evaluations with no state unknown of their own for it to converge. The
   `idt` assert may change during the run: while it is nonzero the output is
   the initial condition, and once it is released the integral restarts from
-  the value the initial condition had then. The release takes effect at the
-  first time point after it (an assert a `cross` or `timer` event sets lands
-  on the event's point). The integration
+  the value the initial condition had then. The assert is read at time
+  points, so the integral restarts from the last point at which it held: a
+  release between two points counts the step from the earlier one (an
+  assert a `cross` or `timer` event sets lands on the event's point). The
+  integration
   rule for `ddt`/`idt` is not a compile-time choice: the engine supplies companion coefficients per
   timestep, so one compiled model runs under backward Euler or
   Gear-2/trapezoidal.
