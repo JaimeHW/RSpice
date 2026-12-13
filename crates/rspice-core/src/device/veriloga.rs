@@ -150,6 +150,19 @@ struct Instances {
     noise: rspice_veriloga::small_signal::SmallSignalCache<
         Option<rspice_veriloga::small_signal::SmallSignalNoise>,
     >,
+    /// The analysis point every instance was last set to, until the next
+    /// edit.
+    point: Option<AnalysisPoint>,
+}
+
+/// What [`VerilogADevices::set_analysis_point`] sets on every instance.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct AnalysisPoint {
+    analysis: u8,
+    phase: rspice_veriloga_runtime::AnalogAnalysisPhase,
+    time: u64,
+    initial_step: bool,
+    final_step: bool,
 }
 
 impl std::ops::Deref for Instances {
@@ -164,6 +177,7 @@ impl Instances {
     fn edit(&mut self) -> &mut Vec<VerilogADevice> {
         self.small_signal.forget();
         self.noise.forget();
+        self.point = None;
         &mut self.devices
     }
 }
@@ -283,6 +297,56 @@ impl VerilogADevices {
     /// Iterate mutably over devices
     pub fn iter_mut(&mut self) -> impl Iterator<Item = &mut VerilogADevice> {
         self.devices.edit().iter_mut()
+    }
+
+    /// Set every instance to the frozen-time analysis point `analysis` at
+    /// `time`, with a zero timestep, in `phase`.
+    ///
+    /// Setting the point the instances already hold changes nothing, so a
+    /// frequency sweep that sets it before every point keeps the
+    /// linearizations it measured at the first.
+    pub(crate) fn set_analysis_point(
+        &mut self,
+        analysis: u8,
+        phase: rspice_veriloga_runtime::AnalogAnalysisPhase,
+        time: Value,
+        initial_step: bool,
+        final_step: bool,
+    ) -> Result<(), String> {
+        let point = AnalysisPoint {
+            analysis,
+            phase,
+            time: time.to_bits(),
+            initial_step,
+            final_step,
+        };
+        if self.devices.point == Some(point) {
+            return Ok(());
+        }
+        for device in self.devices.edit() {
+            let instance = device.name.clone();
+            device.try_set_analysis_type(analysis).map_err(|error| {
+                format!("Verilog-A device '{instance}' equilibrium analysis setup failed: {error}")
+            })?;
+            device.try_set_analysis_phase(phase).map_err(|error| {
+                format!("Verilog-A device '{instance}' analysis phase setup failed: {error}")
+            })?;
+            device.try_set_time(time).map_err(|error| {
+                format!("Verilog-A device '{instance}' equilibrium time setup failed: {error}")
+            })?;
+            device.try_set_timestep(0.0).map_err(|error| {
+                format!("Verilog-A device '{instance}' equilibrium timestep setup failed: {error}")
+            })?;
+            device
+                .try_set_analysis_step(initial_step, final_step)
+                .map_err(|error| {
+                    format!(
+                        "Verilog-A device '{instance}' equilibrium analysis-step setup failed: {error}"
+                    )
+                })?;
+        }
+        self.devices.point = Some(point);
+        Ok(())
     }
 
     pub(crate) fn checkpoint_states(&self) -> Result<Vec<VerilogADeviceCheckpoint>, String> {
@@ -734,5 +798,42 @@ endmodule
             "Newton left the solution: {next} vs {solution}"
         );
         assert!(converged, "the solution itself did not settle");
+    }
+}
+
+#[cfg(all(test, feature = "veriloga", not(feature = "veriloga-native")))]
+mod analysis_point_tests {
+    use super::{Compiler, VerilogADevice, VerilogADevices};
+    use rspice_veriloga_runtime::AnalogAnalysisPhase;
+
+    /// A frequency sweep sets the same analysis point before every frequency.
+    /// Setting it again keeps what was measured, or every point would measure
+    /// each instance anew; a point that differs measures again.
+    #[test]
+    fn setting_the_held_analysis_point_again_keeps_the_measured_linearizations() {
+        let source = r#"
+module cap(p, n);
+    inout p, n;
+    electrical p, n;
+    analog I(p, n) <+ ddt(1.0e-12 * V(p, n));
+endmodule
+"#;
+        let model = Compiler::default()
+            .compile(source)
+            .expect("compile capacitor fixture");
+        let mut devices = VerilogADevices::new();
+        devices.add(VerilogADevice::try_new("x1", model, &[1, 0]).unwrap());
+        let bias = [0.5];
+        let mut set = |devices: &mut VerilogADevices, final_step| {
+            devices
+                .set_analysis_point(1, AnalogAnalysisPhase::Point, 0.0, false, final_step)
+                .unwrap();
+            devices.small_signal_models(1, &bias).unwrap()
+        };
+        let first = set(&mut devices, false);
+        let again = set(&mut devices, false);
+        assert!(std::sync::Arc::ptr_eq(&first, &again));
+        let last = set(&mut devices, true);
+        assert!(!std::sync::Arc::ptr_eq(&first, &last));
     }
 }

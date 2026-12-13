@@ -4695,28 +4695,13 @@ impl CircuitData {
         #[cfg(any(feature = "veriloga", feature = "veriloga-builtins-base"))]
         let time = self.veriloga_point_time;
         #[cfg(feature = "veriloga")]
-        for device in self.veriloga_devices.iter_mut() {
-            let instance = device.name.clone();
-            device.try_set_analysis_type(analysis).map_err(|error| {
-                format!("Verilog-A device '{instance}' equilibrium analysis setup failed: {error}")
-            })?;
-            device.try_set_analysis_phase(phase).map_err(|error| {
-                format!("Verilog-A device '{instance}' analysis phase setup failed: {error}")
-            })?;
-            device.try_set_time(time).map_err(|error| {
-                format!("Verilog-A device '{instance}' equilibrium time setup failed: {error}")
-            })?;
-            device.try_set_timestep(0.0).map_err(|error| {
-                format!("Verilog-A device '{instance}' equilibrium timestep setup failed: {error}")
-            })?;
-            device
-                .try_set_analysis_step(initial_step, final_step)
-                .map_err(|error| {
-                    format!(
-                        "Verilog-A device '{instance}' equilibrium analysis-step setup failed: {error}"
-                    )
-                })?;
-        }
+        self.veriloga_devices.set_analysis_point(
+            analysis,
+            phase,
+            time,
+            initial_step,
+            final_step,
+        )?;
 
         #[cfg(feature = "veriloga-builtins-base")]
         {
