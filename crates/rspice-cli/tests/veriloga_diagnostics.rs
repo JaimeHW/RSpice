@@ -5,7 +5,7 @@ use std::process::Command;
 fn fixture(name: &str) -> (common::TestDirectory, std::path::PathBuf) {
     let root = common::test_dir(name);
     std::fs::write(root.join("model.va"), "`include \"child.va\"\n").unwrap();
-    std::fs::write(root.join("child.va"), "module chatty(p,n);\ninout p,n; electrical p,n; parameter string label = \"x\";\nanalog begin\n $display(\"%s\", label);\n I(p,n) <+ V(p,n);\nend\nendmodule\n").unwrap();
+    std::fs::write(root.join("child.va"), "module chatty(p,n);\ninout p,n; electrical p,n; real unset;\nanalog begin\n I(p,n) <+ unset;\n I(p,n) <+ V(p,n);\nend\nendmodule\n").unwrap();
     let deck = root.join("op.cir");
     std::fs::write(
         &deck,
@@ -51,9 +51,9 @@ fn runtime_warnings_survive_disk_cache_hits_and_are_not_repeated_per_analysis() 
             .collect();
         assert_eq!(warnings.len(), 1, "{text}");
         let warning = &warnings[0]["diagnostic"];
-        assert_eq!(warning["code"], "VA-SEM-NO-EFFECT-SYSTEM-TASK");
+        assert_eq!(warning["code"], "VA-SEM-NEVER-ASSIGNED");
         assert_eq!(warning["line"], 4);
-        assert_eq!(warning["column"], 2);
+        assert_eq!(warning["column"], 12);
         assert_eq!(
             std::path::Path::new(warning["path"].as_str().unwrap())
                 .canonicalize()
@@ -99,10 +99,7 @@ fn check_strict_includes_veriloga_compiler_warnings() {
         assert_eq!(result["valid"], true, "{result}");
         assert_eq!(result["strict_valid"], false, "{result}");
         assert_eq!(result["warnings"].as_array().unwrap().len(), 1, "{result}");
-        assert_eq!(
-            result["warnings"][0]["code"],
-            "VA-SEM-NO-EFFECT-SYSTEM-TASK"
-        );
+        assert_eq!(result["warnings"][0]["code"], "VA-SEM-NEVER-ASSIGNED");
         let diagnostic = &result["warnings"][0]["diagnostic"];
         if strict {
             let error: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
@@ -114,7 +111,7 @@ fn check_strict_includes_veriloga_compiler_warnings() {
             assert_eq!(error["error"]["path"], diagnostic["path"]);
         }
         assert_eq!(diagnostic["line"], 4);
-        assert_eq!(diagnostic["column"], 2);
+        assert_eq!(diagnostic["column"], 12);
         assert_eq!(
             std::path::Path::new(diagnostic["path"].as_str().unwrap())
                 .canonicalize()
@@ -144,10 +141,7 @@ fn control_runs_retain_compiler_warnings_and_check_refuses_broken_models() {
         .map(|line| serde_json::from_str(line).unwrap())
         .collect();
     assert_eq!(records.len(), 1, "{records:?}");
-    assert_eq!(
-        records[0]["diagnostic"]["code"],
-        "VA-SEM-NO-EFFECT-SYSTEM-TASK"
-    );
+    assert_eq!(records[0]["diagnostic"]["code"], "VA-SEM-NEVER-ASSIGNED");
 
     std::fs::write(root.join("child.va"), "module broken(\n").unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_rspice"))
@@ -400,7 +394,7 @@ fn preprocessor_failures_keep_original_include_locations() {
         };
         assert_eq!(diagnostic["code"], "VA-INPUT-PREPROCESS", "{document}");
         assert_eq!(diagnostic["line"], 2);
-        assert!(diagnostic["column"].is_null());
+        assert_eq!(diagnostic["column"], 1);
         assert!(diagnostic["byte_start"].is_null());
         assert_eq!(
             std::path::Path::new(diagnostic["path"].as_str().unwrap())
