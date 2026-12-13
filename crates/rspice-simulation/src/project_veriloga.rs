@@ -106,7 +106,7 @@ fn successful_compile_outcome(
 
 /// The memory this session's compiled Verilog-A modules may keep: the share
 /// of the machine the shared caches keep.
-fn compiled_module_memory() -> usize {
+pub(crate) fn compiled_module_memory() -> usize {
     crate::execution::run_memory::deck_limits(crate::execution::run_memory::machine_memory())
         .max_shared_cache_bytes
 }

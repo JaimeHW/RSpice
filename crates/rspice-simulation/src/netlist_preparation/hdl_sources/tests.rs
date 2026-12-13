@@ -510,3 +510,56 @@ fn the_compilers_leading_location_is_recovered() {
     );
     assert_eq!(leading_location("no location here"), None);
 }
+
+/// A deck sealed again compiles nothing: its modules, and what its files
+/// declare, come from the compiled-module store as the first sealing filed
+/// them, so the runtimes are that sealing's. The same files beside a deck
+/// in another folder are found there too.
+#[test]
+fn a_deck_sealed_again_compiles_nothing() {
+    let tag = format!(
+        "{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |elapsed| elapsed.as_nanos())
+    );
+    let module = format!("once_{tag}");
+    let source = format!(
+        "`include \"disciplines.vams\"\nmodule {module}(p, n);\n  inout p, n;\n  electrical p, n;\n  analog I(p, n) <+ V(p, n) / 1k;\nendmodule\n"
+    );
+    let circuit = format!("t\n.hdl \"models/once.va\"\nX1 a 0 {module}\n.end\n");
+    let digests = |sealed: &SealedDeckHdl| {
+        sealed
+            .runtimes
+            .device_runtimes()
+            .map(|runtime| runtime.artifact_digest())
+            .collect::<Vec<_>>()
+    };
+    let scratch = Scratch::new("sealed-again");
+    scratch.write("models/once.va", &source);
+    crate::veriloga::thread_compiles::take();
+
+    let first = seal(&circuit, &scratch.deck());
+    assert_eq!(
+        crate::veriloga::thread_compiles::take(),
+        [module],
+        "the first sealing compiles the module"
+    );
+    let again = seal(&circuit, &scratch.deck());
+    assert!(
+        crate::veriloga::thread_compiles::take().is_empty(),
+        "the second compiles nothing"
+    );
+    assert_eq!(again.source, first.source);
+    assert_eq!(digests(&again), digests(&first));
+
+    let moved = Scratch::new("sealed-again-moved");
+    moved.write("models/once.va", &source);
+    let elsewhere = seal(&circuit, &moved.deck());
+    assert!(
+        crate::veriloga::thread_compiles::take().is_empty(),
+        "a moved deck compiles nothing"
+    );
+    assert_eq!(digests(&elsewhere), digests(&first));
+}

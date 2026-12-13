@@ -18,11 +18,16 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use rspice_core::abort_signal::NoAbort;
 use rspice_core::netlist::{
     IncludeProcessor, NetlistParseOptions, NetlistSourceLocation, ParseError, ParseWithAbortError,
     ResolvedIncludeDependency, VerilogAInclude,
+};
+use rspice_core::veriloga_store::{
+    CompiledModuleKey, StoredModule, declared_modules, file_declared_modules,
+    remembered_compiled_module, store_compiled_module, stored_compiled_module,
 };
 use rspice_core::{ElaborationErrorKind, ResourceLimits};
 use rspice_veriloga::ExternalCell;
@@ -614,10 +619,17 @@ impl Site {
 /// A source file under the `define=` macros of the line that names it.
 type SourceUnderMacros = (PathBuf, Vec<(String, Option<String>)>);
 
-/// The files the engine compiles together, prepared once from their sealed
-/// bytes for every line that names one of them.
+/// The files the engine compiles together, filed in the compiled-module
+/// store by their sealed bytes for every line that names one of them, and
+/// prepared from those bytes only for what the store does not hold.
 struct CompileSet {
-    prepared: rspice_veriloga::PreparedVirtualSource,
+    bundle: rspice_veriloga::VirtualSourceBundle,
+    /// The roots a unit of several files reads, by their names in the
+    /// bundle, in order; empty for one file.
+    unit_roots: Vec<String>,
+    options: rspice_veriloga::CompilerOptions,
+    /// The set prepared from its sealed bytes, once something needs it.
+    prepared: Option<rspice_veriloga::PreparedVirtualSource>,
     /// What was compiled: every file's name and bytes, the macros and the
     /// deck's `wreal` resolution. The cells and the min:typ:max selection are
     /// part of every runtime's own identity.
@@ -627,6 +639,82 @@ struct CompileSet {
     modules: Vec<Vec<String>>,
     /// Whether the set is a compilation unit of several files.
     unit: bool,
+}
+
+impl CompileSet {
+    /// What the store files the set's compile of `module` under; `""` names
+    /// the compile that selects no module, under which the modules each file
+    /// declares are filed. A design that builds leaves from the deck's cells
+    /// is filed under this key with them
+    /// ([`CompiledModuleKey::with_cells`]).
+    fn key(&self, module: &str) -> CompiledModuleKey {
+        let key = CompiledModuleKey::new(
+            self.bundle.root_path(),
+            self.bundle
+                .files()
+                .iter()
+                .map(|file| (file.logical_path.as_str(), file.source.as_str())),
+            self.bundle.include_paths(),
+            module,
+            &self.options,
+        );
+        if self.unit_roots.is_empty() {
+            return key;
+        }
+        key.with_context("unit roots", self.unit_roots.join("\0").as_bytes())
+    }
+
+    /// The set prepared from its sealed bytes: the files the engine reads,
+    /// parsed, once.
+    fn prepared(&mut self) -> Result<&rspice_veriloga::PreparedVirtualSource, String> {
+        if self.prepared.is_none() {
+            let compiler = rspice_veriloga::VerilogACompiler::new(self.options.clone());
+            let limits = crate::project_veriloga::project_virtual_compile_limits();
+            let prepared = if self.unit_roots.is_empty() {
+                compiler.prepare_virtual_runtime_source(&self.bundle, limits)
+            } else {
+                let roots: Vec<&str> = self.unit_roots.iter().map(String::as_str).collect();
+                compiler.prepare_virtual_unit_runtime_source(&self.bundle, &roots, limits)
+            }
+            .map_err(|failure| failure.to_string())?;
+            let names: Vec<String> = self
+                .bundle
+                .files()
+                .iter()
+                .map(|file| file.logical_path.clone())
+                .collect();
+            closure::same_closure(&prepared, &names)?;
+            self.prepared = Some(prepared);
+        }
+        Ok(self.prepared.as_ref().expect("prepared above"))
+    }
+
+    /// The module `module` as a run executes it, compiled against the deck's
+    /// `cells`: from the store when it holds it, else compiled from the
+    /// prepared set and filed there.
+    fn module(
+        &mut self,
+        module: &str,
+        cells: Option<&[ExternalCell]>,
+    ) -> Result<Arc<StoredModule>, String> {
+        let key = self.key(module);
+        if let Some(stored) = remembered_compiled_module(key, cells) {
+            return Ok(stored);
+        }
+        crate::veriloga::thread_compiles::record(module);
+        let memory = crate::project_veriloga::compiled_module_memory();
+        if let Some(stored) = stored_compiled_module(key, cells, memory) {
+            return Ok(stored);
+        }
+        let compilation = self
+            .prepared()?
+            .compile_runtime(module)
+            .map_err(|failure| failure.to_string())?;
+        compilation
+            .validate_integrity()
+            .map_err(|error| format!("Compiled Verilog-A bundle is invalid: {error}"))?;
+        store_compiled_module(key, cells, &compilation.runtime, memory)
+    }
 }
 
 struct Sealer<'a> {
@@ -727,45 +815,20 @@ impl Sealer<'_> {
             .collect();
         let sources = closure::read_closure(processor, &roots, defines).map_err(&refusal)?;
         let (bundle, names) = closure::bundle(&sources).map_err(&refusal)?;
-        let compiler = rspice_veriloga::VerilogACompiler::new(rspice_veriloga::CompilerOptions {
-            external_cells: self.deck.external_cells.clone(),
-            delay_select: self.deck.delay_select,
-            wreal_resolution: self.deck.wreal_resolution,
-            defines: defines.clone(),
-            ..crate::compilation::unified_runtime_compiler_options()
-        });
-        let limits = crate::project_veriloga::project_virtual_compile_limits();
         let unit = members.len() > 1;
-        let prepared = if unit {
-            let root_names: Vec<&str> = roots
+        let unit_roots = if unit {
+            roots
                 .iter()
                 .map(|root| {
                     let index = sources
                         .iter()
                         .position(|source| source.path == root.path)
                         .expect("every root is read");
-                    names[index].as_str()
-                })
-                .collect();
-            compiler.prepare_virtual_unit_runtime_source(&bundle, &root_names, limits)
-        } else {
-            compiler.prepare_virtual_runtime_source(&bundle, limits)
-        }
-        .map_err(|failure| refusal(failure.to_string()))?;
-        closure::same_closure(&prepared, &names).map_err(&refusal)?;
-        let modules = if unit {
-            prepared
-                .unit_files()
-                .iter()
-                .map(|file| {
-                    file.modules
-                        .iter()
-                        .map(|module| module.to_string())
-                        .collect()
+                    names[index].clone()
                 })
                 .collect()
         } else {
-            vec![prepared.module_names().map(str::to_owned).collect()]
+            Vec::new()
         };
         let identity = compile_identity(
             &sources,
@@ -774,16 +837,52 @@ impl Sealer<'_> {
             defines,
             self.deck.wreal_resolution,
         );
-        let set = self.sets.len();
-        for (position, (key, _)) in members.iter().enumerate() {
-            self.placed.insert(key.clone(), (set, position));
-        }
-        self.sets.push(CompileSet {
-            prepared,
+        let mut set = CompileSet {
+            bundle,
+            unit_roots,
+            options: rspice_veriloga::CompilerOptions {
+                external_cells: self.deck.external_cells.clone(),
+                delay_select: self.deck.delay_select,
+                wreal_resolution: self.deck.wreal_resolution,
+                defines: defines.clone(),
+                ..crate::compilation::unified_runtime_compiler_options()
+            },
+            prepared: None,
             identity,
-            modules,
+            modules: Vec::new(),
             unit,
-        });
+        };
+        // What each file declares is filed beside its modules, so a set the
+        // store holds is not parsed to name them.
+        let declared = set.key("");
+        let memory = crate::project_veriloga::compiled_module_memory();
+        set.modules = match declared_modules(declared, memory) {
+            Some(modules) => modules.to_vec(),
+            None => {
+                let prepared = set.prepared().map_err(&refusal)?;
+                let modules: Vec<Vec<String>> = if unit {
+                    prepared
+                        .unit_files()
+                        .iter()
+                        .map(|file| {
+                            file.modules
+                                .iter()
+                                .map(|module| module.to_string())
+                                .collect()
+                        })
+                        .collect()
+                } else {
+                    vec![prepared.module_names().map(str::to_owned).collect()]
+                };
+                file_declared_modules(declared, modules.clone(), memory);
+                modules
+            }
+        };
+        let index = self.sets.len();
+        for (position, (key, _)) in members.iter().enumerate() {
+            self.placed.insert(key.clone(), (index, position));
+        }
+        self.sets.push(set);
         Ok(())
     }
 
@@ -824,14 +923,18 @@ impl Sealer<'_> {
         // A source of connect rules and connect modules alone contributes
         // rules, not instances, as the engine reads it.
         if modules.is_empty() && directive.selected_module.is_none() {
-            let artifact = set.prepared.connection_artifact().ok_or_else(|| {
-                refusal(
-                    ElaborationErrorKind::UnknownModule,
-                    None,
-                    "this source declares neither a device module nor a connection library"
-                        .to_owned(),
-                )
-            })?;
+            let artifact = self.sets[set_index]
+                .prepared()
+                .map_err(|detail| refusal(ElaborationErrorKind::CompileRefusal, None, detail))?
+                .connection_artifact()
+                .ok_or_else(|| {
+                    refusal(
+                        ElaborationErrorKind::UnknownModule,
+                        None,
+                        "this source declares neither a device module nor a connection library"
+                            .to_owned(),
+                    )
+                })?;
             let alias = directive
                 .model_name
                 .clone()
@@ -860,14 +963,11 @@ impl Sealer<'_> {
         let selected = select_modules(directive, &modules, &self.deck.masters)
             .map_err(|detail| refusal(ElaborationErrorKind::ModuleNotSelected, None, detail))?;
         for (index, module) in selected.iter().enumerate() {
-            let set = &self.sets[set_index];
-            let compilation = set.prepared.compile_runtime(module).map_err(|failure| {
-                refusal(
-                    ElaborationErrorKind::CompileRefusal,
-                    Some(module),
-                    failure.to_string(),
-                )
-            })?;
+            let stored = self.sets[set_index]
+                .module(module, self.deck.external_cells.as_deref())
+                .map_err(|detail| {
+                    refusal(ElaborationErrorKind::CompileRefusal, Some(module), detail)
+                })?;
             let alias = match (&directive.model_name, selected.len()) {
                 (Some(alias), 1) => alias.clone(),
                 _ => module.clone(),
@@ -877,11 +977,11 @@ impl Sealer<'_> {
             // design with a leaf carries in its identity and install key, and
             // with the selection it was compiled under, which every design
             // does.
-            let runtime = PreparedVerilogARuntime::try_from_virtual_compilation_against(
+            let runtime = PreparedVerilogARuntime::from_stored(
                 source_key.clone(),
                 identity,
                 alias.clone(),
-                &compilation,
+                &stored,
                 self.deck.external_cells.as_deref(),
                 self.deck.delay_select,
             )
