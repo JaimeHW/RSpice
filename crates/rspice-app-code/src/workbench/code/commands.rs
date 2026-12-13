@@ -486,7 +486,7 @@ pub const fn new_deck_label(browser: bool) -> &'static str {
 
 impl SourceCommand {
     /// Every command the registry lists, in the feature's own order.
-    pub const ALL: [Self; 49] = [
+    pub const ALL: [Self; 50] = [
         Self::NewVerilogADevice,
         Self::OpenNetlist,
         Self::NewDeck,
