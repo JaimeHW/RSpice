@@ -14624,6 +14624,9 @@ fn validate_transient_window(tstop: Value, max_step: Value) -> Result<(), Simula
     Ok(())
 }
 
+#[cfg(all(test, feature = "veriloga"))]
+mod hdl_run_ahead_tests;
+
 #[cfg(test)]
 mod physical_dispatch_tests;
 

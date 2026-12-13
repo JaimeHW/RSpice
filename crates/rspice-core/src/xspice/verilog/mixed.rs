@@ -155,6 +155,8 @@ pub use drive_edges::DriveEdgeReport;
 #[cfg(test)]
 pub(crate) use shared::COPY_EVERY_ENDPOINT;
 use shared::MixedDigital;
+#[cfg(test)]
+pub(crate) use shared::RESTART_AHEAD_EVERY_POINT;
 #[doc(hidden)]
 pub use shared::checkpoint as coordinator_checkpoint;
 #[doc(hidden)]

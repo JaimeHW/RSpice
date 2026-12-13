@@ -5,6 +5,8 @@ use super::*;
 #[doc(hidden)]
 pub mod checkpoint;
 mod lookahead;
+#[cfg(test)]
+pub(crate) use lookahead::RESTART_AHEAD_EVERY_POINT;
 mod observations;
 use crate::xspice::event_scheduler::EventLattice;
 use crate::xspice::event_scheduler::EventTarget;

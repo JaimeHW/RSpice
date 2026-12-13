@@ -96,6 +96,8 @@ use host::DigitalHost;
 pub use host::DigitalRunError;
 #[cfg(test)]
 pub(crate) use mixed::COPY_EVERY_ENDPOINT;
+#[cfg(test)]
+pub(crate) use mixed::RESTART_AHEAD_EVERY_POINT;
 #[doc(hidden)]
 pub use mixed::checkpoint as participant_checkpoint;
 #[doc(hidden)]
