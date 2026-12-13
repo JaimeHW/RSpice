@@ -156,7 +156,7 @@ impl ModelsCommand {
             Self::AddModelFolder => ("Add model folder…", writes, NONE),
             Self::FindPart => ("Find part…", open, FIND_PART),
             Self::PlacePart => ("Place part", writes, PLACE_PART),
-            Self::ReplaceModel => ("Replace model with…", writes, NONE),
+            Self::ReplaceModel => ("Replace model…", writes, NONE),
             Self::UpdatePart => ("Update part to newer model…", writes, NONE),
             Self::ModelNew => ("New model…", writes, NONE),
             Self::ModelEditor => ("Edit model…", open, EDIT_MODEL),
