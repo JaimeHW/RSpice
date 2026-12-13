@@ -515,6 +515,26 @@ pub fn apply_compiled_interface(
     }
 }
 
+/// The interface a clean compile of `report` declares, as the view's
+/// metadata states it: the ports with their directions, then the parameter
+/// contract, each under its key. These are the values a later compile of the
+/// same module writes, so a view made from a compiled starter reads the same
+/// before its first compile as after it.
+pub fn compiled_interface_metadata(
+    report: &RuntimeCompileReport,
+) -> Result<[(&'static str, String); 2], String> {
+    Ok([
+        (
+            VERILOGA_PORTS_KEY,
+            encode_source_view_ports(&compiled_interface(report)?)?,
+        ),
+        (
+            VERILOGA_PARAMETER_CONTRACT_KEY,
+            encode_veriloga_parameter_contract(&compiled_parameters(&report.abi))?,
+        ),
+    ])
+}
+
 /// What a recompile leaves of a generated symbol.
 enum Kept {
     /// The symbol to write: the one before, its unchanged pins where they

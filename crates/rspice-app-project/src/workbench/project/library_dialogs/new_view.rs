@@ -529,12 +529,13 @@ fn create_hdl_cell_view(
         ));
         return false;
     }
-    let port_names = ports
-        .iter()
-        .map(|port| port.name.as_str())
-        .collect::<Vec<_>>();
-    let encoded_ports = match serde_json::to_string(&port_names) {
-        Ok(encoded) => encoded,
+    // The ports with their directions, as the module's compile declares
+    // them: a list of names alone reads back as every port inout, and a
+    // hand-drawn symbol's input and output pins then look turned.
+    let interface = match crate::workbench::app_state::model::compiled_interface_metadata(
+        receipt.compilation.report(),
+    ) {
+        Ok(interface) => interface,
         Err(error) => {
             cx.state.new_view_error = Some(format!(
                 "The {language} module's pins could not be saved with the view: {error}. Create the view again."
@@ -545,8 +546,9 @@ fn create_hdl_cell_view(
     let mut view = crate::state::View::new(view_name, view_type);
     view.metadata
         .insert("veriloga.module".to_owned(), module_name.clone());
-    view.metadata
-        .insert("veriloga.ports".to_owned(), encoded_ports);
+    for (key, value) in interface {
+        view.metadata.insert(key.to_owned(), value);
+    }
     let mut candidate_libraries = cx.model.library_manager.clone();
     let Some(mut candidate_library) = candidate_libraries.edit_library(library) else {
         cx.state.new_view_error = Some(format!("Library '{library}' not found"));

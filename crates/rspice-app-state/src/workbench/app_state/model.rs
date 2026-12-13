@@ -75,8 +75,8 @@ pub use veriloga_compile::{
 pub use veriloga_compile_log::{VerilogACompileLog, compile_duration_text};
 pub use veriloga_interface::{
     AppliedInterface, InstanceRule, ModulePlace, WiredPins, apply_compiled_interface,
-    compiled_parameters, interface_mismatch_detail, interface_pins, port_electrical_type,
-    seed_veriloga_view, with_interface_outcome,
+    compiled_interface_metadata, compiled_parameters, interface_mismatch_detail, interface_pins,
+    port_electrical_type, seed_veriloga_view, with_interface_outcome,
 };
 pub use veriloga_parameters::{
     binds_model_card, cell_instance_identity_sheet, compiled_parameter_sheet,

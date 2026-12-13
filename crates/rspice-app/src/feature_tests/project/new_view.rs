@@ -7,6 +7,7 @@ use egui::accesskit::Role;
 use egui::{Context, Key, Modifiers};
 
 use crate::workbench::RSpiceApp;
+use rspice_app_code::workbench::documents::source_editing::{VerilogACellSymbol, symbol_standing};
 use rspice_app_project::workbench::app::dialogs::library::LIBRARY_CATALOG_STALE_MESSAGE;
 use rspice_app_project::workbench::project::ProjectFeature;
 use rspice_app_project::workbench::project::commands::ProjectRequest;
@@ -20,6 +21,7 @@ use rspice_app_state::state::{
     ViewType,
 };
 use rspice_app_state::workbench::preferences::ChoicePreference;
+use rspice_design::library::metadata::decode_port_list;
 
 use super::super::replay::Replay;
 use super::{in_front, published, shown, with_cx};
@@ -31,6 +33,13 @@ fn create(app: &mut RSpiceApp) -> bool {
     let created = with_cx(app, create_new_view);
     app.after_contribution();
     created
+}
+
+fn port(name: &str, direction: PortDirection) -> PortSpec {
+    PortSpec {
+        name: name.to_owned(),
+        direction,
+    }
 }
 
 fn schematic_with_ports(names: &[&str]) -> SchematicState {
@@ -508,8 +517,15 @@ fn creating_veriloga_view_atomically_retains_contract_and_opens_exact_editor() {
         Some("precision_amp")
     );
     assert_eq!(
-        view.metadata.get("veriloga.ports").map(String::as_str),
-        Some(r#"["inp","inn","out","vss"]"#)
+        view.metadata
+            .get("veriloga.ports")
+            .map(|encoded| decode_port_list(encoded)),
+        Some(vec![
+            port("inp", PortDirection::In),
+            port("inn", PortDirection::In),
+            port("out", PortDirection::Out),
+            port("vss", PortDirection::InOut),
+        ])
     );
     assert_eq!(app.state.model.workspace.content.active_view, reference);
     assert_eq!(
@@ -538,6 +554,64 @@ fn creating_veriloga_view_atomically_retains_contract_and_opens_exact_editor() {
             .compiles
             .latest_receipt()
             .is_some()
+    );
+}
+
+/// A Verilog-A view made beside a hand-drawn symbol keeps the directions its
+/// module declares, so the symbol stands in step with it from the start. The
+/// view used to keep the port names alone, which read back as every port
+/// inout: the editor opened saying the symbol's input and output pins had
+/// changed direction.
+#[test]
+fn a_veriloga_view_beside_a_drawn_symbol_opens_in_step_with_it() {
+    let mut app = RSpiceApp::test_instance();
+    let mut library = Library::new("behavioral_models");
+    let mut cell = Cell::new("amp");
+    let mut symbol = View::new("symbol", ViewType::Symbol);
+    SymbolDocument {
+        pins: vec![
+            SymbolPin::new("inp", PortDirection::In, Some(Point::new(-40, 0))),
+            SymbolPin::new("out", PortDirection::Out, Some(Point::new(40, 0))),
+            SymbolPin::new("bias", PortDirection::InOut, Some(Point::new(0, 40))),
+        ],
+        ..SymbolDocument::default()
+    }
+    .store_in_view(&mut symbol)
+    .unwrap();
+    cell.add_view(symbol);
+    library.add_cell(cell);
+    app.state.model.library_manager.add_library(library);
+    app.state.project.new_view_library = "behavioral_models".to_owned();
+    app.state.project.new_view_cell = "amp".to_owned();
+    app.state.project.new_view_name = "veriloga".to_owned();
+    app.state.project.new_view_type = ViewType::VerilogA;
+    app.state.project.new_view_library_revision = app.state.model.library_manager.revision();
+
+    assert!(create(&mut app), "{:?}", app.state.project.new_view_error);
+
+    let reference = CellViewRef::new("behavioral_models", "amp", "veriloga");
+    let saved = app
+        .state
+        .model
+        .library_manager
+        .get_library("behavioral_models")
+        .and_then(|library| library.get_cell("amp"))
+        .and_then(|cell| cell.get_view("veriloga"))
+        .and_then(|view| view.metadata.get("veriloga.ports"))
+        .map(|encoded| decode_port_list(encoded));
+    assert_eq!(
+        saved,
+        Some(vec![
+            port("inp", PortDirection::In),
+            port("out", PortDirection::Out),
+            port("bias", PortDirection::InOut),
+        ]),
+        "the saved ports keep the symbol's directions"
+    );
+    assert_eq!(
+        symbol_standing(&app.state.model.library_manager, &reference),
+        Some(VerilogACellSymbol::InStep),
+        "nothing says the symbol is out of date"
     );
 }
 
