@@ -526,6 +526,11 @@ fn follow_pressed_run(
     let sequence = run.id;
     let stayed = app.state.workbench.current_route() == route;
     let landing = run_landing(&app.state, run, stayed);
+    // A run that failed is answered by what says why it failed.
+    let ran = matches!(
+        landing,
+        RunLanding::DockPlot | RunLanding::Results | RunLanding::Stay
+    );
     app.state.workbench.run_press_route = None;
     let mut plot_hidden = None;
     let shown = match landing {
@@ -559,10 +564,41 @@ fn follow_pressed_run(
         }
         RunLanding::Stay => false,
     };
+    if ran {
+        show_what_the_run_printed(app, sequence, shown);
+    }
     PressedRunEnd {
         stayed,
         shown,
         plot_hidden,
+    }
+}
+
+/// A run whose models printed (`$strobe`, `$display`) is read on its own
+/// channel: the Console page reads that run's log, which holds what they
+/// printed, and the dock opens on it where the run's end showed nothing
+/// else.
+fn show_what_the_run_printed(app: &mut RSpiceApp, sequence: u64, shown: bool) {
+    let printed = app
+        .state
+        .model
+        .simulation
+        .retained
+        .run_by_sequence(sequence)
+        .is_some_and(|run| (0..run.log.lines().len()).any(|line| run.log.source(line).is_some()));
+    if !printed {
+        return;
+    }
+    let workbench = &mut app.state.workbench;
+    workbench
+        .console_view
+        .open(rspice_app_workbench::workbench::state::ConsoleChannel::Run(
+            sequence,
+        ));
+    if !shown {
+        workbench.open_console();
+        workbench.console_page =
+            rspice_app_workbench::workbench::state::workbench_session::ConsolePage::Console;
     }
 }
 

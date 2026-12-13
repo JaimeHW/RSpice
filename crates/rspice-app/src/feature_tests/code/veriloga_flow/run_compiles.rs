@@ -6,6 +6,7 @@
 use super::*;
 use crate::workbench::app::veriloga_interface_tests::edit_source;
 use rspice_app_code::workbench::documents::source_editing::{self, VerilogAModuleStanding};
+use rspice_app_workbench::workbench::state::ConsoleChannel;
 
 /// Bring `view` to the front in Design.
 fn open(user: &mut User, view: &CellViewRef) {
@@ -31,7 +32,8 @@ fn compile_channel(user: &User) -> Vec<String> {
 
 /// The module edited and run without a Compile: the run compiles the text
 /// as it stands, solves it, and the module then reads as compiled, by the
-/// run; and its next edit leaves the run's values stale.
+/// run; its next edit leaves the run's values stale; and what the module
+/// printed opens the Console on the run's own log.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn a_module_a_run_compiled_reads_compiled_and_its_values_go_stale_once_it_changes() {
@@ -64,6 +66,22 @@ fn a_module_a_run_compiled_reads_compiled_and_its_values_go_stale_once_it_change
         outcome.out_volts
     );
     assert!(!user.app.state.model.veriloga_changed_since_shown_run());
+    let run = user
+        .app
+        .state
+        .model
+        .simulation
+        .retained
+        .runs
+        .iter()
+        .map(|run| run.id)
+        .max()
+        .expect("the run is retained");
+    assert_eq!(
+        user.app.state.workbench.console_view.channel,
+        ConsoleChannel::Run(run),
+        "the Console reads the log the module printed to"
+    );
     assert!(
         compile_channel(&user)
             .iter()
