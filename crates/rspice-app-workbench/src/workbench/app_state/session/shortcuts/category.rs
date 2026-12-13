@@ -61,7 +61,7 @@ impl ShortcutCategory {
             Self::File => matches!(group.as_bytes(), b"File"),
             Self::Edit => matches!(group.as_bytes(), b"Edit"),
             Self::View => matches!(group.as_bytes(), b"View" | b"Window"),
-            Self::Design => matches!(group.as_bytes(), b"Design"),
+            Self::Design => matches!(group.as_bytes(), b"Design" | b"Verilog-A"),
             Self::Simulation => matches!(group.as_bytes(), b"Simulate"),
             Self::Results => matches!(group.as_bytes(), b"Results"),
             Self::Verification => matches!(group.as_bytes(), b"Verify"),
@@ -73,6 +73,7 @@ impl ShortcutCategory {
                     | b"View"
                     | b"Window"
                     | b"Design"
+                    | b"Verilog-A"
                     | b"Simulate"
                     | b"Results"
                     | b"Verify"

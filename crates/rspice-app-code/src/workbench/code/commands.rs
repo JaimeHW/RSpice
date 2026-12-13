@@ -751,8 +751,8 @@ impl SourceCommand {
             Self::ShowInSchematic => ("Show in schematic", "Netlist", navigates),
             Self::PlotNodeVoltage => ("Plot node voltage", "Netlist", open),
             Self::PlotDeviceCurrent => ("Plot device current", "Netlist", open),
-            Self::FindCodeDocument => ("Find in document\u{2026}", "Netlist", palette),
-            Self::ReplaceInCodeDocument => ("Replace in document\u{2026}", "Netlist", palette),
+            Self::FindCodeDocument => ("Find in document\u{2026}", "Code", palette),
+            Self::ReplaceInCodeDocument => ("Replace in document\u{2026}", "Code", palette),
             Self::ShowRunDeck => ("Show deck", "Simulate", navigates),
             Self::ManageSourceDocument => ("Deck and include folders\u{2026}", "Netlist", palette),
             Self::ToggleLineComment => ("Toggle line comment", "Edit", palette),
@@ -774,16 +774,16 @@ impl SourceCommand {
             Self::FoldAll => ("Fold all", "View", palette),
             Self::UnfoldAll => ("Unfold all", "View", palette),
             Self::ToggleWordWrap => ("Word wrap", "View", palette),
-            Self::GoToDefinition => ("Go to definition", "Netlist", says),
-            Self::FindReferences => ("Find references", "Netlist", says),
-            Self::RenameSymbol => ("Rename symbol\u{2026}", "Netlist", says),
+            Self::GoToDefinition => ("Go to definition", "Code", says),
+            Self::FindReferences => ("Find references", "Code", says),
+            Self::RenameSymbol => ("Rename symbol\u{2026}", "Code", says),
             Self::CompareGeneratedRevisions => {
                 ("Compare with earlier build\u{2026}", "Netlist", palette)
             }
-            Self::CompileVerilogA => ("Compile Verilog-A/AMS", "Design", open),
-            Self::CancelVerilogACompile => ("Cancel Verilog-A/AMS compile", "Design", open),
-            Self::VerilogABuildSettings => ("Build settings\u{2026}", "Design", open),
-            Self::VerilogAOpenSymbol => ("Open symbol", "Design", open),
+            Self::CompileVerilogA => ("Compile Verilog-A/AMS", "Verilog-A", open),
+            Self::CancelVerilogACompile => ("Cancel Verilog-A/AMS compile", "Verilog-A", open),
+            Self::VerilogABuildSettings => ("Build settings\u{2026}", "Verilog-A", open),
+            Self::VerilogAOpenSymbol => ("Open symbol", "Verilog-A", open),
         };
         CommandSpec {
             key: self.key(),

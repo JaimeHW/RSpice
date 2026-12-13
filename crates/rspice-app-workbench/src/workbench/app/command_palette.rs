@@ -263,7 +263,7 @@ impl PaletteScope {
         match group {
             "File" | "Save" | "Cloud" => Self::File,
             "View" => Self::View,
-            "Design" | "Symbol" => Self::Design,
+            "Design" | "Symbol" | "Verilog-A" => Self::Design,
             "Simulate" | "Stimulus" => Self::Simulate,
             "Results" => Self::Results,
             "Verify" => Self::Verify,
