@@ -212,18 +212,18 @@ pub fn show(ui: &mut Ui, cx: &mut Cx<'_, SourceFeature>) {
             header.is_none(),
             &mut refused,
         );
-        // An edit the file took is the file's next revision; one it refused
-        // is no text of the file's.
-        let revision = cx
+        // The text is kept while the file stands as it was shown. After an
+        // edit, the editor's or one made beside it by Format, Rename, Undo
+        // or a completion, the next frame copies the file as it now is.
+        let unchanged = cx
             .model
             .workspace
             .content
             .project_sources
             .get_bundle(shown.0)
-            .map(|bundle| bundle.revision().get());
-        if !refused && let Some(revision) = revision {
-            cx.state.source_editing.veriloga.shown_text =
-                Some(((shown.0, revision, shown.2), source));
+            .is_some_and(|bundle| bundle.revision().get() == shown.1);
+        if !refused && unchanged {
+            cx.state.source_editing.veriloga.shown_text = Some((shown, source));
         }
         ui.allocate_rect(available, Sense::hover());
     });
@@ -612,7 +612,7 @@ fn source_editor(
     let (included, crosses_files) = match diagnostics {
         Some(findings) => crate::workbench::documents::source_editing::elsewhere_findings_for(
             &mut cx.state.source_editing.veriloga,
-            reading.as_deref(),
+            reading.as_ref(),
             active_path,
             findings,
             messages,

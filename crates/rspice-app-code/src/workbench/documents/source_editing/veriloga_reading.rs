@@ -143,17 +143,6 @@ impl TextShift {
         }
     }
 
-    /// Where byte `offset` of the text read is in the text now.
-    fn to_now(self, offset: usize) -> Option<usize> {
-        if offset <= self.same_start {
-            Some(offset)
-        } else if offset >= self.read_end {
-            Some(offset - self.read_end + self.now_end)
-        } else {
-            None
-        }
-    }
-
     /// The line of the text read that zero-based line `line` of the text
     /// now was, when the edits left it as it was.
     fn line_to_read(self, line: usize) -> Option<usize> {
@@ -259,11 +248,6 @@ impl FileReading {
         self.file
     }
 
-    /// Where byte range `range` of the text read is now.
-    pub fn now_range(&self, range: Range<usize>) -> Option<Range<usize>> {
-        Some(self.shift.to_now(range.start)?..self.shift.to_now(range.end)?)
-    }
-
     /// The zero-based line of the text now that zero-based line `line` of
     /// the text read is.
     pub fn now_line(&self, line: usize) -> Option<usize> {
@@ -296,11 +280,10 @@ impl FileReading {
         self.reading().macro_defined_at(self.file, read)
     }
 
-    /// Where the parser read byte `offset` of the text now, in the
-    /// reading's expanded text: past the last name written before it on its
-    /// line, or else at the start of its line.
-    fn expanded_at(&self, offset: usize) -> Option<u32> {
-        let read = self.shift.to_read(offset)?;
+    /// Where the parser read byte `read` of the text read, in the reading's
+    /// expanded text: past the last name written before it on its line, or
+    /// else at the start of its line.
+    fn expanded_at(&self, read: usize) -> Option<u32> {
         let line = self.read_lines.partition_point(|start| *start <= read) - 1;
         let line_start = self.read_lines[line];
         let reading = self.reading();
@@ -322,9 +305,12 @@ impl FileReading {
     }
 
     /// The declarations visible at byte `offset` of the text now, innermost
-    /// first, one per name.
+    /// first, one per name. A place written since the reading sees what was
+    /// visible where the writing began, so what is typed is offered the
+    /// names around it before the next reading.
     pub fn visible_at(&self, offset: usize) -> Vec<&Declaration> {
-        self.expanded_at(offset)
+        let read = self.shift.to_read(offset).unwrap_or(self.shift.same_start);
+        self.expanded_at(read)
             .map(|at| self.reading().visible_at(at))
             .unwrap_or_default()
     }
@@ -506,8 +492,11 @@ fn files_reached(reading: &SourceReading, first: u32) -> Vec<u32> {
 /// files, as built for one reading of it and one set of findings.
 #[derive(Debug, Clone)]
 pub(crate) struct ElsewhereFindings {
-    /// The file reading, the findings and their count, and the file shown.
-    built_for: (usize, usize, usize, String),
+    /// The file reading they were built from, held so that no other reading
+    /// can take its place unseen.
+    file: Option<Arc<FileReading>>,
+    /// The findings and their count, and the file shown.
+    built_for: (usize, usize, String),
     /// The worst finding each include reaches, on the include's line.
     included: Arc<[IncludedFinding]>,
     /// Another file of the source has a finding that names a line.
@@ -520,22 +509,24 @@ pub(crate) struct ElsewhereFindings {
 /// frame builds nothing.
 pub(crate) fn elsewhere_findings_for(
     state: &mut super::VerilogAWorkbenchState,
-    file: Option<&FileReading>,
+    file: Option<&Arc<FileReading>>,
     path: &str,
     findings: &SourceDiagnosticCollection,
     messages: MessageCatalog,
 ) -> (Arc<[IncludedFinding]>, bool) {
     let built_for = (
-        file.map_or(0, |file| std::ptr::from_ref(file).addr()),
         std::ptr::from_ref(findings).addr(),
         findings.len(),
         path.to_owned(),
     );
-    if let Some(held) = state
-        .elsewhere
-        .as_ref()
-        .filter(|held| held.built_for == built_for)
-    {
+    if let Some(held) = state.elsewhere.as_ref().filter(|held| {
+        held.built_for == built_for
+            && match (&held.file, file) {
+                (Some(held), Some(file)) => Arc::ptr_eq(held, file),
+                (None, None) => true,
+                _ => false,
+            }
+    }) {
         return (Arc::clone(&held.included), held.crosses_files);
     }
     let included: Arc<[IncludedFinding]> = file
@@ -550,6 +541,7 @@ pub(crate) fn elsewhere_findings_for(
                 .is_some_and(|other| !crate::state::project_source_paths_equal(other, path))
     });
     state.elsewhere = Some(ElsewhereFindings {
+        file: file.cloned(),
         built_for,
         included: Arc::clone(&included),
         crosses_files,
@@ -770,7 +762,7 @@ mod tests {
         )
         .expect("a bundle");
         let reading = Arc::new(VerilogAReading::read_now(&bundle).expect("the source reads"));
-        let shown = FileReading::new(reading, "m.va", 1, root).expect("the root is read");
+        let shown = Arc::new(FileReading::new(reading, "m.va", 1, root).expect("the root is read"));
         let finding = |severity, path: &str, message: &str| {
             SourceDiagnostic::current(
                 "rspice.test",
@@ -803,6 +795,30 @@ mod tests {
             super::elsewhere_findings_for(&mut state, Some(&shown), "m.va", &findings, messages);
         assert_eq!(&*included, &marks[..]);
         assert!(crosses, "the other files' findings are a step away");
+    }
+
+    /// What is typed since the reading is offered the names visible where
+    /// the typing began.
+    #[test]
+    fn a_place_typed_since_the_reading_sees_the_names_around_it() {
+        let read = "module m;\n  real kept;\n  analog begin\n    kept = 1;\n  end\nendmodule\n";
+        let bundle = crate::state::ProjectSourceBundle::try_new(
+            crate::state::ProjectSourceOwner::ProjectWide,
+            "m.va",
+            read,
+            Vec::new(),
+            Vec::new(),
+        )
+        .expect("a bundle");
+        let reading = Arc::new(VerilogAReading::read_now(&bundle).expect("the source reads"));
+        let now = read.replace("    kept = 1;\n", "    kept = 1;\n    ke\n");
+        let file = FileReading::new(reading, "m.va", 2, &now).expect("the file is read");
+        let typed = now.find("ke\n").expect("the typing") + 2;
+        assert!(
+            file.visible_at(typed)
+                .iter()
+                .any(|declaration| declaration.name == "kept")
+        );
     }
 
     #[test]
