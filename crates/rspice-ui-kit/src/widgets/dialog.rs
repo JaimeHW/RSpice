@@ -397,8 +397,11 @@ impl DialogSize {
 }
 
 /// The header: the title alone, centred in a row as tall as the footer, so
-/// the surface opens and closes on the same measure at every size.
+/// the surface opens and closes on the same measure at every size. The
+/// rule under the title is the row's last point.
 const HEADER_MIN_HEIGHT: f32 = 48.0;
+/// The rule that closes the header, on a pixel row of its own.
+const HEADER_RULE: f32 = 1.0;
 /// The narrowest surface on which a footer with its secondary set apart
 /// stays split; narrower surfaces stack their verbs full-width.
 const SPLIT_FOOTER_MIN_WIDTH: f32 = 440.0;
@@ -1642,7 +1645,7 @@ impl<'a> Dialog<'a> {
             .show(ui, |ui| {
                 let header_width = ui.available_width();
                 ui.allocate_ui_with_layout(
-                    vec2(header_width, HEADER_MIN_HEIGHT),
+                    vec2(header_width, HEADER_MIN_HEIGHT - HEADER_RULE),
                     egui::Layout::left_to_right(egui::Align::Center),
                     |ui| {
                         // State the row's floor as a floor.
@@ -1663,7 +1666,7 @@ impl<'a> Dialog<'a> {
                         // already see it. A floor stated as a floor holds in both
                         // passes, and the sizing pass measures what the visible
                         // pass will draw.
-                        ui.set_min_height(HEADER_MIN_HEIGHT);
+                        ui.set_min_height(HEADER_MIN_HEIGHT - HEADER_RULE);
                         ui.spacing_mut().item_spacing.x = 10.0;
                         let close_size = if let Some(side) = large_targets {
                             vec2(side, side)
@@ -1712,11 +1715,15 @@ impl<'a> Dialog<'a> {
                     },
                 );
             });
-        let line_y = ui.cursor().top();
+        // The rule stands on a row of its own under the title, so a flush
+        // body that fills its first row (a page bar, a table's head, a band)
+        // starts under it and never paints it out.
+        let (rule, _) =
+            ui.allocate_exact_size(vec2(ui.available_width(), HEADER_RULE), Sense::hover());
         ui.painter().hline(
             ui.max_rect().x_range(),
-            line_y,
-            Stroke::new(1.0, t.color.border),
+            rule.center().y,
+            Stroke::new(HEADER_RULE, t.color.border),
         );
         DialogHeaderOutput { closed, close_id }
     }

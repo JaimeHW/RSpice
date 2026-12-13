@@ -266,8 +266,12 @@ pub fn render_choose_model(
                 1 => "1 model".to_owned(),
                 count => format!("{count} models"),
             };
+            // The bar of the Models page's parts, which this table is.
+            let viewport = ui.ctx().content_rect().size();
             PageBar::new()
-                .compact()
+                .height(crate::workbench::layout::document_bar_height(
+                    viewport.x, viewport.y,
+                ))
                 .count(count)
                 .filter(
                     PageBarFilter::new(TABLE_ID, "Filter models").hint("Filter models\u{2026}"),
