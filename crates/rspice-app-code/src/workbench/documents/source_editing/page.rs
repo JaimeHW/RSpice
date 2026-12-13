@@ -131,19 +131,15 @@ pub struct VerilogAWorkbenchState {
 
 /// The source is checked, short of generating code, once its writer pauses:
 /// what the check finds is kept with the module as its findings until the
-/// text changes again or is compiled. The browser build has no thread to
-/// check on.
+/// text changes again or is compiled.
 #[derive(Debug, Clone, Default)]
 pub struct VerilogALiveCheck {
     /// The source as it was last seen changed, and the frame time then.
-    #[cfg(not(target_arch = "wasm32"))]
     pub edited: Option<(VerilogASourceOperationToken, f64)>,
     /// A check on its way, of the source its token names.
-    #[cfg(not(target_arch = "wasm32"))]
     pub running: Option<RunningVerilogACheck>,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 #[derive(Debug, Clone)]
 pub struct RunningVerilogACheck {
     /// The module it checks.
@@ -152,7 +148,7 @@ pub struct RunningVerilogACheck {
     pub receiver: Arc<Mutex<mpsc::Receiver<Vec<super::SourceEditorDiagnostic>>>>,
     /// Stops the check; dropped with the last clone of this check (the
     /// project closed, or the evidence voided), it stops the check too.
-    pub cancellation: CompileCancellation,
+    pub cancellation: rspice_simulation::project_veriloga::live_check::CheckCancellation,
 }
 
 impl VerilogAWorkbenchState {

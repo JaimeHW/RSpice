@@ -4,9 +4,8 @@
 //! through semantic analysis, off the editor's thread and short of
 //! generating code, and what that finds is kept with the module as its
 //! findings, listed in Problems and the inspector, until the text changes
-//! again or is compiled. The browser build compiles in a worker of its own
-//! and has no checker beside it, so there the source is checked by Compile
-//! alone.
+//! again or is compiled. The browser build checks in a worker kept for
+//! checks.
 
 use crate::product::ProjectId;
 
@@ -14,7 +13,6 @@ use super::SelectedVerilogASource;
 use super::page::VerilogAWorkbenchState;
 
 /// How long the source has to stay as it is before it is checked.
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) const LIVE_CHECK_PAUSE: std::time::Duration = std::time::Duration::from_millis(500);
 
 /// Drive the check of `selected`, the source the editor shows, on by one
@@ -23,7 +21,6 @@ pub(crate) const LIVE_CHECK_PAUSE: std::time::Duration = std::time::Duration::fr
 /// [`LIVE_CHECK_PAUSE`]. Nothing is checked while the module compiles or
 /// waits to, or once a compile or a check has spoken for its text as it
 /// stands.
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn drive_veriloga_live_check(
     ctx: &egui::Context,
     state: &mut VerilogAWorkbenchState,
@@ -107,7 +104,7 @@ pub(crate) fn drive_veriloga_live_check(
     }
     let (sender, receiver) = mpsc::channel();
     let wake = ctx.clone();
-    let cancellation = super::page::CompileCancellation::default();
+    let cancellation = rspice_simulation::project_veriloga::live_check::CheckCancellation::default();
     rspice_simulation::project_veriloga::live_check::start_check(
         selected.bundle().clone(),
         selected.selected_module().map(str::to_owned),
@@ -121,13 +118,4 @@ pub(crate) fn drive_veriloga_live_check(
         receiver: Arc::new(Mutex::new(receiver)),
         cancellation,
     });
-}
-
-#[cfg(target_arch = "wasm32")]
-pub(crate) fn drive_veriloga_live_check(
-    _ctx: &egui::Context,
-    _state: &mut VerilogAWorkbenchState,
-    _project_id: ProjectId,
-    _selected: &SelectedVerilogASource,
-) {
 }

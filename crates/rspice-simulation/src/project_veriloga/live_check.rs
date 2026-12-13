@@ -3,6 +3,8 @@
 //! It reads the source as its compile does, through the preprocessor, the
 //! parser and semantic analysis, and stops there: no code is generated, so a
 //! check costs a fraction of a compile and can follow the writer's pauses.
+//! The desktop checks on a thread of its own; the browser, which has none to
+//! spare, checks in a worker kept for checks, beside the one a compile uses.
 
 use std::sync::Arc;
 
@@ -11,10 +13,19 @@ use rspice_veriloga::{
     CompileDiagnosticSeverity, NoPipelineControl, PipelineControl, VerilogACompiler,
 };
 use rspice_vocabulary::diagnostics::SourceDiagnostic;
+use serde::{Deserialize, Serialize};
 
 use super::ProjectVerilogACompileError;
 #[cfg(not(target_arch = "wasm32"))]
 use super::compile_service::CompileCancellation;
+
+/// What stops a check: cancelled, or dropped with its last clone (the
+/// editor let go of the check), the check stops, a constant function it is
+/// evaluating included. The desktop's is a compile's own.
+#[cfg(not(target_arch = "wasm32"))]
+pub type CheckCancellation = CompileCancellation;
+#[cfg(target_arch = "wasm32")]
+pub use browser::CheckCancellation;
 use super::diagnostics::{ProjectCompileDiagnostic, ProjectDiagnosticSeverity};
 
 /// What reading `bundle` through semantic analysis finds: the errors that
@@ -30,6 +41,7 @@ pub fn check_source(
 
 /// [`check_source`], stopped between its phases once `control` is
 /// cancelled.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 fn check_source_with_control(
     bundle: &ProjectSourceBundle,
     selected_module: Option<&str>,
@@ -133,6 +145,115 @@ pub fn stopped_check_findings() -> Vec<SourceDiagnostic> {
     ))]
 }
 
+/// 1: a request carries the source bundle and the module its compile builds.
+const VERILOGA_CHECK_PROTOCOL_VERSION: u32 = 1;
+
+/// A check the browser hands to its check worker.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct VerilogACheckRequest {
+    protocol: u32,
+    id: u32,
+    bundle: ProjectSourceBundle,
+    selected_module: Option<String>,
+}
+
+/// What the check worker found for the request of the same id.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct VerilogACheckResponse {
+    protocol: u32,
+    id: u32,
+    findings: Vec<SourceDiagnostic>,
+}
+
+impl VerilogACheckRequest {
+    #[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code))]
+    fn new(id: u32, bundle: ProjectSourceBundle, selected_module: Option<String>) -> Self {
+        Self {
+            protocol: VERILOGA_CHECK_PROTOCOL_VERSION,
+            id,
+            bundle,
+            selected_module,
+        }
+    }
+}
+
+impl VerilogACheckResponse {
+    /// Check the source `request` carries.
+    #[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code))]
+    fn from_request(request: VerilogACheckRequest) -> Result<Self, String> {
+        if request.protocol != VERILOGA_CHECK_PROTOCOL_VERSION {
+            return Err(format!(
+                "Unsupported Verilog-A check protocol {}; expected {}.",
+                request.protocol, VERILOGA_CHECK_PROTOCOL_VERSION
+            ));
+        }
+        if request.id == 0 {
+            return Err("Verilog-A check request id must be non-zero.".to_owned());
+        }
+        Ok(Self {
+            protocol: VERILOGA_CHECK_PROTOCOL_VERSION,
+            id: request.id,
+            findings: check_source(&request.bundle, request.selected_module.as_deref()),
+        })
+    }
+
+    /// The findings, when this answers the request `expected_id`.
+    #[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code))]
+    fn into_findings(self, expected_id: u32) -> Result<Vec<SourceDiagnostic>, String> {
+        if self.protocol != VERILOGA_CHECK_PROTOCOL_VERSION {
+            return Err(format!(
+                "Unsupported Verilog-A check response protocol {}; expected {}.",
+                self.protocol, VERILOGA_CHECK_PROTOCOL_VERSION
+            ));
+        }
+        if self.id != expected_id {
+            return Err(format!(
+                "Stale Verilog-A check response id {}; expected {}.",
+                self.id, expected_id
+            ));
+        }
+        Ok(self.findings)
+    }
+}
+
+/// The check worker's side: check the request `value` and answer it.
+#[cfg(target_arch = "wasm32")]
+pub fn run_check_request_value(
+    value: wasm_bindgen::JsValue,
+) -> Result<wasm_bindgen::JsValue, wasm_bindgen::JsValue> {
+    let request: VerilogACheckRequest = serde_wasm_bindgen::from_value(value)
+        .map_err(|error| wasm_bindgen::JsValue::from_str(&error.to_string()))?;
+    let response = VerilogACheckResponse::from_request(request)
+        .map_err(|error| wasm_bindgen::JsValue::from_str(&error))?;
+    serde_wasm_bindgen::to_value(&response)
+        .map_err(|error| wasm_bindgen::JsValue::from_str(&error.to_string()))
+}
+
+/// Check `bundle` in the browser's check worker, send what it finds, and
+/// call `wake` so the editor shows it. A check the browser cannot run ends
+/// without an answer (see [`stopped_check_findings`]).
+#[cfg(target_arch = "wasm32")]
+pub fn start_check(
+    bundle: ProjectSourceBundle,
+    selected_module: Option<String>,
+    cancellation: CheckCancellation,
+    sender: std::sync::mpsc::Sender<Vec<SourceDiagnostic>>,
+    wake: impl Fn() + 'static,
+) {
+    browser::start(
+        bundle,
+        selected_module,
+        &cancellation,
+        sender,
+        std::rc::Rc::new(wake),
+    );
+}
+
+#[cfg(target_arch = "wasm32")]
+mod browser;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -144,6 +265,40 @@ mod tests {
         use rspice_design::project_sources::ProjectSourceOwner;
         ProjectSourceBundle::try_new(ProjectSourceOwner::ProjectWide, "probe.va", source, [], [])
             .expect("a valid bundle")
+    }
+
+    /// The browser's check worker answers the request it was sent, through
+    /// the same protocol both ways, and its answer to another request or
+    /// from another protocol is refused.
+    #[test]
+    fn a_check_request_crosses_to_the_worker_and_back_with_its_findings() {
+        let request = VerilogACheckRequest::new(
+            7,
+            bundle(&PROBE.replace("g = 2;", "h = 2;")),
+            Some("probe".to_owned()),
+        );
+        let carried: VerilogACheckRequest =
+            serde_json::from_str(&serde_json::to_string(&request).expect("encoded"))
+                .expect("decoded");
+        let response = VerilogACheckResponse::from_request(carried).expect("checked");
+        let carried: VerilogACheckResponse =
+            serde_json::from_str(&serde_json::to_string(&response).expect("encoded"))
+                .expect("decoded");
+        assert!(carried.into_findings(8).is_err(), "another request's answer");
+        let response = VerilogACheckResponse::from_request(request).expect("checked");
+        let findings = response.into_findings(7).expect("its own answer");
+        assert!(
+            findings
+                .iter()
+                .any(|finding| finding.severity == DiagnosticSeverity::Error),
+            "{findings:?}"
+        );
+
+        let mut old = VerilogACheckRequest::new(9, bundle(PROBE), None);
+        old.protocol = 0;
+        assert!(VerilogACheckResponse::from_request(old).is_err());
+        let unnumbered = VerilogACheckRequest::new(0, bundle(PROBE), None);
+        assert!(VerilogACheckResponse::from_request(unnumbered).is_err());
     }
 
     /// A check held in a constant function that never returns stops once

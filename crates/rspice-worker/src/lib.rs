@@ -58,6 +58,14 @@ pub fn run_rspice_ui_veriloga_compile_request(
     )
 }
 
+/// Check a Verilog-A source as it is written, short of generating code.
+#[cfg(target_arch = "wasm32")]
+pub fn run_rspice_ui_veriloga_check_request(
+    value: wasm_bindgen::JsValue,
+) -> Result<wasm_bindgen::JsValue, wasm_bindgen::JsValue> {
+    rspice_simulation::project_veriloga::live_check::run_check_request_value(value)
+}
+
 #[cfg(target_arch = "wasm32")]
 pub fn run_rspice_ui_hardcopy_request(
     value: wasm_bindgen::JsValue,

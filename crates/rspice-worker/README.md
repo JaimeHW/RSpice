@@ -49,6 +49,7 @@ loads this image, calls these exports:
 | `prepareRspiceUiWasmJitRequest`, `runPreparedRspiceUiWasmJitRequest`, `cancelPreparedRspiceUiWasmJitRequest` | Prepare, run and cancel a request that needs JIT-compiled Verilog-A models |
 | `installRspiceUiWasmJitDispatcher` | Installs the script's dispatcher, through which the engine calls an export of an installed model module |
 | `runRspiceUiVerilogACompileRequest` | Compiles project Verilog-A sources for the JIT target |
+| `runRspiceUiVerilogACheckRequest` | Checks a Verilog-A source as it is written, short of generating code |
 | `runRspiceUiHardcopyRequest` | Renders one hardcopy request |
 | `runRspiceUiModelImportRequest` | Import model sources |
 | `rspiceUiWasmJitAbiVersion`, `rspiceUiWasmJitEmitterVersion`, `rspiceUiWasmJitProbeModule` and the `…Probe…` exports | Report the JIT versions and run the qualification probes |

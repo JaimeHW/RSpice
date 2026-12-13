@@ -17,6 +17,7 @@ function executableAsset(name) {
 let initPromise = null;
 let runWorkerRequest = null;
 let runVerilogACompileRequest = null;
+let runVerilogACheckRequest = null;
 let runHardcopyRequest = null;
 let runModelImportRequest = null;
 let runModelCurvesRequest = null;
@@ -445,6 +446,9 @@ async function initializeWorkerModule() {
   if (typeof module.runRspiceUiVerilogACompileRequest !== "function") {
     throw new Error("RSpice worker package is missing its Verilog-A compiler executor.");
   }
+  if (typeof module.runRspiceUiVerilogACheckRequest !== "function") {
+    throw new Error("RSpice worker package is missing its Verilog-A checker.");
+  }
   if (typeof module.runRspiceUiHardcopyRequest !== "function") {
     throw new Error("RSpice worker package is missing its hardcopy executor.");
   }
@@ -462,6 +466,7 @@ async function initializeWorkerModule() {
   }
   runWorkerRequest = module.runRspiceUiWorkerRequest;
   runVerilogACompileRequest = module.runRspiceUiVerilogACompileRequest;
+  runVerilogACheckRequest = module.runRspiceUiVerilogACheckRequest;
   runHardcopyRequest = module.runRspiceUiHardcopyRequest;
   runModelImportRequest = module.runRspiceUiModelImportRequest;
   runModelCurvesRequest = module.runRspiceUiModelCurvesRequest;
@@ -477,6 +482,7 @@ async function ensureReady() {
       initPromise = null;
       runWorkerRequest = null;
       runVerilogACompileRequest = null;
+      runVerilogACheckRequest = null;
       runHardcopyRequest = null;
       runModelImportRequest = null;
       runModelCurvesRequest = null;
@@ -626,6 +632,22 @@ self.addEventListener("message", (event) => {
       } catch (error) {
         postMessage({
           type: "veriloga-error",
+          id: message.id ?? 0,
+          error: asErrorMessage(error),
+        });
+      }
+    })();
+    return;
+  }
+  if (message.type === "check-veriloga") {
+    void (async () => {
+      try {
+        await ensureReady();
+        const response = runVerilogACheckRequest(message.request);
+        postMessage({ type: "veriloga-check-result", id: message.id, response });
+      } catch (error) {
+        postMessage({
+          type: "veriloga-check-error",
           id: message.id ?? 0,
           error: asErrorMessage(error),
         });
