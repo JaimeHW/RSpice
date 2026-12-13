@@ -48,7 +48,7 @@ use std::borrow::Cow;
 use crate::canonical_ir::CanonicalIrArtifact;
 use crate::codegen::CompiledModel;
 use crate::jit::assignment::NativeAssignment;
-use crate::jit::model_plan::{NativeAssignmentCoverage, NativeModelPlan};
+use crate::jit::model_plan::{NativeAssignmentCoverage, NativeModelPlan, NativeNoiseMetadataPlan};
 use crate::jit::plan_program::PlanProgramRef;
 use thiserror::Error;
 use wasm_encoder::{
@@ -174,7 +174,9 @@ pub const WASM_JIT_ABI_VERSION: u32 = 20;
 /// branch under one activation sum into one.
 /// Version 66 reads `$vt`'s k/q from the frame, which carries it in place of
 /// a precomputed thermal voltage.
-pub const WASM_JIT_EMITTER_VERSION: u32 = 66;
+/// Version 67 adds the noise replay kernel, an entry per injection gain and
+/// the grouped-noise metadata entry.
+pub const WASM_JIT_EMITTER_VERSION: u32 = 67;
 
 /// The largest module the browsers compile: the WebAssembly JavaScript API's
 /// implementation limit (<https://webassembly.github.io/spec/js-api/#limits>),
@@ -224,6 +226,8 @@ pub struct WasmJitPlanSummary {
 pub enum WasmJitAssignmentPhase {
     Assignment,
     PostAssignment,
+    /// The noise replay a noise analysis runs before the injection gains.
+    NoiseReplay,
 }
 
 /// Meaning of a scalar program within one recursive assignment node.
@@ -277,6 +281,25 @@ pub enum WasmJitValueRole {
     NoiseExponent {
         noise_index: u32,
     },
+    /// One injection's gain, read after the noise replay.
+    NoiseGain {
+        noise_index: u32,
+        injection_index: u32,
+    },
+    /// The grouped-noise metadata, which publishes its outputs into the
+    /// variables past the module's own.
+    NoiseMetadata,
+}
+
+/// The grouped-noise metadata of a module, as its browser module carries it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WasmJitNoiseMetadata {
+    /// The module has no grouped noise process.
+    Absent,
+    /// The export publishing output `i` into variable `num_variables + i`.
+    Compiled { export: String, outputs: usize },
+    /// Why the metadata could not be compiled: what a noise analysis reports.
+    Refused(String),
 }
 
 /// One deterministic export in a model-wide generated module.
@@ -316,6 +339,9 @@ pub struct WasmJitModelArtifact {
     /// allows fusing. Absent means the worker must use the per-entry exports.
     evaluation_kernel_export: Option<String>,
     stamp_kernel_export: Option<String>,
+    /// The noise replay, when a gain reads a variable.
+    noise_replay_export: Option<String>,
+    noise_metadata: WasmJitNoiseMetadata,
 }
 
 impl WasmJitModelArtifact {
@@ -356,6 +382,16 @@ impl WasmJitModelArtifact {
 
     pub fn stamp_kernel_export(&self) -> Option<&str> {
         self.stamp_kernel_export.as_deref()
+    }
+
+    /// The noise replay a noise analysis runs before the gains, when one is
+    /// needed.
+    pub fn noise_replay_export(&self) -> Option<&str> {
+        self.noise_replay_export.as_deref()
+    }
+
+    pub fn noise_metadata(&self) -> &WasmJitNoiseMetadata {
+        &self.noise_metadata
     }
 }
 
@@ -729,6 +765,36 @@ fn emit_model_value_module(
             });
         }
     }
+    let mut noise_replay_kernel = Vec::new();
+    collect_assignments(
+        &plan.noise.replay,
+        WasmJitAssignmentPhase::NoiseReplay,
+        &mut Vec::new(),
+        &mut planned,
+        &mut noise_replay_kernel,
+    )?;
+    for (noise_index, programs) in plan.noise.gains.iter().enumerate() {
+        for (injection_index, program) in programs.iter().enumerate() {
+            planned.push(PlannedValue {
+                program: program.borrow(),
+                role: WasmJitValueRole::NoiseGain {
+                    noise_index: u32_index(noise_index, "noise")?,
+                    injection_index: u32_index(injection_index, "noise injection")?,
+                },
+            });
+        }
+    }
+    let noise_metadata_entry = match &plan.noise.metadata {
+        NativeNoiseMetadataPlan::Compiled { program, outputs } => {
+            let index = planned.len();
+            planned.push(PlannedValue {
+                program: program.borrow(),
+                role: WasmJitValueRole::NoiseMetadata,
+            });
+            Some((index, *outputs))
+        }
+        NativeNoiseMetadataPlan::Absent | NativeNoiseMetadataPlan::Refused(_) => None,
+    };
 
     let programs = planned
         .iter()
@@ -751,6 +817,13 @@ fn emit_model_value_module(
         kernels.push(codegen::WasmAssignmentKernel {
             export_name: codegen::WASM_JIT_POST_ASSIGNMENT_EXPORT,
             assignments: post_assignment_kernel,
+        });
+    }
+    let has_noise_replay_kernel = !noise_replay_kernel.is_empty();
+    if has_noise_replay_kernel {
+        kernels.push(codegen::WasmAssignmentKernel {
+            export_name: codegen::WASM_JIT_NOISE_REPLAY_EXPORT,
+            assignments: noise_replay_kernel,
         });
     }
     // A driver that evaluates the whole model in one call, replacing one
@@ -834,6 +907,21 @@ fn emit_model_value_module(
                 })
         })
         .transpose()?;
+    let noise_metadata = match (&plan.noise.metadata, noise_metadata_entry) {
+        (_, Some((index, outputs))) => WasmJitNoiseMetadata::Compiled {
+            export: entries
+                .get(index)
+                .map(|entry| entry.export_name().to_owned())
+                .ok_or_else(|| {
+                    WasmJitError::Encoding("noise metadata entry has no published export".into())
+                })?,
+            outputs,
+        },
+        (NativeNoiseMetadataPlan::Refused(detail), None) => {
+            WasmJitNoiseMetadata::Refused(detail.clone())
+        }
+        (_, None) => WasmJitNoiseMetadata::Absent,
+    };
     let cache_key = model_cache_key(canonical_ir);
     Ok(WasmJitModelArtifact {
         one_step_dae_split_safe: plan.one_step_dae_split_safe,
@@ -854,6 +942,9 @@ fn emit_model_value_module(
             .then(|| codegen::WASM_JIT_POST_ASSIGNMENT_EXPORT.to_owned()),
         evaluation_kernel_export,
         stamp_kernel_export,
+        noise_replay_export: has_noise_replay_kernel
+            .then(|| codegen::WASM_JIT_NOISE_REPLAY_EXPORT.to_owned()),
+        noise_metadata,
     })
 }
 
@@ -2284,6 +2375,79 @@ endmodule
                         "postfix={postfix}, {word}[{bit}], encoded={encoded}"
                     ),
                 }
+            }
+        }
+    }
+
+    /// The browser module carries everything a noise analysis runs: the
+    /// replay, a gain per injection, and the grouped-noise metadata, which
+    /// publishes past the module's own variables into room the caller makes.
+    #[test]
+    fn wasm_noise_entries_measure_the_gain_and_the_metadata() {
+        use super::abi::{FRAME_RESULT_OFFSET, FRAME_VARIABLES_LEN_OFFSET};
+        let source = r#"`include "disciplines.vams"
+            module gained(p,n); inout p,n; electrical p,n; real k;
+            analog begin k = 2.0 + V(p,n);
+                I(p,n) <+ V(p,n) + k*k*white_noise(3.0*abs(V(p,n)) + 1.0, "source"); end
+            endmodule"#;
+        for postfix in [false, true] {
+            let mut harness = FusedKernelHarness::for_source_with_plan(source, "gained", postfix);
+            let gain = harness
+                .executable
+                .export(WasmJitExecutableEntry::NoiseGain {
+                    source: 0,
+                    injection: 0,
+                })
+                .expect("gain export")
+                .to_owned();
+            let metadata = match harness.artifact.noise_metadata().clone() {
+                super::WasmJitNoiseMetadata::Compiled { export, outputs } => {
+                    Some((export, outputs))
+                }
+                // The postfix plan is a contract-test route that lowers no
+                // canonical function; production plans carry the metadata.
+                super::WasmJitNoiseMetadata::Absent if postfix => None,
+                other => panic!("postfix={postfix}: metadata {other:?}"),
+            };
+            let replay = harness.artifact.noise_replay_export().map(str::to_owned);
+            let offset = FRAME_VARIABLES_LEN_OFFSET as usize;
+            let variables =
+                u32::from_le_bytes(harness.frame[offset..offset + 4].try_into().unwrap()) as usize;
+            for voltage in [-0.5_f64, 1.5] {
+                harness.reset();
+                if let Some((_, outputs)) = &metadata {
+                    harness
+                        .poke_frame_u32(FRAME_VARIABLES_LEN_OFFSET, (variables + outputs) as u32);
+                }
+                harness
+                    .store
+                    .data_mut()
+                    .context_mut()
+                    .begin_stateful_evaluation();
+                harness.write_f64(FusedKernelHarness::VOLTAGES as usize, voltage);
+                harness.write_f64(FusedKernelHarness::VOLTAGES as usize + 8, 0.0);
+                harness.call_assignments();
+                harness.call_prelude();
+                if let Some(replay) = &replay {
+                    assert_eq!(harness.call(replay), 0, "postfix={postfix}");
+                }
+                assert_eq!(harness.call(&gain), 0, "postfix={postfix}");
+                assert_eq!(
+                    harness.read_f64(FRAME_RESULT_OFFSET as usize),
+                    (2.0 + voltage).powi(2),
+                    "postfix={postfix} at {voltage} V"
+                );
+                let Some((export, _)) = &metadata else {
+                    continue;
+                };
+                assert_eq!(harness.call(export), 0, "at {voltage} V");
+                let output = |position: usize| {
+                    harness.read_f64(
+                        FusedKernelHarness::VARIABLES as usize + (variables + position) * 8,
+                    )
+                };
+                assert_eq!(output(0), 1.0, "active at {voltage} V");
+                assert_eq!(output(1), 3.0 * voltage.abs() + 1.0, "power at {voltage} V");
             }
         }
     }

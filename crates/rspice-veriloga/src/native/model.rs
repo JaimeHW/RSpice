@@ -1643,6 +1643,60 @@ impl NativeModel {
         self.required_storage
     }
 
+    /// The image's noise entries, and what each reads.
+    pub(crate) fn noise_entries(&self) -> &NativeNoiseEntries {
+        &self.noise
+    }
+
+    /// Runs the noise replay into `vars`. Returns `false` when the plan had
+    /// none, which is when no gain reads a variable.
+    pub(crate) fn run_noise_replay(&self, ctx: &EvalContext, vars: *mut f64) -> bool {
+        let Some(offset) = self.noise.replay else {
+            return false;
+        };
+        // Safety: construction validated that `offset` is a recorded function
+        // start emitted with the AssignmentEntry ABI.
+        let entry: AssignmentEntry = unsafe { std::mem::transmute(self.entry_ptr(offset)) };
+        // Safety: callers provide pointers matching the native assignment ABI.
+        unsafe { entry(ctx as *const EvalContext, vars) };
+        true
+    }
+
+    /// One injection's gain, or `None` when the image has no such entry.
+    pub(crate) fn run_noise_gain(
+        &self,
+        source: usize,
+        injection: usize,
+        ctx: &EvalContext,
+        vars: *const f64,
+    ) -> Option<f64> {
+        self.noise
+            .gains
+            .get(source)?
+            .get(injection)
+            .copied()
+            .map(|offset| self.run_value_entry(offset, ctx, vars))
+    }
+
+    /// Runs the grouped-noise metadata into `vars`, which the caller sized to
+    /// `num_variables` plus the entry's outputs. Returns `false` when the image
+    /// has no compiled metadata.
+    pub(crate) fn run_noise_metadata(&self, ctx: &EvalContext, vars: &mut [f64]) -> bool {
+        let NativeNoiseMetadataEntry::Compiled { entry, outputs } = self.noise.metadata else {
+            return false;
+        };
+        assert!(
+            vars.len() >= self.num_variables + outputs,
+            "noise metadata publishes {outputs} values past {} variables into {}",
+            self.num_variables,
+            vars.len()
+        );
+        // The value ABI: the entry publishes through the variable array and
+        // returns a constant nothing reads.
+        self.run_value_entry(entry, ctx, vars.as_mut_ptr());
+        true
+    }
+
     fn run_value_entry(&self, offset: CodeOffset, ctx: &EvalContext, vars: *const f64) -> f64 {
         // Safety: from_executable_image validated this offset is inside the
         // executable image owned by self, and the backend records it with the

@@ -14,7 +14,9 @@ use super::expr::{
 };
 #[cfg(feature = "native")]
 use super::model_plan::NativeObservationPlan;
-use super::model_plan::{NativeAssignmentCoverage, NativeModelPlan};
+use super::model_plan::{
+    NativeAssignmentCoverage, NativeModelPlan, NativeNoisePlan, NativeNoiseReads, NoiseEntryReads,
+};
 use super::plan_program::PlanProgram;
 use super::{JitError, JitResult};
 use crate::canonical_ir::hir::conditional_chain;
@@ -509,6 +511,7 @@ fn build_model_plan_inner(
         );
         noise_exponents.push(exponent);
     }
+    let noise = lower_noise_measurement(model, noise_limits)?;
 
     let published_current_pairs = model
         .stamp_programs
@@ -579,7 +582,7 @@ fn build_model_plan_inner(
             #[cfg(all(test, feature = "native", target_arch = "x86_64"))]
             AssignmentRootPolicy::ObservationPass => NativeAssignmentCoverage::ObservableVariables,
         },
-        noise: Default::default(),
+        noise,
     };
     // The CFG caller installs every deferred entry before validating the
     // completed plan. Empty entry vectors cannot be executed as a valid plan.
@@ -2389,6 +2392,92 @@ fn lower_stamp_value_program(
         bytecode_program,
         limits,
     )
+}
+
+/// The noise replay and every injection gain, lowered from the bytecode the
+/// interpreter ran.
+///
+/// The replay is the live part of the module's noise pass, chosen and filtered
+/// exactly as [`crate::device`] replayed it: live with respect to what the gains
+/// read, with no task and no initialization. Each gain is its own value entry,
+/// read where every contribution current has been published.
+fn lower_noise_measurement(
+    model: &CompiledModel,
+    limits: NativeLoweringLimits<'_>,
+) -> JitResult<NativeNoisePlan> {
+    let limits = limits.with_row_integration_read_as_zero();
+    let live = crate::device::noise_gain_live_variables(model);
+    let replay = lower_noise_replay(model, model.noise_assignment_replay(), &live, limits)?;
+    let mut replay_reads = AssignmentDependencies::default();
+    collect_assignment_dependencies(&replay, &mut replay_reads);
+    let mut gains = Vec::with_capacity(model.noise_sources.len());
+    let mut gain_reads = Vec::with_capacity(model.noise_sources.len());
+    for source in &model.noise_sources {
+        let mut programs = Vec::with_capacity(source.injections.len());
+        let mut reads = Vec::with_capacity(source.injections.len());
+        for injection in &source.injections {
+            let program = PlanProgram::Postfix(NativeProgram::from_bytecode(
+                model.name.clone(),
+                EntryKind::StampValue,
+                &injection.gain_program,
+                limits,
+            )?);
+            reads.push(NoiseEntryReads::of_program(&program));
+            programs.push(program);
+        }
+        gains.push(programs);
+        gain_reads.push(reads);
+    }
+    Ok(NativeNoisePlan {
+        replay,
+        gains,
+        metadata: Default::default(),
+        reads: NativeNoiseReads {
+            replay: NoiseEntryReads {
+                current_pairs: replay_reads.current_pairs,
+                prior_currents: replay_reads.prior_currents,
+                branch_unknowns: replay_reads.branch_unknowns,
+            },
+            metadata: NoiseEntryReads::default(),
+            gains: gain_reads,
+        },
+    })
+}
+
+/// `steps`, as the noise replay runs them: only the steps `live` marks, and
+/// neither a task nor an initialization among them.
+fn lower_noise_replay(
+    model: &CompiledModel,
+    steps: &[AssignmentStep],
+    live: &[bool],
+    limits: NativeLoweringLimits<'_>,
+) -> JitResult<Vec<NativeAssignment>> {
+    let mut lowered = Vec::new();
+    if live.is_empty() {
+        return Ok(lowered);
+    }
+    for step in steps {
+        if !assignment_step_is_live(step, live, AssignmentEffects::SkipTasks) {
+            continue;
+        }
+        match step {
+            AssignmentStep::Task(_) | AssignmentStep::Initialization { .. } => {}
+            AssignmentStep::Assign(_) | AssignmentStep::AssignIndexed { .. } => {
+                lowered.push(lower_assignment_step_with_limits(model, step, limits)?);
+            }
+            AssignmentStep::Loop { condition, body } => {
+                let condition = NativeProgram::from_bytecode(
+                    model.name.clone(),
+                    EntryKind::Assignment,
+                    condition,
+                    limits,
+                )?;
+                let body = lower_noise_replay(model, body, live, limits)?;
+                lowered.push(NativeAssignment::Loop { condition, body });
+            }
+        }
+    }
+    Ok(lowered)
 }
 
 #[derive(Debug, Default)]

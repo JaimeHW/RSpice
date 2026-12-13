@@ -2038,6 +2038,12 @@ pub(crate) fn build_default_model_plan(
     Ok(plan)
 }
 
+/// Address space reserved for the grouped-noise metadata's lowering thread:
+/// the compiler's own reservation (`crate::compile_stack`), committed only as
+/// it is touched.
+#[cfg(not(target_arch = "wasm32"))]
+const NOISE_METADATA_STACK_BYTES: usize = 256 * 1024 * 1024;
+
 /// [`build_default_model_plan`], handing the refusal back instead of logging
 /// it, so a test can pin which module fell back and on what class.
 ///
@@ -2047,6 +2053,48 @@ pub(crate) fn build_default_model_plan(
 /// [`crate::device`] keys on the module, so no model pays it twice — against a
 /// constructor whose refusals stay a single `?` each.
 pub(crate) fn build_default_model_plan_reported(
+    model: &CompiledModel,
+    artifact: &CanonicalIrArtifact,
+) -> JitResult<(NativeModelPlan, Option<CfgPlanRefused>)> {
+    // The grouped-noise metadata is its own canonical function, independent
+    // of whichever route the evaluation takes, and on a large model lowering
+    // it costs about what the rest of the plan does: so it is lowered beside
+    // the plan where the platform has threads. Its thread recurses over the
+    // same trees the caller's does, so it reserves the compiler's stack, and
+    // it stops with the caller's run.
+    #[cfg(not(target_arch = "wasm32"))]
+    let (plan, metadata) = rspice_veriloga_runtime::loop_abort::with_current_hook(|hook| {
+        std::thread::scope(|scope| {
+            let metadata = std::thread::Builder::new()
+                .name("rspice-veriloga-noise-metadata".to_owned())
+                .stack_size(NOISE_METADATA_STACK_BYTES)
+                .spawn_scoped(scope, || {
+                    rspice_veriloga_runtime::loop_abort::with_hook(hook, || {
+                        super::noise_metadata::build(model, artifact)
+                    })
+                });
+            let plan = build_evaluation_plan(model, artifact);
+            let metadata = match metadata {
+                Ok(thread) => thread
+                    .join()
+                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
+                Err(_) => super::noise_metadata::build(model, artifact),
+            };
+            (plan, metadata)
+        })
+    });
+    #[cfg(target_arch = "wasm32")]
+    let (plan, metadata) = (
+        build_evaluation_plan(model, artifact),
+        super::noise_metadata::build(model, artifact),
+    );
+    let (mut plan, refused) = plan?;
+    (plan.noise.metadata, plan.noise.reads.metadata) = metadata;
+    Ok((plan, refused))
+}
+
+/// The plan's evaluation, on the CFG route or the postfix fallback.
+fn build_evaluation_plan(
     model: &CompiledModel,
     artifact: &CanonicalIrArtifact,
 ) -> JitResult<(NativeModelPlan, Option<CfgPlanRefused>)> {

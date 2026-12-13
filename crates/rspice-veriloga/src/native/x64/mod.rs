@@ -1564,6 +1564,55 @@ mod tests {
         assert_eq!(f(&ctx, vars.as_ptr()).to_bits(), 1.0_f64.to_bits());
     }
 
+    /// A noise gain reads a row-integrated `ddt` as the interpreter reads it
+    /// there, as nothing: its charge is the contributions', not the gain's.
+    /// Anywhere else the construct stays refused.
+    #[test]
+    fn a_noise_gain_reads_a_row_integrated_ddt_as_zero() {
+        let bytecode = BytecodeProgram {
+            instructions: vec![
+                Instruction::PushVariable(0),
+                Instruction::RowIntegratedDdt,
+                Instruction::PushVariable(0),
+                Instruction::PushConst(1.0),
+                Instruction::RowIntegratedDdtDerivative,
+                Instruction::Add,
+                Instruction::PushConst(3.0),
+                Instruction::Add,
+            ],
+        };
+        let limits = NativeLoweringLimits::new(0, 0, 0, 1, 0);
+        assert!(
+            NativeProgram::from_bytecode("row-ddt", EntryKind::StampValue, &bytecode, limits)
+                .is_err(),
+            "a row-integrated ddt lowers only where it reads as zero"
+        );
+        let program = NativeProgram::from_bytecode(
+            "row-ddt",
+            EntryKind::StampValue,
+            &bytecode,
+            limits.with_row_integration_read_as_zero(),
+        )
+        .expect("a noise gain's row-integrated ddt lowers");
+        let mut image = Vec::new();
+        let offset = super::append_value_entry(
+            &mut image,
+            &mut Vec::new(),
+            &mut Vec::new(),
+            &mut super::ValueEntryCache::default(),
+            PlanProgramRef::Postfix(&program),
+        )
+        .expect("append the gain entry");
+        let memory = ExecutableMemory::allocate(&image).expect("allocate the gain image");
+        let entry = memory.ptr_at(offset.as_usize()).expect("gain entry point");
+        let f: extern "C" fn(*const EvalContext, *const f64) -> f64 =
+            unsafe { std::mem::transmute(entry) };
+        let ctx = eval_context(&[], &[]);
+        let vars = [2.0];
+
+        assert_eq!(f(&ctx, vars.as_ptr()).to_bits(), 3.0_f64.to_bits());
+    }
+
     /// The x64 backend publishes a block-form plan entry, and it runs.
     ///
     /// The dispatch decides which program is compiled, not how: the block arm

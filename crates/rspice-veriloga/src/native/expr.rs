@@ -509,6 +509,12 @@ pub(crate) struct NativeLoweringLimits<'a> {
     canonical_limit_slots: &'a [(ExprId, usize)],
     canonical_table_lookup_slots: &'a [(ExprId, usize)],
     mir_prevalidated: bool,
+    /// Whether a routed row's integrated `ddt` lowers to the zero the
+    /// interpreter reads it as. Only a noise measurement's programs ask: the
+    /// row's charge is integrated by the device, never by the program, so a
+    /// gain reads none of it, and every other entry of a routed model is
+    /// compiled from canonical IR rather than from this bytecode.
+    row_integration_reads_zero: bool,
 }
 
 impl<'a> NativeLoweringLimits<'a> {
@@ -547,6 +553,7 @@ impl<'a> NativeLoweringLimits<'a> {
             canonical_limit_slots: &[],
             canonical_table_lookup_slots: &[],
             mir_prevalidated: false,
+            row_integration_reads_zero: false,
         }
     }
 
@@ -567,6 +574,14 @@ impl<'a> NativeLoweringLimits<'a> {
     pub(crate) fn with_prevalidated_mir(self) -> Self {
         Self {
             mir_prevalidated: true,
+            ..self
+        }
+    }
+
+    /// See [`Self::row_integration_reads_zero`].
+    pub(crate) fn with_row_integration_read_as_zero(self) -> Self {
+        Self {
+            row_integration_reads_zero: true,
             ..self
         }
     }
@@ -1928,6 +1943,30 @@ impl NativeProgram {
                     )?;
                     depth -= 1;
                     ops.push(NativeOp::DdtDerivativeState(*index));
+                }
+                // The interpreter's reading of a routed row's integrated
+                // `ddt`: the operands go and a zero takes their place, which
+                // is exactly what the two noise operators lower to.
+                Instruction::RowIntegratedDdt if limits.row_integration_reads_zero => {
+                    require_stack(
+                        model.clone(),
+                        entry_kind,
+                        instruction_name(instruction),
+                        depth,
+                        1,
+                    )?;
+                    ops.push(NativeOp::WhiteNoise);
+                }
+                Instruction::RowIntegratedDdtDerivative if limits.row_integration_reads_zero => {
+                    require_stack(
+                        model.clone(),
+                        entry_kind,
+                        instruction_name(instruction),
+                        depth,
+                        2,
+                    )?;
+                    depth -= 1;
+                    ops.push(NativeOp::FlickerNoise);
                 }
                 // A routed model's bytecode carries its row integration;
                 // the native backends compile that model from canonical IR.

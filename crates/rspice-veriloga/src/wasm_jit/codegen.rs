@@ -41,6 +41,7 @@ pub(crate) const WASM_JIT_MATH2_IMPORT: &str = "math2_v1";
 pub(crate) const WASM_JIT_VALUE_EXPORT: &str = "rspice_wasm_jit_value";
 pub(crate) const WASM_JIT_ASSIGNMENT_EXPORT: &str = "rspice_wasm_jit_assign";
 pub(crate) const WASM_JIT_POST_ASSIGNMENT_EXPORT: &str = "rspice_wasm_jit_post_assign";
+pub(crate) const WASM_JIT_NOISE_REPLAY_EXPORT: &str = "rspice_wasm_jit_noise_replay";
 /// Driver evaluating every stamp value in one call.
 pub(crate) const WASM_JIT_EVALUATION_KERNEL_EXPORT: &str = "rspice_wasm_jit_eval_kernel";
 /// Driver evaluating every stamp value and Jacobian entry in one call.

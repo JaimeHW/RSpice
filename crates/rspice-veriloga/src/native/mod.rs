@@ -134,6 +134,7 @@ pub use abi::{
     rspice_transition_state_native, rspice_zi_derivative_native, rspice_zi_step_native,
 };
 pub(crate) use abi::{NativeRuntimeError, NativeRuntimeErrorKind};
+pub(crate) use model::NativeNoiseMetadataEntry;
 pub(crate) use model::NativeRequiredStorage;
 pub(crate) use model::NativeStampKernelIo;
 pub use model::{NativeModel, PlanStats};

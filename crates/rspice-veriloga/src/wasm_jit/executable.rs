@@ -3,7 +3,9 @@
 use crate::codegen::CompiledModel;
 use crate::jit::model_plan::NativeAssignmentCoverage;
 
-use super::{WasmJitError, WasmJitModelArtifact, WasmJitResult, WasmJitValueRole};
+use super::{
+    WasmJitError, WasmJitModelArtifact, WasmJitNoiseMetadata, WasmJitResult, WasmJitValueRole,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum WasmJitExecutableEntry {
@@ -15,6 +17,7 @@ pub(crate) enum WasmJitExecutableEntry {
     ReactiveJacobian { stamp: usize, entry: usize },
     NoisePsd(usize),
     NoiseExponent(usize),
+    NoiseGain { source: usize, injection: usize },
 }
 
 /// O(1) semantic-entry lookup retained by every device instance.
@@ -48,6 +51,10 @@ pub(crate) struct WasmJitExecutable {
     reactive_jacobians: Vec<Vec<String>>,
     noise_psd: Vec<String>,
     noise_exponents: Vec<Option<String>>,
+    /// The noise replay, when a gain reads a variable.
+    noise_replay_export: Option<String>,
+    noise_gains: Vec<Vec<String>>,
+    noise_metadata: WasmJitNoiseMetadata,
 }
 
 impl WasmJitExecutable {
@@ -94,12 +101,21 @@ impl WasmJitExecutable {
                 .collect(),
             noise_psd: vec![String::new(); model.noise_sources.len()],
             noise_exponents: vec![None; model.noise_sources.len()],
+            noise_replay_export: artifact.noise_replay_export().map(str::to_owned),
+            noise_gains: model
+                .noise_sources
+                .iter()
+                .map(|source| vec![String::new(); source.injections.len()])
+                .collect(),
+            noise_metadata: artifact.noise_metadata().clone(),
         };
 
         for entry in artifact.entries() {
             let name = entry.export_name();
             match entry.role() {
-                WasmJitValueRole::Assignment { .. } | WasmJitValueRole::Prelude => {}
+                WasmJitValueRole::Assignment { .. }
+                | WasmJitValueRole::Prelude
+                | WasmJitValueRole::NoiseMetadata => {}
                 WasmJitValueRole::ParameterDefault { parameter_index } => set_optional(
                     &mut executable.parameter_defaults,
                     *parameter_index,
@@ -153,6 +169,16 @@ impl WasmJitExecutable {
                     name,
                     "noise-exponent",
                 )?,
+                WasmJitValueRole::NoiseGain {
+                    noise_index,
+                    injection_index,
+                } => set_nested_required(
+                    &mut executable.noise_gains,
+                    *noise_index,
+                    *injection_index,
+                    name,
+                    "noise-gain",
+                )?,
             }
         }
 
@@ -186,6 +212,9 @@ impl WasmJitExecutable {
             require_complete(entries, "reactive-Jacobian")?;
         }
         require_complete(&executable.noise_psd, "noise-PSD")?;
+        for entries in &executable.noise_gains {
+            require_complete(entries, "noise-gain")?;
+        }
         for (index, source) in model.noise_sources.iter().enumerate() {
             require_optional_shape(
                 &executable.noise_exponents,
@@ -224,6 +253,9 @@ impl WasmJitExecutable {
             WasmJitExecutableEntry::NoisePsd(index) => nonempty(self.noise_psd.get(index)?),
             WasmJitExecutableEntry::NoiseExponent(index) => {
                 self.noise_exponents.get(index)?.as_deref()
+            }
+            WasmJitExecutableEntry::NoiseGain { source, injection } => {
+                nonempty(self.noise_gains.get(source)?.get(injection)?)
             }
         }
     }
@@ -403,6 +435,39 @@ impl WasmJitExecutable {
             return Ok(());
         };
         self.dispatch(export, context).map(|_| ())
+    }
+
+    /// The module's grouped-noise metadata entry.
+    pub(crate) fn noise_metadata(&self) -> &WasmJitNoiseMetadata {
+        &self.noise_metadata
+    }
+
+    /// Run the noise replay into the context's variables. A module whose
+    /// gains read no variable has none and this is a no-op.
+    pub(crate) fn run_noise_replay(
+        &self,
+        context: &mut crate::vm::VmContext,
+    ) -> Result<(), String> {
+        let Some(export) = self.noise_replay_export.as_deref() else {
+            return Ok(());
+        };
+        self.dispatch(export, context).map(|_| ())
+    }
+
+    /// Run the grouped-noise metadata with `variables` as the variable array:
+    /// the caller sized it to hold the outputs past the module's variables.
+    pub(crate) fn run_noise_metadata(
+        &self,
+        context: &mut crate::vm::VmContext,
+        variables: &mut Vec<f64>,
+    ) -> Result<(), String> {
+        let WasmJitNoiseMetadata::Compiled { export, .. } = &self.noise_metadata else {
+            return Err("model module has no compiled noise metadata".to_owned());
+        };
+        std::mem::swap(&mut context.variables, variables);
+        let result = self.dispatch(export, context).map(|_| ());
+        std::mem::swap(&mut context.variables, variables);
+        result
     }
 
     /// Dispatch a fused driver, additionally publishing the per-instance

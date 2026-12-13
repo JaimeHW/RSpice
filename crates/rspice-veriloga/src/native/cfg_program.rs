@@ -142,6 +142,9 @@ pub(crate) struct CfgRuntimeBindings {
     /// probe was taken after; this says where the runtime keeps each of them,
     /// which is the half the CFG deliberately does not know.
     pub(crate) contributed_currents: Vec<CfgContributedCurrent>,
+    /// Each MIR branch's endpoints, indexed by `BranchId`: what a
+    /// [`CfgValueKind::BranchFlow`] reads the terminal-pair current of.
+    pub(crate) branch_endpoints: Vec<(Option<NodeId>, Option<NodeId>)>,
 }
 
 /// One current contribution, as the runtime stores it.
@@ -195,6 +198,11 @@ impl CfgRuntimeBindings {
             branch_unknowns,
             event_state_variables,
             contributed_currents,
+            branch_endpoints: mir
+                .branches
+                .iter()
+                .map(|branch| (branch.pos_node, branch.neg_node))
+                .collect(),
         }
     }
 }
@@ -1455,6 +1463,44 @@ impl Lowerer<'_> {
                     &[input, mask],
                 )
             }
+            // The flow of a branch the body does not compute, read where the
+            // grouped-noise metadata reads it: the operating point's
+            // terminal-pair current. The interpreter refuses a branch with an
+            // internal endpoint there, and so does this, before anything runs.
+            CfgValueKind::BranchFlow(branch) => {
+                let index = usize::from(*branch);
+                let (pos, neg) = self
+                    .bindings
+                    .branch_endpoints
+                    .get(index)
+                    .copied()
+                    .ok_or_else(|| {
+                        self.refuse(format!(
+                            "canonical grouped-noise branch flow {index} is outside the branch table"
+                        ))
+                    })?;
+                let endpoint = |node: Option<NodeId>| -> JitResult<usize> {
+                    match self.voltage_node(node)? {
+                        VoltageNode::Ground => Ok(CURRENT_PAIR_GROUND),
+                        VoltageNode::Terminal(terminal) => Ok(terminal),
+                        VoltageNode::Internal(_) => Err(self.refuse(format!(
+                            "canonical grouped-noise metadata reads unsupported internal-node branch flow {}",
+                            node.map_or(usize::MAX, usize::from)
+                        ))),
+                    }
+                };
+                let pair = terminal_pair_current_index(
+                    endpoint(pos)?,
+                    endpoint(neg)?,
+                    self.bindings.terminal_count,
+                )
+                .ok_or_else(|| {
+                    self.refuse(format!(
+                        "canonical grouped-noise branch flow {index} has no terminal-pair current"
+                    ))
+                })?;
+                push(NativeOp::LoadCurrent(pair), &[])
+            }
             other => Err(self.refuse(format!(
                 "CFG value kind {} has no native block-model lowering",
                 kind_name(other)
@@ -2273,6 +2319,7 @@ mod tests {
             branch_unknowns: Vec::new(),
             event_state_variables: Vec::new(),
             contributed_currents: Vec::new(),
+            branch_endpoints: Vec::new(),
         }
     }
 

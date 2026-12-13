@@ -958,14 +958,15 @@ pub struct VerilogADevice {
     /// Flat, model-order Jacobian output storage for the fused stamp driver.
     #[cfg(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32")))]
     fused_stamp_jacobians: Vec<f64>,
-    /// Shared canonical CFG slice that evaluates raw grouped-noise metadata
-    /// with exact source control flow and reaching definitions, or the reason
-    /// one could not be built.
+    /// Where each grouped-noise process's metadata is read from (and, in a
+    /// build without a JIT backend, the canonical function that evaluates
+    /// it), or the reason no plan could be built.
     canonical_noise_plan: CanonicalNoisePlan,
     /// Noise sources this instance has reported a negative power for.
     negative_noise_reports: NegativeNoiseReports,
     /// Required noise-gain variables, computed once on first noise observation.
     /// Clones share the mask; compiled assignment programs are never copied.
+    #[cfg(not(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32"))))]
     noise_gain_live_variables: std::sync::OnceLock<std::sync::Arc<[bool]>>,
     /// Variables the module's equations read, computed once on first use
     /// (`equation_live_variables`). Clones share the mask.
@@ -1695,7 +1696,9 @@ pub struct RhsIndex {
     pub program_idx: usize,
 }
 
-#[derive(Debug, Clone)]
+/// Where one grouped noise process's metadata sits among the metadata
+/// outputs, by position.
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct CanonicalNoiseProcessValues {
     process_id: usize,
     active: usize,
@@ -1704,20 +1707,83 @@ struct CanonicalNoiseProcessValues {
     table: Vec<usize>,
 }
 
+impl CanonicalNoiseProcessValues {
+    /// The layout of `model`'s metadata outputs: each process's activation,
+    /// power, exponent when it has one, then its table, in process order.
+    ///
+    /// A property of the compiled model alone. [`GroupedNoiseMetadata::build`]
+    /// places the canonical outputs in this order and refuses a canonical
+    /// process whose shape differs from the compiled one, so a compiled
+    /// metadata entry publishes exactly these positions.
+    fn layout(model: &CompiledModel) -> Vec<Self> {
+        let mut next = 0;
+        let mut place = || {
+            next += 1;
+            next - 1
+        };
+        model
+            .noise_sources
+            .iter()
+            .enumerate()
+            .map(|(process_id, source)| Self {
+                process_id,
+                active: place(),
+                psd: place(),
+                exponent: source.exponent_program.is_some().then(&mut place),
+                table: (0..source
+                    .table
+                    .as_ref()
+                    .map_or(0, |(points, _)| points.len().saturating_mul(2)))
+                    .map(|_| place())
+                    .collect(),
+            })
+            .collect()
+    }
+
+    /// How many outputs `layout` places.
+    #[cfg(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32")))]
+    fn output_count(layout: &[Self]) -> usize {
+        layout
+            .iter()
+            .map(|process| 2 + usize::from(process.exponent.is_some()) + process.table.len())
+            .sum()
+    }
+}
+
+/// A grouped-noise instance's plan: where each process's metadata is read
+/// from, and, in a build without a JIT backend, the canonical function the
+/// interpreter evaluates for it. A JIT build's metadata is an entry of the
+/// model's compiled image.
 #[derive(Debug, Clone)]
 struct CanonicalNoiseRuntimePlan {
+    processes: Vec<CanonicalNoiseProcessValues>,
+    #[cfg(not(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32"))))]
+    evaluator: CanonicalNoiseEvaluator,
+}
+
+#[cfg(not(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32"))))]
+#[derive(Debug, Clone)]
+struct CanonicalNoiseEvaluator {
     function: crate::canonical_ir::CfgFunction,
     outputs: Vec<crate::canonical_ir::ValueId>,
-    processes: Vec<CanonicalNoiseProcessValues>,
     branch_endpoints: Vec<(Option<usize>, Option<usize>)>,
     used_branch_flows: std::collections::HashSet<usize>,
+}
+
+/// The canonical function a module's grouped-noise metadata is computed by,
+/// pruned to its outputs: what the interpreter evaluates, and what the JIT
+/// backends compile.
+pub(crate) struct GroupedNoiseMetadata {
+    pub(crate) function: crate::canonical_ir::CfgFunction,
+    /// Output `i` is position `i` of [`CanonicalNoiseProcessValues::layout`].
+    pub(crate) outputs: Vec<crate::canonical_ir::ValueId>,
 }
 
 /// Why a grouped-noise runtime plan could not be built.
 ///
 /// The two arms are not degrees of severity, they are different facts, and
 /// they are reported at different times.
-enum NoisePlanFailure {
+pub(crate) enum NoisePlanFailure {
     /// The canonical artifact does not describe this compiled model: the
     /// identities disagree, the terminal layout differs, or the noise
     /// injections do not route the way the stamp programs do. Nothing about
@@ -1730,6 +1796,20 @@ enum NoisePlanFailure {
     /// that lowering, so the model is left constructible and the refusal
     /// moves to noise.
     Unlowerable(VmError),
+}
+
+impl NoisePlanFailure {
+    /// What a noise analysis reports for this failure, without the error
+    /// kind's own prefix: a compiled image carries it as text and reports it
+    /// as the model error it was.
+    #[cfg(any(feature = "native", feature = "wasm-jit"))]
+    pub(crate) fn detail(self) -> String {
+        match self {
+            Self::Artifact(VmError::InvalidModel(detail))
+            | Self::Unlowerable(VmError::InvalidModel(detail)) => detail,
+            Self::Artifact(error) | Self::Unlowerable(error) => error.to_string(),
+        }
+    }
 }
 
 /// What a device instance holds in place of a grouped-noise runtime plan.
@@ -1934,13 +2014,72 @@ struct EvaluatedCanonicalNoiseProcess {
 impl CanonicalNoiseRuntimePlan {
     /// Plan `model`'s grouped noise from `artifact`.
     ///
-    /// Planning checks that the artifact is laid out like the model before it
-    /// lowers anything, but leaves validating the artifact's own structure to
-    /// device construction, which does that beside it.
+    /// A JIT build only checks the artifact against the model here: its
+    /// metadata is lowered and compiled with the rest of the image, which a
+    /// stored image spares every later run.
+    #[cfg(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32")))]
     fn build(
         artifact: &CanonicalIrArtifact,
         model: &CompiledModel,
     ) -> Result<Self, NoisePlanFailure> {
+        GroupedNoiseMetadata::check_artifact(artifact, model)?;
+        Ok(Self {
+            processes: CanonicalNoiseProcessValues::layout(model),
+        })
+    }
+
+    /// Plan `model`'s grouped noise from `artifact`, for the interpreter.
+    #[cfg(not(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32"))))]
+    fn build(
+        artifact: &CanonicalIrArtifact,
+        model: &CompiledModel,
+    ) -> Result<Self, NoisePlanFailure> {
+        let metadata = GroupedNoiseMetadata::build(artifact, model)?;
+        let used_branch_flows = metadata
+            .function
+            .values
+            .iter()
+            .filter_map(|value| match value.kind {
+                crate::canonical_ir::CfgValueKind::BranchFlow(branch) => Some(usize::from(branch)),
+                _ => None,
+            })
+            .collect();
+        let branch_endpoints = artifact
+            .mir
+            .branches
+            .iter()
+            .map(|branch| {
+                (
+                    branch.pos_node.map(usize::from),
+                    branch.neg_node.map(usize::from),
+                )
+            })
+            .collect();
+        Ok(Self {
+            processes: CanonicalNoiseProcessValues::layout(model),
+            evaluator: CanonicalNoiseEvaluator {
+                function: metadata.function,
+                outputs: metadata.outputs,
+                branch_endpoints,
+                used_branch_flows,
+            },
+        })
+    }
+}
+
+impl GroupedNoiseMetadata {
+    /// Whether `model` has grouped noise metadata at all.
+    #[cfg(any(feature = "native", feature = "wasm-jit"))]
+    pub(crate) fn required_for(model: &CompiledModel) -> bool {
+        CanonicalNoisePlan::required_for(model)
+    }
+
+    /// Refuse an artifact that does not describe `model`'s terminals and noise
+    /// routing. Cheap, and all a JIT build's construction asks.
+    fn check_artifact(
+        artifact: &CanonicalIrArtifact,
+        model: &CompiledModel,
+    ) -> Result<(), NoisePlanFailure> {
         crate::canonical_compat::validate_canonical_artifact_layout_for_model(model, artifact)
             .map_err(|detail| {
                 NoisePlanFailure::Artifact(VmError::InvalidModel(format!(
@@ -1961,6 +2100,19 @@ impl CanonicalNoiseRuntimePlan {
                 "canonical grouped-noise HIR terminal layout does not match compiled model".into(),
             )));
         }
+        Ok(())
+    }
+
+    /// Lower `model`'s grouped-noise metadata from `artifact`.
+    ///
+    /// Checks that the artifact is laid out like the model before it lowers
+    /// anything, but leaves validating the artifact's own structure to device
+    /// construction, which does that beside it.
+    pub(crate) fn build(
+        artifact: &CanonicalIrArtifact,
+        model: &CompiledModel,
+    ) -> Result<Self, NoisePlanFailure> {
+        Self::check_artifact(artifact, model)?;
         let cfg =
             crate::canonical_ir::CfgModel::noise_metadata_from_hir(&artifact.hir, &artifact.mir)
                 .map_err(|diagnostics| {
@@ -2070,32 +2222,12 @@ impl CanonicalNoiseRuntimePlan {
                 )));
             }
         }
-        let used_branch_flows = function
-            .values
-            .iter()
-            .filter_map(|value| match value.kind {
-                crate::canonical_ir::CfgValueKind::BranchFlow(branch) => Some(usize::from(branch)),
-                _ => None,
-            })
-            .collect();
-        let branch_endpoints = artifact
-            .mir
-            .branches
-            .iter()
-            .map(|branch| {
-                (
-                    branch.pos_node.map(usize::from),
-                    branch.neg_node.map(usize::from),
-                )
-            })
-            .collect();
-        Ok(Self {
-            function,
-            outputs,
-            processes,
-            branch_endpoints,
-            used_branch_flows,
-        })
+        if processes != CanonicalNoiseProcessValues::layout(model) {
+            return Err(NoisePlanFailure::Artifact(VmError::InvalidModel(
+                "canonical grouped-noise metadata is not laid out as the compiled processes".into(),
+            )));
+        }
+        Ok(Self { function, outputs })
     }
 
     fn validate_compiled_injections(
@@ -2276,16 +2408,22 @@ impl CanonicalNoiseRuntimePlan {
         }
         Ok(())
     }
+}
 
+#[cfg(not(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32"))))]
+impl CanonicalNoiseRuntimePlan {
+    /// The metadata at the operating point `context` holds, on the
+    /// interpreter: the build has no backend to compile it with.
     fn evaluate(
         &self,
         context: &VmContext,
     ) -> Result<Vec<EvaluatedCanonicalNoiseProcess>, VmError> {
+        let evaluator = &self.evaluator;
         let mut node_potentials = context.voltages.clone();
         node_potentials.extend_from_slice(&context.internal_voltages);
-        let mut branch_flows = vec![0.0; self.branch_endpoints.len()];
-        for &branch in &self.used_branch_flows {
-            let Some(&(pos, neg)) = self.branch_endpoints.get(branch) else {
+        let mut branch_flows = vec![0.0; evaluator.branch_endpoints.len()];
+        for &branch in &evaluator.used_branch_flows {
+            let Some(&(pos, neg)) = evaluator.branch_endpoints.get(branch) else {
                 return Err(VmError::InvalidModel(format!(
                     "canonical grouped-noise branch flow {branch} is outside the branch table"
                 )));
@@ -2337,13 +2475,13 @@ impl CanonicalNoiseRuntimePlan {
             staged: Vec::new(),
         };
         let snapshot =
-            crate::canonical_ir::evaluate_cfg(&self.function, &inputs).map_err(|error| {
+            crate::canonical_ir::evaluate_cfg(&evaluator.function, &inputs).map_err(|error| {
                 VmError::InvalidNumericResult(format!(
                     "canonical grouped-noise metadata evaluation failed: {error}"
                 ))
             })?;
-        let read = |position: usize| -> Result<f64, VmError> {
-            let value = self
+        self.processes_from(|position| {
+            evaluator
                 .outputs
                 .get(position)
                 .and_then(|value| snapshot.value(*value))
@@ -2351,9 +2489,17 @@ impl CanonicalNoiseRuntimePlan {
                     VmError::InvalidNumericResult(format!(
                         "canonical grouped-noise output {position} was not defined"
                     ))
-                })?;
-            Ok(value)
-        };
+                })
+        })
+    }
+}
+
+impl CanonicalNoiseRuntimePlan {
+    /// Each process's metadata, from the outputs `read` returns by position.
+    fn processes_from(
+        &self,
+        read: impl Fn(usize) -> Result<f64, VmError>,
+    ) -> Result<Vec<EvaluatedCanonicalNoiseProcess>, VmError> {
         self.processes
             .iter()
             .map(|process| {
@@ -2373,11 +2519,53 @@ impl CanonicalNoiseRuntimePlan {
                     process_id: process.process_id,
                     active: active != 0.0,
                     psd: read(process.psd)?,
-                    exponent: process.exponent.map(read).transpose()?,
+                    exponent: process.exponent.map(&read).transpose()?,
                 })
             })
             .collect()
     }
+}
+
+/// The variables an injection gain reads, closed over the noise replay that
+/// computes them: what the replay before the gains must run, and nothing else.
+///
+/// Empty, not all-false, when no gain reads a variable: most compact models
+/// have direct injections and need no replay at all, and do not allocate a
+/// model-sized mask for it.
+pub(crate) fn noise_gain_live_variables(model: &CompiledModel) -> std::sync::Arc<[bool]> {
+    use crate::codegen::assignment_liveness::{
+        AssignmentEffects, mark_program_variable_reads, propagate_live_assignment_slots,
+    };
+    let gains = || {
+        model
+            .noise_sources
+            .iter()
+            .flat_map(|source| &source.injections)
+            .map(|injection| &injection.gain_program)
+    };
+    if !gains().any(|program| {
+        program.instructions.iter().any(|instruction| {
+            matches!(
+                instruction,
+                Instruction::PushVariable(_)
+                    | Instruction::PushVariableDyn { .. }
+                    | Instruction::PushDiscreteVariableDyn { .. }
+                    | Instruction::PushPackedVariableDyn { .. }
+            )
+        })
+    }) {
+        return std::sync::Arc::from([]);
+    }
+    let mut live = vec![false; model.num_variables];
+    for program in gains() {
+        mark_program_variable_reads(program, &mut live);
+    }
+    propagate_live_assignment_slots(
+        model.noise_assignment_replay(),
+        &mut live,
+        AssignmentEffects::SkipTasks,
+    );
+    live.into()
 }
 
 impl VerilogADevice {
@@ -2899,6 +3087,10 @@ impl VerilogADevice {
             canonical_noise_plan,
             negative_noise_reports: NegativeNoiseReports::default(),
             one_step_dae_split_safe,
+            #[cfg(not(any(
+                feature = "native",
+                all(feature = "wasm-jit", target_arch = "wasm32")
+            )))]
             noise_gain_live_variables: std::sync::OnceLock::new(),
             equation_live_variables: std::sync::OnceLock::new(),
             #[cfg(feature = "native")]
@@ -9586,46 +9778,6 @@ impl VerilogADevice {
             )
     }
 
-    fn noise_gain_live_variables(&self) -> &[bool] {
-        use crate::codegen::assignment_liveness::{
-            AssignmentEffects, mark_program_variable_reads, propagate_live_assignment_slots,
-        };
-        self.noise_gain_live_variables.get_or_init(|| {
-            let gains = || {
-                self.model
-                    .noise_sources
-                    .iter()
-                    .flat_map(|source| &source.injections)
-                    .map(|injection| &injection.gain_program)
-            };
-            // Most compact models have direct injections and need no replay
-            // at all. They do not allocate a model-sized variable mask.
-            if !gains().any(|program| {
-                program.instructions.iter().any(|instruction| {
-                    matches!(
-                        instruction,
-                        Instruction::PushVariable(_)
-                            | Instruction::PushVariableDyn { .. }
-                            | Instruction::PushDiscreteVariableDyn { .. }
-                            | Instruction::PushPackedVariableDyn { .. }
-                    )
-                })
-            }) {
-                return std::sync::Arc::from([]);
-            }
-            let mut live = vec![false; self.model.num_variables];
-            for program in gains() {
-                mark_program_variable_reads(program, &mut live);
-            }
-            propagate_live_assignment_slots(
-                self.model.noise_assignment_replay(),
-                &mut live,
-                AssignmentEffects::SkipTasks,
-            );
-            live.into()
-        })
-    }
-
     fn try_grouped_noise_processes_from_canonical_cfg(
         &mut self,
         circuit_voltages: &[f64],
@@ -9643,7 +9795,7 @@ impl VerilogADevice {
         // reporting a planning failure ahead of it would name the wrong
         // cause.
         let plan = match &self.canonical_noise_plan {
-            CanonicalNoisePlan::Ready(plan) => plan,
+            CanonicalNoisePlan::Ready(plan) => std::sync::Arc::clone(plan),
             CanonicalNoisePlan::Unavailable(error) => return Err((**error).clone()),
             CanonicalNoisePlan::NotRequired => {
                 return Err(VmError::InvalidModel(
@@ -9651,7 +9803,7 @@ impl VerilogADevice {
                 ));
             }
         };
-        let metadata = plan.evaluate(&self.context)?;
+        let metadata = self.grouped_noise_metadata(&plan)?;
         if metadata.len() != self.model.noise_sources.len() {
             return Err(VmError::InvalidModel(
                 "grouped-noise canonical runtime result shape changed after construction".into(),
@@ -9828,9 +9980,9 @@ impl VerilogADevice {
     /// This instance's noise processes at `circuit_voltages`, measured once
     /// for every frequency; see [`crate::small_signal::SmallSignalNoise`].
     ///
-    /// Each process's power, exponent and table come from the operating point
-    /// (the selected backend for scalar sources, the canonical plan for
-    /// grouped ones). Each injection gain is its gain program, run with every
+    /// Each process's power, exponent and table come from the operating point,
+    /// through the model's compiled entries (the bytecode in a build without
+    /// a JIT backend). Each injection gain is its gain entry, run with every
     /// operator action cut exactly as [`Self::try_small_signal_model`] cuts
     /// the Jacobian, so a gain shaped by `ddt`, `idt`, `laplace_*`, `zi_*` or
     /// `absdelay` carries that shaping as a closed form.
@@ -9874,6 +10026,114 @@ impl VerilogADevice {
         }
     }
 
+    /// Each grouped process's metadata at the operating point the context
+    /// holds, from the model image's compiled metadata entry.
+    #[cfg(feature = "native")]
+    fn grouped_noise_metadata(
+        &mut self,
+        plan: &CanonicalNoiseRuntimePlan,
+    ) -> Result<Vec<EvaluatedCanonicalNoiseProcess>, VmError> {
+        use crate::native::NativeNoiseMetadataEntry;
+        let native = std::sync::Arc::clone(&self.native_model);
+        let outputs = match &native.noise_entries().metadata {
+            NativeNoiseMetadataEntry::Compiled { outputs, .. } => *outputs,
+            NativeNoiseMetadataEntry::Refused(detail) => {
+                return Err(VmError::InvalidModel(detail.clone()));
+            }
+            NativeNoiseMetadataEntry::Absent => return Err(Self::missing_noise_metadata()),
+        };
+        let reads = &native.noise_entries().reads.metadata;
+        Self::validate_native_storage(&self.context, &native)?;
+        Self::validate_native_current_pairs(
+            &self.context,
+            native.num_terminals,
+            &reads.current_pairs,
+        )?;
+        Self::validate_native_prior_currents(&self.context, &reads.prior_currents)?;
+        Self::validate_native_branch_unknowns(&self.context, &reads.branch_unknowns)?;
+        let mut variables = self.noise_metadata_variables(outputs);
+        let ctx = crate::native::EvalContext::from_vm_context(&mut self.context);
+        ctx.clear_runtime_error();
+        native.run_noise_metadata(&ctx, &mut variables);
+        if let Some(error) = ctx.take_native_runtime_error() {
+            return Err(Self::native_runtime_error_to_vm(error));
+        }
+        self.read_noise_metadata(plan, &variables)
+    }
+
+    /// [`Self::grouped_noise_metadata`] on the browser JIT.
+    #[cfg(all(not(feature = "native"), feature = "wasm-jit", target_arch = "wasm32"))]
+    fn grouped_noise_metadata(
+        &mut self,
+        plan: &CanonicalNoiseRuntimePlan,
+    ) -> Result<Vec<EvaluatedCanonicalNoiseProcess>, VmError> {
+        use crate::wasm_jit::WasmJitNoiseMetadata;
+        let wasm = std::sync::Arc::clone(&self.wasm_jit_model);
+        let outputs = match wasm.noise_metadata() {
+            WasmJitNoiseMetadata::Compiled { outputs, .. } => *outputs,
+            WasmJitNoiseMetadata::Refused(detail) => {
+                return Err(VmError::InvalidModel(detail.clone()));
+            }
+            WasmJitNoiseMetadata::Absent => return Err(Self::missing_noise_metadata()),
+        };
+        let mut variables = self.noise_metadata_variables(outputs);
+        wasm.run_noise_metadata(&mut self.context, &mut variables)
+            .map_err(VmError::WasmJit)?;
+        self.read_noise_metadata(plan, &variables)
+    }
+
+    /// [`Self::grouped_noise_metadata`] in a build without a JIT backend.
+    #[cfg(not(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32"))))]
+    fn grouped_noise_metadata(
+        &mut self,
+        plan: &CanonicalNoiseRuntimePlan,
+    ) -> Result<Vec<EvaluatedCanonicalNoiseProcess>, VmError> {
+        plan.evaluate(&self.context)
+    }
+
+    #[cfg(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32")))]
+    fn missing_noise_metadata() -> VmError {
+        VmError::InvalidModel("the compiled model has no grouped-noise metadata".into())
+    }
+
+    /// The variable array a compiled metadata entry runs on: the operating
+    /// point's variables with each event-controlled one at its accepted value,
+    /// which is what the canonical function reads for it, and room past them
+    /// for the `outputs` the entry publishes.
+    #[cfg(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32")))]
+    fn noise_metadata_variables(&self, outputs: usize) -> Vec<f64> {
+        let mut variables = Vec::with_capacity(self.model.num_variables + outputs);
+        variables.extend_from_slice(&self.context.variables);
+        variables.resize(self.model.num_variables, 0.0);
+        for (&slot, &accepted) in self
+            .model
+            .event_state_variables
+            .iter()
+            .zip(self.context.accepted_event_variables())
+        {
+            variables[slot] = accepted;
+        }
+        variables.resize(self.model.num_variables + outputs, 0.0);
+        variables
+    }
+
+    /// The processes a compiled metadata entry published into `variables`.
+    #[cfg(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32")))]
+    fn read_noise_metadata(
+        &self,
+        plan: &CanonicalNoiseRuntimePlan,
+        variables: &[f64],
+    ) -> Result<Vec<EvaluatedCanonicalNoiseProcess>, VmError> {
+        let base = self.model.num_variables;
+        if variables.len() - base < CanonicalNoiseProcessValues::output_count(&plan.processes) {
+            return Err(VmError::InvalidModel(
+                "the compiled grouped-noise metadata publishes fewer outputs than the model's processes"
+                    .into(),
+            ));
+        }
+        plan.processes_from(|position| Ok(variables[base + position]))
+    }
+
     /// Run each gain program of `gains` — `(process, injection, scale)` —
     /// with its operators cut, from `variable_seed`, and hand `measure` the
     /// zero-seed run, a runner for further seeds and the transfer of each
@@ -9890,12 +10150,6 @@ impl VerilogADevice {
     ) -> Result<T, VmError> {
         use crate::small_signal::{Run, Seed, SmallSignalTape, Transfer};
 
-        self.noise_gain_live_variables();
-        let live = self
-            .noise_gain_live_variables
-            .get()
-            .cloned()
-            .expect("the gain replay mask was just built");
         let operating_point = self.context.variables.clone();
         let mut cut_capacity = 0;
         let mut run = |device: &mut Self, seed| -> Result<Run, VmError> {
@@ -9904,7 +10158,7 @@ impl VerilogADevice {
             device.context.begin_stateful_evaluation_with_tasks(false);
             device.context.small_signal_tape =
                 Some(Box::new(SmallSignalTape::new(seed, cut_capacity)));
-            let entries = Self::run_noise_gains(device, &live, gains);
+            let entries = Self::run_noise_gains(device, gains);
             let tape = *device
                 .context
                 .small_signal_tape
@@ -9930,20 +10184,98 @@ impl VerilogADevice {
         measured
     }
 
-    /// One run of the noise replay a gain reads, then every gain program,
-    /// scaled.
-    ///
-    /// Gain programs have no compiled entry, so this is the bytecode, once
-    /// per operating point. Most compact models' gains read no variable at
-    /// all, and then nothing is replayed.
+    /// One run of the noise replay a gain reads, then every gain of `gains`,
+    /// scaled, through the model image's compiled entries. Most compact
+    /// models' gains read no variable at all, and then nothing is replayed.
+    #[cfg(feature = "native")]
     fn run_noise_gains(
         device: &mut Self,
-        live: &[bool],
         gains: &[(usize, usize, f64)],
     ) -> Result<Vec<f64>, VmError> {
+        let native = std::sync::Arc::clone(&device.native_model);
+        let noise = native.noise_entries();
+        let context = &mut device.context;
+        Self::validate_native_storage(context, &native)?;
+        let validate_reads =
+            |context: &VmContext, reads: &crate::jit::model_plan::NoiseEntryReads| {
+                Self::validate_native_current_pairs(
+                    context,
+                    native.num_terminals,
+                    &reads.current_pairs,
+                )?;
+                Self::validate_native_prior_currents(context, &reads.prior_currents)?;
+                Self::validate_native_branch_unknowns(context, &reads.branch_unknowns)
+            };
+        validate_reads(context, &noise.reads.replay)?;
+        let ctx = crate::native::EvalContext::from_vm_context(context);
+        ctx.clear_runtime_error();
+        native.run_noise_replay(&ctx, context.variables.as_mut_ptr());
+        if let Some(error) = ctx.take_native_runtime_error() {
+            return Err(Self::native_runtime_error_to_vm(error));
+        }
+        gains
+            .iter()
+            .map(|&(source, injection, scale)| {
+                let reads = noise
+                    .reads
+                    .gains
+                    .get(source)
+                    .and_then(|row| row.get(injection))
+                    .ok_or(VmError::InvalidInstruction(
+                        "noise gain names no compiled injection",
+                    ))?;
+                validate_reads(context, reads)?;
+                let gain = native
+                    .run_noise_gain(source, injection, &ctx, context.variables.as_ptr())
+                    .ok_or(VmError::InvalidInstruction(
+                        "noise gain names no compiled injection",
+                    ))?;
+                if let Some(error) = ctx.take_native_runtime_error() {
+                    return Err(Self::native_runtime_error_to_vm(error));
+                }
+                Ok(gain * scale)
+            })
+            .collect()
+    }
+
+    /// [`Self::run_noise_gains`] on the browser JIT.
+    #[cfg(all(not(feature = "native"), feature = "wasm-jit", target_arch = "wasm32"))]
+    fn run_noise_gains(
+        device: &mut Self,
+        gains: &[(usize, usize, f64)],
+    ) -> Result<Vec<f64>, VmError> {
+        let wasm = std::sync::Arc::clone(&device.wasm_jit_model);
+        wasm.run_noise_replay(&mut device.context)
+            .map_err(VmError::WasmJit)?;
+        gains
+            .iter()
+            .map(|&(source, injection, scale)| {
+                let gain = wasm
+                    .run_entry(
+                        WasmJitExecutableEntry::NoiseGain { source, injection },
+                        &mut device.context,
+                    )
+                    .map_err(VmError::WasmJit)?;
+                Ok(gain * scale)
+            })
+            .collect()
+    }
+
+    /// [`Self::run_noise_gains`] in a build without a JIT backend: the
+    /// bytecode, once per operating point.
+    #[cfg(not(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32"))))]
+    fn run_noise_gains(
+        device: &mut Self,
+        gains: &[(usize, usize, f64)],
+    ) -> Result<Vec<f64>, VmError> {
+        let live = std::sync::Arc::clone(
+            device
+                .noise_gain_live_variables
+                .get_or_init(|| noise_gain_live_variables(&device.model)),
+        );
         let model = &device.model;
         let mut vm = Vm::new(&mut device.context);
-        Self::replay_live_assignments(&mut vm, model.noise_assignment_replay(), live)?;
+        Self::replay_live_assignments(&mut vm, model.noise_assignment_replay(), &live)?;
         gains
             .iter()
             .map(|&(source, injection, scale)| {
@@ -9962,6 +10294,7 @@ impl VerilogADevice {
 
     /// Replay the numerical assignments `live` marks, as a small-signal
     /// evaluation replays them: no task runs and nothing is recorded.
+    #[cfg(not(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32"))))]
     fn replay_live_assignments(
         vm: &mut Vm<'_>,
         steps: &[crate::codegen::AssignmentStep],
@@ -12243,6 +12576,10 @@ endmodule
             canonical_noise_plan,
             negative_noise_reports: NegativeNoiseReports::default(),
             one_step_dae_split_safe: false,
+            #[cfg(not(any(
+                feature = "native",
+                all(feature = "wasm-jit", target_arch = "wasm32")
+            )))]
             noise_gain_live_variables: std::sync::OnceLock::new(),
             equation_live_variables: std::sync::OnceLock::new(),
             prev_discontinuity: false,

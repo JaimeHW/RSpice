@@ -104,6 +104,16 @@ pub(crate) struct NoiseEntryReads {
     pub(crate) branch_unknowns: Vec<usize>,
 }
 
+impl NoiseEntryReads {
+    pub(crate) fn of_program(program: &PlanProgram) -> Self {
+        Self {
+            current_pairs: program.current_pair_dependencies().to_vec(),
+            prior_currents: program.prior_current_dependencies().to_vec(),
+            branch_unknowns: program.branch_unknown_dependencies().to_vec(),
+        }
+    }
+}
+
 /// What each noise entry of a plan reads, so the runtime can refuse a read of
 /// a current the operating point did not publish before the entry runs.
 #[derive(Debug, Default, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -196,7 +206,7 @@ impl NativeModelPlan {
                 )));
             }
         }
-        if !self.noise.gains.is_empty() {
+        if !self.noise.gains.is_empty() || !model.noise_sources.is_empty() {
             if self.noise.gains.len() != noise_count {
                 return Err(shape_error(format!(
                     "native plan has gains for {} noise sources of {noise_count}",
