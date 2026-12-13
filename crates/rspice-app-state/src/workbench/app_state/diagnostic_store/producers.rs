@@ -243,7 +243,13 @@ impl Model {
         // reported them in. An advisory is keyed by what it says it is about,
         // so one that names no destination is not told apart from the others
         // by its place in the pass, which another pass need not keep.
-        let blocker_keys = report.blockers.iter().map(|issue| {
+        // The design-rule blocker stands for findings the design-rule
+        // producer lists under their own identities; as a row of its own it
+        // would state each of them a second time.
+        let listed = |issue: &&PreflightIssue| {
+            !matches!(issue.remediation, PreflightRemediation::DesignRuleErrors)
+        };
+        let blocker_keys = report.blockers.iter().filter(listed).map(|issue| {
             let (producer, family) = remediation_producer(&issue.remediation);
             FindingKey::new(
                 producer,
@@ -271,7 +277,7 @@ impl Model {
             mint_canonical(&keys, revision, &format!("dispatch:{revision}")).into_iter();
         let mut keys = keys.into_iter();
         let mut records = Vec::with_capacity(keys.len());
-        for issue in &report.blockers {
+        for issue in report.blockers.iter().filter(listed) {
             if let (Some(key), Some(canonical)) = (keys.next(), canonicals.next()) {
                 records.push(blocker_record(project, key, canonical, issue));
             }
@@ -343,7 +349,9 @@ fn member_scope(member_index: u32) -> String {
 /// the order they were reported in.
 fn remediation_key(remediation: &PreflightRemediation) -> String {
     match remediation {
-        PreflightRemediation::DesignChecks => "design-checks".to_owned(),
+        PreflightRemediation::DesignChecks | PreflightRemediation::DesignRuleErrors => {
+            "design-checks".to_owned()
+        }
         PreflightRemediation::SimulationPlan { analysis: None } => "simulation-plan".to_owned(),
         PreflightRemediation::SimulationPlan {
             analysis: Some(analysis),
@@ -460,6 +468,7 @@ const fn remediation_producer(remediation: &PreflightRemediation) -> (&'static s
             (ENGINE_PRODUCER, "ENGINE")
         }
         PreflightRemediation::DesignChecks
+        | PreflightRemediation::DesignRuleErrors
         | PreflightRemediation::TestStimuli
         | PreflightRemediation::DropTestStimulus { .. }
         | PreflightRemediation::SimulationPlan { .. }
@@ -475,7 +484,9 @@ const fn remediation_producer(remediation: &PreflightRemediation) -> (&'static s
 /// the thing that has to change.
 fn remediation_subject(remediation: &PreflightRemediation) -> String {
     match remediation {
-        PreflightRemediation::DesignChecks => "Design checks".to_owned(),
+        PreflightRemediation::DesignChecks | PreflightRemediation::DesignRuleErrors => {
+            "Design checks".to_owned()
+        }
         PreflightRemediation::SimulationPlan { .. }
         | PreflightRemediation::AnalysisField { .. } => "Analyses".to_owned(),
         PreflightRemediation::ConnectRules => "Connect rules".to_owned(),

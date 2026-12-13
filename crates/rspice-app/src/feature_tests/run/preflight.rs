@@ -196,21 +196,30 @@ fn run_command_remains_actionable_and_surfaces_preflight_blockers() {
         !app.state.workbench.problems_view.is_filtered(),
         "a filter from earlier reading must not hide the blockers"
     );
-    let blockers: Vec<String> = report
-        .blockers
-        .iter()
-        .map(|issue| issue.observed.clone())
-        .collect();
     let listed =
         rspice_app_state::workbench::app_state::diagnostic_store::listing::listing(&app.state);
-    let listed_messages: Vec<String> = (0..listed.len())
+    let rows: Vec<(String, String)> = (0..listed.len())
         .filter_map(|index| listed.row(index))
-        .map(|row| row.message.to_owned())
+        .map(|row| (row.code.to_owned(), row.message.to_owned()))
         .collect();
-    for blocker in &blockers {
+    for blocker in &report.blockers {
+        // The design-check blocker stands for the design-rule findings,
+        // which are listed under their own rules: one row per cause.
+        if blocker.remediation == rspice_app_state::state::PreflightRemediation::DesignRuleErrors {
+            assert!(
+                rows.iter().any(|(code, _)| code.starts_with("DRC-")),
+                "the design-rule findings the blocker stands for are listed: {rows:?}"
+            );
+            assert!(
+                !rows.iter().any(|(_, message)| *message == blocker.observed),
+                "and the blocker does not state them a second time: {rows:?}"
+            );
+            continue;
+        }
         assert!(
-            listed_messages.contains(blocker),
-            "every blocker stands on the page: {blocker} is missing from {listed_messages:?}"
+            rows.iter().any(|(_, message)| *message == blocker.observed),
+            "every blocker stands on the page: {} is missing from {rows:?}",
+            blocker.observed
         );
     }
 }
@@ -1914,7 +1923,7 @@ fn preflight_lists_each_design_rule_finding_once_under_the_configured_root() {
     );
     assert_eq!(
         validation[0].remediation,
-        PreflightRemediation::DesignChecks
+        PreflightRemediation::DesignRuleErrors
     );
     assert!(
         validation[0]
@@ -2010,7 +2019,7 @@ fn the_design_rule_blocker_opens_the_findings_without_re_running_them() {
     let published = app.state.model.design_rule_finding_identities(&root);
     let entries_before = app.state.model.log_buffer.entries().count();
 
-    apply_remediation(&mut app, PreflightRemediation::DesignChecks);
+    apply_remediation(&mut app, PreflightRemediation::DesignRuleErrors);
 
     assert_eq!(app.state.model.workspace.content.active_view, root);
     assert_eq!(app.state.workbench.workspace, Workspace::Design);

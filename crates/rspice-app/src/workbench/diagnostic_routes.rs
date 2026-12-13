@@ -383,7 +383,7 @@ pub(crate) fn apply_remediation(app: &mut RSpiceApp, remediation: PreflightRemed
         // findings, and the worst of them is the current one. Nothing is
         // re-run, so the evidence the reader was following stays in front of
         // them.
-        PreflightRemediation::DesignChecks => {
+        PreflightRemediation::DesignChecks | PreflightRemediation::DesignRuleErrors => {
             let root = app
                 .state
                 .model

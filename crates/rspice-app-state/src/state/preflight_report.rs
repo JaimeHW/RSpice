@@ -15,6 +15,11 @@
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PreflightRemediation {
     DesignChecks,
+    /// The design-rule errors Check design found in the configured design,
+    /// reached as [`Self::DesignChecks`] is. The findings are listed under
+    /// their own rules, so Problems does not list this a second time; the
+    /// run names them by it.
+    DesignRuleErrors,
     /// The Analyses page, open on the analysis the finding is about.
     SimulationPlan {
         /// The plan instance the finding names, taken from the instance the

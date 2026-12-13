@@ -859,7 +859,7 @@ fn design_rule_blocker(
             root.display_path()
         ),
         required: "Correct every error Check design reports".to_owned(),
-        remediation: PreflightRemediation::DesignChecks,
+        remediation: PreflightRemediation::DesignRuleErrors,
     })
 }
 
