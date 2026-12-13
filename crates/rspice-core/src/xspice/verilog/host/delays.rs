@@ -394,7 +394,8 @@ impl DigitalHost {
     fn report_violations(&mut self, violations: Vec<super::checks::Violation>) {
         for violation in violations {
             let clock = DigitalEnvironment::read_clock(&self.store);
-            self.effects.warn_unsited(clock, &violation.message);
+            self.effects
+                .warn_at(clock, &violation.message, violation.origin.as_ref());
             if let Some(notifier) = violation.notifier {
                 self.store.toggle_notifier(notifier);
             }

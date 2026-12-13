@@ -176,6 +176,8 @@ pub(super) fn lower_timing_checks(
             } else {
                 format!("{instance}: {label}")
             },
+            span: check.span.into(),
+            origin: None,
         });
     }
     let named: Vec<_> = copies

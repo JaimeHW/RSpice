@@ -55,7 +55,7 @@
 
 use super::*;
 use rspice_veriloga::canonical_ir::digital::{
-    DigitalCheckCondition, DigitalCheckEvent, DigitalTimingCheckKind as Kind,
+    DigitalCheckCondition, DigitalCheckEvent, DigitalSourceLine, DigitalTimingCheckKind as Kind,
 };
 use rspice_veriloga::four_state::FourStateBit;
 use serde::{Deserialize, Serialize};
@@ -82,6 +82,8 @@ struct Check {
     event_based: bool,
     remain_active: bool,
     label: String,
+    /// Where the check was written.
+    origin: Option<DigitalSourceLine>,
 }
 
 impl Check {
@@ -197,9 +199,11 @@ pub(super) struct TimingChecks {
     states: Vec<CheckState>,
 }
 
-/// A violation: the warning text and the notifier to toggle.
+/// A violation: the warning text, where its check was written and the
+/// notifier to toggle.
 pub(super) struct Violation {
     pub(super) message: String,
+    pub(super) origin: Option<DigitalSourceLine>,
     pub(super) notifier: Option<DigitalSignalId>,
 }
 
@@ -274,6 +278,7 @@ impl TimingChecks {
                 event_based: check.event_based,
                 remain_active: check.remain_active,
                 label: check.label.clone(),
+                origin: check.origin.clone(),
             });
             if tables.checks[index].timed() {
                 tables.timed.push(index);
@@ -380,6 +385,7 @@ impl TimingChecks {
                                     check.label,
                                     time_text(tick, precision)
                                 ),
+                                origin: check.origin.clone(),
                                 notifier: check.notifier,
                             });
                         }
@@ -405,6 +411,7 @@ impl TimingChecks {
                                 check.label,
                                 time_text(tick, precision)
                             ),
+                            origin: check.origin.clone(),
                             notifier: check.notifier,
                         });
                     }
@@ -467,6 +474,7 @@ impl TimingChecks {
                     check.label,
                     time_text(deadline, precision)
                 ),
+                origin: check.origin.clone(),
                 notifier: check.notifier,
             });
         }

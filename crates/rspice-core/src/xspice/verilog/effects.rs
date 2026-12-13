@@ -42,8 +42,9 @@ use std::sync::Arc;
 
 use rspice_veriloga::canonical_ir::cfg::{CfgFunction, CfgValueKind};
 use rspice_veriloga::canonical_ir::digital::{
-    CanonicalDigitalPlan, DigitalRadix, DigitalSystemArgument, DigitalSystemCall,
-    DigitalSystemCallId, DigitalSystemCallKind, DigitalSystemLane, DigitalValueClass,
+    CanonicalDigitalPlan, DigitalRadix, DigitalSourceLine, DigitalSystemArgument,
+    DigitalSystemCall, DigitalSystemCallId, DigitalSystemCallKind, DigitalSystemLane,
+    DigitalValueClass,
 };
 use rspice_veriloga::canonical_ir::digital_eval::{
     DigitalClock, DigitalEvalError, DigitalFunctionOutcome, DigitalScalar, DigitalTaskControl,
@@ -616,17 +617,35 @@ impl HdlEffects {
         });
     }
 
-    /// A warning record no call site wrote: the dump's own failures, and
-    /// timing check violations (IEEE 1364-2005 section 15).
+    /// A warning record no call site wrote: the dump's own failures.
     pub(crate) fn warn_unsited(&mut self, clock: Option<DigitalClock>, message: &str) {
+        self.warn_at(clock, message, None);
+    }
+
+    /// A warning record no call site wrote, placed at `origin`: a timing
+    /// check's violation at the check (IEEE 1364-2005 section 15).
+    pub(crate) fn warn_at(
+        &mut self,
+        clock: Option<DigitalClock>,
+        message: &str,
+        origin: Option<&DigitalSourceLine>,
+    ) {
         self.severities.warnings += 1;
-        self.record_unsited(
-            clock,
-            HdlStream::Diagnostic {
+        let (tick, seconds) = clock.map_or((0, 0.0), |clock| (clock.tick, clock.absolute_seconds));
+        self.journal.push(HdlOutputRecord {
+            point: HdlPoint::Transient { time: seconds },
+            tick,
+            seconds,
+            stream: HdlStream::Diagnostic {
                 severity: HdlSeverity::Warning,
             },
-            message.to_owned(),
-        );
+            text: message.to_owned(),
+            origin: HdlOrigin {
+                scope: String::new(),
+                file: origin.map_or_else(String::new, |origin| origin.file.to_string()),
+                line: origin.map_or(0, |origin| origin.line),
+            },
+        });
     }
 
     /// Format a display-family call's arguments, starting at `first`.

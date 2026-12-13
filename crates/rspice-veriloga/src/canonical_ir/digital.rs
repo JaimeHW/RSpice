@@ -1352,6 +1352,10 @@ pub struct DigitalTimingCheck {
     pub remain_active: bool,
     /// The check as a violation names it: `u1: $setup(d, posedge c, 2)`.
     pub label: String,
+    pub span: SourceSpanRef,
+    /// Where the check was written, once a source map has resolved the span.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<DigitalSourceLine>,
 }
 
 fn no_delays(delays: &[i64; 2]) -> bool {
