@@ -200,7 +200,11 @@ pub(super) fn ratings_filter(ui: &mut Ui, stated: &[Rating], ranges: &mut Rating
 fn range_row(ui: &mut Ui, range: &mut RatingRange, take_keyboard: bool) {
     let t = Tokens::get(ui.ctx());
     let width = ui.available_width();
-    let (rect, _) = ui.allocate_exact_size(vec2(width, ROW_HEIGHT), Sense::hover());
+    let (rect, response) = ui.allocate_exact_size(vec2(width, ROW_HEIGHT), Sense::hover());
+    // The row's words reach a screen reader as its name; each end is a
+    // field named for its rating and end.
+    let named = format!("{}, in {}", range.of.head, range.of.unit.symbol());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, &named));
     let middle = rect.center().y;
     let refusal = range.refusal();
     let mut row = ui.new_child(UiBuilder::new().max_rect(rect));
