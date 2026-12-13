@@ -451,21 +451,19 @@ pub fn take_reveal_line(
     Some(line)
 }
 
-/// Render the shared line-navigation dialog once Go to line has been asked
-/// for. Returns the accepted one-based logical line exactly once. The
-/// `line_count` lines the text shows are counted only while it is open.
-///
-/// It is the kit's command form, placed like every other dialog: one Line
-/// field, its range or its refusal under it, Enter goes and Esc cancels. It
-/// was an egui window with egui's own chrome, opened at the top left over
-/// the title and menu bar, with its buttons inside the body.
+/// Go to line: a small bar over the top of the editor `ui` is about to
+/// draw, not a dialog, so the text stays in reach. It holds the line to go
+/// to, seeded with the caret's, what the document's lines run to, and Go.
+/// Enter goes; Escape, or a click anywhere else, closes it. Returns the line
+/// gone to.
 pub fn show_go_to_line(
     ui: &Ui,
     editor_id: Id,
     line_count: impl FnOnce() -> usize,
     messages: crate::workbench::localization::MessageCatalog,
 ) -> Option<usize> {
-    use crate::ui::widgets::{CommandForm, DialogChoice, FieldLine};
+    use crate::ui::tokens::Tokens;
+    use crate::ui::widgets::{Button, compact_height};
     use crate::workbench::localization::MessageId;
 
     let state_id = editor_id.with("go-to-line-state");
@@ -477,7 +475,9 @@ pub fn show_go_to_line(
         return None;
     }
     let line_count = line_count();
-    if !state.seeded {
+    let input_id = editor_id.with("go-to-line-input");
+    let first_frame = !state.seeded;
+    if first_frame {
         state.input = current_one_based_line(ui.ctx(), editor_id, line_count).to_string();
         state.seeded = true;
     }
@@ -489,38 +489,100 @@ pub fn show_go_to_line(
         .filter(|line| (1..=line_count).contains(line));
     let lines = line_count.to_string();
     let count = [("count", lines.as_str())];
-    let range = messages.format(MessageId::EditorGoToLineRange, &count);
-    let refusal = messages.format(MessageId::EditorGoToLineRefusal, &count);
-    let title = messages.text(MessageId::EditorGoToLineTitle);
-    let go = messages.text(MessageId::EditorGoToLineGo);
-    let field = messages.text(MessageId::EditorGoToLineField);
-    let cancel = messages.text(MessageId::CommonCancel);
-    let input_id = editor_id.with("go-to-line-input");
-    let choice = CommandForm::new(&title, &go)
-        .cancel_label(&cancel)
-        .fit_labels(ui.ctx(), &[&field])
-        .primary_enabled(target.is_some())
-        .show(ui.ctx(), |rows| {
-            rows.text(&field, input_id, &mut state.input, "");
-            rows.field_line(
-                Some(input_id),
-                if target.is_some() {
-                    FieldLine::Derived(&range)
-                } else {
-                    FieldLine::Error(&refusal)
-                },
-            );
-            Some(input_id)
+    let tokens = Tokens::get(ui.ctx());
+    let colors = tokens.color;
+    let control = compact_height(&tokens.metrics);
+    let (said, tone) = if target.is_some() {
+        (
+            messages.format(MessageId::EditorGoToLineRange, &count),
+            colors.text_dim,
+        )
+    } else {
+        (
+            messages.format(MessageId::EditorGoToLineRefusal, &count),
+            colors.err,
+        )
+    };
+    let editor = ui.available_rect_before_wrap();
+    let (mut go, mut close) = (false, false);
+    egui::Area::new(editor_id.with("go-to-line"))
+        .order(egui::Order::Foreground)
+        .pivot(egui::Align2::CENTER_TOP)
+        .fixed_pos(egui::pos2(editor.center().x, editor.top() + 6.0))
+        .show(ui.ctx(), |ui| {
+            egui::Frame::NONE
+                .fill(colors.bg_elevated)
+                .stroke(egui::Stroke::new(1.0, colors.border_strong))
+                .corner_radius(3.0)
+                .inner_margin(egui::Margin::symmetric(8, 4))
+                .shadow(egui::epaint::Shadow {
+                    offset: [0, 4],
+                    blur: 16,
+                    spread: 0,
+                    color: egui::Color32::from_black_alpha(96),
+                })
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        ui.spacing_mut().interact_size.y = control;
+                        ui.add(
+                            egui::Label::new(messages.text(MessageId::EditorGoToLineTitle))
+                                .selectable(false),
+                        );
+                        let field = ui.add_sized(
+                            egui::vec2(64.0, control),
+                            egui::TextEdit::singleline(&mut state.input)
+                                .id(input_id)
+                                .vertical_align(egui::Align::Center)
+                                .margin(egui::Margin::symmetric(6, 2)),
+                        );
+                        if first_frame {
+                            field.request_focus();
+                            let mut edit = egui::text_edit::TextEditState::load(ui.ctx(), input_id)
+                                .unwrap_or_default();
+                            edit.cursor.set_char_range(Some(egui::text::CCursorRange::two(
+                                egui::text::CCursor::new(0),
+                                egui::text::CCursor::new(state.input.chars().count()),
+                            )));
+                            edit.store(ui.ctx(), input_id);
+                        }
+                        if field.lost_focus() {
+                            let (enter, escape) = ui.input(|input| {
+                                (
+                                    input.key_pressed(egui::Key::Enter),
+                                    input.key_pressed(egui::Key::Escape),
+                                )
+                            });
+                            if enter && target.is_some() {
+                                go = true;
+                            } else if enter {
+                                field.request_focus();
+                            } else if escape || !ui.ctx().memory(|memory| memory.focused().is_some()) {
+                                close = true;
+                            }
+                        }
+                        ui.add(egui::Label::new(egui::RichText::new(said).color(tone)).selectable(false));
+                        let label = messages.text(MessageId::EditorGoToLineGo);
+                        if Button::new(&label)
+                            .compact()
+                            .enabled(target.is_some())
+                            .show(ui)
+                            .clicked()
+                        {
+                            go = true;
+                        }
+                    });
+                });
         });
-    match (choice, target) {
-        (DialogChoice::Primary, Some(line)) => {
+    match target.filter(|_| go) {
+        Some(line) => {
             ui.ctx().data_mut(|data| {
                 data.remove_temp::<GoToLineState>(state_id);
             });
             go_to_line_start(ui.ctx(), editor_id, line);
             Some(line)
         }
-        (DialogChoice::Ghost | DialogChoice::Cancelled, _) => {
+        None if close => {
             ui.ctx().data_mut(|data| {
                 data.remove_temp::<GoToLineState>(state_id);
             });
@@ -528,7 +590,7 @@ pub fn show_go_to_line(
                 .memory_mut(|memory| memory.request_focus(editor_id));
             None
         }
-        _ => {
+        None => {
             ui.ctx().data_mut(|data| data.insert_temp(state_id, state));
             None
         }
@@ -1191,11 +1253,10 @@ mod tests {
         )
     }
 
-    /// Go to line is the kit's command form, centred like every other
-    /// dialog, and Enter goes. It was an egui window opened at the top left,
-    /// over the title and menu bar.
+    /// Go to line opens over the top of its editor, centred on it, and
+    /// leaves the rest of the window working; Enter goes.
     #[test]
-    fn go_to_line_is_a_centred_form_that_enter_accepts() {
+    fn go_to_line_opens_over_its_editor_and_enter_accepts() {
         let context = egui::Context::default();
         crate::ui::Theme::default().apply(&context);
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0, 900.0));
@@ -1219,8 +1280,8 @@ mod tests {
             .expect("the Line field is on screen")
             .rect;
         assert!(
-            field.top() > 300.0 && (field.center().x - screen.center().x).abs() < 210.0,
-            "the form sits in the middle of the window, not over its title bar: {field:?}"
+            field.top() < 80.0 && (field.center().x - screen.center().x).abs() < 40.0,
+            "the field sits at the top of the editor, across its middle: {field:?}"
         );
 
         let state_id = editor_id.with("go-to-line-state");

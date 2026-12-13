@@ -680,7 +680,6 @@ define_messages! {
     NetlistSignatureHelpHint => "Signature help · Esc to close",
     EditorGoToLineTitle => "Go to line",
     EditorGoToLineGo => "Go",
-    EditorGoToLineField => "Line",
     EditorGoToLineRange => "1 to {count}",
     EditorGoToLineRefusal => "Enter a line from 1 to {count}.",
     EditorFindField => "Find",
