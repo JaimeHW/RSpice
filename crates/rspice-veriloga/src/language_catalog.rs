@@ -13,8 +13,12 @@ use crate::lexer::TokenKind;
 /// What a built-in name is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum BuiltinKind {
-    /// A function or analog operator called by its plain name: `exp`, `ddt`.
+    /// A mathematical function called by its plain name: `exp`, `pow`.
     Function,
+    /// An analog operator or filter, called by its plain name: `ddt`,
+    /// `transition`, `laplace_nd`. Each keeps state across time or answers
+    /// the analysis.
+    AnalogOperator,
     /// A `$` system function analog code reads a value from: `$temperature`.
     SystemFunction,
     /// A `$` system task analog code calls as a statement: `$strobe`.
@@ -48,6 +52,53 @@ const ANALOG_SYSTEM_TASKS: &[&str] = &[
     "$discontinuity",
     "$analog_node_alias",
     "$analog_port_alias",
+];
+
+/// The plain-named calls that are analog operators (Verilog-AMS LRM 2.4
+/// sections 4.5 and 5.10): every other call the compiler lowers by its
+/// plain name is a mathematical function (pinned by
+/// `every_analog_operator_is_a_lowered_call`).
+const ANALOG_OPERATORS: &[&str] = &[
+    "above",
+    "absdelay",
+    "analysis",
+    "cross",
+    "ddt",
+    "ddx",
+    "flicker_noise",
+    "idt",
+    "idtmod",
+    "laplace_nd",
+    "laplace_np",
+    "laplace_zd",
+    "laplace_zp",
+    "last_crossing",
+    "limexp",
+    "noise_table",
+    "noise_table_log",
+    "slew",
+    "timer",
+    "transition",
+    "white_noise",
+    "zi_nd",
+    "zi_np",
+    "zi_zd",
+    "zi_zp",
+];
+
+/// The words the parser takes as keywords by their text, where one may
+/// stand, and the lexer reads as names: `branch (p, n) b;`, a `paramset`, a
+/// `specparam`, a primitive's `table`, an `automatic` function. Elsewhere
+/// each is an ordinary name (pinned by
+/// `the_parser_reads_each_contextual_keyword_by_its_text`).
+const CONTEXTUAL_KEYWORDS: &[&str] = &[
+    "automatic",
+    "branch",
+    "endparamset",
+    "endtable",
+    "paramset",
+    "specparam",
+    "table",
 ];
 
 /// The words the lexer reserves, so that none of them is ever a name: every
@@ -161,7 +212,14 @@ const BUILTIN_HEADER_NAMES: &[&str] = &["disciplines.vams", "constants.vams"];
 /// Names the compiler reserves for itself (`__rspice_…`) are not listed: no
 /// source writes them.
 pub fn builtins() -> impl Iterator<Item = (&'static str, BuiltinKind)> {
-    let function = |name: &&'static str| (*name, BuiltinKind::Function);
+    let function = |name: &&'static str| {
+        let kind = if ANALOG_OPERATORS.contains(name) {
+            BuiltinKind::AnalogOperator
+        } else {
+            BuiltinKind::Function
+        };
+        (*name, kind)
+    };
     crate::expr_converter::LOWERED_CALL_NAMES
         .iter()
         .filter(|name| !name.starts_with("__rspice"))
@@ -209,6 +267,12 @@ pub fn reserved_words() -> impl Iterator<Item = &'static str> {
 /// digital words it reserves only to refuse included.
 pub fn is_reserved_word(word: &str) -> bool {
     TokenKind::keyword(word).is_some()
+}
+
+/// The words the parser takes as keywords by their text where one may
+/// stand, and the lexer reads as names elsewhere.
+pub fn contextual_keywords() -> impl Iterator<Item = &'static str> {
+    CONTEXTUAL_KEYWORDS.iter().copied()
 }
 
 /// The directives the preprocessor acts on, each without its backtick.
@@ -304,6 +368,37 @@ mod tests {
     }
 
     #[test]
+    fn every_analog_operator_is_a_lowered_call() {
+        for name in ANALOG_OPERATORS {
+            assert!(
+                crate::expr_converter::LOWERED_CALL_NAMES.contains(name),
+                "{name} is lowered"
+            );
+        }
+        assert!(ANALOG_OPERATORS.is_sorted(), "the list stays alphabetical");
+    }
+
+    /// Each contextual keyword is a name to the lexer and a word the parser
+    /// matches by its text.
+    #[test]
+    fn the_parser_reads_each_contextual_keyword_by_its_text() {
+        let parser = [
+            include_str!("parser/mod.rs"),
+            include_str!("parser/digital_routines.rs"),
+            include_str!("parser/hierarchical_names.rs"),
+            include_str!("parser/paramset.rs"),
+            include_str!("parser/specify.rs"),
+            include_str!("parser/generate.rs"),
+            include_str!("parser/udp.rs"),
+        ]
+        .concat();
+        for word in CONTEXTUAL_KEYWORDS {
+            assert!(TokenKind::keyword(word).is_none(), "{word} is a name");
+            assert!(parser.contains(&format!("\"{word}\"")), "{word}");
+        }
+    }
+
+    #[test]
     fn every_builtin_header_is_listed_once() {
         let identities = BUILTIN_HEADER_NAMES
             .iter()
@@ -324,7 +419,9 @@ mod tests {
         for (name, _) in builtins() {
             assert!(seen.insert(name), "{name} is listed once");
         }
-        assert_eq!(builtin_kind("ddt"), Some(BuiltinKind::Function));
+        assert_eq!(builtin_kind("ddt"), Some(BuiltinKind::AnalogOperator));
+        assert_eq!(builtin_kind("limexp"), Some(BuiltinKind::AnalogOperator));
+        assert_eq!(builtin_kind("exp"), Some(BuiltinKind::Function));
         assert_eq!(
             builtin_kind("$temperature"),
             Some(BuiltinKind::SystemFunction)

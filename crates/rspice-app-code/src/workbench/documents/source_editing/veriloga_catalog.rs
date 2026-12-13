@@ -201,9 +201,7 @@ impl VerilogACatalog {
                 continue;
             };
             let kind = match kind {
-                BuiltinKind::Function if ANALOG_OPERATORS.contains(&name) => {
-                    CatalogKind::AnalogOperator
-                }
+                BuiltinKind::AnalogOperator => CatalogKind::AnalogOperator,
                 BuiltinKind::Function => CatalogKind::Function,
                 BuiltinKind::SystemFunction => CatalogKind::SystemFunction,
                 BuiltinKind::SystemTask => CatalogKind::SystemTask,
@@ -353,35 +351,6 @@ fn parse_arguments(text: &str) -> Vec<CatalogParameter> {
         })
         .collect()
 }
-
-/// The functions the compiler lowers as analog operators rather than plain
-/// arithmetic: each keeps state across time or answers the analysis.
-const ANALOG_OPERATORS: &[&str] = &[
-    "ddt",
-    "idt",
-    "idtmod",
-    "ddx",
-    "absdelay",
-    "transition",
-    "slew",
-    "cross",
-    "above",
-    "timer",
-    "last_crossing",
-    "analysis",
-    "white_noise",
-    "flicker_noise",
-    "noise_table",
-    "noise_table_log",
-    "laplace_nd",
-    "laplace_zp",
-    "laplace_zd",
-    "laplace_np",
-    "zi_nd",
-    "zi_zp",
-    "zi_zd",
-    "zi_np",
-];
 
 fn documentation(name: &str) -> Option<(Option<&'static str>, &'static str)> {
     DOCUMENTATION
@@ -887,9 +856,6 @@ mod tests {
             Vec::<&&str>::new(),
             "explained names the compiler does not read"
         );
-        for operator in ANALOG_OPERATORS {
-            assert!(compiler.contains(operator), "{operator} is a built-in");
-        }
         let catalog = VerilogACatalog::get();
         for name in compiler {
             let entry = catalog.entry(name).expect("every built-in is an entry");
