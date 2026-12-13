@@ -1,7 +1,13 @@
 //! The block structure of a Verilog-A/AMS source, as the editor folds and
-//! indents it: `begin`/`end`, `case`, functions, `generate`, modules,
-//! disciplines, natures and `` `ifdef `` conditionals, read through the
-//! syntax classes so a word in a comment or a string is not a block word.
+//! indents it: `begin`/`end`, `case`, functions, tasks, `fork`/`join`,
+//! `generate`, modules, disciplines, natures, paramsets, connect rules,
+//! `specify`, primitives and their tables, and `` `ifdef `` conditionals,
+//! read through the syntax classes so a word in a comment or a string is not
+//! a block word.
+//!
+//! The branches of a conditional are alternatives: what one branch opens,
+//! the next branch opens again, and the code after `` `endif `` closes the
+//! blocks the first branch left open.
 
 use super::veriloga_syntax::{LineState, SyntaxClass, tokenize_line};
 use crate::workbench::text_editor::text_document_model::{TextDocumentModel, TextSelection};
@@ -16,6 +22,15 @@ pub enum BlockKind {
     Module,
     Discipline,
     Nature,
+    Task,
+    /// `fork` to `join`.
+    Fork,
+    Paramset,
+    ConnectRules,
+    Specify,
+    Primitive,
+    /// A primitive's `table` to `endtable`.
+    Table,
     /// `` `ifdef `` or `` `ifndef `` to `` `endif ``.
     Conditional,
 }
@@ -33,7 +48,7 @@ pub enum BlockWord {
 /// The words that close a block when they stand complete and alone on a
 /// line, and so take the line back to the indentation of the block they
 /// close.
-const CLOSING_WORDS: [&str; 10] = [
+const CLOSING_WORDS: &[&str] = &[
     "end",
     "endcase",
     "endfunction",
@@ -41,6 +56,13 @@ const CLOSING_WORDS: [&str; 10] = [
     "endmodule",
     "enddiscipline",
     "endnature",
+    "endtask",
+    "join",
+    "endparamset",
+    "endconnectrules",
+    "endspecify",
+    "endprimitive",
+    "endtable",
     "`endif",
     "`else",
     "`elsif",
@@ -82,6 +104,28 @@ pub fn block_words(line: &str, entry: LineState) -> (Vec<BlockWord>, LineState) 
                 }
                 (SyntaxClass::Keyword, "nature") => Some(BlockWord::Open(BlockKind::Nature)),
                 (SyntaxClass::Keyword, "endnature") => Some(BlockWord::Close(BlockKind::Nature)),
+                (SyntaxClass::Keyword, "task") => Some(BlockWord::Open(BlockKind::Task)),
+                (SyntaxClass::Keyword, "endtask") => Some(BlockWord::Close(BlockKind::Task)),
+                (SyntaxClass::Keyword, "fork") => Some(BlockWord::Open(BlockKind::Fork)),
+                (SyntaxClass::Keyword, "join") => Some(BlockWord::Close(BlockKind::Fork)),
+                (SyntaxClass::Keyword, "paramset") => Some(BlockWord::Open(BlockKind::Paramset)),
+                (SyntaxClass::Keyword, "endparamset") => {
+                    Some(BlockWord::Close(BlockKind::Paramset))
+                }
+                (SyntaxClass::Keyword, "connectrules") => {
+                    Some(BlockWord::Open(BlockKind::ConnectRules))
+                }
+                (SyntaxClass::Keyword, "endconnectrules") => {
+                    Some(BlockWord::Close(BlockKind::ConnectRules))
+                }
+                (SyntaxClass::Keyword, "specify") => Some(BlockWord::Open(BlockKind::Specify)),
+                (SyntaxClass::Keyword, "endspecify") => Some(BlockWord::Close(BlockKind::Specify)),
+                (SyntaxClass::Keyword, "primitive") => Some(BlockWord::Open(BlockKind::Primitive)),
+                (SyntaxClass::Keyword, "endprimitive") => {
+                    Some(BlockWord::Close(BlockKind::Primitive))
+                }
+                (SyntaxClass::Keyword, "table") => Some(BlockWord::Open(BlockKind::Table)),
+                (SyntaxClass::Keyword, "endtable") => Some(BlockWord::Close(BlockKind::Table)),
                 (SyntaxClass::Directive, "`ifdef" | "`ifndef") => {
                     Some(BlockWord::Open(BlockKind::Conditional))
                 }
@@ -105,78 +149,126 @@ pub(crate) fn leaves_block_open(line: &str) -> bool {
     )
 }
 
-/// The blocks of a Verilog-A source, read word by word so that a word in a
-/// comment or a string opens nothing: `begin`/`end`, `case`, functions,
-/// `generate`, modules, disciplines and natures, and each branch of a
-/// `` `ifdef `` conditional. A block keeps the line that opens it and folds
-/// through the line that closes it, unless that line opens the next block
-/// too, as `end else begin` does.
-pub(crate) fn veriloga_fold_regions(model: &TextDocumentModel) -> Vec<(usize, usize)> {
-    let mut regions = Vec::new();
-    let mut open = Vec::<(BlockKind, usize)>::new();
-    let mut state = LineState::default();
-    for (line, text) in model.line_slices().enumerate() {
-        let text = text.to_string();
-        let (words, exit) = block_words(text.trim_end_matches(['\n', '\r']), state);
-        state = exit;
+/// A conditional being read: where its branch being read starts, the blocks
+/// open when it started, and those its first branch left open.
+struct OpenConditional {
+    branch_start: usize,
+    before: Vec<(BlockKind, usize)>,
+    first: Option<Vec<(BlockKind, usize)>>,
+}
+
+/// The block structure read line by line from the top: the blocks open, the
+/// conditionals open, and the folds closed so far.
+#[derive(Default)]
+struct BlockReader {
+    open: Vec<(BlockKind, usize)>,
+    conditionals: Vec<OpenConditional>,
+    regions: Vec<(usize, usize)>,
+    state: LineState,
+}
+
+impl BlockReader {
+    /// Read zero-based `line`, whose text is `text`.
+    fn read(&mut self, line: usize, text: &str) {
+        let (words, exit) = block_words(text, self.state);
+        self.state = exit;
         let mut closed = Vec::new();
         let mut opens_after_close = false;
         for word in words {
             match word {
-                BlockWord::Open(kind) => {
-                    open.push((kind, line));
+                BlockWord::Open(BlockKind::Conditional) => {
+                    self.conditionals.push(OpenConditional {
+                        branch_start: line,
+                        before: self.open.clone(),
+                        first: None,
+                    });
                     opens_after_close = true;
                 }
+                BlockWord::Open(kind) => {
+                    self.open.push((kind, line));
+                    opens_after_close = true;
+                }
+                BlockWord::Close(BlockKind::Conditional) => {
+                    if let Some(conditional) = self.conditionals.pop() {
+                        closed.push(conditional.branch_start);
+                        if let Some(first) = conditional.first {
+                            self.open = first;
+                        }
+                    }
+                    opens_after_close = false;
+                }
                 BlockWord::Close(kind) => {
-                    if let Some(position) = open.iter().rposition(|(opened, _)| *opened == kind) {
-                        closed.push(open[position].1);
-                        open.truncate(position);
+                    if let Some(position) =
+                        self.open.iter().rposition(|(opened, _)| *opened == kind)
+                    {
+                        closed.push(self.open[position].1);
+                        self.open.truncate(position);
                     }
                     opens_after_close = false;
                 }
                 BlockWord::Branch => {
-                    if let Some(position) = open
-                        .iter()
-                        .rposition(|(opened, _)| *opened == BlockKind::Conditional)
-                    {
-                        regions.push((open[position].1, line));
-                        open.truncate(position);
+                    if let Some(conditional) = self.conditionals.last_mut() {
+                        self.regions.push((conditional.branch_start, line));
+                        // The next branch reads from where the conditional
+                        // started; what the first one left open is what the
+                        // code after the conditional closes.
+                        let left = std::mem::replace(&mut self.open, conditional.before.clone());
+                        conditional.first.get_or_insert(left);
+                        conditional.branch_start = line;
                     }
-                    open.push((BlockKind::Conditional, line));
                     opens_after_close = true;
                 }
             }
         }
         let end = if opens_after_close { line } else { line + 1 };
-        regions.extend(closed.into_iter().map(|start| (start, end)));
+        self.regions
+            .extend(closed.into_iter().map(|start| (start, end)));
     }
+
+    /// The line that opened the innermost block or branch still open.
+    fn innermost(&self) -> Option<usize> {
+        let block = self.open.last().map(|(_, line)| *line);
+        let branch = self
+            .conditionals
+            .last()
+            .map(|conditional| conditional.branch_start);
+        block.max(branch)
+    }
+}
+
+/// The blocks of a Verilog-A source, read word by word so that a word in a
+/// comment or a string opens nothing, and each branch of a `` `ifdef ``
+/// conditional. A block keeps the line that opens it and folds through the
+/// line that closes it, unless that line opens the next block too, as
+/// `end else begin` does. A block a conditional's branches each open, as a
+/// module header written twice for two builds, folds from the first.
+pub(crate) fn veriloga_fold_regions(model: &TextDocumentModel) -> Vec<(usize, usize)> {
+    let mut reader = BlockReader::default();
+    for (line, text) in model.line_slices().enumerate() {
+        let text = text.to_string();
+        reader.read(line, text.trim_end_matches(['\n', '\r']));
+    }
+    let mut regions = reader.regions;
     regions.retain(|(start, end)| *end > start + 1);
     regions.sort_unstable();
+    // Branches that each close the same block close it once.
+    regions.dedup_by_key(|(start, _)| *start);
     regions
 }
 
 /// The indentation of the innermost block still open above `line`: the
-/// indentation a word closing that block takes. At most 4096 lines are read
-/// back, each from a fresh state, so a block comment opened above the first
-/// line read can at worst misplace one indentation.
+/// indentation a word closing that block takes. The lines above are read
+/// from the top, so a block comment or a conditional above is read as the
+/// compile reads it.
 fn open_block_indentation(model: &TextDocumentModel, line: usize) -> Option<String> {
-    let mut depth = 0usize;
-    for index in (line.saturating_sub(4096)..line).rev() {
-        let range = model.line_content_char_range(index)?;
-        let text = model.text_range(range);
-        let (words, _) = block_words(&text, LineState::default());
-        for word in words.iter().rev() {
-            match word {
-                BlockWord::Close(_) => depth += 1,
-                BlockWord::Open(_) | BlockWord::Branch if depth == 0 => {
-                    return Some(leading_indentation(&text).to_owned());
-                }
-                BlockWord::Open(_) => depth -= 1,
-                BlockWord::Branch => {}
-            }
-        }
+    let mut reader = BlockReader::default();
+    for (index, text) in model.line_slices().take(line).enumerate() {
+        let text = text.to_string();
+        reader.read(index, text.trim_end_matches(['\n', '\r']));
     }
-    None
+    let opened = reader.innermost()?;
+    let range = model.line_content_char_range(opened)?;
+    Some(leading_indentation(&model.text_range(range)).to_owned())
 }
 
 fn leading_indentation(text: &str) -> &str {

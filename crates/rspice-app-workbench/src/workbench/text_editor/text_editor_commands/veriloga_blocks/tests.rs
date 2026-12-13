@@ -88,6 +88,35 @@ fn verilog_a_folds_each_block_from_its_opening_line_through_its_closing_one() {
     );
 }
 
+/// The branches of a conditional are alternatives, as in BSIM-SOI's two
+/// module headers: each branch opens its own copy of a block, and the code
+/// after `` `endif `` closes the block the first branch opened.
+#[test]
+fn blocks_opened_in_each_branch_of_a_conditional_close_after_it() {
+    let source = "`ifdef A\nmodule m(d, g);\n`else\nmodule m(d, g, b);\n`endif\n  inout d;\n  analog begin\n`ifdef X\n    if (a) begin\n`else\n    if (b) begin\n`endif\n      x = 1;\n    end\n  end\nendmodule\n";
+    let model = TextDocumentModel::from_source(source);
+    assert_eq!(
+        veriloga_fold_regions(&model),
+        vec![(0, 2), (1, 16), (2, 5), (6, 15), (7, 9), (8, 14), (9, 12)]
+    );
+
+    let typed = |source: &str| {
+        let mut model = TextDocumentModel::from_source(source);
+        model.set_selections(vec![TextSelection::caret(model.len_chars())]);
+        dedent_closing_word_at_caret(&mut model);
+        model.to_source()
+    };
+    let cut = source.find("    end\n").expect("the inner end");
+    let written = format!("{}        end", &source[..cut]);
+    assert_eq!(typed(&written), format!("{}    end", &source[..cut]));
+    // However far above its block opened.
+    let long = format!(
+        "module m;\n  analog begin\n{}        end",
+        "    x = x + 1;\n".repeat(5000)
+    );
+    assert!(typed(&long).ends_with("\n  end"));
+}
+
 #[test]
 fn a_closing_word_typed_alone_takes_its_line_back_to_its_block() {
     let typed = |source: &str| {
