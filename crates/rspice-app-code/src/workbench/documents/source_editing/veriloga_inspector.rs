@@ -15,8 +15,8 @@ use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
 use crate::ui::widgets::{StatusMark, paint_status_mark};
 use crate::workbench::design_system::{
-    Fact, Problem, code_inspector_section, fact_rows, paint_problem_mark, panel_bleed, panel_inset,
-    problem_line, property_row_height,
+    FACT_MARK_ROOM, Fact, Problem, code_inspector_section, fact_label_width, fact_row_wrapped_on,
+    fact_rows_on, paint_problem_mark, panel_bleed, panel_inset, problem_line, property_row_height,
 };
 use crate::workbench::{MessageCatalog, MessageId};
 
@@ -617,16 +617,35 @@ fn module_section(
             let module_label = messages.text(MessageId::VerilogAModuleRow);
             let compile_label = messages.text(MessageId::SourceCompile);
             let line_endings_label = messages.text(MessageId::SourceLineEndings);
-            let mut facts = vec![Fact::new(&module_label, &module)];
-            if let Some((status, problem)) = &compile {
-                let fact = Fact::new(&compile_label, status);
-                facts.push(match problem {
-                    Some(problem) => fact.problem(*problem),
-                    None => fact,
-                });
+            // The Compile row wraps: its count of what was found is at its
+            // end, where eliding would cut it.
+            let compile = compile
+                .as_ref()
+                .map(|(status, problem)| Fact::new(&compile_label, status).marked(*problem));
+            let label_width = fact_label_width(
+                ui,
+                [
+                    Some(&module_label),
+                    compile.map(|_| &compile_label),
+                    Some(&line_endings_label),
+                ]
+                .into_iter()
+                .flatten()
+                .map(String::as_str),
+            ) + if compile.is_some_and(|fact| fact.problem.is_some()) {
+                FACT_MARK_ROOM
+            } else {
+                0.0
+            };
+            let _ = fact_rows_on(ui, &[Fact::new(&module_label, &module)], label_width);
+            if let Some(compile) = &compile {
+                fact_row_wrapped_on(ui, compile, label_width);
             }
-            facts.push(Fact::new(&line_endings_label, &line_endings));
-            fact_rows(ui, &facts);
+            let _ = fact_rows_on(
+                ui,
+                &[Fact::new(&line_endings_label, &line_endings)],
+                label_width,
+            );
             // A compile that produced no bytecode leaves nothing a run can
             // execute; every other build target is the engine's concern.
             if receipt.is_some_and(|receipt| !receipt.bytecode_available) {

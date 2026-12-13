@@ -1398,6 +1398,63 @@ pub fn fact_rows_on(ui: &mut Ui, facts: &[Fact<'_>], label_width: f32) -> Option
     followed
 }
 
+/// One plain fact of a [`fact_rows_on`] list whose value takes the lines it
+/// needs instead of eliding, for a value whose end says as much as its
+/// start: "Edited since the last compile: 2 errors" cut to "2 err…" loses
+/// the count. The label, and a marked value's mark, sit on the first line,
+/// where a one-line fact's do; further lines grow the row downwards.
+pub fn fact_row_wrapped_on(ui: &mut Ui, fact: &Fact<'_>, label_width: f32) {
+    let t = Tokens::get(ui.ctx());
+    let font = fact_font();
+    let columns = RowColumns::of(ui, Some(label_width));
+    let value = ui.painter().layout(
+        fact.value.to_owned(),
+        font.clone(),
+        t.color.text,
+        columns.value,
+    );
+    let row_height = property_row_height(ui);
+    let value_pad = text_pad(row_height, &value);
+    let height = (value.size().y + 2.0 * value_pad).max(row_height);
+    let (slot, response) = columns.allocate(ui, height, Sense::hover());
+    body::after_row(ui, slot.rect.bottom());
+    let first_line = slot.rect.top() + row_height * 0.5;
+    let label = elide_text(ui, fact.label, &font, slot.label.width());
+    let painter = ui.painter();
+    painter.with_clip_rect(slot.label).text(
+        Pos2::new(slot.label.left(), first_line),
+        Align2::LEFT_CENTER,
+        label,
+        font,
+        t.color.text_dim,
+    );
+    if let Some(problem) = fact.problem {
+        let side = PROBLEM_MARK_SIDE;
+        paint_problem_mark(
+            &painter.with_clip_rect(slot.rect),
+            Rect::from_center_size(
+                Pos2::new(
+                    slot.value.left() - PROBLEM_MARK_GAP - side * 0.5,
+                    first_line,
+                ),
+                Vec2::splat(side),
+            ),
+            problem,
+        );
+    }
+    painter.galley(
+        Pos2::new(slot.value.left(), slot.rect.top() + value_pad),
+        value,
+        t.color.text,
+    );
+    announce_row(ui, &response, fact.label, fact.value);
+    if let Some(problem) = fact.problem {
+        ui.ctx().accesskit_node_builder(response.id, |node| {
+            node.set_description(problem.announcement());
+        });
+    }
+}
+
 /// A row of a [`fact_rows_on`] list whose value is a control its caller
 /// draws, such as a figure the reader drags or types: the label on the
 /// list's label column `label_width` wide, and `control` laid out where the
