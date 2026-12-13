@@ -752,7 +752,18 @@ pub fn condition_panel<R>(
     let t = Tokens::get(ui.ctx());
     let font = theme::field_sans();
     let words = condition.unwrap_or(name);
-    let size = vec2(value_width(ui, words, &font), super::control_height(ui));
+    // A condition too long for the room left on its line ends in an
+    // ellipsis and keeps its clear mark; the well is never narrower than
+    // it stands unset.
+    let whole = value_width(ui, words, &font);
+    let well_width = whole.min(ui.available_width().max(value_width(ui, name, &font)));
+    let words = if well_width < whole {
+        let room = well_width - VALUE_INSET - CHEVRON_ROOM;
+        crate::panels::elide_text(ui, words, &font, room)
+    } else {
+        words.to_owned()
+    };
+    let size = vec2(well_width, super::control_height(ui));
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     response.widget_info(|| WidgetInfo::labeled(WidgetType::ComboBox, ui.is_enabled(), name));
     let hover =
