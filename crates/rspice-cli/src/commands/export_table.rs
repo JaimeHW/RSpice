@@ -558,15 +558,19 @@ impl ExportTable {
         }
     }
 
+    /// A real sample may be infinite, as the input impedance `.TF` finds
+    /// behind a source that drives only a capacitor is: that is the answer,
+    /// written as each format writes infinity. A NaN is no answer at all, and
+    /// a complex sample and the coordinate are finite.
     fn validate_samples(&self, path: &Path) -> Result<(), CliError> {
         let expected = self.scale.len();
         let valid = self.scale.iter().all(|v| v.is_finite())
             && self.columns.iter().all(|column| match &column.data {
                 ColumnData::Real(values) => {
-                    values.len() == expected && values.iter().all(|v| v.is_finite())
+                    values.len() == expected && values.iter().all(|v| !v.is_nan())
                 }
                 ColumnData::NullableReal(values) => {
-                    values.len() == expected && values.iter().flatten().all(|v| v.is_finite())
+                    values.len() == expected && values.iter().flatten().all(|v| !v.is_nan())
                 }
                 ColumnData::NullableComplex(values) => {
                     values.len() == expected
