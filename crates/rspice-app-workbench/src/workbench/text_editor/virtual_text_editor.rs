@@ -341,6 +341,12 @@ pub struct VirtualEditorOutput {
     pub caret_anchor: Option<egui::Pos2>,
     /// What the editor shows of its document, for a session to keep.
     pub view: EditorView,
+    /// The line whose finding mark in the margin is under the pointer: the
+    /// owner shows that line's findings.
+    pub hovered_problem_line: Option<usize>,
+    /// The line whose finding mark in the margin was clicked: the owner
+    /// takes the caret to the finding.
+    pub clicked_problem_line: Option<usize>,
     /// Find in all files was pressed in the find bar: the owner lists the
     /// matches in each of its files.
     pub find_in_files: Option<find_bar::FindInFiles>,
@@ -712,6 +718,8 @@ pub fn show_virtual_text_editor(
     let tab_moves_focus = tab_moves_focus_mode(ui.ctx());
     let mut caret_anchor = None;
     let mut hover_char_index = None;
+    let mut hovered_problem_line = None;
+    let mut clicked_problem_line = None;
     let mut requested_scroll = requested_line;
     let available = Vec2::new(ui.available_width(), ui.available_height().max(120.0));
     let layout = egui::Layout::top_down(egui::Align::Min);
@@ -1257,14 +1265,26 @@ pub fn show_virtual_text_editor(
                     );
                 }
                 if let Some(problem) = problem {
+                    let center = egui::pos2(sticky_gutter_left + lanes.mark_center, row_rect.center().y);
                     paint_problem_mark(
                         &gutter_mark_painter,
-                        egui::Rect::from_center_size(
-                            egui::pos2(sticky_gutter_left + lanes.mark_center, row_rect.center().y),
-                            Vec2::splat(lanes.mark_side),
-                        ),
+                        egui::Rect::from_center_size(center, Vec2::splat(lanes.mark_side)),
                         problem,
                     );
+                    // The mark's lane, a row tall, is what the pointer
+                    // finds it by.
+                    let lane = egui::Rect::from_center_size(
+                        center,
+                        Vec2::new(GutterLanes::lane(style), style.line_height),
+                    );
+                    if response.hovered()
+                        && pointer_hover.is_some_and(|pointer| {
+                            lane.contains(pointer) && ui.clip_rect().contains(pointer)
+                        })
+                    {
+                        hovered_problem_line = Some(line.logical_line);
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                    }
                 }
                 if style.edited_lines.contains(&line.logical_line) {
                     ui.painter().rect_filled(
@@ -1303,7 +1323,8 @@ pub fn show_virtual_text_editor(
                 }
             }
 
-            // A folded line opens on a click anywhere in its row of the
+            // A finding's mark takes the caret to the finding on a click. A
+            // folded line opens on a click anywhere else in its row of the
             // gutter, a row tall and the gutter wide whatever the text size;
             // a line that starts a region folds it on one.
             if response.clicked_by(egui::PointerButton::Primary)
@@ -1319,7 +1340,11 @@ pub fn show_virtual_text_editor(
                     style,
                     char_width,
                 );
-                if !session.model.unfold_at_line(line)
+                let on_mark = (pointer.x - (sticky_gutter_left + lanes.mark_center)).abs()
+                    <= GutterLanes::lane(style) * 0.5;
+                if on_mark && line_problem(line).is_some() {
+                    clicked_problem_line = Some(line);
+                } else if !session.model.unfold_at_line(line)
                     && let Some((start, end)) = fold_region_at(&mut session, syntax, line)
                 {
                     session.model.fold_lines(start, end);
@@ -1479,6 +1504,8 @@ pub fn show_virtual_text_editor(
         paste_refused,
         caret_anchor,
         view,
+        hovered_problem_line,
+        clicked_problem_line,
         find_in_files,
         response,
     }

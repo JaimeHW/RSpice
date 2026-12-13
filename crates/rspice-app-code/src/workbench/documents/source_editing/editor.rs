@@ -555,7 +555,32 @@ fn show_code_document_impl(
             });
         }
     }
+    // A finding's mark in the margin: the line's findings while the
+    // pointer is over it, and the caret taken to the worst of them, said
+    // as Show problem at caret says it, on a click.
+    if let Some(line) = output.hovered_problem_line {
+        let on_line = held.on_line(line);
+        if !on_line.is_empty() {
+            output.response.clone().on_hover_ui_at_pointer(|ui| {
+                findings_tooltip(ui, &held, &on_line, messages, &colors);
+            });
+        }
+    }
+    let mark_announcement = output.clicked_problem_line.and_then(|line| {
+        let finding = held.worst_on_line(line)?;
+        let (line, column) = held.line_column(finding.range.start);
+        reveal_source_location(ui.ctx(), editor_id, line + 1, column + 1);
+        Some(problem_at_caret_announcement(
+            messages,
+            finding.severity,
+            &finding.code,
+            (line + 1, column + 1),
+            &finding.message,
+            held.is_outdated(),
+        ))
+    });
     let announcement = announcement
+        .or(mark_announcement)
         .or_else(|| assist_answer.and_then(|answer| answer.announcement))
         .or_else(|| {
             output.paste_refused.then(|| {

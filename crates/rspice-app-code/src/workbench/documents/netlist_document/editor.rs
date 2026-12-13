@@ -247,6 +247,8 @@ pub fn show(
     let cursor_char_index;
     let selected_byte_range;
     let hover_char_index;
+    let hovered_problem_line;
+    let clicked_problem_line;
     let editor_response;
     let anchor;
     let unanswered_history;
@@ -360,6 +362,8 @@ pub fn show(
         cursor_column = output.cursor_column;
         cursor_char_index = output.cursor_char_index;
         hover_char_index = output.hover_char_index;
+        hovered_problem_line = output.hovered_problem_line;
+        clicked_problem_line = output.clicked_problem_line;
         unanswered_history = output.unanswered_history;
         view = output.view;
         paste_refused = output.paste_refused;
@@ -459,6 +463,25 @@ pub fn show(
     // does the parser's word that a line is not read: the project symbol
     // would name that line's definition as if it bound something. A token
     // that resolves to neither still says so, so a hover never goes silent.
+    // A mark in the margin points at every problem on its line, and a click
+    // on it takes the caret to the worst of them.
+    let on_line = |line: usize| {
+        let mut on_line = problems
+            .iter()
+            .filter(|problem| problem.mark.line == line)
+            .collect::<Vec<_>>();
+        on_line.sort_by(|left, right| right.severity.cmp(&left.severity));
+        on_line
+    };
+    if let Some(problem) = clicked_problem_line.and_then(|line| on_line(line).first().copied()) {
+        crate::workbench::text_editor::text_editor_commands::queue_caret_position(
+            ui.ctx(),
+            editor_id,
+            problem.mark.line + 1,
+            problem.mark.columns.start + 1,
+        );
+        ui.memory_mut(|memory| memory.request_focus(editor_id));
+    }
     let hovered_problems = hover_char_index
         .map(|index| {
             let content = &model.simulation.source.netlist_content;
@@ -471,6 +494,7 @@ pub fn show(
                 })
                 .collect::<Vec<_>>()
         })
+        .or_else(|| hovered_problem_line.map(on_line))
         .unwrap_or_default();
     if !hovered_problems.is_empty() {
         editor_response.clone().on_hover_ui_at_pointer(|ui| {

@@ -126,6 +126,17 @@ impl HeldFindings {
             .map(|index| &self.findings[*index])
     }
 
+    /// The findings that start on zero-based `line`, the most severe first.
+    pub(crate) fn on_line(&self, line: usize) -> Vec<&HeldFinding> {
+        let mut on_line = self
+            .findings
+            .iter()
+            .filter(|finding| self.line_column(finding.range.start).0 == line)
+            .collect::<Vec<_>>();
+        on_line.sort_by_key(|finding| std::cmp::Reverse(finding.severity));
+        on_line
+    }
+
     /// The findings, in source order.
     pub(crate) fn iter(&self) -> std::slice::Iter<'_, HeldFinding> {
         self.findings.iter()
