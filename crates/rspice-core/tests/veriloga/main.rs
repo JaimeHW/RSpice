@@ -63,6 +63,8 @@ mod mixed_dc_sweep_state;
 #[cfg(feature = "veriloga")]
 mod mixed_live_supply;
 #[cfg(feature = "veriloga")]
+mod mixed_resume;
+#[cfg(feature = "veriloga")]
 mod mixed_small_signal_held;
 #[cfg(feature = "veriloga")]
 mod pole_zero_veriloga_rational;
