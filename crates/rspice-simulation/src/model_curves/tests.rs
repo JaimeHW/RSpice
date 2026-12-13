@@ -948,6 +948,7 @@ fn a_model_read_from_a_section_of_its_file_is_the_same_card() {
                     text: format!("{DIODE}\n.end\n"),
                 },
             ],
+            includes: Vec::new(),
             sections: vec!["typical".to_owned()],
             project_owned: false,
         }],
@@ -977,6 +978,7 @@ fn kit_diode(switches: &str) -> CurveModel {
                         ".lib typical\n.lib 'kit.lib' diode_t\n.param dscale=1\n.endl typical\n.lib ss\n.lib 'kit.lib' diode_t\n.param dscale=0.5\n.endl ss\n.lib diode_t\n{card}\n.endl diode_t\n"
                     ),
                 }],
+                includes: Vec::new(),
                 sections: vec!["typical".to_owned()],
                 project_owned: false,
             },
@@ -1032,6 +1034,50 @@ fn a_name_another_library_defines_too_is_read_from_the_models_own() {
     assert_eq!(
         solved(&kit, Fixture::DiodeForward, biases.clone(), &[25.0]).panes,
         solved(&inline, Fixture::DiodeForward, biases, &[25.0]).panes
+    );
+}
+
+/// A file handed over by its name alone is kept where the include of it
+/// names it, and a copy kept before that is not: the include reads the file
+/// the project recorded for it, as a run reads it. Another library a run
+/// of the test reads, with an include the project kept no file for, stops
+/// every part's curves, as it refuses every run of the test, and says so in
+/// the words of the Models page.
+#[test]
+fn an_include_reads_the_file_the_project_recorded_for_it() {
+    let mut kit = kit_diode("");
+    kit.libraries[1] = CurveLibrary {
+        name: "switches".to_owned(),
+        sources: vec![
+            ModelSourceFile {
+                name: "switches.lib".to_owned(),
+                text: ".include 'parts/set.inc'\n".to_owned(),
+            },
+            ModelSourceFile {
+                name: "set.inc".to_owned(),
+                text: ".param is_kit=4.352n\n".to_owned(),
+            },
+        ],
+        includes: vec![ModelSourceInclude {
+            file: "switches.lib".to_owned(),
+            requested: "parts/set.inc".to_owned(),
+            reads: "set.inc".to_owned(),
+        }],
+        sections: Vec::new(),
+        project_owned: false,
+    };
+    let text = model_text(&kit, &NoAbort).expect("the include reads the file recorded for it");
+    assert!(text.contains(".param is_kit=4.352n"), "{text}");
+
+    kit.libraries[1].includes.clear();
+    let Err(CurveRunError::Request(refused)) = model_text(&kit, &NoAbort) else {
+        panic!("an include with no file is refused");
+    };
+    assert_eq!(
+        refused,
+        "Every run of this test reads switches.lib too, and it could not be read: \
+         switches.lib:1 includes parts/set.inc, which the project did not keep with it. Add \
+         switches.lib again together with the files it includes."
     );
 }
 

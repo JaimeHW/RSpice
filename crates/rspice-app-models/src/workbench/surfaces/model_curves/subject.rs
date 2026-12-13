@@ -6,7 +6,8 @@ use std::hash::{Hash, Hasher};
 use std::path::{Component, Path, PathBuf};
 
 use rspice_simulation::model_curves::{
-    CurveDevice, CurveLibrary, CurveModel, CurveModelForm, ModelSourceFile, Polarity, Terminal,
+    CurveDevice, CurveLibrary, CurveModel, CurveModelForm, ModelSourceFile, ModelSourceInclude,
+    Polarity, Terminal,
 };
 
 use crate::state::model_library::{
@@ -88,6 +89,7 @@ impl<'a> RunReads<'a> {
                 libraries.push(CurveLibrary {
                     name: library.name.clone(),
                     sources,
+                    includes: library_includes(library),
                     sections: sections.clone(),
                     project_owned: library.source_authority.is_project_owned(),
                 });
@@ -168,6 +170,7 @@ pub fn curve_model_of_part(
     let own = CurveLibrary {
         name: library.name.clone(),
         sources: sources_of(library, part_id)?,
+        includes: library_includes(library),
         sections,
         project_owned: library.source_authority.is_project_owned(),
     };
@@ -352,23 +355,7 @@ fn library_files(library: &ModelLibrary) -> Option<Vec<ModelSourceFile>> {
     if library.source_contents.is_empty() {
         return None;
     }
-    let folder = common_folder(
-        library
-            .source_contents
-            .iter()
-            .map(|file| file.path.as_path()),
-    );
-    let name = |path: &Path| {
-        path.strip_prefix(&folder)
-            .unwrap_or(path)
-            .components()
-            .filter_map(|part| match part {
-                Component::Normal(part) => Some(part.to_string_lossy().into_owned()),
-                _ => None,
-            })
-            .collect::<Vec<_>>()
-            .join("/")
-    };
+    let name = file_names(library);
     let mut files = library
         .source_contents
         .iter()
@@ -383,6 +370,43 @@ fn library_files(library: &ModelLibrary) -> Option<Vec<ModelSourceFile>> {
         files.swap(0, at);
     }
     Some(files)
+}
+
+/// Which of `library`'s files each of its includes reads, each file named
+/// as [`library_files`] names it.
+fn library_includes(library: &ModelLibrary) -> Vec<ModelSourceInclude> {
+    let name = file_names(library);
+    library
+        .source_edges
+        .iter()
+        .map(|edge| ModelSourceInclude {
+            file: name(&edge.owner),
+            requested: edge.requested_path.clone(),
+            reads: name(&edge.target),
+        })
+        .collect()
+}
+
+/// The name of each of `library`'s files from the folder that holds them
+/// all, so an include between them finds its file.
+fn file_names(library: &ModelLibrary) -> impl Fn(&Path) -> String {
+    let folder = common_folder(
+        library
+            .source_contents
+            .iter()
+            .map(|file| file.path.as_path()),
+    );
+    move |path: &Path| {
+        path.strip_prefix(&folder)
+            .unwrap_or(path)
+            .components()
+            .filter_map(|part| match part {
+                Component::Normal(part) => Some(part.to_string_lossy().into_owned()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("/")
+    }
 }
 
 /// The deepest folder every path stands in.
@@ -438,6 +462,7 @@ pub fn curve_model_of_text(
                 name: "card.lib".to_owned(),
                 text: text.to_owned(),
             }];
+            own.includes = Vec::new();
             own.sections = Vec::new();
         }
         return Ok(model);

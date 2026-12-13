@@ -192,6 +192,15 @@ pub struct ModelSourceFile {
     pub text: String,
 }
 
+/// An include one of a library's files writes, and the file of the library
+/// it reads, each file named as [`ModelSourceFile::name`] names it.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct ModelSourceInclude {
+    pub file: String,
+    pub requested: String,
+    pub reads: String,
+}
+
 /// One library a deck reads: a model file of the project with the files it
 /// includes, or a card given as its text.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -201,6 +210,10 @@ pub struct CurveLibrary {
     /// Its files: the root first, then those it includes, each named from
     /// the folder that holds them all.
     pub sources: Vec<ModelSourceFile>,
+    /// Which of its files each include reads, as the project recorded it
+    /// when the file was added. A run reads an include through these before
+    /// it looks beside the file that writes it, and so does the deck.
+    pub includes: Vec<ModelSourceInclude>,
     /// The sections of the root the deck reads, in order, as a `.lib`
     /// statement reads each; none reads the root whole.
     pub sections: Vec<String>,
@@ -220,6 +233,7 @@ impl CurveLibrary {
                 text: text.into(),
             }],
             name,
+            includes: Vec::new(),
             sections: Vec::new(),
             project_owned: false,
         }

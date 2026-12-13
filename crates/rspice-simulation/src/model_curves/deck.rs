@@ -2,6 +2,7 @@
 
 use std::path::PathBuf;
 
+use rspice_core::netlist::{ParseError, ParseWithAbortError};
 use rspice_model_library::lookup::DefinitionKind;
 use rspice_model_library::{
     CornerModelBinding, MaterializedPlanBinding, NamedModelSources, model_bin_family,
@@ -35,7 +36,7 @@ pub(super) fn model_text(
     }
     let mut read = Vec::new();
     for (index, library) in model.libraries.iter().enumerate() {
-        read.extend(materialized(index, library, abort)?);
+        read.extend(materialized(index, library, index == model.own, abort)?);
     }
     let kept = resolve_materialized_definition_namespace(read, &named_by_model(model, own))
         .map_err(|error| {
@@ -54,30 +55,37 @@ pub(super) fn model_text(
         .collect())
 }
 
-/// What a run reads of `library`, the `index`th the deck reads: each of its
-/// sections in turn, or the whole root where it names none, read from its
-/// own files as a run reads a model file.
+/// What a run reads of `library`, the `index`th the deck reads and the
+/// model's `own` or another: each of its sections in turn, or the whole root
+/// where it names none, read from its own files as a run reads a model file,
+/// each include through the file the project recorded for it first.
 fn materialized(
     index: usize,
     library: &CurveLibrary,
+    own: bool,
     abort: &dyn rspice_core::abort_signal::AbortSignal,
 ) -> Result<Vec<MaterializedPlanBinding>, CurveRunError> {
     let Some(root) = library.sources.first() else {
         return Ok(Vec::new());
     };
     let path = |name: &str| PathBuf::from(format!("{VIRTUAL_FOLDER}/{index}/{name}"));
-    let bundle = rspice_core::netlist::SealedSourceBundle::try_new_relative(
+    let refused =
+        |error: &ParseError| CurveRunError::Request(unreadable(index, library, own, error));
+    let bundle = rspice_core::netlist::SealedSourceBundle::try_new_relative_with_edges(
         library
             .sources
             .iter()
             .map(|file| (path(&file.name), file.text.clone())),
+        library
+            .includes
+            .iter()
+            .map(|include| rspice_core::netlist::SealedSourceEdge {
+                owner: path(&include.file),
+                requested_path: include.requested.clone(),
+                target: path(&include.reads),
+            }),
     )
-    .map_err(|error| {
-        CurveRunError::Request(format!(
-            "The files of {} could not be read together: {error}",
-            library.name
-        ))
-    })?;
+    .map_err(|error| refused(&error))?;
     let root_path = path(&root.name);
     let mut processor = rspice_core::netlist::IncludeProcessor::new_sealed(&root_path, bundle)
         .reading_sources_through(rspice_core::library::importable_source_text);
@@ -94,12 +102,9 @@ fn materialized(
     for section in sections {
         let cards = processor
             .process_sealed_root_with_abort(&root_path, section, abort)
-            .map_err(|error| {
-                if abort.is_aborted() {
-                    CurveRunError::Cancelled
-                } else {
-                    CurveRunError::Request(format!("{} could not be read: {error}", library.name))
-                }
+            .map_err(|error| match error {
+                ParseWithAbortError::Parse(error) if !abort.is_aborted() => refused(&error),
+                _ => CurveRunError::Cancelled,
             })?;
         // A section of Verilog-A alone gives a deck no cards, as it gives a
         // run none.
@@ -119,11 +124,93 @@ fn materialized(
             library.project_owned,
         )
         .map_err(|error| {
-            CurveRunError::Request(format!("{} could not be read: {error}", library.name))
+            CurveRunError::Request(format!(
+                "{} could not be read: {}",
+                listed_name(library),
+                in_library(index, library, &error)
+            ))
         })?;
         read.push(binding);
     }
     Ok(read)
+}
+
+/// Why `library`, the `index`th the deck reads, could not be read, in the
+/// words of the Models page: the file by the name the page lists it by, each
+/// file of it by its name in its folder, and an include whose file the
+/// project did not keep with it said so. Of a library other than the
+/// model's `own`, that a run of the test reads it too, which is why it
+/// stops the curves: a run of the test is refused for it as well.
+fn unreadable(index: usize, library: &CurveLibrary, own: bool, error: &ParseError) -> String {
+    let listed = listed_name(library);
+    let each = match error {
+        ParseError::MissingSources(each) => each.iter().collect(),
+        one => vec![one],
+    };
+    let mut not_kept = false;
+    let reasons = each
+        .into_iter()
+        .map(|reason| match reason {
+            ParseError::SourceNotInDeck {
+                origin, requested, ..
+            } => {
+                not_kept = true;
+                let at = origin.as_ref().map_or_else(
+                    || listed.clone(),
+                    |origin| in_library(index, library, &origin.to_string()),
+                );
+                format!("{at} includes {requested}, which the project did not keep with it")
+            }
+            other => in_library(index, library, &other.to_string()),
+        })
+        .collect::<Vec<_>>()
+        .join("; ");
+    let reasons = reasons.trim_end_matches('.');
+    let said = if own {
+        format!("{listed} could not be read: {reasons}.")
+    } else {
+        format!("Every run of this test reads {listed} too, and it could not be read: {reasons}.")
+    };
+    if not_kept {
+        format!("{said} Add {listed} again together with the files it includes.")
+    } else {
+        said
+    }
+}
+
+/// The name the Models page lists `library` by: its first file's name.
+fn listed_name(library: &CurveLibrary) -> String {
+    library
+        .sources
+        .first()
+        .and_then(|root| root.name.rsplit('/').next())
+        .map_or_else(|| library.name.clone(), str::to_owned)
+}
+
+/// `text` with each path of `library`'s files, the `index`th the deck
+/// reads, written as the file's name in its folder: no reader knows the
+/// folder the deck reads them from.
+fn in_library(index: usize, library: &CurveLibrary, text: &str) -> String {
+    let mut files = library
+        .sources
+        .iter()
+        .map(|file| {
+            (
+                format!("{VIRTUAL_FOLDER}/{index}/{}", file.name),
+                &file.name,
+            )
+        })
+        .collect::<Vec<_>>();
+    files.sort_by_key(|(path, _)| std::cmp::Reverse(path.len()));
+    let mut text = text.to_owned();
+    for (path, name) in files {
+        text = text
+            .replace(&path, name)
+            .replace(&path.replace('/', "\\"), name);
+    }
+    let folder = format!("{VIRTUAL_FOLDER}/{index}/");
+    text.replace(&folder, "")
+        .replace(&folder.replace('/', "\\"), "")
 }
 
 /// The name a library's reading goes by while the deck's names are
