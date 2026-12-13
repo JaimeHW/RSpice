@@ -6,8 +6,8 @@
 
 pub use rspice_core_devices::device::veriloga_builtins::GeneratedVerilogAModelDescriptor;
 use rspice_core_devices::device::veriloga_builtins::{
-    GENERATED_VERILOGA_DESCRIPTOR_ABI_VERSION, GeneratedVerilogATerminalDirection, generated_veriloga_model_descriptor,
-    generated_veriloga_model_descriptors,
+    GENERATED_VERILOGA_DESCRIPTOR_ABI_VERSION, GeneratedVerilogATerminalDirection,
+    generated_veriloga_model_descriptor, generated_veriloga_model_descriptors,
 };
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
