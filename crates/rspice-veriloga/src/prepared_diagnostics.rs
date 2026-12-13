@@ -28,6 +28,9 @@ struct SourceSegment {
     exact: bool,
     /// How a changed line lines up with its original; `None` when exact.
     alignment: Option<LineAlignment>,
+    /// What a finding inside the line's expansion adds: the macro and where
+    /// it is defined.
+    macro_note: Option<String>,
 }
 
 impl crate::runtime_report::SiteLines for PreparedSourceMap {
@@ -58,6 +61,7 @@ impl PreparedSourceMap {
                     content_bytes: text.trim_end_matches(['\r', '\n']).len(),
                     exact: true,
                     alignment: None,
+                    macro_note: None,
                 }
             })
             .collect();
@@ -95,6 +99,15 @@ impl PreparedSourceMap {
         source_for_path: impl Fn(&Path) -> Option<&'a str>,
     ) -> Self {
         let mut result = Self::default();
+        let mut files = Vec::<(String, &'a str)>::new();
+        for segment in &preprocessed.segments {
+            let shown = crate::source::display_path(&segment.logical_path);
+            if !files.iter().any(|(file, _)| *file == shown)
+                && let Some(source) = source_for_path(&segment.logical_path)
+            {
+                files.push((shown, source));
+            }
+        }
         // Index each document once, avoiding a scan from its beginning for
         // every expanded line. These borrowed documents are not retained.
         let mut documents = HashMap::new();
@@ -131,6 +144,17 @@ impl PreparedSourceMap {
             let expanded_content =
                 preprocessed.source[expanded.clone()].trim_end_matches(['\r', '\n']);
             let exact = expanded_content == original_content;
+            let alignment =
+                (!exact).then(|| LineAlignment::new(expanded_content, original_content));
+            let macro_note = alignment.as_ref().and_then(|alignment| {
+                crate::source_diagnostics::macro_note_at(
+                    &source[original.start + alignment.prefix()..],
+                    &crate::source::display_path(&segment.logical_path),
+                    source,
+                    segment.source_line,
+                    files.iter().cloned(),
+                )
+            });
             result.segments.push(SourceSegment {
                 expanded,
                 original: original.clone(),
@@ -138,7 +162,8 @@ impl PreparedSourceMap {
                 line: segment.source_line,
                 content_bytes: original_content.len(),
                 exact,
-                alignment: (!exact).then(|| LineAlignment::new(expanded_content, original_content)),
+                alignment,
+                macro_note,
             });
         }
         result
@@ -173,7 +198,11 @@ impl PreparedSourceMap {
                     severity: diagnostic.severity,
                     phase: diagnostic.phase,
                     code: diagnostic.code,
-                    message: diagnostic.message,
+                    message: diagnostic.message
+                        + mapped
+                            .as_ref()
+                            .and_then(|span| span.note)
+                            .unwrap_or_default(),
                     path: mapped
                         .as_ref()
                         .map(|span| crate::source::display_path(span.path)),
@@ -244,6 +273,7 @@ impl PreparedSourceMap {
         // content, every original byte is an ASCII CR or LF boundary.
         let boundary =
             |offset| offset >= segment.content_bytes || expanded_line.is_char_boundary(offset);
+        let mut note = None;
         let (range, column) = if segment.exact && boundary(start) && boundary(end) {
             (
                 segment.original.start + start..segment.original.start + end,
@@ -257,6 +287,9 @@ impl PreparedSourceMap {
             let content = expanded_line.trim_end_matches(['\r', '\n']);
             let (range, column) = alignment.map(content, local_start, local_end);
             let clamp = |offset: usize| segment.original.start + offset.min(segment.original.len());
+            if range.start == alignment.prefix() {
+                note = segment.macro_note.as_deref();
+            }
             (clamp(range.start)..clamp(range.end), column)
         } else {
             (segment.original.clone(), 1)
@@ -266,6 +299,7 @@ impl PreparedSourceMap {
             range,
             line: segment.line,
             column,
+            note,
         })
     }
 }
@@ -275,4 +309,6 @@ pub(crate) struct SourceCoordinates<'a> {
     pub(crate) range: Range<usize>,
     pub(crate) line: usize,
     pub(crate) column: usize,
+    /// What a finding inside a macro's expansion adds to its message.
+    pub(crate) note: Option<&'a str>,
 }

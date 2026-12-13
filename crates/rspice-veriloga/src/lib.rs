@@ -1494,7 +1494,10 @@ impl VerilogACompiler {
         let phase_started = web_time::Instant::now();
         let mut source_file = Parser::new(&tokens)
             .selecting_delays(self.options.delay_select)
-            .parse()?;
+            .parse_all()
+            .map_err(|errors| {
+                CompileError::multiple(errors.into_iter().map(CompileError::Parser).collect())
+            })?;
         // Packages, imports and nettypes (IEEE 1800-2017 clause 26), once the
         // whole unit is read, so a package may follow its importer.
         semantic::packages::resolve(&mut source_file)?;

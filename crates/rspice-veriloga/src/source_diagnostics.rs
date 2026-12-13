@@ -187,6 +187,12 @@ pub(crate) fn map_diagnostics_with_sources<'a>(
     preprocessed: &'a PreprocessedSource,
     source_for_path: impl Fn(&Path) -> Option<&'a str>,
 ) -> Vec<SourceCompileDiagnostic> {
+    let mut paths = Vec::<&Path>::new();
+    for segment in &preprocessed.segments {
+        if !paths.contains(&segment.logical_path.as_path()) {
+            paths.push(&segment.logical_path);
+        }
+    }
     diagnostics
         .into_iter()
         .map(|diagnostic| {
@@ -194,11 +200,19 @@ pub(crate) fn map_diagnostics_with_sources<'a>(
                 .span
                 .as_ref()
                 .and_then(|span| preprocessed.map_span(span, &source_for_path));
+            let note = mapped.as_ref().and_then(|span| {
+                macro_note(
+                    span,
+                    paths.iter().filter_map(|path| {
+                        Some((crate::source::display_path(path), source_for_path(path)?))
+                    }),
+                )
+            });
             SourceCompileDiagnostic {
                 severity: diagnostic.severity,
                 phase: diagnostic.phase,
                 code: diagnostic.code,
-                message: diagnostic.message,
+                message: diagnostic.message + note.as_deref().unwrap_or_default(),
                 path: mapped
                     .as_ref()
                     .map(|span| crate::source::display_path(span.path)),
@@ -209,6 +223,65 @@ pub(crate) fn map_diagnostics_with_sources<'a>(
             }
         })
         .collect()
+}
+
+/// The note for a finding placed on a macro's use because its mistake is in
+/// the text the macro expands to: which macro, and the line that defines it,
+/// in the use's own file before the use or else in one of `files`.
+pub(crate) fn macro_note<'a>(
+    span: &MappedSourceSpan<'_>,
+    files: impl IntoIterator<Item = (String, &'a str)>,
+) -> Option<String> {
+    macro_note_at(
+        span.source.get(span.byte_start..)?,
+        &crate::source::display_path(span.path),
+        span.source,
+        span.line,
+        files,
+    )
+}
+
+/// [`macro_note`] for the original text `at` a mapped location on `line` of
+/// the file `own`, whose whole text is `source`.
+pub(crate) fn macro_note_at<'a>(
+    at: &str,
+    own: &str,
+    source: &str,
+    line: usize,
+    files: impl IntoIterator<Item = (String, &'a str)>,
+) -> Option<String> {
+    let name = at.strip_prefix('`')?;
+    let name = &name[..name
+        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .unwrap_or(name.len())];
+    if name.is_empty() {
+        return None;
+    }
+    let defined = |text: &str, before: usize| {
+        text.lines()
+            .take(before)
+            .enumerate()
+            .filter(|(_, line)| {
+                line.trim_start()
+                    .strip_prefix("`define")
+                    .and_then(|rest| rest.trim_start().strip_prefix(name))
+                    .is_some_and(|rest| {
+                        !rest.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
+                    })
+            })
+            .last()
+            .map(|(index, _)| index + 1)
+    };
+    if let Some(line) = defined(source, line.saturating_sub(1)) {
+        return Some(format!(" (inside `{name}, defined on line {line})"));
+    }
+    files
+        .into_iter()
+        .filter(|(file, _)| file != own)
+        .find_map(|(file, text)| {
+            let line = defined(text, usize::MAX)?;
+            Some(format!(" (inside `{name}, defined at {file}:{line})"))
+        })
 }
 
 /// Borrows the exact source snapshot, so editor consumers can authenticate it
@@ -301,6 +374,7 @@ pub(crate) struct LineAlignment {
     /// Leading content bytes both lines share.
     prefix: usize,
     /// Trailing content bytes both lines share, disjoint from `prefix`.
+    /// (The rewritten middle starts at `prefix`, see [`Self::prefix`].)
     suffix: usize,
     original_len: usize,
     expanded_len: usize,
@@ -309,6 +383,12 @@ pub(crate) struct LineAlignment {
 }
 
 impl LineAlignment {
+    /// Where the rewritten middle starts, in bytes of either line: the first
+    /// invocation in the original.
+    pub(crate) fn prefix(&self) -> usize {
+        self.prefix
+    }
+
     /// Both arguments are line content without the line terminator.
     pub(crate) fn new(expanded: &str, original: &str) -> Self {
         let prefix: usize = expanded

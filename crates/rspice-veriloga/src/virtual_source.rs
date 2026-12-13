@@ -313,10 +313,18 @@ impl VirtualRuntimeCompileFailure {
                             .map(|dependency| dependency.source.as_str())
                     })
                 });
+                let note = mapped.as_ref().and_then(|span| {
+                    crate::source_diagnostics::macro_note(
+                        span,
+                        dependencies.iter().map(|dependency| {
+                            (dependency.logical_path.clone(), dependency.source.as_str())
+                        }),
+                    )
+                });
                 VirtualSourceDiagnostic {
                     phase: diagnostic.phase,
                     code: diagnostic.code,
-                    message: diagnostic.message,
+                    message: diagnostic.message + note.as_deref().unwrap_or_default(),
                     logical_path: mapped.as_ref().map(|span| path_to_logical(span.path)),
                     source: mapped.as_ref().map(|span| span.source.to_owned()),
                     byte_start: mapped.as_ref().map(|span| span.byte_start),

@@ -413,6 +413,21 @@ const EDGE_EVENT_AS_CROSS_CODE: &str = "VA-SEM-EDGE-EVENT-AS-CROSS";
 /// point. One finding per module lists them all.
 const RETAINED_VARIABLE_CODE: &str = "VA-SEM-RETAINED-VARIABLE";
 
+/// How deeply the analysis is nested as a statement starts, so that a
+/// mistake in the statement leaves the next one read at the same depth.
+struct StatementState {
+    guards: usize,
+    regions: usize,
+    substitutions: usize,
+    shadows: usize,
+    scopes: usize,
+    initial_step_guards: usize,
+    operator_guard_depth: usize,
+    runtime_loop_depth: usize,
+    event_depth: usize,
+    operand_depth: usize,
+}
+
 /// Diagnostic code for a variable read and never assigned.
 const NEVER_ASSIGNED_CODE: &str = "VA-SEM-NEVER-ASSIGNED";
 
@@ -2678,7 +2693,13 @@ impl SemanticAnalyzer {
         if let Some(block) = &module.analog_block {
             function_effects::validate_control_tasks(&block.statements, &self.user_functions)?;
             for stmt in &block.statements {
-                self.analyze_statement(stmt, &mut analyzed, &mut statements)?;
+                let state = self.statement_state();
+                if let Err(error) = self.analyze_statement(stmt, &mut analyzed, &mut statements) {
+                    // The mistake is noted and the next statement read, at
+                    // the depth this one started: every mistake in one pass.
+                    self.restore_statement_state(state);
+                    self.note_statement_error(error)?;
+                }
             }
         }
 
@@ -10947,6 +10968,61 @@ impl SemanticAnalyzer {
                 .filter_map(|expression| Self::direct_parameter_reference(expression, param_names))
                 .collect(),
             exclude_expressions: range.exclude.iter().filter_map(computed).collect(),
+        }
+    }
+
+    /// How deeply the analysis is nested as a statement starts.
+    fn statement_state(&self) -> StatementState {
+        StatementState {
+            guards: self.guard_stack.len(),
+            regions: self.region_stack.len(),
+            substitutions: self.subst_stack.len(),
+            shadows: self.array_bound_shadows.len(),
+            scopes: self.symbols.depth(),
+            initial_step_guards: self.unfiltered_initial_step_guards.len(),
+            operator_guard_depth: self.dynamic_analog_operator_guard_depth,
+            runtime_loop_depth: self.runtime_loop_depth,
+            event_depth: self.assignment_events.event_depth,
+            operand_depth: self.assignment_events.operand_depth,
+        }
+    }
+
+    /// Return the analysis to the depth `state` saved, after a statement
+    /// that stopped part way.
+    fn restore_statement_state(&mut self, state: StatementState) {
+        self.guard_stack.truncate(state.guards);
+        self.region_stack.truncate(state.regions);
+        self.subst_stack.truncate(state.substitutions);
+        self.array_bound_shadows.truncate(state.shadows);
+        while self.symbols.depth() > state.scopes {
+            self.symbols.exit_scope();
+        }
+        self.unfiltered_initial_step_guards
+            .truncate(state.initial_step_guards);
+        self.dynamic_analog_operator_guard_depth = state.operator_guard_depth;
+        self.runtime_loop_depth = state.runtime_loop_depth;
+        self.assignment_events.event_depth = state.event_depth;
+        self.assignment_events.operand_depth = state.operand_depth;
+    }
+
+    /// Keep a statement's mistakes with the module's others, once each; a
+    /// failure that is not a mistake in the source ends the analysis.
+    fn note_statement_error(&mut self, error: CompileError) -> CompileResult<()> {
+        match error {
+            CompileError::Semantic(error) => {
+                if !self
+                    .errors
+                    .iter()
+                    .any(|seen| seen.span == error.span && seen.kind.code() == error.kind.code())
+                {
+                    self.errors.push(error);
+                }
+                Ok(())
+            }
+            CompileError::Multiple(errors) => errors
+                .into_iter()
+                .try_for_each(|error| self.note_statement_error(error)),
+            other => Err(other),
         }
     }
 

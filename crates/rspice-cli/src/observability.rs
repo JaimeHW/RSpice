@@ -63,6 +63,39 @@ pub fn compiler_diagnostic(diagnostic: &rspice_veriloga::SourceCompileDiagnostic
 
 pub fn compiler_diagnostic_text(diagnostic: &rspice_veriloga::SourceCompileDiagnostic) {
     crate::console::diagnostic_line(format_args!("{diagnostic}"));
+    if let Some(excerpt) = source_excerpt(diagnostic) {
+        crate::console::diagnostic_line(format_args!("{excerpt}"));
+    }
+}
+
+/// The source line a diagnostic is about, numbered, with a marker under its
+/// column, when the line can be read from its file.
+fn source_excerpt(diagnostic: &rspice_veriloga::SourceCompileDiagnostic) -> Option<String> {
+    static FILES: OnceLock<Mutex<std::collections::HashMap<String, Option<String>>>> =
+        OnceLock::new();
+    let path = diagnostic.path.as_deref()?;
+    let number = diagnostic.line.filter(|line| *line > 0)?;
+    let mut files = FILES
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let text = files
+        .entry(path.to_owned())
+        .or_insert_with(|| std::fs::read_to_string(path).ok())
+        .as_deref()?;
+    let line = text.lines().nth(number - 1)?.trim_end();
+    let gutter = number.to_string();
+    let mut excerpt = format!("  {gutter} | {line}");
+    if let Some(column) = diagnostic.column.filter(|column| *column > 0) {
+        // Tabs stay tabs, so the marker lines up however they are shown.
+        let indent = line
+            .chars()
+            .take(column - 1)
+            .map(|c| if c == '\t' { '\t' } else { ' ' })
+            .collect::<String>();
+        excerpt.push_str(&format!("\n  {} | {indent}^", " ".repeat(gutter.len())));
+    }
+    Some(excerpt)
 }
 
 /// Add version and process correlation to a command's existing JSON fields.

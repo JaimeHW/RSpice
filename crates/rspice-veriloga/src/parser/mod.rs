@@ -41,6 +41,9 @@ struct AnsiPortContext {
 pub struct Parser<'a> {
     tokens: &'a [Token],
     pos: usize,
+    /// The mistakes read past so far, each where the reading resumed after
+    /// it (see [`Self::recover`]).
+    recovered: Vec<ParseError>,
     /// Processes declared so far in the module being parsed, used to hand out
     /// [`DigitalProcessId`]s in declaration order.
     next_process_id: u32,
@@ -95,6 +98,7 @@ impl<'a> Parser<'a> {
         Self {
             tokens,
             pos: 0,
+            recovered: Vec::new(),
             next_process_id: 0,
             time_scale: crate::time_scale::ModuleTimeScale::default(),
             net_defaults: Vec::new(),
@@ -154,10 +158,73 @@ impl<'a> Parser<'a> {
         })
     }
 
-    /// Parse a complete source file
+    /// Parse a complete source file, refusing it at its first mistake.
     pub fn parse(&mut self) -> Result<SourceFile, ParseError> {
-        self.parse_items()
-            .map_err(|error| self.name_reserved_word(error))
+        self.parse_all().map_err(|mut errors| errors.swap_remove(0))
+    }
+
+    /// Parse a complete source file and find every mistake in it: after a
+    /// mistake in a statement or a module item, the reading resumes at the
+    /// next `;`, or at the `end`, `endcase`, `endfunction` or `endmodule` that
+    /// closes the construct the mistake is in. The mistakes are in source
+    /// order.
+    pub fn parse_all(&mut self) -> Result<SourceFile, Vec<ParseError>> {
+        let parsed = self.parse_items();
+        let mut errors = std::mem::take(&mut self.recovered);
+        match parsed {
+            Ok(file) if errors.is_empty() => return Ok(file),
+            Ok(_) => {}
+            // A construct left unclosed after a mistake inside it lost its
+            // closer to the mistake's recovery, as `endmodul` takes the
+            // module's end with it: the mistake is the one to report.
+            Err(error)
+                if matches!(error.kind, ParseErrorKind::Unclosed { .. })
+                    && errors
+                        .iter()
+                        .any(|earlier| earlier.span.start > error.span.start) => {}
+            Err(error) => errors.push(error),
+        }
+        errors.sort_by_key(|error| error.span.start);
+        Err(errors
+            .into_iter()
+            .map(|error| self.name_reserved_word(error))
+            .collect())
+    }
+
+    /// Note `error` and read past the mistake it reports: to the end of its
+    /// statement (`;`), or to the `end`, `endcase`, `endfunction` or
+    /// `endmodule` that closes the construct it is in. `start` is the token
+    /// the statement or item began at, of which at least one is read past.
+    /// A construct left unclosed, or a mistake at the end of the text, cannot
+    /// be read past and is returned.
+    fn recover(&mut self, error: ParseError, start: usize) -> Result<(), ParseError> {
+        if matches!(error.kind, ParseErrorKind::Unclosed { .. }) || self.at_end() {
+            return Err(error);
+        }
+        self.recovered.push(error);
+        if self.pos == start {
+            self.advance();
+        }
+        let mut depth = 0_usize;
+        while !self.at_end() {
+            match self.current().kind {
+                TokenKind::Semicolon if depth == 0 => {
+                    self.advance();
+                    return Ok(());
+                }
+                TokenKind::Begin | TokenKind::Case | TokenKind::Casex | TokenKind::Casez => {
+                    depth += 1;
+                }
+                TokenKind::End | TokenKind::Endcase if depth > 0 => depth -= 1,
+                TokenKind::End
+                | TokenKind::Endcase
+                | TokenKind::Endfunction
+                | TokenKind::Endmodule => return Ok(()),
+                _ => {}
+            }
+            self.advance();
+        }
+        Ok(())
     }
 
     /// A parse error at a SystemVerilog reserved word outside the subset
@@ -689,7 +756,10 @@ impl<'a> Parser<'a> {
                     start,
                 ));
             }
-            self.parse_module_item(&mut module)?;
+            let start = self.pos;
+            if let Err(error) = self.parse_module_item(&mut module) {
+                self.recover(error, start)?;
+            }
         }
 
         self.expect(TokenKind::Endmodule)?;
@@ -2647,13 +2717,20 @@ impl<'a> Parser<'a> {
             self.parse_attributes()?;
             // Block-local variable declarations (LRM allows them in named
             // blocks; accept them in unnamed blocks for robustness)
+            let start = self.pos;
             if matches!(
                 self.current().kind,
                 TokenKind::Real | TokenKind::Integer | TokenKind::String
             ) {
-                variables.push(self.parse_variable_decl()?);
+                match self.parse_variable_decl() {
+                    Ok(declaration) => variables.push(declaration),
+                    Err(error) => self.recover(error, start)?,
+                }
             } else {
-                statements.push(self.parse_analog_statement()?);
+                match self.parse_analog_statement() {
+                    Ok(statement) => statements.push(statement),
+                    Err(error) => self.recover(error, start)?,
+                }
             }
         }
 

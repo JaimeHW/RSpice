@@ -342,6 +342,29 @@ impl std::error::Error for PreprocessorError {
     }
 }
 
+/// The one-based column on `line` of the construct `message` is about: the
+/// `` `name `` it names, an unterminated comment's `/*`, or else the line's
+/// first character, where its directive starts.
+fn error_column(message: &str, line: &str) -> usize {
+    let named = message.split('`').nth(1).map(|rest| {
+        let end = rest
+            .find(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$'))
+            .unwrap_or(rest.len());
+        format!("`{}", &rest[..end])
+    });
+    let at = named
+        .filter(|named| named.len() > 1)
+        .and_then(|named| line.find(&named))
+        .or_else(|| {
+            message
+                .starts_with("Unterminated block comment")
+                .then(|| line.find("/*"))
+                .flatten()
+        })
+        .unwrap_or(line.len() - line.trim_start().len());
+    line[..at].chars().count() + 1
+}
+
 impl PreprocessorError {
     /// Stable diagnostic code for this refusal.
     pub fn code(&self) -> &'static str {
@@ -1018,7 +1041,16 @@ impl Preprocessor {
         self.keyword_floor = floor;
         self.include_stack.remove(&logical_path);
         self.current_file = previous_file;
-        let mut result = result?;
+        let mut result = result.map_err(|mut error| {
+            if error.column.is_none()
+                && error.line > 0
+                && error.file.as_ref() == Some(&logical_path)
+                && let Some(text) = document.source.lines().nth(error.line - 1)
+            {
+                error.column = Some(error_column(&error.message, text));
+            }
+            error
+        })?;
         let shown = display_path(&logical_path);
         if wrapped && before != KeywordSet::SystemVerilog2017 {
             result.prepend_source(
