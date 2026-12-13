@@ -16,8 +16,8 @@ use rspice_app_workbench::workbench::state::WorkbenchSession;
 use crate::workbench::documents::source_editing::SourceEditingParts;
 use rspice_app_state::workbench::app_state::model::Model;
 use rspice_app_state::workbench::app_state::model::{
-    CompileRecordInputs, apply_compiled_interface, compile_record, diagnostic_capacity_failure,
-    receipt_from_report, with_interface_outcome,
+    CompileRecordInputs, compile_record, diagnostic_capacity_failure, receipt_from_report,
+    with_interface_outcome,
 };
 use rspice_simulation::project_veriloga::VerilogASourceOperationToken;
 
@@ -701,34 +701,11 @@ pub fn poll_veriloga_compile(
             .cloned();
             let receipt = match &selecting {
                 Some(reference) => {
-                    let symbol = crate::state::CellViewRef::new(
-                        &reference.library,
-                        &reference.cell,
-                        "symbol",
-                    );
-                    let drawn = model.load_symbol_document(&symbol).ok();
-                    let applied = apply_compiled_interface(
-                        &mut model.library_manager,
-                        &model.workspace.content.schematic_buffers,
-                        reference,
-                        &report,
-                    );
-                    if applied.wrote {
-                        model.workspace.content.project_metadata_dirty = true;
-                        // Placed instances draw the module as it now stands,
-                        // their wires on the pins they kept.
-                        let redrawn = model.load_symbol_document(&symbol).ok();
-                        model.carry_placed_instances(
-                            &symbol,
-                            drawn.as_ref(),
-                            redrawn.as_ref(),
-                            &Default::default(),
-                            None,
-                        );
-                    }
-                    if let crate::state::VerilogAInterfaceOutcome::Refused(reason) =
-                        &applied.outcome
-                    {
+                    // Placed instances draw the module as it now stands,
+                    // their wires on the pins they kept, in the same undo
+                    // step as the cell.
+                    let outcome = model.publish_compiled_interface(reference, &report, false);
+                    if let crate::state::VerilogAInterfaceOutcome::Refused(reason) = &outcome {
                         model.record(
                             LogSeverity::Warning,
                             LogSource::Studio,
@@ -737,7 +714,7 @@ pub fn poll_veriloga_compile(
                             ),
                         );
                     }
-                    let receipt = with_interface_outcome(receipt, reference, applied.outcome);
+                    let receipt = with_interface_outcome(receipt, reference, outcome);
                     super::veriloga_interface::offer_placement(
                         &mut code.veriloga,
                         receipt,

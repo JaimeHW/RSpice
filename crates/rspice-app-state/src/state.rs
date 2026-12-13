@@ -115,7 +115,8 @@ pub use rspice_vocabulary::hierarchy_path::{
 pub use simulate_pages::{SimulationPage, VerificationPage};
 pub use text_snapshot::{TextSnapshot, preferred_newline};
 pub use veriloga_receipt::{
-    VerilogACompileReceipt, VerilogAInterfaceOutcome, VerilogAPlacementHandoff,
+    VerilogACompileReceipt, VerilogAInterfaceChange, VerilogAInterfaceOutcome,
+    VerilogAPlacementHandoff,
 };
 // The design-management model is a crate of its own so the design, project and
 // hardcopy crates share it. It is re-exported here because it is still the

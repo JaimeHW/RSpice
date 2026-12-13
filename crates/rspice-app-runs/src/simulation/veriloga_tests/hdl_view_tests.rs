@@ -19,7 +19,7 @@ use crate::state::{
     ProjectSourceOwner, RetainedTrace, View, ViewType,
 };
 use rspice_app_state::workbench::app_state::model::{
-    apply_compiled_interface, compile_project_bundle_receipt,
+    InstanceRule, apply_compiled_interface, compile_project_bundle_receipt,
 };
 use rspice_results::analysis_payload::AnalysisResultPayload;
 use rspice_results::run::SimulationRunLifecycle;
@@ -111,6 +111,7 @@ fn add_source_cell(
         &state.model.workspace.content.schematic_buffers,
         &reference,
         receipt.compilation.report(),
+        InstanceRule::UNPLACED,
     );
     assert!(applied.wrote, "{cell}: {:?}", applied.outcome);
     assert!(

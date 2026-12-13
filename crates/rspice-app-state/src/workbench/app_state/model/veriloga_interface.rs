@@ -4,7 +4,14 @@
 //! module whose ports differ from it is a finding of that compile, and
 //! `veriloga.ports` is left as it was. Otherwise the module's last clean
 //! compile defines them: its formal ports become `veriloga.ports`, and the
-//! generated `symbol` view follows. A hand-edited symbol is never rewritten
+//! generated `symbol` view follows. A recompile keeps that symbol's body and
+//! the place of every pin the module still declares, gives a new port a pin
+//! in the next free place on its side, and takes away a pin the module no
+//! longer declares. Not when a wire holds that pin on a placed instance:
+//! then neither the ports nor the symbol change, the compile says why, and
+//! only Update symbol and instances takes the pin off, leaving the wire
+//! attached to nothing. Every placed instance draws what the cell then says,
+//! in the same undo step as the cell. A hand-edited symbol is never rewritten
 //! here. How far it has drifted from the module is measured instead, for the
 //! editor and the inspector to offer "Update symbol".
 //!
@@ -25,18 +32,22 @@
 //! netlister's allowlist are both read from. A module refused for its ports
 //! writes neither, and a recompile that changes nothing writes nothing.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use rspice_core::PortCarrier;
 use rspice_design::library::metadata::{
     CellParameter, ParameterDeclaration, ParameterRange, ParameterScope, ParameterValueType,
     RangeBound, RangeValue, SourceViewPort, VERILOGA_PARAMETER_CONTRACT_KEY, VERILOGA_PORTS_KEY,
-    encode_source_view_ports, encode_veriloga_parameter_contract, parameter_number_text,
+    decode_source_view_ports, encode_source_view_ports, encode_veriloga_parameter_contract,
+    parameter_number_text,
 };
 use rspice_design::schematic::owned::Schematic;
+use rspice_design::symbol::SymbolDocument;
+use rspice_design::symbol::edit::resolve_symbol_instance_wiring;
 use rspice_design::symbol::generated::{
-    GENERATED_SYMBOL_VIEW, is_generated_symbol, store_generated_interface_symbol,
+    GENERATED_PORTS_KEY, GENERATED_SYMBOL_VIEW, encode_ports, is_generated_symbol,
+    store_generated_interface_symbol,
 };
 use rspice_design::symbol_generation::InterfacePin;
 use rspice_design_model::bus::{BusDeclaration, BusNotation};
@@ -58,7 +69,7 @@ use crate::state::{
     CellViewRef, LibraryManager, PortDirection, PortSpec, ProjectSourceBundle, ProjectSourceOwner,
     ProjectSourceRegistry, SymbolElectricalType, View, ViewType,
 };
-use crate::state::{VerilogACompileReceipt, VerilogAInterfaceOutcome};
+use crate::state::{VerilogACompileReceipt, VerilogAInterfaceChange, VerilogAInterfaceOutcome};
 
 /// The view whose ports define a cell when it has one.
 const SCHEMATIC_VIEW: &str = "schematic";
@@ -68,6 +79,32 @@ const SCHEMATIC_VIEW: &str = "schematic";
 pub struct AppliedInterface {
     pub outcome: VerilogAInterfaceOutcome,
     pub wrote: bool,
+    /// Whether the cell's ports or its symbol changed, so placed instances
+    /// draw something new.
+    pub redraws: bool,
+}
+
+/// The pins a wire holds on the placed instances of a cell, by lowercased
+/// pin name, with the instances (drawing key, component) holding each.
+pub type WiredPins = BTreeMap<String, BTreeSet<(String, u64)>>;
+
+/// What a compile may do to the placed instances of its cell.
+#[derive(Clone, Copy)]
+pub struct InstanceRule<'a> {
+    /// The pins a wire holds on placed instances, drawn as the symbol given.
+    pub wired: &'a dyn Fn(&SymbolDocument) -> WiredPins,
+    /// Take a wired pin off the symbol and the instances anyway: Update
+    /// symbol and instances. Without it a compile that would leaves the
+    /// cell's ports and symbol as they were.
+    pub release_wired: bool,
+}
+
+impl InstanceRule<'_> {
+    /// A cell nothing places yet.
+    pub const UNPLACED: InstanceRule<'static> = InstanceRule {
+        wired: &|_| WiredPins::new(),
+        release_wired: false,
+    };
 }
 
 /// The interface a compiled module's formal ports declare, in the order the
@@ -247,16 +284,19 @@ pub fn interface_pins(ports: &[SourceViewPort]) -> Vec<InterfacePin> {
 }
 
 /// Give the cell of the Verilog-A view at `reference` the interface its
-/// clean compile declares, under the rule in this module's header.
+/// clean compile declares, under the rule in this module's header, taking a
+/// wired pin away only as `instances` allows.
 pub fn apply_compiled_interface(
     libraries: &mut LibraryManager,
     schematic_buffers: &HashMap<String, Schematic>,
     reference: &CellViewRef,
     report: &RuntimeCompileReport,
+    instances: InstanceRule<'_>,
 ) -> AppliedInterface {
     let refused = |reason: String| AppliedInterface {
         outcome: VerilogAInterfaceOutcome::Refused(reason),
         wrote: false,
+        redraws: false,
     };
     let ports = match compiled_interface(report) {
         Ok(ports) => ports,
@@ -285,6 +325,7 @@ pub fn apply_compiled_interface(
             return AppliedInterface {
                 outcome: VerilogAInterfaceOutcome::SchematicMismatch { schematic, module },
                 wrote: false,
+                redraws: false,
             };
         }
         // The schematic owns the ports; the module still owns its
@@ -303,6 +344,7 @@ pub fn apply_compiled_interface(
         return AppliedInterface {
             outcome: VerilogAInterfaceOutcome::MatchesSchematic,
             wrote,
+            redraws: false,
         };
     }
     if library.read_only {
@@ -322,15 +364,65 @@ pub fn apply_compiled_interface(
         Ok(encoded) => encoded,
         Err(reason) => return refused(reason),
     };
-    let interface = updated_view_metadata(view, Some(encoded), &contract);
     let existing_symbol = cell.get_view(GENERATED_SYMBOL_VIEW);
+    let previous = view
+        .metadata
+        .get(VERILOGA_PORTS_KEY)
+        .and_then(|encoded| decode_source_view_ports(encoded));
+    let mut change = VerilogAInterfaceChange {
+        parameters: previous.is_some()
+            && view.metadata.get(VERILOGA_PARAMETER_CONTRACT_KEY) != Some(&contract),
+        ..VerilogAInterfaceChange::default()
+    };
+    if let Some(previous) = &previous {
+        let declares = |ports: &[SourceViewPort], name: &str| {
+            ports
+                .iter()
+                .any(|port| port.name.eq_ignore_ascii_case(name))
+        };
+        change.added = (ports.iter())
+            .filter(|port| !declares(previous, &port.name))
+            .map(|port| port.name.clone())
+            .collect();
+        change.removed = (previous.iter())
+            .filter(|port| !declares(&ports, &port.name))
+            .map(|port| port.name.clone())
+            .collect();
+    }
     let symbol = match existing_symbol {
         // A hand-edited symbol is its author's; its drift is reported.
         Some(symbol) if !is_generated_symbol(symbol) => None,
-        existing => {
-            let mut symbol = existing
-                .cloned()
-                .unwrap_or_else(|| View::new(GENERATED_SYMBOL_VIEW, ViewType::Symbol));
+        // The symbol placed instances draw keeps its shape and the place of
+        // every pin the module still declares. A pin it no longer declares
+        // goes, unless a wire holds it on an instance: then nothing about
+        // the ports changes until the reader asks for it.
+        Some(existing) => match kept_generated_symbol(existing, &ports, &module, instances) {
+            Ok(Kept::Symbol(symbol)) => {
+                (existing.metadata != symbol.metadata).then_some((true, symbol))
+            }
+            Ok(Kept::Held { removed, instances }) => {
+                let parameters = updated_view_metadata(view, None, &contract);
+                let wrote = parameters.is_some();
+                if let Some(metadata) = parameters
+                    && let Some(mut edit) = libraries.edit_library(&reference.library)
+                {
+                    edit.replace_view_metadata(&reference.cell, &reference.view, metadata);
+                    edit.mark_view_modified(&reference.cell, &reference.view);
+                }
+                return AppliedInterface {
+                    outcome: VerilogAInterfaceOutcome::Held { removed, instances },
+                    wrote,
+                    redraws: false,
+                };
+            }
+            Err(reason) => {
+                return refused(format!(
+                    "the generated symbol could not be written: {reason}"
+                ));
+            }
+        },
+        None => {
+            let mut symbol = View::new(GENERATED_SYMBOL_VIEW, ViewType::Symbol);
             if let Err(reason) = store_generated_interface_symbol(
                 &mut symbol,
                 &module,
@@ -341,10 +433,11 @@ pub fn apply_compiled_interface(
                     "the generated symbol could not be written: {reason}"
                 ));
             }
-            (existing.map(|view| &view.metadata) != Some(&symbol.metadata))
-                .then(|| (existing.is_some(), symbol))
+            Some((false, symbol))
         }
     };
+    let redraws = symbol.is_some() || view.metadata.get(VERILOGA_PORTS_KEY) != Some(&encoded);
+    let interface = updated_view_metadata(view, Some(encoded), &contract);
     let wrote = interface.is_some() || symbol.is_some();
     if wrote && let Some(mut edit) = libraries.edit_library(&reference.library) {
         if let Some(metadata) = interface {
@@ -364,8 +457,175 @@ pub fn apply_compiled_interface(
         }
     }
     AppliedInterface {
-        outcome: VerilogAInterfaceOutcome::Defined,
+        outcome: VerilogAInterfaceOutcome::Defined(change),
         wrote,
+        redraws,
+    }
+}
+
+/// What a recompile leaves of a generated symbol.
+enum Kept {
+    /// The symbol to write: the one before, its unchanged pins where they
+    /// were.
+    Symbol(View),
+    /// Pins `removed` are wired on `instances` placed instances, so nothing
+    /// is written.
+    Held {
+        removed: Vec<String>,
+        instances: usize,
+    },
+}
+
+/// The generated symbol `existing` brought to the module's `ports`, keeping
+/// its body and every pin the module still declares where it stands: a new
+/// port's pin goes in the next free place on the side its role gives it, and
+/// a pin the module no longer declares goes, unless `instances` holds it.
+fn kept_generated_symbol(
+    existing: &View,
+    ports: &[SourceViewPort],
+    module: &[PortSpec],
+    instances: InstanceRule<'_>,
+) -> Result<Kept, String> {
+    let drawn = SymbolDocument::load_from_view(existing)?;
+    let declared = |name: &str| {
+        module
+            .iter()
+            .any(|port| port.name.eq_ignore_ascii_case(name))
+    };
+    let removed = (drawn.pins.iter())
+        .filter(|pin| !declared(&pin.name))
+        .map(|pin| pin.name.clone())
+        .collect::<Vec<_>>();
+    if !removed.is_empty() && !instances.release_wired {
+        let wired = (instances.wired)(&drawn);
+        let held = (removed.iter())
+            .filter(|name| wired.contains_key(&name.to_ascii_lowercase()))
+            .cloned()
+            .collect::<Vec<_>>();
+        if !held.is_empty() {
+            let holding = (held.iter())
+                .filter_map(|name| wired.get(&name.to_ascii_lowercase()))
+                .flatten()
+                .collect::<BTreeSet<_>>();
+            return Ok(Kept::Held {
+                removed: held,
+                instances: holding.len(),
+            });
+        }
+    }
+    let mut document = drawn;
+    document.pins.retain(|pin| declared(&pin.name));
+    document.reconcile_typed_ports(module, port_electrical_type(ports));
+    let mut symbol = existing.clone();
+    document.store_in_view(&mut symbol)?;
+    symbol
+        .metadata
+        .insert(GENERATED_PORTS_KEY.to_owned(), encode_ports(module));
+    Ok(Kept::Symbol(symbol))
+}
+
+impl Model {
+    /// Make the interface the clean compile `report` of the Verilog-A view
+    /// at `reference` declares its cell's, under the rule in this module's
+    /// header, and bring every placed instance of the cell to it: kept pins
+    /// keep their wires, a new pin is unconnected. The cell and the
+    /// instances change as one undo step. With `release_wired`, pins a wire
+    /// holds go as well, leaving their wires attached to nothing.
+    pub fn publish_compiled_interface(
+        &mut self,
+        reference: &CellViewRef,
+        report: &RuntimeCompileReport,
+        release_wired: bool,
+    ) -> VerilogAInterfaceOutcome {
+        let symbol = CellViewRef::new(&reference.library, &reference.cell, GENERATED_SYMBOL_VIEW);
+        let mut candidate = self.library_manager.clone();
+        let AppliedInterface {
+            mut outcome,
+            wrote,
+            redraws,
+        } = {
+            let wired = |drawn: &SymbolDocument| self.wired_pins(&symbol, drawn);
+            apply_compiled_interface(
+                &mut candidate,
+                &self.workspace.content.schematic_buffers,
+                reference,
+                report,
+                InstanceRule {
+                    wired: &wired,
+                    release_wired,
+                },
+            )
+        };
+        if !wrote {
+            return outcome;
+        }
+        let placed = !self
+            .cell_instances(&reference.library, &reference.cell, None)
+            .is_empty();
+        if redraws && placed && self.project_open.is_open() && !self.safe_mode.project_read_only() {
+            // The project's step for the cell and each sheet's for its
+            // instances draw one place in the undo order. A compile that
+            // redraws nothing placed is not an edit to take back.
+            let published = crate::state::one_undo_step(|| {
+                crate::workbench::app_state::design_history::publish_symbol_definition_candidate(
+                    self,
+                    candidate,
+                    &reference.library,
+                    &reference.cell,
+                    format!("compile {}", report.abi.module_name),
+                )
+            });
+            if let Err(reason) = published {
+                return VerilogAInterfaceOutcome::Refused(reason);
+            }
+        } else {
+            let drawn = self.load_symbol_document(&symbol).ok();
+            self.library_manager = candidate;
+            self.workspace.content.project_metadata_dirty = true;
+            let redrawn = self.load_symbol_document(&symbol).ok();
+            self.carry_placed_instances(
+                &symbol,
+                drawn.as_ref(),
+                redrawn.as_ref(),
+                &BTreeMap::new(),
+                None,
+            );
+        }
+        if let VerilogAInterfaceOutcome::Defined(change) = &mut outcome {
+            change.instances = self
+                .cell_instances(&reference.library, &reference.cell, None)
+                .len();
+        }
+        outcome
+    }
+
+    /// The pins of `symbol`'s cell, drawn as `drawn`, that a wire holds on a
+    /// placed instance in any drawing, with the instances holding each.
+    fn wired_pins(&self, symbol: &CellViewRef, drawn: &SymbolDocument) -> WiredPins {
+        let catalogs = &self.workspace.content.design_management;
+        let mut wired = WiredPins::new();
+        for drawing in self.drawings() {
+            let key = drawing.cell_view.key();
+            let catalog = catalogs.sheet_catalog(&key);
+            let sheet_of = |id: u64| {
+                catalog.and_then(|catalog| {
+                    catalog
+                        .sheet_for_object(id)
+                        .or_else(|| catalog.active_sheet_id())
+                })
+            };
+            let ends =
+                resolve_symbol_instance_wiring(drawing.document, symbol, drawn, |part, wire| {
+                    sheet_of(part) == sheet_of(wire)
+                });
+            for end in ends.ends() {
+                wired
+                    .entry(end.terminal.to_ascii_lowercase())
+                    .or_default()
+                    .insert((key.clone(), end.component_id));
+            }
+        }
+        wired
     }
 }
 
@@ -454,6 +714,7 @@ fn apply_receipt_interface(
         schematic_buffers,
         reference,
         receipt.compilation.report(),
+        InstanceRule::UNPLACED,
     );
     if let VerilogAInterfaceOutcome::Refused(reason) = applied.outcome {
         return Err(reason);
@@ -547,22 +808,41 @@ fn same_interface(schematic: &[PortSpec], module: &[PortSpec]) -> bool {
 /// Code of the compile finding a schematic-defined cell's module raises.
 const INTERFACE_MISMATCH_CODE: &str = "VA-INTERFACE-SCHEMATIC-MISMATCH";
 
+/// The code of the finding a compile that held its ports back adds.
+const INTERFACE_HELD_CODE: &str = "VA-INTERFACE-PORTS-HELD";
+
 /// `receipt` with the interface outcome its compile produced. A module that
 /// disagrees with its cell's schematic carries the disagreement as an error
-/// the editor and the inspector show beside the compiler's own findings.
+/// the editor and the inspector show beside the compiler's own findings, and
+/// one whose dropped ports are still wired carries that as a warning.
 pub fn with_interface_outcome(
     mut receipt: VerilogACompileReceipt,
     reference: &CellViewRef,
     outcome: VerilogAInterfaceOutcome,
 ) -> VerilogACompileReceipt {
-    if let VerilogAInterfaceOutcome::SchematicMismatch { schematic, module } = &outcome {
+    let finding = match &outcome {
+        VerilogAInterfaceOutcome::SchematicMismatch { schematic, module } => Some((
+            INTERFACE_MISMATCH_CODE,
+            SourceEditorSeverity::Error,
+            "Module ports differ from the cell's schematic".to_owned(),
+            interface_mismatch_detail(reference, schematic, module),
+        )),
+        VerilogAInterfaceOutcome::Held { removed, instances } => Some((
+            INTERFACE_HELD_CODE,
+            SourceEditorSeverity::Warning,
+            "Ports the module no longer declares are still wired".to_owned(),
+            interface_held_detail(reference, removed, *instances),
+        )),
+        _ => None,
+    };
+    if let Some((code, severity, message, detail)) = finding {
         let token = receipt.compilation.token();
         let finding = SourceEditorDiagnostic::current(
             "rspice.veriloga.interface",
-            INTERFACE_MISMATCH_CODE,
-            SourceEditorSeverity::Error,
-            "Module ports differ from the cell's schematic",
-            interface_mismatch_detail(reference, schematic, module),
+            code,
+            severity,
+            message,
+            detail,
             None,
             None,
             None,
@@ -586,6 +866,27 @@ pub fn with_interface_outcome(
     }
     receipt.interface = Some(outcome);
     receipt
+}
+
+/// Which dropped ports are still wired, and what keeping them did, for a
+/// reader deciding whether to take them off.
+fn interface_held_detail(reference: &CellViewRef, removed: &[String], instances: usize) -> String {
+    let ports = match removed {
+        [port] => format!("Port {port} is"),
+        [rest @ .., last] => format!("Ports {} and {last} are", rest.join(", ")),
+        [] => "Ports are".to_owned(),
+    };
+    let placed = if instances == 1 {
+        "1 placed instance".to_owned()
+    } else {
+        format!("{instances} placed instances")
+    };
+    format!(
+        "{ports} no longer in the module, but wires hold them on {placed} of {}, so the cell's \
+         ports, its symbol and the instances were left as they were. Update symbol and \
+         instances, above the source, takes the pins off and leaves those wires unconnected.",
+        reference.cell
+    )
 }
 
 /// The schematic's ports and the module's, for a reader deciding which to

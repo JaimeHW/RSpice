@@ -42,7 +42,7 @@ pub(crate) fn offer_placement(
     let placeable = ports > 0
         && matches!(
             receipt.interface,
-            Some(VerilogAInterfaceOutcome::Defined | VerilogAInterfaceOutcome::MatchesSchematic)
+            Some(VerilogAInterfaceOutcome::Defined(_) | VerilogAInterfaceOutcome::MatchesSchematic)
         );
     if placeable
         && let Some(index) = state

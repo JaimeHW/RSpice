@@ -38,8 +38,17 @@ pub struct VerilogAPlacementHandoff {
 /// What a clean compile did to its cell's interface.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum VerilogAInterfaceOutcome {
-    /// The module's ports are the cell's interface.
-    Defined,
+    /// The module's ports are the cell's interface, changed from what it was
+    /// as `change` says.
+    Defined(VerilogAInterfaceChange),
+    /// The module no longer declares `removed`, pins a wire holds on
+    /// `instances` placed instances. The cell kept its ports and its symbol,
+    /// and the instances were not touched: only Update symbol and instances
+    /// takes the wires off. The parameters were written.
+    Held {
+        removed: Vec<String>,
+        instances: usize,
+    },
     /// The cell's schematic defines its ports, and the module agrees.
     MatchesSchematic,
     /// The cell's schematic defines its ports, and the module's differ.
@@ -49,4 +58,28 @@ pub enum VerilogAInterfaceOutcome {
     },
     /// Nothing was written, for the reason given.
     Refused(String),
+}
+
+/// How a compile changed an interface its cell already had, and how many
+/// placed instances now draw the change. Empty for a first definition and
+/// for a compile that changed nothing.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct VerilogAInterfaceChange {
+    /// Ports the module gained, as it declares them.
+    pub added: Vec<String>,
+    /// Ports the module no longer declares; no wire held their pins.
+    pub removed: Vec<String>,
+    /// Whether the parameters an instance takes changed.
+    pub parameters: bool,
+    /// The placed instances of the cell, in every drawing, that the change
+    /// reached.
+    pub instances: usize,
+}
+
+impl VerilogAInterfaceChange {
+    /// Whether anything a placed instance draws or takes changed.
+    pub fn reached_instances(&self) -> bool {
+        self.instances > 0
+            && (!self.added.is_empty() || !self.removed.is_empty() || self.parameters)
+    }
 }

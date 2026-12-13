@@ -364,24 +364,9 @@ fn a_port_added_to_a_placed_cell_keeps_its_wires_on_their_pins() {
     );
 }
 
-/// A Verilog-A module recompiled with a new port: the instance draws it at
-/// once, the wire on the pin the new one displaced follows it without
-/// touching the new pin, and the deck is written.
-#[test]
-fn a_module_recompiled_with_a_new_port_is_drawn_by_its_wired_instance() {
-    let (mut user, device) = flow::wired_device();
-    let top = user.app.state.model.workspace.content.active_view.clone();
-    let x1 = instance_id(&user);
-    let deck = deck_line(&user, "X1").expect("the wired device is written");
-    let inn_net = deck
-        .split_whitespace()
-        .nth(2)
-        .expect("inn's node")
-        .to_owned();
-
-    user.app.state.open_workspace_view(device.view.clone());
-    user.settle();
-    let module = flow::MODULE
+/// `flow::MODULE` with an input `en` declared after `inn`.
+fn module_with_en() -> String {
+    flow::MODULE
         .replace(
             "module vcvs_gain(inp, inn, out, gnd);",
             "module vcvs_gain(inp, inn, en, out, gnd);",
@@ -390,16 +375,102 @@ fn a_module_recompiled_with_a_new_port_is_drawn_by_its_wired_instance() {
         .replace(
             "electrical inp, inn, out, gnd;",
             "electrical inp, inn, en, out, gnd;",
-        );
-    crate::workbench::app::veriloga_interface_tests::edit_source(&mut user.app, &module);
+        )
+}
+
+/// `flow::MODULE` without its port `inn`, which the wired device ties to
+/// ground.
+fn module_without_inn() -> String {
+    flow::MODULE
+        .replace(
+            "module vcvs_gain(inp, inn, out, gnd);",
+            "module vcvs_gain(inp, out, gnd);",
+        )
+        .replace("input inp, inn;", "input inp;")
+        .replace(
+            "electrical inp, inn, out, gnd;",
+            "electrical inp, out, gnd;",
+        )
+        .replace("(V(inp) - V(inn))", "V(inp)")
+}
+
+/// Write `module` into the device's view and compile it, as the editor and
+/// its toolbar do.
+fn recompile(user: &mut User, view: &CellViewRef, module: &str) {
+    user.app.state.open_workspace_view(view.clone());
     user.settle();
-    flow::compile(&mut user);
-    user.app.state.open_workspace_view(top);
+    crate::workbench::app::veriloga_interface_tests::edit_source(&mut user.app, module);
+    user.settle();
+    flow::compile(user);
+}
+
+/// What the latest compile did to its cell's interface.
+fn interface_outcome(user: &User) -> rspice_app_state::state::VerilogAInterfaceOutcome {
+    user.app
+        .state
+        .code
+        .source_editing
+        .veriloga
+        .compiles
+        .latest_receipt()
+        .and_then(|receipt| receipt.interface.clone())
+        .expect("the compile states what it did to the interface")
+}
+
+/// The ports the cell of `view` declares, by name.
+fn cell_ports(user: &User, view: &CellViewRef) -> Vec<String> {
+    let cell = user
+        .app
+        .state
+        .model
+        .library_manager
+        .get_library(&view.library)
+        .and_then(|library| library.get_cell(&view.cell))
+        .expect("the cell");
+    cell.get_view(&view.view)
+        .and_then(|view| view.metadata.get("veriloga.ports"))
+        .and_then(|encoded| rspice_design::library::metadata::decode_source_view_ports(encoded))
+        .expect("the view states its ports")
+        .into_iter()
+        .map(|port| port.name)
+        .collect()
+}
+
+/// A Verilog-A module recompiled with a new port: the instance draws it at
+/// once, every pin it had stays where it was with its wire on it, the new
+/// pin touches no wire, and the deck is written.
+#[test]
+fn a_module_recompiled_with_a_new_port_is_drawn_by_its_wired_instance() {
+    use rspice_app_state::state::{VerilogAInterfaceChange, VerilogAInterfaceOutcome};
+
+    let (mut user, device) = flow::wired_device();
+    let top = user.app.state.model.workspace.content.active_view.clone();
+    let x1 = instance_id(&user);
+    let before = drawn_pins(&user, x1);
+    let deck = deck_line(&user, "X1").expect("the wired device is written");
+    let inn_net = deck
+        .split_whitespace()
+        .nth(2)
+        .expect("inn's node")
+        .to_owned();
+
+    recompile(&mut user, &device.view, &module_with_en());
+    assert_eq!(
+        interface_outcome(&user),
+        VerilogAInterfaceOutcome::Defined(VerilogAInterfaceChange {
+            added: vec!["en".to_owned()],
+            removed: Vec::new(),
+            parameters: false,
+            instances: 1,
+        })
+    );
+    user.app.state.open_workspace_view(top.clone());
     user.settle();
 
     let after = drawn_pins(&user, x1);
     for name in ["inp", "inn", "out", "gnd"] {
         let (_, at) = pin(&after, name);
+        assert_eq!(pin(&before, name).1, at, "{name} stays where it was");
         assert_eq!(ends_at(&user, at), 1, "{name}'s wire stays on it");
     }
     let (_, en_at) = pin(&after, "en");
@@ -418,6 +489,138 @@ fn a_module_recompiled_with_a_new_port_is_drawn_by_its_wired_instance() {
         user.app.state.model.schematic.undo_description(),
         Some(STEP)
     );
+}
+
+/// The compile that gave the cell a port and the instance update that drew
+/// it are one step: Undo on the sheet takes both back, the cell's ports and
+/// the instance's pins together, and Redo puts both back.
+#[test]
+fn a_recompile_and_the_instances_it_updates_are_one_undo_step() {
+    use rspice_app_workbench::workbench::framework::command_registry::ids;
+
+    let (mut user, device) = flow::wired_device();
+    let top = user.app.state.model.workspace.content.active_view.clone();
+    let x1 = instance_id(&user);
+    recompile(&mut user, &device.view, &module_with_en());
+    user.app.state.open_workspace_view(top);
+    user.settle();
+    assert_eq!(
+        cell_ports(&user, &device.view),
+        ["inp", "inn", "en", "out", "gnd"]
+    );
+    assert_eq!(drawn_pins(&user, x1).len(), 5);
+
+    assert!(user.app.command_key_enabled(ids::UNDO));
+    user.app.execute_command_key(ids::UNDO);
+    user.settle();
+    assert_eq!(
+        cell_ports(&user, &device.view),
+        ["inp", "inn", "out", "gnd"],
+        "the cell's ports come back with the instance"
+    );
+    let undone = drawn_pins(&user, x1);
+    assert_eq!(undone.len(), 4, "{undone:?}");
+    for name in ["inp", "inn", "out", "gnd"] {
+        assert_eq!(
+            ends_at(&user, pin(&undone, name).1),
+            1,
+            "{name}'s wire is on it"
+        );
+    }
+
+    user.app.execute_command_key(ids::REDO);
+    user.settle();
+    assert_eq!(
+        cell_ports(&user, &device.view),
+        ["inp", "inn", "en", "out", "gnd"]
+    );
+    assert_eq!(drawn_pins(&user, x1).len(), 5);
+}
+
+/// A recompile that drops a port a wire holds on a placed instance changes
+/// nothing about the ports: the cell keeps them, the instance keeps its pin
+/// and its wire, and Problems lists why. Releasing the wired pins takes the
+/// pin off the cell and the instance and leaves the wire where it was,
+/// attached to nothing.
+#[test]
+fn a_recompile_that_drops_a_wired_port_waits_to_be_asked() {
+    use rspice_app_state::state::{VerilogAInterfaceChange, VerilogAInterfaceOutcome};
+
+    let (mut user, device) = flow::wired_device();
+    let top = user.app.state.model.workspace.content.active_view.clone();
+    let x1 = instance_id(&user);
+    let inn_at = pin(&drawn_pins(&user, x1), "inn").1;
+
+    recompile(&mut user, &device.view, &module_without_inn());
+    assert_eq!(
+        interface_outcome(&user),
+        VerilogAInterfaceOutcome::Held {
+            removed: vec!["inn".to_owned()],
+            instances: 1,
+        }
+    );
+    assert_eq!(
+        cell_ports(&user, &device.view),
+        ["inp", "inn", "out", "gnd"]
+    );
+    let receipt = user
+        .app
+        .state
+        .code
+        .source_editing
+        .veriloga
+        .compiles
+        .latest_receipt()
+        .expect("the compile's receipt");
+    assert!(
+        receipt
+            .diagnostics
+            .iter()
+            .any(|finding| finding.code() == "VA-INTERFACE-PORTS-HELD"),
+        "Problems lists the held ports"
+    );
+    user.app.state.open_workspace_view(top.clone());
+    user.settle();
+    assert_eq!(
+        pin(&drawn_pins(&user, x1), "inn").1,
+        inn_at,
+        "the pin stays"
+    );
+    assert_eq!(ends_at(&user, inn_at), 1);
+
+    let report = user
+        .app
+        .state
+        .code
+        .source_editing
+        .veriloga
+        .compiles
+        .latest_receipt()
+        .expect("the compile's receipt")
+        .compilation
+        .report()
+        .clone();
+    assert_eq!(
+        user.app
+            .state
+            .model
+            .publish_compiled_interface(&device.view, &report, true),
+        VerilogAInterfaceOutcome::Defined(VerilogAInterfaceChange {
+            added: Vec::new(),
+            removed: vec!["inn".to_owned()],
+            parameters: false,
+            instances: 1,
+        })
+    );
+    assert_eq!(cell_ports(&user, &device.view), ["inp", "out", "gnd"]);
+    user.app.state.open_workspace_view(top.clone());
+    user.settle();
+    let after = drawn_pins(&user, x1);
+    assert!(
+        after.iter().all(|(name, _, _)| name != "inn"),
+        "the instance no longer draws inn: {after:?}"
+    );
+    assert_eq!(ends_at(&user, inn_at), 1, "inn's wire is left where it was");
 }
 
 /// A vendor subcircuit's symbol made again after its pins changed: the

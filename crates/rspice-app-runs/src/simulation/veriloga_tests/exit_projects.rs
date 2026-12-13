@@ -18,7 +18,7 @@ use crate::state::{
     SimulationRun, View, ViewType,
 };
 use rspice_app_state::workbench::app_state::model::{
-    apply_compiled_interface, compile_project_bundle_receipt,
+    InstanceRule, apply_compiled_interface, compile_project_bundle_receipt,
 };
 use rspice_design::schematic::net_label::NetLabelSide;
 use rspice_design::schematic::rotation::Rotation;
@@ -163,6 +163,7 @@ impl Drawing {
             &model.workspace.content.schematic_buffers,
             &reference,
             receipt.compilation.report(),
+            InstanceRule::UNPLACED,
         );
         assert!(applied.wrote, "{cell}: {:?}", applied.outcome);
         reference
