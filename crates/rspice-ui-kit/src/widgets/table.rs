@@ -682,6 +682,8 @@ pub struct Cell {
     button: bool,
     /// The words are a path, shortened from the front.
     path: bool,
+    /// How many columns after its own the words run on over, left-set.
+    over: usize,
 }
 
 /// A drawing a page paints in a cell itself, a small plot of the values the
@@ -768,6 +770,7 @@ impl Cell {
             painting: None,
             button: false,
             path: false,
+            over: 0,
         }
     }
 
@@ -867,6 +870,14 @@ impl Cell {
     /// and sorted by the tone's severity.
     pub fn toned(mut self, tone: Tone) -> Self {
         self.ink = Ink::Toned(tone);
+        self
+    }
+
+    /// The cell's words run on from its left edge over the next `columns`
+    /// cells, which are empty: a sentence about the row in place of the
+    /// values it would show there.
+    pub fn over_next(mut self, columns: usize) -> Self {
+        self.over = columns;
         self
     }
 
@@ -1294,6 +1305,7 @@ pub struct DataTable<'a> {
     frozen: usize,
     bands: &'a [Vec<Span>],
     groups: &'a [Group],
+    band_words: Option<&'a mut BandWords<'a>>,
     cell_selection: bool,
     multi: bool,
     /// The room before the first column's words that the selection marks
@@ -1351,6 +1363,11 @@ pub struct DataTable<'a> {
     /// scroll.
     pin_first_group: bool,
 }
+
+/// Draws a group band's words in place of its label: given the group and
+/// the room between the fold mark and the band's facts. Returns where the
+/// words end, which the band's count follows.
+pub type BandWords<'a> = dyn FnMut(&mut Ui, usize, Rect) -> f32 + 'a;
 
 /// Where a table's columns stood the frame it last drew, for a table that
 /// continues it.
@@ -1755,6 +1772,7 @@ impl<'a> DataTable<'a> {
             frozen: 0,
             bands: &[],
             groups: &[],
+            band_words: None,
             cell_selection: false,
             multi: false,
             lead_gutter: 0.0,
@@ -1927,6 +1945,14 @@ impl<'a> DataTable<'a> {
     /// Group heads between the rows, in row order.
     pub fn groups(mut self, groups: &'a [Group]) -> Self {
         self.groups = groups;
+        self
+    }
+
+    /// Bands whose words the page draws, for what a group is of that is
+    /// edited where it stands, such as the bias a curve was taken at. The
+    /// group's label still names it to a screen reader.
+    pub fn band_words(mut self, words: &'a mut BandWords<'a>) -> Self {
+        self.band_words = Some(words);
         self
     }
 
@@ -2122,6 +2148,7 @@ impl<'a> DataTable<'a> {
         };
         let mut editor = self.editor.take();
         let mut head_editor = self.head_editor.take();
+        let mut band_words = self.band_words.take();
         let mut state = self.state.take();
         let mut response = TableResponse::default();
         if let (Some(state), Some(keys)) = (state.as_deref_mut(), self.keys) {
@@ -2785,7 +2812,8 @@ impl<'a> DataTable<'a> {
                                 fold_room,
                                 facts: (&self.groups[group].facts, self.groups[group].facts_tone),
                             };
-                            if self.group_head(ui, view, &geometry, line_h, head) {
+                            let words = band_words.as_deref_mut().map(|words| (group, words));
+                            if self.group_head(ui, view, &geometry, line_h, head, words) {
                                 folds.push(label.clone());
                             }
                         }
@@ -2894,7 +2922,8 @@ impl<'a> DataTable<'a> {
                             fold_room,
                             facts: (&self.groups[group].facts, self.groups[group].facts_tone),
                         };
-                        if self.group_head(&mut pinned_ui, view, &geometry, line_h, head) {
+                        let words = band_words.as_deref_mut().map(|words| (group, words));
+                        if self.group_head(&mut pinned_ui, view, &geometry, line_h, head, words) {
                             folds.push(label.clone());
                         }
                     }

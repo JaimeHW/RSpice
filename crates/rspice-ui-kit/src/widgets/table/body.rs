@@ -695,7 +695,7 @@ impl DataTable<'_> {
                 continue;
             }
             let (cell_rect, region) = view.cell(geometry, column_index, y);
-            let clip = region.intersect(ui.clip_rect());
+            let mut clip = region.intersect(ui.clip_rect());
             if let Some(wash) = cell.wash {
                 ui.painter()
                     .with_clip_rect(clip)
@@ -708,6 +708,15 @@ impl DataTable<'_> {
                 cell_rect,
             );
             let mut span = self.text_span(column_index, cell_rect);
+            let align = if cell.over > 0 {
+                let last = (column_index + cell.over).min(self.columns.len() - 1);
+                let (last_rect, last_region) = view.cell(geometry, last, y);
+                span.max = self.text_span(last, last_rect).max;
+                clip = region.union(last_region).intersect(ui.clip_rect());
+                Align::Left
+            } else {
+                column.align
+            };
             if let Some(painting) = &cell.painting {
                 let room = Rect::from_x_y_ranges(
                     span,
@@ -935,7 +944,7 @@ impl DataTable<'_> {
             // the mark before them, where it moves nothing.
             let problem = match problem {
                 Some(super::Mark::Problem(mark))
-                    if cell.mark_at_end && !matches!(column.align, Align::Right) =>
+                    if cell.mark_at_end && !matches!(align, Align::Right) =>
                 {
                     let side = crate::widgets::PROBLEM_MARK_SIDE;
                     if span.span() >= side {
@@ -974,7 +983,7 @@ impl DataTable<'_> {
             let words = Words {
                 text: shortened.as_deref().unwrap_or(&cell.text),
                 font: font.clone(),
-                align: column.align,
+                align,
                 color,
                 problem,
                 slot: super::prefix_slot_room(ui, &cell.text, &font, cell.prefix_slot),
@@ -1023,7 +1032,7 @@ impl DataTable<'_> {
             let mut suffix_cut = false;
             if let Some(suffix) = &cell.suffix {
                 let after = painted
-                    .filter(|words| !words.elided && column.align == Align::Left)
+                    .filter(|words| !words.elided && align == Align::Left)
                     .map(|words| words.landed.right());
                 let room = after
                     .map(|left| egui::Rangef::new(left, span.max))
@@ -1069,7 +1078,7 @@ impl DataTable<'_> {
             }
             #[cfg(any(test, feature = "test-support"))]
             if let Some(text) = painted
-                && column.align == Align::Right
+                && align == Align::Right
             {
                 crate::probe::probe(
                     ui,
@@ -1495,9 +1504,9 @@ impl DataTable<'_> {
         (outcome, None)
     }
 
-    /// Paint one group's head: its fold mark, label and the number of its
-    /// rows shown, held at the viewport's left edge. Returns whether the
-    /// reader folded or opened it.
+    /// Paint one group's head: its fold mark, label or the words the page
+    /// draws for it, and the number of its rows shown, held at the viewport's
+    /// left edge. Returns whether the reader folded or opened it.
     pub(super) fn group_head(
         &self,
         ui: &mut Ui,
@@ -1505,6 +1514,7 @@ impl DataTable<'_> {
         geometry: &Columns,
         height: f32,
         head: GroupHead<'_>,
+        page_words: Option<(usize, &mut super::BandWords<'_>)>,
     ) -> bool {
         let t = Tokens::get(ui.ctx());
         let GroupHead {
@@ -1611,18 +1621,25 @@ impl DataTable<'_> {
                 );
                 painter.galley(at, facts, t.color.text_dim);
             }
-            let label_font = theme::sans(tokens::FS_0, FontWeight::Medium);
-            let words = elide_text(ui, label, &label_font, room);
-            let words = painter.layout_no_wrap(words, label_font, t.color.text);
-            let words_at = pos2(words_left, shown.center().y - words.size().y * 0.5);
-            let count_at = count.as_ref().map(|count| {
-                pos2(
-                    words_at.x + words.size().x + CELL_PAD,
+            let words_right = if let Some((group, words)) = page_words {
+                let room = Rect::from_x_y_ranges(words_left..=words_left + room, shown.y_range());
+                let mut words_ui = ui.new_child(egui::UiBuilder::new().max_rect(room));
+                words_ui.set_clip_rect(room.intersect(ui.clip_rect()));
+                words(&mut words_ui, group, room)
+            } else {
+                let label_font = theme::sans(tokens::FS_0, FontWeight::Medium);
+                let words = elide_text(ui, label, &label_font, room);
+                let words = painter.layout_no_wrap(words, label_font, t.color.text);
+                let words_at = pos2(words_left, shown.center().y - words.size().y * 0.5);
+                let right = words_at.x + words.size().x;
+                painter.galley(words_at, words, t.color.text);
+                right
+            };
+            if let Some(count) = count {
+                let at = pos2(
+                    words_right + CELL_PAD,
                     shown.center().y - count.size().y * 0.5,
-                )
-            });
-            painter.galley(words_at, words, t.color.text);
-            if let Some((count, at)) = count.zip(count_at) {
+                );
                 painter.galley(at, count, t.color.text_faint);
             }
             painter.hline(
