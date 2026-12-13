@@ -162,23 +162,47 @@ pub fn front_veriloga_module(model: &Model) -> Option<super::VerilogAModuleKey> 
 
 /// What one bundle in the registry is, as far as a copy of it taken earlier
 /// can tell without reading its text: the project, the bundle and its
-/// revision, and where and how long its root's text is.
+/// revision, where and how long its root's text is, and a digest of what
+/// can change in a bundle without its revision.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct BundleStanding {
     project: crate::product::ProjectId,
     bundle: ProjectSourceId,
     revision: u64,
     root: (usize, usize),
+    rest: u64,
 }
 
 impl BundleStanding {
     fn of(model: &Model, bundle: &ProjectSourceBundle) -> Self {
+        use std::hash::{Hash, Hasher};
+
         let root = bundle.root().content();
+        // A file's own revision, the views the bundle is shared with, its
+        // owner and build profile, whether it is validated and the compile
+        // attempts kept with it all change without the bundle's revision.
+        let mut rest = std::collections::hash_map::DefaultHasher::new();
+        bundle.root().revision().get().hash(&mut rest);
+        for file in bundle.files() {
+            file.logical_path().hash(&mut rest);
+            file.revision().get().hash(&mut rest);
+        }
+        bundle.shared_with().hash(&mut rest);
+        bundle.owner().hash(&mut rest);
+        bundle.build_profile_path().hash(&mut rest);
+        bundle.validated_identity().is_some().hash(&mut rest);
+        bundle.qualifications().len().hash(&mut rest);
+        bundle
+            .qualifications()
+            .last()
+            .map(|attempt| attempt.attempt_id)
+            .hash(&mut rest);
         Self {
             project: model.workspace.content.project.id(),
             bundle: bundle.id(),
             revision: bundle.revision().get(),
             root: (root.as_ptr() as usize, root.len()),
+            rest: rest.finish(),
         }
     }
 }
