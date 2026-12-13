@@ -2984,6 +2984,7 @@ impl Engine {
             shooting_state.residual_norm(),
             config.is_autonomous(),
         );
+        Self::publish_label_currents(&mut pss_result, &circuit, netlist);
         pss_result.set_floquet_spectrum(floquet_multipliers.clone(), floquet_evidence, orbit_kind);
         let is_stable = pss_result.is_stable();
 
@@ -6079,6 +6080,45 @@ impl Engine {
         )?;
 
         Ok(result)
+    }
+
+    /// Give the orbit each label the deck reads as a current, `I(X1:ip)`, as
+    /// a branch of its own: the period of the meter it labels, `X1:p`. A
+    /// label the deck does not read that way is not listed beside the meter.
+    pub(super) fn publish_label_currents(
+        result: &mut PssResult,
+        circuit: &CircuitData,
+        netlist: &Netlist,
+    ) {
+        let meters = circuit.veriloga_terminal_meters();
+        for (meter, label) in circuit.veriloga_terminal_labels() {
+            if result
+                .branch_names
+                .iter()
+                .any(|name| name.eq_ignore_ascii_case(label))
+                || !super::ac::deck_names_label_current(
+                    netlist,
+                    label,
+                    crate::netlist::OutputAnalysisKind::Pss,
+                )
+            {
+                continue;
+            }
+            let Some(source) = meters.get(*meter).map(|meter| meter.source.as_str()) else {
+                continue;
+            };
+            let Some(waveform) = result
+                .branch_names
+                .iter()
+                .position(|name| name.eq_ignore_ascii_case(source))
+                .and_then(|index| result.branch_waveforms.get(index))
+                .cloned()
+            else {
+                continue;
+            };
+            result.branch_names.push(label.clone());
+            result.branch_waveforms.push(waveform);
+        }
     }
 
     /// Build PssResult from transient waveform

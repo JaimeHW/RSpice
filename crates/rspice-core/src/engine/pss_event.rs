@@ -813,13 +813,15 @@ impl Engine {
             prepared.period,
         )?;
         let certified = orbit.certify(&image, adapted)?;
-        certified.publish(
+        let mut event = certified.publish(
             &prepared.basis,
             &image,
             config,
             prepared.period,
             discrete_iterations,
-        )
+        )?;
+        Self::publish_label_currents(&mut event.analysis.result, &image.circuit, netlist);
+        Ok(event)
     }
 
     /// Stabilize the circuit, choose its quiet boundary and lay out the

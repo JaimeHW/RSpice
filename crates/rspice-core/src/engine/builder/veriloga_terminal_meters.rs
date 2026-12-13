@@ -147,7 +147,8 @@ enum Asked {
     /// `X1:name`, `@X1[name]`, `N(X1:name)`: a variable, a port's current or
     /// a branch's current.
     Quantity,
-    /// `I(X1:name)`: a port's or a branch's current.
+    /// `I(X1:name)`: a port's current, by its name or its label, or a
+    /// branch's current.
     Current,
     /// `V(X1.name)` or a bare `X1.name`: an internal node.
     Node,
@@ -206,8 +207,9 @@ fn resolve_inside<'p>(
     if wants_node && nodes().any(|node| node == name) {
         return Ok(Some(Inside::Node));
     }
-    // The legacy label of a port's current, unless a variable takes it.
-    if quantity
+    // The legacy label of a port's current, unless a variable takes it:
+    // `I(X1:ip)` reads what `X1:ip` reads.
+    if asked != Asked::Node
         && !ports.variable_takes(name)
         && let Some(index) = ports.ports.iter().position(|port| {
             std::iter::once(&port.label)
