@@ -287,9 +287,21 @@ pub fn show_veriloga_inspector(
             column: finding.column,
         });
     }
+    // What the view states is of the text its last compile read: it stands
+    // for the text in front only where that text is what compiled, as a
+    // compile of an earlier session.
     let parameters = receipt
         .map(|receipt| compiled_parameters(&receipt.compilation.report().abi))
-        .or_else(|| stated_parameters(model, selected.view()));
+        .or_else(|| {
+            matches!(
+                state
+                    .compiles
+                    .standing(selected.bundle(), &VerilogAModuleKey::of(selected)),
+                super::VerilogAModuleStanding::Compiled { .. }
+            )
+            .then(|| stated_parameters(model, selected.view()))
+            .flatten()
+        });
     parameters_section(ui, parameters, messages, &t);
     action
 }
