@@ -472,12 +472,16 @@ impl ModelsFeature {
 fn folder_body(ui: &mut Ui, choice: &mut FolderChoice, ticked: usize) {
     ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
     band_header(ui, "Model files", Some(&choice.files.len().to_string()));
-    let columns = [
+    // A folder whose model files all sit at its top has no folder to name.
+    let nested = choice.files.iter().any(|file| file.contains('/'));
+    let mut columns = vec![
         Column::name("File", 260.0)
             .checks(CheckState::of(ticked, choice.files.len()))
             .unsortable(),
-        Column::reading("Folder", 260.0).unsortable(),
     ];
+    if nested {
+        columns.push(Column::reading("Folder", 260.0).unsortable());
+    }
     let FolderChoice {
         files,
         ticked,
@@ -490,10 +494,11 @@ fn folder_body(ui: &mut Ui, choice: &mut FolderChoice, ticked: usize) {
         .max_height(FOLDER_LIST_HEIGHT)
         .show(ui, |index| {
             let (folder, name) = files[index].rsplit_once('/').unwrap_or(("", &files[index]));
-            vec![
-                Cell::text(name.to_owned()).check(ticked[index]),
-                Cell::runs(vec![TextRun::Muted(folder.to_owned())]),
-            ]
+            let mut cells = vec![Cell::text(name.to_owned()).check(ticked[index])];
+            if nested {
+                cells.push(Cell::runs(vec![TextRun::Muted(folder.to_owned())]));
+            }
+            cells
         });
     if let Some((index, on)) = response.checked
         && let Some(tick) = ticked.get_mut(index)
