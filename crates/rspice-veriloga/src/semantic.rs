@@ -10514,6 +10514,12 @@ impl SemanticAnalyzer {
             Expression::Call(call) => {
                 if let Some(sig) = self.functions.get(&call.name) {
                     Ok(sig.return_type)
+                } else if crate::expr_converter::LOWERED_CALL_NAMES.contains(&call.name.as_str()) {
+                    // Every built-in the converter lowers is real-valued
+                    // (`analysis` is typed above). Unknown would take the
+                    // integer type of `3` in `3*transition(...)` and make the
+                    // product an integer multiply.
+                    Ok(ValueType::Real)
                 } else {
                     Ok(ValueType::Unknown)
                 }

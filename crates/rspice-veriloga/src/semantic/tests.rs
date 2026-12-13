@@ -3815,3 +3815,24 @@ fn a_loop_whose_index_chooses_the_branch_is_refused_toward_genvar() {
         "{error}"
     );
 }
+
+/// An integer constant times a built-in operator is real arithmetic: the
+/// operator's result is real, so `3*transition(...)` is not an integer
+/// multiply, whose derivative the interpreter's Jacobian drops.
+#[test]
+fn an_integer_times_a_built_in_operator_is_a_real_multiply() {
+    let module = analyze_one(&module_src(
+        "analog V(p, n) <+ 3 * transition(V(p), 0, 1n) + 2 * laplace_nd(V(p), '{1.0}, '{1.0, 1e-9});",
+    ));
+    let mut operators = Vec::new();
+    let mut expression = module.contributions[0].expression.clone();
+    let mut pending = vec![&mut expression];
+    while let Some(node) = pending.pop() {
+        if let Expression::Binary(binary) = node {
+            operators.push(binary.op);
+        }
+        flow_probes::for_child_mut(node, &mut |child| pending.push(child));
+    }
+    assert!(operators.contains(&BinaryOp::Mul), "{operators:?}");
+    assert!(!operators.contains(&BinaryOp::IntMul), "{operators:?}");
+}
