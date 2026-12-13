@@ -82,6 +82,24 @@ impl SelectedVerilogASource {
         VerilogASourceOperationToken::capture(project_id, self.bundle(), self.selected_module())
     }
 
+    /// [`Self::token`], with the digest `compiles` keeps of the text at its
+    /// revision: what a frame asks, without hashing the text again.
+    pub fn token_in(
+        &self,
+        project_id: crate::product::ProjectId,
+        compiles: &super::VerilogACompiles,
+    ) -> VerilogASourceOperationToken {
+        VerilogASourceOperationToken {
+            project_id,
+            bundle_id: self.bundle.id(),
+            revision: self.bundle.revision().get(),
+            closure_digest: compiles.digest_of(&self.bundle),
+            requested_module_digest: self
+                .selected_module()
+                .map(rspice_simulation::project_veriloga::veriloga_selected_module_digest),
+        }
+    }
+
     pub fn matches_token(
         &self,
         project_id: crate::product::ProjectId,

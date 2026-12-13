@@ -127,6 +127,13 @@ pub struct VerilogAWorkbenchState {
     pub placement_handoffs: Vec<VerilogAPlacementHandoff>,
     /// The check of the source while it is written, between compiles.
     pub live_check: VerilogALiveCheck,
+    /// The last reading of the source in front, which the language services
+    /// answer from. An edit keeps it: its places move with the text until
+    /// the next reading replaces it.
+    pub reading: Option<Arc<super::veriloga_reading::VerilogAReading>>,
+    /// The file the editor shows, seen through `reading`, for the revision
+    /// it was built for.
+    pub(crate) file_reading: Option<Arc<super::veriloga_reading::FileReading>>,
 }
 
 /// The source is checked, short of generating code, once its writer pauses:
@@ -138,6 +145,9 @@ pub struct VerilogALiveCheck {
     pub edited: Option<(VerilogASourceOperationToken, f64)>,
     /// A check on its way, of the source its token names.
     pub running: Option<RunningVerilogACheck>,
+    /// A source a check answered without a reading of: it is not read again
+    /// until its text changes.
+    pub unread: Option<VerilogASourceOperationToken>,
 }
 
 #[derive(Debug, Clone)]
@@ -145,7 +155,12 @@ pub struct RunningVerilogACheck {
     /// The module it checks.
     pub key: super::VerilogAModuleKey,
     pub token: VerilogASourceOperationToken,
-    pub receiver: Arc<Mutex<mpsc::Receiver<Vec<super::SourceEditorDiagnostic>>>>,
+    /// Whether it was asked for findings, beside the reading.
+    pub findings: bool,
+    /// The text it reads, kept with its reading.
+    pub bundle: Arc<crate::state::ProjectSourceBundle>,
+    pub receiver:
+        Arc<Mutex<mpsc::Receiver<rspice_simulation::project_veriloga::live_check::CheckAnswer>>>,
     /// Stops the check; dropped with the last clone of this check (the
     /// project closed, or the evidence voided), it stops the check too.
     pub cancellation: rspice_simulation::project_veriloga::live_check::CheckCancellation,

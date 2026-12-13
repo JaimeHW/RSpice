@@ -22,6 +22,7 @@ mod veriloga_inspector;
 mod veriloga_interface;
 mod veriloga_library;
 mod veriloga_live_check;
+mod veriloga_reading;
 mod veriloga_symbols;
 use rspice_simulation::project_veriloga::build_profile as veriloga_profile;
 

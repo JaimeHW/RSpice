@@ -11,11 +11,10 @@ use std::sync::mpsc;
 
 use js_sys::{Object, Reflect};
 use rspice_design::project_sources::ProjectSourceBundle;
-use rspice_vocabulary::diagnostics::SourceDiagnostic;
 use wasm_bindgen::JsCast as _;
 use wasm_bindgen::prelude::*;
 
-use super::{VerilogACheckRequest, VerilogACheckResponse};
+use super::{CheckAnswer, VerilogACheckRequest, VerilogACheckResponse};
 use crate::js_error::js_error_message;
 
 /// What stops a browser check: cancelled, or dropped with its last clone,
@@ -44,10 +43,10 @@ impl Drop for Held {
     }
 }
 
-/// The check the worker is running, and where its findings go.
+/// The check the worker is running, and where its answer goes.
 struct Pending {
     id: u32,
-    sender: mpsc::Sender<Vec<SourceDiagnostic>>,
+    sender: mpsc::Sender<CheckAnswer>,
     wake: Rc<dyn Fn()>,
 }
 
@@ -78,13 +77,14 @@ thread_local! {
 pub(super) fn start(
     bundle: ProjectSourceBundle,
     selected_module: Option<String>,
+    findings: bool,
     cancellation: &CheckCancellation,
-    sender: mpsc::Sender<Vec<SourceDiagnostic>>,
+    sender: mpsc::Sender<CheckAnswer>,
     wake: Rc<dyn Fn()>,
 ) {
     let id = allocate_request_id();
     cancellation.held.request.store(id, Ordering::Relaxed);
-    let request = VerilogACheckRequest::new(id, bundle, selected_module);
+    let request = VerilogACheckRequest::new(id, bundle, selected_module, findings);
     if let Err(error) = send(&request, sender, wake) {
         web_sys::console::warn_1(&JsValue::from_str(&format!(
             "The Verilog-A check could not start: {error}"
@@ -94,7 +94,7 @@ pub(super) fn start(
 
 fn send(
     request: &VerilogACheckRequest,
-    sender: mpsc::Sender<Vec<SourceDiagnostic>>,
+    sender: mpsc::Sender<CheckAnswer>,
     wake: Rc<dyn Fn()>,
 ) -> Result<(), String> {
     let message = Object::new();
@@ -208,9 +208,9 @@ fn answer(id: Option<u32>, answer: Result<VerilogACheckResponse, String>) {
     }) else {
         return;
     };
-    match answer.and_then(|response| response.into_findings(pending.id)) {
-        Ok(findings) => {
-            let _ = pending.sender.send(findings);
+    match answer.and_then(|response| response.into_answer(pending.id)) {
+        Ok(answer) => {
+            let _ = pending.sender.send(answer);
         }
         Err(error) => web_sys::console::warn_1(&JsValue::from_str(&format!(
             "The Verilog-A check failed: {error}"

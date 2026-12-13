@@ -4,8 +4,9 @@
 //! through semantic analysis, off the editor's thread and short of
 //! generating code, and what that finds is kept with the module as its
 //! findings, listed in Problems and the inspector, until the text changes
-//! again or is compiled. The browser build checks in a worker kept for
-//! checks.
+//! again or is compiled. The same pause reads the source for the editor
+//! ([`super::veriloga_reading`]), compiled or not. The browser build checks
+//! in a worker kept for checks.
 
 use crate::product::ProjectId;
 
@@ -16,11 +17,13 @@ use super::page::VerilogAWorkbenchState;
 pub(crate) const LIVE_CHECK_PAUSE: std::time::Duration = std::time::Duration::from_millis(500);
 
 /// Drive the check of `selected`, the source the editor shows, on by one
-/// frame: take a finished check's findings into its module's record, note a
-/// change, and start a check once the source has stood for
-/// [`LIVE_CHECK_PAUSE`]. Nothing is checked while the module compiles or
-/// waits to, or once a compile or a check has spoken for its text as it
-/// stands.
+/// frame: take a finished check's findings into its module's record and its
+/// reading into the editor's, note a change, and start a check once the
+/// source has stood for [`LIVE_CHECK_PAUSE`]. Findings are not asked for
+/// while the module compiles or waits to, or once a compile or a check has
+/// spoken for its text as it stands; a reading is not asked for once one is
+/// of the text as it stands. Nothing here reads the text: the source is
+/// known by its revision and the digest the compiles keep of it.
 pub(crate) fn drive_veriloga_live_check(
     ctx: &egui::Context,
     state: &mut VerilogAWorkbenchState,
@@ -30,7 +33,9 @@ pub(crate) fn drive_veriloga_live_check(
     use std::sync::{Arc, Mutex, mpsc};
 
     use super::page::RunningVerilogACheck;
+    use super::veriloga_reading::VerilogAReading;
     use crate::state::code_diagnostics::SourceDiagnosticCollection;
+    use rspice_simulation::project_veriloga::live_check;
 
     if let Some(running) = state.live_check.running.take() {
         let received = running
@@ -39,9 +44,19 @@ pub(crate) fn drive_veriloga_live_check(
             .map_or(Err(mpsc::TryRecvError::Disconnected), |receiver| {
                 receiver.try_recv()
             });
-        match received {
+        let answered = match received {
+            Ok(answer) => Some((answer.findings, answer.reading)),
+            Err(mpsc::TryRecvError::Empty) => None,
+            // A check that ended without an answer says so, and is not
+            // started again on the same text.
+            Err(mpsc::TryRecvError::Disconnected) => Some((
+                running.findings.then(live_check::stopped_check_findings),
+                None,
+            )),
+        };
+        if let Some((findings, reading)) = answered {
             // Kept with the text it was of, which may have moved on.
-            Ok(findings) => {
+            if let Some(findings) = findings {
                 let findings = SourceDiagnosticCollection::try_new(findings).unwrap_or_default();
                 state.compiles.keep_check(
                     &running.key,
@@ -49,23 +64,20 @@ pub(crate) fn drive_veriloga_live_check(
                     Arc::new(findings),
                 );
             }
-            Err(mpsc::TryRecvError::Empty) => state.live_check.running = Some(running),
-            // A check that ended without an answer says so, and is not
-            // started again on the same text.
-            Err(mpsc::TryRecvError::Disconnected) => {
-                let findings = SourceDiagnosticCollection::try_new(
-                    rspice_simulation::project_veriloga::live_check::stopped_check_findings(),
-                )
-                .unwrap_or_default();
-                state.compiles.keep_check(
-                    &running.key,
-                    running.token.closure_digest,
-                    Arc::new(findings),
-                );
+            match reading {
+                Some(reading) => {
+                    state.reading = Some(Arc::new(VerilogAReading::new(
+                        running.bundle.clone(),
+                        reading,
+                    )));
+                }
+                None => state.live_check.unread = Some(running.token),
             }
+        } else {
+            state.live_check.running = Some(running);
         }
     }
-    let token = selected.token(project_id);
+    let token = selected.token_in(project_id, &state.compiles);
     // A check of a source that has moved on is stopped: what it finds is of
     // another text, and a constant function it is stuck in must not hold
     // the next check up.
@@ -77,9 +89,14 @@ pub(crate) fn drive_veriloga_live_check(
         running.cancellation.cancel();
     }
     let key = super::VerilogAModuleKey::of(selected);
-    if state.compiles.compiling(&key)
-        || super::veriloga_current_diagnostics(state, selected).is_some()
-    {
+    let findings = !state.compiles.compiling(&key)
+        && super::veriloga_current_diagnostics(state, selected).is_none();
+    let read = state.live_check.unread != Some(token)
+        && !state
+            .reading
+            .as_ref()
+            .is_some_and(|reading| reading.reads(selected.bundle()));
+    if !findings && !read {
         state.live_check.edited = None;
         return;
     }
@@ -104,11 +121,12 @@ pub(crate) fn drive_veriloga_live_check(
     }
     let (sender, receiver) = mpsc::channel();
     let wake = ctx.clone();
-    let cancellation =
-        rspice_simulation::project_veriloga::live_check::CheckCancellation::default();
-    rspice_simulation::project_veriloga::live_check::start_check(
-        selected.bundle().clone(),
+    let cancellation = live_check::CheckCancellation::default();
+    let bundle = Arc::new(selected.bundle().clone());
+    live_check::start_check(
+        (*bundle).clone(),
         selected.selected_module().map(str::to_owned),
+        findings,
         cancellation.clone(),
         sender,
         move || wake.request_repaint(),
@@ -116,6 +134,8 @@ pub(crate) fn drive_veriloga_live_check(
     live.running = Some(RunningVerilogACheck {
         key,
         token,
+        findings,
+        bundle,
         receiver: Arc::new(Mutex::new(receiver)),
         cancellation,
     });
