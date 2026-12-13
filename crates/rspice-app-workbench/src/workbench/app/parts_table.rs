@@ -149,12 +149,20 @@ impl PartsList {
 }
 
 /// The band over the parts of `part`'s file: its place in the order a run
-/// looks a name up in, or the library folder it is in.
+/// looks a name up in, or the library folder it is in, by the name the
+/// navigator lists it under.
 fn band(index: &Catalog, part: &PartRow) -> String {
     let name = &part.source_name;
     let source = index.source(&part.source);
     match (&part.in_folder, source.and_then(|source| source.order)) {
-        (Some(file), _) => format!("{name}, in the library folder {}", file.folder.display()),
+        (Some(file), _) => {
+            let folder = index.source(&SourceKey::Folder(file.folder.clone()));
+            let folder = folder.map_or_else(
+                || file.folder.display().to_string(),
+                |folder| folder.name.clone(),
+            );
+            format!("{name}, in the library folder {folder}")
+        }
         (None, Some(order)) => format!("{order}. {name}"),
         (None, None) => name.clone(),
     }
