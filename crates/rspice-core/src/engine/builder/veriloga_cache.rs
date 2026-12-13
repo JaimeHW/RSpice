@@ -594,6 +594,7 @@ use super::*;
 // Version 190 reads `$vt(T)`'s k/q from the instance, the pair the run's
 // dialect gives Verilog-A. An earlier record folds CODATA 2018's into its
 // programs as a constant.
+#[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
 pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 190;
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
 pub(super) const VERILOGA_CACHE_NATIVE_EXTENSION: &str = "native";

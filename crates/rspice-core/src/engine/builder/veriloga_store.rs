@@ -124,6 +124,7 @@ impl CompiledModuleKey {
 
     /// A key over `fields`, each framed apart, under `domain`: for a route
     /// whose compile is decided by fields of its own.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn of_fields<'a>(domain: &str, fields: impl IntoIterator<Item = &'a [u8]>) -> Self {
         let mut hash = blake3::Hasher::new();
         frame(&mut hash, domain.as_bytes());
