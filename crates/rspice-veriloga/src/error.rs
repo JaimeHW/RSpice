@@ -269,7 +269,8 @@ pub enum ParseErrorKind {
     #[error("Invalid analog statement")]
     InvalidAnalogStatement,
 
-    #[error("Invalid event expression: {0}")]
+    /// A whole clause naming the event control's fault.
+    #[error("{0}")]
     InvalidEventExpression(String),
 
     #[error("Invalid expression")]
@@ -510,14 +511,17 @@ pub enum SemanticErrorKind {
 
     /// The message is a whole clause: either "cannot contribute to …" naming
     /// the target, or a sentence stating the rule the contribution breaks.
-    #[error("Invalid contribution: {0}")]
+    /// It is shown as it stands, with no category in front.
+    #[error("{0}")]
     InvalidContribution(String),
 
-    /// A procedural assignment whose target is not a variable.
-    #[error("Invalid assignment: {0}")]
+    /// A procedural assignment whose target is not a variable, as a whole
+    /// clause ("cannot assign to …").
+    #[error("{0}")]
     InvalidAssignment(String),
 
-    #[error("Invalid branch: {0}")]
+    /// A whole clause naming what is wrong with the branch.
+    #[error("{0}")]
     InvalidBranch(String),
 
     #[error("Invalid node reference: '{name}' is a {kind}, not a node")]
@@ -541,7 +545,8 @@ pub enum SemanticErrorKind {
     #[error("Incompatible disciplines: {0} and {1}")]
     IncompatibleDisciplines(String, String),
 
-    #[error("Invalid analog operator context: {0}")]
+    /// A whole clause naming the analog operator and what it may not do.
+    #[error("{0}")]
     InvalidAnalogOperator(String),
 
     #[error("Invalid expression: {0}")]

@@ -2933,7 +2933,7 @@ fn no_digital_lowering_refusal_reaches_the_author_as_an_internal_error() {
              \x20   assign bus = a;\n\
              \x20   assign bus = b;",
             "section 6.5.3",
-            "Invalid contribution: cannot contribute to ",
+            "cannot contribute to ",
         ),
         // A process-local declaration this lowering has no storage for.
         (

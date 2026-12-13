@@ -3425,7 +3425,7 @@ fn an_indirect_equation_left_side_that_is_not_an_access_reads_as_one_sentence() 
     let diagnostic = error.to_string();
     assert!(
         diagnostic.contains(
-            "Invalid contribution: cannot contribute to an indirect equation whose left side \
+            "cannot contribute to an indirect equation whose left side \
              is not an access function, or ddt, idt or idtmod applied to one"
         ),
         "{diagnostic}"
@@ -3459,9 +3459,7 @@ fn a_probe_through_a_foreign_access_function_is_not_called_a_contribution() {
     .expect_err("electrical has no Temp access function");
     let diagnostic = error.to_string();
     assert!(
-        diagnostic.contains(
-            "Invalid branch: 'p' has discipline 'electrical', which has no access function 'Temp'"
-        ),
+        diagnostic.contains("'p' has discipline 'electrical', which has no access function 'Temp'"),
         "{diagnostic}"
     );
     assert!(!diagnostic.contains("contribut"), "{diagnostic}");
@@ -3477,7 +3475,7 @@ fn assigning_a_parameter_says_it_cannot_be_assigned() {
     .expect_err("a parameter is not an assignment target");
     let diagnostic = error.to_string();
     assert!(
-        diagnostic.contains("Invalid assignment: cannot assign to parameter 'r'"),
+        diagnostic.contains("cannot assign to parameter 'r'"),
         "{diagnostic}"
     );
     assert!(!diagnostic.contains("Type mismatch"), "{diagnostic}");
