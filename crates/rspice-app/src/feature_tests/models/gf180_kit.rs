@@ -104,7 +104,7 @@ fn kit_added() -> Replay {
         std::thread::sleep(Duration::from_millis(20));
     }
     let shown = replay.frames(Vec::new());
-    let add = only(&shown, "Add", Role::Button).center;
+    let add = only(&shown, "Add 2 files", Role::Button).center;
     replay.press_at(add);
     replay.frames(Vec::new());
     assert!(

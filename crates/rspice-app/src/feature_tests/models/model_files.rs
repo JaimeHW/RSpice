@@ -254,7 +254,8 @@ fn of_two_files_with_one_name_only_the_first_is_added() {
 }
 
 /// The files of a folder a browser hands over: the engineer ticks the model
-/// files to add, and each comes with the files it includes.
+/// files to add with a press on each one's row, and each comes with the
+/// files it includes.
 #[test]
 fn the_model_files_ticked_in_a_folder_join_the_project() {
     let mut replay = on_models();
@@ -277,11 +278,10 @@ fn the_model_files_ticked_in_a_folder_join_the_project() {
         let shown = replay.frames(Vec::new());
         let row = shown
             .iter()
-            .find(|control| control.role == Role::Row && control.label.contains(name))
+            .find(|control| control.role == Role::CheckBox && control.label.contains(name))
             .unwrap_or_else(|| panic!("{name} is listed"))
             .center;
         replay.press_at(row);
-        replay.key(Key::Space, egui::Modifiers::NONE);
     }
     let shown = replay.frames(Vec::new());
     let read = only(&shown, "Read", Role::Button).center;

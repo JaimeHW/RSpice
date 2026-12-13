@@ -131,7 +131,7 @@ fn a_file_whose_include_sits_in_a_subfolder_handed_over_flat_places_and_runs() {
         e.step(Vec::new());
         std::thread::sleep(Duration::from_millis(20));
     }
-    e.press("Add", Role::Button);
+    e.press("Add file", Role::Button);
     e.step(Vec::new());
     e.replay.app.state.workbench.activate(Workspace::Design);
     placed_between_six_volts_and_b(&mut e, "dividers".to_owned(), &[], "halves");
@@ -250,7 +250,7 @@ fn an_op_amp_placed_from_the_models_page_follows_its_input() {
         e.step(Vec::new());
         std::thread::sleep(Duration::from_millis(20));
     }
-    e.press("Add", Role::Button);
+    e.press("Add file", Role::Button);
     e.step(Vec::new());
     // The project keeps the text, so the part needs no file on disk.
     std::fs::remove_dir_all(&folder).expect("the vendor's folder is removed");
