@@ -7,7 +7,9 @@ use std::sync::Arc;
 use egui::{Rect, Ui, UiBuilder, pos2, vec2};
 
 use crate::ui::tokens::Tokens;
-use crate::ui::widgets::{PageBar, PageBarFilter, page_bar_kind};
+use crate::ui::widgets::{
+    PAGE_BAR_GAP, PageBar, PageBarFilter, page_bar_kind, page_bar_width, select_width,
+};
 use crate::workbench::design_system::{WorkbenchIcon, empty_state_with_actions};
 use crate::workbench::framework::feature::Cx;
 use crate::workbench::layout::LayoutSpec;
@@ -27,6 +29,7 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Arc<Ca
     ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
     let shown = shown(&mut cx.state.workspace, catalog);
     let stated = shown.stated.clone();
+    let wanted = shown.wanted;
     let shown = shown.list;
     hold_first(&mut cx.state.workspace, catalog, &shown);
     // The right of the page holds the part in hand, the file the navigator
@@ -59,7 +62,14 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Arc<Ca
     // small window the parts are too narrow for their bar, and it stands
     // across the page.
     let mut page = ui.available_rect_before_wrap();
-    let split = (page.right() - LayoutSpec::part_in_hand_width(page.width())).round();
+    let needs = wanted.unwrap_or_else(|| {
+        let needs = needs(ui, &cx.state.workspace, catalog, &shown, &stated);
+        if let Some(held) = cx.state.workspace.shown.as_mut() {
+            held.wanted = Some(needs);
+        }
+        needs
+    });
+    let split = (page.right() - LayoutSpec::part_in_hand_width(page.width(), needs)).round();
     let across = split - page.left() < LayoutSpec::PARTS_NARROW;
     if across {
         bar(ui, cx, catalog, shown.len(), &stated);
@@ -90,6 +100,77 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Arc<Ca
     detail_ui.set_clip_rect(right.intersect(ui.clip_rect()));
     detail::show(&mut detail_ui, cx, catalog);
     ui.allocate_rect(page, egui::Sense::hover());
+}
+
+/// How wide the parts stand with nothing in them cut: their bar with every
+/// control at its own width, or their table with every column as wide as
+/// its values and the band over each source's parts whole, whichever is
+/// wider. Measured over every part the scope and the type list, those the
+/// filter or a range hides too, so the divider holds still while the
+/// reader narrows the list: again only when the parts, their type or the
+/// scope change.
+fn needs(
+    ui: &Ui,
+    workspace: &ModelsWorkspace,
+    catalog: &Arc<Catalog>,
+    shown: &Arc<PartsList>,
+    stated: &[Rating],
+) -> f32 {
+    let unranged = RatingRanges::default();
+    let whole = if workspace.filter.is_empty() && workspace.ratings == unranged {
+        Arc::clone(shown)
+    } else {
+        Arc::new(PartsList::new(
+            catalog,
+            &workspace.scope,
+            &PartQuery::new(""),
+            workspace.class,
+            unranged.kept(),
+        ))
+    };
+    let kinds = select_width(ui, &kinds());
+    let ratings = ratings::ratings_filter_width(ui, stated);
+    let controls = if ratings > 0.0 {
+        kinds + PAGE_BAR_GAP + ratings
+    } else {
+        kinds
+    };
+    let title = title(&workspace.scope, catalog);
+    let bar = page_bar_width(
+        ui,
+        Some(&title),
+        Some(&counted(whole.len())),
+        true,
+        controls,
+    );
+    bar.max(whole.width_wanted(ui))
+}
+
+/// What the bar calls the parts the scope lists.
+fn title(scope: &SourceKey, catalog: &Catalog) -> String {
+    match scope {
+        SourceKey::All => "All parts".to_owned(),
+        SourceKey::UsedInDesign => "Used in this design".to_owned(),
+        key => catalog
+            .source(key)
+            .map_or_else(String::new, |source| source.name.clone()),
+    }
+}
+
+/// How many parts the bar says the list holds.
+fn counted(count: usize) -> String {
+    match count {
+        1 => "1 part".to_owned(),
+        count => format!("{count} parts"),
+    }
+}
+
+/// The choices of the bar's type select.
+fn kinds() -> Vec<String> {
+    DeviceClass::FILTER
+        .iter()
+        .map(|class| DeviceClass::plural(*class).to_owned())
+        .collect()
 }
 
 /// With nothing in hand, hold the first part the list shows, so the right
@@ -126,6 +207,9 @@ pub(super) struct Shown {
     ranges: RatingRanges,
     list: Arc<PartsList>,
     stated: Arc<Vec<Rating>>,
+    /// How wide every part the scope and the type list stands whole, once
+    /// measured.
+    wanted: Option<f32>,
 }
 
 /// The parts the scope, the type, the filter and the rating ranges leave,
@@ -152,10 +236,15 @@ fn shown(workspace: &mut ModelsWorkspace, catalog: &Arc<Catalog>) -> Shown {
         class,
         workspace.ratings.kept(),
     ));
-    let stated = held.map_or_else(
-        || Arc::new(ratings::stated(catalog, &workspace.scope, class)),
-        |held| held.stated,
-    );
+    // What the scope and the type state, and how wide their parts stand,
+    // hold while the filter and the ranges change.
+    let (stated, wanted) = match held {
+        Some(held) => (held.stated, held.wanted),
+        None => (
+            Arc::new(ratings::stated(catalog, &workspace.scope, class)),
+            None,
+        ),
+    };
     let shown = Shown {
         scope: workspace.scope.clone(),
         class,
@@ -163,6 +252,7 @@ fn shown(workspace: &mut ModelsWorkspace, catalog: &Arc<Catalog>) -> Shown {
         ranges: workspace.ratings.clone(),
         list,
         stated,
+        wanted,
     };
     workspace.shown = Some(shown.clone());
     shown
@@ -178,17 +268,8 @@ fn bar(
     stated: &[Rating],
 ) {
     let workspace = &mut cx.state.workspace;
-    let title = match &workspace.scope {
-        SourceKey::All => "All parts".to_owned(),
-        SourceKey::UsedInDesign => "Used in this design".to_owned(),
-        key => catalog
-            .source(key)
-            .map_or_else(String::new, |source| source.name.clone()),
-    };
-    let count = match count {
-        1 => "1 part".to_owned(),
-        count => format!("{count} parts"),
-    };
+    let title = title(&workspace.scope, catalog);
+    let count = counted(count);
     let mut query = workspace.filter.clone();
     let filter =
         PageBarFilter::new(TABLE_ID, "Filter parts").hint("Filter by name or rating\u{2026}");
@@ -200,10 +281,7 @@ fn bar(
         .count(count)
         .filter(filter, &mut query)
         .show(ui, |ui| {
-            let choices = DeviceClass::FILTER
-                .iter()
-                .map(|class| DeviceClass::plural(*class).to_owned())
-                .collect::<Vec<_>>();
+            let choices = kinds();
             let at = DeviceClass::FILTER
                 .iter()
                 .position(|choice| *choice == class)

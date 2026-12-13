@@ -289,10 +289,13 @@ impl LayoutSpec {
     pub const PARTS_NARROW: f32 = 560.0;
 
     /// The part in hand, or the model file chosen, beside the parts on a page
-    /// `page` wide.
+    /// `page` wide, where the parts need `needs` to show whole: what the
+    /// parts leave, they taking half the page or what they need where that
+    /// is more. The part keeps a card's width, and on a narrow page no more
+    /// than three fifths of it.
     #[must_use]
-    pub fn part_in_hand_width(page: f32) -> f32 {
-        (page * 0.43).clamp(400.0, 820.0).min(page * 0.6)
+    pub fn part_in_hand_width(page: f32, needs: f32) -> f32 {
+        (page - needs.max(page * 0.5)).max(400.0).min(page * 0.6)
     }
 
     /// The curves beside a model's pages on a page `page` wide, where the

@@ -22,7 +22,7 @@ use super::{
 };
 
 /// Side of the fold mark in front of a group's label.
-const FOLD_MARK_SIDE: f32 = 12.0;
+pub(super) const FOLD_MARK_SIDE: f32 = 12.0;
 /// How far a page's drawing in a cell stands in from the row's top and
 /// bottom edges.
 const PAINTING_INSET: f32 = 4.0;

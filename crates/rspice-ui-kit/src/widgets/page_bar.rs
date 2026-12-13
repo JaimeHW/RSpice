@@ -46,6 +46,8 @@ use crate::widgets::{
 pub const PAGE_BAR_GAP: f32 = 8.0;
 /// A filter's width when the bar has room for it.
 const FILTER_WIDTH: f32 = 200.0;
+/// The most of the room after the title and the count a filter takes.
+const FILTER_SHARE: f32 = 0.4;
 /// The least a filter is made, whatever the bar leaves it.
 const FILTER_MIN_WIDTH: f32 = 120.0;
 
@@ -566,12 +568,56 @@ impl<'a> PageBarFilter<'a> {
     fn show_beside(self, ui: &mut Ui, query: &mut String, controls: Option<f32>) -> Response {
         let room = ui.available_width();
         let least = FILTER_MIN_WIDTH.min(room);
-        let mut width = FILTER_WIDTH.min(room * 0.4).max(least);
+        let mut width = FILTER_WIDTH.min(room * FILTER_SHARE).max(least);
         if let Some(controls) = controls {
             width = width.min((room - PAGE_BAR_GAP - controls).max(least));
         }
         search_field(ui, self.id, self.name, self.hint, width.max(1.0), query)
     }
+}
+
+/// How wide a page bar stands with its `title`, its `count`, its filter
+/// where it has one at the width it takes when the bar has room for it, and
+/// `controls` wide of controls after them, each whole: a page that sizes a
+/// pane to what it holds measures the pane's bar with it.
+#[must_use]
+pub fn page_bar_width(
+    ui: &Ui,
+    title: Option<&str>,
+    count: Option<&str>,
+    filter: bool,
+    controls: f32,
+) -> f32 {
+    let words = |text: &str, font| {
+        ui.painter()
+            .layout_no_wrap(text.to_owned(), font, egui::Color32::PLACEHOLDER)
+            .size()
+            .x
+    };
+    let mut lead = Vec::new();
+    if let Some(title) = title {
+        lead.push(words(
+            title,
+            theme::sans(tokens::FS_1, FontWeight::SemiBold),
+        ));
+    }
+    if let Some(count) = count {
+        lead.push(words(count, theme::sans(tokens::FS_0, FontWeight::Regular)));
+    }
+    let lead = lead.iter().map(|width| width + PAGE_BAR_GAP).sum::<f32>();
+    // The filter takes its width only from a room it takes no more than its
+    // share of.
+    let rest = if filter {
+        let after = if controls > 0.0 {
+            PAGE_BAR_GAP + controls
+        } else {
+            0.0
+        };
+        (FILTER_WIDTH + after).max(FILTER_WIDTH / FILTER_SHARE)
+    } else {
+        controls
+    };
+    2.0 * PANEL_INSET + lead + rest
 }
 
 /// Give the filter a page bar draws under `id_salt` the keyboard, with what it

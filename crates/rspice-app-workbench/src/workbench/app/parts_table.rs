@@ -23,7 +23,7 @@ use crate::workbench::app_state::Model;
 
 use crate::ui::widgets::table::{
     Cell, Column, DataTable, Group, RowKey, Sort, SortKey, TableResponse, TableState, Tone,
-    fitted_standard_width,
+    fitted_standard_width, group_band_width, scroll_room,
 };
 
 #[cfg(any(test, feature = "test-support"))]
@@ -59,6 +59,9 @@ pub struct PartsList {
     sections: bool,
     /// Whether the design uses some row.
     used: bool,
+    /// The rows the table's widths are measured from: in each column of
+    /// words, every row whose words could stand widest.
+    widest: Vec<usize>,
 }
 
 impl PartsList {
@@ -110,6 +113,7 @@ impl PartsList {
             })
             .collect();
         Self {
+            widest: widest_rows(rows()),
             keys: rows().map(|part| RowKey::Text(part.key.clone())).collect(),
             sections: rows().any(|part| part.section.is_some()),
             used: rows().any(|part| !part.used_by.is_empty()),
@@ -141,11 +145,243 @@ impl PartsList {
         self.index.at(*self.places.get(row)?)
     }
 
+    /// How wide the table stands with every column as wide as its values
+    /// and its head, and the band over each source's parts whole: what a
+    /// page that lays the table beside something else gives it first.
+    pub fn width_wanted(&self, ui: &Ui) -> f32 {
+        let rows = self
+            .widest
+            .iter()
+            .filter_map(|row| self.get(*row))
+            .collect::<Vec<_>>();
+        let columns = self
+            .shows(false)
+            .into_iter()
+            .map(|shows| {
+                let least = self.least(ui, shows);
+                if matches!(shows, Shows::Rating(_) | Shows::Used) {
+                    return least;
+                }
+                let cells = rows
+                    .iter()
+                    .map(|part| self.cell(part, shows, None))
+                    .collect::<Vec<_>>();
+                fitted_standard_width(ui, self.head(shows), &cells).max(least)
+            })
+            .sum::<f32>()
+            + scroll_room(ui);
+        let ends = self
+            .groups
+            .iter()
+            .skip(1)
+            .map(|next| next.first_row)
+            .chain([self.len()]);
+        self.groups
+            .iter()
+            .zip(ends)
+            .map(|(group, end)| {
+                group_band_width(ui, &group.label, Some(end.saturating_sub(group.first_row)))
+            })
+            .fold(columns, f32::max)
+    }
+
+    /// What the table's columns hold, in order: a column with nothing in any
+    /// row shown is not drawn, and a narrow table draws its parts' names and
+    /// what they are, and where they come from where that varies.
+    fn shows(&self, narrow: bool) -> Vec<Shows> {
+        let mut shows = vec![Shows::Name, Shows::Kind];
+        if self.sources {
+            shows.push(Shows::Source);
+        }
+        if !narrow {
+            if self.sections {
+                shows.push(Shows::Section);
+            }
+            shows.extend((0..self.ratings.len()).map(Shows::Rating));
+            if self.used {
+                shows.push(Shows::Used);
+            }
+        }
+        shows
+    }
+
+    fn head(&self, shows: Shows) -> &str {
+        match shows {
+            Shows::Name => "Name",
+            Shows::Kind => "What it is",
+            Shows::Source => "Source",
+            Shows::Section => "Section",
+            Shows::Rating(at) => self.ratings[at].0,
+            Shows::Used => "Used",
+        }
+    }
+
+    /// The column's least width, or its width where it is fixed: a rating's
+    /// column as wide as its longest value.
+    fn least(&self, ui: &Ui, shows: Shows) -> f32 {
+        match shows {
+            Shows::Name => 120.0,
+            Shows::Kind => 160.0,
+            Shows::Source => 90.0,
+            Shows::Section => 70.0,
+            Shows::Rating(at) => {
+                let (head, longest) = &self.ratings[at];
+                fitted_standard_width(ui, head, [&Cell::number(longest)]).max(64.0)
+            }
+            Shows::Used => 48.0,
+        }
+    }
+
+    fn column(&self, ui: &Ui, shows: Shows) -> Column {
+        let (head, least) = (self.head(shows), self.least(ui, shows));
+        match shows {
+            Shows::Name | Shows::Source | Shows::Section => Column::name(head, least),
+            Shows::Kind => Column::reading(head, least),
+            Shows::Rating(_) => Column::number(head, least),
+            Shows::Used => {
+                Column::number(head, least).tooltip("How many of the design's parts use it")
+            }
+        }
+    }
+
+    /// What `part`'s row shows in the column, the part whose edit waits
+    /// with changes not saved being `unsaved`.
+    fn cell(&self, part: &PartRow, shows: Shows, unsaved: Option<&str>) -> Cell {
+        // A toned cell sorts as a status; the name and what it is sort as
+        // words.
+        let words = |text: &str| SortKey::Text(text.to_owned());
+        let cell = match shows {
+            Shows::Name => {
+                // A part placed from the Component shelf goes by its name in
+                // words, as the shelf names it; a card by its name in code.
+                let mut name = if part.named_in_words() {
+                    Cell::text(&part.name)
+                } else {
+                    Cell::code(&part.name)
+                };
+                if !part.runs {
+                    name = name.suffix("not used").dimmed();
+                }
+                if unsaved == Some(part.key.as_str()) {
+                    name = name.unsaved();
+                }
+                // A name the design gives that no source defines reads in
+                // the error colour, as the run would fail on it.
+                if part.is_undefined() {
+                    name = name.toned(Tone::Error);
+                }
+                name.sort_by(words(&part.name))
+            }
+            Shows::Kind => {
+                let kind = if part.is_undefined() {
+                    Cell::text(&part.kind).toned(Tone::Error)
+                } else if part.older.is_empty() {
+                    Cell::text(&part.kind).secondary()
+                } else {
+                    // A functional part the design keeps older text of says
+                    // so at the end of what it is.
+                    Cell::text(&part.kind)
+                        .secondary()
+                        .state("Newer model available", None)
+                };
+                kind.sort_by(words(&part.kind))
+            }
+            Shows::Source => {
+                let source = Cell::text(&part.source_name).secondary();
+                if part.in_folder.is_some() {
+                    source.suffix("library folder")
+                } else {
+                    source
+                }
+            }
+            Shows::Section => part
+                .section
+                .as_deref()
+                .map_or_else(Cell::absent, |section| Cell::code(section).secondary()),
+            Shows::Rating(at) => part
+                .rating(self.ratings[at].0)
+                .map_or_else(Cell::absent, |rating| {
+                    Cell::number(rating.shown()).sort_by(SortKey::Number(rating.value))
+                }),
+            Shows::Used => match part.used_by.len() {
+                0 => Cell::absent(),
+                used => Cell::number(used.to_string()).sort_by(SortKey::Number(used as f64)),
+            },
+        };
+        if part.runs { cell } else { cell.dimmed() }
+    }
+
     /// The row of the part `key` names, when the list shows it.
     fn row_of(&self, key: &str) -> Option<usize> {
         let place = self.index.place(key)?;
         self.places.iter().position(|listed| *listed == place)
     }
+}
+
+/// What a column of the parts table holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Shows {
+    Name,
+    Kind,
+    Source,
+    Section,
+    /// The rating at this place among the list's.
+    Rating(usize),
+    Used,
+}
+
+/// The rows of `rows` whose words could stand widest in a column of words:
+/// for words set in code, whose letters stand equally wide, the longest of
+/// those the design runs and of those it does not; for words set in the
+/// reading face, each different one. A list of a foundry's kit runs to tens
+/// of thousands of parts, and their names are code.
+fn widest_rows<'p>(rows: impl Iterator<Item = &'p PartRow>) -> Vec<usize> {
+    use std::collections::BTreeMap;
+    let mut longest_code = BTreeMap::<(bool, u8), (usize, usize)>::new();
+    let mut words = BTreeMap::<(u8, String), usize>::new();
+    let mut keep_code = |column: u8, runs: bool, text: &str, row: usize| {
+        let chars = text.chars().count();
+        let held = longest_code.entry((runs, column)).or_insert((chars, row));
+        if chars > held.0 {
+            *held = (chars, row);
+        }
+    };
+    for (row, part) in rows.enumerate() {
+        if part.named_in_words() {
+            let named = format!("{}{}", part.name, if part.runs { "" } else { "\u{1f}" });
+            words.entry((0, named)).or_insert(row);
+        } else {
+            keep_code(0, part.runs, &part.name, row);
+        }
+        let kind = format!(
+            "{}{}{}",
+            part.kind,
+            if part.older.is_empty() { "" } else { "\u{1f}" },
+            if part.runs { "" } else { "\u{1e}" }
+        );
+        words.entry((1, kind)).or_insert(row);
+        let source = format!(
+            "{}{}",
+            part.source_name,
+            if part.in_folder.is_some() {
+                "\u{1f}"
+            } else {
+                ""
+            }
+        );
+        words.entry((2, source)).or_insert(row);
+        if let Some(section) = &part.section {
+            keep_code(3, part.runs, section, row);
+        }
+    }
+    let mut rows = longest_code
+        .into_values()
+        .map(|(_, row)| row)
+        .chain(words.into_values())
+        .collect::<Vec<_>>();
+    rows.sort_unstable();
+    rows.dedup();
+    rows
 }
 
 /// The band over the parts of `part`'s file: its place in the order a run
@@ -194,35 +430,13 @@ pub struct PartsTable<'a> {
 impl PartsTable<'_> {
     /// Draw the table in `width`, with `state` holding its rows' selection.
     pub fn show(self, ui: &mut Ui, state: &mut TableState, width: f32) -> TableResponse {
-        // A column with nothing in any row shown is not drawn.
-        let PartsList {
-            ratings,
-            sections,
-            used,
-            ..
-        } = self.shown;
-        let (sections, used, shown) = (*sections, *used, self.shown);
+        let shown = self.shown;
         let narrow = width < crate::workbench::layout::LayoutSpec::PARTS_NARROW;
-        let sources = shown.sources;
-        let mut columns = vec![
-            Column::name("Name", 120.0),
-            Column::reading("What it is", 160.0),
-        ];
-        if sources {
-            columns.push(Column::name("Source", 90.0));
-        }
-        if sections && !narrow {
-            columns.push(Column::name("Section", 70.0));
-        }
-        for (head, longest) in ratings.iter().filter(|_| !narrow) {
-            let whole = fitted_standard_width(ui, head, [&Cell::number(longest)]);
-            columns.push(Column::number(*head, whole.max(64.0)));
-        }
-        if used && !narrow {
-            columns.push(
-                Column::number("Used", 48.0).tooltip("How many of the design's parts use it"),
-            );
-        }
+        let shows = shown.shows(narrow);
+        let columns = shows
+            .iter()
+            .map(|shows| shown.column(ui, *shows))
+            .collect::<Vec<_>>();
         let listed_again = keep_columns(ui.ctx(), self.id, &columns, shown.revision, state);
         if let Some(selected) = self.selected
             && state
@@ -247,71 +461,10 @@ impl PartsTable<'_> {
                 let Some(part) = shown.get(index) else {
                     return Vec::new();
                 };
-                // A part placed from the Component shelf goes by its name in
-                // words, as the shelf names it; a card by its name in code.
-                let mut name = if part.named_in_words() {
-                    Cell::text(&part.name)
-                } else {
-                    Cell::code(&part.name)
-                };
-                if !part.runs {
-                    name = name.suffix("not used").dimmed();
-                }
-                if unsaved == Some(part.key.as_str()) {
-                    name = name.unsaved();
-                }
-                // A name the design gives that no source defines reads in
-                // the error colour, as the run would fail on it.
-                let kind = if part.is_undefined() {
-                    name = name.toned(Tone::Error);
-                    Cell::text(&part.kind).toned(Tone::Error)
-                } else if part.older.is_empty() {
-                    Cell::text(&part.kind).secondary()
-                } else {
-                    // A functional part the design keeps older text of says
-                    // so at the end of what it is.
-                    Cell::text(&part.kind)
-                        .secondary()
-                        .state("Newer model available", None)
-                };
-                // A toned cell sorts as a status; these two sort as words.
-                let words = |text: &str| SortKey::Text(text.to_owned());
-                let mut cells = vec![
-                    name.sort_by(words(&part.name)),
-                    kind.sort_by(words(&part.kind)),
-                ];
-                if sources {
-                    let source = Cell::text(&part.source_name).secondary();
-                    cells.push(if part.in_folder.is_some() {
-                        source.suffix("library folder")
-                    } else {
-                        source
-                    });
-                }
-                if sections && !narrow {
-                    cells.push(
-                        part.section
-                            .as_deref()
-                            .map_or_else(Cell::absent, |section| Cell::code(section).secondary()),
-                    );
-                }
-                for (head, _) in ratings.iter().filter(|_| !narrow) {
-                    cells.push(part.rating(head).map_or_else(Cell::absent, |rating| {
-                        Cell::number(rating.shown()).sort_by(SortKey::Number(rating.value))
-                    }));
-                }
-                if used && !narrow {
-                    cells.push(match part.used_by.len() {
-                        0 => Cell::absent(),
-                        used => {
-                            Cell::number(used.to_string()).sort_by(SortKey::Number(used as f64))
-                        }
-                    });
-                }
-                if !part.runs {
-                    cells = cells.into_iter().map(Cell::dimmed).collect();
-                }
-                cells
+                shows
+                    .iter()
+                    .map(|shows| shown.cell(part, *shows, unsaved))
+                    .collect()
             })
     }
 }

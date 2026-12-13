@@ -387,6 +387,36 @@ pub fn scroll_room(ui: &Ui) -> f32 {
     (theme::scroll_thumb_room(ui) + bar.bar_inner_margin - TABLE_EDGE_INSET).max(0.0)
 }
 
+/// How wide the band over a group of a table whose rows scroll stands to
+/// show `label` and its count of `rows` whole, after its fold mark and clear
+/// of the scroll bar: a page that sizes a table to its rows measures each
+/// band with it.
+pub fn group_band_width(ui: &Ui, label: &str, rows: Option<usize>) -> f32 {
+    let words = |text: String, font| {
+        ui.painter()
+            .layout_no_wrap(text, font, egui::Color32::PLACEHOLDER)
+            .size()
+            .x
+    };
+    let label = words(
+        label.to_owned(),
+        theme::sans(crate::tokens::FS_0, theme::FontWeight::Medium),
+    );
+    let count = rows.map_or(0.0, |rows| {
+        words(
+            rows.to_string(),
+            theme::mono(crate::tokens::FS_0, theme::FontWeight::Regular),
+        ) + CELL_PAD
+    });
+    TABLE_EDGE_INSET
+        + body::FOLD_MARK_SIDE
+        + CELL_PAD * 0.5
+        + label
+        + count
+        + TABLE_EDGE_INSET
+        + scroll_room(ui)
+}
+
 /// The width a column headed `head` takes to show each of `cells` whole, as
 /// a row lays it out, and never less than its head with room for the sort
 /// mark: a column sized from what it holds. A page measures it when its

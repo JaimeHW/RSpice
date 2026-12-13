@@ -9,7 +9,9 @@ use egui::{Rect, Sense, Ui, UiBuilder, pos2, vec2};
 
 use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
-use crate::ui::widgets::{compact_field_refusal, compact_height, condition_panel, name_control};
+use crate::ui::widgets::{
+    compact_field_refusal, compact_height, condition_panel, name_control, select_width,
+};
 
 use super::catalog::{Catalog, DeviceClass, PartRow, Rating, SourceKey, card_number, rating_heads};
 
@@ -159,6 +161,15 @@ pub(super) fn stated(
             })
         })
         .collect()
+}
+
+/// How wide the Ratings control stands with no range set: none where the
+/// ratings `stated` give it nothing to set a range on.
+pub(super) fn ratings_filter_width(ui: &Ui, stated: &[Rating]) -> f32 {
+    if stated.is_empty() {
+        return 0.0;
+    }
+    select_width(ui, &["Ratings".to_owned()])
 }
 
 /// The Ratings control: for the ratings `stated`, drawn only when there is
