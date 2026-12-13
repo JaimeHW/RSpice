@@ -376,11 +376,16 @@ fn two_bare_columns_pasted_into_an_empty_tab_land_and_a_familys_wait_for_its_ste
     );
     replay.type_text("20u");
     replay.key(egui::Key::Enter, egui::Modifiers::NONE);
-    settled(&mut replay);
+    let said = settled(&mut replay);
     assert_eq!(
         points(&replay, "IB"),
         vec![(Some(20.0e-6), vec![(1.0, 3.5e-3), (5.0, 3.8e-3)])],
         "the IB typed straight after the paste stands the curve"
+    );
+    assert!(
+        said.contains("The points are over the curves of 2N3904. Save the model to keep them.")
+            && !said.contains("not yet over the curves"),
+        "the line says the points stand, in place of what they waited for: {said}"
     );
 }
 

@@ -542,7 +542,9 @@ impl DatasheetView {
         if self.focused && self.open.is_none() && self.typing.is_none() {
             self.take_clipboard_keys(ui, edit);
         }
-        self.table(ui, edit);
+        if let Some(said) = self.table(ui, edit) {
+            outcome.said = Some(said);
+        }
         self.row_menu(ui, edit);
         self.mark_selected(edit);
         outcome
@@ -564,23 +566,65 @@ impl DatasheetView {
     }
 
     /// Take the bias typed into a band's well; from the last well of a curve
-    /// with no points, the keyboard goes on to its first cell.
-    fn finish_well(&mut self, edit: &mut ModelEdit, well: Well, text: &str, onward: bool) {
+    /// with no points, the keyboard goes on to its first cell. Returns what
+    /// the status line says when the bias was what the band's points waited
+    /// for, so that they now stand over the curves.
+    fn finish_well(
+        &mut self,
+        edit: &mut ModelEdit,
+        well: Well,
+        text: &str,
+        onward: bool,
+    ) -> Option<String> {
+        let waited = well.band().filter(|band| self.waits(edit, *band));
         self.commit_well(edit, well, text);
-        let Some(bench) = self.listed(edit) else {
-            return;
-        };
+        let stood = waited.is_some_and(|band| {
+            let shown = self.bands_shown(edit);
+            shown
+                .get(band)
+                .is_some_and(|band| band.read.curve.is_some())
+        });
+        let said = stood.then(|| self.over_the_curves(edit));
+        let bench = self.listed(edit)?;
         let Some(band) = well.band().filter(|band| *band < bench.bands.len()) else {
-            return;
+            return said;
         };
         if !onward || !bench.bands[band].rows.is_empty() {
-            return;
+            return said;
         }
         let temperature = Well::Temperature(band);
         if well != temperature && bench.bench.fixture.temperature_family() {
             self.focus = Some(temperature);
         } else {
             self.open_cell(edit, Place { band, row: 0 }, 0);
+        }
+        said
+    }
+
+    /// Whether band `at` holds points that no curve stands on yet.
+    fn waits(&mut self, edit: &ModelEdit, at: usize) -> bool {
+        let held = self.listed(edit).is_some_and(|sheet| {
+            sheet
+                .bands
+                .get(at)
+                .is_some_and(|band| !band.rows.is_empty())
+        });
+        let shown = self.bands_shown(edit);
+        held && shown
+            .get(at)
+            .is_some_and(|band| band.read.curve.is_none() && band.read.refusal.is_some())
+    }
+
+    /// What the status line says once the points are over the curves, and
+    /// of the rows that could not be read.
+    fn over_the_curves(&mut self, edit: &ModelEdit) -> String {
+        let bands = self.bands_shown(edit);
+        let unread = bands.iter().map(|band| band.read.refused.len());
+        let over = format!("The points are over the curves of {}.", edit.name);
+        match unread.sum::<usize>() {
+            0 => format!("{over} Save the model to keep them."),
+            1 => format!("{over} One row could not be read, and says why."),
+            count => format!("{over} {count} rows could not be read, and say why."),
         }
     }
 
@@ -1035,14 +1079,8 @@ impl DatasheetView {
                 turn_to: into.is_none().then_some(bench.fixture),
             };
         }
-        let unread = bands.iter().map(|band| band.read.refused.len());
-        let over = format!("The points are over the curves of {}.", edit.name);
         Outcome {
-            said: Some(match unread.sum::<usize>() {
-                0 => format!("{over} Save the model to keep them."),
-                1 => format!("{over} One row could not be read, and says why."),
-                count => format!("{over} {count} rows could not be read, and say why."),
-            }),
+            said: Some(self.over_the_curves(edit)),
             turn_to: into.is_none().then_some(bench.fixture),
         }
     }

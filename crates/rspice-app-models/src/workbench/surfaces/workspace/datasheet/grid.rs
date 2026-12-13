@@ -210,11 +210,10 @@ impl DatasheetView {
     }
 
     /// The table, and what its bands, its cells and its keys asked for.
-    pub(super) fn table(&mut self, ui: &mut Ui, edit: &mut ModelEdit) {
+    /// Returns what the status line says of a well finished in a band.
+    pub(super) fn table(&mut self, ui: &mut Ui, edit: &mut ModelEdit) -> Option<String> {
         let t = Tokens::get(ui.ctx());
-        let Some(bench) = self.listed(edit) else {
-            return;
-        };
+        let bench = self.listed(edit)?;
         let shown = self.bands_shown(edit);
         let empty = self.is_empty(edit);
         let places = places(&bench);
@@ -287,9 +286,8 @@ impl DatasheetView {
         if let Some((band, quantity)) = quantity {
             self.change(edit, |bench| bench.bands[band].quantity = quantity);
         }
-        if let Some(Left { well, text, onward }) = left {
-            self.finish_well(edit, well, &text, onward);
-        }
+        let said = left
+            .and_then(|Left { well, text, onward }| self.finish_well(edit, well, &text, onward));
         self.answer(ui.ctx(), edit, &places, &response);
         if self.open.is_some() {
             keep_escape(ui);
@@ -297,6 +295,7 @@ impl DatasheetView {
         if menu.is_some() {
             self.menu = menu;
         }
+        said
     }
 
     /// What a band says of its curve: its mark as the plot draws it, and the
