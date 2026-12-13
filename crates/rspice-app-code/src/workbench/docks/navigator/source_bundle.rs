@@ -562,7 +562,7 @@ fn files_section(
         let is_active =
             header.is_none() && rail.active.as_deref() == Some(row.logical_path.as_str());
         let role = role_message(row.build_profile).map(|role| messages.text(role));
-        let response = nav_row_response(
+        let response = design_row(
             ui,
             source_row_icon(row.build_profile),
             &row.label,
@@ -648,14 +648,14 @@ fn includes_section(
         match &include.target {
             SourceIncludeTarget::Project(path) => {
                 let response =
-                    nav_row_response(ui, source_row_icon(false), &leaf_name(path), false, None)
+                    design_row(ui, source_row_icon(false), &leaf_name(path), false, None)
                         .on_hover_text(path);
                 if response.clicked() {
                     *request = Some(RailRequest::Select(path.clone()));
                 }
             }
             SourceIncludeTarget::BuiltIn(identity) => {
-                let response = nav_row_response(
+                let response = design_row(
                     ui,
                     source_row_icon(false),
                     &leaf_name(identity),
@@ -669,7 +669,7 @@ fn includes_section(
             }
             SourceIncludeTarget::Missing { including, line } => {
                 let response =
-                    nav_row_response(ui, source_row_icon(false), &include.requested, false, None);
+                    design_row(ui, source_row_icon(false), &include.requested, false, None);
                 // The mark carries the severity at the row's trailing edge,
                 // where the other rows state where their include resolved;
                 // the name beside it stays neutral.
@@ -706,7 +706,7 @@ fn includes_section(
     }
     group_caption(ui, &messages.text(MessageId::SourceNavigatorIncludedBy));
     for importer in importers {
-        let response = nav_row_response(
+        let response = design_row(
             ui,
             source_row_icon(false),
             &leaf_name(importer),
@@ -747,7 +747,7 @@ fn outline_section(
                 .painter()
                 .layout_no_wrap(
                     row.name.clone(),
-                    theme::sans(tokens::FS_0, FontWeight::Regular),
+                    theme::sans(SCHEMATIC_NAV_LABEL_SIZE, FontWeight::Regular),
                     egui::Color32::PLACEHOLDER,
                 )
                 .size()
@@ -755,10 +755,10 @@ fn outline_section(
             let detail = elide_text(
                 ui,
                 &row.detail,
-                &theme::mono(tokens::FS_0, FontWeight::Regular),
+                &theme::mono(SCHEMATIC_NAV_META_SIZE, FontWeight::Regular),
                 ui.available_width() * 0.75 - name_width,
             );
-            let response = nav_row_response(
+            let response = design_row(
                 ui,
                 outline_group_icon(row.group),
                 &row.name,
@@ -781,34 +781,41 @@ fn outline_section(
     }
 }
 
-/// A group's caption, taking exactly one row of the list.
-///
-/// The caption is the navigator's own label row, which reserves a minimum
-/// height of its own a point taller than a compact row. Laid into a band of
-/// the list's row height, it keeps the outline on the pitch of every other
-/// row in the rail instead of drifting a point per group; centred on the
-/// band at the height it measured last frame, its text sits on the line a
-/// row's text does.
-fn group_caption(ui: &mut Ui, text: &str) {
-    let band = egui::Rect::from_min_size(
-        ui.cursor().min,
-        Vec2::new(ui.available_width(), Tokens::get(ui.ctx()).metrics.row_h),
-    );
-    let measured = ui.id().with("group-caption-height");
-    let height = ui
-        .data(|data| data.get_temp::<f32>(measured))
-        .unwrap_or(band.height());
-    let mut caption = ui.new_child(
-        egui::UiBuilder::new().max_rect(egui::Rect::from_center_size(
-            band.center(),
-            Vec2::new(band.width(), height),
-        )),
-    );
-    empty_navigator_row(&mut caption, text);
-    let drawn = caption.min_rect().height();
-    ui.data_mut(|data| data.insert_temp(measured, drawn));
-    ui.advance_cursor_after_rect(band);
+/// One row of the rail, on the Design navigator's pitch, label and meta
+/// sizes and inset, so the pane reads the same over a module as over a
+/// schematic.
+fn design_row(
+    ui: &mut Ui,
+    icon: WorkbenchIcon,
+    label: &str,
+    selected: bool,
+    meta: Option<&str>,
+) -> Response {
+    schematic_nav_row_indented_response(ui, icon, label, selected, meta, 0, false, false, false)
 }
+
+/// A group's caption, taking exactly one row of the list in the faint
+/// caption tone, so the outline keeps the pitch of every row around it.
+fn group_caption(ui: &mut Ui, text: &str) {
+    let t = Tokens::get(ui.ctx());
+    let (rect, response) = ui.allocate_exact_size(
+        Vec2::new(ui.available_width().max(1.0), SCHEMATIC_NAV_ROW_HEIGHT),
+        egui::Sense::hover(),
+    );
+    ui.painter().text(
+        egui::pos2(rect.left() + GROUP_CAPTION_LEFT, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        text,
+        theme::sans(tokens::FS_0, FontWeight::Regular),
+        t.color.text_faint,
+    );
+    response
+        .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, ui.is_enabled(), text));
+}
+
+/// Where a group caption's text starts: the inset a navigator's message row
+/// keeps, left of the rows' icon column, so a caption heads its group.
+const GROUP_CAPTION_LEFT: f32 = 10.0;
 
 const fn outline_group_title(group: SourceOutlineGroup) -> MessageId {
     match group {
@@ -847,7 +854,7 @@ fn used_in_section(
         Some(&used_in.len().to_string()),
     );
     for usage in used_in {
-        let response = nav_row_response(
+        let response = design_row(
             ui,
             WorkbenchIcon::Instance,
             &format!("{} / {}", usage.schematic.cell, usage.instance),
