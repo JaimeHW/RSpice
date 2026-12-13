@@ -337,7 +337,7 @@ impl OffsetNoise {
 pub(super) enum NoisePeriod {
     /// The period map's recurrence, which moves each switch's instant with
     /// the noise.
-    Timed(ForcedPeriod),
+    Timed(Box<ForcedPeriod>),
     /// Theta steps, which hold each switch to the instant the orbit changes
     /// it.
     Held(LinearPeriod, HeldBecause),
@@ -1265,7 +1265,7 @@ impl Engine {
             let Some(held) = held else {
                 return Ok(orbit
                     .forced_period_with_noise(start, z, mesh, retained, Some(&catalog))?
-                    .map(NoisePeriod::Timed));
+                    .map(|period| NoisePeriod::Timed(Box::new(period))));
             };
             orbit
                 .linear_period(start, z, mesh, &structure, &excitation, Some(&catalog))

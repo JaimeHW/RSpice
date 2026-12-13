@@ -170,7 +170,7 @@ pub(super) struct Reading {
 enum SmallSignalPeriod {
     /// The period map's recurrence, which moves each switch's instant with
     /// the input.
-    Timed(ForcedPeriod),
+    Timed(Box<ForcedPeriod>),
     /// Theta steps, which hold each switch to the instant the orbit changes
     /// it.
     Held(LinearPeriod, HeldBecause),
@@ -346,7 +346,7 @@ impl Engine {
             let Some(held) = held else {
                 return Ok(orbit
                     .forced_period(start, z, mesh, retained)?
-                    .map(SmallSignalPeriod::Timed));
+                    .map(|period| SmallSignalPeriod::Timed(Box::new(period))));
             };
             orbit
                 .linear_period(start, z, mesh, &structure, &excitation, None)

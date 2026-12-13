@@ -2928,7 +2928,7 @@ fn pnoise_where_no_edge_moves_keeps_the_theta_steps_answer() {
         let out = case.unknown("out");
         let fundamental = case.fundamental;
         let (timed, held) = (
-            NoisePeriod::Timed(case.timed),
+            NoisePeriod::Timed(Box::new(case.timed)),
             NoisePeriod::Held(case.held, super::forced::HeldBecause::Unstated),
         );
         for observation in [Observation::Sideband(0), Observation::Sample(sample)] {
