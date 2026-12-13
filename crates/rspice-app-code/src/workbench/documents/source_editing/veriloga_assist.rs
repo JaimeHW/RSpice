@@ -16,7 +16,9 @@ use std::sync::Arc;
 
 use rspice_veriloga::source_reading::{MacroDefinition, SymbolKind};
 
-use crate::workbench::text_editor::text_editor_commands::veriloga_syntax::{SyntaxClass, SyntaxSpan};
+use crate::workbench::text_editor::text_editor_commands::veriloga_syntax::{
+    SyntaxClass, SyntaxSpan,
+};
 
 use super::veriloga_catalog::{CatalogKind, VerilogACatalog};
 use super::veriloga_reading::FileReading;
@@ -402,7 +404,11 @@ fn source_macros(reading: &FileReading) -> Vec<(&MacroDefinition, bool)> {
         let own = read
             .file(definition.place.file)
             .is_some_and(|file| !file.built_in);
-        if own && !macros.iter().any(|(known, _)| known.name == definition.name) {
+        if own
+            && !macros
+                .iter()
+                .any(|(known, _)| known.name == definition.name)
+        {
             macros.push((definition, definition.place.file == reading.file()));
         }
     }
@@ -473,11 +479,17 @@ pub(crate) fn information_at(
     }) {
         return None;
     }
+    // A name the source itself declares; one a built-in header declares is
+    // explained from the catalog below.
     if let Some(reading) = reading
         && let Some(index) = reading
             .name_at(word.start)
             .and_then(|(_, name)| name.declaration)
         && let Some(declaration) = reading.reading().declarations.get(index as usize)
+        && reading
+            .reading()
+            .file(declaration.place.file)
+            .is_some_and(|file| !file.built_in)
     {
         return Some(NameInformation {
             title: declaration.name.clone(),
@@ -1037,7 +1049,10 @@ mod tests {
         .expect("the macro is explained");
         assert_eq!(hover.title, "`SQUARE");
         assert_eq!(hover.detail.as_deref(), Some("(x) ((x) * (x))"));
-        assert_eq!(hover.description.as_deref(), Some("Defined in m.va, line 2."));
+        assert_eq!(
+            hover.description.as_deref(),
+            Some("Defined in m.va, line 2.")
+        );
 
         let writing = source.replace("`SQUARE(V(p));", "`SQUARE(");
         let caret = caret_after(&writing, "`SQUARE(");
@@ -1048,7 +1063,9 @@ mod tests {
         )
         .expect("the macro's call");
         let help = signature_help(&call, Some(&reading)).expect("its arguments");
-        assert_eq!((help.before.as_str(), help.active.as_str()), ("`SQUARE(", "x"));
+        assert_eq!(
+            (help.before.as_str(), help.active.as_str()),
+            ("`SQUARE(", "x")
+        );
     }
-
 }
