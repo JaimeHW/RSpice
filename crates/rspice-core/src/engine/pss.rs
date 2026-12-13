@@ -6013,8 +6013,7 @@ impl Engine {
                 // What the deck reads inside a Verilog-A instance, as the
                 // transient records it.
                 if reads_module_values {
-                    let observed =
-                        Self::veriloga_terminal_meter_observables(circuit, &solution)?;
+                    let observed = Self::veriloga_terminal_meter_observables(circuit, &solution)?;
                     result.record_device_op_sample(
                         result.time.len(),
                         crate::circuit::DeviceOpReport::default(),

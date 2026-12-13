@@ -130,7 +130,11 @@ impl CircuitData {
         solution: &[Value],
     ) -> Result<Vec<(String, Value)>, String> {
         let mut powers: Vec<(String, Value)> = Vec::new();
-        for meter in self.veriloga_terminal_meters.iter().filter(|meter| meter.power) {
+        for meter in self
+            .veriloga_terminal_meters
+            .iter()
+            .filter(|meter| meter.power)
+        {
             let voltage = if Self::is_ground_name(&meter.external_node) {
                 0.0
             } else {

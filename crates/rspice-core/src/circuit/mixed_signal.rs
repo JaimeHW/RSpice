@@ -1949,9 +1949,15 @@ impl CircuitData {
             .filter(|(_, host)| !testbenches_only || !host.connects_to_deck())
             .flat_map(|(index, host)| {
                 let instance = host.instance_name();
-                host.hdl_signals("", depth).into_iter().map(move |variable| {
-                    (index, format!("{instance}.{}", variable.identifier), variable)
-                })
+                host.hdl_signals("", depth)
+                    .into_iter()
+                    .map(move |variable| {
+                        (
+                            index,
+                            format!("{instance}.{}", variable.identifier),
+                            variable,
+                        )
+                    })
             })
             .collect()
     }
@@ -1986,7 +1992,13 @@ impl CircuitData {
         Some(
             host.hdl_signals(scope, depth)
                 .into_iter()
-                .map(|variable| (index, format!("{instance}.{}", variable.identifier), variable))
+                .map(|variable| {
+                    (
+                        index,
+                        format!("{instance}.{}", variable.identifier),
+                        variable,
+                    )
+                })
                 .collect(),
         )
     }

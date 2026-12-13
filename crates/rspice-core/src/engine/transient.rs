@@ -1496,7 +1496,10 @@ enum HdlSave<'a> {
     /// instance or scope, whose signals down to `depth` levels it records.
     Name { name: &'a str, depth: Option<u32> },
     /// Every signal whose traced name a pattern matches.
-    Pattern { pattern: &'a str, depth: Option<u32> },
+    Pattern {
+        pattern: &'a str,
+        depth: Option<u32>,
+    },
 }
 
 /// The node namespace a run compiles its capture plan against.
@@ -5158,7 +5161,7 @@ impl Engine {
             && !Self::needs_every_transient_device_op_trace(netlist)
             && !Self::reads_transient_device_values(netlist)
             && !reads_module_values)
-        .then(|| SavedDeviceOps::new(&netlist.saves).keeping(power_values));
+            .then(|| SavedDeviceOps::new(&netlist.saves).keeping(power_values));
         let saved_device_ops = saved_device_ops.as_ref();
         // Pre-simulation effects also belong to models with no matrix unknowns.
         // Run them before the empty-circuit shortcut can manufacture a trace.
@@ -6411,14 +6414,17 @@ impl Engine {
             |request| {
                 #[cfg(feature = "veriloga")]
                 {
-                    let named = |signals: Vec<(usize, String, crate::xspice::verilog::HdlVariable)>| {
-                        signals
-                            .into_iter()
-                            .map(|signal| (signal.1.clone(), signal))
-                            .collect::<Vec<_>>()
-                    };
+                    let named =
+                        |signals: Vec<(usize, String, crate::xspice::verilog::HdlVariable)>| {
+                            signals
+                                .into_iter()
+                                .map(|signal| (signal.1.clone(), signal))
+                                .collect::<Vec<_>>()
+                        };
                     match request {
-                        HdlSave::All { depth } => Some(named(circuit.every_hdl_signal(depth, false))),
+                        HdlSave::All { depth } => {
+                            Some(named(circuit.every_hdl_signal(depth, false)))
+                        }
                         HdlSave::Testbenches => Some(named(circuit.every_hdl_signal(None, true))),
                         HdlSave::Pattern { pattern, depth } => {
                             Some(named(circuit.hdl_signals_matching(pattern, depth)))

@@ -534,13 +534,15 @@ pub(super) fn export_pss(
         .branch_names
         .iter()
         .zip(&result.branch_waveforms)
-        .map(|(name, waveform)| crate::commands::run_signals::ScalarSignal {
-            display_name: format!("I({name})"),
-            raw_name: name.clone(),
-            kind: crate::commands::run_signals::SignalKind::Current,
-            values: waveform.values.clone(),
-            units: None,
-        });
+        .map(
+            |(name, waveform)| crate::commands::run_signals::ScalarSignal {
+                display_name: format!("I({name})"),
+                raw_name: name.clone(),
+                kind: crate::commands::run_signals::SignalKind::Current,
+                values: waveform.values.clone(),
+                units: None,
+            },
+        );
     let signals: Vec<crate::commands::run_signals::ScalarSignal> =
         voltages.chain(currents).collect();
     // What the deck reads inside a Verilog-A instance over the period, by

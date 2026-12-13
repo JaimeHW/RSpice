@@ -2801,15 +2801,18 @@ fn parse_esave_command(
             stream.advance();
             stream.advance();
             let levels = expect_u64_literal(stream, line_num, ".ESAVE DEPTH")?;
-            depth = Some(u32::try_from(levels).ok().filter(|levels| *levels >= 1).ok_or_else(
-                || ParseError::Syntax {
-                    line: line_num,
-                    message: format!(
-                        ".ESAVE depth counts the levels of a design to record, from 1; found \
+            depth = Some(
+                u32::try_from(levels)
+                    .ok()
+                    .filter(|levels| *levels >= 1)
+                    .ok_or_else(|| ParseError::Syntax {
+                        line: line_num,
+                        message: format!(
+                            ".ESAVE depth counts the levels of a design to record, from 1; found \
                          {levels}"
-                    ),
-                },
-            )?);
+                        ),
+                    })?,
+            );
             continue;
         }
         let net = expect_authored_node(stream, line_num)?;
@@ -2825,9 +2828,7 @@ fn parse_esave_command(
         [word] if word.eq_ignore_ascii_case("all") => {
             Ok(crate::netlist::EventSaveSelection::All { depth })
         }
-        [word] if word.eq_ignore_ascii_case("none") => {
-            Ok(crate::netlist::EventSaveSelection::None)
-        }
+        [word] if word.eq_ignore_ascii_case("none") => Ok(crate::netlist::EventSaveSelection::None),
         _ => Ok(crate::netlist::EventSaveSelection::Nets { names: nets, depth }),
     }
 }

@@ -5448,7 +5448,10 @@ pub enum EventSaveSelection {
     /// with `*` and `?` over all of these. A list that names an event net
     /// records only the event nets it names; one that names none records
     /// every event net beside the HDL signals it names.
-    Nets { names: Vec<String>, depth: Option<u32> },
+    Nets {
+        names: Vec<String>,
+        depth: Option<u32>,
+    },
 }
 
 /// How a plain `wreal` net combines several drivers: `.options

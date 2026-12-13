@@ -218,7 +218,9 @@ impl MixedSignalHost {
         let bit: i64 = bit.trim().parse().ok()?;
         let variable = self.hdl_variable(vector)?;
         let (msb, lsb) = variable.range?;
-        (msb.min(lsb)..=msb.max(lsb)).contains(&bit).then_some(variable)
+        (msb.min(lsb)..=msb.max(lsb))
+            .contains(&bit)
+            .then_some(variable)
     }
 
     /// Every signal of this instance's design inside `scope` (the instance

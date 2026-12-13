@@ -559,24 +559,25 @@ impl<'a> CanonicalMeasureSignalIndex<'a> {
             if indexed.first_name == requested {
                 return Ok(Some(indexed.waveform));
             }
-            if let Some((_, waveform)) = indexed
-                .others
-                .iter()
-                .find(|(name, waveform)| {
-                    name == requested
-                        && indexed
-                            .others
-                            .iter()
-                            .filter(|(other, _)| other == requested)
-                            .all(|(_, other)| std::ptr::eq(other.as_ptr(), waveform.as_ptr()))
-                })
-            {
+            if let Some((_, waveform)) = indexed.others.iter().find(|(name, waveform)| {
+                name == requested
+                    && indexed
+                        .others
+                        .iter()
+                        .filter(|(other, _)| other == requested)
+                        .all(|(_, other)| std::ptr::eq(other.as_ptr(), waveform.as_ptr()))
+            }) {
                 return Ok(Some(waveform));
             }
             // Spelled as one of them but for case, keeping its separator:
             // `X1:gm` is the variable `X1:GM`, not the node `X1.gm`.
             let mut folded = std::iter::once((&indexed.first_name, indexed.waveform))
-                .chain(indexed.others.iter().map(|(name, waveform)| (name, *waveform)))
+                .chain(
+                    indexed
+                        .others
+                        .iter()
+                        .map(|(name, waveform)| (name, *waveform)),
+                )
                 .filter(|(name, _)| name.eq_ignore_ascii_case(requested))
                 .map(|(_, waveform)| waveform);
             if let Some(first) = folded.next()
@@ -3384,7 +3385,12 @@ impl DcOutputSeries {
             .aliases
             .iter()
             .filter_map(|(name, column)| Some((name, &self.columns.get(*column)?.1)));
-        for (name, values) in self.columns.iter().map(|(name, values)| (name, values)).chain(aliases) {
+        for (name, values) in self
+            .columns
+            .iter()
+            .map(|(name, values)| (name, values))
+            .chain(aliases)
+        {
             signals.insert(name.clone(), values);
             insert_exact_parameter_spellings(&mut signals, name, values);
         }

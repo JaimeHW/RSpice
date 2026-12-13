@@ -162,7 +162,13 @@ fn resolve_inside<'p>(
     asked: Asked,
 ) -> Result<Option<Inside<'p>>, String> {
     let inside = &ports.inside;
-    let variables = || ports.outputs.iter().chain(&inside.variables).map(String::as_str);
+    let variables = || {
+        ports
+            .outputs
+            .iter()
+            .chain(&inside.variables)
+            .map(String::as_str)
+    };
     let port_names = || ports.ports.iter().map(|port| port.name.as_str());
     let branches = || inside.branches.iter().map(|(branch, _)| branch.as_str());
     let nodes = || {
@@ -187,10 +193,14 @@ fn resolve_inside<'p>(
     if quantity && let Some(found) = variables().find(|variable| *variable == name) {
         return Ok(Some(Inside::Variable(found)));
     }
-    if asked != Asked::Node && let Some(index) = port_names().position(|port| port == name) {
+    if asked != Asked::Node
+        && let Some(index) = port_names().position(|port| port == name)
+    {
         return Ok(Some(Inside::Port(index)));
     }
-    if asked != Asked::Node && let Some(found) = branches().find(|branch| *branch == name) {
+    if asked != Asked::Node
+        && let Some(found) = branches().find(|branch| *branch == name)
+    {
         return Ok(Some(Inside::Branch(found, solved(found))));
     }
     if wants_node && nodes().any(|node| node == name) {
@@ -209,7 +219,9 @@ fn resolve_inside<'p>(
     }
     // Spelled with another case.
     let ambiguous = |first: &str, second: &str| {
-        format!("names both '{first}' and '{second}', which differ only in case; spell the one meant exactly")
+        format!(
+            "names both '{first}' and '{second}', which differ only in case; spell the one meant exactly"
+        )
     };
     let mut kinds: Vec<Inside<'p>> = Vec::new();
     if quantity {
@@ -247,8 +259,7 @@ fn resolve_inside<'p>(
     if let Some(found) = kinds.pop() {
         return Ok(Some(found));
     }
-    if let Lookup::Found(found) =
-        find_declared(inside.parameters.iter().map(String::as_str), name)
+    if let Lookup::Found(found) = find_declared(inside.parameters.iter().map(String::as_str), name)
     {
         return Ok(Some(Inside::Parameter(found)));
     }
@@ -408,7 +419,11 @@ impl CurrentRequests {
             .flat_map(|request| request.dependencies.iter().cloned());
         for dependency in authored.chain(measured) {
             let operator = dependency.operator.trim().to_ascii_uppercase();
-            let written = format!("{}({})", dependency.operator.trim(), dependency.symbol.trim());
+            let written = format!(
+                "{}({})",
+                dependency.operator.trim(),
+                dependency.symbol.trim()
+            );
             if dependency.kind == OutputSymbolKind::Device {
                 let symbol = canonical_symbol(&dependency.symbol);
                 if is_pattern(&symbol) {
@@ -586,7 +601,10 @@ impl CurrentRequests {
     }
 
     /// Every parameter pattern asked of `instance`: `@X1[*]`, `@*[gm]`.
-    fn parameter_patterns_of<'a>(&'a self, instance: &'a str) -> impl Iterator<Item = &'a str> + 'a {
+    fn parameter_patterns_of<'a>(
+        &'a self,
+        instance: &'a str,
+    ) -> impl Iterator<Item = &'a str> + 'a {
         let canonical = canonical_symbol(instance);
         self.parameters
             .get(&canonical)
@@ -845,7 +863,11 @@ fn listed(items: &[String]) -> String {
 /// What a runtime instance offers a deck, in the names a deck reads it by.
 fn instance_contents(instance: &str, ports: &InstancePorts) -> String {
     let plural = |count: usize, one: &str, many: &str| {
-        if count == 1 { one.to_owned() } else { many.to_owned() }
+        if count == 1 {
+            one.to_owned()
+        } else {
+            many.to_owned()
+        }
     };
     let mut parts = Vec::new();
     let currents: Vec<String> = ports
@@ -923,9 +945,9 @@ fn refuse_inside(
     let subject = ports.subject;
     let netlist = |detail: String| Some(SimulationError::Netlist(detail));
     match found {
-        Ok(Some(Inside::Variable(_) | Inside::Port(_) | Inside::Node | Inside::Branch(_, true))) => {
-            None
-        }
+        Ok(Some(
+            Inside::Variable(_) | Inside::Port(_) | Inside::Node | Inside::Branch(_, true),
+        )) => None,
         Ok(Some(Inside::Branch(branch, false))) => Some(refusal(
             instance,
             module,
@@ -949,7 +971,9 @@ fn refuse_inside(
                 let inner = written_inner(written);
                 if let Some((port, net)) = ports.ports.iter().find_map(|port| {
                     let net = element.nodes.get(port.node?)?;
-                    port.name.eq_ignore_ascii_case(inner).then_some((&port.name, net))
+                    port.name
+                        .eq_ignore_ascii_case(inner)
+                        .then_some((&port.name, net))
                 }) {
                     return netlist(format!(
                         "`{written}` names the port '{port}' of the {subject} '{instance}' of \
@@ -1089,7 +1113,8 @@ pub(super) fn materialize(
                     Ok(Some(Inside::Branch(branch, true))) => read(&mut branch_reads, branch),
                     _ => {}
                 }
-                if let Some(error) = refuse_inside(instance, element, &ports, &written, asked, found)
+                if let Some(error) =
+                    refuse_inside(instance, element, &ports, &written, asked, found)
                 {
                     return Err(error);
                 }
@@ -1109,7 +1134,8 @@ pub(super) fn materialize(
                 {
                     metered[*port] = true;
                 }
-                if let Some(error) = refuse_inside(instance, element, &ports, written, *asked, found)
+                if let Some(error) =
+                    refuse_inside(instance, element, &ports, written, *asked, found)
                 {
                     return Err(error);
                 }
@@ -1311,7 +1337,9 @@ pub(super) fn resolve(
     for (instance, name, written) in pending_nodes {
         let node = format!("{instance}.{name}");
         if circuit.get_node_by_name(&node).is_none()
-            && circuit.get_node_by_name(&format!("{instance}:{name}")).is_none()
+            && circuit
+                .get_node_by_name(&format!("{instance}:{name}"))
+                .is_none()
         {
             return Err(SimulationError::Netlist(format!(
                 "`{written}` names no node of the Verilog-A instance '{instance}'."
