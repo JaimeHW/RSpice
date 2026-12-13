@@ -5661,10 +5661,12 @@ impl Engine {
         }
 
         let source_step_hint = Self::transient_source_step_hint(netlist, hinted_max_step);
-        let mut source_basis = crate::circuit::SourceTimeBasis {
-            tstep: source_step_hint,
-            tstop,
-        };
+        let mut source_basis = state_capture
+            .and_then(state_capture::TransientStateCapture::source_basis)
+            .unwrap_or(crate::circuit::SourceTimeBasis {
+                tstep: source_step_hint,
+                tstop,
+            });
         if let Some(checkpoint) = resume {
             source_basis = checkpoint
                 .source_time_basis_for_resume(&circuit, source_basis, self.config.spice_dialect)

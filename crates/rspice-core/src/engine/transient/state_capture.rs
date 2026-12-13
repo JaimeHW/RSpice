@@ -78,6 +78,9 @@ pub(in crate::engine) struct TransientStateCapture<'a> {
     built: RefCell<Option<CircuitData>>,
     /// Offered every accepted point before any capture.
     observer: Option<&'a AcceptedPointObserver<'a>>,
+    /// The step and stop time the run's sources take their default timing
+    /// from, in place of the run's own: one period, for a PSS.
+    sources: Option<crate::circuit::SourceTimeBasis>,
 }
 
 impl std::fmt::Debug for TransientStateCapture<'_> {
@@ -153,7 +156,14 @@ impl<'a> TransientStateCapture<'a> {
             start: None,
             built: RefCell::new(None),
             observer: None,
+            sources: None,
         })
+    }
+
+    /// The step and stop time the run's sources take their default timing
+    /// from, when the caller chose them.
+    pub(in crate::engine) fn source_basis(&self) -> Option<crate::circuit::SourceTimeBasis> {
+        self.sources
     }
 
     /// The live image the run starts from, when it is a segment.
@@ -380,11 +390,12 @@ impl Engine {
     /// accepted point to `observer`; the run continues past the last capture
     /// to `tstop`. `built`, when given, is the circuit the transient builds
     /// of `netlist` for `tstop`, and the run integrates it instead of
-    /// building it again.
+    /// building it again. The sources take their default timing from
+    /// `sources`, when given, rather than from the run's step and stop time.
     pub(in crate::engine) fn run_tran_observed(
         &self,
         (netlist, built): (&Netlist, Option<CircuitData>),
-        (tstop, max_step): (Value, Value),
+        (tstop, max_step, sources): (Value, Value, Option<crate::circuit::SourceTimeBasis>),
         dc_seed: Option<&crate::engine::PeriodicDcOperatingPointSeed>,
         times: &[Value],
         observer: &AcceptedPointObserver<'_>,
@@ -394,6 +405,7 @@ impl Engine {
         let mut capture = TransientStateCapture::through_stop(times, tstop)?;
         capture.observer = Some(observer);
         capture.built = RefCell::new(built);
+        capture.sources = sources;
         let requested = times.len();
         let engine = self.resolved_for_netlist(netlist);
         let (result, _, _) = engine.run_tran_resolved_with_resume(

@@ -150,7 +150,7 @@ impl Engine {
         let built = self.transient_circuit_from(netlist, circuit.clone(), stop, abort)?;
         let (_, boundaries) = self.run_tran_observed(
             (netlist, Some(built)),
-            (stop, period / 64.0),
+            (stop, period / 64.0, None),
             dc_seed,
             &[period, stop],
             &observer,
