@@ -46,6 +46,7 @@ impl Model {
             return Err(refusal);
         }
         let failed = |error| format!("{} was not copied into the project. {error}", file.name);
+        let folder = self.parts_index().folder_named(&file.folder);
         let mut candidate = self.model_library_manager.clone();
         let library = candidate.add_copy_of(&file.library).map_err(failed)?;
         publish_model_library_candidate(
@@ -61,9 +62,8 @@ impl Model {
             .cloned()
             .ok_or_else(|| format!("The copy of {} does not hold {}.", file.name, part.name))?;
         let receipt = format!(
-            "Copied {} from the library folder {} into the project.",
-            file.name,
-            file.folder.display()
+            "Copied {} from the library folder {folder} into the project.",
+            file.name
         );
         self.record(LogSeverity::Info, LogSource::Studio, receipt.clone());
         Ok(CopiedPart { part, receipt })

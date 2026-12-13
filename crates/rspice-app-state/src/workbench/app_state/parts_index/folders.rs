@@ -449,6 +449,16 @@ impl Catalog {
         &self.folders.parts
     }
 
+    /// What a sentence calls the library folder `folder`: the name the
+    /// navigator lists it under, or its whole path where it is not listed.
+    pub fn folder_named(&self, folder: &Path) -> String {
+        self.source(&SourceKey::Folder(folder.to_owned()))
+            .map_or_else(
+                || folder.display().to_string(),
+                |source| source.name.clone(),
+            )
+    }
+
     /// Where the parts of the library folders' file at `file` are listed,
     /// when that is not under the file itself.
     pub fn listed_elsewhere(&self, file: usize) -> Option<&ListedElsewhere> {

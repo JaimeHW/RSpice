@@ -155,14 +155,10 @@ fn band(index: &Catalog, part: &PartRow) -> String {
     let name = &part.source_name;
     let source = index.source(&part.source);
     match (&part.in_folder, source.and_then(|source| source.order)) {
-        (Some(file), _) => {
-            let folder = index.source(&SourceKey::Folder(file.folder.clone()));
-            let folder = folder.map_or_else(
-                || file.folder.display().to_string(),
-                |folder| folder.name.clone(),
-            );
-            format!("{name}, in the library folder {folder}")
-        }
+        (Some(file), _) => format!(
+            "{name}, in the library folder {}",
+            index.folder_named(&file.folder)
+        ),
         (None, Some(order)) => format!("{order}. {name}"),
         (None, None) => name.clone(),
     }

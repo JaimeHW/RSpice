@@ -378,7 +378,7 @@ fn footer(
     let hint = match &part.in_folder {
         Some(file) => format!(
             "{hint} Choosing it copies {from} into the project from the library folder {}.",
-            file.folder.display()
+            index.folder_named(&file.folder)
         ),
         None => hint,
     };
