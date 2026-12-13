@@ -1484,6 +1484,21 @@ struct TransientCapturePlan {
     event_nodes: Vec<bool>,
 }
 
+/// What an `.ESAVE` card asks of the HDL designs, beside the event nets.
+#[derive(Clone, Copy)]
+enum HdlSave<'a> {
+    /// Every signal of every HDL instance's design, down to `depth` levels.
+    All { depth: Option<u32> },
+    /// The signals of each HDL instance the deck connects to none of its
+    /// nets: a testbench, recorded without a card.
+    Testbenches,
+    /// One name: a signal (a child's port, a bit of a vector), or an
+    /// instance or scope, whose signals down to `depth` levels it records.
+    Name { name: &'a str, depth: Option<u32> },
+    /// Every signal whose traced name a pattern matches.
+    Pattern { pattern: &'a str, depth: Option<u32> },
+}
+
 /// The node namespace a run compiles its capture plan against.
 ///
 /// The two halves travel together because retention has to answer both
@@ -1748,6 +1763,7 @@ impl TransientCapturePlan {
         voltage_source_names: &[String],
         external_wildcard_nodes: Option<&HashSet<String>>,
         digital_buses: &[DigitalBusDeclaration],
+        esave_nets: Option<&HashSet<String>>,
     ) -> Self {
         let TransientNodeNamespace {
             names: node_names,
@@ -1880,7 +1896,7 @@ impl TransientCapturePlan {
         // `esave none` records no trace at all, so only a list narrows here;
         // a listed bus keeps its members. Without a list, a converter's
         // private endpoint is left out: its bit is the deck net's own trace.
-        let listed = Self::esave_listed_nets(netlist);
+        let listed = esave_nets;
         let mut event_nodes: Vec<bool> = node_names
             .iter()
             .enumerate()
@@ -1912,24 +1928,14 @@ impl TransientCapturePlan {
     /// `DATA#3`..`DATA#0` has no node called `DATA`, so `.SAVE DATA` selects
     /// nothing at all by name; only the declaration says what it meant, and
     /// the whole point of carrying one is that a consumer may name the bus.
-    /// The canonical event names an `esave` list keeps, or `None` when every
-    /// event net is kept.
-    fn esave_listed_nets(netlist: &Netlist) -> Option<HashSet<String>> {
-        match &netlist.options.xspice_event_trace_save {
-            Some(crate::netlist::EventSaveSelection::Nets(nets)) => {
-                Some(nets.iter().map(|net| canonical_event_name(net)).collect())
-            }
-            _ => None,
-        }
-    }
-
-    /// Refuse an `esave` list naming something that is not an event net, a
-    /// declared bus of them, or a net or variable of an HDL instance's
-    /// design, as ngspice's `esave` refuses a name that is no event node
+    /// What an `esave` card records, checked against the run: the HDL
+    /// signals to trace, each once under the name it is traced by, and the
+    /// canonical event names a list narrows the event nets to (`None` keeps
+    /// every one). A name that is neither an event net, a declared bus of
+    /// them, nor a signal, instance or scope of an HDL instance's design is
+    /// refused, as ngspice's `esave` refuses a name that is no event node
     /// ("Node %s is not an event node"): recording nothing for a misspelled
-    /// net would be a silent omission. Returns what `hdl_variable` made of
-    /// each name that is an HDL variable rather than a net, in list order,
-    /// once each.
+    /// net would be a silent omission. So is a pattern that matches none.
     ///
     /// An event net is every net the run records a digital trace for: the
     /// event-only nets, and the deck nets a mixed module's converted boundary
@@ -1943,12 +1949,28 @@ impl TransientCapturePlan {
         nodes: TransientNodeNamespace<'_>,
         boundary_trace_nodes: &std::collections::BTreeSet<usize>,
         buses: &[DigitalBusDeclaration],
-        mut hdl_variable: impl FnMut(&str) -> Option<V>,
-    ) -> Result<Vec<V>, SimulationError> {
-        let Some(crate::netlist::EventSaveSelection::Nets(nets)) =
-            &netlist.options.xspice_event_trace_save
-        else {
-            return Ok(Vec::new());
+        mut hdl: impl FnMut(HdlSave<'_>) -> Option<Vec<(String, V)>>,
+    ) -> Result<(Vec<V>, Option<HashSet<String>>), SimulationError> {
+        let mut traced = HashSet::new();
+        let mut variables = Vec::new();
+        let mut keep = |signals: Vec<(String, V)>| {
+            for (name, variable) in signals {
+                if traced.insert(name.to_ascii_uppercase()) {
+                    variables.push(variable);
+                }
+            }
+        };
+        let (names, depth) = match &netlist.options.xspice_event_trace_save {
+            Option::None => {
+                keep(hdl(HdlSave::Testbenches).unwrap_or_default());
+                return Ok((variables, None));
+            }
+            Some(crate::netlist::EventSaveSelection::None) => return Ok((variables, None)),
+            Some(crate::netlist::EventSaveSelection::All { depth }) => {
+                keep(hdl(HdlSave::All { depth: *depth }).unwrap_or_default());
+                return Ok((variables, None));
+            }
+            Some(crate::netlist::EventSaveSelection::Nets { names, depth }) => (names, *depth),
         };
         let known: HashSet<String> = nodes
             .names
@@ -1961,15 +1983,48 @@ impl TransientCapturePlan {
             .map(|(_, (name, _))| canonical_event_name(name))
             .chain(buses.iter().map(|bus| canonical_event_name(&bus.name)))
             .collect();
-        let mut variables = Vec::new();
+        // A pattern reaches the nets recorded without a card: a converter's
+        // private endpoint carries its deck net's bit, and only its own name
+        // records it.
+        let endpoints: HashSet<String> = nodes
+            .converter_endpoints
+            .iter()
+            .filter_map(|node| nodes.names.get(node.checked_sub(1)?))
+            .map(|name| canonical_event_name(name))
+            .collect();
+        let mut listed = HashSet::new();
         let mut named = HashSet::new();
-        for net in nets {
+        for net in names {
             let canonical = canonical_event_name(net);
-            if known.contains(&canonical) || !named.insert(canonical) {
+            if net.contains(['*', '?']) {
+                let nets: Vec<&String> = known
+                    .iter()
+                    .filter(|known| !endpoints.contains(*known))
+                    .filter(|known| crate::netlist::hierarchy_pattern_matches(&canonical, known))
+                    .collect();
+                let signals = hdl(HdlSave::Pattern {
+                    pattern: net,
+                    depth,
+                })
+                .unwrap_or_default();
+                if nets.is_empty() && signals.is_empty() {
+                    return Err(SimulationError::Circuit(format!(
+                        "esave: '{net}' matches no event node or HDL signal"
+                    )));
+                }
+                listed.extend(nets.into_iter().cloned());
+                keep(signals);
                 continue;
             }
-            match hdl_variable(net) {
-                Some(variable) => variables.push(variable),
+            if known.contains(&canonical) {
+                listed.insert(canonical);
+                continue;
+            }
+            if !named.insert(canonical) {
+                continue;
+            }
+            match hdl(HdlSave::Name { name: net, depth }) {
+                Some(signals) => keep(signals),
                 None => {
                     return Err(SimulationError::Circuit(format!(
                         "esave: node '{net}' is not an event node or an HDL variable"
@@ -1977,7 +2032,7 @@ impl TransientCapturePlan {
                 }
             }
         }
-        Ok(variables)
+        Ok((variables, (!listed.is_empty()).then_some(listed)))
     }
 
     fn retain_declared_buses(
@@ -6344,7 +6399,7 @@ impl Engine {
         // keeps them from drifting apart.
         let mut digital_buses = mixed_module_bus_declarations(&circuit, &node_names)?;
         let converter_endpoints = circuit.mixed_converter_event_endpoints();
-        let esave_variables = TransientCapturePlan::validate_esave_list(
+        let (esave_variables, esave_nets) = TransientCapturePlan::validate_esave_list(
             netlist,
             TransientNodeNamespace {
                 names: &node_names,
@@ -6353,13 +6408,31 @@ impl Engine {
             },
             &circuit.mixed_boundary_trace_nodes(),
             &digital_buses,
-            |name| {
+            |request| {
                 #[cfg(feature = "veriloga")]
-                return circuit.resolve_hdl_variable(name);
+                {
+                    let named = |signals: Vec<(usize, String, crate::xspice::verilog::HdlVariable)>| {
+                        signals
+                            .into_iter()
+                            .map(|signal| (signal.1.clone(), signal))
+                            .collect::<Vec<_>>()
+                    };
+                    match request {
+                        HdlSave::All { depth } => Some(named(circuit.every_hdl_signal(depth, false))),
+                        HdlSave::Testbenches => Some(named(circuit.every_hdl_signal(None, true))),
+                        HdlSave::Pattern { pattern, depth } => {
+                            Some(named(circuit.hdl_signals_matching(pattern, depth)))
+                        }
+                        HdlSave::Name { name, depth } => match circuit.resolve_hdl_variable(name) {
+                            Some(signal) => Some(named(vec![signal])),
+                            None => circuit.hdl_scope_signals(name, depth).map(named),
+                        },
+                    }
+                }
                 #[cfg(not(feature = "veriloga"))]
                 {
-                    let _ = name;
-                    None::<std::convert::Infallible>
+                    let _ = request;
+                    None::<Vec<(String, std::convert::Infallible)>>
                 }
             },
         )?;
@@ -6378,6 +6451,7 @@ impl Engine {
             &circuit.voltage_sources.names,
             external_wildcard_nodes.as_ref(),
             &digital_buses,
+            esave_nets.as_ref(),
         );
         // A declaration whose members this run does not record cannot be
         // answered: every route that carries a bus judges it against the

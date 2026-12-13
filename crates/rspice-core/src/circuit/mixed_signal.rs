@@ -1933,6 +1933,80 @@ impl CircuitData {
             .map(|(_, index, traced, variable)| (index, traced, variable))
     }
 
+    /// Every signal of every HDL instance's design, down to `depth` levels,
+    /// with the instance's place among the mixed hosts and the name it is
+    /// traced under (`xtb.cnt`); with `testbenches_only`, of the instances
+    /// the deck connects to none of its nets alone.
+    pub(crate) fn every_hdl_signal(
+        &self,
+        depth: Option<u32>,
+        testbenches_only: bool,
+    ) -> Vec<(usize, String, crate::xspice::verilog::HdlVariable)> {
+        self.mixed_signal_hosts
+            .iter()
+            .enumerate()
+            .filter(|(_, host)| !crate::xspice::is_auto_bridge_name(host.instance_name()))
+            .filter(|(_, host)| !testbenches_only || !host.connects_to_deck())
+            .flat_map(|(index, host)| {
+                let instance = host.instance_name();
+                host.hdl_signals("", depth).into_iter().map(move |variable| {
+                    (index, format!("{instance}.{}", variable.identifier), variable)
+                })
+            })
+            .collect()
+    }
+
+    /// The signals of the HDL instance or scope `name` names (`xtb`, or
+    /// `xtb.u1` inside it), down to `depth` levels below it; `None` when it
+    /// names neither.
+    pub(crate) fn hdl_scope_signals(
+        &self,
+        name: &str,
+        depth: Option<u32>,
+    ) -> Option<Vec<(usize, String, crate::xspice::verilog::HdlVariable)>> {
+        let (index, host, scope) = self
+            .mixed_signal_hosts
+            .iter()
+            .enumerate()
+            .filter_map(|(index, host)| {
+                let instance = host.instance_name();
+                if crate::xspice::is_auto_bridge_name(instance) {
+                    return None;
+                }
+                if name.eq_ignore_ascii_case(instance) {
+                    return Some((index, host, ""));
+                }
+                let (head, rest) = name.split_at_checked(instance.len())?;
+                let scope = rest.strip_prefix('.')?;
+                (head.eq_ignore_ascii_case(instance) && host.has_hdl_scope(scope))
+                    .then_some((index, host, scope))
+            })
+            .max_by_key(|(_, host, _)| host.instance_name().len())?;
+        let instance = host.instance_name();
+        Some(
+            host.hdl_signals(scope, depth)
+                .into_iter()
+                .map(|variable| (index, format!("{instance}.{}", variable.identifier), variable))
+                .collect(),
+        )
+    }
+
+    /// Every HDL signal whose traced name `pattern` matches, `*` standing
+    /// for any run of characters and `?` for one, without regard to case;
+    /// down to `depth` levels of its instance's design.
+    pub(crate) fn hdl_signals_matching(
+        &self,
+        pattern: &str,
+        depth: Option<u32>,
+    ) -> Vec<(usize, String, crate::xspice::verilog::HdlVariable)> {
+        let pattern = pattern.to_ascii_uppercase();
+        let mut signals = self.every_hdl_signal(depth, false);
+        signals.retain(|(_, traced, _)| {
+            crate::netlist::hierarchy_pattern_matches(&pattern, &traced.to_ascii_uppercase())
+        });
+        signals
+    }
+
     /// Where each HDL signal the run traced was declared and which processes
     /// drive it, with the name it was traced under: a port under its circuit
     /// node's name, for each instance whose port it is, and a variable

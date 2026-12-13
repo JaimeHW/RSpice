@@ -1083,7 +1083,7 @@ pub(in crate::netlist::parser) fn parse_options_command(
                 OptionId::EventSave => {
                     options.xspice_event_trace_save = Some(
                         if parse_boolean_option(stream, line_num, params, has_equals)? {
-                            crate::netlist::EventSaveSelection::All
+                            crate::netlist::EventSaveSelection::All { depth: None }
                         } else {
                             crate::netlist::EventSaveSelection::None
                         },

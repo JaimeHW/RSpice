@@ -158,26 +158,140 @@ fn valued(signal: &DigitalSignal) -> bool {
     signal.kind.is_real() || signal.width > 0
 }
 
+/// Whether a signal is one the design declares at module scope, which a
+/// save of a whole design records: not a task's or function's own storage,
+/// and not a value the compiler made.
+fn declared_at_module_scope(signal: &DigitalSignal) -> bool {
+    valued(signal)
+        && signal.local.is_none()
+        && !signal.name.starts_with("__")
+        && !signal.name.contains('$')
+}
+
+/// How many levels below the instance a signal of its design sits: 1 for
+/// the instance's own module, 2 inside a child instance or block (`u1.q`).
+fn level(identifier: &str) -> u32 {
+    u32::try_from(identifier.matches('.').count())
+        .unwrap_or(u32::MAX)
+        .saturating_add(1)
+}
+
+/// The one of `candidates` named `identifier` exactly, or else the only one
+/// whose name matches it ignoring case.
+fn named<'s, T>(
+    candidates: impl Iterator<Item = &'s T> + Clone,
+    name: impl Fn(&T) -> &str,
+    identifier: &str,
+) -> Option<&'s T> {
+    if let Some(exact) = candidates.clone().find(|item| name(item) == identifier) {
+        return Some(exact);
+    }
+    let mut folded = candidates.filter(|item| name(item).eq_ignore_ascii_case(identifier));
+    let only = folded.next()?;
+    folded.next().is_none().then_some(only)
+}
+
 impl MixedSignalHost {
     /// The net or variable `identifier` names in this instance's design: the
     /// one declared with exactly that name, or else the only one whose name
-    /// matches it ignoring case, as a deck that folds case spells it.
+    /// matches it ignoring case, as a deck that folds case spells it. A port
+    /// of a child instance (`u1.clk`) is the net it connects, traced under
+    /// the port's name; a bit of a vector (`y1[3]`) is the vector, whose
+    /// bits are traced each under its own name.
     #[doc(hidden)]
     pub fn hdl_variable(&self, identifier: &str) -> Option<HdlVariable> {
         let plan = self.digital_plan();
-        let candidates = || plan.signals.iter().filter(|signal| valued(signal));
-        let signal = match candidates().find(|signal| signal.name == identifier) {
-            Some(signal) => signal,
-            None => {
-                let mut folded =
-                    candidates().filter(|signal| signal.name.eq_ignore_ascii_case(identifier));
-                let only = folded.next()?;
-                if folded.next().is_some() {
-                    return None;
+        let candidates = plan.signals.iter().filter(|signal| valued(signal));
+        if let Some(signal) = named(candidates, |signal| signal.name.as_str(), identifier) {
+            return Some(Self::traced_variable(signal, signal.name.to_string()));
+        }
+        if let Some(alias) = named(
+            plan.signal_aliases.iter(),
+            |alias| alias.name.as_str(),
+            identifier,
+        ) && let Some(signal) = plan.signals.get(usize::from(alias.signal))
+            && valued(signal)
+        {
+            return Some(Self::traced_variable(signal, alias.name.to_string()));
+        }
+        let (vector, bit) = identifier.strip_suffix(']')?.rsplit_once('[')?;
+        let bit: i64 = bit.trim().parse().ok()?;
+        let variable = self.hdl_variable(vector)?;
+        let (msb, lsb) = variable.range?;
+        (msb.min(lsb)..=msb.max(lsb)).contains(&bit).then_some(variable)
+    }
+
+    /// Every signal of this instance's design inside `scope` (the instance
+    /// itself when empty, `u1` for a child), down to `depth` levels below
+    /// it, all of them without one. Each signal comes once, under the name
+    /// its own scope declared it by; a port of the instance itself is the
+    /// deck's net, recorded under the deck's name, so it is left out. A
+    /// child scope also brings its ports, under its own names (`u1.clk`).
+    #[doc(hidden)]
+    pub fn hdl_signals(&self, scope: &str, depth: Option<u32>) -> Vec<HdlVariable> {
+        let plan = self.digital_plan();
+        let mut ports = std::collections::HashSet::new();
+        self.traced_port_signals(|_, signal| {
+            ports.insert(signal);
+        });
+        let within = |name: &str| -> bool {
+            let inside = if scope.is_empty() {
+                name
+            } else {
+                let Some((head, rest)) = name.split_at_checked(scope.len()) else {
+                    return false;
+                };
+                match rest.strip_prefix('.') {
+                    Some(inside) if head.eq_ignore_ascii_case(scope) => inside,
+                    _ => return false,
                 }
-                only
-            }
+            };
+            depth.is_none_or(|depth| level(inside) <= depth)
         };
+        let declared = plan
+            .signals
+            .iter()
+            .filter(|signal| declared_at_module_scope(signal) && !ports.contains(&signal.id))
+            .filter(|signal| within(&signal.name))
+            .map(|signal| Self::traced_variable(signal, signal.name.to_string()));
+        let child_ports = plan
+            .signal_aliases
+            .iter()
+            .filter(|_| !scope.is_empty())
+            .filter(|alias| within(&alias.name))
+            .filter_map(|alias| {
+                let signal = plan.signals.get(usize::from(alias.signal))?;
+                valued(signal).then(|| Self::traced_variable(signal, alias.name.to_string()))
+            });
+        declared.chain(child_ports).collect()
+    }
+
+    /// Whether `scope` names a child instance or block of this instance's
+    /// design (`u1`, `g[0]`): a scope some signal is declared inside.
+    #[doc(hidden)]
+    pub fn has_hdl_scope(&self, scope: &str) -> bool {
+        self.digital_plan().signals.iter().any(|signal| {
+            signal
+                .name
+                .split_at_checked(scope.len())
+                .is_some_and(|(head, rest)| {
+                    head.eq_ignore_ascii_case(scope) && rest.starts_with('.')
+                })
+        })
+    }
+
+    /// Whether the deck connects this instance to any of its nets: one that
+    /// connects to none is a testbench, a design with no ports.
+    #[doc(hidden)]
+    pub fn connects_to_deck(&self) -> bool {
+        let mut connected = self.electrical_terminal_nodes().next().is_some();
+        if !connected {
+            self.traced_port_signals(|_, _| connected = true);
+        }
+        connected
+    }
+
+    fn traced_variable(signal: &DigitalSignal, identifier: String) -> HdlVariable {
         let real = signal.kind.is_real();
         let range = if real {
             None
@@ -186,12 +300,12 @@ impl MixedSignalHost {
                 .bounds
                 .or_else(|| (signal.width > 1).then(|| (i64::from(signal.width) - 1, 0)))
         };
-        Some(HdlVariable {
+        HdlVariable {
             signal: signal.id,
-            identifier: signal.name.to_string(),
+            identifier,
             real,
             range,
-        })
+        }
     }
 
     /// Every circuit node one of this instance's ports may be traced on,

@@ -2776,21 +2776,41 @@ fn parse_nonlinear_continuation_option(
     })
 }
 
-/// `.ESAVE all | none | <net> ...`: ngspice's `esave` (`evtprint.c`
-/// `EVTsave`). A lone `all` or `none` selects every or no event net; any other
-/// list, including one that merely contains those words, names the nets to
-/// record. Each command replaces the previous selection. Nets keep the deck's
-/// spelling, so a refusal quotes the name the author wrote; every consumer
-/// matches them without regard to case.
+/// `.ESAVE all | none | <name> ... [depth=n]`: ngspice's `esave`
+/// (`evtprint.c` `EVTsave`), widened to the signals inside an HDL design. A
+/// lone `all` or `none` selects every or no event net and HDL signal; any
+/// other list, including one that merely contains those words, names what
+/// to record (see [`crate::netlist::EventSaveSelection`]). `depth=n` limits
+/// `all`, or an HDL instance named in a list, to `n` levels of its design.
+/// Each command replaces the previous selection. Names keep the deck's
+/// spelling, so a refusal quotes the name the author wrote.
 fn parse_esave_command(
     stream: &mut TokenStream,
     line_num: usize,
 ) -> Result<crate::netlist::EventSaveSelection, ParseError> {
     let mut nets = Vec::new();
+    let mut depth = None;
     while !stream.is_eof() {
         skip_commas(stream);
         if matches!(stream.peek().kind, TokenKind::Newline | TokenKind::Eof) {
             break;
+        }
+        if matches!(&stream.peek().kind, TokenKind::Ident(word) if word.eq_ignore_ascii_case("depth"))
+            && matches!(stream.peek_n(1).kind, TokenKind::Equals)
+        {
+            stream.advance();
+            stream.advance();
+            let levels = expect_u64_literal(stream, line_num, ".ESAVE DEPTH")?;
+            depth = Some(u32::try_from(levels).ok().filter(|levels| *levels >= 1).ok_or_else(
+                || ParseError::Syntax {
+                    line: line_num,
+                    message: format!(
+                        ".ESAVE depth counts the levels of a design to record, from 1; found \
+                         {levels}"
+                    ),
+                },
+            )?);
+            continue;
         }
         let net = expect_authored_node(stream, line_num)?;
         if !net.trim().is_empty() {
@@ -2802,9 +2822,13 @@ fn parse_esave_command(
             line: line_num,
             message: ".ESAVE requires all, none, or at least one event net".to_string(),
         }),
-        [word] if word.eq_ignore_ascii_case("all") => Ok(crate::netlist::EventSaveSelection::All),
-        [word] if word.eq_ignore_ascii_case("none") => Ok(crate::netlist::EventSaveSelection::None),
-        _ => Ok(crate::netlist::EventSaveSelection::Nets(nets)),
+        [word] if word.eq_ignore_ascii_case("all") => {
+            Ok(crate::netlist::EventSaveSelection::All { depth })
+        }
+        [word] if word.eq_ignore_ascii_case("none") => {
+            Ok(crate::netlist::EventSaveSelection::None)
+        }
+        _ => Ok(crate::netlist::EventSaveSelection::Nets { names: nets, depth }),
     }
 }
 

@@ -5428,18 +5428,27 @@ impl TransientNoiseConfig {
     }
 }
 
-/// Which XSPICE event nets a transient records: ngspice's `esave`
-/// (`evtprint.c` `EVTsave`). Every event net is recorded unless this limits
-/// them.
+/// Which event nets and HDL signals a transient records: ngspice's `esave`
+/// (`evtprint.c` `EVTsave`), widened to the signals inside an HDL design.
+/// Without a card every event net is recorded, and the signals of an HDL
+/// instance that connects to no net of the deck, a testbench, whose signals
+/// are all a run of it shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EventSaveSelection {
-    /// Every event net: ngspice's default and `esave all`.
-    All,
-    /// No event net: `esave none`.
+    /// Every event net, and every signal inside each HDL instance down to
+    /// `depth` levels of its design, all of them without one: `esave all
+    /// [depth=n]`.
+    All { depth: Option<u32> },
+    /// No event net or HDL signal: `esave none`.
     None,
-    /// Only these event nets, as the deck spells them: `esave n1 n2 ...`.
-    /// A listed bus records its members.
-    Nets(Vec<String>),
+    /// These names, as the deck spells them: `esave n1 xtb.cnt xtb.y[3]
+    /// xtb.* xtb [depth=n]`. Each is an event net or declared bus, an HDL
+    /// signal (a port of a child instance, a bit of a vector), an HDL
+    /// instance or scope (its signals, down to `depth` levels), or a pattern
+    /// with `*` and `?` over all of these. A list that names an event net
+    /// records only the event nets it names; one that names none records
+    /// every event net beside the HDL signals it names.
+    Nets { names: Vec<String>, depth: Option<u32> },
 }
 
 /// How a plain `wreal` net combines several drivers: `.options
