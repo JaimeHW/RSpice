@@ -6482,7 +6482,7 @@ impl Engine {
         if abort.is_aborted() {
             return Err(SimulationError::Aborted);
         }
-        let capture_plan = TransientCapturePlan::compile(
+        let mut capture_plan = TransientCapturePlan::compile(
             netlist,
             TransientNodeNamespace {
                 names: &node_names,
@@ -6495,6 +6495,31 @@ impl Engine {
             &digital_buses,
             esave_nets.as_ref(),
         );
+        // A meter's label is its branch under another name: its samples are
+        // kept only where the deck reads the current by that name, so a
+        // blanket selection lists each terminal's current once, under the
+        // meter's own name. A measurement reads an unkept label through the
+        // meter's report of the same name.
+        let first_derived = branch_names
+            .len()
+            .saturating_sub(derived_branch_currents.len());
+        for (offset, branch) in derived_branch_currents.iter().enumerate() {
+            if branch.kind != DerivedTransientBranchCurrentKind::VerilogATerminalLabel {
+                continue;
+            }
+            let Some(name) = branch_names.get(first_derived + offset) else {
+                continue;
+            };
+            let named = (!netlist.saves.keeps_everything()
+                && netlist.saves.selects(&format!("I({name})")))
+                || netlist
+                    .output_requests
+                    .iter()
+                    .any(|request| request.selects_transient_device_current(name));
+            if let Some(kept) = capture_plan.branch_currents.get_mut(first_derived + offset) {
+                *kept = named;
+            }
+        }
         // A declaration whose members this run does not record cannot be
         // answered: every route that carries a bus judges it against the
         // traces and refuses one whose member has none. Retention is

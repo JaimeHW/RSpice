@@ -699,9 +699,32 @@ pub fn transient_signal_map(result: &TransientResult) -> HashMap<String, &[Value
         }
     }
 
+    // A metered Verilog-A terminal's label (`x1:iout`) is a branch of the
+    // result, and the meter reports its current under the same name
+    // (`@x1[iout]`). Where the run did not keep the branch's samples, the
+    // report of that name is the branch's current.
+    let reported: HashMap<String, &[Value]> = result
+        .device_op_traces
+        .iter()
+        .filter(|trace| !trace.values.is_empty())
+        .map(|trace| {
+            (
+                format!("{}:{}", trace.device_name, trace.parameter).to_ascii_lowercase(),
+                trace.values.as_slice(),
+            )
+        })
+        .collect();
     for (index, waveform) in result.branch_currents.iter().enumerate() {
         if let Some(name) = result.branch_names.get(index).filter(|n| !n.is_empty()) {
-            insert_wrapped_variants(&mut signals, 'I', name, waveform.as_slice());
+            let values = if waveform.is_empty() && name.contains(':') {
+                reported
+                    .get(&name.to_ascii_lowercase())
+                    .copied()
+                    .unwrap_or(waveform.as_slice())
+            } else {
+                waveform.as_slice()
+            };
+            insert_wrapped_variants(&mut signals, 'I', name, values);
         }
     }
 
