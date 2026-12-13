@@ -19,7 +19,7 @@ use crate::ui::widgets::{
 
 use super::super::super::model_curves::strip::{self, GROUP_GAP, NAME_GAP, WellRow};
 use super::super::editor::{ModelEdit, keep_escape};
-use super::columns::{Bench, figures};
+use super::columns::Bench;
 use super::fit::FitView;
 use super::sheet::BenchSheet;
 use super::table::number;
@@ -546,16 +546,24 @@ fn unit_columns(bench: &Bench) -> Vec<UnitColumn> {
     columns
 }
 
-/// `value` to four figures, the last of them a nought too, so the values of
-/// a column read alike.
+/// `value` to four figures over the scale letter a reader types after a
+/// value, the last figure a nought too, so the values of a column read alike
+/// and as the typed ones beside them do: `2.979m` by `3.5m`.
 fn short(value: f64) -> String {
-    let size = value.abs();
-    if (0.1..10_000.0).contains(&size) {
-        let decimals = 3 - size.log10().floor() as i32;
-        return format!("{value:.*}", decimals.max(0) as usize).replace('-', "\u{2212}");
+    let rounded = format!("{value:.3e}").parse::<f64>().unwrap_or(value);
+    if rounded == 0.0 || !rounded.is_finite() {
+        return format!("{rounded}");
     }
-    let rounded = format!("{value:.3e}").parse::<f64>();
-    figures(rounded.unwrap_or(value)).replace('-', "\u{2212}")
+    let (scale, letter) = strip::SCALES
+        .iter()
+        .copied()
+        .find(|(scale, _)| rounded.abs() >= *scale)
+        .unwrap_or((1.0e-15, "f"));
+    let scaled = rounded / scale;
+    // The decade the mantissa is in, past the error a rescale carries.
+    let decade = (scaled.abs() * (1.0 + 1.0e-9)).log10().floor() as i32;
+    let decimals = (3 - decade).clamp(0, 3) as usize;
+    format!("{scaled:.decimals$}{letter}").replace('-', "\u{2212}")
 }
 
 /// A relative error in percent, its sign always shown.
@@ -567,5 +575,30 @@ fn signed_percent(error: f64) -> String {
         format!("\u{2212}{percent}")
     } else {
         format!("+{percent}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::short;
+
+    #[test]
+    fn a_models_value_reads_to_four_figures_over_its_scale_letter() {
+        let read = [
+            (0.002979, "2.979m"),
+            (0.00314, "3.140m"),
+            (117.0, "117.0"),
+            (99.02, "99.02"),
+            (4.803e-6, "4.803u"),
+            (-0.0021, "\u{2212}2.100m"),
+            // A fourth figure that carries moves the decade, or the letter.
+            (9.99995, "10.00"),
+            (999.96, "1.000k"),
+            (0.99996e-3, "1.000m"),
+            (0.0, "0"),
+        ];
+        for (value, text) in read {
+            assert_eq!(short(value), text, "{value}");
+        }
     }
 }

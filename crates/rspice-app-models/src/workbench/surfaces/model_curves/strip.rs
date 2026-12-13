@@ -213,19 +213,22 @@ impl Drafts {
     }
 }
 
+/// SPICE's scale letters, largest first, as a reader types them after a
+/// value; under the last a value is in femto.
+pub(in crate::workbench::surfaces) const SCALES: [(f64, &str); 9] = [
+    (1.0e12, "t"),
+    (1.0e9, "g"),
+    (1.0e6, "meg"),
+    (1.0e3, "k"),
+    (1.0, ""),
+    (1.0e-3, "m"),
+    (1.0e-6, "u"),
+    (1.0e-9, "n"),
+    (1.0e-12, "p"),
+];
+
 /// A value as the reader writes it: SPICE's scale letters, four figures.
 pub(super) fn number(value: f64) -> String {
-    const SCALES: [(f64, &str); 9] = [
-        (1.0e12, "t"),
-        (1.0e9, "g"),
-        (1.0e6, "meg"),
-        (1.0e3, "k"),
-        (1.0, ""),
-        (1.0e-3, "m"),
-        (1.0e-6, "u"),
-        (1.0e-9, "n"),
-        (1.0e-12, "p"),
-    ];
     if value == 0.0 || !value.is_finite() {
         return format!("{value}");
     }
