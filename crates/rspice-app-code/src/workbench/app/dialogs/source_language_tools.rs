@@ -224,7 +224,11 @@ pub(in crate::workbench) fn render_rename_symbol_form(
     // Before a new name is written, how far a rename reaches: the uses of
     // the name under the caret it would rewrite.
     let reach = unchanged
-        .then(|| tools.index.rename_extent_at(&active_path, tools.caret, &query))
+        .then(|| {
+            tools
+                .index
+                .rename_extent_at(&active_path, tools.caret, &query)
+        })
         .filter(|(places, _)| *places > 0);
     let enter_name = match reach {
         None => messages.text(MessageId::SourceRenameEnterName),

@@ -82,8 +82,7 @@ fn matches_in_files<'a>(
 ) -> Vec<SourceReference> {
     let mut rows = Vec::new();
     for (path, text) in files {
-        let Ok(found) =
-            find_all_in_source_bounded(text, &search.query, search.options, usize::MAX)
+        let Ok(found) = find_all_in_source_bounded(text, &search.query, search.options, usize::MAX)
         else {
             continue;
         };
@@ -120,7 +119,10 @@ mod tests {
                 "amp.va",
                 "`include \"stage.va\"\nmodule amp;\n  real gain;\nendmodule\n",
             ),
-            ("stage.va", "module stage;\n  real gain, gain2;\nendmodule\n"),
+            (
+                "stage.va",
+                "module stage;\n  real gain, gain2;\nendmodule\n",
+            ),
         ];
         let rows = matches_in_files(
             files.into_iter(),
@@ -134,7 +136,14 @@ mod tests {
         );
         let places = rows
             .iter()
-            .map(|row| (row.logical_path.as_str(), row.line, row.column, row.text.as_str()))
+            .map(|row| {
+                (
+                    row.logical_path.as_str(),
+                    row.line,
+                    row.column,
+                    row.text.as_str(),
+                )
+            })
             .collect::<Vec<_>>();
         assert_eq!(
             places,

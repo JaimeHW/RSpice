@@ -88,9 +88,7 @@ impl Scope {
             .map_or(0..0, |selection| selection.range());
         let range = if selected.is_empty() {
             let line = model.line_column_for_char(selected.start).0;
-            model
-                .line_content_char_range(line)
-                .unwrap_or(selected)
+            model.line_content_char_range(line).unwrap_or(selected)
         } else {
             selected
         };
@@ -913,14 +911,16 @@ mod tests {
         assert_eq!(bar.matches().len(), 3, "the whole text, before the scope");
         bar.scope = Some(Scope::of_selection(&model));
         bar.refresh(&model);
-        assert_eq!(bar.matches(), &[second + 5..second + 7]);
+        assert_eq!(bar.matches().len(), 1);
+        assert_eq!(bar.matches()[0], second + 5..second + 7);
 
         // Text put in before the stretch moves it, and a match there stays
         // outside it.
         model.replace_range_transaction(0..0, "// V(\n", vec![TextSelection::caret(0)]);
         bar.refresh(&model);
         let moved = second + 6;
-        assert_eq!(bar.matches(), &[moved + 5..moved + 7]);
+        assert_eq!(bar.matches().len(), 1);
+        assert_eq!(bar.matches()[0], moved + 5..moved + 7);
 
         // Text put in at its start is in it.
         model.replace_range_transaction(moved..moved, "V(x) ", vec![TextSelection::caret(0)]);

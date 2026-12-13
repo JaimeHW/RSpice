@@ -1304,7 +1304,8 @@ pub fn show_virtual_text_editor(
                     );
                 }
                 if let Some(problem) = problem {
-                    let center = egui::pos2(sticky_gutter_left + lanes.mark_center, row_rect.center().y);
+                    let center =
+                        egui::pos2(sticky_gutter_left + lanes.mark_center, row_rect.center().y);
                     paint_problem_mark(
                         &gutter_mark_painter,
                         egui::Rect::from_center_size(center, Vec2::splat(lanes.mark_side)),

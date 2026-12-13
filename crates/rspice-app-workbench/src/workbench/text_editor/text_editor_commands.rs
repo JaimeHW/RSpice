@@ -540,10 +540,11 @@ pub fn show_go_to_line(
                             field.request_focus();
                             let mut edit = egui::text_edit::TextEditState::load(ui.ctx(), input_id)
                                 .unwrap_or_default();
-                            edit.cursor.set_char_range(Some(egui::text::CCursorRange::two(
-                                egui::text::CCursor::new(0),
-                                egui::text::CCursor::new(state.input.chars().count()),
-                            )));
+                            edit.cursor
+                                .set_char_range(Some(egui::text::CCursorRange::two(
+                                    egui::text::CCursor::new(0),
+                                    egui::text::CCursor::new(state.input.chars().count()),
+                                )));
                             edit.store(ui.ctx(), input_id);
                         }
                         if field.lost_focus() {
@@ -557,11 +558,16 @@ pub fn show_go_to_line(
                                 go = true;
                             } else if enter {
                                 field.request_focus();
-                            } else if escape || !ui.ctx().memory(|memory| memory.focused().is_some()) {
+                            } else if escape
+                                || !ui.ctx().memory(|memory| memory.focused().is_some())
+                            {
                                 close = true;
                             }
                         }
-                        ui.add(egui::Label::new(egui::RichText::new(said).color(tone)).selectable(false));
+                        ui.add(
+                            egui::Label::new(egui::RichText::new(said).color(tone))
+                                .selectable(false),
+                        );
                         let label = messages.text(MessageId::EditorGoToLineGo);
                         if Button::new(&label)
                             .compact()

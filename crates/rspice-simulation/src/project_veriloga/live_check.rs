@@ -24,9 +24,9 @@ use super::compile_service::CompileCancellation;
 /// evaluating included. The desktop's is a compile's own.
 #[cfg(not(target_arch = "wasm32"))]
 pub type CheckCancellation = CompileCancellation;
+use super::diagnostics::{ProjectCompileDiagnostic, ProjectDiagnosticSeverity};
 #[cfg(target_arch = "wasm32")]
 pub use browser::CheckCancellation;
-use super::diagnostics::{ProjectCompileDiagnostic, ProjectDiagnosticSeverity};
 
 /// What reading `bundle` through semantic analysis finds: the errors that
 /// stop the reading, or the warnings it reads past. Empty when the source
@@ -284,7 +284,10 @@ mod tests {
         let carried: VerilogACheckResponse =
             serde_json::from_str(&serde_json::to_string(&response).expect("encoded"))
                 .expect("decoded");
-        assert!(carried.into_findings(8).is_err(), "another request's answer");
+        assert!(
+            carried.into_findings(8).is_err(),
+            "another request's answer"
+        );
         let response = VerilogACheckResponse::from_request(request).expect("checked");
         let findings = response.into_findings(7).expect("its own answer");
         assert!(

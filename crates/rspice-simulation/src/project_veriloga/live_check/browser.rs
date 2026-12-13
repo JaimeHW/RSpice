@@ -165,18 +165,18 @@ fn spawn() -> Result<CheckWorker, String> {
                                 .map_err(|error| error.to_string())
                         }),
                 ),
-                Some("veriloga-check-error") | Some("error") => answer(
-                    id,
-                    Err(string_property(&data, "error").unwrap_or_default()),
-                ),
+                Some("veriloga-check-error") | Some("error") => {
+                    answer(id, Err(string_property(&data, "error").unwrap_or_default()))
+                }
                 _ => {}
             }
         },
     ));
     worker.set_onmessage(Some(onmessage.as_ref().unchecked_ref()));
-    let onerror = Closure::<dyn FnMut(web_sys::ErrorEvent)>::wrap(Box::new(
-        |event: web_sys::ErrorEvent| answer(None, Err(event.message())),
-    ));
+    let onerror =
+        Closure::<dyn FnMut(web_sys::ErrorEvent)>::wrap(Box::new(|event: web_sys::ErrorEvent| {
+            answer(None, Err(event.message()))
+        }));
     worker.set_onerror(Some(onerror.as_ref().unchecked_ref()));
     Ok(CheckWorker {
         worker,
@@ -265,7 +265,10 @@ fn numeric_property(value: &JsValue, property: &str) -> Option<u32> {
         .ok()
         .and_then(|value| value.as_f64())
         .filter(|value| {
-            value.is_finite() && *value >= 1.0 && *value <= f64::from(u32::MAX) && value.fract() == 0.0
+            value.is_finite()
+                && *value >= 1.0
+                && *value <= f64::from(u32::MAX)
+                && value.fract() == 0.0
         })
         .map(|value| value as u32)
 }

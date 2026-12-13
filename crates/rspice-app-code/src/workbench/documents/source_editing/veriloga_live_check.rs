@@ -104,7 +104,8 @@ pub(crate) fn drive_veriloga_live_check(
     }
     let (sender, receiver) = mpsc::channel();
     let wake = ctx.clone();
-    let cancellation = rspice_simulation::project_veriloga::live_check::CheckCancellation::default();
+    let cancellation =
+        rspice_simulation::project_veriloga::live_check::CheckCancellation::default();
     rspice_simulation::project_veriloga::live_check::start_check(
         selected.bundle().clone(),
         selected.selected_module().map(str::to_owned),
