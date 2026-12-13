@@ -230,16 +230,15 @@ pub(in crate::workbench) fn render_rename_symbol_form(
                 .rename_extent_at(&active_path, tools.caret, &query)
         })
         .filter(|(places, _)| *places > 0);
-    let enter_name = match reach {
-        None => messages.text(MessageId::SourceRenameEnterName),
-        Some((places, files)) => messages.format(
-            MessageId::SourceRenameEnterNameExtent,
+    let reach = reach.map(|(places, files)| {
+        messages.format(
+            MessageId::SourceRenameReach,
             &[(
                 "extent",
                 &source_editing::extent_words(messages, places, files),
             )],
-        ),
-    };
+        )
+    });
     let refusal = if let Some(error) = tools.error.clone() {
         Some(error)
     } else if !current {
@@ -254,11 +253,7 @@ pub(in crate::workbench) fn render_rename_symbol_form(
     let plan = (refusal.is_none() && !unchanged)
         .then(|| tools.plan(messages).as_ref().ok())
         .flatten();
-    let status = match (refusal.as_deref(), unchanged) {
-        (Some(refusal), _) => Err(refusal),
-        (None, true) => Ok(Some(enter_name.as_str())),
-        (None, false) => Ok(None),
-    };
+    let status = refusal.as_deref().map_or(Ok(None), Err);
     let extent = plan.map(|plan| {
         messages.format(
             MessageId::SourceRenameExtent,
@@ -277,7 +272,6 @@ pub(in crate::workbench) fn render_rename_symbol_form(
 
     let mut edited = false;
     let choice = CommandForm::new(&title, &primary)
-        .transaction()
         .cancel_label(&cancel)
         .fit_labels(ctx, &[&symbol, &new_name_label])
         .primary_enabled(ready)
@@ -290,6 +284,11 @@ pub(in crate::workbench) fn render_rename_symbol_form(
                 edited = rows
                     .text(&new_name_label, field, &mut replacement, "")
                     .changed();
+                // Before a new name is typed, the field says how far a
+                // rename of it reaches.
+                if let Some(reach) = reach.as_deref() {
+                    rows.derived(reach);
+                }
                 Some(field)
             },
             |ui| {

@@ -719,7 +719,7 @@ define_messages! {
     SourceRenameSymbol => "Symbol",
     SourceRenameNewName => "New name",
     SourceRenameEnterName => "Enter a new name.",
-    SourceRenameEnterNameExtent => "{extent} will be renamed. Enter a new name.",
+    SourceRenameReach => "{extent}",
     SourceRenameExtent => "Renames {extent}",
     SourceRenamed => "Renamed {old} to {new}: {extent}.",
     SourceRenameReadOnly => "{file} is read-only, so nothing in it is renamed.",
