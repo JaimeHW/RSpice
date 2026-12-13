@@ -660,7 +660,8 @@ impl SemanticAnalyzer {
             Ok(value)
         };
         let mut value = evaluate(self, &statement.init)?;
-        for iteration in 0..=Self::MAX_UNROLL_ITERATIONS {
+        let limit = crate::compile_stack::unroll_limit();
+        for iteration in 0..=limit {
             let value32 = i32::try_from(value).map_err(|_| {
                 error(
                     "analog genvar value must fit a signed 32-bit integer",
@@ -675,16 +676,23 @@ impl SemanticAnalyzer {
                 if evaluate(self, &statement.condition)? == 0 {
                     return Ok(None);
                 }
-                if iteration == Self::MAX_UNROLL_ITERATIONS {
+                if iteration == limit {
                     return Err(error(
-                        "analog genvar loop exceeds the unroll limit",
+                        format!(
+                            "this genvar loop runs more than {limit} times, more than this \
+                             machine's memory holds once each iteration is unrolled"
+                        ),
                         statement.span,
                     ));
                 }
                 self.analog_genvar_iterations += 1;
-                if self.analog_genvar_iterations > Self::MAX_UNROLL_ITERATIONS {
+                if self.analog_genvar_iterations > limit {
                     return Err(error(
-                        "analog genvar expansion exceeds the module iteration limit",
+                        format!(
+                            "the genvar loops of this module run more than {limit} times in \
+                             all, more than this machine's memory holds once each iteration is \
+                             unrolled"
+                        ),
                         statement.span,
                     ));
                 }

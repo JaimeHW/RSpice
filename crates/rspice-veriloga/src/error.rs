@@ -68,11 +68,54 @@ pub enum CompileError {
         span: Option<Span>,
     },
 
+    /// A source nested deeper than this machine or browser can compile:
+    /// every level of nesting costs the compiler stack.
+    #[error("{}", nesting_too_deep(*.levels, .limit))]
+    NestingTooDeep {
+        levels: usize,
+        limit: NestingLimit,
+        span: Span,
+    },
+
     /// Multiple errors collected during compilation. The display enumerates
     /// every collected diagnostic: the whole point of accumulating instead of
     /// stopping at the first error is that the author sees all of them.
     #[error("Compilation failed with {} error(s):\n{}", .0.len(), join_collected_errors(.0))]
     Multiple(Vec<CompileError>),
+}
+
+/// What stops a source nested `levels` deep from being compiled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NestingLimit {
+    /// Its compile would need more stack than the machine has memory.
+    Memory {
+        needed_bytes: u64,
+        installed_bytes: u64,
+    },
+    /// A browser compiles this many levels.
+    Browser(usize),
+}
+
+fn nesting_too_deep(levels: usize, limit: &NestingLimit) -> String {
+    let gigabytes = |bytes: u64| bytes as f64 / f64::from(1u32 << 30);
+    match limit {
+        NestingLimit::Memory {
+            needed_bytes,
+            installed_bytes,
+        } => format!(
+            "This source nests up to {levels} levels deep here (blocks, statements, brackets and \
+             chained operators together). Compiling it needs about {:.1} GB of memory for the \
+             compiler's stack, more than the {:.1} GB this machine has. Split the expression or \
+             the statement into smaller ones.",
+            gigabytes(*needed_bytes),
+            gigabytes(*installed_bytes)
+        ),
+        NestingLimit::Browser(limit) => format!(
+            "This source nests up to {levels} levels deep here (blocks, statements, brackets and \
+             chained operators together); the browser compiles up to {limit}. Compile it in the \
+             desktop app, or split the expression or the statement into smaller ones."
+        ),
+    }
 }
 
 /// One collected diagnostic per line, in the order the analyzer recorded them.
@@ -278,20 +321,6 @@ pub enum ParseErrorKind {
     )]
     SvAnalog { module: String },
 
-    /// Source nested deeper than the front end reads.
-    ///
-    /// Every compiler phase walks the syntax tree recursively, so depth is
-    /// bounded once, where the tree is built (see
-    /// [`crate::parser::MAX_STATEMENT_NESTING`] and its neighbours), instead of
-    /// being left to exhaust the stack of whichever later phase recurses
-    /// deepest.
-    #[error("{what} nesting exceeds the compiler's limit of {limit} levels; {counted}")]
-    NestingLimit {
-        what: &'static str,
-        limit: usize,
-        counted: &'static str,
-    },
-
     /// A block whose terminator never comes, reported at the opener so the
     /// location says where the unclosed construct began.
     #[error("{construct} has no matching {terminator}; {found} comes first")]
@@ -341,7 +370,6 @@ impl ParseErrorKind {
             Self::SvOutsideSubset { .. } => "VA-PARSE-SV-OUTSIDE-SUBSET",
             Self::SvAnalog { .. } => "VA-SV-ANALOG",
             Self::SvRefused(_) => "VA-PARSE-SV-UNSUPPORTED",
-            Self::NestingLimit { .. } => "VA-PARSE-NESTING-LIMIT",
             Self::Unclosed { .. } => "VA-PARSE-UNCLOSED",
         }
     }
@@ -676,6 +704,8 @@ pub(crate) const COMPILE_MODULE_SELECTION_CODE: &str = "VA-MODULE-SELECTION";
 pub(crate) const SELECT_ONE_BY_NAME: &str = "select one by name";
 /// Diagnostic code for a required backend that did not qualify.
 const COMPILE_BACKEND_QUALIFICATION_CODE: &str = "VA-BACKEND-QUALIFICATION";
+/// Diagnostic code for a source nested deeper than can be compiled here.
+const COMPILE_NESTING_CODE: &str = "VA-INPUT-NESTING";
 /// Diagnostic code for a fault of the compiler itself.
 const COMPILE_FAULT_CODE: &str = "VA-COMPILER-FAULT";
 /// Diagnostic code for a collected failure that carries no errors of its own.
@@ -706,6 +736,7 @@ impl CompileError {
             Self::BackendQualification(_) => COMPILE_BACKEND_QUALIFICATION_CODE,
             Self::Cancelled(_) => COMPILE_CANCELLED_CODE,
             Self::Fault { .. } => COMPILE_FAULT_CODE,
+            Self::NestingTooDeep { .. } => COMPILE_NESTING_CODE,
             Self::Multiple(errors) => errors
                 .first()
                 .map_or(COMPILE_MULTIPLE_CODE, Self::diagnostic_code),

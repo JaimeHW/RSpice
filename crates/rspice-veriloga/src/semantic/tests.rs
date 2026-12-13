@@ -3587,9 +3587,9 @@ fn function_chain(depth: usize) -> String {
 /// point runs it.
 #[test]
 fn a_deep_chain_of_distinct_analog_functions_is_not_recursion() {
-    crate::compile_stack::run(|| analyze(&function_chain(64)))
+    crate::compile_stack::run("", || analyze(&function_chain(64)))
         .expect("sixty-four distinct nested functions inline");
-    let diagnostic = crate::compile_stack::run(|| analyze(&function_chain(80)))
+    let diagnostic = crate::compile_stack::run("", || analyze(&function_chain(80)))
         .expect_err("eighty nested calls exceed the inlining depth")
         .to_string();
     assert!(

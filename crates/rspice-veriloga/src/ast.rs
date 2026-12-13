@@ -13,7 +13,7 @@ use smol_str::SmolStr;
 
 #[path = "ast_walk.rs"]
 mod walk;
-pub(crate) use walk::{visit_expression, visit_expression_at_depth};
+pub(crate) use walk::visit_expression;
 
 /// A complete Verilog-A source file
 #[derive(Debug, Clone)]
@@ -2120,9 +2120,8 @@ pub enum UnaryOp {
 /// Conditional expression
 ///
 /// A right-nested chain `a ? x : b ? y : c` is one `ConditionalExpr` per arm,
-/// each holding the next in `else_expr`. Such a chain has no length limit (see
-/// [`crate::parser::MAX_EXPRESSION_NESTING`]), so whatever walks one walks it
-/// in a loop: [`Self::chain`], and this type's `Clone` and `Drop`.
+/// each holding the next in `else_expr`. Such a chain has no length limit, so
+/// whatever walks one walks it in a loop: [`Self::chain`], and this type's `Clone` and `Drop`.
 #[derive(Debug)]
 pub struct ConditionalExpr {
     pub condition: Box<Expression>,

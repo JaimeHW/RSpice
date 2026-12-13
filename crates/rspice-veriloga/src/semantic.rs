@@ -20,6 +20,9 @@ use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 
 const RSPICE_LIMITED_EXP_INTRINSIC: &str = "__rspice_limited_exp";
+/// The longest `?:` chain whose arms are lowered as nested `if`s; a longer
+/// one is lowered flat (see `materialize_conditional_chain`).
+const FLAT_CHAIN_ARMS: usize = 256;
 pub(crate) const MAX_PARAMETER_ARRAY_RANK: usize = 16;
 pub(crate) const MAX_PARAMETER_ARRAY_ELEMENTS: u64 = 1_048_576;
 use crate::array_values::MAX_REPLICATION_NESTING;
@@ -3949,7 +3952,7 @@ impl SemanticAnalyzer {
                     self.lower_expression_with_side_effects(&repeat.count, module, sink);
                 let result = count_expr.and_then(|count_expr| {
                     match self.eval_const_invariant(&count_expr) {
-                        Some(count) if (count as usize) <= Self::MAX_UNROLL_ITERATIONS => {
+                        Some(count) if (count as usize) <= crate::compile_stack::unroll_limit() => {
                             for _ in 0..(count as usize) {
                                 self.analyze_statement(&repeat.body, module, sink)?;
                             }
@@ -3957,7 +3960,9 @@ impl SemanticAnalyzer {
                         }
                         Some(count) => Err(CompileError::Semantic(SemanticError::new(
                             SemanticErrorKind::InvalidAnalogOperator(format!(
-                                "repeat count {count} exceeds the unroll limit"
+                                "this repeat runs {count} times, more than the {} iterations \
+                                 this machine's memory holds once each is unrolled",
+                                crate::compile_stack::unroll_limit()
                             )),
                             repeat.span,
                         ))),
@@ -4310,8 +4315,6 @@ impl SemanticAnalyzer {
         Ok(())
     }
 
-    const MAX_UNROLL_ITERATIONS: usize = 65536;
-
     /// Analyze a for loop: statically unroll when the bounds fold to
     /// compile-time constants, otherwise lower to a runtime loop
     fn analyze_for(
@@ -4449,11 +4452,12 @@ impl SemanticAnalyzer {
             self.subst_stack.pop();
 
             iterations += 1;
-            if iterations > Self::MAX_UNROLL_ITERATIONS {
+            if iterations > crate::compile_stack::unroll_limit() {
                 return Err(CompileError::Semantic(SemanticError::new(
                     SemanticErrorKind::InvalidAnalogOperator(format!(
-                        "for-loop exceeds the unroll limit of {} iterations",
-                        Self::MAX_UNROLL_ITERATIONS
+                        "this loop runs more than {} times, more than this machine's memory \
+                         holds once each iteration is unrolled",
+                        crate::compile_stack::unroll_limit()
                     )),
                     for_stmt.span,
                 )));
@@ -4572,11 +4576,12 @@ impl SemanticAnalyzer {
             )?;
             value = next_value;
             iterations += 1;
-            if iterations > Self::MAX_UNROLL_ITERATIONS {
+            if iterations > crate::compile_stack::unroll_limit() {
                 return Err(CompileError::Semantic(SemanticError::new(
                     SemanticErrorKind::InvalidAnalogOperator(format!(
-                        "for-loop exceeds the unroll limit of {} iterations",
-                        Self::MAX_UNROLL_ITERATIONS
+                        "this loop runs more than {} times, more than this machine's memory \
+                         holds once each iteration is unrolled",
+                        crate::compile_stack::unroll_limit()
                     )),
                     for_stmt.span,
                 )));
@@ -6970,8 +6975,8 @@ impl SemanticAnalyzer {
     /// A right-nested chain of `arms` ending in `tail` that calls a function
     /// with output arguments, materialized into `target` without nesting a
     /// statement per arm. Each arm's `if`/`else` would nest one statement in
-    /// the last, past the depth any source can write
-    /// ([`crate::parser::MAX_STATEMENT_NESTING`]) for a chain this long.
+    /// the last, so a chain of more than [`FLAT_CHAIN_ARMS`] arms would nest
+    /// statements far deeper than its source does.
     ///
     /// A selector records whether an arm has been taken; every arm after the
     /// first runs its condition only while none has, and a taken arm assigns
@@ -7100,7 +7105,7 @@ impl SemanticAnalyzer {
                     };
                     self.register_function_temp(module, name.clone(), var_type, conditional.span)?;
                     let (arms, tail) = conditional.chain();
-                    if arms.len() > crate::parser::MAX_STATEMENT_NESTING {
+                    if arms.len() > FLAT_CHAIN_ARMS {
                         self.materialize_conditional_chain(&arms, tail, &name, module, sink)?;
                         return Ok(Expression::Identifier(Identifier {
                             name,

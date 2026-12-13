@@ -830,8 +830,7 @@ impl ExprArena {
     /// first, each `(conditional, condition, then)`, and the node its last
     /// else-branch holds; no arms and `id` itself for any other node.
     ///
-    /// A chain `a ? x : b ? y : ...` has no length limit (see
-    /// [`crate::parser::MAX_EXPRESSION_NESTING`]), so a pass over the arena
+    /// A chain `a ? x : b ? y : ...` has no length limit, so a pass over the arena
     /// walks one with this loop instead of recursing down its else-branches.
     pub fn conditional_chain(&self, id: NodeId) -> (Vec<(NodeId, NodeId, NodeId)>, NodeId) {
         let mut arms = Vec::new();

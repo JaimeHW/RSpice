@@ -1351,10 +1351,7 @@ impl Parser<'_> {
 
     /// One procedural statement.
     pub(super) fn parse_digital_statement(&mut self) -> Result<DigitalStatement, ParseError> {
-        self.nested(
-            super::Nesting::Statement,
-            Self::parse_digital_statement_level,
-        )
+        self.parse_digital_statement_level()
     }
 
     /// One procedural statement, a level below the statement that contains it.

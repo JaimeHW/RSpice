@@ -1259,8 +1259,7 @@ pub enum HirExternalNet {
 /// its last else-branch holds; no arms and `id` itself for any other
 /// expression.
 ///
-/// A chain `a ? x : b ? y : ...` has no length limit (see
-/// [`crate::parser::MAX_EXPRESSION_NESTING`]), so a walk over the HIR (or the
+/// A chain `a ? x : b ? y : ...` has no length limit, so a walk over the HIR (or the
 /// MIR, which shares its expression arena) follows one with this loop instead
 /// of recursing down its else-branches.
 pub(crate) fn conditional_chain(

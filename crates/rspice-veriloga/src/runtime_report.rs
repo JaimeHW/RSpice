@@ -1359,6 +1359,14 @@ fn collect_compile_diagnostics(
             error.to_string(),
             None,
         )),
+        CompileError::NestingTooDeep { span, .. } => diagnostics.push(diagnostic(
+            source,
+            CompileDiagnosticSeverity::Error,
+            CompileDiagnosticPhase::Input,
+            code,
+            error.to_string(),
+            Some(*span),
+        )),
         CompileError::Fault { span, .. } => diagnostics.push(diagnostic(
             source,
             CompileDiagnosticSeverity::Error,

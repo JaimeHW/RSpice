@@ -957,7 +957,7 @@ impl VerilogACompiler {
         source_map: Option<&prepared_diagnostics::PreparedSourceMap>,
         replay_origins: Option<&canonical_ir::digital::DigitalSourceOrigins>,
     ) -> CompileResult<RuntimeCompileReport> {
-        compile_stack::run(|| {
+        compile_stack::run(preprocessed, || {
             self.compile_runtime_analyzed_measured_inline(
                 source_package,
                 preprocessed,
@@ -1362,7 +1362,7 @@ impl VerilogACompiler {
         Vec<DeclaredParameter>,
         Vec<CompileDiagnostic>,
     )> {
-        compile_stack::run(|| {
+        compile_stack::run(&preprocessed.source, || {
             self.compile_preprocessed_measured_inline(preprocessed, module_name, measurements)
         })
     }
@@ -1442,7 +1442,7 @@ impl VerilogACompiler {
         parameters: &[(&str, ScalarParameterValue)],
         measurements: &mut metrics::MetricsRecorder,
     ) -> CompileResult<semantic::AnalyzedFile> {
-        compile_stack::run(|| {
+        compile_stack::run(source, || {
             self.analyze_preprocessed_with_parameters_inline(
                 source_package,
                 source,
@@ -1644,7 +1644,7 @@ impl VerilogACompiler {
         module_name: Option<&str>,
         measurements: &mut metrics::MetricsRecorder,
     ) -> CompileResult<canonical_ir::CanonicalIrArtifact> {
-        compile_stack::run(|| {
+        compile_stack::run(source, || {
             let module = self.select_executable_module(analyzed, module_name)?;
             self.build_canonical_ir_artifact_from_module(
                 source_package,
@@ -2538,7 +2538,7 @@ impl VerilogACompiler {
         configuration: Option<&ConnectionConfiguration>,
         control: &dyn PipelineControl,
     ) -> CompileResult<CompiledRuntimeFile> {
-        compile_stack::run(|| {
+        compile_stack::run(prepared.preprocessed_source(), || {
             self.compile_prepared_runtime_inline(prepared, module_name, configuration, control)
         })
     }

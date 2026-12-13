@@ -1,13 +1,15 @@
 //! The stack the compiler's recursive phases run on.
 //!
 //! Parsing, semantic analysis, lowering and code generation recurse over the
-//! syntax tree. The parser bounds that tree's depth
-//! ([`crate::parser::MAX_STATEMENT_NESTING`] and its neighbours), but a tree at
-//! those bounds still needs more stack than a caller's thread may have: a
-//! spawned thread gets 2 MiB, a Windows main thread 1 MiB, and unoptimized
-//! frames are several times larger than optimized ones. So the compiler runs
-//! those phases on a thread of its own, sized for the bounds in every profile,
-//! whatever thread called it.
+//! syntax tree, so the stack a compile needs grows with how deeply its source
+//! nests: statements inside statements, parentheses, and chains of operators
+//! (`a + b + c ...` builds a tree as deep as the chain is long). A source is
+//! not refused for its depth. Its compile runs on a thread of its own whose
+//! stack is sized from the deepest nesting its text can build
+//! ([`nesting_bound`]), whatever thread called it; pages are committed only as
+//! they are touched, so a shallow model costs no more than it would on the
+//! caller's stack. A source that would need more stack than the machine has
+//! memory is refused before it is read.
 
 use std::cell::{Cell, RefCell};
 use std::panic::AssertUnwindSafe;
@@ -15,17 +17,34 @@ use std::sync::Mutex;
 
 use smol_str::SmolStr;
 
-use crate::error::{CompileError, CompileResult};
-use crate::source::Span;
+use crate::error::{CompileError, CompileResult, NestingLimit};
+use crate::source::{SourceId, Span};
 
-/// Address space reserved for a compile thread's stack. Pages are committed
-/// only as they are touched, so a shallow model costs no more than it did on
-/// the caller's stack. The built-in generator runs the same phases on the same
-/// reservation.
-const COMPILE_STACK_BYTES: usize = 256 * 1024 * 1024;
+/// Stack every compile thread reserves, however shallow its source: the
+/// compiler's own frames and an ordinary model. The built-in generator runs
+/// the same phases on the same reservation.
+const BASE_STACK_BYTES: usize = 256 * 1024 * 1024;
+
+/// Stack reserved for each block, statement and bracket open at the deepest
+/// point of a source. Measured on an unoptimized build, whose frames are the
+/// largest: 53 KB per level for nested parentheses and calls, 48 KB for
+/// nested blocks and conditions.
+const STACK_PER_STRUCTURE: usize = 96 * 1024;
+
+/// Stack reserved for each operator of the expression open at the deepest
+/// point: 8 KB per term of a sum or a run of negations, 11 KB per level of
+/// nested conditional expressions, measured as above.
+const STACK_PER_OPERATOR: usize = 16 * 1024;
+
+/// The deepest nesting a browser compiles. A browser worker has one fixed
+/// stack (see `.cargo/config.toml`) and no threads to give a deeper source
+/// more.
+#[cfg(target_arch = "wasm32")]
+const BROWSER_NESTING_LEVELS: usize = 1024;
 
 thread_local! {
-    static ON_COMPILE_STACK: Cell<bool> = const { Cell::new(false) };
+    /// The stack of the compile thread this is, or 0 on any other thread.
+    static COMPILE_STACK: Cell<usize> = const { Cell::new(0) };
     /// What the compile on this thread is reading, for the error a fault in
     /// the compiler becomes.
     static READING: RefCell<Reading> = const {
@@ -74,15 +93,46 @@ fn caught<T>(work: impl FnOnce() -> CompileResult<T>) -> CompileResult<T> {
     std::panic::catch_unwind(AssertUnwindSafe(work)).unwrap_or_else(|_| Err(fault()))
 }
 
-/// Run `work` on a compile thread, or inline when already on one.
+/// Run `work`, which compiles `source`, on a compile thread with stack for
+/// the nesting `source` can build, or inline on a compile thread that already
+/// has that much.
 ///
 /// A panic in `work` ends it with one error naming the module and the line
 /// it was reading. Where threads cannot be spawned (a browser build has
-/// none), `work` runs inline on the caller's stack, which the parser's
-/// bounds are chosen to fit.
-pub(crate) fn run<T: Send>(work: impl FnOnce() -> CompileResult<T> + Send) -> CompileResult<T> {
-    if ON_COMPILE_STACK.get() {
+/// none), `work` runs inline on the caller's stack, and a source nested
+/// deeper than [`BROWSER_NESTING_LEVELS`] is refused there.
+pub(crate) fn run<T: Send>(
+    source: &str,
+    work: impl FnOnce() -> CompileResult<T> + Send,
+) -> CompileResult<T> {
+    let Nesting {
+        levels,
+        stack,
+        deepest,
+    } = nesting_bound(source);
+    let stack = BASE_STACK_BYTES.saturating_add(stack);
+    if COMPILE_STACK.get() >= stack {
         return work();
+    }
+    #[cfg(target_arch = "wasm32")]
+    if levels > BROWSER_NESTING_LEVELS {
+        return Err(CompileError::NestingTooDeep {
+            levels,
+            limit: NestingLimit::Browser(BROWSER_NESTING_LEVELS),
+            span: Span::new(SourceId::new(0), deepest, deepest),
+        });
+    }
+    if let Some(installed) = installed_memory_bytes()
+        && u64::try_from(stack).unwrap_or(u64::MAX) > installed
+    {
+        return Err(CompileError::NestingTooDeep {
+            levels,
+            limit: NestingLimit::Memory {
+                needed_bytes: stack as u64,
+                installed_bytes: installed,
+            },
+            span: Span::new(SourceId::new(0), deepest, deepest),
+        });
     }
     let work = Mutex::new(Some(work));
     let take = || {
@@ -98,17 +148,254 @@ pub(crate) fn run<T: Send>(work: impl FnOnce() -> CompileResult<T> + Send) -> Co
         std::thread::scope(|scope| {
             let spawned = std::thread::Builder::new()
                 .name("rspice-veriloga-compile".to_owned())
-                .stack_size(COMPILE_STACK_BYTES)
+                .stack_size(stack)
                 .spawn_scoped(scope, || {
-                    ON_COMPILE_STACK.set(true);
+                    COMPILE_STACK.set(stack);
                     caught(|| rspice_veriloga_runtime::loop_abort::with_hook(hook, take()))
                 });
             match spawned {
                 Ok(thread) => thread.join().unwrap_or_else(|_| Err(fault())),
-                Err(_) => caught(take()),
+                // No thread to give the source its stack: a browser, which
+                // was bounded above, or a system out of address space.
+                Err(_) if cfg!(target_arch = "wasm32") => caught(take()),
+                Err(_) => Err(CompileError::NestingTooDeep {
+                    levels,
+                    limit: NestingLimit::Memory {
+                        needed_bytes: stack as u64,
+                        installed_bytes: installed_memory_bytes().unwrap_or(0),
+                    },
+                    span: Span::new(SourceId::new(0), deepest, deepest),
+                }),
             }
         })
     })
+}
+
+/// How deeply a source can nest, read from its text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Nesting {
+    /// Levels of the syntax tree at the deepest point.
+    pub(crate) levels: usize,
+    /// Stack the compile needs there beyond [`BASE_STACK_BYTES`].
+    pub(crate) stack: usize,
+    /// The byte offset of that point.
+    pub(crate) deepest: u32,
+}
+
+/// One block open at a point of the source.
+#[derive(Debug, Default)]
+struct Frame {
+    /// Statements opened in it and not yet ended (`if`, `for`, an event
+    /// control): each holds the next statement as its body.
+    open: usize,
+    /// The `else` branches chained since the last statement that did not
+    /// end with one: each `else if` holds the rest of the chain.
+    chain: usize,
+    /// Whether the last token ended a statement, so that an `else` next
+    /// continues its chain and anything else ends the chain.
+    ended: bool,
+}
+
+/// The deepest nesting the syntax tree of `source` can have and the stack it
+/// needs there: an upper bound read from its text without parsing it.
+///
+/// It counts, at each point, the open blocks (`begin`, `case`, `function` and
+/// their kind), the statements opened and not yet ended (`if`, `for`, an event
+/// control), the `else` branches chained, the open brackets, and the
+/// operators since the statement began. Each is at most one level of the
+/// tree there, so their sum bounds the depth any phase recurses to; an
+/// operator level costs less stack than the others.
+pub(crate) fn nesting_bound(source: &str) -> Nesting {
+    let bytes = source.as_bytes();
+    let mut frames = vec![Frame::default()];
+    let mut open_statements = 0_usize;
+    let mut chains = 0_usize;
+    let mut brackets = 0_usize;
+    let mut operators = 0_usize;
+    let mut deepest = Nesting {
+        levels: 0,
+        stack: 0,
+        deepest: 0,
+    };
+    let mut index = 0;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        let start = index;
+        index += 1;
+        match byte {
+            _ if byte.is_ascii_whitespace() => continue,
+            b'/' if bytes.get(index) == Some(&b'/') => {
+                while index < bytes.len() && bytes[index] != b'\n' {
+                    index += 1;
+                }
+                continue;
+            }
+            b'/' if bytes.get(index) == Some(&b'*') => {
+                index += 1;
+                while index < bytes.len()
+                    && !(bytes[index] == b'*' && bytes.get(index + 1) == Some(&b'/'))
+                {
+                    index += 1;
+                }
+                index += 2;
+                continue;
+            }
+            b'"' => {
+                while index < bytes.len() && bytes[index] != b'"' {
+                    index += if bytes[index] == b'\\' { 2 } else { 1 };
+                }
+                index += 1;
+            }
+            // An escaped identifier runs to the next white space.
+            b'\\' => {
+                while index < bytes.len() && !bytes[index].is_ascii_whitespace() {
+                    index += 1;
+                }
+            }
+            _ if byte.is_ascii_alphabetic() || byte == b'_' || byte == b'$' => {
+                while index < bytes.len()
+                    && (bytes[index].is_ascii_alphanumeric()
+                        || bytes[index] == b'_'
+                        || bytes[index] == b'$')
+                {
+                    index += 1;
+                }
+            }
+            _ => {}
+        }
+        index = index.min(bytes.len());
+        let word = &bytes[start..index];
+        let frame = frames.last_mut().expect("the outermost frame stays");
+        if std::mem::take(&mut frame.ended) {
+            if word == b"else" {
+                frame.chain += 1;
+                chains += 1;
+            } else {
+                chains -= std::mem::take(&mut frame.chain);
+            }
+        }
+        match word {
+            b"(" | b"[" | b"{" => brackets += 1,
+            b")" | b"]" | b"}" => brackets = brackets.saturating_sub(1),
+            b";" => {
+                open_statements -= std::mem::take(&mut frame.open);
+                frame.ended = true;
+                operators = 0;
+            }
+            b"+" | b"-" | b"*" | b"/" | b"%" | b"<" | b">" | b"=" | b"!" | b"~" | b"&" | b"|"
+            | b"^" | b"?" | b":" => operators += 1,
+            b"@" | b"#" | b"if" | b"for" | b"while" | b"repeat" | b"forever" | b"always"
+            | b"initial" | b"analog" => {
+                frame.open += 1;
+                open_statements += 1;
+            }
+            b"begin" | b"case" | b"casex" | b"casez" | b"fork" | b"function" | b"task"
+            | b"generate" | b"specify" => {
+                frames.push(Frame::default());
+                operators = 0;
+            }
+            b"end" | b"endcase" | b"join" | b"join_any" | b"join_none" | b"endfunction"
+            | b"endtask" | b"endgenerate" | b"endspecify" => {
+                if frames.len() > 1
+                    && let Some(closed) = frames.pop()
+                {
+                    open_statements -= closed.open;
+                    chains -= closed.chain;
+                }
+                // The statement that held the block ends with it.
+                let frame = frames.last_mut().expect("the outermost frame stays");
+                open_statements -= std::mem::take(&mut frame.open);
+                frame.ended = true;
+                operators = 0;
+            }
+            _ => continue,
+        }
+        let structures = frames.len() + open_statements + chains + brackets;
+        let stack = structures
+            .saturating_mul(STACK_PER_STRUCTURE)
+            .saturating_add(operators.saturating_mul(STACK_PER_OPERATOR));
+        if stack > deepest.stack {
+            deepest = Nesting {
+                levels: structures + operators,
+                stack,
+                deepest: u32::try_from(start).unwrap_or(u32::MAX),
+            };
+        }
+    }
+    deepest
+}
+
+/// Memory allowed for each iteration a loop is unrolled to: the statements
+/// its body analyzes to, with room for a body of several statements.
+const UNROLLED_ITERATION_BYTES: u64 = 16 * 1024;
+
+/// The most iterations a module's loops unroll to where the host cannot say
+/// how much memory it has, as a browser cannot.
+const UNROLL_ITERATIONS_UNKNOWN_MEMORY: usize = 65_536;
+
+/// The most iterations the loops of one module unroll to: as many as this
+/// machine's memory holds.
+pub(crate) fn unroll_limit() -> usize {
+    static LIMIT: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *LIMIT.get_or_init(|| {
+        installed_memory_bytes().map_or(UNROLL_ITERATIONS_UNKNOWN_MEMORY, |installed| {
+            usize::try_from(installed / UNROLLED_ITERATION_BYTES).unwrap_or(usize::MAX)
+        })
+    })
+}
+
+/// The memory installed in this machine, or `None` where the host cannot
+/// say, as a browser cannot.
+fn installed_memory_bytes() -> Option<u64> {
+    #[cfg(windows)]
+    {
+        #[repr(C)]
+        struct MemoryStatus {
+            length: u32,
+            memory_load: u32,
+            total_physical: u64,
+            available_physical: u64,
+            total_page_file: u64,
+            available_page_file: u64,
+            total_virtual: u64,
+            available_virtual: u64,
+            available_extended_virtual: u64,
+        }
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GlobalMemoryStatusEx(buffer: *mut MemoryStatus) -> i32;
+        }
+        let mut status = MemoryStatus {
+            length: std::mem::size_of::<MemoryStatus>() as u32,
+            memory_load: 0,
+            total_physical: 0,
+            available_physical: 0,
+            total_page_file: 0,
+            available_page_file: 0,
+            total_virtual: 0,
+            available_virtual: 0,
+            available_extended_virtual: 0,
+        };
+        // SAFETY: `status` is a live, writable MEMORYSTATUSEX whose `length`
+        // states its size, as the call requires.
+        let answered = unsafe { GlobalMemoryStatusEx(&mut status) } != 0;
+        answered.then_some(status.total_physical)
+    }
+    #[cfg(unix)]
+    {
+        // SAFETY: sysconf reads constants of the running system.
+        let (pages, page) = unsafe {
+            (
+                libc::sysconf(libc::_SC_PHYS_PAGES),
+                libc::sysconf(libc::_SC_PAGESIZE),
+            )
+        };
+        (pages > 0 && page > 0).then(|| pages as u64 * page as u64)
+    }
+    #[cfg(not(any(windows, unix)))]
+    {
+        None
+    }
 }
 
 #[cfg(test)]
@@ -117,9 +404,9 @@ mod tests {
 
     #[test]
     fn work_runs_once_on_one_compile_thread_and_nested_work_stays_on_it() {
-        let outer = run(|| {
+        let outer = run("", || {
             let outer = std::thread::current().id();
-            let inner = run(|| Ok(std::thread::current().id()))?;
+            let inner = run("", || Ok(std::thread::current().id()))?;
             Ok((outer, inner))
         })
         .unwrap();
@@ -130,14 +417,14 @@ mod tests {
     #[test]
     fn the_callers_abort_hook_reaches_the_compile_thread() {
         use rspice_veriloga_runtime::loop_abort::{aborted, with_hook};
-        assert!(!run(|| Ok(aborted())).unwrap());
-        assert!(with_hook(&|| true, || run(|| Ok(aborted()))).unwrap());
+        assert!(!run("", || Ok(aborted())).unwrap());
+        assert!(with_hook(&|| true, || run("", || Ok(aborted()))).unwrap());
     }
 
     #[test]
     fn a_panic_in_the_work_is_one_error_at_what_it_was_reading() {
-        let span = Span::new(crate::source::SourceId::new(0), 7, 9);
-        let error = run(|| -> CompileResult<()> {
+        let span = Span::new(SourceId::new(0), 7, 9);
+        let error = run("", || -> CompileResult<()> {
             reading_module(&SmolStr::new("amp"), Span::new(span.source, 0, 1));
             reading_at(span);
             panic!("compile work failed")
@@ -149,6 +436,34 @@ mod tests {
                 if module == "amp" && *at == span
         ));
         // The thread that asked carries on and can compile again.
-        assert_eq!(run(|| Ok(1)).unwrap(), 1);
+        assert_eq!(run("", || Ok(1)).unwrap(), 1);
+    }
+
+    #[test]
+    fn the_bound_counts_each_way_a_source_nests() {
+        let levels = |source: &str| nesting_bound(source).levels;
+        assert_eq!(levels("x = 1;"), 2);
+        assert_eq!(levels("x = a + b + c + d;"), 5);
+        assert_eq!(levels("x = ((((a))));"), 6);
+        assert_eq!(levels("if (a) if (b) if (c) x = 1;"), 5);
+        assert_eq!(levels("begin begin begin x = 1; end end end"), 5);
+        // Each `else if` holds the rest of its chain; a chain ends at the
+        // first statement that does not continue it.
+        let chain = "if (a) x = 1; else if (b) x = 2; else if (c) x = 3; else x = 4;";
+        assert_eq!(levels(chain), 5);
+        let after = format!("{chain} y = 1; if (d) y = 2; else y = 3;");
+        assert_eq!(levels(&after), 5);
+        assert_eq!(
+            levels("if (a) begin x = 1; end else if (b) begin x = 2; end else x = 3;"),
+            5
+        );
+        // Text in comments and strings does not nest, and text cut short
+        // ends the scan.
+        assert_eq!(
+            levels("x = 1; // ((((((\n/* if if if */ $strobe(\"((((\");"),
+            2
+        );
+        assert_eq!(levels("x = \"((( \u{e9}"), 2);
+        assert_eq!(levels("x = 1; /* ((("), 2);
     }
 }
