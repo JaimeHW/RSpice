@@ -2224,14 +2224,16 @@ pub(super) fn operating_point(ui: &mut Ui, cx: &Cx<'_, DesignFeature>, component
     if active_run_matches_design(cx.model) {
         section_header(ui, "Operating point", None);
     } else {
+        let earlier = if cx.model.veriloga_changed_since_shown_run() {
+            "a Verilog-A module this schematic uses"
+        } else {
+            "this schematic"
+        };
         section_header_explained(
             ui,
             "Operating point",
             "stale, rerun",
-            &format!(
-                "Run {} solved an earlier version of this schematic.",
-                run.id
-            ),
+            &format!("Run {} solved an earlier version of {earlier}.", run.id),
         );
     }
     let policy = cx.model.preferences.quantity_presentation_policy();
