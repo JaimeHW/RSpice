@@ -54,12 +54,13 @@ const fn icon(key: CommandKey, icon: WorkbenchIcon) -> ToolbarEntry<SourceFeatur
 
 /// Toolbar of an open Verilog-A cell view.
 ///
-/// Compile and the way to the cell's symbol, then the build settings Compile
-/// reads, then the source tools, Format first. Compile comes first: on a
-/// phone it is the one tool the row keeps, and the symbol heads More tools.
-/// Build settings, Format and every source tool are in the command palette
-/// as well, and Format in the editor's own menu. A schematic's placement and
-/// transform tools have nothing to act on here.
+/// Compile, the way to the cell's symbol and the way to place the device in
+/// a schematic, then the build settings Compile reads, then the source
+/// tools, Format first. Compile comes first: on a phone it is the one tool
+/// the row keeps, and the symbol heads More tools. Build settings, Format
+/// and every source tool are in the command palette as well, and Format in
+/// the editor's own menu. A schematic's placement and transform tools have
+/// nothing to act on here.
 const VERILOGA: &[ToolbarEntry<SourceFeature>] = &[
     // The control is Cancel until the compile finishes, as Run is Stop.
     // Compile is asked first: Cancel ends the compile as it is pressed, and
@@ -85,6 +86,16 @@ const VERILOGA: &[ToolbarEntry<SourceFeature>] = &[
         WorkbenchIcon::Instance,
         "Open symbol",
     ),
+    // Behind More tools, the command alone, which places where it names.
+    ToolbarEntry::Control(ToolbarControl {
+        show: veriloga_place_tool,
+        overflow: Some(ToolbarIcon {
+            key: SourceCommand::VerilogAPlace.key(),
+            icon: WorkbenchIcon::Instance,
+            label: None,
+            pressed: None,
+        }),
+    }),
     icon(
         SourceCommand::VerilogABuildSettings.key(),
         WorkbenchIcon::Sliders,
@@ -105,6 +116,142 @@ fn compile_pending(reads: &Reads<'_, SourceFeature>) -> bool {
 
 fn no_compile_pending(reads: &Reads<'_, SourceFeature>) -> bool {
     !compile_pending(reads)
+}
+
+/// Place in <schematic>, named by the schematic it places the device in
+/// front in and drawn as Open symbol beside it is, then a caret whose menu
+/// lists the other open schematics; a pick places the device there. Both
+/// are greyed, saying why on hover, while there is nothing to place or
+/// nowhere to place it, and the caret while no other schematic is open.
+fn veriloga_place_tool(cx: &mut Cx<'_, SourceFeature>, ui: &mut egui::Ui, layout: LayoutSpec) {
+    use crate::workbench::app::actions::veriloga_placement::{
+        front_veriloga_device, other_placement_targets, veriloga_placement_refusal,
+        veriloga_placement_target,
+    };
+
+    let veriloga = &cx.state.source_editing.veriloga;
+    let Some(device) = front_veriloga_device(cx.model, veriloga) else {
+        return;
+    };
+    let refusal = veriloga_placement_refusal(cx.model, veriloga, &device)
+        .map(|refusal| refusal.sentence(&device.view));
+    let target = veriloga_placement_target(cx.model, &device);
+    let others = other_placement_targets(cx.model, &device, target.as_ref());
+    let label = crate::workbench::code::veriloga_place_label(cx.model, veriloga, cx.wb.messages());
+    let caret_refusal = refusal
+        .clone()
+        .or_else(|| others.is_empty().then(|| NO_OTHER_SCHEMATIC.to_owned()));
+    let (place, caret) = ui
+        .scope(|ui| {
+            // The caret sits against the button it belongs to.
+            ui.spacing_mut().item_spacing.x = 0.0;
+            let place = ui
+                .add_enabled_ui(refusal.is_none(), |ui| {
+                    if layout.toolbar_labels {
+                        labeled_icon_button_sized(
+                            ui,
+                            WorkbenchIcon::Instance,
+                            label,
+                            false,
+                            explicit_label_width(ui, label, false),
+                            layout.toolbar_control_height,
+                        )
+                    } else {
+                        icon_button(
+                            ui,
+                            WorkbenchIcon::Instance,
+                            label,
+                            false,
+                            toolbar_icon_button_size(layout),
+                        )
+                    }
+                })
+                .inner;
+            let caret = ui
+                .add_enabled_ui(caret_refusal.is_none(), |ui| {
+                    place_caret(ui, layout.toolbar_control_height)
+                })
+                .inner;
+            (place, caret)
+        })
+        .inner;
+    let place = match &refusal {
+        Some(reason) => place.on_disabled_hover_text(reason),
+        None => place,
+    };
+    let caret = match &caret_refusal {
+        Some(reason) => caret.on_disabled_hover_text(reason),
+        None => caret,
+    };
+    let mut picked = None;
+    crate::ui::widgets::menu_popup(&caret).show(|ui| {
+        for other in &others {
+            if ui.button(&other.cell).clicked() {
+                picked = Some(other.clone());
+                ui.close();
+            }
+        }
+    });
+    let placed = if place.clicked() {
+        cx.execute(SourceCommand::VerilogAPlace.key());
+        true
+    } else if let Some(target) = picked {
+        if let Err(refusal) =
+            crate::workbench::surfaces::veriloga::place_veriloga_device(cx, Some(target))
+        {
+            cx.wb.prompt(refusal.sentence(&device.view));
+        }
+        true
+    } else {
+        false
+    };
+    if placed {
+        // The keyboard goes back to the canvas for its single keys.
+        place.surrender_focus();
+        caret.surrender_focus();
+        rspice_app_workbench::workbench::app_state::session::shortcuts::return_engineering_canvas_focus(
+            ui.ctx(),
+        );
+    }
+}
+
+/// What the caret beside Place in <schematic> is called, on hover and to a
+/// screen reader.
+const PLACE_ELSEWHERE: &str = "Place in another schematic";
+
+/// Why the caret beside Place in <schematic> is greyed when Place is not.
+const NO_OTHER_SCHEMATIC: &str = "No other schematic is open.";
+
+/// How wide the caret beside Place in <schematic> is.
+const PLACE_CARET_WIDTH: f32 = 16.0;
+
+/// The caret beside Place in <schematic>: a chevron, flat as the button it
+/// follows, that opens the other schematics.
+fn place_caret(ui: &mut egui::Ui, height: f32) -> egui::Response {
+    let t = crate::ui::tokens::Tokens::get(ui.ctx());
+    let (rect, response) =
+        ui.allocate_exact_size(egui::vec2(PLACE_CARET_WIDTH, height), egui::Sense::click());
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), PLACE_ELSEWHERE)
+    });
+    if ui.is_rect_visible(rect) {
+        let enabled = ui.is_enabled();
+        let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&response));
+        if enabled && (open || response.hovered()) {
+            ui.painter().rect_filled(rect, t.radius, t.color.bg_hover);
+        }
+        WorkbenchIcon::ChevronDown.paint(
+            ui.painter(),
+            egui::Rect::from_center_size(rect.center(), egui::Vec2::splat(12.0)),
+            if enabled {
+                t.color.text_dim
+            } else {
+                t.color.text_faint
+            },
+        );
+        crate::ui::theme::paint_focus_ring_outset(ui, &response, rect);
+    }
+    response.on_hover_text(PLACE_ELSEWHERE)
 }
 
 /// Format the source the editor is showing.

@@ -531,7 +531,7 @@ pub(crate) fn wired_device() -> (User, Device) {
         "{contract:?}"
     );
     let place = format!("Place in {top_cell}");
-    assert!(user.find(&place).is_some(), "the strip offers {place}");
+    assert!(user.find(&place).is_some(), "the toolbar offers {place}");
 
     // 6. Place in …, then a placement click on the schematic.
     user.click(&place);

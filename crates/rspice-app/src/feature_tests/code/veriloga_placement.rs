@@ -5,13 +5,16 @@
 //! place or nowhere to place it, and offered for as long as the view is.
 //!
 //! These pins create a device through the form, compile it the way a
-//! worker's answer is published, and run the command as its menu row does.
+//! worker's answer is published, and run the command as its menu row does,
+//! or press the toolbar's caret as a screen reader does.
 
 use std::sync::mpsc;
 
 use super::veriloga_interface::compile_and_publish;
 use crate::workbench::RSpiceApp;
-use crate::workbench::app::veriloga_design_tests::{open_in_design, open_project_app};
+use crate::workbench::app::veriloga_design_tests::{
+    DESKTOP, frame_with, open_in_design, open_project_app, themed_context,
+};
 use crate::workbench::app::veriloga_interface_tests::edit_source;
 use rspice_app_code::workbench::app::actions::veriloga_placement::{
     VerilogAPlaceRefusal, front_veriloga_device, other_placement_targets,
@@ -291,4 +294,95 @@ fn place_arms_the_device_in_its_schematic_as_often_as_asked() {
         assert_eq!(binding.terminal_order, ["inp", "out"]);
         app.state.model.schematic.cancel_tool();
     }
+}
+
+/// The buttons a whole frame of `app` draws, by node and name.
+fn buttons(ctx: &egui::Context, app: &mut RSpiceApp) -> Vec<(egui::accesskit::NodeId, String)> {
+    frame_with(ctx, app, DESKTOP, Vec::new())
+        .platform_output
+        .accesskit_update
+        .iter()
+        .flat_map(|update| update.nodes.iter())
+        .filter(|(_, node)| node.role() == egui::accesskit::Role::Button)
+        .filter_map(|(id, node)| Some((*id, node.label()?.to_owned())))
+        .collect()
+}
+
+/// Press the button `node` as a screen reader does.
+fn press(ctx: &egui::Context, app: &mut RSpiceApp, node: egui::accesskit::NodeId) {
+    use egui::accesskit::{Action, ActionRequest, TreeId};
+
+    frame_with(
+        ctx,
+        app,
+        DESKTOP,
+        vec![egui::Event::AccessKitActionRequest(ActionRequest {
+            action: Action::Click,
+            target_tree: TreeId::ROOT,
+            target_node: node,
+            data: None,
+        })],
+    );
+}
+
+/// The caret beside Place in <schematic> lists the other open schematics
+/// by name, never the one Place names nor the device's own cell, and a pick
+/// arms the device in the schematic picked.
+#[test]
+fn the_caret_lists_the_other_open_schematics_and_a_pick_places_there() {
+    let (mut app, reference, origin) = placeable_device();
+    let other = open_schematic(&mut app, "other");
+    open_schematic(&mut app, "gain");
+    open_in_design(&mut app.state, &reference);
+    let ctx = themed_context();
+    frame_with(&ctx, &mut app, DESKTOP, Vec::new());
+
+    let before = buttons(&ctx, &mut app);
+    let (caret, _) = before
+        .iter()
+        .find(|(_, name)| name == "Place in another schematic")
+        .expect("the toolbar has the caret");
+    press(&ctx, &mut app, *caret);
+    let rows = buttons(&ctx, &mut app)
+        .into_iter()
+        .filter(|row| !before.contains(row))
+        .collect::<Vec<_>>();
+    let names = rows
+        .iter()
+        .map(|(_, name)| name.as_str())
+        .collect::<Vec<_>>();
+    assert!(names.contains(&"other"), "{names:?}");
+    assert!(
+        !names.contains(&"gain"),
+        "never the device's own cell: {names:?}"
+    );
+    assert!(
+        !names.contains(&origin.cell.as_str()),
+        "never Place's own: {names:?}"
+    );
+
+    let (row, _) = rows
+        .iter()
+        .find(|(_, name)| name == "other")
+        .expect("the row");
+    press(&ctx, &mut app, *row);
+    assert_eq!(app.state.model.workspace.content.active_view, other);
+    assert_eq!(
+        app.state.model.schematic.session.editor.tool,
+        Tool::Place(ComponentType::CellInstance)
+    );
+    let armed = &app
+        .state
+        .model
+        .schematic
+        .session
+        .editor
+        .pending_library_cell
+        .as_ref()
+        .expect("the device is armed")
+        .binding;
+    assert_eq!(
+        (armed.cell.as_str(), armed.view.as_str()),
+        ("gain", "veriloga")
+    );
 }

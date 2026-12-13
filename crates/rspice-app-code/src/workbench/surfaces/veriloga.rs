@@ -23,7 +23,7 @@ use crate::state::CellViewRef;
 use crate::state::code_diagnostics::SourceDiagnosticCollection;
 use crate::workbench::app::actions::veriloga_placement::{
     VerilogAPlaceRefusal, front_veriloga_device, veriloga_placement_binding,
-    veriloga_placement_refusal, veriloga_placement_target,
+    veriloga_placement_target,
 };
 use crate::workbench::app::actions::veriloga_symbol::update_active_veriloga_symbol_in;
 use crate::workbench::code::commands::{SourceRequest, VerilogAStripRequest};
@@ -208,21 +208,6 @@ pub fn show(ui: &mut Ui, cx: &mut Cx<'_, SourceFeature>) {
         Some(InterfaceAction::Show) => show_changed_instances(cx),
         Some(InterfaceAction::ShowProblems) => cx.wb.show_problem_findings(),
         Some(InterfaceAction::UpdateInstances) => update_symbol_and_instances(cx),
-        Some(InterfaceAction::Place) => match place_veriloga_device(cx, None) {
-            // The canvas takes the keyboard back, as it does after any tool.
-            Ok(()) => {
-                rspice_app_workbench::workbench::app_state::session::shortcuts::return_engineering_canvas_focus(
-                    ui.ctx(),
-                );
-            }
-            Err(refusal) => {
-                if let Some(device) =
-                    front_veriloga_device(cx.model, &cx.state.source_editing.veriloga)
-                {
-                    cx.wb.prompt(refusal.sentence(&device.view));
-                }
-            }
-        },
     }
 }
 
@@ -795,38 +780,7 @@ fn interface_strip(
                 StripAction::None
             },
         ),
-        // With nothing to fix, the compile result of a device New Verilog-A
-        // device… created hands it back to the schematic it came from.
-        None => {
-            let receipt = receipt?;
-            let handoff = veriloga
-                .placement_handoffs
-                .iter()
-                .find(|handoff| &handoff.view == reference)?;
-            let target = veriloga_placement_target(cx.model, handoff)?;
-            // Greyed, saying why, while the device is not ready to place.
-            let refusal = veriloga_placement_refusal(cx.model, veriloga, handoff)
-                .map(|refusal| refusal.sentence(reference));
-            let ports = receipt.compilation.report().abi.formal_ports.len();
-            let text = if ports == 1 {
-                messages.format(
-                    MessageId::VerilogAPlaceReadyOne,
-                    &[("cell", &reference.cell)],
-                )
-            } else {
-                messages.format(
-                    MessageId::VerilogAPlaceReady,
-                    &[("cell", &reference.cell), ("count", &ports.to_string())],
-                )
-            };
-            let place = messages.format(MessageId::VerilogAPlaceIn, &[("schematic", &target.cell)]);
-            (
-                text,
-                t.color.text_dim,
-                None,
-                StripAction::Place(place, refusal),
-            )
-        }
+        None => return None,
     };
     let (strip, response) = ui.allocate_exact_size(
         Vec2::new(
@@ -868,10 +822,6 @@ fn interface_strip(
         StripAction::Show => Button::new(&messages.text(MessageId::VerilogAShowInstances))
             .show(&mut actions)
             .clicked(),
-        StripAction::Place(label, refusal) => Button::new(label)
-            .unavailable(refusal.as_deref())
-            .show(&mut actions)
-            .clicked(),
     };
     let text_right = actions.min_rect().left().min(content.right()) - 8.0;
     let icon = egui::Rect::from_center_size(
@@ -879,9 +829,7 @@ fn interface_strip(
         Vec2::splat(14.0),
     );
     let glyph = match action {
-        StripAction::Place(..) | StripAction::Show => {
-            crate::workbench::design_system::WorkbenchIcon::Instance
-        }
+        StripAction::Show => crate::workbench::design_system::WorkbenchIcon::Instance,
         StripAction::None
         | StripAction::UpdateSymbol
         | StripAction::ShowProblems
@@ -911,7 +859,6 @@ fn interface_strip(
         StripAction::UpdateSymbol => Some(InterfaceAction::UpdateSymbol),
         StripAction::UpdateInstances => Some(InterfaceAction::UpdateInstances),
         StripAction::Show => Some(InterfaceAction::Show),
-        StripAction::Place(..) => Some(InterfaceAction::Place),
     }
 }
 
@@ -919,8 +866,6 @@ fn interface_strip(
 enum InterfaceAction {
     /// Update symbol, beside a hand-edited symbol's drift.
     UpdateSymbol,
-    /// Place the new device in the schematic the strip named.
-    Place,
     /// Show, beside what a compile changed in placed instances.
     Show,
     /// Show in Problems, beside ports that differ from the schematic.
@@ -942,9 +887,6 @@ enum StripAction {
     Show,
     /// Take the reader to the finding in Problems.
     ShowProblems,
-    /// Place the new device in the schematic named by the label, greyed for
-    /// the reason when it is not ready to place.
-    Place(String, Option<String>),
 }
 
 fn current_diagnostics(
