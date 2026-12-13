@@ -1570,13 +1570,13 @@ mod tests {
     fn a_compile_carrying_warnings_publishes_its_receipt_and_never_reads_as_failed() {
         let mut harness = module_source_with(
             "legacy",
-            "module legacy(p, n);\n  inout p, n; electrical p, n; parameter string label = \"x\";\n  analog begin\n    $display(\"%s\", label);\n    I(p, n) <+ V(p, n);\n  end\nendmodule\n",
+            "module legacy(p, n);\n  inout p, n; electrical p, n; real g;\n  analog begin\n    I(p, n) <+ g * V(p, n);\n  end\nendmodule\n",
         );
 
         let selected = selected_veriloga_source_in(&harness.model).unwrap();
         let token = selected.token(harness.model.workspace.content.project.id());
         let VerilogACompileOutcome::Success(report) = compile_selected_source(&selected) else {
-            panic!("a discarded system task must not fail the compile")
+            panic!("a warning must not fail the compile")
         };
         assert_eq!(report.diagnostics.len(), 1);
 
@@ -1591,10 +1591,10 @@ mod tests {
         let warning = receipt
             .diagnostics
             .iter()
-            .find(|diagnostic| diagnostic.code() == "VA-SEM-NO-EFFECT-SYSTEM-TASK")
+            .find(|diagnostic| diagnostic.code() == "VA-SEM-NEVER-ASSIGNED")
             .expect("the compiler's own warning reaches the editor with its code");
         assert_eq!(warning.severity, SourceEditorSeverity::Warning);
-        assert!(warning.message.contains("$display"));
+        assert!(warning.message.contains("'g'"));
         let summary = receipt.diagnostics.summary();
         assert_eq!(summary.errors, 0);
         assert!(summary.warnings >= 1);
@@ -1621,7 +1621,7 @@ mod tests {
             published
                 .diagnostics
                 .iter()
-                .any(|diagnostic| diagnostic.code() == "VA-SEM-NO-EFFECT-SYSTEM-TASK")
+                .any(|diagnostic| diagnostic.code() == "VA-SEM-NEVER-ASSIGNED")
         );
         assert!(matches!(
             super::super::veriloga_standing(veriloga, &selected),
