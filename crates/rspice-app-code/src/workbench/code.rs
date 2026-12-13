@@ -310,6 +310,16 @@ const DIALOGS: &[FeatureDialog<SourceFeature>] = &[
 /// Why a command the feature cannot run here says no more than that.
 const UNAVAILABLE: &str = "command is unavailable in this context";
 
+/// Why a command of the Verilog-A view in front is off: there is none, or
+/// its source is not the project's.
+fn veriloga_view_refusal(model: &crate::workbench::app_state::Model) -> &'static str {
+    if model.workspace.content.active_view_is_hdl_source() {
+        "the module's source is not in an open project"
+    } else {
+        "no Verilog-A view is open in Design"
+    }
+}
+
 impl CommandSet for SourceCommand {
     type Feature = SourceFeature;
     const REGISTERED: &'static [Self] = &Self::ALL;
@@ -517,9 +527,16 @@ impl CommandSet for SourceCommand {
             // its Save is what that refuses.
             Self::VerilogABuildSettings => (
                 veriloga_build_settings_available(model, reads.platform),
-                UNAVAILABLE,
+                veriloga_view_refusal(model),
             ),
-            Self::VerilogAOpenSymbol => (can_open_veriloga_symbol(model), UNAVAILABLE),
+            Self::VerilogAOpenSymbol => (
+                can_open_veriloga_symbol(model),
+                if model.workspace.content.active_view_is_hdl_source() {
+                    "the cell has no symbol until its module compiles"
+                } else {
+                    veriloga_view_refusal(model)
+                },
+            ),
             // Wrap is every source editor's, read-only or not.
             Self::ToggleWordWrap => (true, UNAVAILABLE),
             // Every source editor can be stepped through, read-only or not; a
