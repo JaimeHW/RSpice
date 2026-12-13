@@ -280,6 +280,14 @@ pub(super) fn under_ceiling(
     refine(mesh, landings, t0, &[everywhere], floor)
 }
 
+/// The longest interval of `mesh`, the first from `t0`.
+pub(super) fn longest(mesh: &[Value], t0: Value) -> Value {
+    std::iter::once(&t0)
+        .chain(mesh)
+        .zip(mesh)
+        .fold(0.0, |longest, (start, end)| longest.max(end - start))
+}
+
 /// `mesh` with every interval, including the first from `t0` and cut at the
 /// `landings` inside it, halved.
 pub(super) fn halved(mesh: &[Value], landings: &[Value], t0: Value) -> Vec<Value> {

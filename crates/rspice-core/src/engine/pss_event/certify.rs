@@ -244,6 +244,7 @@ impl Orbit<'_> {
         let ceiling = (12.0 * reltol).sqrt() / (std::f64::consts::TAU * highest);
         let (t0, landings) = (period.start.time, &period.landings);
         let mut mesh = super::mesh::under_ceiling(&period.mesh, landings, t0, ceiling, self.guard);
+        let longest = super::mesh::longest(&mesh, t0);
         let Some((_, mut coarse)) = solve(&mesh)? else {
             return Ok(None);
         };
@@ -264,7 +265,7 @@ impl Orbit<'_> {
             let failure = match convergence.judge(deviation) {
                 MeshVerdict::Converged { .. } => return Ok(Some((period, fine))),
                 MeshVerdict::Refine { needed }
-                    if self.mesh_resolves(refinements + needed.unwrap_or(1)) =>
+                    if self.resolves(longest, refinements + needed.unwrap_or(1)) =>
                 {
                     coarse = fine;
                     continue;
@@ -281,12 +282,11 @@ impl Orbit<'_> {
         }
     }
 
-    /// Whether a mesh bisected `bisections` times from the nominal one still
-    /// steps by at least the guard, the instant two events are told apart
-    /// by.
-    pub(super) fn mesh_resolves(&self, bisections: usize) -> bool {
-        let halvings = i32::try_from(bisections).unwrap_or(i32::MAX);
-        self.max_step * (-Value::from(halvings)).exp2() >= self.guard
+    /// Whether a mesh whose longest step is `longest`, bisected `bisections`
+    /// times, still steps by at least the guard, the instant two events are
+    /// told apart by.
+    pub(super) fn resolves(&self, longest: Value, bisections: usize) -> bool {
+        longest * super::halved_length(bisections) >= self.guard
     }
 
     /// The tolerance of every orbit state ([`Orbit::states`]), given each

@@ -1120,7 +1120,7 @@ impl Orbit<'_> {
             if let Some((residual, refusal)) = refused.take()
                 && mesh.len() == held
             {
-                if residual >= nearest || !self.mesh_resolves(halvings + 1) {
+                if residual >= nearest || !self.resolves(self.max_step, halvings + 1) {
                     return Err(refusal);
                 }
                 nearest = residual;
@@ -1217,7 +1217,7 @@ impl Orbit<'_> {
             let failure = match convergence.judge(deviation.deviation) {
                 certify::MeshVerdict::Converged { error } => break (fine, fine_mesh, error),
                 certify::MeshVerdict::Refine { needed } => {
-                    if self.mesh_resolves(halvings + needed.unwrap_or(1)) {
+                    if self.resolves(self.max_step, halvings + needed.unwrap_or(1)) {
                         None
                     } else {
                         Some(MeshFailure::TooFine)
