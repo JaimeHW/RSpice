@@ -11,7 +11,7 @@
 use crate::workbench::RSpiceApp;
 use crate::workbench::app::veriloga_flow_tests::{
     CELL, MODULE, PORTS, User, assert_five_volts, compile, new_device, new_project, run_plan,
-    run_plan_of_instance, wired_device,
+    run_plan_of_instance, wait_for_reading, wired_device,
 };
 use rspice_app_code::workbench::code::commands::SourceCommand;
 use rspice_app_state::state::CellViewRef;

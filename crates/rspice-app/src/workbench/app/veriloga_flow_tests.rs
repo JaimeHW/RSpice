@@ -439,6 +439,25 @@ pub(crate) fn new_project() -> (User, CellViewRef) {
     (user, top)
 }
 
+/// Frame until the editor has read the source in front as it stands, as it
+/// does once its writer pauses: the outline, the rails and the language
+/// tools answer from that reading.
+pub(crate) fn wait_for_reading(user: &mut User) {
+    user.wait_for("the editor's reading of the source", |app| {
+        let veriloga = &app.state.code.source_editing.veriloga;
+        rspice_app_code::workbench::documents::source_editing::selected_veriloga_source_in(
+            &app.state.model,
+        )
+        .is_ok_and(|selected| {
+            veriloga
+                .reading
+                .as_ref()
+                .is_some_and(|reading| reading.reads(selected.bundle()))
+        })
+    });
+    user.settle();
+}
+
 /// Compile the open view as the toolbar's Compile does, and frame until the
 /// result is published.
 pub(crate) fn compile(user: &mut User) {

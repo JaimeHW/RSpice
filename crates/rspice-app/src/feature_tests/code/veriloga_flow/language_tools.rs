@@ -26,6 +26,7 @@ pub(super) fn op_amp() -> User {
     let (mut user, _, _) = new_device("opamp_bhv", ["inp inn", "out", "vdd vss"]);
     super::super::veriloga_interface_tests::edit_source(&mut user.app, OPAMP);
     user.settle();
+    wait_for_reading(&mut user);
     user
 }
 

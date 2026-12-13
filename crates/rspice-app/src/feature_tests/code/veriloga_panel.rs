@@ -124,7 +124,41 @@ impl Reader {
             named: Vec::new(),
         };
         reader.settle();
+        reader.wait_for_reading();
         (reader, reference, bundle_id, instance)
+    }
+
+    /// Frame until the editor has read the source as it stands, as it does
+    /// once its writer pauses: the outline and the rails answer from that
+    /// reading.
+    fn wait_for_reading(&mut self) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(300);
+        loop {
+            let read =
+                rspice_app_code::workbench::documents::source_editing::selected_veriloga_source_in(
+                    &self.app.state.model,
+                )
+                .is_ok_and(|selected| {
+                    self.app
+                        .state
+                        .code
+                        .source_editing
+                        .veriloga
+                        .reading
+                        .as_ref()
+                        .is_some_and(|reading| reading.reads(selected.bundle()))
+                });
+            if read {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "timed out waiting for the editor's reading"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            self.frame(Vec::new());
+        }
+        self.settle();
     }
 
     fn frame(&mut self, events: Vec<egui::Event>) {
@@ -137,6 +171,7 @@ impl Reader {
             |ui| {
                 self.app.prepare_frame(ui.ctx());
                 self.app.render_frame_chrome(ui);
+                self.app.refresh_live_checks(ui.ctx());
                 self.app.render_frame_dialogs(ui.ctx());
             },
         );

@@ -278,6 +278,8 @@ fn the_rail_lists_the_files_that_include_the_one_in_front() {
     user.key(Key::Enter, NONE);
     user.settle();
     assert_eq!(selected(&user), "stage.va");
+    // The rails read the source with its new file once the writer pauses.
+    wait_for_reading(&mut user);
 
     let messages = user.app.state.workbench.messages();
     let included = bundle(&user)
