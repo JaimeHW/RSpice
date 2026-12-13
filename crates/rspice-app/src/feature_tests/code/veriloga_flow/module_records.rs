@@ -32,7 +32,7 @@ fn second_device(user: &mut User, top: &CellViewRef, cell: &str) -> CellViewRef 
     user.click("New Verilog-A device…");
     let form = &mut user.app.state.code.new_veriloga_device;
     form.name = cell.to_owned();
-    [form.inputs, form.outputs, form.inouts] = ["", "", "p n"].map(str::to_owned);
+    form.ports = crate::workbench::app::veriloga_flow_tests::port_rows(["", "", "p n"]);
     user.settle();
     user.click("Create");
     let view = CellViewRef::new(&top.library, cell, "veriloga");

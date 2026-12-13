@@ -1,12 +1,14 @@
-//! What New Verilog-A device… refuses, and what it makes when it does not.
+//! What New Verilog-A device… refuses, what its port table does with what
+//! the reader types, and what Create makes.
 
 use crate::workbench::AppState;
 use crate::workbench::app::RSpiceApp;
+use crate::workbench::app::veriloga_flow_tests::new_project;
 use rspice_app_code::workbench::app::dialogs::library::new_veriloga_device::{
-    Draft, Line, cell_line, draft_in, open_new_veriloga_device_form_in, port_lines, status_in,
+    Draft, PortDraft, create_enabled_in, draft_in, open_new_veriloga_device_form_in, refusal_in,
 };
 use rspice_app_state::state::{
-    Cell, CellViewRef, Library, PortDirection, PortSpec, ProjectSourceBundle, ProjectSourceOwner,
+    Cell, CellViewRef, Library, PortDirection, ProjectSourceBundle, ProjectSourceOwner,
     SymbolDocument, View,
 };
 use rspice_design::library::metadata::decode_source_view_ports;
@@ -24,9 +26,8 @@ fn draft(state: &AppState) -> Draft {
 const LIBRARY: &str = "behavioral";
 
 /// An open project with a writable `behavioral` library holding `taken`, and
-/// the form open on it with `name` typed, and `ports` in Inputs, Outputs and
-/// Inouts.
-fn app_with_draft(name: &str, ports: [&str; 3]) -> RSpiceApp {
+/// the form open on it with `name` typed and a row for each of `ports`.
+fn app_with_draft(name: &str, ports: &[(&str, PortDirection)]) -> RSpiceApp {
     let mut app = RSpiceApp::test_instance();
     app.state.open_project_session();
     let mut library = Library::new(LIBRARY);
@@ -36,15 +37,25 @@ fn app_with_draft(name: &str, ports: [&str; 3]) -> RSpiceApp {
     let form = &mut app.state.code.new_veriloga_device;
     form.library = LIBRARY.to_owned();
     form.name = name.to_owned();
-    [form.inputs, form.outputs, form.inouts] = ports.map(str::to_owned);
+    form.ports = ports
+        .iter()
+        .map(|(name, direction)| PortDraft::new(name, *direction))
+        .collect();
     app
 }
 
-fn refusal(app: &RSpiceApp) -> String {
-    match draft(&app.state) {
-        Draft::Refused(message) => message,
-        other => panic!("the draft is not refused: {other:?}"),
-    }
+/// Whether Create is on.
+fn create_enabled(app: &RSpiceApp) -> bool {
+    create_enabled_in(&app.state.code.new_veriloga_device, &app.state.model)
+}
+
+/// What the footer says.
+fn refusal(app: &RSpiceApp) -> Option<String> {
+    refusal_in(
+        &app.state.code.new_veriloga_device,
+        &app.state.model,
+        &app.state.workbench.messages(),
+    )
 }
 
 fn view<'a>(app: &'a RSpiceApp, cell: &str, view: &str) -> Option<&'a View> {
@@ -69,146 +80,137 @@ fn root_source(app: &RSpiceApp, reference: &CellViewRef) -> String {
         .to_owned()
 }
 
-/// The lines under Cell name and under Inputs, Outputs and Inouts, as the
-/// form draws them.
-fn lines(app: &RSpiceApp) -> (Line, [Line; 3]) {
-    let messages = app.state.workbench.messages();
-    (
-        cell_line(
-            &app.state.code.new_veriloga_device,
-            &app.state.model,
-            &messages,
-        ),
-        port_lines(&app.state.code.new_veriloga_device, &messages),
-    )
-}
-
-/// The footer's status, as the form states it.
-fn status(app: &RSpiceApp) -> Result<Option<String>, String> {
-    status_in(
-        &app.state.code.new_veriloga_device,
-        &app.state.model,
-        &app.state.workbench.messages(),
-    )
-}
-
-const BLANK: [Line; 3] = [Line::Blank, Line::Blank, Line::Blank];
-
-/// A cell name the library already holds is refused under Cell name, where
-/// the module line stood; the port rows' lines stay blank, and the footer
-/// counts no ports for a cell that cannot be made.
+/// A cell name is refused as New cell refuses one: Create stays on for any
+/// name, and pressing it states the refusal in the footer, where it stays
+/// until the name is edited. Nothing is created.
 #[test]
-fn a_cell_name_the_library_already_holds_is_refused_under_its_field() {
-    let mut app = app_with_draft("taken", ["inp", "out", ""]);
-    let refused = "behavioral already has a cell named taken.";
-    assert_eq!(refusal(&app), refused);
-    assert_eq!(lines(&app), (Line::Error(refused.to_owned()), BLANK));
-    assert_eq!(status(&app), Ok(None));
-    // The same cell under another case is the same canonical identity.
-    app.state.code.new_veriloga_device.name = "TAKEN".to_owned();
-    assert_eq!(refusal(&app), "behavioral already has a cell named TAKEN.");
-    let revision = app.state.model.workspace.content.project.revision();
-
-    assert!(app.commit_new_veriloga_device().is_err());
-    assert_eq!(
-        app.state.model.workspace.content.project.revision(),
-        revision
-    );
-
-    // A cell name is letters, digits and underscores; one the module cannot
-    // carry as it is names a module made from it.
-    app.state.code.new_veriloga_device.name = "amp-v2".to_owned();
-    assert_eq!(
-        refusal(&app),
-        "A cell name can hold only letters, digits and underscores."
-    );
-    app.state.code.new_veriloga_device.name = "2stage".to_owned();
-    assert_eq!(lines(&app).0, Line::Derived("module _2stage".to_owned()));
-    assert_eq!(
-        status(&app),
-        Ok(Some("2 ports · symbol generated from them".to_owned())),
-        "a draft that is ready says in the footer what its symbol starts with"
-    );
-    // What Create waits for comes before what it would make.
-    app.state.code.new_veriloga_device.name = String::new();
-    assert_eq!(draft(&app.state), Draft::Empty);
-    assert_eq!(lines(&app).0, Line::Blank);
-    assert_eq!(
-        status(&app),
-        Ok(Some("Enter a name for the cell.".to_owned()))
-    );
-}
-
-/// A port entry that is refused is refused under its own row, naming the
-/// entry; the module line and the other rows' lines stay, and Create is off.
-#[test]
-fn a_port_entry_that_is_refused_is_refused_under_its_row() {
-    for (ports, row, expected) in [
+fn a_cell_name_that_cannot_be_taken_is_refused_in_the_footer_when_create_is_pressed() {
+    for (name, refused) in [
+        ("taken", "behavioral already has a cell named taken."),
+        // The same cell under another case is the same canonical identity.
+        ("TAKEN", "behavioral already has a cell named TAKEN."),
         (
-            ["inp", "out:sideways", ""],
-            1,
-            "out:sideways: the row already sets the direction.",
+            "amp-v2",
+            "A cell name can hold only letters, digits and underscores.",
         ),
-        (
-            ["inp:", "", ""],
-            0,
-            "inp:: the row already sets the direction.",
-        ),
-        (
-            ["", "", "vdd:supply"],
-            2,
-            "vdd:supply: the row already sets the direction.",
-        ),
-        (
-            ["9x", "", ""],
-            0,
-            "9x: not a port name or a bus like d[7:0].",
-        ),
-        (
-            ["", "a<3:0>", ""],
-            1,
-            "a<3:0>: not a port name or a bus like d[7:0].",
-        ),
-        (["", "out OUT", ""], 1, "OUT is already an output."),
-        (["out", "", "OUT"], 2, "OUT is already an input."),
     ] {
-        let app = app_with_draft("amp", ports);
-        assert_eq!(refusal(&app), expected, "{ports:?}");
-        let mut port_lines = BLANK;
-        port_lines[row] = Line::Error(expected.to_owned());
+        let mut app = app_with_draft(name, &[("inp", PortDirection::In)]);
+        assert!(create_enabled(&app), "{name}");
         assert_eq!(
-            lines(&app),
-            (Line::Derived("module amp".to_owned()), port_lines),
-            "{ports:?}"
+            refusal(&app),
+            None,
+            "{name}: the footer says nothing before Create"
         );
-        assert_eq!(status(&app), Ok(None), "{ports:?}");
-    }
+        let revision = app.state.model.workspace.content.project.revision();
 
-    let app = app_with_draft("dac", ["d[7:0], clk", "out", "vdd"]);
+        let error = app
+            .commit_new_veriloga_device()
+            .expect_err("the cell cannot be made");
+
+        assert_eq!(error, refused);
+        assert_eq!(
+            app.state.model.workspace.content.project.revision(),
+            revision
+        );
+        app.state.code.new_veriloga_device.error = Some(error);
+        assert_eq!(refusal(&app).as_deref(), Some(refused));
+    }
+    // Create waits for a name, saying nothing.
+    let app = app_with_draft(" ", &[]);
+    assert!(!create_enabled(&app));
+    assert_eq!(draft(&app.state), Draft::Empty);
+    assert_eq!(refusal(&app), None);
+}
+
+/// A refused port name keeps Create off and says nothing in the footer: its
+/// reason stands on its row. A bus is a name.
+#[test]
+fn a_refused_port_name_keeps_create_off() {
+    let mut app = app_with_draft(
+        "amp",
+        &[("inp", PortDirection::In), ("2x", PortDirection::In)],
+    );
+    assert!(!create_enabled(&app));
+    assert_eq!(refusal(&app), None);
     assert_eq!(
         draft(&app.state),
-        Draft::Ready {
-            cell: "dac".to_owned(),
-            ports: vec![
-                PortSpec {
-                    name: "d[7:0]".to_owned(),
-                    direction: PortDirection::In,
-                },
-                PortSpec {
-                    name: "clk".to_owned(),
-                    direction: PortDirection::In,
-                },
-                PortSpec {
-                    name: "out".to_owned(),
-                    direction: PortDirection::Out,
-                },
-                PortSpec {
-                    name: "vdd".to_owned(),
-                    direction: PortDirection::InOut,
-                },
-            ],
-        }
+        Draft::Refused("2x starts with a digit.".to_owned())
     );
+    app.state.code.new_veriloga_device.ports[1].name = "d[7:0]".to_owned();
+    assert!(create_enabled(&app));
+    assert!(matches!(draft(&app.state), Draft::Ready { .. }));
+}
+
+/// The table as someone at the application uses it: Add port makes a row
+/// with the keyboard in its name, pointing as the row before it; a list
+/// pasted into a name makes a row each; Alt+Up moves the row the keyboard
+/// is in; and the cross takes a row away.
+#[test]
+fn the_port_table_grows_moves_and_loses_rows_from_the_mouse_and_the_keyboard() {
+    let (mut user, _) = new_project();
+    let canvas = user.expect("Schematic canvas");
+    user.press(canvas.center(), egui::PointerButton::Secondary);
+    user.settle();
+    user.click("New Verilog-A device…");
+    let names = |user: &crate::workbench::app::veriloga_flow_tests::User| {
+        user.app
+            .state
+            .code
+            .new_veriloga_device
+            .ports
+            .iter()
+            .map(|port| (port.name.clone(), port.direction))
+            .collect::<Vec<_>>()
+    };
+    let owned = |rows: &[(&str, PortDirection)]| {
+        rows.iter()
+            .map(|(name, direction)| ((*name).to_owned(), *direction))
+            .collect::<Vec<_>>()
+    };
+    use PortDirection::{In, Out};
+
+    // The first row is an input, with the keyboard in its name.
+    user.click("Add port");
+    user.settle();
+    user.frame(vec![egui::Event::Text("inp".to_owned())]);
+    user.settle();
+    assert_eq!(names(&user), owned(&[("inp", In)]));
+
+    // A row after an output is an output.
+    user.app.state.code.new_veriloga_device.ports[0].direction = Out;
+    user.click("Add port");
+    user.settle();
+    user.frame(vec![egui::Event::Paste("a b, c".to_owned())]);
+    user.settle();
+    assert_eq!(
+        names(&user),
+        owned(&[("inp", Out), ("a", Out), ("b", Out), ("c", Out)]),
+        "the paste fills the empty row and a row after it for each further name"
+    );
+
+    // Alt+Up moves the row the keyboard is in, and the keyboard with it.
+    user.focus_on("Port 4");
+    user.settle();
+    let alt_up = |pressed| egui::Event::Key {
+        key: egui::Key::ArrowUp,
+        physical_key: None,
+        pressed,
+        repeat: false,
+        modifiers: egui::Modifiers::ALT,
+    };
+    user.frame(vec![alt_up(true), alt_up(false)]);
+    user.settle();
+    assert_eq!(
+        names(&user),
+        owned(&[("inp", Out), ("a", Out), ("c", Out), ("b", Out)])
+    );
+    assert_eq!(user.focused.as_deref(), Some("Port 3"));
+
+    // The cross shows on the row the keyboard is in, and takes it away.
+    user.focus_on("Port 2");
+    user.click("Remove a");
+    user.settle();
+    assert_eq!(names(&user), owned(&[("inp", Out), ("c", Out), ("b", Out)]));
 }
 
 /// The cell, its module, the module's compiled interface and the symbol it
@@ -216,7 +218,17 @@ fn a_port_entry_that_is_refused_is_refused_under_its_row() {
 /// Design.
 #[test]
 fn creating_a_device_makes_the_cell_its_module_and_its_generated_symbol_at_once() {
-    let mut app = app_with_draft("opamp", ["inp inn", "out", "vdd vss"]);
+    use PortDirection::{In, InOut, Out};
+    let mut app = app_with_draft(
+        "opamp",
+        &[
+            ("inp", In),
+            ("inn", In),
+            ("out", Out),
+            ("vdd", InOut),
+            ("vss", InOut),
+        ],
+    );
     let revision = app.state.model.workspace.content.project.revision().get();
 
     let reference = app
@@ -305,7 +317,10 @@ fn creating_a_device_makes_the_cell_its_module_and_its_generated_symbol_at_once(
 /// the first step and the interface the third would write go with it.
 #[test]
 fn a_failure_after_the_cell_is_made_creates_nothing() {
-    let mut app = app_with_draft("opamp", ["inp", "out", ""]);
+    let mut app = app_with_draft(
+        "opamp",
+        &[("inp", PortDirection::In), ("out", PortDirection::Out)],
+    );
     let reference = CellViewRef::new(LIBRARY, "opamp", "veriloga");
     app.state
         .model
@@ -368,16 +383,17 @@ fn a_failure_after_the_cell_is_made_creates_nothing() {
     assert_eq!(app.state.model.library_manager.revision(), catalog);
 }
 
-/// Ports are a starting point: with none typed, the module declares none and
-/// the symbol has no pins until a compile gives it some.
+/// Ports are a starting point: with no row, or only rows left without a
+/// name, the module declares none and the symbol has no pins until a compile
+/// gives it some.
 #[test]
-fn a_device_typed_without_ports_starts_a_module_that_declares_none() {
-    let mut app = app_with_draft("blank", ["  ", "", " "]);
-    assert_eq!(lines(&app).1, BLANK);
-    assert_eq!(
-        status(&app),
-        Ok(Some("The module starts with no ports.".to_owned()))
+fn a_device_made_without_ports_starts_a_module_that_declares_none() {
+    let mut app = app_with_draft(
+        "blank",
+        &[("", PortDirection::In), ("  ", PortDirection::Out)],
     );
+    assert!(create_enabled(&app));
+    assert_eq!(refusal(&app), None);
 
     let reference = app
         .commit_new_veriloga_device()
@@ -402,133 +418,11 @@ fn a_device_typed_without_ports_starts_a_module_that_declares_none() {
     );
 }
 
-/// Each field's refusal takes the place of its line, so the form is one size
-/// and its footer in one place whether the draft is empty, valid or refused.
-/// It reserves no status band: the footer states what Create waits for, what
-/// it will make, or a failure of the create itself, which belongs to no
-/// field, in one place. Every row, Library's too, stands on one pitch.
-#[cfg(not(target_arch = "wasm32"))]
-#[test]
-fn nothing_moves_while_the_draft_is_typed() {
-    use rspice_app_workbench::ui::tokens::Mode;
-    use rspice_app_workbench::ui::widgets::painted_runs::{PaintedRuns, painted_runs};
-
-    const ROWS: [&str; 5] = ["Library", "Cell name", "Inputs", "Outputs", "Inouts"];
-    let screen = egui::vec2(1024.0, 640.0);
-    let paint = |name: &str, ports: [&str; 3], error: Option<&str>| {
-        let mut app = app_with_draft(name, ports);
-        app.state.code.new_veriloga_device.error = error.map(str::to_owned);
-        painted_runs(screen, Mode::Dark, 3, |ctx| {
-            let messages = app.state.workbench.messages();
-            super::render_new_veriloga_device_form(
-                &mut app.state.code.new_veriloga_device,
-                &app.state.model,
-                &messages,
-                ctx,
-            );
-        })
-    };
-    let primary = |painted: &PaintedRuns| painted.rect_of("Create").expect("the primary");
-    let label = |painted: &PaintedRuns, label: &str| painted.rect_of(label).expect(label);
-    let empty = paint("", ["", "", ""], None);
-    let filled = paint("opamp", ["inp inn", "out", "vdd vss"], None);
-    let duplicate = paint("taken", ["inp inn", "out", "vdd vss"], None);
-    let bad_port = paint("opamp", ["inp inn", "out:out", "vdd vss"], None);
-    for (draft, painted) in [
-        ("empty", &empty),
-        ("filled", &filled),
-        ("duplicate", &duplicate),
-        ("bad port", &bad_port),
-    ] {
-        assert_eq!(painted.surface, empty.surface, "{draft}");
-        assert_eq!(primary(painted), primary(&empty), "{draft}");
-        // One pitch from Library to Inouts: a row with nothing to say under
-        // it keeps the slot a row with something does.
-        let tops = ROWS.map(|row| label(painted, row).top());
-        let pitch = tops[1] - tops[0];
-        for (pair, rows) in tops.windows(2).zip(ROWS.windows(2)) {
-            assert!(
-                (pair[1] - pair[0] - pitch).abs() < 0.5,
-                "{draft}: {rows:?} stand {} apart, not {pitch}: {tops:?}",
-                pair[1] - pair[0]
-            );
-        }
-        // Every label starts at one x.
-        for row in ROWS {
-            assert_eq!(
-                label(painted, row).left(),
-                label(painted, ROWS[0]).left(),
-                "{draft}: {row}"
-            );
-        }
-    }
-
-    // An empty name says what Create waits for where New cell says it, in
-    // the footer's status left of the actions and in the same words; the
-    // slot under Cell name keeps its height, blank. A draft that is ready
-    // says there what it makes instead.
-    let create = primary(&empty);
-    for (painted, status) in [
-        (&empty, "Enter a name for the cell."),
-        (&filled, "5 ports · symbol generated from them"),
-    ] {
-        let status = painted.rect_of(status).expect(status);
-        assert!(
-            status.right() < create.left() && (status.center().y - create.center().y).abs() < 2.0,
-            "{status:?} {create:?}"
-        );
-    }
-    assert!(filled.rect_of("Enter a name for the cell.").is_none());
-    assert!(
-        bad_port
-            .rect_of("4 ports · symbol generated from them")
-            .is_none()
-    );
-
-    // A refusal stands where its field's line stands: under its own field as
-    // far as Cell name's line stands under Cell name, at the control column,
-    // not in the label column.
-    let module = filled.rect_of("module opamp").expect("the module line");
-    let below = module.center().y - label(&filled, "Cell name").center().y;
-    for (field, refusal, refused) in [
-        (
-            "Cell name",
-            "behavioral already has a cell named taken.",
-            &duplicate,
-        ),
-        (
-            "Outputs",
-            "out:out: the row already sets the direction.",
-            &bad_port,
-        ),
-    ] {
-        let refusal = refused.rect_of(refusal).expect("the refusal");
-        assert!(
-            (refusal.left() - module.left()).abs() < 0.5,
-            "{refusal:?} {module:?}"
-        );
-        assert!(
-            (refusal.center().y - label(refused, field).center().y - below).abs() < 0.5,
-            "{field}: {refusal:?}"
-        );
-    }
-
-    // A failed create is stated in the footer, so it moves nothing either.
-    let failed = paint(
-        "opamp",
-        ["inp inn", "out", "vdd vss"],
-        Some("The project is open read-only."),
-    );
-    assert_eq!(failed.surface, filled.surface);
-    assert_eq!(primary(&failed), primary(&filled));
-    assert!(failed.rect_of("The project is open read-only.").is_some());
-}
-
 /// The form opens on the library holding the active design when it can be
 /// written, and on the first writable one when it cannot.
 #[test]
 fn the_form_opens_on_the_active_designs_library() {
-    let mut app = app_with_draft("", ["", "", ""]);
+    let mut app = app_with_draft("", &[]);
     let active = app
         .state
         .model

@@ -190,6 +190,36 @@ pub fn compact_select_with_response(
     .0
 }
 
+/// [`compact_select_with_response`] with no well: its value and chevron
+/// alone, on a hover fill while the pointer is on it. For a choice in a row
+/// of plain text that shows as a select only while its row is in use, where
+/// a well would box the row's one control apart from the words around it.
+pub fn flat_select_with_response(
+    ui: &mut Ui,
+    id_salt: &str,
+    accessible_label: &str,
+    selected: &str,
+    options: &[String],
+    width: f32,
+) -> SelectOutput {
+    select_with_look(
+        ui,
+        id_salt,
+        accessible_label,
+        selected,
+        options,
+        width,
+        theme::field_sans(),
+        true,
+        &[],
+        &[],
+        None,
+        false,
+        true,
+    )
+    .0
+}
+
 /// [`compact_select_with_response`] printing its choices in the chips' mono
 /// face: the select for a line of chips and compact controls, where every
 /// control is one height and prints in one size of type.
@@ -873,6 +903,40 @@ fn select_with_font(
     switch: Option<SelectSwitch<'_>>,
     muted: bool,
 ) -> (SelectOutput, bool) {
+    select_with_look(
+        ui,
+        id_salt,
+        accessible_label,
+        selected,
+        options,
+        width,
+        value_font,
+        compact,
+        disabled,
+        details,
+        switch,
+        muted,
+        false,
+    )
+}
+
+/// [`select_with_font`], drawn `flat` with no well where it asks for one.
+#[expect(clippy::too_many_arguments)]
+fn select_with_look(
+    ui: &mut Ui,
+    id_salt: &str,
+    accessible_label: &str,
+    selected: &str,
+    options: &[String],
+    width: f32,
+    value_font: egui::FontId,
+    compact: bool,
+    disabled: &[(usize, &'static str)],
+    details: &[String],
+    switch: Option<SelectSwitch<'_>>,
+    muted: bool,
+    flat: bool,
+) -> (SelectOutput, bool) {
     let t = Tokens::get(ui.ctx());
     let c = t.color;
     let ink = if muted { c.text_faint } else { c.text };
@@ -915,7 +979,13 @@ fn select_with_font(
         response.on_hover_text(selected)
     };
     let painter = ui.painter();
-    paint_well(painter, &t, rect, hover);
+    if flat {
+        if hover > 0.0 {
+            painter.rect_filled(rect, t.radius, c.bg_hover.gamma_multiply(hover));
+        }
+    } else {
+        paint_well(painter, &t, rect, hover);
+    }
     if let Some((detail, _)) = selected_detail {
         painter.text(
             egui::pos2(rect.right() - CHEVRON_ROOM, rect.center().y),

@@ -7,9 +7,12 @@
 use std::time::{Duration, Instant};
 
 use super::*;
+use rspice_app_code::workbench::app::dialogs::library::new_veriloga_device::PortDraft;
 use rspice_app_code::workbench::code::commands::SourceCommand;
 use rspice_app_simulate::workbench::simulate::commands::SimulateCommand;
-use rspice_app_state::state::{CellViewRef, Component, ComponentType, Point, SymbolDocument, Tool};
+use rspice_app_state::state::{
+    CellViewRef, Component, ComponentType, Point, PortDirection, SymbolDocument, Tool,
+};
 use rspice_app_state::workbench::workspace::Workspace;
 use rspice_app_workbench::workbench::framework::command_registry::ids;
 use rspice_design::library::metadata::{cell_parameter_contract, decode_source_view_ports};
@@ -17,7 +20,7 @@ use rspice_design::symbol::generated::GENERATED_SYMBOL_VIEW;
 
 const SIZE: egui::Vec2 = egui::vec2(1440.0, 900.0);
 pub(crate) const CELL: &str = "vcvs_gain";
-/// The device's ports as typed in Inputs, Outputs and Inouts.
+/// The device's ports: the inputs, the outputs and the inouts.
 pub(crate) const PORTS: [&str; 3] = ["inp inn", "out", "gnd"];
 /// The module the user writes: `out` driven `gain` times the input
 /// difference above `gnd`.
@@ -364,7 +367,7 @@ pub(crate) struct Device {
 }
 
 /// Steps 1 and 2: a new project, and the device `cell` with `ports` typed in
-/// Inputs, Outputs and Inouts, created from its canvas. Returns the top
+/// its port table, created from its canvas. Returns the top
 /// schematic and the device's view, which the Design workspace shows.
 pub(crate) fn new_device(cell: &str, ports: [&str; 3]) -> (User, CellViewRef, CellViewRef) {
     let (mut user, top) = new_project();
@@ -382,7 +385,7 @@ pub(crate) fn new_device(cell: &str, ports: [&str; 3]) -> (User, CellViewRef, Ce
         "the form offers the project's design library"
     );
     form.name = cell.to_owned();
-    [form.inputs, form.outputs, form.inouts] = ports.map(str::to_owned);
+    form.ports = port_rows(ports);
     user.settle();
     user.click("Create");
     let view = CellViewRef::new(&library, cell, "veriloga");
@@ -390,6 +393,20 @@ pub(crate) fn new_device(cell: &str, ports: [&str; 3]) -> (User, CellViewRef, Ce
     assert_eq!(user.app.state.model.workspace.content.active_view, view);
     assert_eq!(user.app.state.workbench.workspace, Workspace::Design);
     (user, top, view)
+}
+
+/// The table's rows for `ports`, the names of the inputs, the outputs and
+/// the inouts, each list in the order typed.
+pub(crate) fn port_rows(ports: [&str; 3]) -> Vec<PortDraft> {
+    [PortDirection::In, PortDirection::Out, PortDirection::InOut]
+        .into_iter()
+        .zip(ports)
+        .flat_map(|(direction, names)| {
+            names
+                .split_whitespace()
+                .map(move |name| PortDraft::new(name, direction))
+        })
+        .collect()
 }
 
 /// Step 1: File → New project. Returns the project's top schematic, which

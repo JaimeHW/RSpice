@@ -62,6 +62,11 @@ pub enum DialogSize {
     /// side in columns shared from row to row: 520 pt wide, which holds three
     /// two-word options a row beside the label column.
     CommandFormColumns,
+    /// [`Self::CommandFormColumns`]'s 520 pt card over a list the reader
+    /// grows a row at a time: as tall as its content, up to the window's own
+    /// height less its margins, where the body scrolls. A fixed ceiling would
+    /// scroll the list while the window still had room for it.
+    CommandFormList,
     /// Transactional edits and confirmations: 760 pt wide, content-height,
     /// capped at 760 pt, and a content-height card with the same 12 pt gutter
     /// as [`Self::Confirmation`] at 560 pt and below.
@@ -206,6 +211,10 @@ impl DialogSize {
             Self::CommandFormColumns => DialogSurfaceSpec {
                 width: 520.0,
                 ..Self::CommandForm.spec()
+            },
+            Self::CommandFormList => DialogSurfaceSpec {
+                max_height: f32::INFINITY,
+                ..Self::CommandFormColumns.spec()
             },
             Self::Transaction => DialogSurfaceSpec {
                 width: 760.0,

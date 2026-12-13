@@ -1,26 +1,19 @@
 //! New Verilog-A device…: a cell whose module the reader writes next.
 //!
 //! The form asks which library, what the cell is called, and which ports the
-//! module starts with, and states what the answers make: the module's name,
-//! which is the cell's own wherever a module can carry it, and how many ports
-//! its generated symbol starts with.
+//! module starts with: a table of a row each, a name and a direction. A bus
+//! is a name too, `d[7:0]`. Every port is electrical. The module declares
+//! them in the table's order, and the generated symbol's pins follow. They
+//! are a starting point only: once the module compiles, it defines them, so
+//! the table may be left empty, and a row left without a name declares
+//! nothing; nothing is invented in its place.
 //!
-//! The ports are a pin list, as a schematic tool takes one: a row of names
-//! for each direction, Inputs, Outputs and Inouts, so a name is all anyone
-//! types and the row says which way it points. A bus is a name too,
-//! `d[7:0]`. The module declares them in row order, inputs first, each row
-//! in the order typed, and the generated symbol's pins follow. Every port is
-//! electrical. They are a starting point only: once the module compiles, it
-//! defines them, so every row is optional, and a module typed with none
-//! declares none; nothing is invented in its place.
-//!
-//! Each field states what it declares, or why it is refused, in the one line
-//! under it, which is always there, Library's too; so every row stands on one
-//! pitch and nothing moves while the reader types. The footer's status says
-//! what Create waits for while there is no name, as New cell's does in the
-//! same words, then how many ports the symbol starts with, and why Create is
-//! refused for a failure that belongs to no field: a library that cannot be
-//! written, or a create that the project refused.
+//! A port name the module could not declare is refused on its own row, and
+//! Create is off while any row is. The cell name is refused as New cell
+//! refuses one: when Create is pressed, in the footer, with the field marked
+//! invalid, until the name is edited. The footer says nothing else but a
+//! failure that belongs to no field: a library that cannot be written, or a
+//! create that the project refused.
 //!
 //! Nothing is created unless all of it is. The cell, its `veriloga` view, the
 //! view's source bundle and the generated `symbol` view are made on copies of
@@ -33,17 +26,16 @@
 //! own compile gives the module a port, the compile result offers to place
 //! the device there.
 
-use std::collections::HashMap;
+mod port_table;
+
+use std::collections::HashSet;
 
 use egui::Context;
-use rspice_design::symbol::generated::parse_port_entry;
 
-use crate::state::workspace::{
-    VERILOGA_LIBRARY_NAME, VERILOGA_VIEW, verilog_module_name, verilog_port_declaration,
-};
+use crate::state::workspace::{VERILOGA_LIBRARY_NAME, VERILOGA_VIEW, verilog_port_declaration};
 use crate::state::{Cell, CellViewRef, PortDirection, PortSpec, ViewType};
 use crate::state::{VerilogACompileReceipt, VerilogAPlacementHandoff};
-use crate::ui::widgets::{CommandForm, DialogChoice, FieldLine};
+use crate::ui::widgets::{CommandForm, DialogChoice};
 use crate::workbench::app_state::Model;
 use crate::workbench::app_state::model::seed_veriloga_view;
 use crate::workbench::documents::source_editing::persist_global_veriloga_library;
@@ -56,86 +48,119 @@ pub struct NewVerilogADeviceFormState {
     pub open: bool,
     pub library: String,
     pub name: String,
-    /// The input ports' names, as typed: `inp inn` or `d[7:0], clk`.
-    pub inputs: String,
-    /// The output ports' names, as typed.
-    pub outputs: String,
-    /// The inout ports' names, as typed.
-    pub inouts: String,
-    /// Why the last commit was refused. Any edit clears it.
+    /// The ports, a row each, in the module's port order.
+    pub ports: Vec<PortDraft>,
+    /// Why the last create was refused. Any edit clears it.
     pub error: Option<String>,
     /// The schematic the form was opened from: where the device is offered
     /// for placement once its module compiles with a port.
     pub(crate) origin: Option<crate::state::CellViewRef>,
+    /// The row whose name takes the keyboard on the next frame.
+    pub(crate) caret: Option<usize>,
 }
 
-impl NewVerilogADeviceFormState {
-    /// The names typed in `row`.
-    pub fn row(&self, row: PortRow) -> &str {
-        match row {
-            PortRow::Inputs => &self.inputs,
-            PortRow::Outputs => &self.outputs,
-            PortRow::Inouts => &self.inouts,
-        }
-    }
+/// One port of the starter module, as its row holds it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PortDraft {
+    /// The name as typed: `inp`, or a bus `d[7:0]`.
+    pub name: String,
+    pub direction: PortDirection,
+}
 
-    fn row_mut(&mut self, row: PortRow) -> &mut String {
-        match row {
-            PortRow::Inputs => &mut self.inputs,
-            PortRow::Outputs => &mut self.outputs,
-            PortRow::Inouts => &mut self.inouts,
+impl PortDraft {
+    pub fn new(name: &str, direction: PortDirection) -> Self {
+        Self {
+            name: name.to_owned(),
+            direction,
         }
     }
 }
 
-/// One of the form's port rows: the direction every name in it has.
+/// Why a row's name is refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PortRow {
-    Inputs,
-    Outputs,
-    Inouts,
+pub enum PortProblem {
+    StartsWithDigit,
+    /// A character no Verilog-A name holds.
+    Characters,
+    /// A name with a square range that is no bus a module declares.
+    NotBus,
+    Keyword,
+    /// A name an earlier row already declares, in any case.
+    Taken,
 }
 
-impl PortRow {
-    /// The rows in module order, which is the order the form shows them.
-    pub const ALL: [Self; 3] = [Self::Inputs, Self::Outputs, Self::Inouts];
-
-    pub fn direction(self) -> PortDirection {
+impl PortProblem {
+    fn message(self) -> MessageId {
         match self {
-            Self::Inputs => PortDirection::In,
-            Self::Outputs => PortDirection::Out,
-            Self::Inouts => PortDirection::InOut,
+            Self::StartsWithDigit => MessageId::VerilogADevicePortStartsWithDigit,
+            Self::Characters => MessageId::VerilogADevicePortCharacters,
+            Self::NotBus => MessageId::VerilogADevicePortNotBus,
+            Self::Keyword => MessageId::VerilogADevicePortKeyword,
+            Self::Taken => MessageId::VerilogADevicePortTaken,
         }
     }
+}
 
-    fn label(self) -> MessageId {
-        match self {
-            Self::Inputs => MessageId::VerilogADeviceInputs,
-            Self::Outputs => MessageId::VerilogADeviceOutputs,
-            Self::Inouts => MessageId::VerilogADeviceInouts,
-        }
-    }
+/// What is wrong with each row's name, by row. A name is one a Verilog-A
+/// module can declare, a scalar or a bus like `d[7:0]`, that is no keyword,
+/// and is declared once: typed again, in any case, the later row is refused
+/// and the first stands. A bus is declared by its base name. A row with no
+/// name declares nothing and is not refused.
+pub fn port_problems(ports: &[PortDraft]) -> Vec<Option<PortProblem>> {
+    let mut declared = HashSet::new();
+    ports
+        .iter()
+        .map(|port| {
+            let name = port.name.trim();
+            if name.is_empty() {
+                return None;
+            }
+            let Some((base, _)) = verilog_port_declaration(name) else {
+                return Some(undeclarable(name));
+            };
+            if rspice_veriloga::TokenKind::keyword(base).is_some() {
+                return Some(PortProblem::Keyword);
+            }
+            (!declared.insert(base.to_ascii_lowercase())).then_some(PortProblem::Taken)
+        })
+        .collect()
+}
 
-    fn hint(self) -> MessageId {
-        match self {
-            Self::Inputs => MessageId::VerilogADeviceInputsHint,
-            Self::Outputs => MessageId::VerilogADeviceOutputsHint,
-            Self::Inouts => MessageId::VerilogADeviceInoutsHint,
-        }
+/// Why a module cannot declare `name`.
+fn undeclarable(name: &str) -> PortProblem {
+    if name.starts_with(|character: char| character.is_ascii_digit()) {
+        return PortProblem::StartsWithDigit;
     }
+    let base = name.split_once('[').map_or(name, |(base, _)| base);
+    let named = verilog_port_declaration(base).is_some_and(|(_, range)| range.is_none());
+    if named && name.contains(['[', ']']) {
+        PortProblem::NotBus
+    } else {
+        PortProblem::Characters
+    }
+}
 
-    /// What a name typed again elsewhere is told about its first place.
-    fn already(self) -> MessageId {
-        match self {
-            Self::Inputs => MessageId::VerilogADevicePortIsInput,
-            Self::Outputs => MessageId::VerilogADevicePortIsOutput,
-            Self::Inouts => MessageId::VerilogADevicePortIsInout,
-        }
+/// The ports the starter module declares: every named row, in the table's
+/// order, while no row is refused.
+fn ready_ports(form: &NewVerilogADeviceFormState) -> Result<Vec<PortSpec>, (String, PortProblem)> {
+    let problems = port_problems(&form.ports);
+    if let Some((port, problem)) = form
+        .ports
+        .iter()
+        .zip(&problems)
+        .find_map(|(port, problem)| problem.map(|problem| (port, problem)))
+    {
+        return Err((port.name.trim().to_owned(), problem));
     }
-
-    fn id(self) -> egui::Id {
-        egui::Id::new(("workbench.new-veriloga-device.ports", self as u8))
-    }
+    Ok(form
+        .ports
+        .iter()
+        .filter(|port| !port.name.trim().is_empty())
+        .map(|port| PortSpec {
+            name: port.name.trim().to_owned(),
+            direction: port.direction,
+        })
+        .collect())
 }
 
 /// The shell's `open_new_veriloga_device_form`, over the model and the form alone.
@@ -170,7 +195,7 @@ pub fn new_veriloga_device_available_in(model: &Model) -> bool {
 /// What the typed draft is, measured against the live catalog.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Draft {
-    /// No cell name yet. The primary is off and the form says nothing.
+    /// No cell name yet. Create is off.
     Empty,
     /// A refusal the reader has to fix.
     Refused(String),
@@ -191,23 +216,19 @@ pub fn draft_in(
     match typed_cell(form, model, messages) {
         None => Draft::Empty,
         Some(Err(refusal)) => Draft::Refused(refusal),
-        Some(Ok(cell)) => {
-            let typed = typed_ports(form, messages);
-            match typed.refusals.into_iter().flatten().next() {
-                Some(refusal) => Draft::Refused(refusal),
-                None => Draft::Ready {
-                    cell,
-                    ports: typed.ports,
-                },
+        Some(Ok(cell)) => match ready_ports(form) {
+            Ok(ports) => Draft::Ready { cell, ports },
+            Err((name, problem)) => {
+                Draft::Refused(format!("{name} {}.", messages.text(problem.message())))
             }
-        }
+        },
     }
 }
 
 /// The cell the Cell name field names: none yet, one the library can take,
 /// or why it cannot. A cell name is letters, digits and underscores, as New
 /// Cell's is; the module it is named after is made from it by
-/// [`verilog_module_name`].
+/// [`crate::state::workspace::verilog_module_name`].
 fn typed_cell(
     form: &NewVerilogADeviceFormState,
     model: &Model,
@@ -242,156 +263,33 @@ fn typed_cell(
     Some(Ok(cell.to_owned()))
 }
 
-/// What the three port rows declare together.
-struct TypedPorts {
-    /// Every port accepted: the inputs, then the outputs, then the inouts,
-    /// each row's in the order typed. This is the module's port order.
-    ports: Vec<PortSpec>,
-    /// Each row's first refused entry, by [`PortRow::ALL`].
-    refusals: [Option<String>; 3],
+/// Whether Create is on, as New cell's is: a library to write, a cell name,
+/// and no row refused. A cell name that cannot be taken is said when Create
+/// is pressed.
+pub fn create_enabled_in(form: &NewVerilogADeviceFormState, model: &Model) -> bool {
+    writable_libraries(&model.library_manager).contains(&form.library)
+        && !form.name.trim().is_empty()
+        && port_problems(&form.ports).iter().all(Option::is_none)
 }
 
-/// The ports the rows declare. A row is names separated by spaces or
-/// commas, each a name or a bus like `d[7:0]` that a Verilog-A module can
-/// declare, with the row's direction. An entry that states a direction of
-/// its own, `inp:in`, is refused rather than read: the row already says it.
-/// A name is declared once; typed again, in any row, the later one is
-/// refused, saying where it already is.
-fn typed_ports(form: &NewVerilogADeviceFormState, messages: &MessageCatalog) -> TypedPorts {
-    let mut typed = TypedPorts {
-        ports: Vec::new(),
-        refusals: [None, None, None],
-    };
-    let mut declared: HashMap<String, PortRow> = HashMap::new();
-    for (index, row) in PortRow::ALL.into_iter().enumerate() {
-        let entries = form
-            .row(row)
-            .split(|character: char| character.is_whitespace() || character == ',')
-            .filter(|entry| !entry.is_empty());
-        for entry in entries {
-            match typed_port(entry, row, &declared, messages) {
-                Ok((base, port)) => {
-                    declared.insert(base, row);
-                    typed.ports.push(port);
-                }
-                Err(refusal) => {
-                    typed.refusals[index].get_or_insert(refusal);
-                }
-            }
-        }
-    }
-    typed
-}
-
-/// One entry of `row`, with the lower-case name it declares, or why it is
-/// refused. `declared` holds the names the entries before it declared.
-fn typed_port(
-    entry: &str,
-    row: PortRow,
-    declared: &HashMap<String, PortRow>,
-    messages: &MessageCatalog,
-) -> Result<(String, PortSpec), String> {
-    // The ports codec reads a direction after an entry's last colon outside
-    // a bus range. Whatever it reads one from, or fails to, carried one.
-    let name = match parse_port_entry(entry) {
-        Ok(port) if port.name == entry => port.name,
-        _ => {
-            return Err(messages.format(MessageId::VerilogADevicePortDirected, &[("entry", entry)]));
-        }
-    };
-    let Some((base, _)) = verilog_port_declaration(&name) else {
-        return Err(messages.format(MessageId::VerilogADevicePortName, &[("entry", entry)]));
-    };
-    let key = base.to_ascii_lowercase();
-    if let Some(first) = declared.get(&key) {
-        return Err(messages.format(first.already(), &[("port", base)]));
-    }
-    let port = PortSpec {
-        direction: row.direction(),
-        name,
-    };
-    Ok((key, port))
-}
-
-/// What one field's line says, owned for the frame it is drawn in.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Line {
-    /// Nothing declared yet: the slot keeps its height and stays blank.
-    Blank,
-    Derived(String),
-    Error(String),
-}
-
-impl Line {
-    fn field_line(&self) -> FieldLine<'_> {
-        match self {
-            Self::Blank => FieldLine::Blank,
-            Self::Derived(text) => FieldLine::Derived(text),
-            Self::Error(text) => FieldLine::Error(text),
-        }
-    }
-}
-
-/// The line under Cell name: blank while there is none (the footer says
-/// what Create waits for), the module the cell's view will declare, or why
-/// the name is refused.
-pub fn cell_line(
+/// What the footer says, which is only ever why Create was refused: the
+/// create the project or the cell name refused, or a library that cannot
+/// be written.
+pub fn refusal_in(
     form: &NewVerilogADeviceFormState,
     model: &Model,
     messages: &MessageCatalog,
-) -> Line {
-    match typed_cell(form, model, messages) {
-        None => Line::Blank,
-        Some(Err(refusal)) => Line::Error(refusal),
-        Some(Ok(cell)) => Line::Derived(messages.format(
-            MessageId::VerilogADeviceModule,
-            &[("module", &verilog_module_name(&cell))],
-        )),
-    }
-}
-
-/// The lines under the port rows, by [`PortRow::ALL`]: each blank, or why
-/// its row's first refused entry is refused.
-pub fn port_lines(form: &NewVerilogADeviceFormState, messages: &MessageCatalog) -> [Line; 3] {
-    typed_ports(form, messages)
-        .refusals
-        .map(|refusal| refusal.map_or(Line::Blank, Line::Error))
-}
-
-/// The footer's status: why Create is refused for a failure that belongs to
-/// no field, else what it waits for while there is no name, else, for a
-/// draft that is ready, how many ports the generated symbol starts with.
-pub fn status_in(
-    form: &NewVerilogADeviceFormState,
-    model: &Model,
-    messages: &MessageCatalog,
-) -> Result<Option<String>, String> {
+) -> Option<String> {
     if let Some(error) = &form.error {
-        return Err(error.clone());
+        return Some(error.clone());
     }
-    match draft_in(form, model, messages) {
-        // The one refusal that stands under no field.
-        Draft::Refused(_)
-            if !writable_libraries(&model.library_manager).contains(&form.library) =>
-        {
-            Err(messages.text(MessageId::VerilogADeviceNoLibrary))
-        }
-        Draft::Refused(_) => Ok(None),
-        Draft::Empty => Ok(Some(messages.text(MessageId::VerilogADeviceCellMissing))),
-        Draft::Ready { ports, .. } => Ok(Some(match ports.len() {
-            0 => messages.text(MessageId::VerilogADeviceNoPorts),
-            1 => messages.text(MessageId::VerilogADeviceOnePort),
-            count => messages.format(
-                MessageId::VerilogADevicePortCount,
-                &[("count", &count.to_string())],
-            ),
-        })),
-    }
+    (!writable_libraries(&model.library_manager).contains(&form.library))
+        .then(|| messages.text(MessageId::VerilogADeviceNoLibrary))
 }
 
 /// Draw New Verilog-A device… while it is open, over the form, the model and
 /// the reader's messages. Returns whether the reader asked to create a draft
-/// that is ready on this frame's edits.
+/// on this frame's edits.
 pub fn render_new_veriloga_device_form(
     form: &mut NewVerilogADeviceFormState,
     model: &Model,
@@ -402,74 +300,60 @@ pub fn render_new_veriloga_device_form(
         return false;
     }
     let libraries = writable_libraries(&model.library_manager);
-    let current = draft_in(form, model, messages);
-    // A refusal about a field stands under that field. The status line
-    // holds what belongs to none: no library to write, or a create the
-    // project refused; and, as every form's does, what Create waits for,
-    // then what it will make.
-    let status = status_in(form, model, messages);
-    let cell = cell_line(form, model, messages);
-    let port_lines = port_lines(form, messages);
+    let refusal = refusal_in(form, model, messages);
+    let reasons: Vec<Option<String>> = port_problems(&form.ports)
+        .into_iter()
+        .map(|problem| problem.map(|problem| messages.text(problem.message())))
+        .collect();
     let title = messages.text(MessageId::VerilogADeviceTitle);
     let primary = messages.text(MessageId::VerilogADevicePrimary);
     let description = messages.text(MessageId::VerilogADeviceDescription);
     let library_label = messages.text(MessageId::VerilogADeviceLibrary);
     let cell_label = messages.text(MessageId::VerilogADeviceCell);
-    let port_words =
-        PortRow::ALL.map(|row| (messages.text(row.label()), messages.text(row.hint())));
     let name_id = egui::Id::new("workbench.new-veriloga-device.name");
 
-    let typed_before = form.clone();
+    let name_before = form.name.clone();
     let mut picked = None;
+    let mut ports_changed = false;
     let choice = CommandForm::new(&title, &primary)
+        .growing_list()
         .describe(&description)
-        .primary_enabled(matches!(current, Draft::Ready { .. }) && form.error.is_none())
+        .primary_enabled(create_enabled_in(form, model))
         .fields_enabled(!libraries.is_empty())
-        .status(match &status {
-            Ok(fact) => Ok(fact.as_deref()),
-            Err(refusal) => Err(refusal.as_str()),
+        .status(match &refusal {
+            Some(refusal) => Err(refusal.as_str()),
+            None => Ok(None),
         })
-        .show(ctx, |rows| {
-            picked = rows.select(
-                &library_label,
-                "workbench.new-veriloga-device.library",
-                &form.library,
-                &libraries,
-            );
-            // Library declares nothing, but its slot keeps every row of the
-            // form on one pitch.
-            rows.field_line(None, FieldLine::Blank);
-            rows.text(&cell_label, name_id, &mut form.name, "");
-            rows.field_line(Some(name_id), cell.field_line());
-            for ((row, (label, hint)), line) in
-                PortRow::ALL.into_iter().zip(&port_words).zip(&port_lines)
-            {
-                rows.text(label, row.id(), form.row_mut(row), hint);
-                rows.field_line(Some(row.id()), line.field_line());
-            }
-            Some(name_id)
-        });
+        .show_over(
+            ctx,
+            |rows| {
+                picked = rows.select(
+                    &library_label,
+                    "workbench.new-veriloga-device.library",
+                    &form.library,
+                    &libraries,
+                );
+                rows.text(&cell_label, name_id, &mut form.name, "");
+                Some(name_id)
+            },
+            |ui| {
+                ports_changed =
+                    port_table::show(ui, &mut form.ports, &mut form.caret, &reasons, messages);
+            },
+        );
     if let Some(index) = picked
         && let Some(library) = libraries.get(index)
     {
         form.library = library.clone();
         form.error = None;
     }
-    if form.name != typed_before.name
-        || PortRow::ALL
-            .into_iter()
-            .any(|row| form.row(row) != typed_before.row(row))
-    {
+    if form.name != name_before || ports_changed {
         form.error = None;
     }
     match choice {
         // Revalidate the post-edit frame: Enter must never create a cell
-        // the same frame's keystroke just made invalid. A draft refusal is
-        // already under its field; only a failure of the create itself
-        // reaches the status line.
-        DialogChoice::Primary => {
-            matches!(draft_in(form, model, messages), Draft::Ready { .. })
-        }
+        // the same frame's keystroke just made invalid.
+        DialogChoice::Primary => create_enabled_in(form, model),
         DialogChoice::Ghost | DialogChoice::Cancelled => {
             *form = NewVerilogADeviceFormState::default();
             false
@@ -549,118 +433,83 @@ pub fn publish_new_veriloga_device(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::workbench::UiTextLocale;
 
-    fn messages() -> MessageCatalog {
-        MessageCatalog::new(UiTextLocale::EnglishUnitedStates)
-    }
-
-    /// A form with `rows` typed into Inputs, Outputs and Inouts.
-    fn form(rows: [&str; 3]) -> NewVerilogADeviceFormState {
-        let [inputs, outputs, inouts] = rows.map(str::to_owned);
+    fn form(ports: &[(&str, PortDirection)]) -> NewVerilogADeviceFormState {
         NewVerilogADeviceFormState {
-            inputs,
-            outputs,
-            inouts,
+            ports: ports
+                .iter()
+                .map(|(name, direction)| PortDraft::new(name, *direction))
+                .collect(),
             ..NewVerilogADeviceFormState::default()
         }
     }
 
-    fn ports(rows: [&str; 3]) -> Vec<(String, PortDirection)> {
-        let typed = typed_ports(&form(rows), &messages());
-        assert_eq!(typed.refusals, [None, None, None], "{rows:?}");
-        typed
-            .ports
-            .into_iter()
-            .map(|port| (port.name, port.direction))
-            .collect()
+    fn problems(names: &[&str]) -> Vec<Option<PortProblem>> {
+        port_problems(
+            &names
+                .iter()
+                .map(|name| PortDraft::new(name, PortDirection::In))
+                .collect::<Vec<_>>(),
+        )
     }
 
-    fn lines(rows: [&str; 3]) -> [Line; 3] {
-        port_lines(&form(rows), &messages())
-    }
-
-    /// A name says nothing of its direction: its row does. A bus is a name.
+    /// A row's name is refused on its own row for the first thing wrong with
+    /// it; a bus is a name, and a row with no name is not refused.
     #[test]
-    fn a_port_takes_its_direction_from_its_row() {
+    fn a_name_the_module_cannot_declare_is_refused_on_its_row() {
+        use PortProblem::{Characters, Keyword, NotBus, StartsWithDigit, Taken};
+        assert_eq!(
+            problems(&["inp", "d[7:0]", "", "  ", "_x1"]),
+            [None, None, None, None, None]
+        );
+        assert_eq!(
+            problems(&["2x", "inp:in", "a b", "d[7]", "d[3:3]", "a<3:0>", "9[1:0]"]),
+            [
+                Some(StartsWithDigit),
+                Some(Characters),
+                Some(Characters),
+                Some(NotBus),
+                Some(NotBus),
+                Some(Characters),
+                Some(StartsWithDigit),
+            ]
+        );
+        assert_eq!(
+            problems(&["module", "input", "inputs"]),
+            [Some(Keyword), Some(Keyword), None]
+        );
+        // The later of two rows naming one port is refused, in any case and
+        // whether either is a bus.
+        assert_eq!(
+            problems(&["out", "OUT", "d", "d[3:0]"]),
+            [None, Some(Taken), None, Some(Taken)]
+        );
+    }
+
+    /// The module declares the named rows in the table's order, each with its
+    /// row's direction; a row left empty declares nothing, and while any row
+    /// is refused nothing is ready.
+    #[test]
+    fn the_module_declares_the_named_rows_in_order() {
         use PortDirection::{In, InOut, Out};
-        let typed = ports(["inp, d[7:0]", "out", "vdd,vss"]);
+        let ready = ready_ports(&form(&[
+            ("zeta", Out),
+            ("", In),
+            (" d[7:0] ", In),
+            ("vdd", InOut),
+        ]))
+        .expect("every row reads");
         assert_eq!(
-            typed,
-            [
-                ("inp".to_owned(), In),
-                ("d[7:0]".to_owned(), In),
-                ("out".to_owned(), Out),
-                ("vdd".to_owned(), InOut),
-                ("vss".to_owned(), InOut),
-            ]
+            ready
+                .iter()
+                .map(|port| (port.name.as_str(), port.direction))
+                .collect::<Vec<_>>(),
+            [("zeta", Out), ("d[7:0]", In), ("vdd", InOut)]
         );
         assert_eq!(
-            lines(["inp, d[7:0]", "out", "vdd,vss"]),
-            [Line::Blank, Line::Blank, Line::Blank]
+            ready_ports(&form(&[("a", In), ("2x", In)])),
+            Err(("2x".to_owned(), PortProblem::StartsWithDigit))
         );
-        assert!(ports(["", " , ", ""]).is_empty());
-    }
-
-    /// The module declares the inputs, then the outputs, then the inouts,
-    /// each row's in the order typed, whatever order the names would sort in.
-    #[test]
-    fn ports_are_declared_inputs_then_outputs_then_inouts_each_as_typed() {
-        let names = ports(["zeta alpha", "mid", "beta aardvark"])
-            .into_iter()
-            .map(|(name, _)| name)
-            .collect::<Vec<_>>();
-        assert_eq!(names, ["zeta", "alpha", "mid", "beta", "aardvark"]);
-    }
-
-    /// A row already sets the direction, so an entry that states one is
-    /// refused in that row's line, whatever direction it states; the colon of
-    /// a bus range is no direction. Each line holds its own row's first
-    /// refused entry.
-    #[test]
-    fn an_entry_that_states_a_direction_is_refused_in_its_rows_line() {
-        let directed =
-            |entry: &str| Line::Error(format!("{entry}: the row already sets the direction."));
-        assert_eq!(
-            lines(["inp:in inn:in", "out:sideways", "vdd d[7:0]:inout"]),
-            [
-                directed("inp:in"),
-                directed("out:sideways"),
-                directed("d[7:0]:inout")
-            ]
-        );
-        assert_eq!(lines(["", "out:", ""])[1], directed("out:"));
-        assert_eq!(
-            lines(["9x a<3:0>", "", ""])[0],
-            Line::Error("9x: not a port name or a bus like d[7:0].".to_owned())
-        );
-    }
-
-    /// A name is declared once. Typed again, in its own row or another, the
-    /// later one is refused under its row, saying where the name already is;
-    /// the first stands.
-    #[test]
-    fn a_name_typed_twice_is_refused_where_it_is_typed_again() {
-        assert_eq!(
-            lines(["inp out", "out", "OUT"]),
-            [
-                Line::Blank,
-                Line::Error("out is already an input.".to_owned()),
-                Line::Error("OUT is already an input.".to_owned()),
-            ]
-        );
-        assert_eq!(
-            lines(["", "y y", "y"]),
-            [
-                Line::Blank,
-                Line::Error("y is already an output.".to_owned()),
-                Line::Error("y is already an output.".to_owned()),
-            ]
-        );
-        // A bus is declared by its base name.
-        assert_eq!(
-            lines(["", "", "d d[3:0]"])[2],
-            Line::Error("d is already an inout.".to_owned())
-        );
+        assert_eq!(ready_ports(&form(&[])), Ok(Vec::new()));
     }
 }
