@@ -155,8 +155,6 @@ pub fn veriloga_compile_status(
     })
 }
 
-/// How long the module's last compile took, where it compiled the text as it
-/// stands and was timed.
 /// How far the compile of the module `selected` names has come, while it
 /// runs. The browser compiles in a worker that reports no stage, so there
 /// it says none rather than reading as reading throughout.
@@ -182,6 +180,8 @@ fn veriloga_compile_stage(
     }))
 }
 
+/// How long the module's last compile took, where it compiled the text as it
+/// stands and was timed.
 fn veriloga_compile_took(
     state: &VerilogAWorkbenchState,
     selected: &SelectedVerilogASource,
