@@ -117,6 +117,7 @@ fn page_editor(
         // service does not index, and a built-in header is not part of the
         // bundle it indexes.
         navigable: editable && editor_language == SourceEditorLanguage::VerilogA,
+        block_comments: editor_language == SourceEditorLanguage::VerilogA,
         // A step the editor's own history has not is the bundle's: a
         // format, rename or replace across its files.
         can_undo: code.source_edit_history.has_step(

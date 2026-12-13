@@ -74,6 +74,9 @@ pub enum SourceCommand {
     /// on the source editor the page on screen shows as its document, and
     /// only there.
     ToggleLineComment,
+    /// Wrap the selection in a block comment or take it away, in a
+    /// language that writes them.
+    ToggleBlockComment,
     IndentLines,
     OutdentLines,
     DuplicateLine,
@@ -367,6 +370,11 @@ const TOGGLE_LINE_COMMENT: &[ShortcutBinding] = &[primary(
     chord(Key::Slash, true, false, false, "Ctrl+/"),
     ALL,
 )];
+// VS Code's block comment key on Windows and Linux.
+const TOGGLE_BLOCK_COMMENT: &[ShortcutBinding] = &[primary(
+    chord(Key::A, false, true, true, "Alt+Shift+A"),
+    ALL,
+)];
 const DUPLICATE_LINE: &[ShortcutBinding] =
     &[primary(chord(Key::D, true, false, false, "Ctrl+D"), ALL)];
 const DELETE_LINE: &[ShortcutBinding] = &[primary(
@@ -477,7 +485,7 @@ pub const fn new_deck_label(browser: bool) -> &'static str {
 
 impl SourceCommand {
     /// Every command the registry lists, in the feature's own order.
-    pub const ALL: [Self; 48] = [
+    pub const ALL: [Self; 49] = [
         Self::NewVerilogADevice,
         Self::OpenNetlist,
         Self::NewDeck,
@@ -500,6 +508,7 @@ impl SourceCommand {
         Self::ShowRunDeck,
         Self::ManageSourceDocument,
         Self::ToggleLineComment,
+        Self::ToggleBlockComment,
         Self::IndentLines,
         Self::OutdentLines,
         Self::DuplicateLine,
@@ -553,6 +562,7 @@ impl SourceCommand {
             Self::ShowRunDeck => ids::SHOW_RUN_DECK,
             Self::ManageSourceDocument => CommandKey::new("manage-source-document"),
             Self::ToggleLineComment => CommandKey::new("toggle-line-comment"),
+            Self::ToggleBlockComment => CommandKey::new("toggle-block-comment"),
             Self::IndentLines => CommandKey::new("indent-lines"),
             Self::OutdentLines => CommandKey::new("outdent-lines"),
             Self::DuplicateLine => CommandKey::new("duplicate-line"),
@@ -594,6 +604,9 @@ impl SourceCommand {
         Some(match self {
             Self::ToggleLineComment => {
                 SourceEditorRequest::Structural(StructuralCommand::ToggleComment)
+            }
+            Self::ToggleBlockComment => {
+                SourceEditorRequest::Structural(StructuralCommand::ToggleBlockComment)
             }
             Self::IndentLines => SourceEditorRequest::Structural(StructuralCommand::Indent),
             Self::OutdentLines => SourceEditorRequest::Structural(StructuralCommand::Outdent),
@@ -644,6 +657,7 @@ impl SourceCommand {
     const fn context(self) -> ShortcutContext {
         match self {
             Self::ToggleLineComment
+            | Self::ToggleBlockComment
             | Self::IndentLines
             | Self::OutdentLines
             | Self::DuplicateLine
@@ -680,6 +694,7 @@ impl SourceCommand {
             Self::OpenNetlist => OPEN_NETLIST,
             Self::GenerateNetlist => GENERATED_NETLIST,
             Self::ToggleLineComment => TOGGLE_LINE_COMMENT,
+            Self::ToggleBlockComment => TOGGLE_BLOCK_COMMENT,
             // Tab and Shift+Tab stay the focused editor's own keys.
             Self::IndentLines | Self::OutdentLines => NONE,
             Self::DuplicateLine => DUPLICATE_LINE,
@@ -756,6 +771,7 @@ impl SourceCommand {
             Self::ShowRunDeck => ("Show deck", "Simulate", navigates),
             Self::ManageSourceDocument => ("Deck and include folders\u{2026}", "Netlist", palette),
             Self::ToggleLineComment => ("Toggle line comment", "Edit", palette),
+            Self::ToggleBlockComment => ("Toggle block comment", "Edit", palette),
             Self::IndentLines => ("Indent lines", "Edit", palette),
             Self::OutdentLines => ("Outdent lines", "Edit", palette),
             Self::DuplicateLine => ("Duplicate line", "Edit", palette),

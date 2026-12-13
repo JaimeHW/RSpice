@@ -249,6 +249,12 @@ pub fn prepare_workspace(cx: &mut Cx<'_, SourceFeature>) {
             id: editor_id_in(cx.model, &cx.state.netlist),
             editable: active_netlist_source_is_editable_in(cx.model, &cx.state.netlist),
             navigable: true,
+            block_comments:
+                crate::workbench::documents::netlist_document::dialect::shown_source_in(
+                    cx.model,
+                    &cx.state.netlist,
+                )
+                .is_some_and(|shown| shown.syntax().writes_block_comments()),
             can_undo: can_undo_netlist_edit(&cx.state.netlist),
             can_redo: can_redo_netlist_edit(&cx.state.netlist),
             has_selection: false,
@@ -477,12 +483,19 @@ pub fn show_prepared(ui: &mut Ui, cx: &mut Cx<'_, SourceFeature>) {
                     cx.model,
                     &cx.state.netlist,
                 );
+            let block_comments =
+                crate::workbench::documents::netlist_document::dialect::shown_source_in(
+                    cx.model,
+                    &cx.state.netlist,
+                )
+                .is_some_and(|shown| shown.syntax().writes_block_comments());
             let page_editor =
                 |netlist: &crate::workbench::documents::netlist_document::NetlistDocumentState| {
                     crate::workbench::text_editor::text_editor_commands::ActiveSourceEditor {
                         id: editor_id,
                         editable,
                         navigable: true,
+                        block_comments,
                         can_undo:
                             crate::workbench::documents::netlist_document::can_undo_netlist_edit(
                                 netlist,

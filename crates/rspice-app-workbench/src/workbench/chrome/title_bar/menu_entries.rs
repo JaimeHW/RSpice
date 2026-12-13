@@ -76,6 +76,9 @@ pub enum MenuContext {
     /// A source editor whose language service answers go to definition,
     /// find references and rename is the document on screen.
     NavigableSourceEditor,
+    /// A source editor whose language writes block comments is the
+    /// document on screen.
+    BlockCommentSourceEditor,
     /// No source editor is the document on screen: the page shows a drawing.
     Drawing,
     /// RSpice runs as a desktop application, not in a browser or on a
@@ -130,6 +133,7 @@ impl MenuContext {
                     && workbench.workspace == crate::workbench::state::Workspace::Netlist
             }
             Self::NavigableSourceEditor => editor.is_some_and(|editor| editor.navigable),
+            Self::BlockCommentSourceEditor => editor.is_some_and(|editor| editor.block_comments),
             Self::Drawing => editor.is_none(),
             Self::DesktopApplication => file_menu_shows_exit(platform),
             Self::ExitInFileMenu | Self::UpdatesInHelpMenu => {

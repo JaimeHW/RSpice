@@ -102,6 +102,11 @@ pub enum EditorSyntax {
 }
 
 impl EditorSyntax {
+    /// Whether the language writes block comments, `/*` to `*/`.
+    pub const fn writes_block_comments(self) -> bool {
+        matches!(self, Self::VerilogA | Self::Spectre)
+    }
+
     const fn comment(self) -> &'static str {
         match self {
             Self::Spice => "* ",
@@ -564,11 +569,14 @@ pub(crate) fn apply_structural_command(
         StructuralCommand::DeleteLine => delete_lines(source, lines),
         StructuralCommand::MoveLineUp => move_lines_up(source, selection, lines),
         StructuralCommand::MoveLineDown => move_lines_down(source, selection, lines),
-        // The editor's pair finder moves the caret; no line changes.
-        StructuralCommand::MatchBracket => StructuralEditResult {
-            changed: false,
-            selection,
-        },
+        // The editor's pair finder moves the caret, and its block comment
+        // wraps characters: no line changes here.
+        StructuralCommand::MatchBracket | StructuralCommand::ToggleBlockComment => {
+            StructuralEditResult {
+                changed: false,
+                selection,
+            }
+        }
     }
 }
 

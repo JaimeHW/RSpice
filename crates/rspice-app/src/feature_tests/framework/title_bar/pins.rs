@@ -142,6 +142,7 @@ pub(super) fn source_editor_app() -> RSpiceApp {
             can_redo: true,
             has_selection: false,
             navigable: true,
+            block_comments: false,
         },
     );
     app

@@ -6,6 +6,7 @@
 //! callers retain application-level document identity and persistence.
 
 mod accessibility;
+mod block_comment;
 mod cells;
 mod context_menu;
 mod find_bar;
@@ -616,6 +617,8 @@ pub fn show_virtual_text_editor(
     {
         if command == StructuralCommand::MatchBracket {
             session.pairs.go_to_partner(&mut session.model, syntax);
+        } else if command == StructuralCommand::ToggleBlockComment {
+            block_comment::toggle(&mut session.model, syntax);
         } else {
             apply_model_structural(&mut session.model, syntax, session.indentation, command);
         }
@@ -2468,8 +2471,12 @@ fn apply_model_structural(
     indentation: Indentation,
     command: StructuralCommand,
 ) -> bool {
-    // Go to matching moves the caret, not lines: the pair finder answers it.
-    if command == StructuralCommand::MatchBracket {
+    // Go to matching moves the caret, not lines: the pair finder answers
+    // it. A block comment wraps characters, not lines: its own module does.
+    if matches!(
+        command,
+        StructuralCommand::MatchBracket | StructuralCommand::ToggleBlockComment
+    ) {
         return false;
     }
     let mut groups = structural_line_groups(model);

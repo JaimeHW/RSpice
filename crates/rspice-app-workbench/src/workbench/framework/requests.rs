@@ -1075,6 +1075,9 @@ pub enum StructuralCommand {
     MoveLineUp,
     MoveLineDown,
     MatchBracket,
+    /// Wrap the selection in a block comment, or take away the one that
+    /// wraps it; only a language that writes block comments has it.
+    ToggleBlockComment,
 }
 
 /// A command that folds or unfolds the source editor's view of its text.

@@ -52,6 +52,10 @@ const FIND: &[MenuEntry] = &[
 /// What is done to the lines under the caret or the selection.
 const LINE: &[MenuEntry] = &[
     code(SourceCommand::ToggleLineComment).access('M'),
+    MenuEntry::Only(
+        MenuContext::BlockCommentSourceEditor,
+        &[code(SourceCommand::ToggleBlockComment).access('B')],
+    ),
     code(SourceCommand::IndentLines).access('I'),
     code(SourceCommand::OutdentLines).access('O'),
     code(SourceCommand::DuplicateLine).access('D'),

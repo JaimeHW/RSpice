@@ -607,6 +607,7 @@ static COMMAND_ORDER: &[CommandKey] = &[
     SourceCommand::ShowRunDeck.key(),
     SourceCommand::ManageSourceDocument.key(),
     SourceCommand::ToggleLineComment.key(),
+    SourceCommand::ToggleBlockComment.key(),
     SourceCommand::IndentLines.key(),
     SourceCommand::OutdentLines.key(),
     SourceCommand::DuplicateLine.key(),

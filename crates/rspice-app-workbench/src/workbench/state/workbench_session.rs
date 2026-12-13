@@ -580,6 +580,9 @@ pub struct ActiveSourceEditor {
     /// Its language service answers go to definition, find references and
     /// rename for this document.
     pub navigable: bool,
+    /// Its language writes block comments, which Toggle block comment puts
+    /// in and takes out.
+    pub block_comments: bool,
     /// Whether its history, as it was last drawn, has a step to undo: what
     /// Edit > Undo offers for it.
     pub can_undo: bool,

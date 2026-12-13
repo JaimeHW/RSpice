@@ -568,7 +568,17 @@ impl CommandSet for SourceCommand {
                     messages.text(MessageId::NetlistFormatHasErrors),
                 );
             }
+            // A SPICE deck and a build profile write no block comment.
+            Self::ToggleBlockComment
+                if !reads
+                    .wb
+                    .active_source_editor
+                    .is_some_and(|editor| editor.block_comments) =>
+            {
+                (false, "the document's language has no block comments")
+            }
             Self::ToggleLineComment
+            | Self::ToggleBlockComment
             | Self::IndentLines
             | Self::OutdentLines
             | Self::DuplicateLine
@@ -629,6 +639,7 @@ impl CommandSet for SourceCommand {
             // a read-only document; with none on screen there is nothing for
             // them to act on.
             Self::ToggleLineComment
+            | Self::ToggleBlockComment
             | Self::IndentLines
             | Self::OutdentLines
             | Self::DuplicateLine
