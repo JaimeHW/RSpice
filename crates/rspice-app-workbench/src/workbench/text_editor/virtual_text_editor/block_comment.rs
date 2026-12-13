@@ -81,11 +81,36 @@ pub(super) fn toggle(model: &mut TextDocumentModel, syntax: EditorSyntax) -> boo
 }
 
 /// What a selection comments: what it selects, or with nothing selected the
-/// caret line's text from its first to its last written character.
+/// caret line's text from its first to its last written character. A
+/// selection of whole lines comments their text: it starts at its first
+/// line's first written character when it starts in that line's
+/// indentation, and ends at the end of the line before a line it ends at
+/// the start of.
 fn target_of(model: &TextDocumentModel, selection: TextSelection) -> Range<usize> {
     let range = selection.range();
     if !range.is_empty() {
-        return range;
+        let (first, start_column) = model.line_column_for_char(range.start);
+        let (last, end_column) = model.line_column_for_char(range.end);
+        let end = match model.line_content_char_range(last.saturating_sub(1)) {
+            Some(previous) if end_column == 0 && last > first => previous.end,
+            _ => range.end,
+        };
+        let start = model
+            .line_content_char_range(first)
+            .map(|content| {
+                let written = model
+                    .text_range(content.clone())
+                    .chars()
+                    .take_while(|character| character.is_whitespace())
+                    .count();
+                if start_column <= written {
+                    content.start + written
+                } else {
+                    range.start
+                }
+            })
+            .unwrap_or(range.start);
+        return if start < end { start..end } else { range };
     }
     let line = model.line_column_for_char(range.start).0;
     let Some(content) = model.line_content_char_range(line) else {
@@ -303,6 +328,28 @@ mod tests {
         assert!(toggle(&mut model, EditorSyntax::Spectre));
         assert_eq!(model.to_source(), "/* a;\nb; */\n");
         assert!(model.undo());
+        assert_eq!(model.to_source(), text);
+    }
+
+    /// Whole lines selected from the start of one to the start of another
+    /// are commented from their first written character to the end of the
+    /// last of them, not into the indentation and the line after.
+    #[test]
+    fn whole_lines_are_commented_from_their_text_to_their_end() {
+        let text = "begin\n  a = 1;\n  b = 2;\n  c = 3;\n";
+        let mut model = TextDocumentModel::from_source(text);
+        let second = text.find("  a").expect("the second line");
+        let fourth = text.find("  c").expect("the fourth line");
+        model.set_selections(vec![TextSelection {
+            anchor: second,
+            cursor: fourth,
+        }]);
+        assert!(toggle(&mut model, EditorSyntax::VerilogA));
+        assert_eq!(
+            model.to_source(),
+            "begin\n  /* a = 1;\n  b = 2; */\n  c = 3;\n"
+        );
+        assert!(toggle(&mut model, EditorSyntax::VerilogA));
         assert_eq!(model.to_source(), text);
     }
 
