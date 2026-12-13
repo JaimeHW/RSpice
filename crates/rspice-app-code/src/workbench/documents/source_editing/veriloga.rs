@@ -714,7 +714,11 @@ pub fn poll_veriloga_compile(
                             ),
                         );
                     }
-                    let receipt = with_interface_outcome(receipt, reference, outcome);
+                    let place = crate::workbench::app_state::model::ModulePlace::of(
+                        &bundle,
+                        report.abi.module_name.as_ref(),
+                    );
+                    let receipt = with_interface_outcome(receipt, reference, outcome, place);
                     super::veriloga_interface::offer_placement(
                         &mut code.veriloga,
                         receipt,

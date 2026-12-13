@@ -74,6 +74,56 @@ use crate::state::{VerilogACompileReceipt, VerilogAInterfaceChange, VerilogAInte
 /// The view whose ports define a cell when it has one.
 const SCHEMATIC_VIEW: &str = "schematic";
 
+/// Where a module is declared: the file, and the line its `module` keyword
+/// stands on when one of the source's files declares it by that name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModulePlace {
+    pub file: String,
+    pub line: Option<usize>,
+}
+
+impl ModulePlace {
+    /// Where `bundle` declares `module`: the first of its files, the root
+    /// first, with a line that opens `module <name>`; else its root file.
+    pub fn of(bundle: &ProjectSourceBundle, module: &str) -> Self {
+        let root = bundle.root();
+        let files = std::iter::once((root.logical_path(), root.content())).chain(
+            bundle
+                .files()
+                .iter()
+                .map(|file| (file.logical_path(), file.content())),
+        );
+        for (file, content) in files {
+            if let Some(index) = content
+                .lines()
+                .position(|line| declares_module(line, module))
+            {
+                return Self {
+                    file: file.to_owned(),
+                    line: Some(index + 1),
+                };
+            }
+        }
+        Self {
+            file: root.logical_path().to_owned(),
+            line: None,
+        }
+    }
+}
+
+/// Whether `line` opens the declaration of `module`.
+fn declares_module(line: &str, module: &str) -> bool {
+    let line = line.trim_start();
+    ["module", "macromodule"].into_iter().any(|keyword| {
+        line.strip_prefix(keyword)
+            .filter(|rest| rest.starts_with(char::is_whitespace))
+            .and_then(|rest| rest.trim_start().strip_prefix(module))
+            .is_some_and(|rest| {
+                !rest.starts_with(|next: char| next.is_alphanumeric() || next == '_' || next == '$')
+            })
+    })
+}
+
 /// A clean compile's interface outcome, and whether it changed the library.
 #[derive(Debug)]
 pub struct AppliedInterface {
@@ -708,6 +758,7 @@ fn apply_receipt_interface(
     schematic_buffers: &HashMap<String, Schematic>,
     reference: &CellViewRef,
     receipt: VerilogACompileReceipt,
+    place: ModulePlace,
 ) -> Result<VerilogACompileReceipt, String> {
     let applied = apply_compiled_interface(
         libraries,
@@ -719,7 +770,12 @@ fn apply_receipt_interface(
     if let VerilogAInterfaceOutcome::Refused(reason) = applied.outcome {
         return Err(reason);
     }
-    Ok(with_interface_outcome(receipt, reference, applied.outcome))
+    Ok(with_interface_outcome(
+        receipt,
+        reference,
+        applied.outcome,
+        place,
+    ))
 }
 
 /// Give the cell at `reference` a `veriloga` view holding a starter module
@@ -727,8 +783,8 @@ fn apply_receipt_interface(
 /// compile defines, in `libraries` and `sources`. Both are copies: the caller
 /// publishes them only once everything here has been made.
 ///
-/// New Verilog-A device… and New Cell's Verilog-A view both take this one
-/// path, so a cell made either way is the cell its first compile would make.
+/// New Verilog-A device… takes this one path, so the cell it makes is the
+/// cell its first compile would make.
 pub fn seed_veriloga_view(
     model: &Model,
     libraries: &mut LibraryManager,
@@ -778,6 +834,7 @@ pub fn seed_veriloga_view(
                 reference.cell, reference.library
             )
         })?;
+    let place = ModulePlace::of(&bundle, &receipt.compilation.report().abi.module_name);
     sources.insert_bundle(bundle).map_err(|error| {
         format!("The Verilog-A source could not be kept in the project: {error}")
     })?;
@@ -786,6 +843,7 @@ pub fn seed_veriloga_view(
         &model.workspace.content.schematic_buffers,
         reference,
         receipt,
+        place,
     )
     .map_err(|reason| format!("The module's ports could not become the cell's: {reason}"))
 }
@@ -819,6 +877,7 @@ pub fn with_interface_outcome(
     mut receipt: VerilogACompileReceipt,
     reference: &CellViewRef,
     outcome: VerilogAInterfaceOutcome,
+    place: ModulePlace,
 ) -> VerilogACompileReceipt {
     let finding = match &outcome {
         VerilogAInterfaceOutcome::SchematicMismatch { schematic, module } => Some((
@@ -837,17 +896,18 @@ pub fn with_interface_outcome(
     };
     if let Some((code, severity, message, detail)) = finding {
         let token = receipt.compilation.token();
+        // Problems names the module's file and line, not a source at large.
         let finding = SourceEditorDiagnostic::current(
             "rspice.veriloga.interface",
             code,
             severity,
             message,
             detail,
+            Some(place.file),
             None,
             None,
-            None,
-            None,
-            None,
+            place.line,
+            place.line.map(|_| 1),
         )
         .bind_validation(
             token.bundle_id.to_string(),
