@@ -383,7 +383,7 @@ fn rows_are_copied_and_pasted_and_unclear_columns_are_asked_about() {
     replay.click("Open CSV file\u{2026}", Role::Button);
     let asked = painted(&mut replay);
     assert!(
-        asked.contains("What each column of hfe.csv holds"),
+        asked.contains("Choose what each column of hfe.csv holds"),
         "{asked}"
     );
     assert_eq!(points(&replay, "T").len(), 2, "nothing is added yet");

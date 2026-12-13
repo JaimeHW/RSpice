@@ -63,7 +63,7 @@ impl Bench {
     }
 
     /// The unit a column that `holds` one is listed in.
-    fn unit_of(&self, holds: Holds) -> &'static str {
+    pub(super) fn unit_of(&self, holds: Holds) -> &'static str {
         match holds {
             Holds::X => self.x_unit,
             Holds::Curve(curve) => self.units.get(curve).copied().unwrap_or_default(),
