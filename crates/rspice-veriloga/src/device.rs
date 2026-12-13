@@ -9253,6 +9253,20 @@ impl VerilogADevice {
         Ok(())
     }
 
+    /// Checked noise-source evaluation for callers that surface runtime
+    /// model diagnostics instead of panicking or dropping sources. The
+    /// processes that carry an `ac_stim` are not noise and are left out.
+    pub fn try_noise_sources(
+        &mut self,
+        circuit_voltages: &[f64],
+    ) -> Result<Vec<EvaluatedNoiseSource>, VmError> {
+        let mut sources = self.try_all_noise_sources(circuit_voltages)?;
+        sources.retain(|source| {
+            crate::semantic::ac_stimulus::ac_stimulus_part(&source.name).is_none()
+        });
+        Ok(sources)
+    }
+
     /// Evaluate the model's noise sources at an operating point.
     ///
     /// PSDs come from the contribution expressions' `white_noise` /
@@ -9438,7 +9452,7 @@ impl VerilogADevice {
     /// Checked noise-source evaluation path for callers that can surface
     /// runtime model diagnostics instead of panicking or dropping sources.
     #[cfg(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32")))]
-    pub fn try_noise_sources(
+    fn try_all_noise_sources(
         &mut self,
         circuit_voltages: &[f64],
     ) -> Result<Vec<EvaluatedNoiseSource>, VmError> {
@@ -9992,7 +10006,45 @@ impl VerilogADevice {
         &mut self,
         circuit_voltages: &[f64],
     ) -> Result<crate::small_signal::SmallSignalNoise, VmError> {
-        let plan = self.noise_plan(circuit_voltages)?;
+        let plan = self.noise_plan(circuit_voltages)?.retain(|process| {
+            crate::semantic::ac_stimulus::ac_stimulus_part(&process.name).is_none()
+        });
+        self.measure_noise_plan(plan)
+    }
+
+    /// Whether the module drives an `ac_stim`.
+    pub fn has_ac_stimulus(&self) -> bool {
+        self.model.noise_sources.iter().any(|source| {
+            source
+                .name
+                .as_deref()
+                .is_some_and(|name| crate::semantic::ac_stimulus::ac_stimulus_part(name).is_some())
+        })
+    }
+
+    /// This instance's `ac_stim` injections at `circuit_voltages`, measured
+    /// once for every frequency, the way [`Self::try_small_signal_noise`]
+    /// measures a noise process's gains.
+    pub fn try_ac_stimulus(
+        &mut self,
+        circuit_voltages: &[f64],
+    ) -> Result<crate::small_signal::AcStimulus, VmError> {
+        let multiplicity = self.context.multiplicity;
+        let plan = self.noise_plan(circuit_voltages)?.retain(|process| {
+            crate::semantic::ac_stimulus::ac_stimulus_part(&process.name).is_some()
+        });
+        Ok(crate::small_signal::AcStimulus::new(
+            self.measure_noise_plan(plan)?,
+            multiplicity,
+        ))
+    }
+
+    /// Measure the gains of `plan`'s processes; see
+    /// [`Self::try_small_signal_noise`].
+    fn measure_noise_plan(
+        &mut self,
+        plan: NoisePlan,
+    ) -> Result<crate::small_signal::SmallSignalNoise, VmError> {
         let (programs, entries) = plan.gain_entries();
         let gains = if programs.is_empty() {
             crate::small_signal::SmallSignalModel::fixed(Vec::new(), Vec::new())
@@ -10406,7 +10458,7 @@ impl VerilogADevice {
     fn scalar_noise_plan(&mut self, circuit_voltages: &[f64]) -> Result<NoisePlan, VmError> {
         self.try_update_all_voltages(circuit_voltages)?;
         let variable_seed = self.context.variables.clone();
-        let scalar_sources = self.try_noise_sources(circuit_voltages)?;
+        let scalar_sources = self.try_all_noise_sources(circuit_voltages)?;
         let multiplicity = self.context.multiplicity;
         if !multiplicity.is_finite() || multiplicity <= 0.0 {
             return Err(VmError::InvalidRuntimeConfiguration(format!(
@@ -10667,7 +10719,7 @@ impl VerilogADevice {
         not(feature = "native"),
         not(all(feature = "wasm-jit", target_arch = "wasm32"))
     ))]
-    pub fn try_noise_sources(
+    fn try_all_noise_sources(
         &mut self,
         circuit_voltages: &[f64],
     ) -> Result<Vec<EvaluatedNoiseSource>, VmError> {
@@ -10955,6 +11007,22 @@ struct NoisePlan {
 }
 
 impl NoisePlan {
+    /// The plan with only the processes `keep` selects, and their gains.
+    fn retain(mut self, keep: impl Fn(&EvaluatedNoiseProcess) -> bool) -> Self {
+        let mut gains = std::mem::take(&mut self.gains).into_iter();
+        self.processes.retain(|process| {
+            let process_gains = gains.by_ref().take(process.injections.len());
+            if keep(process) {
+                self.gains.extend(process_gains);
+                true
+            } else {
+                process_gains.for_each(drop);
+                false
+            }
+        });
+        self
+    }
+
     /// The gain programs to measure, and each injection's entry among them.
     fn gain_entries(&self) -> (Vec<(usize, usize, f64)>, Vec<Option<usize>>) {
         let mut programs = Vec::new();

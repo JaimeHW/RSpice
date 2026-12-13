@@ -596,6 +596,57 @@ impl SmallSignalNoise {
     }
 }
 
+/// An instance's `ac_stim` injections, measured once at an operating point;
+/// see [`crate::device::VerilogADevice::try_ac_stimulus`].
+///
+/// They are measured as unit noise processes, whose gains carry the square
+/// root of the instance multiplicity a noise power needs (or its inverse, on
+/// a branch row). A stimulus is an amplitude: `m` parallel copies drive `m`
+/// times the current and the same voltage, so each gain is scaled by the
+/// square root of `m` once more.
+#[derive(Clone, Debug)]
+pub struct AcStimulus {
+    processes: SmallSignalNoise,
+    scale: f64,
+}
+
+impl AcStimulus {
+    pub(crate) fn new(processes: SmallSignalNoise, multiplicity: f64) -> Self {
+        Self {
+            processes,
+            scale: multiplicity.sqrt(),
+        }
+    }
+
+    /// Whether no stimulus reaches the circuit.
+    pub fn is_empty(&self) -> bool {
+        self.processes.is_empty()
+    }
+
+    /// Each injection's phasor at `frequency_hz`: a current from `node_pos`
+    /// to `node_neg` under the convention noise injections use, or a
+    /// potential on a branch row.
+    pub fn injections_at(
+        &self,
+        frequency_hz: f64,
+    ) -> Result<Vec<crate::device::EvaluatedNoiseInjection>, VmError> {
+        let mut injections = Vec::new();
+        for process in self.processes.processes_at(frequency_hz)? {
+            let part = match crate::semantic::ac_stimulus::ac_stimulus_part(&process.name) {
+                Some(true) => num_complex::Complex64::new(0.0, self.scale),
+                _ => num_complex::Complex64::new(self.scale, 0.0),
+            };
+            injections.extend(process.injections.into_iter().map(|injection| {
+                crate::device::EvaluatedNoiseInjection {
+                    gain: injection.gain * part,
+                    ..injection
+                }
+            }));
+        }
+        Ok(injections)
+    }
+}
+
 /// The dynamic part of a linearization, as the extraction measured it.
 pub(crate) struct SmallSignalDynamics(Dynamics);
 

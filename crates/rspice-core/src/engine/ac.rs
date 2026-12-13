@@ -3263,6 +3263,9 @@ impl Engine {
         } else {
             None
         };
+        // Whether a Verilog-A `ac_stim` drives this sweep beside the sources.
+        #[cfg(feature = "veriloga")]
+        let stimulated = circuit.veriloga_devices().has_ac_stimulus();
         // Closure to solve at a single frequency. Takes the circuit as a
         // parameter so the parallel path below can hand each worker its own
         // clone (device-evaluation caches are Cell-based and not Sync).
@@ -3273,10 +3276,28 @@ impl Engine {
          -> Result<AcResult, SimulationError> {
             linearization.prepare_frequency(circuit, ac_matrix, freq, final_step, abort)?;
             let omega = 2.0 * PI * freq;
+            #[cfg(feature = "veriloga")]
+            let stimulus = if stimulated {
+                let mut stimulus = vec![Complex64::new(0.0, 0.0); size];
+                circuit
+                    .veriloga_devices()
+                    .add_ac_stimulus(&linearization.bias, freq, &mut stimulus)
+                    .map_err(SimulationError::Circuit)?;
+                Some(stimulus)
+            } else {
+                None
+            };
+            #[cfg(not(feature = "veriloga"))]
+            let stimulus: Option<Vec<Complex64>> = None;
             let solution = if size == 0 {
                 Vec::new()
             } else {
-                linearization.solve(ac_matrix, &excitation, abort)?
+                linearization.solve_stimulated(
+                    ac_matrix,
+                    &excitation,
+                    stimulus.as_deref(),
+                    abort,
+                )?
             };
 
             let mut currents = if size > num_nodes {

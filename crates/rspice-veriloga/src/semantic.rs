@@ -447,6 +447,7 @@ const DEFAULT_OUTSIDE_RANGE_CODE: &str = "VA-SEM-DEFAULT-OUTSIDE-RANGE";
 /// the declaration that produced it.
 pub(crate) const MAX_DIGITAL_VECTOR_WIDTH: u32 = 65_536;
 
+pub(crate) mod ac_stimulus;
 mod analog_events;
 mod analyzed;
 mod source_warnings;
@@ -8701,19 +8702,16 @@ impl SemanticAnalyzer {
                     {
                         return Err(absdelta_outside_digital_event(call.span, false));
                     }
+                    if call.name == "ac_stim" && !self.digital_function_names.contains(&call.name) {
+                        return self.lower_ac_stimulus(&call);
+                    }
                     if !crate::expr_converter::LOWERED_CALL_NAMES.contains(&call.name.as_str())
                         && !self.digital_function_names.contains(&call.name)
                     {
-                        let kind = if call.name == "ac_stim" {
-                            SemanticErrorKind::UnsupportedFeature(
-                                "the analog operator 'ac_stim' is not implemented; describe \
-                                 the AC stimulus with an AC source in the netlist"
-                                    .into(),
-                            )
-                        } else {
-                            SemanticErrorKind::UnknownFunction(call.name.to_string())
-                        };
-                        self.record_unresolved_name(kind, call.span);
+                        self.record_unresolved_name(
+                            SemanticErrorKind::UnknownFunction(call.name.to_string()),
+                            call.span,
+                        );
                     }
                     let mut args = call
                         .args

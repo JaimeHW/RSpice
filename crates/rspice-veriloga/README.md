@@ -167,6 +167,11 @@ the machine has memory is refused (`VA-INPUT-NESTING`) before it is read.
   processes are uncorrelated; reusing one process through an assigned
   expression preserves coherent contributions, including cancellation. The
   trailing name argument is a display label, not a correlation key.
+- **AC stimulus**: `ac_stim([analysis [, mag [, phase]]])` is zero in every
+  large-signal analysis. In an `.ac` sweep it drives magnitude `mag` (default
+  1) at `phase` radians (default 0) when its analysis is "ac", the default;
+  any other analysis name makes it zero. It reaches the circuit through the
+  operators around it, as a noise source does, and never enters `.noise`.
 - **Indirect contributions**: `V(x): lhs == rhs` as constraint rows on a branch
   unknown, one per source, with analysis-constant control flow and an access
   function (optionally under `ddt`, `idt` or `idtmod`) on the left side.

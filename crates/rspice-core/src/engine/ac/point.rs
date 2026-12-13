@@ -243,7 +243,32 @@ impl AcLinearization {
         excitation: &AcExcitation,
         abort: &dyn AbortSignal,
     ) -> Result<Vec<Complex64>, SimulationError> {
-        let rhs = &excitation.rhs;
+        self.solve_stimulated(ac_matrix, excitation, None, abort)
+    }
+
+    /// [`Self::solve`] with `stimulus`, the injections the circuit's own
+    /// devices drive at this frequency (a Verilog-A `ac_stim`), added to the
+    /// excitation.
+    pub(in crate::engine) fn solve_stimulated(
+        &self,
+        ac_matrix: &mut ComplexMatrix,
+        excitation: &AcExcitation,
+        stimulus: Option<&[Complex64]>,
+        abort: &dyn AbortSignal,
+    ) -> Result<Vec<Complex64>, SimulationError> {
+        let stimulated: Vec<Complex64>;
+        let rhs: &[Complex64] = match stimulus {
+            Some(stimulus) => {
+                stimulated = excitation
+                    .rhs
+                    .iter()
+                    .zip(stimulus)
+                    .map(|(source, stimulus)| source + stimulus)
+                    .collect();
+                &stimulated
+            }
+            None => &excitation.rhs,
+        };
         let sparse_solution = match self.denominator_floor.as_deref() {
             Some(floor) => ac_matrix.solve_with_row_denominator_floors(rhs, floor),
             None => ac_matrix.solve(rhs),
@@ -294,7 +319,7 @@ impl AcLinearization {
                     // rows are already exact, so the corrected point projects
                     // without moving. A point that still fails is refused.
                     if self
-                        .refine_projected_solution(ac_matrix, excitation, &mut solution)
+                        .refine_projected_solution(ac_matrix, excitation, rhs, &mut solution)
                         .is_err()
                     {
                         return Err(SimulationError::Solver(error));
@@ -319,13 +344,13 @@ impl AcLinearization {
         &self,
         ac_matrix: &mut ComplexMatrix,
         excitation: &AcExcitation,
+        rhs: &[Complex64],
         solution: &mut [Complex64],
     ) -> Result<(), SimulationError> {
         let product = ac_matrix
             .multiply_vector(solution)
             .map_err(SimulationError::Solver)?;
-        let residual = excitation
-            .rhs
+        let residual = rhs
             .iter()
             .zip(&product)
             .map(|(&rhs, &product)| rhs - product)
