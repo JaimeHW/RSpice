@@ -231,6 +231,8 @@ fn a_measure_no_analysis_evaluates_is_refused_before_the_solve() {
          .pss fund=1meg\n.meas pss m1 max v(a)\n.end\n",
     )
     .unwrap();
+    let sentence = "The measure 'M1' reads the PSS analysis, but a measure reads only the OP, \
+                    TRAN, DC, AC and NOISE analyses.";
     let output = Command::new(env!("CARGO_BIN_EXE_rspice"))
         .args(["run"])
         .arg(&path)
@@ -241,10 +243,54 @@ fn a_measure_no_analysis_evaluates_is_refused_before_the_solve() {
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(!output.status.success(), "{stdout}{stderr}");
-    assert!(
-        stderr.contains("measure 'M1': unknown .MEAS analysis kind 'PSS'"),
-        "{stderr}"
-    );
+    assert!(stderr.contains(&format!("Error: {sentence}")), "{stderr}");
+    assert!(!stderr.contains("Simulation failed"), "{stderr}");
     assert!(!stdout.contains("PSS converged"), "solved first: {stdout}");
     assert!(!dir.join("result.csv").exists(), "published a result");
+
+    // `check` refuses the deck with the same sentence.
+    let checked = Command::new(env!("CARGO_BIN_EXE_rspice"))
+        .arg("check")
+        .arg(&path)
+        .output()
+        .unwrap();
+    let said = format!(
+        "{}{}",
+        String::from_utf8_lossy(&checked.stdout),
+        String::from_utf8_lossy(&checked.stderr)
+    );
+    assert!(!checked.status.success(), "{said}");
+    assert!(said.contains(sentence), "{said}");
+    assert!(!said.contains("Simulation failed"), "{said}");
+}
+
+#[test]
+fn a_control_script_deck_fails_the_measure_with_the_same_sentence() {
+    let dir = common::test_dir("meas_pss_control");
+    let path = dir.join("deck.cir");
+    std::fs::write(
+        &path,
+        "measure under a script\nV1 in 0 sin(0 1 1meg)\nR1 in a 1k\nC1 a 0 1n\n\
+         .meas pss m1 max v(a)\n.control\ntran 10n 2u\n.endc\n.end\n",
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_rspice"))
+        .args(["run"])
+        .arg(&path)
+        .arg("--no-store")
+        .output()
+        .unwrap();
+    let said = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        said.contains(
+            "The measure 'M1' reads the PSS analysis, but a measure reads only the OP, TRAN, DC, \
+             AC and NOISE analyses."
+        ),
+        "{said}"
+    );
+    assert!(!said.contains("unknown .MEAS analysis kind"), "{said}");
 }

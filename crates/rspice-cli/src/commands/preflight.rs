@@ -139,22 +139,31 @@ pub(crate) fn measuring_analysis(kind: &str) -> Option<&'static str> {
     })
 }
 
-/// A `.MEAS` card whose analysis kind no run evaluates is refused before
-/// anything solves, not reported as a failed measure after the run.
+/// A `.MEAS` card that reads an analysis no measure can read is refused
+/// before anything solves, not reported as a failed measure after the run.
+/// The sentence is the whole message: nothing has run to fail.
 fn measurement_analyses(netlist: &Netlist) -> Result<(), CliError> {
-    match netlist
+    let Some(measure) = netlist
         .measurements
         .iter()
         .find(|measure| measuring_analysis(&measure.analysis).is_none())
-    {
-        Some(measure) => Err(rspice_core::SimulationError::Netlist(format!(
-            "measure '{}': unknown .MEAS analysis kind '{}'",
-            measure.name,
-            measure.analysis.to_ascii_uppercase()
-        ))
-        .into()),
-        None => Ok(()),
-    }
+    else {
+        return Ok(());
+    };
+    let sentence = unread_analysis(&measure.name, &measure.analysis);
+    let details = CliError::from(rspice_core::SimulationError::Netlist(sentence.clone())).details();
+    Err(CliError::reported(sentence, Some(details)))
+}
+
+/// Why the measure `name` is never evaluated: it reads `analysis`, which no
+/// measure reads. The preflight refuses with it, and a control script's deck,
+/// which skips the preflight, fails the measure with it.
+pub(crate) fn unread_analysis(name: &str, analysis: &str) -> String {
+    format!(
+        "The measure '{name}' reads the {} analysis, but a measure reads only the OP, TRAN, DC, \
+         AC and NOISE analyses.",
+        analysis.to_ascii_uppercase()
+    )
 }
 
 fn analysis_request(

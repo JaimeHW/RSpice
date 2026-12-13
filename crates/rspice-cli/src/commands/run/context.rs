@@ -459,12 +459,27 @@ impl<'a> RunContext<'a> {
         for analysis in analyses {
             // A control script's deck skips the preflight, so a kind no
             // analysis evaluates can still reach this point.
-            let reason = match crate::commands::preflight::measuring_analysis(&analysis) {
-                Some(run) => format!("{run} analysis did not run"),
-                None => format!("unknown .MEAS analysis kind '{analysis}'"),
+            let results = match crate::commands::preflight::measuring_analysis(&analysis) {
+                Some(run) => rspice_core::analysis::unevaluated_measurements(
+                    self.netlist,
+                    &analysis,
+                    &format!("{run} analysis did not run"),
+                ),
+                None => {
+                    let mut results = rspice_core::analysis::unevaluated_measurements(
+                        self.netlist,
+                        &analysis,
+                        "",
+                    );
+                    for result in &mut results {
+                        result.error = Some(crate::commands::preflight::unread_analysis(
+                            &result.name,
+                            &analysis,
+                        ));
+                    }
+                    results
+                }
             };
-            let results =
-                rspice_core::analysis::unevaluated_measurements(self.netlist, &analysis, &reason);
             self.record_measurements(&analysis, results)?;
         }
         Ok(())
