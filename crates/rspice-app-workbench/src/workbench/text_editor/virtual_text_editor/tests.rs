@@ -193,12 +193,33 @@ fn word_navigation_is_unicode_safe() {
 }
 
 #[test]
+fn enter_and_tab_indent_by_the_files_step() {
+    let mut model = TextDocumentModel::from_source("analog begin");
+    model.set_selections(vec![TextSelection::caret(12)]);
+    assert!(insert_smart_newline(
+        &mut model,
+        EditorSyntax::VerilogA,
+        Indentation::Spaces(2)
+    ));
+    assert_eq!(model.to_source(), "analog begin\n  ");
+    let mut model = TextDocumentModel::from_source("\tx");
+    model.set_selections(vec![TextSelection::caret(1)]);
+    indent_at_selections(&mut model, EditorSyntax::VerilogA, Indentation::Tab);
+    assert_eq!(model.to_source(), "\t\tx");
+    let mut model = TextDocumentModel::from_source("ab");
+    model.set_selections(vec![TextSelection::caret(1)]);
+    indent_at_selections(&mut model, EditorSyntax::VerilogA, Indentation::Spaces(2));
+    assert_eq!(model.to_source(), "a b");
+}
+
+#[test]
 fn disjoint_multicursor_structural_edit_is_one_transaction() {
     let mut model = TextDocumentModel::from_source("a\nb\nc\n");
     model.set_selections(vec![TextSelection::caret(0), TextSelection::caret(4)]);
     assert!(apply_model_structural(
         &mut model,
         EditorSyntax::Spice,
+        Indentation::default(),
         StructuralCommand::ToggleComment,
     ));
     assert_eq!(model.to_source(), "* a\nb\n* c\n");
@@ -211,7 +232,11 @@ fn disjoint_multicursor_structural_edit_is_one_transaction() {
 fn smart_newline_preserves_line_endings_and_indents_language_blocks() {
     let mut model = TextDocumentModel::from_source("    .subckt amp a b\r\n");
     model.set_selections(vec![TextSelection::caret(19)]);
-    assert!(insert_smart_newline(&mut model, EditorSyntax::Spice));
+    assert!(insert_smart_newline(
+        &mut model,
+        EditorSyntax::Spice,
+        Indentation::default()
+    ));
     assert_eq!(model.to_source(), "    .subckt amp a b\r\n        \r\n");
 }
 
@@ -414,7 +439,11 @@ fn verilog_a_indents_after_a_line_that_opens_a_block_and_only_then() {
     let newline_after = |line: &str| {
         let mut model = TextDocumentModel::from_source(line);
         model.set_selections(vec![TextSelection::caret(model.len_chars())]);
-        assert!(insert_smart_newline(&mut model, EditorSyntax::VerilogA));
+        assert!(insert_smart_newline(
+            &mut model,
+            EditorSyntax::VerilogA,
+            Indentation::default()
+        ));
         model.to_source()
     };
     assert_eq!(newline_after("  analog begin"), "  analog begin\n      ");
@@ -1276,7 +1305,13 @@ fn structural_over_whole_text(
             cursor: model.char_to_byte(line_start(group.end)),
         };
         let before_len = source.len();
-        let result = apply_structural_command(&mut source, selection, syntax, command);
+        let result = apply_structural_command(
+            &mut source,
+            selection,
+            syntax,
+            Indentation::default(),
+            command,
+        );
         let delta = source.len() as isize - before_len as isize;
         let changed_from = selection
             .anchor
@@ -1362,7 +1397,7 @@ fn structural_commands_on_the_lines_they_touch_match_the_whole_text() {
         model.set_selections(selections);
         let (expected_text, expected_selections) =
             structural_over_whole_text(&model, syntax, command);
-        let changed = apply_model_structural(&mut model, syntax, command);
+        let changed = apply_model_structural(&mut model, syntax, Indentation::default(), command);
         let context = format!("case {case}: {command:?} in {syntax:?} over {text:?}");
         assert_eq!(model.to_source(), expected_text, "{context}");
         assert_eq!(changed, expected_text != text, "{context}");

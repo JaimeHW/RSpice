@@ -11,6 +11,7 @@
 
 use std::collections::HashMap;
 
+use crate::workbench::text_editor::text_editor_commands::Indentation;
 use crate::workbench::text_editor::text_editor_commands::veriloga_blocks::{
     BlockKind, BlockWord, block_words,
 };
@@ -18,7 +19,6 @@ use crate::workbench::text_editor::text_editor_commands::veriloga_syntax::{
     LineState, SyntaxClass, SyntaxSpan, tokenize_line,
 };
 
-const INDENT_WIDTH: usize = 4;
 /// Words that stand level with the statement they continue: a `begin` written
 /// under its `if`, and the `else` of it.
 const STANDS_LEVEL: [&str; 2] = ["begin", "else"];
@@ -54,10 +54,15 @@ struct Line<'a> {
     indent: usize,
 }
 
-/// `source`, formatted. Idempotent: formatting the result changes nothing.
+/// `source`, formatted, indented by the step it already uses. Idempotent:
+/// formatting the result changes nothing.
 pub(crate) fn format_source(source: &str) -> String {
+    let indentation = Indentation::of_lines(source.lines());
+    // Indentation is placed in columns; with tabs, a tab is as wide as the
+    // editor draws it, so a line lined up under a bracket stays under it.
+    let width = indentation.cells();
     let mut lines = read_lines(source);
-    place_lines(&mut lines);
+    place_lines(&mut lines, width);
     let rows = aligned_rows(&lines);
     let mut output = String::with_capacity(source.len() + source.len() / 8);
     for (index, line) in lines.iter().enumerate() {
@@ -68,7 +73,12 @@ pub(crate) fn format_source(source: &str) -> String {
                 .get(&index)
                 .map_or_else(|| line.text.trim_start(), String::as_str);
             if !body.is_empty() {
-                output.extend(std::iter::repeat_n(' ', line.indent));
+                if indentation == Indentation::Tab {
+                    output.extend(std::iter::repeat_n('\t', line.indent / width));
+                    output.extend(std::iter::repeat_n(' ', line.indent % width));
+                } else {
+                    output.extend(std::iter::repeat_n(' ', line.indent));
+                }
                 output.push_str(body);
             }
         }
@@ -190,7 +200,7 @@ fn follow_words(
 }
 
 /// Decide each line's indentation.
-fn place_lines(lines: &mut [Line<'_>]) {
+fn place_lines(lines: &mut [Line<'_>], width: usize) {
     let mut depth = 0usize;
     // The depth at each open `ifdef`, so every branch starts where the first
     // did: the two branches each open what the one `end` after them closes.
@@ -215,7 +225,7 @@ fn place_lines(lines: &mut [Line<'_>]) {
                 }
                 _ => depth,
             };
-            line.indent = at * INDENT_WIDTH;
+            line.indent = at * width;
             follow_words(&words, &mut depth, &mut conditionals, true);
             continue;
         }
@@ -239,14 +249,14 @@ fn place_lines(lines: &mut [Line<'_>]) {
         }
         let first_word = code_spans(line).next().map_or("", |span| word(line, span));
         let closes_bracket = code.starts_with([')', ']', '}']);
-        let level = depth.saturating_add_signed(lowest) * INDENT_WIDTH;
+        let level = depth.saturating_add_signed(lowest) * width;
         line.indent = match (brackets.last(), continuing) {
             _ if is_blank => 0,
             (Some(Align::Under(column)), _) => *column,
-            (Some(Align::Hang(hang)), _) if closes_bracket => hang.saturating_sub(INDENT_WIDTH),
+            (Some(Align::Hang(hang)), _) if closes_bracket => hang.saturating_sub(width),
             (Some(Align::Hang(hang)), _) => *hang,
             (None, Some(statement)) if !comment_only && !STANDS_LEVEL.contains(&first_word) => {
-                list_column.unwrap_or(statement + INDENT_WIDTH)
+                list_column.unwrap_or(statement + width)
             }
             _ => level,
         };
@@ -259,7 +269,7 @@ fn place_lines(lines: &mut [Line<'_>]) {
         if !was_continuing {
             list_column = declarator_column(line).map(|column| line.indent + column);
         }
-        follow_brackets(line, &mut brackets, statement_indent);
+        follow_brackets(line, &mut brackets, statement_indent, width);
         let ended = brackets.is_empty() && ends_statement(line, &words, was_continuing);
         continuing = (!ended).then_some(statement_indent);
         if ended {
@@ -269,7 +279,12 @@ fn place_lines(lines: &mut [Line<'_>]) {
 }
 
 /// Track the brackets opened and closed on `line`, placed at `line.indent`.
-fn follow_brackets(line: &Line<'_>, brackets: &mut Vec<Align>, statement_indent: usize) {
+fn follow_brackets(
+    line: &Line<'_>,
+    brackets: &mut Vec<Align>,
+    statement_indent: usize,
+    width: usize,
+) {
     let lead = line.text.len() - line.text.trim_start().len();
     for span in code_spans(line) {
         if span.class == SyntaxClass::String {
@@ -283,7 +298,7 @@ fn follow_brackets(line: &Line<'_>, brackets: &mut Vec<Align>, statement_indent:
                         let column = line.text[lead..next.range.start].chars().count();
                         Align::Under(line.indent + column)
                     }
-                    None => Align::Hang(statement_indent + INDENT_WIDTH),
+                    None => Align::Hang(statement_indent + width),
                 });
             }
             ")" | "]" | "}" => {
@@ -522,6 +537,22 @@ mod tests {
             format_source(source),
             "module m;\r\n\r\n    real x;\r\nendmodule\r\n"
         );
+    }
+
+    #[test]
+    fn a_file_keeps_the_indentation_step_it_uses() {
+        let two = "module m;\n  real x;\n  analog begin\n    x = 1;\n      end\nendmodule\n";
+        assert_eq!(
+            format_source(two),
+            "module m;\n  real x;\n  analog begin\n    x = 1;\n  end\nendmodule\n"
+        );
+        let tabs = "module m(a,\nb);\n\treal x;\n\tanalog begin\nx = 1;\n\tend\nendmodule\n";
+        assert_eq!(
+            format_source(tabs),
+            "module m(a,\n\t b);\n\treal x;\n\tanalog begin\n\t\tx = 1;\n\tend\nendmodule\n"
+        );
+        let none = "module m;\nreal x;\nendmodule\n";
+        assert_eq!(format_source(none), "module m;\n    real x;\nendmodule\n");
     }
 
     #[test]

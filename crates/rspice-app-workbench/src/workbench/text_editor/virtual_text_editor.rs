@@ -42,7 +42,7 @@ use crate::ui::widgets::{Problem, paint_problem_mark};
 
 use super::text_document_model::{Keystroke, TextDocumentModel, TextSelection};
 use super::text_editor_commands::{
-    ByteSelection, EditorSyntax, apply_structural_command, publish_caret_line,
+    ByteSelection, EditorSyntax, Indentation, apply_structural_command, publish_caret_line,
     take_queued_caret_char_index, take_queued_caret_position, take_queued_standard_command,
     take_queued_structural_command, take_queued_text_replacement, take_queued_view_command,
     veriloga_blocks::{
@@ -119,6 +119,9 @@ struct VirtualEditorSession {
     fold_regions: Option<FoldRegions>,
     /// The bracket or block word the caret stands at and its other end.
     pairs: pairs::PairFinder,
+    /// The step the text is indented by, read from it when the editor
+    /// takes a text from its owner.
+    indentation: Indentation,
 }
 
 /// The regions a text folds into, found for one revision of it in one
@@ -191,6 +194,7 @@ impl Default for VirtualEditorSession {
             restore_scroll: None,
             fold_regions: None,
             pairs: pairs::PairFinder::default(),
+            indentation: Indentation::default(),
         }
     }
 }
@@ -515,6 +519,15 @@ pub fn show_virtual_text_editor(
     {
         restart_maximum_column_scan(&mut session);
         session.ime = None;
+        session.indentation = Indentation::of_lines(
+            session
+                .model
+                .line_slices()
+                .map(|line| line.to_string())
+                .collect::<Vec<_>>()
+                .iter()
+                .map(String::as_str),
+        );
     }
     session.bound_revision = source.revision();
     session.owner_history = style.owner_history;
@@ -604,7 +617,7 @@ pub fn show_virtual_text_editor(
         if command == StructuralCommand::MatchBracket {
             session.pairs.go_to_partner(&mut session.model, syntax);
         } else {
-            apply_model_structural(&mut session.model, syntax, command);
+            apply_model_structural(&mut session.model, syntax, session.indentation, command);
         }
         reveal = reveal.or(Some(Reveal::Nearest));
     }
@@ -1143,7 +1156,7 @@ pub fn show_virtual_text_editor(
                 // the line reaches, so a nested block's depth reads at a
                 // glance.
                 if span.first {
-                    let unit = syntax.indentation().chars().count().max(1);
+                    let unit = session.indentation.cells();
                     let guide = Stroke::new(1.0, style.border);
                     for stop in 0..indent_depth(&session.model, line.logical_line, unit) {
                         let x = row_painter.round_to_pixel_center(
@@ -2101,17 +2114,22 @@ fn apply_key_action(
             if keys.syntax == EditorSyntax::VerilogA {
                 dedent_closing_word_at_caret(&mut session.model);
             }
-            insert_smart_newline(&mut session.model, keys.syntax);
+            insert_smart_newline(&mut session.model, keys.syntax, session.indentation);
             session.preferred_column = None;
             outcome.caret_moved = true;
         }
         KeyAction::Indent if editable && !keys.tab_moves_focus => {
-            indent_at_selections(&mut session.model, keys.syntax);
+            indent_at_selections(&mut session.model, keys.syntax, session.indentation);
             session.preferred_column = None;
             outcome.caret_moved = true;
         }
         KeyAction::Outdent if editable && !keys.tab_moves_focus => {
-            apply_model_structural(&mut session.model, keys.syntax, StructuralCommand::Outdent);
+            apply_model_structural(
+                &mut session.model,
+                keys.syntax,
+                session.indentation,
+                StructuralCommand::Outdent,
+            );
             session.preferred_column = None;
             outcome.caret_moved = true;
         }
@@ -2447,6 +2465,7 @@ fn step_history(session: &mut VirtualEditorSession, command: StandardCommand) {
 fn apply_model_structural(
     model: &mut TextDocumentModel,
     syntax: EditorSyntax,
+    indentation: Indentation,
     command: StructuralCommand,
 ) -> bool {
     // Go to matching moves the caret, not lines: the pair finder answers it.
@@ -2490,7 +2509,7 @@ fn apply_model_structural(
             cursor: model.char_to_byte(line_start(group.end)) - window_byte,
         };
         let before_len = source.len();
-        let result = apply_structural_command(&mut source, selection, syntax, command);
+        let result = apply_structural_command(&mut source, selection, syntax, indentation, command);
         let delta = source.len() as isize - before_len as isize;
         let changed_from = selection
             .anchor
@@ -2531,22 +2550,29 @@ fn apply_model_structural(
 /// Tab in the source: while every selection lies on one line, indentation
 /// at each caret up to the next indent stop, replacing what is selected;
 /// once a selection spans lines, those whole lines indent.
-fn indent_at_selections(model: &mut TextDocumentModel, syntax: EditorSyntax) {
+fn indent_at_selections(
+    model: &mut TextDocumentModel,
+    syntax: EditorSyntax,
+    indentation: Indentation,
+) {
     let spans_lines = model.selections().iter().any(|selection| {
         let range = selection.range();
         model.line_column_for_char(range.start).0 != model.line_column_for_char(range.end).0
     });
     if spans_lines {
-        apply_model_structural(model, syntax, StructuralCommand::Indent);
+        apply_model_structural(model, syntax, indentation, StructuralCommand::Indent);
         return;
     }
-    let stop = syntax.indentation().chars().count().max(1);
     let padding = model
         .selections()
         .iter()
-        .map(|selection| {
-            let column = model.line_column_for_char(selection.range().start).1;
-            " ".repeat(stop - column % stop)
+        .map(|selection| match indentation {
+            Indentation::Tab => "\t".to_owned(),
+            Indentation::Spaces(_) => {
+                let stop = indentation.cells();
+                let column = model.line_column_for_char(selection.range().start).1;
+                " ".repeat(stop - column % stop)
+            }
         })
         .collect::<Vec<_>>();
     model.replace_at_selections(&padding);
@@ -2688,7 +2714,11 @@ fn normalize_newlines(text: &str, newline: &str) -> String {
         .replace('\n', newline)
 }
 
-fn insert_smart_newline(model: &mut TextDocumentModel, syntax: EditorSyntax) -> bool {
+fn insert_smart_newline(
+    model: &mut TextDocumentModel,
+    syntax: EditorSyntax,
+    step: Indentation,
+) -> bool {
     let newline = model.preferred_newline();
     let replacements = model
         .selections()
@@ -2729,11 +2759,7 @@ fn insert_smart_newline(model: &mut TextDocumentModel, syntax: EditorSyntax) -> 
             };
             format!(
                 "{newline}{indentation}{}",
-                if opens_block {
-                    syntax.indentation()
-                } else {
-                    ""
-                }
+                if opens_block { step.text() } else { "" }
             )
         })
         .collect::<Vec<_>>();

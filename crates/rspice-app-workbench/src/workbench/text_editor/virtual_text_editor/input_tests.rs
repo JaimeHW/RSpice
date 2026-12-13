@@ -248,28 +248,31 @@ fn tab_indents_at_the_caret_and_whole_lines_under_a_selection() {
     let _ = bench.key(Key::Tab, Modifiers::NONE);
     assert_eq!(bench.source, "a\n  b b\n    ccc\n", "one space to the stop");
     let _ = bench.key(Key::Tab, Modifiers::NONE);
-    assert_eq!(bench.source, "a\n  b     b\n    ccc\n", "a whole stop");
+    assert_eq!(
+        bench.source, "a\n  b   b\n    ccc\n",
+        "a whole step of the two spaces the file indents by"
+    );
 
     // A selection across lines indents those lines and stays selected.
     bench.move_caret_to(1, 1);
     let _ = bench.key(Key::ArrowDown, Modifiers::SHIFT);
     let _ = bench.key(Key::ArrowRight, Modifiers::SHIFT);
     let indented = bench.key(Key::Tab, Modifiers::NONE);
-    assert_eq!(bench.source, "    a\n      b     b\n    ccc\n");
+    assert_eq!(bench.source, "  a\n    b   b\n    ccc\n");
     assert_eq!(
         indented.selected,
-        Some((0, 11)),
+        Some((0, 7)),
         "the selection keeps the lines' text and their new indentation"
     );
     let outdented = bench.key(Key::Tab, Modifiers::SHIFT);
-    assert_eq!(bench.source, "a\n  b     b\n    ccc\n");
+    assert_eq!(bench.source, "a\n  b   b\n    ccc\n");
     assert_eq!(outdented.selected, Some((0, 3)));
 
-    // Shift+Tab on a caret takes one stop off its line and keeps the caret
+    // Shift+Tab on a caret takes one step off its line and keeps the caret
     // on the text it was before.
     bench.move_caret_to(3, 6);
     let outdented = bench.key(Key::Tab, Modifiers::SHIFT);
-    assert_eq!(bench.source, "a\n  b     b\nccc\n");
+    assert_eq!(bench.source, "a\n  b   b\n  ccc\n");
     assert_eq!(
         (outdented.cursor_char_index, outdented.selected),
         (13, None)
@@ -333,8 +336,8 @@ fn typing_a_verilog_a_block_indents_its_body_and_brings_its_end_back() {
     }
     let _ = bench.key(Key::Enter, Modifiers::NONE);
     assert_eq!(
-        bench.source,
-        "module m;\n  analog begin\n      x = 1;\n  end\n  "
+        bench.source, "module m;\n  analog begin\n    x = 1;\n  end\n  ",
+        "the body is indented by the two spaces the file indents by"
     );
 }
 

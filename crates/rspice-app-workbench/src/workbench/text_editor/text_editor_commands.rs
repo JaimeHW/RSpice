@@ -102,15 +102,134 @@ pub enum EditorSyntax {
 }
 
 impl EditorSyntax {
-    pub const fn indentation(self) -> &'static str {
-        "    "
-    }
-
     const fn comment(self) -> &'static str {
         match self {
             Self::Spice => "* ",
             Self::Spectre | Self::VerilogA => "// ",
             Self::Toml => "# ",
+        }
+    }
+}
+
+/// One step of indentation as a file writes it: a tab, or a run of spaces.
+/// Tab, Enter, Indent, Outdent and Format document indent by the step the
+/// file already uses, read from its text; a file with no indented line
+/// takes four spaces.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Indentation {
+    Tab,
+    Spaces(u8),
+}
+
+impl Default for Indentation {
+    fn default() -> Self {
+        Self::Spaces(4)
+    }
+}
+
+impl Indentation {
+    /// The widest run of spaces read as one step.
+    const WIDEST: usize = 8;
+
+    /// The text of one step.
+    pub fn text(self) -> &'static str {
+        match self {
+            Self::Tab => "\t",
+            Self::Spaces(count) => &"        "[..usize::from(count).clamp(1, Self::WIDEST)],
+        }
+    }
+
+    /// How many character cells one step spans on screen: a tab reaches the
+    /// next tab stop.
+    pub fn cells(self) -> usize {
+        match self {
+            Self::Tab => super::text_document_model::TAB_STOP,
+            Self::Spaces(count) => usize::from(count).clamp(1, Self::WIDEST),
+        }
+    }
+
+    /// The step `lines` are indented by, guessed as other editors guess it.
+    /// Lines that start with a tab vote for tabs and lines that start with
+    /// a space for spaces. Among spaces, each rise in indentation from one
+    /// line to the next counts for its width: the width counted most often
+    /// is the step, two before four before six before eight before three,
+    /// five and seven where counts are equal, and two over four when two is
+    /// counted at least half as often. Blank lines, the inside of a block
+    /// comment and a line a backslash continues say nothing, as a rise of
+    /// one space does (a line lined up under the one it continues). A file
+    /// with no rise takes four spaces.
+    pub fn of_lines<'a>(lines: impl IntoIterator<Item = &'a str>) -> Self {
+        let (mut tabs, mut spaced) = (0usize, 0usize);
+        let mut rises = [0usize; Self::WIDEST + 1];
+        let mut previous = 0usize;
+        let (mut in_comment, mut continued) = (false, false);
+        for line in lines {
+            let text = line.trim_end_matches(['\n', '\r']);
+            let (was_in_comment, was_continued) = (in_comment, continued);
+            in_comment = in_block_comment_after(text, in_comment);
+            continued = text.trim_end().ends_with('\\');
+            if was_in_comment || was_continued || text.trim_start().is_empty() {
+                continue;
+            }
+            if text.starts_with('\t') {
+                tabs += 1;
+                continue;
+            }
+            let width = text.len() - text.trim_start_matches(' ').len();
+            if text[width..].starts_with('\t') {
+                continue;
+            }
+            if width > 0 {
+                spaced += 1;
+            }
+            if let Some(rise) = width
+                .checked_sub(previous)
+                .filter(|rise| (2..=Self::WIDEST).contains(rise))
+            {
+                rises[rise] += 1;
+            }
+            previous = width;
+        }
+        if tabs > spaced {
+            return Self::Tab;
+        }
+        let (mut step, mut counted) = (4, 0);
+        for candidate in [2, 4, 6, 8, 3, 5, 7] {
+            if rises[candidate] > counted {
+                (step, counted) = (candidate, rises[candidate]);
+            }
+        }
+        if step == 4 && rises[2] > 0 && 2 * rises[2] >= rises[4] {
+            step = 2;
+        }
+        Self::Spaces(u8::try_from(step).unwrap_or(4))
+    }
+}
+
+/// Whether a block comment is still open at the end of `text`, a line
+/// that starts inside one when `inside`. A line comment closes nothing and
+/// opens nothing.
+fn in_block_comment_after(text: &str, mut inside: bool) -> bool {
+    let mut rest = text;
+    loop {
+        if inside {
+            let Some(close) = rest.find("*/") else {
+                return true;
+            };
+            inside = false;
+            rest = &rest[close + 2..];
+        } else {
+            let Some(open) = rest.find("/*") else {
+                return false;
+            };
+            if rest
+                .find("//")
+                .is_some_and(|line_comment| line_comment < open)
+            {
+                return false;
+            }
+            inside = true;
+            rest = &rest[open + 2..];
         }
     }
 }
@@ -430,13 +549,14 @@ pub(crate) fn apply_structural_command(
     source: &mut String,
     selection: ByteSelection,
     syntax: EditorSyntax,
+    indentation: Indentation,
     command: StructuralCommand,
 ) -> StructuralEditResult {
     let selection = clamp_selection(source, selection);
     let lines = selected_line_range(source, selection);
     match command {
-        StructuralCommand::Indent => indent(source, selection, lines, syntax.indentation()),
-        StructuralCommand::Outdent => outdent(source, selection, lines, syntax.indentation()),
+        StructuralCommand::Indent => indent(source, selection, lines, indentation.text()),
+        StructuralCommand::Outdent => outdent(source, selection, lines, indentation.text()),
         StructuralCommand::ToggleComment => {
             toggle_comment(source, selection, lines, syntax.comment())
         }
@@ -803,6 +923,7 @@ mod tests {
             &mut source,
             selection,
             EditorSyntax::Toml,
+            Indentation::default(),
             StructuralCommand::Indent,
         );
         assert_eq!(source, "    α = 1\n    β = 2\n");
@@ -810,6 +931,7 @@ mod tests {
             &mut source,
             indented.selection,
             EditorSyntax::Toml,
+            Indentation::default(),
             StructuralCommand::ToggleComment,
         );
         assert_eq!(source, "    # α = 1\n    # β = 2\n");
@@ -817,6 +939,7 @@ mod tests {
             &mut source,
             commented.selection,
             EditorSyntax::Toml,
+            Indentation::default(),
             StructuralCommand::ToggleComment,
         );
         assert_eq!(source, "    α = 1\n    β = 2\n");
@@ -824,6 +947,7 @@ mod tests {
             &mut source,
             uncommented.selection,
             EditorSyntax::Toml,
+            Indentation::default(),
             StructuralCommand::Outdent,
         );
         assert_eq!(source, "α = 1\nβ = 2\n");
@@ -836,6 +960,7 @@ mod tests {
             &mut source,
             caret(5),
             EditorSyntax::Spice,
+            Indentation::default(),
             StructuralCommand::DuplicateLine,
         );
         assert_eq!(source, "one\ntwo\ntwo\nthree\n");
@@ -843,6 +968,7 @@ mod tests {
             &mut source,
             duplicated.selection,
             EditorSyntax::Spice,
+            Indentation::default(),
             StructuralCommand::MoveLineDown,
         );
         assert_eq!(source, "one\ntwo\nthree\ntwo\n");
@@ -850,6 +976,7 @@ mod tests {
             &mut source,
             moved.selection,
             EditorSyntax::Spice,
+            Indentation::default(),
             StructuralCommand::DeleteLine,
         );
         assert_eq!(source, "one\ntwo\nthree\n");
@@ -862,6 +989,7 @@ mod tests {
             &mut source,
             caret(5),
             EditorSyntax::Spice,
+            Indentation::default(),
             StructuralCommand::DuplicateLine,
         );
         assert_eq!(source, "one\ntwo\ntwo");
@@ -877,7 +1005,13 @@ mod tests {
         selection: ByteSelection,
         command: StructuralCommand,
     ) -> StructuralEditResult {
-        apply_structural_command(source, selection, EditorSyntax::Spice, command)
+        apply_structural_command(
+            source,
+            selection,
+            EditorSyntax::Spice,
+            Indentation::default(),
+            command,
+        )
     }
 
     #[test]
@@ -968,12 +1102,76 @@ mod tests {
     }
 
     #[test]
+    fn the_indentation_step_is_read_from_the_file() {
+        let read = |text: &str| Indentation::of_lines(text.lines());
+        assert_eq!(read(""), Indentation::Spaces(4));
+        assert_eq!(
+            read("module m;\nreal x;\nendmodule\n"),
+            Indentation::Spaces(4)
+        );
+        assert_eq!(
+            read("module m;\n  real x;\n  analog begin\n    x = 1;\n\n  end\nendmodule\n"),
+            Indentation::Spaces(2)
+        );
+        assert_eq!(
+            read(
+                "module m(a,\n         b);\n    real x;\n    analog begin\n        x = 1;\n    end\nendmodule\n"
+            ),
+            Indentation::Spaces(4)
+        );
+        assert_eq!(
+            read("module m;\n\treal x;\n\tanalog begin\n\t\tx = 1;\n    // aside\n\tend\n"),
+            Indentation::Tab
+        );
+        assert_eq!(
+            read("module m;\n/* keep\n     this\n*/\n`define X(a) \\\n   a + 1\nendmodule\n"),
+            Indentation::Spaces(4),
+            "a block comment and a continued line say nothing"
+        );
+        assert_eq!(
+            read("a\n    b\n  c\n      d\n  e\n      f\ng\n  h\ni\n  j\n"),
+            Indentation::Spaces(2),
+            "two counted half as often as four"
+        );
+        assert_eq!(Indentation::Tab.text(), "\t");
+        assert_eq!(Indentation::Spaces(2).text(), "  ");
+        assert_eq!(Indentation::Spaces(2).cells(), 2);
+    }
+
+    #[test]
+    fn indent_and_outdent_use_the_files_step() {
+        let mut source = "a\n\tb\n".to_owned();
+        let indented = apply_structural_command(
+            &mut source,
+            ByteSelection {
+                anchor: 0,
+                cursor: 5,
+            },
+            EditorSyntax::VerilogA,
+            Indentation::Tab,
+            StructuralCommand::Indent,
+        );
+        assert!(indented.changed);
+        assert_eq!(source, "\ta\n\t\tb\n");
+        let mut source = "    a\n".to_owned();
+        apply_structural_command(
+            &mut source,
+            caret(0),
+            EditorSyntax::VerilogA,
+            Indentation::Spaces(2),
+            StructuralCommand::Outdent,
+        );
+        assert_eq!(source, "  a\n");
+    }
+
+    #[test]
     fn spice_comments_begin_after_existing_indentation() {
         let mut source = "  R1 in out 1k\n".to_owned();
         apply_structural_command(
             &mut source,
             caret(4),
             EditorSyntax::Spice,
+            Indentation::default(),
             StructuralCommand::ToggleComment,
         );
         assert_eq!(source, "  * R1 in out 1k\n");
