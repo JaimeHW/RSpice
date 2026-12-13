@@ -605,6 +605,72 @@ fn va_white_noise_matches_native_resistor_thermal() {
     }
 }
 
+/// A noise power may read its own branch's flow, a flow through an internal
+/// node, or a value an `@(initial_step)` fixed. Each is read at the operating
+/// point the analysis linearizes around, so a shot noise is 2qI at the solved
+/// current and the event-fixed power is the value the event wrote.
+#[test]
+fn noise_powers_read_branch_flows_and_initial_step_values_at_the_operating_point() {
+    const Q: f64 = 1.602176462e-19;
+    let model = write_model(
+        "flow_and_event_noise.va",
+        r#"
+`include "disciplines.vams"
+module shot_noise(a, c);
+    inout a, c;
+    electrical a, c;
+    parameter real r = 2k from (0:inf);
+    real scale;
+    analog begin
+        @(initial_step) scale = 3.0;
+        I(a, c) <+ V(a, c) / r;
+        I(a, c) <+ white_noise(2*1.602176462e-19*abs(I(a, c)), "shot");
+        I(a, c) <+ flicker_noise(scale*1e-20, 1.0, "fixed");
+    end
+endmodule
+
+module inner_noise(a, c);
+    inout a, c;
+    electrical a, c, m;
+    parameter real r = 2k from (0:inf);
+    analog begin
+        I(a, m) <+ V(a, m) / (r/2);
+        I(m, c) <+ V(m, c) / (r/2);
+        I(a, m) <+ white_noise(2*1.602176462e-19*abs(I(a, m)), "inner");
+    end
+endmodule
+"#,
+    );
+    let frequencies = [1.0, 10.0, 1.0e3, 1.0e6];
+    let deck = |module: &str| {
+        format!(
+            "* noise powers read flows and an initial-step value\n\
+             I1 0 a dc 1m\n\
+             X1 a 0 {module} r=2k\n\
+             .va \"{model}\" {module}\n\
+             .end\n"
+        )
+    };
+    // 1 mA through 2 kOhm: across the whole resistor for the first module,
+    // and, for the second, across the first 1 kOhm half the inner source
+    // shunts.
+    const CURRENT: f64 = 1.0e-3;
+    let check = |module: &str, expected: fn(f64) -> f64| {
+        let observed = output_noise(&deck(module), "a", &frequencies);
+        for (frequency, density) in frequencies.into_iter().zip(observed) {
+            let expected = expected(frequency);
+            assert!(
+                ((density - expected) / expected).abs() < 1.0e-12,
+                "{module} at {frequency} Hz: {density:.16e}, expected {expected:.16e}"
+            );
+        }
+    };
+    check("shot_noise", |frequency| {
+        (2.0 * Q * CURRENT + 3.0e-20 / frequency) * 2.0e3 * 2.0e3
+    });
+    check("inner_noise", |_| 2.0 * Q * CURRENT * 1.0e3 * 1.0e3);
+}
+
 const FLICKER_SOURCE: &str = r#"
 `include "disciplines.vams"
 module flsrc(p, n);
