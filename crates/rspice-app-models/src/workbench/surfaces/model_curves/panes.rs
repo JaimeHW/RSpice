@@ -37,6 +37,11 @@ const POINT_MARKS: [TraceMarkerShape; 5] = [
 ];
 /// The room cleared around a point picked out, from its middle.
 const PICKED_CLEAR: f32 = 7.5;
+/// The side of a datasheet point's mark.
+const MARK_SIDE: f32 = 8.0;
+/// How far a point's mark reaches past its middle, its outline included:
+/// the room a point standing on the plot's edge is drawn whole in.
+const MARK_REACH: f32 = 5.0;
 /// How near a point's middle a press on it lands.
 const PRESS_REACH: f32 = 8.0;
 /// The dots the curves of the model as last saved are drawn in.
@@ -588,7 +593,12 @@ fn show_pane(
     let name = format!("{} against {}", pane.y.quantity, pane.x.quantity);
     // Where each point's mark stands, for a press on one.
     let places = RefCell::new(Vec::new());
-    let mut spec = PlotSpec::new(x_axis, x_scale, y_axis).accessible_name(&name);
+    // The X axis ends on the curves' and the points' last values, so a
+    // point there stands on the plot's right edge: the plot keeps room past
+    // it for the rest of its mark.
+    let mut spec = PlotSpec::new(x_axis, x_scale, y_axis)
+        .accessible_name(&name)
+        .with_right_margin(MARK_REACH);
     if !place.x_row {
         spec = spec.without_x_axis_chrome();
     }
@@ -630,7 +640,13 @@ fn show_pane(
     let picked = shown.marked.unwrap_or_default();
     let background = t.color.canvas_bg;
     let placed = &places;
+    let pane_clip = ui.clip_rect();
     spec.overlay = Some(Box::new(move |painter, mapper| {
+        // A point on an edge of the plot is drawn whole, its mark standing
+        // past the edge, though never out of the pane.
+        let mut painter = painter.clone();
+        painter.set_clip_rect(mapper.rect.expand(MARK_REACH).intersect(pane_clip));
+        let painter = &painter;
         let y_at = |value: f64| {
             if y_log {
                 let fraction = (value.log10() - y_min.log10()) / (y_max.log10() - y_min.log10());
@@ -662,14 +678,14 @@ fn show_pane(
                 }
                 last = at;
                 placed.borrow_mut().push((at, place));
-                let swatch = Rect::from_center_size(at, vec2(8.0, 8.0));
+                let swatch = Rect::from_center_size(at, vec2(MARK_SIDE, MARK_SIDE));
                 paint_marker_swatch(painter, swatch, *ink, mark, Color32::TRANSPARENT);
             }
         }
         // Those picked out stand over the rest, filled and clear of them.
         for (at, ink, mark) in chosen {
             painter.circle_filled(at, PICKED_CLEAR, background);
-            let swatch = Rect::from_center_size(at, vec2(8.0, 8.0));
+            let swatch = Rect::from_center_size(at, vec2(MARK_SIDE, MARK_SIDE));
             paint_marker_swatch(painter, swatch, ink, mark, ink);
         }
     }));
@@ -750,9 +766,10 @@ fn value_at(data: &CurveData, x: f64) -> Option<f64> {
         })
 }
 
-/// The span `values` cover: on decades, the whole decades around the
-/// values above zero; else the values' own span. A span with nothing in it
-/// is a unit one.
+/// The span `values` cover, on decades those above zero. A span with
+/// nothing in it is a unit one, on decades a decade. One value alone stands
+/// in the middle of a span: a tenth of itself either side, on decades half
+/// a decade.
 fn span(values: impl Iterator<Item = f64>, log: bool) -> (f64, f64) {
     let (low, high) = values
         .filter(|value| value.is_finite() && (!log || *value > 0.0))
@@ -762,22 +779,28 @@ fn span(values: impl Iterator<Item = f64>, log: bool) -> (f64, f64) {
     if !low.is_finite() {
         return if log { (1.0, 10.0) } else { (0.0, 1.0) };
     }
-    if log {
-        let low = 10f64.powf(low.log10().floor());
-        let high = 10f64.powf(high.log10().ceil());
-        return (low, if high > low { high } else { low * 10.0 });
-    }
     if high > low {
         (low, high)
+    } else if log {
+        let half = 10f64.sqrt();
+        (low / half, high * half)
     } else {
         let pad = if high == 0.0 { 1.0 } else { high.abs() * 0.1 };
         (low - pad, high + pad)
     }
 }
 
+/// A span on decades with the room above and below its values a linear
+/// value axis takes, a share of the decades it spans.
+fn padded_decades((low, high): (f64, f64)) -> (f64, f64) {
+    let room = 10f64.powf((high / low).log10() * plot::FIT_HEADROOM);
+    (low / room, high * room)
+}
+
 /// An axis over `span`: the quantity is its caption, the unit is stated once.
 /// A value axis takes room above and below its curves; a swept one spans the
-/// sweep exactly.
+/// sweep exactly. On decades it spans its values, not the whole decades
+/// around them, and marks the decades inside.
 fn axis(axis: &CurveAxis, span: (f64, f64), value: bool) -> Axis {
     // A phase is read in the steps a reader counts degrees in, each tick
     // marked as degrees.
@@ -801,7 +824,8 @@ fn axis(axis: &CurveAxis, span: (f64, f64), value: bool) -> Axis {
         return built.with_label(axis.quantity.clone());
     }
     let built = if axis.log {
-        Axis::log_decades(span.0, span.1, axis.unit.clone())
+        let (low, high) = if value { padded_decades(span) } else { span };
+        Axis::log_decades(low, high, axis.unit.clone())
     } else if value {
         let (low, high) = plot::padded_fit(span);
         Axis::linear(low, high, axis.unit.clone())
