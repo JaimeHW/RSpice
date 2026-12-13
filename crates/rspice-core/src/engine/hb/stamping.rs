@@ -124,6 +124,12 @@ impl Engine {
                 .map_err(super::hb_kernel_error)?;
         }
 
+        for vdmos in &circuit.vdmoses.devices {
+            solver
+                .add_native_vdmos(vdmos.clone())
+                .map_err(super::hb_kernel_error)?;
+        }
+
         // The capability gate admits only memoryless code models the
         // collocation sampler reads through node voltages.
         for instance in &circuit.xspice_instances {

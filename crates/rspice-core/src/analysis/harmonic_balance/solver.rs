@@ -64,6 +64,7 @@ pub(crate) use generated_veriloga::generated_site_row_name;
 use veriloga::HbVerilogADevice;
 
 pub(crate) use devices::ScaledNonnegative;
+pub(crate) use native_bjt::NativeNoiseDevices;
 pub(crate) use periodic_ac::{
     PeriodicNoiseOutput, PeriodicNoiseProjection, PeriodicObservation,
     normalize_scaled_noise_waveform,
@@ -1189,6 +1190,7 @@ pub struct HbSolver {
     native_bsim3: Vec<crate::device::mosfet::bsim3v3::Bsim3v3Device>,
     native_bsim4: Vec<crate::device::mosfet::bsim4v8::Bsim4v8Device>,
     native_mos: Vec<crate::device::Mosfet>,
+    native_vdmos: Vec<crate::device::Vdmos>,
     /// Memoryless code models, sampled through their node voltages.
     code_models: Vec<code_models::HbCodeModel>,
     periodic_capacitors: Vec<capacitors::PeriodicCapacitor>,

@@ -47,5 +47,5 @@ pub(crate) use solver::{
     ExactPeriodicNetwork, HbDcSeedPolicy, PeriodicNoiseOutput, PeriodicNoiseProjection,
     PeriodicObservation, PeriodicSidebandWindow,
 };
-pub(crate) use solver::{ScaledNonnegative, normalize_scaled_noise_waveform};
+pub(crate) use solver::{NativeNoiseDevices, ScaledNonnegative, normalize_scaled_noise_waveform};
 pub(crate) use switching::{SwitchingReason, instead_card, switching_refusal};

@@ -165,6 +165,11 @@ impl HbSolver {
                 exclude_node(node);
             }
         }
+        for device in &self.native_vdmos {
+            for node in device.periodic_coupling_nodes() {
+                exclude_node(node);
+            }
+        }
         for device in &self.code_models {
             for &node in device.nodes() {
                 exclude_node(node);

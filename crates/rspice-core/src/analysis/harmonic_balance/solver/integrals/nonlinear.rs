@@ -331,6 +331,15 @@ impl HbSolver {
                 }
             }
         }
+        for device in &self.native_vdmos {
+            for row in device.periodic_coupling_nodes() {
+                for col in device.periodic_coupling_nodes() {
+                    if row > 0 && col > 0 {
+                        insert(row - 1, col - 1)?;
+                    }
+                }
+            }
+        }
         let mut mos_rate = self.num_nodes + self.mos_rate_branch_start();
         for device in &self.native_mos {
             let mut nodes = device.periodic_coupling_nodes().to_vec();

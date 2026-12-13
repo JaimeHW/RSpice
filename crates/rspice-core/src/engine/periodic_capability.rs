@@ -329,6 +329,12 @@ use CapabilitySupport::{Absent, Complete, Inapplicable, Restricted};
 /// reports the offending family by name; this states why it is a gap.
 const ENVELOPE_LINEAR_SUBSET: &str = "the envelope initializer supports R/L/C networks with expression \
      capacitance, fixed mutual inductance, diodes, classic JFETs, native GP/VBIC BJTs, classic MOS/BSIM3/BSIM4, lossless delay lines, and independent, controlled or behavioral sources";
+/// The condition behind a VDMOS's periodic contracts: every charge it stores
+/// a function of its branch voltages, which a Xyce LEVEL=18 card's Meyer
+/// capacitances are not.
+const VDMOS_CHARGES: &str = "VDMOS charges that are functions of the bias: every ngspice, LTspice and \
+     QSPICE card; a Xyce LEVEL=18 card's Meyer capacitances are not charges";
+const VDMOS_MEYER_GAP: &str = "Xyce LEVEL=18 VDMOS Meyer capacitances, which are not charges";
 const CYCLOSTATIONARY_FLICKER: &str = "stationary thermal/shot noise is exact; a nonzero flicker coefficient needs cyclostationary \
      colored-noise folding rather than a DC-bias substitution";
 const RESISTOR_CYCLOSTATIONARY_FLICKER: &str = "thermal noise and AF=2 signed-current flicker modulation are exact; other AF values \
@@ -556,15 +562,15 @@ pub(crate) const fn periodic_capability_descriptor(
             pss_state: Absent("BSIMSOI charge history"),
             envelope: Absent(ENVELOPE_LINEAR_SUBSET),
         },
-        // VDMOS has neither a periodic residual nor a periodic MNA stamp. Its
-        // gap is reported against the descriptor contract, which is the one the
-        // harmonic solver would have to stamp it into.
+        // The harmonic solver samples a VDMOS's transient currents and
+        // charges (`vdmos/device/periodic.rs`), and its noise sources at each
+        // sample; shooting carries its seven branch charges.
         F::Vdmos => PeriodicCapabilityDescriptor {
-            residual_jacobian: Inapplicable,
+            residual_jacobian: Restricted(VDMOS_CHARGES),
             dynamic_state: Complete,
-            small_signal: Absent("unstamped advanced semiconductor models"),
-            noise: Absent("periodic VDMOS noise sources need an exact periodic residual"),
-            pss_state: Absent("VDMOS charge history"),
+            small_signal: Restricted(VDMOS_CHARGES),
+            noise: Complete,
+            pss_state: Restricted(VDMOS_CHARGES),
             envelope: Absent(ENVELOPE_LINEAR_SUBSET),
         },
         F::Jfet => PeriodicCapabilityDescriptor {
@@ -1141,6 +1147,18 @@ fn periodic_residual_gaps_in_context(
         }
     }
 
+    if matches!(capability_support(F::Vdmos, Cap), Restricted(_)) {
+        let meyer = circuit
+            .vdmoses
+            .devices
+            .iter()
+            .filter(|vdmos| !vdmos.stores_charges_as_functions_of_bias())
+            .count();
+        if meyer > 0 {
+            gaps.push(describe(F::Vdmos, meyer, VDMOS_MEYER_GAP));
+        }
+    }
+
     if F::VoltageSwitch.instance_count(circuit) > 0
         && matches!(capability_support(F::VoltageSwitch, Cap), Restricted(_))
     {
@@ -1266,6 +1284,16 @@ fn periodic_descriptor_gaps_in_context(circuit: &CircuitData, carrier: bool) -> 
                     circuit,
                     crate::xspice::XspiceInstance::memoryless_sampling_refusal,
                 )),
+                F::Vdmos => {
+                    if circuit
+                        .vdmoses
+                        .devices
+                        .iter()
+                        .any(|vdmos| !vdmos.stores_charges_as_functions_of_bias())
+                    {
+                        gaps.push(CapabilityGap::new(family, VDMOS_MEYER_GAP));
+                    }
+                }
                 _ => {}
             },
         }
@@ -1450,6 +1478,16 @@ pub(in crate::engine) fn pss_state_gaps(circuit: &CircuitData) -> Vec<Capability
                             family,
                             "thermal resistor accepted temperature state",
                         ));
+                    }
+                }
+                F::Vdmos => {
+                    if circuit
+                        .vdmoses
+                        .devices
+                        .iter()
+                        .any(|vdmos| !vdmos.stores_charges_as_functions_of_bias())
+                    {
+                        gaps.push(CapabilityGap::new(family, VDMOS_MEYER_GAP));
                     }
                 }
                 F::GeneratedVerilogA => {

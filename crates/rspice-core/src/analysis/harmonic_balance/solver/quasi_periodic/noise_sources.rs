@@ -174,12 +174,7 @@ impl HbSolver {
         mut visit: impl FnMut(
             usize,
             usize,
-            (
-                &[crate::device::Bjt],
-                &[crate::device::Bsim3v3Device],
-                &[crate::device::Bsim4v8Device],
-                &[crate::device::Mosfet],
-            ),
+            crate::analysis::harmonic_balance::NativeNoiseDevices<'_>,
             &[Value],
             &ResourceLimits,
         ) -> Result<(), Error>,
@@ -189,6 +184,7 @@ impl HbSolver {
             && self.native_bsim3.is_empty()
             && self.native_bsim4.is_empty()
             && self.native_mos.is_empty()
+            && self.native_vdmos.is_empty()
         {
             return Ok(());
         }
@@ -225,6 +221,7 @@ impl HbSolver {
                         &solver.native_bsim3,
                         &solver.native_bsim4,
                         &solver.native_mos,
+                        &solver.native_vdmos,
                     ),
                     solution,
                     remaining,

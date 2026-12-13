@@ -96,6 +96,75 @@ struct ComplexBinAccumulator {
 }
 
 impl Engine {
+    /// A VDMOS's noise sources at the bias `solution`: the thermal noise of
+    /// its series drain, source, gate and body-diode resistances, its
+    /// channel's thermal and flicker noise, and, where the dialect carries it,
+    /// the body diode's shot noise. The small-signal noise analysis takes
+    /// them at the operating point, the periodic ones at each sample.
+    pub(in crate::engine) fn append_vdmos_noise_sources(
+        vdmos: &crate::device::Vdmos,
+        solution: &[Value],
+        noise_sources: &mut Vec<NoiseSource>,
+    ) -> Result<(), SimulationError> {
+        const VDMOS_OXIDE_CAPACITANCE: Value = 3.9 * 8.854214871e-12 / 1e-7;
+        let op = vdmos.noise_operating_point(solution);
+        for (mechanism, resistor) in [
+            ("RD", op.drain_resistor),
+            ("RS", op.source_resistor),
+            ("RG", op.gate_resistor),
+            ("RB", op.body_diode_resistor),
+        ] {
+            if let Some((node_pos, node_neg, resistance)) = resistor {
+                noise_sources.push(
+                    NoiseSource::thermal(vdmos.name.clone(), node_pos, node_neg, resistance)
+                        .with_identity(crate::analysis::NoiseSourceIdentity::mechanism(
+                            &vdmos.name,
+                            mechanism,
+                        )),
+                );
+            }
+        }
+        if let Some((drain, junction, current)) = op.body_diode_junction
+            && current != 0.0
+        {
+            noise_sources.push(
+                NoiseSource::shot(vdmos.name.clone(), drain, junction, current).with_identity(
+                    crate::analysis::NoiseSourceIdentity::mechanism(&vdmos.name, "D1"),
+                ),
+            );
+        }
+        let (drain, source) = op.channel;
+        let label = format!("{}:ID", vdmos.name);
+        let conductance =
+            Self::checked_noise_product(&label, 2.0 / 3.0, op.transconductance.abs())?;
+        if let Some(resistance) = Self::noise_resistance_from_conductance(&label, conductance)? {
+            noise_sources.push(
+                NoiseSource::thermal(vdmos.name.clone(), drain, source, resistance).with_identity(
+                    crate::analysis::NoiseSourceIdentity::mechanism(&vdmos.name, "ID"),
+                ),
+            );
+        }
+        if vdmos.flicker_kf != 0.0 {
+            noise_sources.push(Self::semiconductor_flicker_source(
+                NoiseSource::flicker_with_frequency_exponent(
+                    vdmos.name.clone(),
+                    drain,
+                    source,
+                    vdmos.flicker_kf / (VDMOS_OXIDE_CAPACITANCE * VDMOS_OXIDE_CAPACITANCE),
+                    vdmos.flicker_af,
+                    1.0,
+                    op.drain_current,
+                )
+                .with_identity(crate::analysis::NoiseSourceIdentity::mechanism(
+                    &vdmos.name,
+                    "FN",
+                )),
+                1.0,
+            )?);
+        }
+        Ok(())
+    }
+
     pub(in crate::engine) fn append_classic_mos_noise_sources(
         mos: &crate::device::Mosfet,
         dialect: crate::config::SpiceDialect,
@@ -2930,64 +2999,7 @@ impl Engine {
         // `vdmosnoi.c` leaves both out; a resistor is noisy in every dialect.
         // The body diode's shot noise, 2q·|I|, is QSPICE's alone.
         for vdmos in &circuit.vdmoses.devices {
-            const VDMOS_OXIDE_CAPACITANCE: Value = 3.9 * 8.854214871e-12 / 1e-7;
-            let op = vdmos.noise_operating_point(dc_solution);
-            for (mechanism, resistor) in [
-                ("RD", op.drain_resistor),
-                ("RS", op.source_resistor),
-                ("RG", op.gate_resistor),
-                ("RB", op.body_diode_resistor),
-            ] {
-                if let Some((node_pos, node_neg, resistance)) = resistor {
-                    noise_sources.push(
-                        NoiseSource::thermal(vdmos.name.clone(), node_pos, node_neg, resistance)
-                            .with_identity(crate::analysis::NoiseSourceIdentity::mechanism(
-                                &vdmos.name,
-                                mechanism,
-                            )),
-                    );
-                }
-            }
-            if let Some((drain, junction, current)) = op.body_diode_junction
-                && current != 0.0
-            {
-                noise_sources.push(
-                    NoiseSource::shot(vdmos.name.clone(), drain, junction, current).with_identity(
-                        crate::analysis::NoiseSourceIdentity::mechanism(&vdmos.name, "D1"),
-                    ),
-                );
-            }
-            let (drain, source) = op.channel;
-            let label = format!("{}:ID", vdmos.name);
-            let conductance =
-                Self::checked_noise_product(&label, 2.0 / 3.0, op.transconductance.abs())?;
-            if let Some(resistance) = Self::noise_resistance_from_conductance(&label, conductance)?
-            {
-                noise_sources.push(
-                    NoiseSource::thermal(vdmos.name.clone(), drain, source, resistance)
-                        .with_identity(crate::analysis::NoiseSourceIdentity::mechanism(
-                            &vdmos.name,
-                            "ID",
-                        )),
-                );
-            }
-            if vdmos.flicker_kf != 0.0 {
-                noise_sources.push(Self::semiconductor_flicker_source(
-                    NoiseSource::flicker_with_frequency_exponent(
-                        vdmos.name.clone(),
-                        drain,
-                        source,
-                        vdmos.flicker_kf / (VDMOS_OXIDE_CAPACITANCE * VDMOS_OXIDE_CAPACITANCE),
-                        vdmos.flicker_af,
-                        1.0,
-                        op.drain_current,
-                    )
-                    .with_identity(
-                        crate::analysis::NoiseSourceIdentity::mechanism(&vdmos.name, "FN"),
-                    ),
-                    1.0,
-                )?);
-            }
+            Self::append_vdmos_noise_sources(vdmos, dc_solution, &mut noise_sources)?;
         }
 
         // A ranked contributor row is named after the mechanism its source

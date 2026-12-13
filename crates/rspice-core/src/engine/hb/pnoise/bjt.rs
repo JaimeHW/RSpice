@@ -179,18 +179,13 @@ impl NativeNoiseWaveforms {
         engine: &Engine,
         time: usize,
         count: usize,
-        devices: (
-            &[crate::device::Bjt],
-            &[crate::device::Bsim3v3Device],
-            &[crate::device::Bsim4v8Device],
-            &[crate::device::Mosfet],
-        ),
+        devices: crate::analysis::harmonic_balance::NativeNoiseDevices<'_>,
         solution: &[Value],
         abort: &dyn AbortSignal,
     ) -> Result<(), SimulationError> {
         self.elementary.clear();
         self.temperatures.clear();
-        let (bjts, bsim3, bsim4, mosfets) = devices;
+        let (bjts, bsim3, bsim4, mosfets, vdmoses) = devices;
         for bjt in bjts {
             if abort.is_aborted() {
                 return Err(SimulationError::Aborted);
@@ -312,6 +307,12 @@ impl NativeNoiseWaveforms {
                 &mut self.elementary,
                 &mut self.temperatures,
             )?;
+        }
+        for device in vdmoses {
+            if abort.is_aborted() {
+                return Err(SimulationError::Aborted);
+            }
+            Engine::append_vdmos_noise_sources(device, solution, &mut self.elementary)?;
         }
         Engine::configure_noise_physical_constants(
             &mut self.elementary,

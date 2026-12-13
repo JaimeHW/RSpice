@@ -115,6 +115,18 @@ r1 mid 0 1k
 ",
         ),
         (
+            "VDMOS whose charges are functions of its bias",
+            "\
+* a VDMOS card's gate, drain and body-diode charges are functions of its bias
+vd d 0 dc 10
+vg g 0 sin(3 0.2 1meg)
+rl d x 100
+m1 x g 0 0 vmod
+.model vmod vdmos (vto=2.5 kp=1 rg=1 rb=10m cgs=1n cgdmax=1n cgdmin=50p cjo=100p tt=10n)
+.end
+",
+        ),
+        (
             "hysteretic voltage switch that holds one state through the period",
             "\
 * a hysteretic switch whose control stays inside its band holds its state
@@ -136,8 +148,9 @@ r1 mid 0 1k
 
 #[test]
 fn harmonic_balance_names_the_missing_residual_capability() {
-    let cases = [(
-        "\
+    let cases = [
+        (
+            "\
 * a current-controlled switch needs its control-branch spectrum
 iin 0 out dc 0
 vctrl ctrl 0 dc 0
@@ -146,8 +159,21 @@ w1 out 0 vctrl csw
 r1 out 0 1k
 .end
 ",
-        "current-controlled switches requiring exact control-branch current spectra",
-    )];
+            "current-controlled switches requiring exact control-branch current spectra",
+        ),
+        (
+            "\
+* a Xyce LEVEL=18 VDMOS integrates Meyer capacitances, which are not charges
+vd d 0 dc 10
+vg g 0 sin(3 0.2 1meg)
+rl d x 100
+m1 x g 0 0 vmod
+.model vmod vdmos (level=18 vto=2.5)
+.end
+",
+            "Xyce LEVEL=18 VDMOS Meyer capacitances, which are not charges",
+        ),
+    ];
 
     for (deck, expected) in cases {
         let message = hb_error(deck);
@@ -258,8 +284,9 @@ c1 out 0 100p
         "a diode charge deck",
     );
 
-    let cases = [(
-        "\
+    let cases = [
+        (
+            "\
 * a Xyce LEVEL=2 resistor carries an accepted temperature state
 vin in 0 sin(0 1 1meg)
 r1 in out rmod l=1u a=1u
@@ -267,8 +294,21 @@ c1 out 0 100p
 .model rmod R (LEVEL=2 RESISTIVITY=1 HEATCAPACITY=1)
 .end
 ",
-        "thermal resistor accepted temperature state",
-    )];
+            "thermal resistor accepted temperature state",
+        ),
+        (
+            "\
+* a Xyce LEVEL=18 VDMOS integrates Meyer capacitances, which are not charges
+vd d 0 dc 10
+vg g 0 sin(3 0.2 1meg)
+rl d x 100
+m1 x g 0 0 vmod
+.model vmod vdmos (level=18 vto=2.5)
+.end
+",
+            "Xyce LEVEL=18 VDMOS Meyer capacitances, which are not charges",
+        ),
+    ];
     for (deck, expected) in cases {
         let message = engine()
             .run_pss_with_continuation_state_abort(

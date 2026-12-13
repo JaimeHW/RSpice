@@ -259,6 +259,16 @@ fn stamp_bjt_transport_row(
     Ok(())
 }
 
+/// The native devices a periodic noise sample visits, each at the sample's
+/// unlimited bias.
+pub(crate) type NativeNoiseDevices<'a> = (
+    &'a [crate::device::Bjt],
+    &'a [crate::device::Bsim3v3Device],
+    &'a [crate::device::Bsim4v8Device],
+    &'a [crate::device::Mosfet],
+    &'a [crate::device::Vdmos],
+);
+
 impl HbSolver {
     /// The first BJT forward-transport unknown, one for each BJT with a PTF
     /// excess phase, in device order after the capacitor rates.
@@ -306,6 +316,7 @@ impl HbSolver {
             || !self.native_bsim3.is_empty()
             || !self.native_bsim4.is_empty()
             || !self.native_mos.is_empty()
+            || !self.native_vdmos.is_empty()
             || self.has_code_models()
             || !self.behavioral_sources.is_empty()
             || !self.periodic_capacitors.is_empty()
@@ -708,6 +719,22 @@ impl HbSolver {
         Ok(())
     }
 
+    pub(crate) fn add_native_vdmos(&mut self, device: crate::device::Vdmos) -> Result<(), HbError> {
+        if device
+            .periodic_coupling_nodes()
+            .iter()
+            .any(|&node| node > self.num_nodes)
+        {
+            return Err(HbError::InvalidCircuit(format!(
+                "VDMOS '{}' has unregistered periodic nodes",
+                device.name
+            )));
+        }
+        self.kept_small_signal_spectra = None;
+        self.native_vdmos.push(device);
+        Ok(())
+    }
+
     #[expect(
         clippy::too_many_arguments,
         reason = "numerical API keeps independent circuit, spectral, and resource inputs explicit"
@@ -933,6 +960,20 @@ impl HbSolver {
                 .stamp_periodic_physical_fq(solution, auxiliary, f, q)
                 .map_err(HbError::InvalidCircuit)?;
             NativeStamp::verdict(f, q, || format!("MOSFET '{}'", device.name))?;
+        }
+        for device in &self.native_vdmos {
+            if selected.is_some_and(|rows| {
+                !device
+                    .periodic_coupling_nodes()
+                    .iter()
+                    .any(|&node| node > 0 && rows[node - 1])
+            }) {
+                continue;
+            }
+            device
+                .stamp_periodic_fq(solution, f, q)
+                .map_err(HbError::InvalidCircuit)?;
+            NativeStamp::verdict(f, q, || format!("VDMOS '{}'", device.name))?;
         }
         let integral_start = self.num_nodes + self.physical_branch_count();
         #[cfg(feature = "veriloga")]
@@ -1162,22 +1203,13 @@ impl HbSolver {
         &mut self,
         state: &HbSolverState,
         abort: &dyn AbortSignal,
-        mut visit: impl FnMut(
-            usize,
-            usize,
-            (
-                &[crate::device::Bjt],
-                &[crate::device::Bsim3v3Device],
-                &[crate::device::Bsim4v8Device],
-                &[crate::device::Mosfet],
-            ),
-            &[Value],
-        ) -> Result<(), HbError>,
+        mut visit: impl FnMut(usize, usize, NativeNoiseDevices<'_>, &[Value]) -> Result<(), HbError>,
     ) -> Result<(), HbError> {
         if self.native_bjts.is_empty()
             && self.native_bsim3.is_empty()
             && self.native_bsim4.is_empty()
             && self.native_mos.is_empty()
+            && self.native_vdmos.is_empty()
         {
             return Ok(());
         }
@@ -1224,6 +1256,7 @@ impl HbSolver {
                     &self.native_bsim3,
                     &self.native_bsim4,
                     &self.native_mos,
+                    &self.native_vdmos,
                 ),
                 &solution,
             )?;
