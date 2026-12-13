@@ -23,6 +23,7 @@ use crate::workbench::app_state::Model;
 
 use crate::ui::widgets::table::{
     Cell, Column, DataTable, Group, RowKey, Sort, SortKey, TableResponse, TableState, Tone,
+    fitted_standard_width,
 };
 
 #[cfg(any(test, feature = "test-support"))]
@@ -51,9 +52,9 @@ pub struct PartsList {
     /// Whether a column names each row's source: the rows a search found
     /// come from more than one.
     sources: bool,
-    /// The rating columns some row fills: a foundry's MOSFETs state no power
-    /// ratings.
-    ratings: Vec<&'static str>,
+    /// The rating columns some row fills, each with its longest value: a
+    /// foundry's MOSFETs state no power ratings.
+    ratings: Vec<(&'static str, String)>,
     /// Whether some row is written in a section.
     sections: bool,
     /// Whether the design uses some row.
@@ -100,9 +101,12 @@ impl PartsList {
         }
         let ratings = rating_heads(class)
             .iter()
-            .copied()
-            .filter(|head| {
-                rows().any(|part| part.ratings.iter().any(|rating| rating.head == *head))
+            .filter_map(|head| {
+                let stated = rows().filter_map(|part| part.rating(head));
+                let longest = stated
+                    .map(|rating| rating.shown())
+                    .max_by_key(|shown| shown.chars().count())?;
+                Some((*head, longest))
             })
             .collect();
         Self {
@@ -206,8 +210,9 @@ impl PartsTable<'_> {
         if sections && !narrow {
             columns.push(Column::name("Section", 70.0));
         }
-        for head in ratings.iter().filter(|_| !narrow) {
-            columns.push(Column::number(*head, 64.0));
+        for (head, longest) in ratings.iter().filter(|_| !narrow) {
+            let whole = fitted_standard_width(ui, head, [&Cell::number(longest)]);
+            columns.push(Column::number(*head, whole.max(64.0)));
         }
         if used && !narrow {
             columns.push(
@@ -286,16 +291,10 @@ impl PartsTable<'_> {
                             .map_or_else(Cell::absent, |section| Cell::code(section).secondary()),
                     );
                 }
-                for head in ratings.iter().filter(|_| !narrow) {
-                    cells.push(
-                        part.ratings
-                            .iter()
-                            .find(|rating| rating.head == *head)
-                            .map_or_else(Cell::absent, |rating| {
-                                Cell::quantity(rating.shown())
-                                    .sort_by(SortKey::Number(rating.value))
-                            }),
-                    );
+                for (head, _) in ratings.iter().filter(|_| !narrow) {
+                    cells.push(part.rating(head).map_or_else(Cell::absent, |rating| {
+                        Cell::number(rating.shown()).sort_by(SortKey::Number(rating.value))
+                    }));
                 }
                 if used && !narrow {
                     cells.push(match part.used_by.len() {

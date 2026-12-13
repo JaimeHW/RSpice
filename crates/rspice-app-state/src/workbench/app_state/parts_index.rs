@@ -205,7 +205,8 @@ pub enum Unit {
 }
 
 impl Unit {
-    const fn symbol(self) -> &'static str {
+    #[must_use]
+    pub const fn symbol(self) -> &'static str {
         match self {
             Self::Volt => "V",
             Self::Ampere => "A",
@@ -233,6 +234,12 @@ impl Rating {
 }
 
 impl PartRow {
+    /// What the part states for the rating column `head`, if it does.
+    #[must_use]
+    pub fn rating(&self, head: &str) -> Option<&Rating> {
+        self.ratings.iter().find(|rating| rating.head == head)
+    }
+
     /// Whether its name is the Component shelf's, in words, and not one a
     /// deck could give.
     #[must_use]
