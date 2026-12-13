@@ -16,6 +16,7 @@ use crate::workbench::app::veriloga_design_tests::{
     DESKTOP, frame_with, open_in_design, open_project_app, themed_context,
 };
 use crate::workbench::app::veriloga_interface_tests::edit_source;
+use crate::workbench::commands::vocabulary::ShellCommand;
 use rspice_app_code::workbench::app::actions::veriloga_placement::{
     VerilogAPlaceRefusal, front_veriloga_device, other_placement_targets,
     veriloga_placement_refusal, veriloga_placement_target,
@@ -29,6 +30,7 @@ use rspice_app_state::state::{
     Cell, CellViewRef, ComponentType, Library, SchematicState, Tool, View, ViewType,
 };
 use rspice_app_state::workbench::workspace::Workspace;
+use rspice_app_workbench::workbench::app_state::session::shortcuts::engineering_canvas_has_focus;
 use rspice_app_workbench::workbench::framework::command_registry::CommandAvailability;
 use rspice_app_workbench::workbench::framework::host::Host;
 
@@ -255,7 +257,10 @@ fn place_is_greyed_while_there_is_nothing_to_place_and_says_why() {
 }
 
 /// Place switches to the schematic it names and arms the device there as
-/// the shelf would; the offer stands afterwards, so it places again.
+/// the shelf would; the offer stands afterwards, so it places again. Run
+/// from the command palette, it leaves the keyboard where the toolbar's
+/// button and the Design menu's row leave it: on the canvas, so R, M and
+/// Esc act on the armed device at once.
 #[test]
 fn place_arms_the_device_in_its_schematic_as_often_as_asked() {
     let (mut app, reference, origin) = placeable_device();
@@ -294,6 +299,50 @@ fn place_arms_the_device_in_its_schematic_as_often_as_asked() {
         assert_eq!(binding.terminal_order, ["inp", "out"]);
         app.state.model.schematic.cancel_tool();
     }
+
+    // The palette, opened while the module's source holds the keyboard, as
+    // it does while the reader writes the module, having come from the
+    // schematic Place goes back to.
+    let ctx = themed_context();
+    open_in_design(&mut app.state, &origin);
+    frame_with(&ctx, &mut app, DESKTOP, Vec::new());
+    frame_with(&ctx, &mut app, DESKTOP, Vec::new());
+    open_in_design(&mut app.state, &reference);
+    frame_with(&ctx, &mut app, DESKTOP, Vec::new());
+    frame_with(&ctx, &mut app, DESKTOP, Vec::new());
+    let editor = {
+        let selected = source_editing::selected_veriloga_source_in(&app.state.model)
+            .expect("the module's source is open");
+        source_editing::source_editor_id(selected.bundle().id(), selected.document().logical_path())
+    };
+    ctx.memory_mut(|memory| memory.request_focus(editor));
+    frame_with(&ctx, &mut app, DESKTOP, Vec::new());
+    app.execute_command_key(ShellCommand::CommandPalette.key());
+    app.state.workbench.command_palette.query = "Place in bench".to_owned();
+    for _ in 0..3 {
+        frame_with(&ctx, &mut app, DESKTOP, Vec::new());
+    }
+    let enter = |pressed| egui::Event::Key {
+        key: egui::Key::Enter,
+        physical_key: Some(egui::Key::Enter),
+        pressed,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+    frame_with(&ctx, &mut app, DESKTOP, vec![enter(true), enter(false)]);
+    for _ in 0..3 {
+        frame_with(&ctx, &mut app, DESKTOP, Vec::new());
+    }
+    assert_eq!(app.state.model.workspace.content.active_view, origin);
+    assert_eq!(
+        app.state.model.schematic.session.editor.tool,
+        Tool::Place(ComponentType::CellInstance),
+        "the palette's run arms the device"
+    );
+    assert!(
+        engineering_canvas_has_focus(&ctx, Workspace::Design, Some(ViewType::Schematic)),
+        "the canvas holds the keyboard after the palette's run"
+    );
 }
 
 /// The buttons a whole frame of `app` draws, by node and name.

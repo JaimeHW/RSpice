@@ -26,6 +26,9 @@ use super::super::design_system::{Problem, WorkbenchIcon, empty_state, paint_pro
 /// feature's context. A canvas document leaves where it drew for the touch
 /// strip, which the shell draws once the document has.
 pub(in crate::workbench) fn show_surface(cx: &mut Cx<'_, DesignFeature>, ui: &mut Ui) {
+    if std::mem::take(&mut cx.state.canvas_takes_keyboard) {
+        crate::workbench::app_state::request_engineering_canvas_focus(ui.ctx());
+    }
     let view_type = cx.model.workspace.content.active_view_type();
     cx.state.touch_strip_canvas = show_document(ui, cx, view_type);
 }

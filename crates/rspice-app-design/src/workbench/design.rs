@@ -1775,14 +1775,18 @@ impl DesignFeature {
     }
 
     /// Switch to the schematic Place in <schematic> names and arm the
-    /// Verilog-A device there, as the shelf arms a cell. No status line: the
-    /// armed cursor is the answer, and a sentence about it outlives the arm.
+    /// Verilog-A device there, as the shelf arms a cell. The canvas takes
+    /// the keyboard, as the shelf leaves it, whether the toolbar, a menu or
+    /// the command palette ran Place, so R, M and Esc work before the
+    /// pointer reaches the sheet. No status line: the armed cursor is the
+    /// answer, and a sentence about it outlives the arm.
     pub fn place_veriloga_device(
         cx: &mut Cx<'_, Self>,
         target: CellViewRef,
         binding: LibraryCellInstance,
     ) {
-        navigation(cx).arm_cell_in_schematic(target, binding);
+        navigation(cx).arm_cell_in_schematic(target.clone(), binding);
+        cx.state.canvas_takes_keyboard = cx.model.workspace.content.active_view == target;
     }
 }
 

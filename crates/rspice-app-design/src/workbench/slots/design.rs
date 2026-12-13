@@ -262,6 +262,10 @@ pub struct DesignState {
     /// section: nothing it inspects is selected, or what is selected is
     /// gone. Each pass of the inspector sets it and the shell takes it.
     pub inspector_yields_to_sheet: bool,
+    /// The canvas takes the keyboard on the surface's next pass: a device
+    /// was armed on it from another document, whichever way the command
+    /// was run, so R, M and Esc act on it at once. The surface takes it.
+    pub canvas_takes_keyboard: bool,
     /// The instance whose inline edit failed to commit as the selection
     /// moved off it. It is selected again, and the inspector shows it
     /// whatever else the selection would read as, so the edit can be
