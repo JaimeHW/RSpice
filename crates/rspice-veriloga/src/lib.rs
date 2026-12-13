@@ -135,6 +135,9 @@ pub mod zfilter;
 /// Virtual machine for bytecode execution
 pub mod vm;
 
+/// Small-signal linearization from the compiled model
+pub mod small_signal;
+
 /// Device interface for circuit simulation
 pub mod device;
 

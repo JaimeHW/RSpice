@@ -6635,6 +6635,223 @@ impl VerilogADevice {
         Ok(())
     }
 
+    /// This instance's small-signal admittance at `circuit_voltages`, measured
+    /// once from the compiled model; see [`crate::small_signal`].
+    ///
+    /// The operating point is established as a stamp establishes it, then the
+    /// same compiled assignment pass and Jacobian entries the large-signal
+    /// stamp runs are evaluated with every operator action cut: once with the
+    /// cuts held at zero, then once per transfer class (or once per cut for a
+    /// module whose operators feed each other). The result stamps `Y(jω)` at
+    /// any frequency with closed forms only. No transient history is advanced,
+    /// and the instance is left at its operating-point evaluation.
+    ///
+    /// Requires an AC or noise analysis type: `analysis("ac")` and
+    /// `analysis("noise")` read what that type says.
+    pub fn try_small_signal_model(
+        &mut self,
+        circuit_voltages: &[f64],
+    ) -> Result<crate::small_signal::SmallSignalModel, VmError> {
+        use crate::small_signal::{
+            Cut, Run, SmallSignalDynamics, SmallSignalModel, SmallSignalTape, Transfer,
+        };
+
+        if !matches!(self.context.analysis_type, 1 | 3) {
+            return Err(VmError::InvalidRuntimeConfiguration(format!(
+                "small-signal linearization requires AC or noise analysis, got analysis type {}",
+                self.context.analysis_type
+            )));
+        }
+        self.try_update_all_voltages(circuit_voltages)?;
+        // Every run starts from the pre-pass image, as one evaluation of the
+        // operating point would: a self-referential or event-state assignment
+        // runs once per run, never twice.
+        let variable_seed = self.context.variables.clone();
+        self.try_evaluate_with_task_recording(
+            crate::vm::VerilogAEvaluationMode::SmallSignal,
+            false,
+        )?;
+        let operating_point = self.context.variables.clone();
+
+        let mut structural = Vec::with_capacity(self.model.branch_sources.len().saturating_mul(4));
+        Self::buffer_structural_branches(
+            &self.model,
+            &self.branch_active,
+            &self.node_mapping,
+            &self.internal_node_indices,
+            &self.branch_current_indices,
+            &self.matrix_indices.self_shorted_switches,
+            &self.context.variables,
+            &mut structural,
+            self.context.multiplicity,
+        );
+        let mut positions = structural
+            .iter()
+            .map(|&(row, col, _)| (row, col))
+            .collect::<Vec<_>>();
+        let structural_values = structural
+            .iter()
+            .map(|&(_, _, value)| value)
+            .collect::<Vec<_>>();
+        for (program_idx, entries) in self.matrix_indices.jacobian.iter().enumerate() {
+            if !self
+                .program_active
+                .get(program_idx)
+                .copied()
+                .unwrap_or(true)
+            {
+                continue;
+            }
+            for entry in entries {
+                if let (Some(row), Some(col)) = (entry.row, entry.col) {
+                    positions.push((row, col));
+                }
+            }
+        }
+
+        let mut cut_capacity = 0;
+        let mut run = |device: &mut Self, seed| -> Result<Run, VmError> {
+            device.context.variables.clone_from(&variable_seed);
+            device.context.begin_stateful_evaluation_with_tasks(false);
+            device.context.small_signal_tape =
+                Some(Box::new(SmallSignalTape::new(seed, cut_capacity)));
+            let entries = Self::run_small_signal_entries(device, &structural_values);
+            let tape = *device
+                .context
+                .small_signal_tape
+                .take()
+                .expect("the tape stays installed for the run");
+            let entries = entries?;
+            if let Some(error) = tape.error {
+                return Err(error);
+            }
+            cut_capacity = tape.cuts.len();
+            Ok(Run { entries, tape })
+        };
+        let measured = (|| {
+            let base = run(self, crate::small_signal::Seed::Zero)?;
+            let laplace = self.context.laplace_filters.clone();
+            let zi = self.context.zi_filters.clone();
+            let transfer = |cut: Cut| -> Result<Transfer, VmError> {
+                Ok(match cut {
+                    Cut::Derivative => Transfer::Derivative,
+                    Cut::Integral => Transfer::Integral,
+                    Cut::Laplace(id) => Transfer::Laplace(
+                        id,
+                        Box::new(
+                            laplace
+                                .get(id)
+                                .cloned()
+                                .ok_or(VmError::InvalidInstruction("missing laplace filter"))?,
+                        ),
+                    ),
+                    Cut::Zi(id) => {
+                        let filter = zi
+                            .get(id)
+                            .ok_or(VmError::InvalidInstruction("missing zi filter"))?;
+                        if !filter.definition_is_frozen() {
+                            return Err(VmError::InvalidRuntimeConfiguration(format!(
+                                "Zi filter {id} was not frozen by the operating-point evaluation"
+                            )));
+                        }
+                        Transfer::Zi(id, Box::new(filter.clone()))
+                    }
+                    Cut::Delay { delay, .. } => Transfer::Delay(delay),
+                })
+            };
+            let dynamics =
+                SmallSignalDynamics::measure(&base, |seed| run(&mut *self, seed), transfer)?;
+            Ok::<_, VmError>((base, dynamics))
+        })();
+        self.context.small_signal_tape = None;
+        self.context.variables.clone_from(&operating_point);
+        let (base, dynamics) = measured?;
+        Ok(SmallSignalModel::assemble(
+            positions,
+            base.entries,
+            dynamics,
+        ))
+    }
+
+    /// One run of the compiled assignment pass and every positioned Jacobian
+    /// entry, scaled and signed as the stamp scales and signs them, after the
+    /// instance's structural entries.
+    fn run_small_signal_entries(
+        device: &mut Self,
+        structural: &[f64],
+    ) -> Result<Vec<f64>, VmError> {
+        let model = &device.model;
+        let matrix_indices = &device.matrix_indices;
+        let program_active = &device.program_active;
+        #[cfg(feature = "native")]
+        let native = device.native_model.as_ref();
+        #[cfg(all(not(feature = "native"), feature = "wasm-jit", target_arch = "wasm32"))]
+        let wasm = device.wasm_jit_model.as_ref();
+        let mut vm = Vm::new(&mut device.context);
+        Self::run_assignment_pass(
+            &mut vm,
+            model,
+            #[cfg(feature = "native")]
+            native,
+            #[cfg(all(not(feature = "native"), feature = "wasm-jit", target_arch = "wasm32"))]
+            wasm,
+        )?;
+        let multiplicity = vm.context.multiplicity;
+        let mut entries = structural.to_vec();
+        let mut values: Vec<Option<f64>> = Vec::new();
+        for (program_idx, program) in model.stamp_programs.iter().enumerate() {
+            if !program_active.get(program_idx).copied().unwrap_or(true) {
+                continue;
+            }
+            let scale = if program.branch_ordinal.is_none() {
+                multiplicity
+            } else {
+                1.0
+            };
+            values.clear();
+            values.resize(program.jacobian_programs.len(), None);
+            for mapped in &matrix_indices.jacobian[program_idx] {
+                let value = match values[mapped.jacobian_idx] {
+                    Some(value) => value,
+                    None => {
+                        let value = Self::run_value_program(
+                            &mut vm,
+                            &program.jacobian_programs[mapped.jacobian_idx].program,
+                            #[cfg(feature = "native")]
+                            native,
+                            #[cfg(feature = "native")]
+                            NativeValueEntry::Jacobian {
+                                stamp: program_idx,
+                                entry: mapped.jacobian_idx,
+                            },
+                            #[cfg(all(
+                                not(feature = "native"),
+                                feature = "wasm-jit",
+                                target_arch = "wasm32"
+                            ))]
+                            wasm,
+                            #[cfg(all(
+                                not(feature = "native"),
+                                feature = "wasm-jit",
+                                target_arch = "wasm32"
+                            ))]
+                            WasmJitExecutableEntry::Jacobian {
+                                stamp: program_idx,
+                                entry: mapped.jacobian_idx,
+                            },
+                        )?;
+                        values[mapped.jacobian_idx] = Some(value);
+                        value
+                    }
+                };
+                if mapped.row.is_some() && mapped.col.is_some() {
+                    entries.push(value * mapped.sign * scale);
+                }
+            }
+        }
+        Ok(entries)
+    }
+
     /// Stamp the complete complex small-signal Jacobian for AC or noise.
     ///
     /// The ordinary real Jacobian plus `jω*dQ/dx` split cannot represent

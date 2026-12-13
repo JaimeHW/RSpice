@@ -445,6 +445,9 @@ pub struct VmContext {
     /// carries as unknowns, and the record of what the evaluation saw. While
     /// one is installed every program runs on the interpreter.
     pub(crate) periodic_frame: Option<Box<super::PeriodicOperatorFrame>>,
+    /// Cuts every operator action with memory while a small-signal
+    /// linearization is measured; see [`crate::small_signal`].
+    pub(crate) small_signal_tape: Option<Box<crate::small_signal::SmallSignalTape>>,
     /// Set when any named limiter changed its proposal during the latest
     /// limited Newton evaluation.
     pub(crate) limiter_active: u8,
@@ -585,6 +588,7 @@ impl Default for VmContext {
             analysis_phase: AnalogAnalysisPhase::Point,
             evaluation_mode: VerilogAEvaluationMode::NewtonLimited,
             periodic_frame: None,
+            small_signal_tape: None,
             limiter_active: 0,
             analysis_initial_step: false,
             analysis_final_step: false,
@@ -892,6 +896,7 @@ impl VmContext {
             analysis_phase: AnalogAnalysisPhase::Point,
             evaluation_mode: VerilogAEvaluationMode::NewtonLimited,
             periodic_frame: None,
+            small_signal_tape: None,
             limiter_active: 0,
             analysis_initial_step: false,
             analysis_final_step: false,

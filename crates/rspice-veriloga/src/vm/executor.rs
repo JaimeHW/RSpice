@@ -17,6 +17,7 @@ use super::{PeriodicOperatorKind, VmContext, VmError};
 use crate::array_index::{ArrayIndexError, checked_array_slot, saturated_array_upper};
 use crate::codegen::{BytecodeProgram, Instruction};
 use crate::integer_runtime::{IntegerBinaryOperation, integer_binary, real_to_integer};
+use crate::small_signal::Cut;
 use crate::timing_contract::{NormalizedSlewRates, normalize_slew_rates};
 
 /// Convert an event-control operand to the Verilog-AMS `integer` it must be.
@@ -199,6 +200,9 @@ pub(crate) fn execute_zi_state_derivative(
                 format!("zi filter {filter_id} definition freeze failed: {error}"),
             )
         })?;
+    }
+    if let Some(tape) = context.small_signal_tape.as_deref_mut() {
+        return Ok(tape.cut(Cut::Zi(filter_id), derivative));
     }
     let time = context.time;
     let transient = context.analysis_type == 2;
@@ -863,6 +867,9 @@ impl<'a> Vm<'a> {
                     .map_err(|error| {
                         VmError::InvalidNumericResult(format!("idtmod state {idx}: {error}"))
                     })?;
+                    if let Some(tape) = self.context.small_signal_tape.as_deref_mut() {
+                        tape.record_origin(*idx, &candidate.origin);
+                    }
                     if !frozen {
                         self.context.idtmod_origins.get_mut(idx).unwrap().candidate =
                             Some(candidate.origin);
@@ -913,6 +920,11 @@ impl<'a> Vm<'a> {
             Instruction::DdtDerivativeState(idx) => {
                 let input = self.pop()?;
                 let primal = self.pop()?;
+                if let Some(tape) = self.context.small_signal_tape.as_deref_mut() {
+                    let output = tape.cut(Cut::Derivative, input);
+                    self.stack.push(output);
+                    return Ok(());
+                }
                 // A static solve stamps nothing for a `ddt`, so neither its
                 // charge nor the charge's derivative can fail the trial.
                 if self.context.periodic_frame.is_none()
@@ -976,6 +988,33 @@ impl<'a> Vm<'a> {
                 let offset = if wrapped { self.pop()? } else { 0.0 };
                 let modulus = if wrapped { self.pop()? } else { 1.0 };
                 let value = self.pop()?;
+                if let Some(tape) = self.context.small_signal_tape.as_deref() {
+                    let origin = tape.origin(*idx).or_else(|| {
+                        self.context
+                            .idtmod_origins
+                            .get(idx)
+                            .and_then(|state| state.candidate.as_ref())
+                    });
+                    let modulus_term = crate::small_signal::circular_modulus_term(
+                        wrapped,
+                        origin,
+                        value,
+                        modulus,
+                        offset,
+                        modulus_derivative,
+                    );
+                    let tape = self
+                        .context
+                        .small_signal_tape
+                        .as_deref_mut()
+                        .expect("checked above");
+                    let output = match modulus_term {
+                        Ok(term) => tape.cut(Cut::Integral, input_derivative) + term,
+                        Err(error) => tape.fail(error),
+                    };
+                    self.stack.push(output);
+                    return Ok(());
+                }
                 if [
                     value,
                     modulus,
@@ -1051,6 +1090,15 @@ impl<'a> Vm<'a> {
 
             // Companion Jacobian factor for idt: a * dt (0 at DC)
             Instruction::IdtJacobian => {
+                if let Some(tape) = self.context.small_signal_tape.as_deref_mut() {
+                    let input = self
+                        .stack
+                        .pop()
+                        .ok_or(VmError::StackUnderflow("IdtJacobian"))?;
+                    let output = tape.cut(Cut::Integral, input);
+                    self.stack.push(output);
+                    return Ok(());
+                }
                 let coefficients = self.context.state_integration_coefficients();
                 let dynamic = self.context.evaluation_mode.dynamic_operators_enabled()
                     && (!matches!(self.context.analysis_type, 1 | 3)
@@ -1298,6 +1346,45 @@ impl<'a> Vm<'a> {
                 let delay_time = self.pop()?;
                 let input_derivative = self.pop()?;
                 let input = self.pop()?;
+                if self.context.small_signal_tape.is_some() {
+                    let delay = self
+                        .context
+                        .delay_buffers
+                        .get(*buffer_id)
+                        .ok_or_else(|| {
+                            VmError::InvalidRuntimeConfiguration(format!(
+                                "absdelay buffer {buffer_id} is not preallocated"
+                            ))
+                        })
+                        .and_then(|buffer| {
+                            buffer
+                                .small_signal_delay(self.context.time, input, delay_time, max_delay)
+                                .map_err(|error| {
+                                    VmError::InvalidNumericResult(format!("absdelay: {error}"))
+                                })
+                        });
+                    let tape = self
+                        .context
+                        .small_signal_tape
+                        .as_deref_mut()
+                        .expect("checked above");
+                    // VAMS 2023 4.5.7 holds the delay constant in small-signal
+                    // analyses, so neither its partial nor the mixed action
+                    // carries a tangent.
+                    let output = match delay {
+                        Err(error) => tape.fail(error),
+                        Ok(_) if mixed => 0.0,
+                        Ok(delay) => tape.cut(
+                            Cut::Delay {
+                                buffer: *buffer_id,
+                                delay,
+                            },
+                            input_derivative,
+                        ),
+                    };
+                    self.stack.push(output);
+                    return Ok(());
+                }
                 if let Some(frame) = self.context.periodic_frame.as_deref_mut()
                     && let Some(site) = frame.site(PeriodicOperatorKind::Delay, *buffer_id)
                 {
@@ -1418,6 +1505,11 @@ impl<'a> Vm<'a> {
                 let delay = self.pop()?;
                 let input_derivative = self.pop()?;
                 let input = self.pop()?;
+                if self.context.small_signal_tape.is_some() {
+                    // `transition` passes a small signal through unchanged.
+                    self.stack.push(input_derivative);
+                    return Ok(());
+                }
                 let filter = self.context.transition_filters.get(*filter_id).ok_or(
                     VmError::InvalidInstruction("missing transition derivative filter"),
                 )?;
@@ -1523,6 +1615,11 @@ impl<'a> Vm<'a> {
                     .slew_filters
                     .get(*filter_id)
                     .ok_or(VmError::InvalidInstruction("missing slew filter"))?;
+                if self.context.small_signal_tape.is_some() {
+                    let gain = filter.small_signal_input_gain(self.context.time);
+                    self.stack.push(gain * input_derivative);
+                    return Ok(());
+                }
                 let result = if !self.context.evaluation_mode.dynamic_operators_enabled()
                     && matches!(self.context.analysis_type, 0..=4)
                 {
@@ -1784,6 +1881,11 @@ impl<'a> Vm<'a> {
             // Static DAE observations retain only the direct input action.
             Instruction::LaplaceStateDerivative(filter_id) => {
                 let input_derivative = self.pop()?;
+                if let Some(tape) = self.context.small_signal_tape.as_deref_mut() {
+                    let output = tape.cut(Cut::Laplace(*filter_id), input_derivative);
+                    self.stack.push(output);
+                    return Ok(());
+                }
                 if let Some(frame) = self.context.periodic_frame.as_deref_mut()
                     && let Some(site) = frame.site(PeriodicOperatorKind::Laplace, *filter_id)
                 {
