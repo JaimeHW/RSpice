@@ -35,6 +35,20 @@
 //! port's position and name come from its module, and before any device or
 //! boundary is built, because both must see the private node as the
 //! instance's own terminal.
+//!
+//! Inside a runtime-compiled instance a deck names things as Spectre does
+//! (`save X1:d`, `save X1:gm`, `save X1.di`): `X1.di` is an internal node,
+//! `X1:d` the current into port `d`, `X1:br` a named branch's current and
+//! `X1:gm` a module variable, any module-scope variable and not only the ones
+//! the source describes. `@X1[name]` and Xyce's `N(X1:name)` are the same
+//! request as `X1:name`. Within `V()` and `I()` the separator does not matter,
+//! since the accessor says which kind of thing is meant. A name inside a
+//! module keeps its case: the declaration spelled exactly wins, and a
+//! spelling that differs only in case reads the one declaration it folds to.
+//! The legacy label `i` + port (`@X1[id]`) still reads a port's current,
+//! unless the module declares a variable of that name, which then reads the
+//! variable. Everything is resolved here, before any analysis runs: a request
+//! naming nothing inside the instance is refused now, never after a solve.
 
 use super::*;
 use crate::engine::UnsupportedCapabilityError;
@@ -59,9 +73,186 @@ pub(super) struct InstancePorts {
     pub(super) runtime: bool,
     pub(super) ports: Vec<InstancePort>,
     /// The module variables an instance reports beside its terminal
-    /// currents, lower case. One that shares a terminal current's label is
-    /// what the label reads, so that terminal gets no meter for it.
+    /// currents, as the module spells them. One that shares a terminal
+    /// current's label is what the label reads, so that terminal gets no
+    /// meter for it.
     pub(super) outputs: Vec<String>,
+    /// The rest of what a deck may name inside a runtime instance; empty for
+    /// a generated model, whose catalog lists only its outputs.
+    pub(super) inside: ModuleNames,
+}
+
+/// What a runtime module declares that a deck may name inside an instance.
+#[derive(Default)]
+pub(super) struct ModuleNames {
+    /// Every module-scope variable, as declared.
+    pub(super) variables: Vec<String>,
+    /// Internal nets, as declared; not the compiler's own.
+    pub(super) nodes: Vec<String>,
+    /// Named branches, as declared, and whether the run solves a current for
+    /// each: a branch a potential is contributed to has one, a branch only a
+    /// flow is contributed to has none of its own.
+    pub(super) branches: Vec<(String, bool)>,
+    /// Parameters, as declared: named only to say what they are.
+    pub(super) parameters: Vec<String>,
+}
+
+impl InstancePorts {
+    /// Whether a module variable takes the spelling `label` (`iout`), which
+    /// then reads the variable rather than a port's current.
+    fn variable_takes(&self, label: &str) -> bool {
+        self.outputs
+            .iter()
+            .chain(&self.inside.variables)
+            .any(|variable| variable.eq_ignore_ascii_case(label))
+    }
+}
+
+/// One declaration among `names` that `wanted` names: spelled exactly, or the
+/// only one that differs from it in case alone.
+fn find_declared<'n, I>(names: I, wanted: &str) -> Lookup<'n>
+where
+    I: Iterator<Item = &'n str> + Clone,
+{
+    if let Some(exact) = names.clone().find(|name| *name == wanted) {
+        return Lookup::Found(exact);
+    }
+    let mut folded = names.filter(|name| name.eq_ignore_ascii_case(wanted));
+    match (folded.next(), folded.next()) {
+        (Some(only), None) => Lookup::Found(only),
+        (Some(first), Some(second)) => Lookup::Ambiguous(first, second),
+        _ => Lookup::Missing,
+    }
+}
+
+enum Lookup<'n> {
+    Found(&'n str),
+    Ambiguous(&'n str, &'n str),
+    Missing,
+}
+
+/// What a name inside an instance resolves to.
+enum Inside<'p> {
+    Variable(&'p str),
+    Port(usize),
+    Branch(&'p str, bool),
+    Node,
+    Parameter(&'p str),
+}
+
+/// How a deck asked for something inside an instance, which decides what
+/// the name may be.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Asked {
+    /// `X1:name`, `@X1[name]`, `N(X1:name)`: a variable, a port's current or
+    /// a branch's current.
+    Quantity,
+    /// `I(X1:name)`: a port's or a branch's current.
+    Current,
+    /// `V(X1.name)` or a bare `X1.name`: an internal node.
+    Node,
+}
+
+/// Resolve `name` inside `ports`' instance as `asked` allows: an exact
+/// declaration first, then the port-current label, then a declaration that
+/// differs in case alone. `Err` holds a refusal's detail.
+fn resolve_inside<'p>(
+    ports: &'p InstancePorts,
+    name: &str,
+    asked: Asked,
+) -> Result<Option<Inside<'p>>, String> {
+    let inside = &ports.inside;
+    let variables = || ports.outputs.iter().chain(&inside.variables).map(String::as_str);
+    let port_names = || ports.ports.iter().map(|port| port.name.as_str());
+    let branches = || inside.branches.iter().map(|(branch, _)| branch.as_str());
+    let nodes = || {
+        inside.nodes.iter().map(String::as_str).chain(
+            ports
+                .ports
+                .iter()
+                .filter(|port| port.node.is_none())
+                .map(|port| port.name.as_str()),
+        )
+    };
+    let port = |found: &str| ports.ports.iter().position(|port| port.name == found);
+    let solved = |found: &str| {
+        inside
+            .branches
+            .iter()
+            .any(|(branch, solved)| branch == found && *solved)
+    };
+    let quantity = asked == Asked::Quantity;
+    let wants_node = asked == Asked::Node;
+    // Spelled exactly as declared.
+    if quantity && let Some(found) = variables().find(|variable| *variable == name) {
+        return Ok(Some(Inside::Variable(found)));
+    }
+    if asked != Asked::Node && let Some(index) = port_names().position(|port| port == name) {
+        return Ok(Some(Inside::Port(index)));
+    }
+    if asked != Asked::Node && let Some(found) = branches().find(|branch| *branch == name) {
+        return Ok(Some(Inside::Branch(found, solved(found))));
+    }
+    if wants_node && nodes().any(|node| node == name) {
+        return Ok(Some(Inside::Node));
+    }
+    // The legacy label of a port's current, unless a variable takes it.
+    if quantity
+        && !ports.variable_takes(name)
+        && let Some(index) = ports.ports.iter().position(|port| {
+            std::iter::once(&port.label)
+                .chain(&port.aliases)
+                .any(|label| label.eq_ignore_ascii_case(name))
+        })
+    {
+        return Ok(Some(Inside::Port(index)));
+    }
+    // Spelled with another case.
+    let ambiguous = |first: &str, second: &str| {
+        format!("names both '{first}' and '{second}', which differ only in case; spell the one meant exactly")
+    };
+    let mut kinds: Vec<Inside<'p>> = Vec::new();
+    if quantity {
+        match find_declared(variables(), name) {
+            Lookup::Found(found) => kinds.push(Inside::Variable(found)),
+            Lookup::Ambiguous(first, second) => return Err(ambiguous(first, second)),
+            Lookup::Missing => {}
+        }
+    }
+    if asked != Asked::Node {
+        match find_declared(port_names(), name) {
+            Lookup::Found(found) => kinds.extend(port(found).map(Inside::Port)),
+            Lookup::Ambiguous(first, second) => return Err(ambiguous(first, second)),
+            Lookup::Missing => {}
+        }
+        match find_declared(branches(), name) {
+            Lookup::Found(found) => kinds.push(Inside::Branch(found, solved(found))),
+            Lookup::Ambiguous(first, second) => return Err(ambiguous(first, second)),
+            Lookup::Missing => {}
+        }
+    }
+    if wants_node {
+        match find_declared(nodes(), name) {
+            Lookup::Found(_) => kinds.push(Inside::Node),
+            Lookup::Ambiguous(first, second) => return Err(ambiguous(first, second)),
+            Lookup::Missing => {}
+        }
+    }
+    if kinds.len() > 1 {
+        return Err(
+            "names more than one declaration when case is ignored; spell the one meant exactly"
+                .to_owned(),
+        );
+    }
+    if let Some(found) = kinds.pop() {
+        return Ok(Some(found));
+    }
+    if let Lookup::Found(found) =
+        find_declared(inside.parameters.iter().map(String::as_str), name)
+    {
+        return Ok(Some(Inside::Parameter(found)));
+    }
+    Ok(None)
 }
 
 /// What an X-card instance is called in a diagnostic.
@@ -100,11 +291,21 @@ pub(super) struct CurrentRequests {
     wildcard_currents: SaveSet,
     /// `I(name)` probes naming one device, in canonical spelling.
     exact_currents: HashSet<String>,
-    /// `@device[param]` probes: lower-case parameters by canonical device.
+    /// `@device[param]` probes: parameters as authored, by canonical device.
     parameters: HashMap<String, Vec<String>>,
-    /// Bare `device:param` probes, in the same form. A bare name may also be
-    /// a node, so one that names no terminal is not refused here.
+    /// `@device[param]` probes whose device is a pattern (`@*[gm]`): the
+    /// canonical device pattern and the parameter as authored.
+    parameter_patterns: Vec<(String, String)>,
+    /// Bare `device:param` probes and Xyce's `N(device:param)`, in the same
+    /// form. A bare name may also be a node: one inside a runtime Verilog-A
+    /// instance is resolved against the module, any other is not refused
+    /// here.
     bare_parameters: HashMap<String, Vec<String>>,
+    /// Names inside an instance a deck reads through `V()`, `I()` or a bare
+    /// dotted name (`V(X1.di)`, `I(X1:d)`, `X1.di`), by canonical instance:
+    /// the name as authored, how it was asked for, and the whole request as
+    /// written, for a refusal.
+    inner: HashMap<String, Vec<(String, Asked, String)>>,
     /// Device accessors inside output cards and measurements whose symbol is
     /// one canonical name: their upper-case operators, by symbol.
     accessors: HashMap<String, Vec<String>>,
@@ -120,7 +321,9 @@ impl CurrentRequests {
             wildcard_currents: SaveSet::default(),
             exact_currents: HashSet::new(),
             parameters: HashMap::new(),
+            parameter_patterns: Vec::new(),
             bare_parameters: HashMap::new(),
+            inner: HashMap::new(),
             accessors: HashMap::new(),
             pattern_accessors: Vec::new(),
         };
@@ -148,13 +351,22 @@ impl CurrentRequests {
                     }
                     if !is_pattern(name) {
                         requests.exact_currents.insert(canonical_symbol(name));
+                        requests.note_inner(name, Asked::Current, &format!("I({name})"));
                     }
                 }
-                SaveSignal::DeviceParam { device, param } => requests
-                    .parameters
-                    .entry(canonical_symbol(device))
-                    .or_default()
-                    .push(param.trim().to_ascii_lowercase()),
+                SaveSignal::DeviceParam { device, param } => {
+                    if is_pattern(device) {
+                        requests
+                            .parameter_patterns
+                            .push((canonical_symbol(device), param.trim().to_owned()));
+                    } else {
+                        requests
+                            .parameters
+                            .entry(canonical_symbol(device))
+                            .or_default()
+                            .push(param.trim().to_owned());
+                    }
+                }
                 SaveSignal::Raw(name) => {
                     if let Some((device, param)) = name.trim().rsplit_once(':')
                         && !device.trim().is_empty()
@@ -164,7 +376,23 @@ impl CurrentRequests {
                             .bare_parameters
                             .entry(canonical_symbol(device))
                             .or_default()
-                            .push(param.trim().to_ascii_lowercase());
+                            .push(param.trim().to_owned());
+                    } else if !is_pattern(name) {
+                        requests.note_inner(name, Asked::Node, name.trim());
+                    }
+                }
+                SaveSignal::Voltage(node) if !is_pattern(node) => {
+                    requests.note_inner(node, Asked::Node, &format!("V({})", node.trim()));
+                }
+                SaveSignal::VoltageDiff(positive, negative) => {
+                    for node in [positive, negative] {
+                        if !is_pattern(node) {
+                            requests.note_inner(
+                                node,
+                                Asked::Node,
+                                &format!("V({},{})", positive.trim(), negative.trim()),
+                            );
+                        }
                     }
                 }
                 _ => {}
@@ -179,23 +407,65 @@ impl CurrentRequests {
             .iter()
             .flat_map(|request| request.dependencies.iter().cloned());
         for dependency in authored.chain(measured) {
+            let operator = dependency.operator.trim().to_ascii_uppercase();
+            let written = format!("{}({})", dependency.operator.trim(), dependency.symbol.trim());
             if dependency.kind == OutputSymbolKind::Device {
-                let operator = dependency.operator.trim().to_ascii_uppercase();
                 let symbol = canonical_symbol(&dependency.symbol);
                 if is_pattern(&symbol) {
                     requests.pattern_accessors.push((operator, symbol));
                 } else {
+                    if is_current_projection_accessor(&operator) {
+                        requests.note_inner(&dependency.symbol, Asked::Current, &written);
+                    }
                     requests.accessors.entry(symbol).or_default().push(operator);
+                }
+            } else if !is_pattern(&dependency.symbol) {
+                if operator == "N" {
+                    // Xyce's `N(X1:gm)` is the bare `X1:gm`.
+                    if let Some((device, name)) = dependency.symbol.trim().rsplit_once(':')
+                        && !device.trim().is_empty()
+                        && !name.trim().is_empty()
+                    {
+                        requests
+                            .bare_parameters
+                            .entry(canonical_symbol(device))
+                            .or_default()
+                            .push(name.trim().to_owned());
+                        continue;
+                    }
+                }
+                if matches!(operator.as_str(), "V" | "VR" | "VI" | "VM" | "VP" | "VDB") {
+                    requests.note_inner(&dependency.symbol, Asked::Node, &written);
                 }
             }
         }
         requests
     }
 
+    /// Note `name` as a request inside the instance its last separator
+    /// splits off, if it has one: `X1.di` inside `X1`, `XA.X1:d` inside
+    /// `XA.X1`.
+    fn note_inner(&mut self, name: &str, asked: Asked, written: &str) {
+        let name = name.trim();
+        let Some(split) = name.rfind(['.', ':']) else {
+            return;
+        };
+        let (instance, inner) = (&name[..split], &name[split + 1..]);
+        if instance.is_empty() || inner.is_empty() {
+            return;
+        }
+        self.inner
+            .entry(canonical_symbol(instance))
+            .or_default()
+            .push((inner.to_owned(), asked, written.to_owned()));
+    }
+
     fn is_empty(&self) -> bool {
         !self.has_currents
             && self.parameters.is_empty()
+            && self.parameter_patterns.is_empty()
             && self.bare_parameters.is_empty()
+            && self.inner.is_empty()
             && self.accessors.is_empty()
             && self.pattern_accessors.is_empty()
     }
@@ -224,7 +494,20 @@ impl CurrentRequests {
         self.selects_instance_current(instance)
             || self.parameters.contains_key(&canonical)
             || self.bare_parameters.contains_key(&canonical)
+            || self.inner.contains_key(&canonical)
+            || self.patterned_parameters_of(&canonical).next().is_some()
             || self.accessors_of(&canonical).next().is_some()
+    }
+
+    /// Parameters a device pattern asks of the instance `canonical`.
+    fn patterned_parameters_of<'a>(
+        &'a self,
+        canonical: &'a str,
+    ) -> impl Iterator<Item = &'a str> + 'a {
+        self.parameter_patterns
+            .iter()
+            .filter(move |(device, _)| hierarchy_pattern_matches(device, canonical))
+            .map(|(_, param)| param.as_str())
     }
 
     /// Whether `I(instance)` — or a projection of it such as `IM(instance)` —
@@ -258,19 +541,65 @@ impl CurrentRequests {
             .into_iter()
             .filter_map(|parameters| parameters.get(&canonical))
             .flatten()
-            .any(|param| param == label)
+            .map(String::as_str)
+            .chain(self.patterned_parameters_of(&canonical))
+            .any(|param| {
+                param.eq_ignore_ascii_case(label)
+                    || (is_pattern(param)
+                        && hierarchy_pattern_matches(
+                            &param.to_ascii_lowercase(),
+                            &label.to_ascii_lowercase(),
+                        ))
+            })
             || self.accessors_of(&canonical).any(|operator| {
                 !is_current_projection_accessor(operator) && operator.eq_ignore_ascii_case(label)
             })
     }
 
-    /// Parameters asked of `instance` by name, lower case.
-    fn parameters_of<'a>(&'a self, instance: &str) -> impl Iterator<Item = &'a str> + 'a {
-        self.parameters
+    /// Parameters asked of `instance` by name, as authored: `@X1[gm]`,
+    /// `X1:gm` and `N(X1:gm)`, each with the spelling a refusal quotes.
+    fn named_quantities_of<'a>(
+        &'a self,
+        instance: &'a str,
+    ) -> impl Iterator<Item = (&'a str, String)> + 'a {
+        let canonical = canonical_symbol(instance);
+        let at = self
+            .parameters
+            .get(&canonical)
+            .into_iter()
+            .flatten()
+            .map(move |param| (param.as_str(), format!("@{instance}[{param}]")));
+        let bare = self
+            .bare_parameters
+            .get(&canonical)
+            .into_iter()
+            .flatten()
+            .map(move |param| (param.as_str(), format!("{instance}:{param}")));
+        at.chain(bare)
+    }
+
+    /// Names inside `instance` read through `V()`, `I()` or a dotted name.
+    fn inner_of<'a>(&'a self, instance: &str) -> &'a [(String, Asked, String)] {
+        self.inner
             .get(&canonical_symbol(instance))
+            .map_or(&[], Vec::as_slice)
+    }
+
+    /// Every parameter pattern asked of `instance`: `@X1[*]`, `@*[gm]`.
+    fn parameter_patterns_of<'a>(&'a self, instance: &'a str) -> impl Iterator<Item = &'a str> + 'a {
+        let canonical = canonical_symbol(instance);
+        self.parameters
+            .get(&canonical)
             .into_iter()
             .flatten()
             .map(String::as_str)
+            .filter(|param| is_pattern(param))
+            .chain(
+                self.parameter_patterns
+                    .iter()
+                    .filter(move |(device, _)| hierarchy_pattern_matches(device, &canonical))
+                    .map(|(_, param)| param.as_str()),
+            )
     }
 }
 
@@ -329,26 +658,73 @@ pub(super) fn runtime_instance_ports(
             }
         })
         .collect();
-    let outputs = entry
-        .canonical_ir
-        .as_deref()
+    let artifact = entry.canonical_ir.as_deref();
+    let outputs = artifact
         .map(|artifact| {
             artifact
                 .hir
                 .variables
                 .iter()
                 .filter(|variable| variable.output.is_some())
-                .map(|variable| variable.name.to_ascii_lowercase())
+                .map(|variable| variable.name.to_string())
                 .collect()
         })
         .unwrap_or_default();
+    let inside = artifact.map_or_else(ModuleNames::default, |artifact| {
+        let hir = &artifact.hir;
+        let solved: Vec<&str> = entry
+            .model
+            .branch_sources
+            .iter()
+            .filter_map(|source| source.declared_name.as_deref())
+            .collect();
+        ModuleNames {
+            variables: hir
+                .variables
+                .iter()
+                .filter(|variable| variable.output.is_none())
+                .map(|variable| variable.name.as_str())
+                .filter(|name| is_declared_name(name))
+                .map(str::to_owned)
+                .collect(),
+            nodes: hir
+                .internal_nodes
+                .iter()
+                .filter(|node| !node.is_state && is_declared_name(&node.name))
+                .map(|node| node.name.to_string())
+                .collect(),
+            branches: hir
+                .branches
+                .iter()
+                .filter(|branch| is_declared_name(&branch.name))
+                .map(|branch| {
+                    let name = branch.name.to_string();
+                    let has_current = solved.contains(&branch.name.as_str());
+                    (name, has_current)
+                })
+                .collect(),
+            parameters: hir
+                .parameters
+                .iter()
+                .map(|parameter| parameter.name.to_string())
+                .collect(),
+        }
+    });
     InstancePorts {
         module: entry.model.name.to_string(),
         subject: INSTANCE,
         runtime: true,
         ports,
         outputs,
+        inside,
     }
+}
+
+/// Whether a module declaration is the author's, not one the compiler made
+/// (`__br1`, `__guard0`, a lowered probe's `ip@...`).
+#[cfg(feature = "veriloga")]
+fn is_declared_name(name: &str) -> bool {
+    !name.is_empty() && !name.starts_with("__") && !name.contains(['@', '#', '$'])
 }
 
 /// Ports of a generated model, labelled as the model's catalog labels them.
@@ -391,8 +767,9 @@ fn catalog_ports(
         outputs: descriptor
             .outputs
             .iter()
-            .map(|output| output.name.to_ascii_lowercase())
+            .map(|output| output.name.to_owned())
             .collect(),
+        inside: ModuleNames::default(),
     })
 }
 
@@ -442,7 +819,7 @@ fn terminal_forms(instance: &str, ports: &InstancePorts) -> String {
         .ports
         .iter()
         .flat_map(|port| std::iter::once(&port.label).chain(&port.aliases))
-        .filter(|label| !ports.outputs.contains(label))
+        .filter(|label| !ports.variable_takes(label))
         .chain(&ports.outputs)
         .map(|label| format!("@{instance}[{label}]"))
         .collect::<Vec<_>>()
@@ -456,10 +833,160 @@ fn refusal(instance: &str, module: &str, detail: String) -> SimulationError {
         .into()
 }
 
-/// Insert a meter on every Verilog-A instance terminal the deck asks for.
-///
-/// Returns the meters, whose branch ordinals [`resolve`] fills in once the
-/// circuit is built, and refuses a request that names no single terminal.
+/// `a`, `a and b`, `a, b and c`.
+fn listed(items: &[String]) -> String {
+    match items {
+        [] => String::new(),
+        [only] => only.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
+/// What a runtime instance offers a deck, in the names a deck reads it by.
+fn instance_contents(instance: &str, ports: &InstancePorts) -> String {
+    let plural = |count: usize, one: &str, many: &str| {
+        if count == 1 { one.to_owned() } else { many.to_owned() }
+    };
+    let mut parts = Vec::new();
+    let currents: Vec<String> = ports
+        .ports
+        .iter()
+        .map(|port| format!("{instance}:{}", port.name))
+        .collect();
+    if !currents.is_empty() {
+        parts.push(format!(
+            "the {} {}",
+            plural(currents.len(), "port current", "port currents"),
+            listed(&currents)
+        ));
+    }
+    let nodes: Vec<String> = ports
+        .inside
+        .nodes
+        .iter()
+        .map(|node| format!("{instance}.{node}"))
+        .collect();
+    if !nodes.is_empty() {
+        parts.push(format!(
+            "the {} {}",
+            plural(nodes.len(), "internal node", "internal nodes"),
+            listed(&nodes)
+        ));
+    }
+    let branches: Vec<String> = ports
+        .inside
+        .branches
+        .iter()
+        .filter(|(_, solved)| *solved)
+        .map(|(branch, _)| format!("{instance}:{branch}"))
+        .collect();
+    if !branches.is_empty() {
+        parts.push(format!(
+            "the {} {}",
+            plural(branches.len(), "branch current", "branch currents"),
+            listed(&branches)
+        ));
+    }
+    let outputs: Vec<String> = ports
+        .outputs
+        .iter()
+        .map(|output| format!("{instance}:{output}"))
+        .collect();
+    if !outputs.is_empty() {
+        parts.push(format!(
+            "the {} {}",
+            plural(outputs.len(), "variable", "variables"),
+            listed(&outputs)
+        ));
+    }
+    let mut sentence = format!("It has {}.", listed(&parts));
+    if parts.is_empty() {
+        sentence = "It has no port, node or variable a run records.".to_owned();
+    }
+    if !ports.inside.variables.is_empty() {
+        sentence.push_str(" Any other variable of the module is read by its own name.");
+    }
+    sentence
+}
+
+/// The refusal of `written`, a request inside `instance` that `found` (or
+/// nothing) cannot answer; `None` when it can.
+fn refuse_inside(
+    instance: &str,
+    element: &Element,
+    ports: &InstancePorts,
+    written: &str,
+    asked: Asked,
+    found: Result<Option<Inside<'_>>, String>,
+) -> Option<SimulationError> {
+    let module = ports.module.as_str();
+    let subject = ports.subject;
+    let netlist = |detail: String| Some(SimulationError::Netlist(detail));
+    match found {
+        Ok(Some(Inside::Variable(_) | Inside::Port(_) | Inside::Node | Inside::Branch(_, true))) => {
+            None
+        }
+        Ok(Some(Inside::Branch(branch, false))) => Some(refusal(
+            instance,
+            module,
+            format!(
+                "`{written}` names the branch '{branch}' of the {subject} '{instance}' of \
+                 '{module}'. Only a current is contributed to that branch, so the solution holds \
+                 no current of its own for it; read the variable the contribution is computed \
+                 from, or a port's current."
+            ),
+        )),
+        Ok(Some(Inside::Parameter(parameter))) => netlist(format!(
+            "`{written}` names the parameter '{parameter}' of '{module}'. A parameter is set \
+             on the card, not computed by the run, so it is not recorded. {}",
+            instance_contents(instance, ports)
+        )),
+        Err(detail) => netlist(format!(
+            "`{written}` {detail}: inside the {subject} '{instance}' of '{module}'."
+        )),
+        Ok(None) => {
+            if asked == Asked::Node {
+                let inner = written_inner(written);
+                if let Some((port, net)) = ports.ports.iter().find_map(|port| {
+                    let net = element.nodes.get(port.node?)?;
+                    port.name.eq_ignore_ascii_case(inner).then_some((&port.name, net))
+                }) {
+                    return netlist(format!(
+                        "`{written}` names the port '{port}' of the {subject} '{instance}' of \
+                         '{module}', which is the deck's net '{net}'; read V({net})."
+                    ));
+                }
+            }
+            netlist(format!(
+                "`{written}` names nothing inside the {subject} '{instance}' of '{module}'. {}",
+                instance_contents(instance, ports)
+            ))
+        }
+    }
+}
+
+/// The name after the last separator of a request such as `V(X1.d)`.
+fn written_inner(written: &str) -> &str {
+    let inner = written
+        .rsplit_once(['.', ':'])
+        .map_or(written, |(_, inner)| inner);
+    inner.trim_end_matches(')').trim()
+}
+
+/// What [`materialize`] decides before any device is built.
+pub(super) struct Materialized {
+    /// The terminal meters, whose branch ordinals [`resolve`] fills in.
+    meters: Vec<crate::circuit::VerilogATerminalMeter>,
+    /// The module variables the deck reads of each runtime instance.
+    variable_reads: Vec<crate::circuit::VerilogAVariableReads>,
+    /// Nodes named inside a generated instance, checked once its nodes
+    /// exist: the instance, the node as named, the request as written.
+    pending_nodes: Vec<(String, String, String)>,
+}
+
+/// Insert a meter on every Verilog-A instance terminal the deck asks for,
+/// note the module variables it reads, and refuse a request that names
+/// nothing inside an instance, all before any device is built.
 pub(super) fn materialize(
     netlist: &Netlist,
     elements: &mut Vec<Element>,
@@ -467,15 +994,22 @@ pub(super) fn materialize(
     max_elements: usize,
     ports_of: impl Fn(&Element) -> Option<InstancePorts>,
     abort: &dyn AbortSignal,
-) -> Result<Vec<crate::circuit::VerilogATerminalMeter>, SimulationError> {
+) -> Result<Materialized, SimulationError> {
+    let mut materialized = Materialized {
+        meters: Vec::new(),
+        variable_reads: Vec::new(),
+        pending_nodes: Vec::new(),
+    };
     let requests = CurrentRequests::of(netlist);
     if requests.is_empty() {
-        return Ok(Vec::new());
+        return Ok(materialized);
     }
     let known_device_names = known_device_names.of(elements);
     struct Planned {
         element: usize,
         node: usize,
+        power: bool,
+        port: String,
         label: String,
         aliases: Vec<String>,
         instance_current: bool,
@@ -508,31 +1042,133 @@ pub(super) fn materialize(
                 ),
             ));
         }
+        let mut metered = vec![false; ports.ports.len()];
+        // Xyce's `P(X1)`, the power the instance absorbs, sums every
+        // connected port's current times its net's voltage.
+        let canonical = canonical_symbol(instance);
+        let power = requests
+            .accessors_of(&canonical)
+            .any(|operator| matches!(operator, "P" | "W"));
+        if power {
+            for (position, port) in ports.ports.iter().enumerate() {
+                metered[position] = port.node.is_some() && !port.discrete && port.width == 1;
+            }
+        }
+        let mut reads: Vec<String> = Vec::new();
+        let mut aliases: Vec<(String, String)> = Vec::new();
+        let mut branch_reads: Vec<String> = Vec::new();
+        let read = |reads: &mut Vec<String>, variable: &str| {
+            if !reads.iter().any(|known| known == variable) {
+                reads.push(variable.to_owned());
+            }
+        };
         if ports.runtime {
-            for param in requests.parameters_of(instance) {
-                if !ports.ports.iter().any(|port| port.label == param)
-                    && !ports.outputs.iter().any(|output| output == param)
+            let variables = || ports.outputs.iter().chain(&ports.inside.variables);
+            for (param, written) in requests.named_quantities_of(instance) {
+                if is_pattern(param) {
+                    let pattern = param.to_ascii_lowercase();
+                    for variable in variables() {
+                        if hierarchy_pattern_matches(&pattern, &variable.to_ascii_lowercase()) {
+                            read(&mut reads, variable);
+                        }
+                    }
+                    continue;
+                }
+                let asked = Asked::Quantity;
+                let found = resolve_inside(&ports, param, asked);
+                match &found {
+                    Ok(Some(Inside::Variable(variable))) => {
+                        read(&mut reads, variable);
+                        if param != *variable
+                            && !aliases.iter().any(|(written, _)| written == param)
+                        {
+                            aliases.push((param.to_owned(), (*variable).to_owned()));
+                        }
+                    }
+                    Ok(Some(Inside::Port(port))) => metered[*port] = true,
+                    Ok(Some(Inside::Branch(branch, true))) => read(&mut branch_reads, branch),
+                    _ => {}
+                }
+                if let Some(error) = refuse_inside(instance, element, &ports, &written, asked, found)
                 {
-                    return Err(refusal(
-                        instance,
-                        module,
-                        format!(
-                            "`@{instance}[{param}]` names nothing the {subject} '{instance}' \
-                             of '{module}' reports; it reports {}",
-                            terminal_forms(instance, &ports)
-                        ),
-                    ));
+                    return Err(error);
                 }
             }
+            for pattern in requests.parameter_patterns_of(instance) {
+                let pattern = pattern.to_ascii_lowercase();
+                for variable in variables() {
+                    if hierarchy_pattern_matches(&pattern, &variable.to_ascii_lowercase()) {
+                        read(&mut reads, variable);
+                    }
+                }
+            }
+            for (name, asked, written) in requests.inner_of(instance) {
+                let found = resolve_inside(&ports, name, *asked);
+                if *asked == Asked::Current
+                    && let Ok(Some(Inside::Port(port))) = &found
+                {
+                    metered[*port] = true;
+                }
+                if let Some(error) = refuse_inside(instance, element, &ports, written, *asked, found)
+                {
+                    return Err(error);
+                }
+            }
+        } else {
+            for (name, asked, written) in requests.inner_of(instance) {
+                match asked {
+                    Asked::Current => {
+                        let Some(port) = ports.ports.iter().position(|port| {
+                            port.name.eq_ignore_ascii_case(name)
+                                || std::iter::once(&port.label)
+                                    .chain(&port.aliases)
+                                    .any(|label| label.eq_ignore_ascii_case(name))
+                        }) else {
+                            return Err(SimulationError::Netlist(format!(
+                                "`{written}` names no port of the {subject} '{instance}' of \
+                                 '{module}'; its port currents are {}.",
+                                listed(
+                                    &ports
+                                        .ports
+                                        .iter()
+                                        .map(|port| format!("{instance}:{}", port.name))
+                                        .collect::<Vec<_>>()
+                                )
+                            )));
+                        };
+                        metered[port] = true;
+                    }
+                    Asked::Node | Asked::Quantity => materialized.pending_nodes.push((
+                        instance.to_owned(),
+                        name.clone(),
+                        written.clone(),
+                    )),
+                }
+            }
+        }
+        if !reads.is_empty() || !branch_reads.is_empty() {
+            // An alias of a variable the deck also names exactly would
+            // publish the same name twice.
+            aliases.retain(|(written, _)| !reads.contains(written));
+            materialized
+                .variable_reads
+                .push(crate::circuit::VerilogAVariableReads {
+                    instance: instance.to_owned(),
+                    variables: reads,
+                    branches: branch_reads,
+                    aliases,
+                    values: Vec::new(),
+                });
         }
         let instance_current =
             ports.ports.len() <= 2 && requests.selects_instance_current(instance);
         for (position, port) in ports.ports.iter().enumerate() {
             let primary = instance_current && position == 0;
             if !primary
+                && !metered[position]
                 && !std::iter::once(&port.label)
                     .chain(&port.aliases)
-                    .filter(|label| !ports.outputs.contains(label))
+                    .filter(|label| !ports.variable_takes(label))
                     .any(|label| requests.selects_terminal(instance, label))
             {
                 continue;
@@ -576,18 +1212,37 @@ pub(super) fn materialize(
                     ),
                 ));
             };
+            // The port's own name reads its current too, as Spectre's
+            // `X1:d` does. A label a module variable takes reads the
+            // variable, so the meter does not publish under it.
+            let mut aliases: Vec<String> = port
+                .aliases
+                .iter()
+                .filter(|alias| !ports.variable_takes(alias))
+                .cloned()
+                .collect();
+            if !port.name.eq_ignore_ascii_case(&port.label) && !ports.variable_takes(&port.name) {
+                aliases.push(port.name.to_ascii_lowercase());
+            }
+            let label = if ports.variable_takes(&port.label) {
+                String::new()
+            } else {
+                port.label.clone()
+            };
             planned.push(Planned {
                 element: index,
                 node,
-                label: port.label.clone(),
-                aliases: port.aliases.clone(),
+                power: power && !port.discrete,
+                port: port.name.clone(),
+                label,
+                aliases,
                 instance_current: primary,
                 discrete: port.discrete,
             });
         }
     }
     if planned.is_empty() {
-        return Ok(Vec::new());
+        return Ok(materialized);
     }
     ResourceLimitError::ensure(
         ResourceKind::FlattenedElements,
@@ -599,10 +1254,10 @@ pub(super) fn materialize(
         .flat_map(|element| element.nodes.iter())
         .map(|node| node.to_ascii_uppercase())
         .collect::<HashSet<_>>();
-    let mut meters = Vec::with_capacity(planned.len());
     for plan in planned {
         let instance = elements[plan.element].name.clone();
-        let source = format!("{instance}:{}", plan.label);
+        // Spectre's name for the port's current, `X1:d`, is the meter's.
+        let source = format!("{instance}:{}", plan.port);
         let private = format!("{source}#meter");
         if !known_device_names.insert(source.to_ascii_uppercase())
             || !nodes.insert(private.to_ascii_uppercase())
@@ -610,7 +1265,7 @@ pub(super) fn materialize(
             return Err(SimulationError::Circuit(format!(
                 "the current meter for terminal '{}' of the Verilog-A instance '{instance}' \
                  cannot be named '{source}': the deck already uses that name",
-                plan.label
+                plan.port
             )));
         }
         let external = std::mem::replace(
@@ -623,19 +1278,22 @@ pub(super) fn materialize(
             nodes: vec![external.clone(), private.clone()],
             provenance: Default::default(),
         });
-        meters.push(crate::circuit::VerilogATerminalMeter {
-            instance,
-            label: plan.label,
-            aliases: plan.aliases,
-            instance_current: plan.instance_current,
-            discrete: plan.discrete,
-            source,
-            private_node: private,
-            external_node: external,
-            branch: 0,
-        });
+        materialized
+            .meters
+            .push(crate::circuit::VerilogATerminalMeter {
+                instance,
+                label: plan.label,
+                aliases: plan.aliases,
+                instance_current: plan.instance_current,
+                discrete: plan.discrete,
+                power: plan.power,
+                source,
+                private_node: private,
+                external_node: external,
+                branch: 0,
+            });
     }
-    Ok(meters)
+    Ok(materialized)
 }
 
 /// Register the meters on the built circuit: their private nodes carry no
@@ -643,8 +1301,24 @@ pub(super) fn materialize(
 /// its current is solved in.
 pub(super) fn resolve(
     circuit: &mut CircuitData,
-    mut meters: Vec<crate::circuit::VerilogATerminalMeter>,
+    materialized: Materialized,
 ) -> Result<(), SimulationError> {
+    let Materialized {
+        mut meters,
+        variable_reads,
+        pending_nodes,
+    } = materialized;
+    for (instance, name, written) in pending_nodes {
+        let node = format!("{instance}.{name}");
+        if circuit.get_node_by_name(&node).is_none()
+            && circuit.get_node_by_name(&format!("{instance}:{name}")).is_none()
+        {
+            return Err(SimulationError::Netlist(format!(
+                "`{written}` names no node of the Verilog-A instance '{instance}'."
+            )));
+        }
+    }
+    circuit.veriloga_variable_reads = variable_reads;
     for meter in &mut meters {
         let position = circuit
             .voltage_sources
@@ -667,6 +1341,12 @@ pub(super) fn resolve(
         circuit
             .terminal_probe_source_names
             .insert(meter.source.to_ascii_uppercase());
+        // The meter's node is the build's, not the module's or the deck's:
+        // no output lists it.
+        circuit.veriloga_instance_unknowns.push((
+            meter.private_node.clone(),
+            crate::solver::InstanceUnknown::Private,
+        ));
     }
     circuit.veriloga_terminal_meters = meters;
     Ok(())

@@ -1082,6 +1082,13 @@ impl Engine {
                 result.push_dc_observable(name, current);
             }
         }
+        for (instance, power) in circuit
+            .veriloga_instance_powers(solution)
+            .map_err(SimulationError::Circuit)?
+        {
+            result.push_dc_observable(format!("P({instance})"), power);
+            result.push_dc_observable(format!("W({instance})"), power);
+        }
 
         // Publish every value in the canonical device operating-point report
         // through the same registry used by `.PRINT DC @device[param]` and
@@ -1091,25 +1098,56 @@ impl Engine {
         // would silently report the wrong coordinate.  Several device
         // families already publish selected static values above; avoid a
         // duplicate registry entry when their canonical spelling overlaps.
+        // A module's quantities whose names differ only in case (`gm`, `GM`)
+        // are each published.
         for entry in circuit
             .device_op_report_for_solution(solution)
             .map_err(SimulationError::Circuit)?
             .entries
         {
-            let module_quantities = entry
+            let module_quantities: Vec<(String, Value)> = entry
                 .module
                 .into_iter()
                 .flat_map(|module| module.quantities)
-                .map(|quantity| (quantity.name, quantity.value));
-            for (parameter, value) in entry
+                .map(|quantity| (quantity.name, quantity.value))
+                .collect();
+            let has_case_twin = |parameter: &str| {
+                module_quantities
+                    .iter()
+                    .filter(|(name, _)| name.eq_ignore_ascii_case(parameter))
+                    .nth(1)
+                    .is_some()
+            };
+            let twins: Vec<bool> = module_quantities
+                .iter()
+                .map(|(name, _)| has_case_twin(name))
+                .collect();
+            let params = entry
                 .params
                 .into_iter()
-                .map(|(parameter, value)| (parameter.to_owned(), value))
-                .chain(module_quantities)
-            {
+                .map(|(parameter, value)| (parameter.to_owned(), value, false));
+            let quantities = module_quantities
+                .into_iter()
+                .zip(twins)
+                .map(|((parameter, value), twin)| (parameter, value, twin));
+            for (parameter, value, twin) in params.chain(quantities) {
                 let name = format!("{}:{parameter}", entry.name);
-                if result.try_dc_observable_named(&name).is_none() {
+                if twin || result.try_dc_observable_named(&name).is_none() {
                     result.push_dc_observable(name, value);
+                }
+            }
+        }
+        // A variable the deck spelled in another case than the module
+        // declares it is published under the deck's spelling too.
+        for reads in circuit.veriloga_variable_reads() {
+            for (written, declared) in &reads.aliases {
+                let declared = format!("{}:{declared}", reads.instance);
+                if let Some(value) = result
+                    .dc_observables
+                    .iter()
+                    .find_map(|(name, value)| (*name == declared).then_some(*value))
+                {
+                    result.push_dc_observable(format!("{}:{written}", reads.instance), value);
                 }
             }
         }

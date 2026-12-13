@@ -3234,8 +3234,8 @@ impl Engine {
         let mut branch_names = circuit.branch_names_sorted();
         // `I(x1)` of a metered Verilog-A instance is its first terminal's
         // meter current, published as a branch of the instance's own name
-        // beside the meter's; a card's alias for a metered terminal, `d1:id`,
-        // is published the same way.
+        // beside the meter's (`x1:p`); every other label of a metered
+        // terminal, `x1:ip` or a card's `d1:id`, is published the same way.
         let instance_currents = circuit
             .veriloga_terminal_meters()
             .iter()
@@ -3247,9 +3247,8 @@ impl Engine {
                     .into_iter()
                     .chain(
                         meter
-                            .aliases
-                            .iter()
-                            .map(|alias| format!("{}:{alias}", meter.instance)),
+                            .parameter_names()
+                            .filter(|name| !name.eq_ignore_ascii_case(&meter.source)),
                     )
                     .map(move |name| (name, index))
             })

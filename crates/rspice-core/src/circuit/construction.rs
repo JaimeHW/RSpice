@@ -53,6 +53,7 @@ impl CircuitData {
             terminal_probe_nodes: HashMap::new(),
             terminal_probe_source_names: HashSet::new(),
             veriloga_terminal_meters: Vec::new(),
+            veriloga_variable_reads: Vec::new(),
             mos_terminal_layouts: HashMap::new(),
             bjt_terminal_layouts: HashMap::new(),
             device_model_safety: HashMap::new(),

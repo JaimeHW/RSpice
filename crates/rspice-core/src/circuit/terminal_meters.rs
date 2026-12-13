@@ -29,6 +29,9 @@ pub(crate) struct VerilogATerminalMeter {
     /// A mixed module's discrete port: its converter is the instance's, so it
     /// sits on the private side of the meter.
     pub(crate) discrete: bool,
+    /// Whether the deck asks for the instance's power, `P(x1)`, which sums
+    /// this terminal's current times its net's voltage with the others'.
+    pub(crate) power: bool,
     /// The meter's source name; its branch carries the current.
     pub(crate) source: String,
     /// The node the instance's terminal connects to instead of the deck's.
@@ -39,11 +42,42 @@ pub(crate) struct VerilogATerminalMeter {
     pub(crate) branch: usize,
 }
 
+/// What a deck reads of one runtime Verilog-A instance beyond its ports: its
+/// module variables, as the module declares them (`X1:gm`, `@X1[gm]`,
+/// `N(X1:gm)`, or a pattern such as `@X1[*]` that matches them), and the
+/// currents of its named branches read the same way (`X1:br`).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct VerilogAVariableReads {
+    /// Flattened instance name.
+    pub(crate) instance: String,
+    /// Each variable once, in the order first asked for.
+    pub(crate) variables: Vec<String>,
+    /// Each named branch once, as declared.
+    pub(crate) branches: Vec<String>,
+    /// A variable the deck spells in another case than the module declares
+    /// it (`X1:gm` for `GM`): the deck's spelling and the declared one, so
+    /// the value is published under the name the deck reads.
+    pub(crate) aliases: Vec<(String, String)>,
+    /// Each variable's value at the last accepted transient point, in the
+    /// order of [`Self::variables`]; empty until the first.
+    pub(crate) values: Vec<Value>,
+}
+
+impl VerilogAVariableReads {
+    /// The solver unknown of the named branch `branch`, by the name the
+    /// builder gave it.
+    pub(crate) fn branch_unknown(&self, branch: &str) -> String {
+        format!("{}:{branch}", self.instance)
+    }
+}
+
 impl VerilogATerminalMeter {
     /// Every label the meter's current is published under: its own, then the
     /// card's aliases.
     pub(crate) fn labels(&self) -> impl Iterator<Item = &str> {
-        std::iter::once(self.label.as_str()).chain(self.aliases.iter().map(String::as_str))
+        std::iter::once(self.label.as_str())
+            .chain(self.aliases.iter().map(String::as_str))
+            .filter(|label| !label.is_empty())
     }
 
     /// `x1:ia`, the spelling an `@x1[ia]` probe resolves through, for each of
@@ -87,6 +121,77 @@ impl CircuitData {
     #[inline]
     pub(crate) fn veriloga_terminal_meters(&self) -> &[VerilogATerminalMeter] {
         &self.veriloga_terminal_meters
+    }
+
+    /// The power each Verilog-A instance the deck asks `P(x1)` of absorbs at
+    /// `solution`: every metered port's current times its net's voltage.
+    pub(crate) fn veriloga_instance_powers(
+        &self,
+        solution: &[Value],
+    ) -> Result<Vec<(String, Value)>, String> {
+        let mut powers: Vec<(String, Value)> = Vec::new();
+        for meter in self.veriloga_terminal_meters.iter().filter(|meter| meter.power) {
+            let voltage = if Self::is_ground_name(&meter.external_node) {
+                0.0
+            } else {
+                self.node_map
+                    .get(&meter.external_node)
+                    .and_then(|&node| node.checked_sub(1))
+                    .and_then(|row| solution.get(row).copied())
+                    .unwrap_or(0.0)
+            };
+            let power = voltage * self.veriloga_terminal_meter_current(solution, meter)?;
+            match powers
+                .iter_mut()
+                .find(|(instance, _)| instance.eq_ignore_ascii_case(&meter.instance))
+            {
+                Some((_, total)) => *total += power,
+                None => powers.push((meter.instance.clone(), power)),
+            }
+        }
+        Ok(powers)
+    }
+
+    /// What the deck reads inside each runtime Verilog-A instance.
+    #[inline]
+    pub(crate) fn veriloga_variable_reads(&self) -> &[VerilogAVariableReads] {
+        &self.veriloga_variable_reads
+    }
+
+    /// The module variables and branch currents the deck reads, as device
+    /// observables `(instance, name, value)`: the variables as the instances'
+    /// evaluation at the last accepted transient point left them, the
+    /// branches from `solution`.
+    pub(crate) fn veriloga_variable_observables(
+        &self,
+        solution: &[Value],
+    ) -> Vec<(String, String, Value)> {
+        let mut observables = Vec::new();
+        for reads in &self.veriloga_variable_reads {
+            for (index, variable) in reads.variables.iter().enumerate() {
+                let value = reads.values.get(index).copied().unwrap_or(Value::NAN);
+                observables.push((reads.instance.clone(), variable.clone(), value));
+            }
+            for (written, declared) in &reads.aliases {
+                let value = reads
+                    .variables
+                    .iter()
+                    .position(|variable| variable == declared)
+                    .and_then(|index| reads.values.get(index).copied())
+                    .unwrap_or(Value::NAN);
+                observables.push((reads.instance.clone(), written.clone(), value));
+            }
+            for branch in &reads.branches {
+                let value = self
+                    .node_map
+                    .get(&reads.branch_unknown(branch))
+                    .and_then(|&node| node.checked_sub(1))
+                    .and_then(|row| solution.get(row).copied())
+                    .unwrap_or(Value::NAN);
+                observables.push((reads.instance.clone(), branch.clone(), value));
+            }
+        }
+        observables
     }
 
     /// Current entering a metered terminal at `solution`, positive into the

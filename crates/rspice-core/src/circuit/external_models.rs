@@ -4775,6 +4775,10 @@ impl CircuitData {
     /// solver solution without adding another matrix/RHS contribution. This
     /// refreshes ordered assignments and speculative state immediately before
     /// the timepoint is accepted.
+    ///
+    /// The module variables the deck reads of an instance are read here too,
+    /// from this evaluation: the one at the accepted point, with its `ddt`
+    /// history as the step integrated it, before acceptance moves it on.
     #[cfg(feature = "veriloga")]
     pub(crate) fn evaluate_veriloga_timepoint(&mut self, solution: &[Value]) -> Result<(), String> {
         for device in self.veriloga_devices.iter_mut() {
@@ -4786,6 +4790,44 @@ impl CircuitData {
                         "Verilog-A device '{instance}' final timepoint evaluation failed: {error}"
                     )
                 })?;
+            let Some(reads) = self
+                .veriloga_variable_reads
+                .iter_mut()
+                .find(|reads| reads.instance.eq_ignore_ascii_case(&instance))
+                .filter(|reads| !reads.variables.is_empty())
+            else {
+                continue;
+            };
+            let Some(artifact) = self
+                .veriloga_instance_modules
+                .get(&instance.to_ascii_lowercase())
+            else {
+                continue;
+            };
+            device.observe_variables(artifact).map_err(|error| {
+                format!("the variables of the Verilog-A instance '{instance}' could not be read: {error}")
+            })?;
+            let multiplicity = device.multiplicity();
+            reads.values.clear();
+            for name in &reads.variables {
+                let value = device.variable(name).unwrap_or(Value::NAN);
+                let scaling = artifact
+                    .hir
+                    .variables
+                    .iter()
+                    .find(|variable| variable.name == *name)
+                    .and_then(|variable| variable.output.as_ref())
+                    .map(|output| output.scaling);
+                reads.values.push(match scaling {
+                    Some(rspice_veriloga::canonical_ir::HirOutputScaling::Multiply) => {
+                        value * multiplicity
+                    }
+                    Some(rspice_veriloga::canonical_ir::HirOutputScaling::Divide) => {
+                        value / multiplicity
+                    }
+                    _ => value,
+                });
+            }
         }
         Ok(())
     }

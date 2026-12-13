@@ -1839,6 +1839,14 @@ impl TransientCapturePlan {
                             project_complete_wildcard,
                         )
                     })
+                    // A Verilog-A instance's named branch current is one of
+                    // its unknowns, solved where a node's voltage is:
+                    // `I(X1:br)` keeps it.
+                    || (name.contains(':')
+                        && (netlist.saves.selects(&format!("I({name})"))
+                            || netlist.output_requests.iter().any(|request| {
+                                request.selects_transient_device_current(name)
+                            })))
             })
             .collect();
         let branch_currents = branch_names
@@ -3176,6 +3184,14 @@ impl Engine {
                     .map(|label| (meter.instance.clone(), label.to_owned(), current)),
             );
         }
+        observables.extend(circuit.veriloga_variable_observables(solution));
+        observables.extend(
+            circuit
+                .veriloga_instance_powers(solution)
+                .map_err(SimulationError::Circuit)?
+                .into_iter()
+                .map(|(instance, power)| (instance, "P".to_owned(), power)),
+        );
         Ok(observables)
     }
 
@@ -5075,15 +5091,18 @@ impl Engine {
         let power_values = lead_power::LeadPowerReads::of(netlist)?
             .map(|reads| reads.device_values().to_vec())
             .unwrap_or_default();
+        // A module variable a deck reads is a device trace too.
+        let reads_module_values = !circuit.veriloga_terminal_meters().is_empty()
+            || !circuit.veriloga_variable_reads().is_empty();
         let record_device_op_traces = Self::should_record_transient_device_op_traces(netlist)
             || !power_values.is_empty()
-            || !circuit.veriloga_terminal_meters().is_empty();
+            || reads_module_values;
         // A run that records device values for its save list and its lead
         // powers alone keeps the ones they name.
         let saved_device_ops = (record_device_op_traces
             && !Self::needs_every_transient_device_op_trace(netlist)
             && !Self::reads_transient_device_values(netlist)
-            && circuit.veriloga_terminal_meters().is_empty())
+            && !reads_module_values)
         .then(|| SavedDeviceOps::new(&netlist.saves).keeping(power_values));
         let saved_device_ops = saved_device_ops.as_ref();
         // Pre-simulation effects also belong to models with no matrix unknowns.

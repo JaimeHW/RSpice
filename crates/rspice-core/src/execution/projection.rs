@@ -350,9 +350,31 @@ impl<'a> ProjectionSource<'a> {
 
     /// Whether `name` is one of the additional lookup spellings itself, in
     /// any case and either hierarchy separator (`X1:RS:TC1` is the flattened
-    /// `X1.RS:TC1`).
+    /// `X1.RS:TC1`), or `@X1[gm]`, which is `X1:gm` written the other way;
+    /// not a current the result solved, `X1:d` or `@X1[id]`, which reads the
+    /// solved current.
     fn looks_up(&self, name: &str) -> bool {
-        let name = crate::netlist::canonical_symbol(name);
+        let name = match name
+            .trim()
+            .strip_prefix('@')
+            .and_then(|rest| rest.strip_suffix(']'))
+            .and_then(|inner| inner.split_once('['))
+        {
+            Some((device, param)) => {
+                let lead = format!("{device}:{param}");
+                if device_lead_branch(self, &lead).is_some() {
+                    return false;
+                }
+                lead
+            }
+            None => {
+                if name.contains(':') && device_lead_branch(self, name.trim()).is_some() {
+                    return false;
+                }
+                name.to_owned()
+            }
+        };
+        let name = crate::netlist::canonical_symbol(&name);
         self.lookup
             .keys()
             .any(|key| crate::netlist::canonical_symbol(key) == name)

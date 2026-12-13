@@ -849,15 +849,16 @@ fn a_parameter_naming_no_terminal_of_a_runtime_instance_is_refused() {
     let error = Engine::default()
         .run_tran(&netlist(&deck), 2e-9, 1e-9)
         .expect_err("@x1[iq] names no terminal");
-    let rspice_core::SimulationError::UnsupportedCapability(refusal) = &error else {
-        panic!("expected a typed capability refusal, got {error:?}");
+    let rspice_core::SimulationError::Netlist(detail) = &error else {
+        panic!("expected a refusal of the deck's name, got {error:?}");
     };
-    assert_eq!(
-        refusal.capability, "output.veriloga.terminal_current",
+    assert!(
+        detail.starts_with(
+            "`@x1[iq]` names nothing inside the Verilog-A instance 'x1' of 'va_res'. It has \
+             the port currents x1:p and x1:n."
+        ),
         "{error}"
     );
-    assert!(refusal.detail.contains("@x1[ip]"), "{error}");
-    assert!(refusal.detail.contains("@x1[in]"), "{error}");
 }
 
 /// A terminal a deck does not name gets no meter: the circuit is the one an

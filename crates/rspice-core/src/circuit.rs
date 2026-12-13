@@ -56,7 +56,7 @@ pub use terminals::{BjtTerminalLayout, MosTerminalLayout};
 #[cfg(feature = "veriloga")]
 mod module_operating_points;
 mod terminal_meters;
-pub(crate) use terminal_meters::VerilogATerminalMeter;
+pub(crate) use terminal_meters::{VerilogATerminalMeter, VerilogAVariableReads};
 mod boundary_edges;
 pub(crate) mod dae;
 pub(crate) mod device_noise;
@@ -637,6 +637,10 @@ pub struct CircuitData {
     /// Meters on the Verilog-A instance terminals whose currents the deck
     /// names; empty for a deck that names none.
     pub(crate) veriloga_terminal_meters: Vec<VerilogATerminalMeter>,
+    /// The module variables the deck reads of each runtime Verilog-A
+    /// instance, beyond what an operating point lists anyway; empty for a
+    /// deck that names none.
+    pub(crate) veriloga_variable_reads: Vec<VerilogAVariableReads>,
     pub(crate) mos_terminal_layouts: HashMap<String, MosTerminalLayout>,
     pub(crate) bjt_terminal_layouts: HashMap<String, BjtTerminalLayout>,
     pub(crate) device_model_safety: HashMap<String, DeviceModelSafety>,

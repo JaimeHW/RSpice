@@ -4,7 +4,9 @@
 //! An instance reports the current entering each of its ports and every
 //! module variable its source describes as an output (`(* desc="…",
 //! units="…" *) real gm;`), all from one evaluation of the module at the
-//! solution, without limiting.
+//! solution, without limiting; and beside them whatever else of it the deck
+//! names, a variable the source does not describe or a named branch's
+//! current.
 
 use super::*;
 use crate::device::veriloga::{VerilogADevice, VerilogAEvaluationMode};
@@ -22,13 +24,40 @@ impl CircuitData {
                 .veriloga_instance_modules
                 .get(&device.name.to_ascii_lowercase())
                 .map(std::sync::Arc::as_ref);
-            let module = module_operating_point(device, artifact, solution).map_err(|error| {
-                format!(
-                    "the operating point of the Verilog-A instance '{}' could not be read: \
-                     {error}",
-                    device.name
-                )
-            })?;
+            let reads = self
+                .veriloga_variable_reads
+                .iter()
+                .find(|reads| reads.instance.eq_ignore_ascii_case(&device.name));
+            let mut module =
+                module_operating_point(device, artifact, solution, reads).map_err(|error| {
+                    format!(
+                        "the operating point of the Verilog-A instance '{}' could not be read: \
+                         {error}",
+                        device.name
+                    )
+                })?;
+            if let Some(reads) = reads {
+                for branch in &reads.branches {
+                    let value = self
+                        .node_map
+                        .get(&reads.branch_unknown(branch))
+                        .and_then(|&node| node.checked_sub(1))
+                        .and_then(|row| solution.get(row).copied())
+                        .ok_or_else(|| {
+                            format!(
+                                "the current of branch '{branch}' of the Verilog-A instance \
+                                 '{}' is outside the solution",
+                                device.name
+                            )
+                        })?;
+                    module.quantities.push(ModuleOpQuantity {
+                        name: branch.clone(),
+                        value,
+                        units: TERMINAL_CURRENT_UNITS.to_owned(),
+                        description: format!("Current through branch {branch}"),
+                    });
+                }
+            }
             report
                 .entries
                 .push(DeviceOpEntry::module(device.name.to_string(), module));
@@ -51,6 +80,7 @@ fn module_operating_point(
     device: &VerilogADevice,
     artifact: Option<&CanonicalIrArtifact>,
     solution: &[Value],
+    reads: Option<&crate::circuit::VerilogAVariableReads>,
 ) -> Result<ModuleOpReport, String> {
     let rows = solution.len();
     let terminals = device.num_terminals();
@@ -118,11 +148,28 @@ fn module_operating_point(
                 description: output.description.to_string(),
             });
         }
+        // A variable the source does not describe is listed only when the
+        // deck names it, with no units the source does not give.
+        for name in reads.into_iter().flat_map(|reads| &reads.variables) {
+            if outputs.iter().any(|output| output.name == *name) {
+                continue;
+            }
+            let Some(value) = probe.variable(name) else {
+                continue;
+            };
+            outputs.push(ModuleOpQuantity {
+                name: name.clone(),
+                value,
+                units: String::new(),
+                description: "Module variable".to_owned(),
+            });
+        }
     }
 
     // Ports the card connects, not the hidden terminals that bind a module's
     // own nets to deck nodes. A module output of the same name as a port's
-    // current label is the module's, and keeps the name.
+    // current label is the module's, and keeps the name; the port's current
+    // is then listed under the port's own name, as `X1:out` reads it.
     let declared =
         terminals.saturating_sub(artifact.map_or(0, |artifact| artifact.hir.node_aliases.len()));
     let flow_units = |terminal: usize| {
@@ -144,18 +191,27 @@ fn module_operating_point(
                     format!("Current into terminal {port}"),
                 ),
             };
-            ModuleOpQuantity {
-                name: terminal_current_label(port),
+            let taken = |name: &str| {
+                outputs
+                    .iter()
+                    .any(|output| output.name.eq_ignore_ascii_case(name))
+            };
+            let label = terminal_current_label(port);
+            let name = if !taken(&label) {
+                label
+            } else if !taken(port) {
+                port.to_string()
+            } else {
+                return None;
+            };
+            Some(ModuleOpQuantity {
+                name,
                 value,
                 units,
                 description,
-            }
+            })
         })
-        .filter(|current| {
-            !outputs
-                .iter()
-                .any(|output| output.name.eq_ignore_ascii_case(&current.name))
-        })
+        .flatten()
         .collect();
     quantities.extend(outputs);
     Ok(ModuleOpReport {

@@ -690,6 +690,12 @@ pub fn transient_signal_map(result: &TransientResult) -> HashMap<String, &[Value
 
         insert_wrapped_variants(&mut signals, 'V', &raw, waveform.as_slice());
         insert_case_variants(&mut signals, &raw, waveform.as_slice());
+        // A Verilog-A instance's named branch current is one of its
+        // unknowns, kept where a node's voltage is under `X1:br`, which no
+        // node is named: `I(X1:br)` reads it too.
+        if raw.contains(':') {
+            insert_wrapped_variants(&mut signals, 'I', &raw, waveform.as_slice());
+        }
     }
 
     for (index, waveform) in result.branch_currents.iter().enumerate() {

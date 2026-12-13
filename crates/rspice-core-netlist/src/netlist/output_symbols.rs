@@ -1663,10 +1663,18 @@ pub fn validate_output_symbols_with_abort(
 
     let mut nodes = HashSet::new();
     let mut devices = HashSet::new();
+    // An instance of a module the builder links (a Verilog-A module or a
+    // generated model) is a leaf here: its nodes, branches, port currents and
+    // variables are known only once the module is compiled, so a name inside
+    // it is the builder's to resolve, and to refuse before any analysis runs.
+    let mut module_instances = HashSet::new();
     nodes.insert("0".to_string());
     for (index, element) in elements.iter().enumerate() {
         poll_parse_abort(abort, index)?;
         devices.insert(canonical_symbol(&element.name));
+        if matches!(element.kind, ElementKind::Subcircuit { .. }) {
+            module_instances.insert(canonical_symbol(&element.name));
+        }
         if let ElementKind::Coupling {
             model: Some(_),
             inductors,
@@ -1743,7 +1751,7 @@ pub fn validate_output_symbols_with_abort(
                     namespace_matches(namespace, &canonical)
                 }
             };
-            if !matched {
+            if !matched && !names_inside_module_instance(&module_instances, &canonical) {
                 unresolved.push(UnresolvedOutputSymbol {
                     directive: request.directive,
                     origin: request.origin.clone(),
@@ -1765,6 +1773,15 @@ pub fn validate_output_symbols_with_abort(
             .into(),
         )
     }
+}
+
+/// Whether `canonical` names something inside one of `instances`: `X1.di`,
+/// `X1.br`, or `XA.X1.di` for an instance inside a subcircuit.
+fn names_inside_module_instance(instances: &HashSet<String>, canonical: &str) -> bool {
+    !instances.is_empty()
+        && canonical
+            .match_indices('.')
+            .any(|(separator, _)| instances.contains(&canonical[..separator]))
 }
 
 /// The circuit symbols an output expression reads: in its own text and in
