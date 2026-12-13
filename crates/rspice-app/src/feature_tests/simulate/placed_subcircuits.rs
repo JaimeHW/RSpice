@@ -126,8 +126,9 @@ fn measured(e: &mut Engineer, name: &str) -> f64 {
         .expect("the output is measured")
 }
 
-/// A vendor's op-amp, added to the project with Add model files, placed
-/// from its row on Models and wired as a follower, settles at its input.
+/// A vendor's op-amp, added to the project with Add model file on the
+/// toolbar, placed from its row on Models and wired as a follower, settles
+/// at its input.
 #[test]
 fn an_op_amp_placed_from_the_models_page_follows_its_input() {
     let folder = std::env::temp_dir().join(format!("rspice-op-amp-{}", uuid::Uuid::new_v4()));
@@ -161,7 +162,7 @@ fn an_op_amp_placed_from_the_models_page_follows_its_input() {
         .step(Vec::new())
         .iter()
         .find(|control| control.role == Role::Button && control.label == "Add model file\u{2026}")
-        .expect("Add model file is on the bar")
+        .expect("Add model file is on the toolbar")
         .center;
     e.replay.press_at(add);
     let started = Instant::now();
