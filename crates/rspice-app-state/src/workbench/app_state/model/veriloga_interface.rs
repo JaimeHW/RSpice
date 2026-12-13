@@ -74,12 +74,12 @@ use crate::state::{VerilogACompileReceipt, VerilogAInterfaceChange, VerilogAInte
 /// The view whose ports define a cell when it has one.
 const SCHEMATIC_VIEW: &str = "schematic";
 
-/// Where a module is declared: the file, and the line its `module` keyword
-/// stands on when one of the source's files declares it by that name.
+/// Where a module is declared: the file, and the line and column of its
+/// `module` keyword when one of the source's files declares it by that name.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModulePlace {
     pub file: String,
-    pub line: Option<usize>,
+    pub line: Option<(usize, usize)>,
 }
 
 impl ModulePlace {
@@ -94,13 +94,15 @@ impl ModulePlace {
                 .map(|file| (file.logical_path(), file.content())),
         );
         for (file, content) in files {
-            if let Some(index) = content
+            let declared = content
                 .lines()
-                .position(|line| declares_module(line, module))
-            {
+                .enumerate()
+                .find(|(_, line)| declares_module(line, module));
+            if let Some((index, line)) = declared {
+                let indent = line.chars().count() - line.trim_start().chars().count();
                 return Self {
                     file: file.to_owned(),
-                    line: Some(index + 1),
+                    line: Some((index + 1, indent + 1)),
                 };
             }
         }
@@ -906,8 +908,8 @@ pub fn with_interface_outcome(
             Some(place.file),
             None,
             None,
-            place.line,
-            place.line.map(|_| 1),
+            place.line.map(|(line, _)| line),
+            place.line.map(|(_, column)| column),
         )
         .bind_validation(
             token.bundle_id.to_string(),
