@@ -1151,13 +1151,15 @@ impl serde::Serialize for WrittenJson<'_, '_> {
     }
 }
 
-/// A table whose samples are not all finite and on the coordinate is not published.
+/// A table whose samples are not all numbers on the coordinate is not
+/// published.
 pub(crate) fn invalid_samples(path: &Path) -> CliError {
     CliError::output_error(
         path,
         std::io::Error::new(
             std::io::ErrorKind::InvalidData,
-            "table columns must match the coordinate length and contain only finite present values",
+            "table columns must match the coordinate length; no present value may be NaN, and \
+             the coordinate and complex values must be finite",
         ),
     )
 }

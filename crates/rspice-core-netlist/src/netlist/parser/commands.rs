@@ -2823,7 +2823,8 @@ fn parse_esave_command(
     match nets.as_slice() {
         [] => Err(ParseError::Syntax {
             line: line_num,
-            message: ".ESAVE requires all, none, or at least one event net".to_string(),
+            message: ".ESAVE requires all, none, or at least one event net or HDL signal"
+                .to_string(),
         }),
         [word] if word.eq_ignore_ascii_case("all") => {
             Ok(crate::netlist::EventSaveSelection::All { depth })

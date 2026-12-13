@@ -218,11 +218,7 @@ fn resolve_inside<'p>(
         return Ok(Some(Inside::Port(index)));
     }
     // Spelled with another case.
-    let ambiguous = |first: &str, second: &str| {
-        format!(
-            "names both '{first}' and '{second}', which differ only in case; spell the one meant exactly"
-        )
-    };
+    let ambiguous = |first: &str, second: &str| format!("names both '{first}' and '{second}'");
     let mut kinds: Vec<Inside<'p>> = Vec::new();
     if quantity {
         match find_declared(variables(), name) {
@@ -251,10 +247,7 @@ fn resolve_inside<'p>(
         }
     }
     if kinds.len() > 1 {
-        return Err(
-            "names more than one declaration when case is ignored; spell the one meant exactly"
-                .to_owned(),
-        );
+        return Err("matches, ignoring case, more than one declaration".to_owned());
     }
     if let Some(found) = kinds.pop() {
         return Ok(Some(found));
@@ -832,16 +825,17 @@ pub(super) fn card_routed_ports(
 
 /// Every label an instance's terminal currents are saved under, for a refusal
 /// that names the supported spelling.
+/// Each port's current, as Spectre names it: `X1:d, X1:g or X1:s`.
 fn terminal_forms(instance: &str, ports: &InstancePorts) -> String {
-    ports
+    let forms: Vec<String> = ports
         .ports
         .iter()
-        .flat_map(|port| std::iter::once(&port.label).chain(&port.aliases))
-        .filter(|label| !ports.variable_takes(label))
-        .chain(&ports.outputs)
-        .map(|label| format!("@{instance}[{label}]"))
-        .collect::<Vec<_>>()
-        .join(", ")
+        .map(|port| format!("{instance}:{}", port.name))
+        .collect();
+    match forms.as_slice() {
+        [rest @ .., last] if !rest.is_empty() => format!("{} or {last}", rest.join(", ")),
+        _ => forms.concat(),
+    }
 }
 
 fn refusal(instance: &str, module: &str, detail: String) -> SimulationError {
@@ -964,7 +958,8 @@ fn refuse_inside(
             instance_contents(instance, ports)
         )),
         Err(detail) => netlist(format!(
-            "`{written}` {detail}: inside the {subject} '{instance}' of '{module}'."
+            "`{written}` {detail} inside the {subject} '{instance}' of '{module}'; spell the one \
+             meant exactly."
         )),
         Ok(None) => {
             if asked == Asked::Node {
@@ -1060,7 +1055,7 @@ pub(super) fn materialize(
                 format!(
                     "`I({instance})` names the {subject} '{instance}' of '{module}', \
                      which has {} terminals and so no single current; save one terminal's \
-                     current instead: {}",
+                     current instead: {}.",
                     ports.ports.len(),
                     terminal_forms(instance, &ports)
                 ),

@@ -826,9 +826,12 @@ fn a_three_terminal_instance_reports_each_terminal_and_refuses_i_of_the_instance
             .is_some_and(|instance| instance.eq_ignore_ascii_case("x1")),
         "{error}"
     );
-    for form in ["@x1[ia]", "@x1[ib]", "@x1[ic]"] {
-        assert!(refusal.detail.contains(form), "{form}: {error}");
-    }
+    assert!(
+        refusal
+            .detail
+            .ends_with("save one terminal's current instead: x1:a, x1:b or x1:c."),
+        "{error}"
+    );
 }
 
 /// A runtime instance reports nothing but its terminal currents, so a

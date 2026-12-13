@@ -3316,8 +3316,7 @@ impl DcOutputSeries {
                     && existing.to_bits() != value.to_bits()
                 {
                     return Err(DcOutputSeriesBuildError::Detail(format!(
-                        "DC row {row} has ambiguous signal '{name}' normalized as '{}'",
-                        canonical_measure_signal_name(&name)
+                        "DC row {row} gives the signal '{name}' two different values"
                     )));
                 }
                 *cell = Some(value);
