@@ -425,11 +425,15 @@ fn definition_path(reading: Option<&FileReading>, definition: &MacroDefinition) 
 }
 
 /// A macro's parameters and replacement text, as its `` `define `` writes
-/// them: `(a, b) ((a) + (b))`.
+/// them, on one line however many it is written over: `(a, b) ((a) + (b))`.
 fn macro_written(definition: &MacroDefinition) -> String {
-    let body = definition.body.trim();
+    let body = definition
+        .body
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
     if definition.params.is_empty() {
-        body.to_owned()
+        body
     } else {
         format!("({}) {body}", definition.params.join(", "))
     }
@@ -1031,6 +1035,22 @@ mod tests {
             help_at(source, source.len()).map(|help| help.active),
             Some("[td]".replace(['[', ']'], ""))
         );
+    }
+
+    /// A macro written over several lines is explained on one, its runs of
+    /// spaces read as one.
+    #[test]
+    fn a_macro_written_over_lines_is_explained_on_one() {
+        let source = "`include \"disciplines.vams\"\n`define TWICE(x) \\\n    ((x) +   \\\n     (x))\nmodule m(p);\n  inout p;\n  electrical p;\n  analog V(p) <+ `TWICE(V(p));\nendmodule\n";
+        let reading = reading_of(source, source);
+        let hover = information_at(
+            source,
+            caret_after(source, "<+ `TW"),
+            Some(&reading),
+            &mut FromTop::new(source),
+        )
+        .expect("the macro is explained");
+        assert_eq!(hover.detail.as_deref(), Some("(x) ((x) + (x))"));
     }
 
     /// A macro the source defines explains itself where it is used, offers
