@@ -221,6 +221,21 @@ pub(in crate::workbench) fn render_rename_symbol_form(
         .get_bundle(bundle_id)
         .is_some_and(|bundle| tools.reads(model.workspace.content.project.id(), bundle));
     let unchanged = tools.unchanged();
+    // Before a new name is written, how far a rename reaches: the uses of
+    // the name under the caret it would rewrite.
+    let reach = unchanged
+        .then(|| tools.index.rename_extent_at(&active_path, tools.caret, &query))
+        .filter(|(places, _)| *places > 0);
+    let enter_name = match reach {
+        None => messages.text(MessageId::SourceRenameEnterName),
+        Some((places, files)) => messages.format(
+            MessageId::SourceRenameEnterNameExtent,
+            &[(
+                "extent",
+                &source_editing::extent_words(messages, places, files),
+            )],
+        ),
+    };
     let refusal = if let Some(error) = tools.error.clone() {
         Some(error)
     } else if !current {
@@ -235,7 +250,6 @@ pub(in crate::workbench) fn render_rename_symbol_form(
     let plan = (refusal.is_none() && !unchanged)
         .then(|| tools.plan(messages).as_ref().ok())
         .flatten();
-    let enter_name = messages.text(MessageId::SourceRenameEnterName);
     let status = match (refusal.as_deref(), unchanged) {
         (Some(refusal), _) => Err(refusal),
         (None, true) => Ok(Some(enter_name.as_str())),

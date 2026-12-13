@@ -353,7 +353,7 @@ pub(crate) fn candidates(
                     out.push(Candidate {
                         kind: declaration.kind.label(),
                         label: declaration.name.clone(),
-                        detail: declaration.detail.clone(),
+                        detail: beside_kind(declaration.kind.label(), &declaration.detail),
                         description: declaration.description.clone().unwrap_or_default(),
                         insert: opening(declaration.name.clone(), callable),
                     });
@@ -627,9 +627,29 @@ pub(crate) fn signature_help(
     })
 }
 
+/// A declaration's detail as the completion list shows it beside its kind:
+/// without the kind's word at its start, which the kind column says already.
+fn beside_kind(kind: &str, detail: &str) -> String {
+    detail
+        .strip_prefix(kind)
+        .filter(|rest| rest.starts_with(' '))
+        .map_or(detail, str::trim_start)
+        .to_owned()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_completion_detail_does_not_repeat_its_kind() {
+        assert_eq!(
+            beside_kind("parameter", "parameter real = 1e5 from (0:inf)"),
+            "real = 1e5 from (0:inf)"
+        );
+        assert_eq!(beside_kind("port", "input electrical"), "input electrical");
+        assert_eq!(beside_kind("net", "network"), "network");
+    }
 
     const MODULE: &str = "`include \"disciplines.vams\"\n`define GAIN_LIMIT 10\nmodule amp(in, out);\n  input in;\n  output out;\n  electrical in, out;\n  (* desc=\"Open-loop gain\", units=\"V/V\" *) parameter real gain = 1e5 from (0:inf);\n  real state, slope;\n  branch (out) load;\n  analog function real half;\n    input x;\n    real x;\n    half = x / 2;\n  endfunction\n  analog begin\n    state = ddt(V(in));\n    \n    V(out) <+ gain * state;\n  end\nendmodule\n";
 
@@ -717,7 +737,7 @@ mod tests {
                 .iter()
                 .find(|candidate| candidate.label == "gain")
                 .map(|candidate| candidate.detail.as_str()),
-            Some("parameter real = 1e5 from (0:inf)")
+            Some("real = 1e5 from (0:inf)")
         );
         for name in ["begin", "electrical", "V", "Voltage"] {
             assert!(names.contains(&name), "{name} is offered");
