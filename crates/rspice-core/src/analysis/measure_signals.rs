@@ -9657,21 +9657,31 @@ mod tests {
     }
 
     #[test]
-    fn canonical_signal_index_reports_hierarchy_spelling_ambiguity() {
+    fn canonical_signal_index_keeps_separators_and_reports_case_ambiguity() {
         let first = [1.0, 2.0];
         let second = [3.0, 4.0];
+        // Two columns whose names differ in separator: a request keeping one
+        // separator reads that column, whatever its case.
         let signals = HashMap::from([
             ("V(X1.A)".to_string(), first.as_slice()),
             ("v(x1:a)".to_string(), second.as_slice()),
         ]);
+        let index = CanonicalMeasureSignalIndex::new(&signals);
+        assert_eq!(index.get("V(X1:A)"), Ok(Some(second.as_slice())));
+        assert_eq!(index.get("v(x1.a)"), Ok(Some(first.as_slice())));
 
+        // Two that differ only in case leave a third spelling ambiguous.
+        let signals = HashMap::from([
+            ("V(X1.A)".to_string(), first.as_slice()),
+            ("V(x1.a)".to_string(), second.as_slice()),
+        ]);
         let error = CanonicalMeasureSignalIndex::new(&signals)
-            .get("V(X1:A)")
+            .get("V(X1.a)")
             .expect_err("distinct canonical columns are ambiguous");
 
         assert!(error.contains("ambiguous"), "{error}");
         assert!(error.contains("V(X1.A)"), "{error}");
-        assert!(error.contains("v(x1:a)"), "{error}");
+        assert!(error.contains("V(x1.a)"), "{error}");
     }
 
     #[test]

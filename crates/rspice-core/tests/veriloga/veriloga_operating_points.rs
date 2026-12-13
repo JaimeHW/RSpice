@@ -86,10 +86,10 @@ fn an_instance_reports_each_terminal_current_and_each_described_variable() {
 }
 
 /// `@x1[g]` reads a described variable as `@x1[ia]` reads a terminal
-/// current, and a name the instance does not report is refused with the
-/// names it does.
+/// current, `@x1[hidden]` an undescribed one, and a name the module does not
+/// declare is refused with the names the instance has.
 #[test]
-fn a_described_variable_is_read_by_name_and_an_unknown_name_is_refused() {
+fn a_variable_is_read_by_name_and_an_unknown_name_is_refused() {
     let model = write_model("conductance_named", CONDUCTANCE);
     let deck = |saves: &str| {
         format!(
@@ -111,17 +111,27 @@ fn a_described_variable_is_read_by_name_and_an_unknown_name_is_refused() {
     assert!((observable("x1:itot") - 10.0e-3).abs() < 1e-12);
     assert!((observable("x1:ia") - 10.0e-3).abs() < 1e-12);
 
+    // Any variable of the module is read by its name, described or not.
     let netlist = Netlist::parse_validated(&deck(".save @x1[hidden]")).expect("deck parses");
+    let result = Engine::default()
+        .run_dc_op(&netlist)
+        .expect("an undescribed variable is read by its name");
+    assert_eq!(result.try_dc_observable_named("x1:hidden"), Some(2.0e-3));
+
+    let netlist = Netlist::parse_validated(&deck(".save @x1[nope]")).expect("deck parses");
     let error = Engine::default()
         .run_dc_op(&netlist)
-        .expect_err("an undescribed variable is not reported");
-    let rspice_core::SimulationError::UnsupportedCapability(refusal) = &error else {
-        panic!("expected a typed refusal, got {error:?}");
+        .expect_err("a name the module does not declare is refused");
+    let rspice_core::SimulationError::Netlist(detail) = &error else {
+        panic!("expected a refusal of the deck's name, got {error:?}");
     };
-    let detail = refusal.detail.to_ascii_lowercase();
-    for form in ["@x1[hidden]", "@x1[ia]", "@x1[ib]", "@x1[g]", "@x1[itot]"] {
-        assert!(detail.contains(form), "{form}: {error}");
-    }
+    assert_eq!(
+        detail.to_ascii_lowercase(),
+        "`@x1[nope]` names nothing inside the verilog-a instance 'x1' of 'rmod'. it has the \
+         port currents x1:a and x1:b and the variables x1:g and x1:itot. any other variable of \
+         the module is read by its own name.",
+        "{error}"
+    );
 }
 
 /// A resistor that heats the thermal net on its port `dt`, and a junction

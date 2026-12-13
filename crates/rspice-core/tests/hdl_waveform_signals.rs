@@ -380,3 +380,177 @@ fn an_event_only_endpoint_is_never_published_as_a_voltage() {
     }
     let _ = std::fs::remove_dir_all(&directory);
 }
+
+/// A design with a child instance, for what `.ESAVE` reaches inside one: the
+/// child's port `clk`, its register `hidden`, its output `y` and its wire
+/// `inv`, beside the top's own `clk` and `yy`.
+const NESTED: &str = "`timescale 1ns/1ps\n\
+    module child(input clk, output reg [3:0] y);\n\
+    \x20 reg [3:0] hidden; wire inv = ~clk;\n\
+    \x20 initial begin y = 0; hidden = 5; end\n\
+    \x20 always @(posedge clk) begin hidden <= hidden + 1; y <= hidden; end\n\
+    endmodule\n\
+    module top(q);\n\
+    \x20 output q; reg q; reg clk; wire [3:0] yy;\n\
+    \x20 child u1(clk, yy);\n\
+    \x20 initial begin q = 0; clk = 0; end\n\
+    \x20 always #5 clk = ~clk;\n\
+    endmodule\n";
+
+/// A testbench: no ports, so the deck connects it to nothing.
+const TESTBENCH: &str = "`timescale 1ns/1ps\n\
+    module dut(input clk, output reg [1:0] n);\n\
+    \x20 initial n = 0;\n\
+    \x20 always @(posedge clk) n <= n + 1;\n\
+    endmodule\n\
+    module bench;\n\
+    \x20 reg clk; wire [1:0] n;\n\
+    \x20 dut u(clk, n);\n\
+    \x20 initial clk = 0;\n\
+    \x20 always #5 clk = ~clk;\n\
+    endmodule\n";
+
+fn run_design(
+    tag: &str,
+    design: &str,
+    top: &str,
+    card: &str,
+    esave: &str,
+) -> Result<TransientResult, String> {
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("the clock follows the Unix epoch")
+        .as_nanos();
+    let directory =
+        std::env::temp_dir().join(format!("rspice-esave-{tag}-{}-{nonce}", std::process::id()));
+    std::fs::create_dir(&directory).expect("a test directory");
+    let path = directory.join("design.v");
+    std::fs::write(&path, design).expect("the design writes");
+    let path = path.display().to_string().replace('\\', "/");
+    let netlist = Netlist::parse(&format!(
+        "* {tag}\n.param vcc=1\n.hdl \"{path}\" module={top}\n{card}\n{esave}\n.end\n"
+    ))
+    .expect("the deck parses");
+    let result = Engine::default()
+        .run_tran(&netlist, 40e-9, 1e-9)
+        .map_err(|error| error.to_string());
+    let _ = std::fs::remove_dir_all(&directory);
+    result
+}
+
+fn traced(result: &TransientResult) -> Vec<String> {
+    let mut names: Vec<String> = result
+        .digital_traces
+        .iter()
+        .map(|trace| trace.node_name.to_ascii_lowercase())
+        .collect();
+    names.sort();
+    names
+}
+
+fn nested(esave: &str) -> Vec<String> {
+    let result = run_design("nested", NESTED, "top", "xtb q top\nrq q 0 1k", esave)
+        .unwrap_or_else(|error| panic!("{esave}: {error}"));
+    traced(&result)
+}
+
+fn bits(name: &str, width: usize) -> Vec<String> {
+    (0..width).map(|bit| format!("{name}[{bit}]")).collect()
+}
+
+fn sorted(names: impl IntoIterator<Item = String>) -> Vec<String> {
+    let mut names: Vec<String> = names.into_iter().collect();
+    names.sort();
+    names
+}
+
+/// `.ESAVE` names a child instance to record what is inside it, its own
+/// ports under its own names; `depth=` stops at a level of the design; a
+/// pattern reaches every signal it matches; a bit records its vector. A
+/// list that names no event net keeps every one, so the deck's `q` stays.
+#[test]
+fn esave_records_a_scope_a_depth_a_pattern_and_a_bit() {
+    let u1 = || {
+        bits("xtb.u1.y", 4)
+            .into_iter()
+            .chain(bits("xtb.u1.hidden", 4))
+            .chain(["xtb.u1.inv".to_owned()])
+    };
+    assert_eq!(
+        nested(".esave xtb.u1"),
+        sorted(u1().chain(["xtb.u1.clk".to_owned(), "q".to_owned()]))
+    );
+    assert_eq!(
+        nested(".esave all depth=1"),
+        sorted(
+            bits("xtb.yy", 4)
+                .into_iter()
+                .chain(["xtb.clk".to_owned(), "q".to_owned()])
+        )
+    );
+    assert_eq!(
+        nested(".esave all"),
+        sorted(
+            bits("xtb.yy", 4)
+                .into_iter()
+                .chain(u1())
+                .chain(["xtb.clk".to_owned(), "q".to_owned()])
+        )
+    );
+    assert_eq!(
+        nested(".esave xtb.u1.* q"),
+        sorted(u1().chain(["q".to_owned()]))
+    );
+    assert_eq!(
+        nested(".esave xtb.yy[2]"),
+        sorted(bits("xtb.yy", 4).into_iter().chain(["q".to_owned()]))
+    );
+    let error = run_design(
+        "pattern",
+        NESTED,
+        "top",
+        "xtb q top\nrq q 0 1k",
+        ".esave xtb.zz*",
+    )
+    .expect_err("a pattern that matches nothing is refused");
+    assert!(
+        error.contains("'xtb.zz*' matches no event node or HDL signal"),
+        "{error}"
+    );
+
+    // The child's wire follows its port: low while the clock is high.
+    let result = run_design(
+        "values",
+        NESTED,
+        "top",
+        "xtb q top\nrq q 0 1k",
+        ".esave xtb.u1",
+    )
+    .expect("the run");
+    let clock = logic(&result, "xtb.u1.clk");
+    let inverse = logic(&result, "xtb.u1.inv");
+    for time in [2e-9, 7e-9, 12e-9, 17e-9] {
+        assert_ne!(
+            level_at(&clock, time),
+            level_at(&inverse, time),
+            "at {time:e}"
+        );
+    }
+}
+
+/// Without a card a testbench, which the deck connects to nothing, is
+/// recorded whole; a design the deck connects records its nets alone.
+#[test]
+fn a_testbench_is_recorded_without_a_card() {
+    let bench = run_design("bench", TESTBENCH, "bench", "xtb bench", "").expect("the bench runs");
+    assert_eq!(
+        traced(&bench),
+        sorted(
+            bits("xtb.n", 2)
+                .into_iter()
+                .chain(bits("xtb.u.n", 2))
+                .chain(["xtb.clk".to_owned()])
+        )
+    );
+    assert_eq!(nested(""), ["q"]);
+}
