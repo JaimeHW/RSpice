@@ -2045,7 +2045,7 @@ pub unsafe extern "C" fn rspice_laplace_derivative_native(
         return 0.0;
     }
 
-    if let Some(tape) = unsafe { small_signal_tape(ctx) } {
+    if let Some(tape) = unsafe { small_signal_tape(ctx.small_signal_tape) } {
         return tape.cut(
             crate::small_signal::Cut::Laplace(filter_id),
             input_derivative,
@@ -2315,7 +2315,7 @@ pub unsafe extern "C" fn rspice_zi_derivative_native(
     }
     let derivative = operands[operands.len() - 2];
     let transition = operands[operands.len() - 1];
-    if let Some(tape) = unsafe { small_signal_tape(ctx) } {
+    if let Some(tape) = unsafe { small_signal_tape(ctx.small_signal_tape) } {
         return tape.cut(crate::small_signal::Cut::Zi(filter_id), derivative);
     }
     match filters[filter_id].eval_derivative_with_constraint(
@@ -2343,14 +2343,10 @@ pub unsafe extern "C" fn rspice_zi_derivative_native(
 /// # Safety
 /// The pointer is null or borrowed from the owning `VmContext` for exactly
 /// this dispatch, which nothing else touches while it runs.
-unsafe fn small_signal_tape(
-    ctx: &EvalContext,
-) -> Option<&mut crate::small_signal::SmallSignalTape> {
-    if ctx.small_signal_tape.is_null() {
-        None
-    } else {
-        Some(unsafe { &mut *ctx.small_signal_tape })
-    }
+unsafe fn small_signal_tape<'a>(
+    tape: *mut crate::small_signal::SmallSignalTape,
+) -> Option<&'a mut crate::small_signal::SmallSignalTape> {
+    unsafe { tape.as_mut() }
 }
 
 fn invalid_native_integration_context(
@@ -2512,9 +2508,9 @@ pub unsafe extern "C" fn rspice_ddt_derivative_native(
             "has invalid state storage",
         );
     }
-    if let Some(tape) = unsafe { small_signal_tape(ctx) } {
+    if let Some(tape) = unsafe { small_signal_tape(ctx.small_signal_tape) } {
         let input = unsafe { *operands.add(1) };
-        return tape.cut(crate::small_signal::Cut::Derivative, input);
+        return tape.cut(crate::small_signal::Cut::Derivative(state_id), input);
     }
     // A static solve stamps nothing for a `ddt`, so neither its charge nor
     // the charge's derivative can fail the trial there; see
@@ -2646,7 +2642,7 @@ unsafe fn rspice_integral_state_native(
             origin,
         ) {
             Ok(candidate) => {
-                if let Some(tape) = unsafe { small_signal_tape(ctx) } {
+                if let Some(tape) = unsafe { small_signal_tape(ctx.small_signal_tape) } {
                     tape.record_origin(state_id, &candidate.origin);
                 }
                 if let Some(state) = state.take() {
@@ -2775,7 +2771,7 @@ unsafe fn rspice_integral_derivative_native(
         );
     }
     let operands = unsafe { std::slice::from_raw_parts(operands, if wrapped { 6 } else { 3 }) };
-    if let Some(tape) = unsafe { small_signal_tape(ctx) } {
+    if let Some(tape) = unsafe { small_signal_tape(ctx.small_signal_tape) } {
         // [candidate, input', ic'] or [candidate, modulus, offset, input',
         // ic', modulus'].
         let (input_derivative, modulus, offset, modulus_derivative) = if wrapped {
@@ -2796,7 +2792,12 @@ unsafe fn rspice_integral_derivative_native(
             offset,
             modulus_derivative,
         ) {
-            Ok(term) => tape.cut(crate::small_signal::Cut::Integral, input_derivative) + term,
+            Ok(term) => {
+                tape.cut(
+                    crate::small_signal::Cut::Integral(Some(state_id)),
+                    input_derivative,
+                ) + term
+            }
             Err(error) => tape.fail(error),
         };
     }
@@ -2902,8 +2903,10 @@ pub unsafe extern "C" fn rspice_idt_jacobian_native(
         );
     }
     let ctx = unsafe { &*ctx };
-    if let Some(tape) = unsafe { small_signal_tape(ctx) } {
-        return tape.cut(crate::small_signal::Cut::Integral, unsafe { *operands });
+    if let Some(tape) = unsafe { small_signal_tape(ctx.small_signal_tape) } {
+        return tape.cut(crate::small_signal::Cut::Integral(None), unsafe {
+            *operands
+        });
     }
     let coefficients = state_integration_coefficients(ctx);
     if ctx.static_dae_probe == 0
@@ -3108,7 +3111,7 @@ pub unsafe extern "C" fn rspice_transition_derivative_native(
         return 0.0;
     }
     let operands = unsafe { std::slice::from_raw_parts(operands, 5) };
-    if unsafe { small_signal_tape(ctx) }.is_some() {
+    if unsafe { small_signal_tape(ctx.small_signal_tape) }.is_some() {
         // `transition` passes a small signal through unchanged.
         return operands[1];
     }
@@ -3339,7 +3342,7 @@ pub unsafe extern "C" fn rspice_slew_derivative_native(
         );
         return 0.0;
     }
-    if unsafe { small_signal_tape(ctx) }.is_some() {
+    if unsafe { small_signal_tape(ctx.small_signal_tape) }.is_some() {
         let filters = unsafe { std::slice::from_raw_parts(ctx.slew_filters, ctx.slew_filters_len) };
         return filters[filter_id].small_signal_input_gain(ctx.time) * operands[1];
     }
@@ -3549,7 +3552,7 @@ unsafe fn rspice_absdelay_native_impl(
 
     let buffers =
         unsafe { std::slice::from_raw_parts_mut(ctx.delay_buffers, ctx.delay_buffers_len) };
-    if derivative && let Some(tape) = unsafe { small_signal_tape(ctx) } {
+    if derivative && let Some(tape) = unsafe { small_signal_tape(ctx.small_signal_tape) } {
         // VAMS 2023 4.5.7 holds the delay constant in small-signal analyses,
         // so neither its partial nor the mixed action carries a tangent.
         return match buffers[buffer_id].small_signal_delay(ctx.time, input, delay_time, max_delay) {

@@ -118,6 +118,9 @@ pub struct VerilogADevices {
 struct Instances {
     devices: Vec<VerilogADevice>,
     small_signal: rspice_veriloga::small_signal::SmallSignalCache,
+    noise: rspice_veriloga::small_signal::SmallSignalCache<
+        Option<rspice_veriloga::small_signal::SmallSignalNoise>,
+    >,
 }
 
 impl std::ops::Deref for Instances {
@@ -131,6 +134,7 @@ impl std::ops::Deref for Instances {
 impl Instances {
     fn edit(&mut self) -> &mut Vec<VerilogADevice> {
         self.small_signal.forget();
+        self.noise.forget();
         &mut self.devices
     }
 }
@@ -442,6 +446,27 @@ impl VerilogADevices {
                             })
                     })
                     .collect()
+            })
+    }
+
+    /// Each instance's noise processes at `operating_point`, as `measure`
+    /// measures them (`None` for an instance with none to report).
+    ///
+    /// Measured on the first ask and kept until an instance changes, so a
+    /// noise sweep measures once and evaluates every frequency in closed
+    /// form.
+    pub(crate) fn noise_models<E>(
+        &self,
+        operating_point: &[Value],
+        measure: impl FnMut(
+            &VerilogADevice,
+        )
+            -> Result<Option<rspice_veriloga::small_signal::SmallSignalNoise>, E>,
+    ) -> Result<std::sync::Arc<[Option<rspice_veriloga::small_signal::SmallSignalNoise>]>, E> {
+        self.devices
+            .noise
+            .get_or_measure(3, 0, 0.0, operating_point, || {
+                self.devices.iter().map(measure).collect()
             })
     }
 

@@ -229,16 +229,25 @@ pub(in crate::engine) fn collect_noise_processes_on_orbit(
 ) -> Result<Vec<CollectedNoiseProcess>, SimulationError> {
     let mut processes = Vec::new();
     #[cfg(feature = "veriloga")]
-    for device in circuit.veriloga_devices().iter() {
-        if device.has_grouped_noise_processes() {
-            collect_runtime_device(
-                device,
-                device.name.as_str(),
-                NoiseProcessRoute::Runtime,
-                solution,
-                frequency,
-                &mut processes,
-            )?;
+    {
+        let devices = circuit.veriloga_devices();
+        let measured = devices.noise_models(solution, |device| {
+            if !device.has_grouped_noise_processes() {
+                return Ok(None);
+            }
+            measure_runtime_device(device, device.name.as_str(), solution, frequency).map(Some)
+        })?;
+        for (device, noise) in devices.iter().zip(measured.iter()) {
+            if let Some(noise) = noise {
+                collect_runtime_device(
+                    device,
+                    device.name.as_str(),
+                    NoiseProcessRoute::Runtime,
+                    noise,
+                    frequency,
+                    &mut processes,
+                )?;
+            }
         }
     }
     #[cfg(feature = "veriloga-builtins-base")]
@@ -255,13 +264,18 @@ pub(in crate::engine) fn collect_noise_processes_on_orbit(
     }
     #[cfg(feature = "veriloga")]
     for host in &circuit.mixed_signal_hosts {
-        let device = host.analog_device();
-        if host_carries_processes(device) {
+        let measured = host.noise_model(solution, |device| {
+            if !host_carries_processes(device) {
+                return Ok(None);
+            }
+            measure_runtime_device(device, host.instance_name(), solution, frequency).map(Some)
+        })?;
+        if let Some(Some(noise)) = measured.first() {
             collect_runtime_device(
-                device,
+                host.analog_device(),
                 host.instance_name(),
                 NoiseProcessRoute::MixedHost,
-                solution,
+                noise,
                 frequency,
                 &mut processes,
             )?;
@@ -439,29 +453,51 @@ fn host_carries_processes(device: &rspice_veriloga::device::VerilogADevice) -> b
     device.has_grouped_noise_processes() || !device.uses_grouped_noise_processes()
 }
 
+/// Measure a runtime device's noise processes at the operating point
+/// `solution`, once for every frequency; `frequency` is the one asked for,
+/// which a refusal names.
 #[cfg(feature = "veriloga")]
-fn collect_runtime_device(
+fn measure_runtime_device(
     device: &rspice_veriloga::device::VerilogADevice,
     instance: &str,
-    route: NoiseProcessRoute,
     solution: &[Value],
     frequency: Value,
-    processes: &mut Vec<CollectedNoiseProcess>,
-) -> Result<(), SimulationError> {
+) -> Result<rspice_veriloga::small_signal::SmallSignalNoise, SimulationError> {
     let mut probe = device.clone();
     probe.try_set_analysis_type(3).map_err(|err| {
         SimulationError::Circuit(format!(
             "Verilog-A device '{instance}' noise analysis setup failed: {err}"
         ))
     })?;
-    let evaluated = probe
-        .try_noise_processes_at_frequency(solution, frequency)
-        .map_err(|err| {
-            SimulationError::Circuit(format!(
-                "Verilog-A device '{instance}' coherent noise evaluation failed at \
-                 {frequency:e} Hz: {err}"
-            ))
-        })?;
+    probe
+        .try_small_signal_noise(solution)
+        .map_err(|err| coherent_noise_failure(instance, frequency, err))
+}
+
+#[cfg(feature = "veriloga")]
+fn coherent_noise_failure(
+    instance: &str,
+    frequency: Value,
+    err: rspice_veriloga::vm::VmError,
+) -> SimulationError {
+    SimulationError::Circuit(format!(
+        "Verilog-A device '{instance}' coherent noise evaluation failed at \
+         {frequency:e} Hz: {err}"
+    ))
+}
+
+#[cfg(feature = "veriloga")]
+fn collect_runtime_device(
+    device: &rspice_veriloga::device::VerilogADevice,
+    instance: &str,
+    route: NoiseProcessRoute,
+    noise: &rspice_veriloga::small_signal::SmallSignalNoise,
+    frequency: Value,
+    processes: &mut Vec<CollectedNoiseProcess>,
+) -> Result<(), SimulationError> {
+    let evaluated = noise
+        .processes_at(frequency)
+        .map_err(|err| coherent_noise_failure(instance, frequency, err))?;
     if evaluated.is_empty() {
         return Ok(());
     }

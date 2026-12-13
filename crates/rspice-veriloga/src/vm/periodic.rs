@@ -21,9 +21,42 @@
 //! to the seeded output — on the residual, through the stamp, and on every
 //! other site's input, through its record.
 
-use super::Axis;
 use std::collections::BTreeMap;
 use std::sync::Arc;
+
+/// A derivative direction of the compiled model.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Axis {
+    /// A node voltage, as the unified node index (terminals, then internal
+    /// nodes).
+    Node(usize),
+    /// A branch-current unknown.
+    Branch(usize),
+    /// The tangent of noise process `process_id`.
+    Noise(usize),
+}
+
+/// The axis a variable's assignment differentiates along, read from the
+/// derivative-shadow name the compiler gives it (`x@d3`, `x@dI0`, `x@dN2`,
+/// `a@d1[0]`): a higher-order shadow is a derivative along its last axis.
+/// `None` for an operating-point value and for the limiter-correction shadow
+/// (`x@dL`), which no small-signal or periodic column exports.
+pub(crate) fn shadow_axis(name: &str) -> Option<Axis> {
+    let at = name.rfind("@d")?;
+    let suffix = &name[at + 2..];
+    let suffix = suffix.split_once('[').map_or(suffix, |(head, _)| head);
+    let (axis, digits): (fn(usize) -> Axis, &str) = match suffix.strip_prefix('I') {
+        Some(digits) => (Axis::Branch, digits),
+        None => match suffix.strip_prefix('N') {
+            Some(digits) => (Axis::Noise, digits),
+            None => (Axis::Node, suffix),
+        },
+    };
+    if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse().ok().map(axis)
+}
 
 /// The family of an operator a periodic solver carries as its own unknowns.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -199,5 +232,23 @@ impl PeriodicOperatorRecord {
             dependent_parameters: vec![false; count],
             initial_condition_partials: BTreeMap::new(),
         }
+    }
+}
+
+#[cfg(test)]
+mod shadow_axis_tests {
+    use super::{Axis, shadow_axis};
+
+    #[test]
+    fn shadow_names_name_their_last_axis() {
+        assert_eq!(shadow_axis("x"), None);
+        assert_eq!(shadow_axis("x@d3"), Some(Axis::Node(3)));
+        assert_eq!(shadow_axis("x@dI0"), Some(Axis::Branch(0)));
+        assert_eq!(shadow_axis("x@dN128"), Some(Axis::Noise(128)));
+        assert_eq!(shadow_axis("x@dL"), None);
+        assert_eq!(shadow_axis("a@d1[0]"), Some(Axis::Node(1)));
+        assert_eq!(shadow_axis("q@d1@d2"), Some(Axis::Node(2)));
+        assert_eq!(shadow_axis("@ddx_update3"), None);
+        assert_eq!(shadow_axis("@ddx_update3@d0"), Some(Axis::Node(0)));
     }
 }

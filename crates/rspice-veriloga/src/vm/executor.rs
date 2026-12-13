@@ -921,7 +921,7 @@ impl<'a> Vm<'a> {
                 let input = self.pop()?;
                 let primal = self.pop()?;
                 if let Some(tape) = self.context.small_signal_tape.as_deref_mut() {
-                    let output = tape.cut(Cut::Derivative, input);
+                    let output = tape.cut(Cut::Derivative(*idx), input);
                     self.stack.push(output);
                     return Ok(());
                 }
@@ -1009,7 +1009,7 @@ impl<'a> Vm<'a> {
                         .as_deref_mut()
                         .expect("checked above");
                     let output = match modulus_term {
-                        Ok(term) => tape.cut(Cut::Integral, input_derivative) + term,
+                        Ok(term) => tape.cut(Cut::Integral(Some(*idx)), input_derivative) + term,
                         Err(error) => tape.fail(error),
                     };
                     self.stack.push(output);
@@ -1095,7 +1095,7 @@ impl<'a> Vm<'a> {
                         .stack
                         .pop()
                         .ok_or(VmError::StackUnderflow("IdtJacobian"))?;
-                    let output = tape.cut(Cut::Integral, input);
+                    let output = tape.cut(Cut::Integral(None), input);
                     self.stack.push(output);
                     return Ok(());
                 }

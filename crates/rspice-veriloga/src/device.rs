@@ -967,10 +967,6 @@ pub struct VerilogADevice {
     /// Required noise-gain variables, computed once on first noise observation.
     /// Clones share the mask; compiled assignment programs are never copied.
     noise_gain_live_variables: std::sync::OnceLock<std::sync::Arc<[bool]>>,
-    /// Variables the complex small-signal replay may write, computed once on
-    /// first use. Empty means "no simulator-control variable in this module",
-    /// which is every module that never calls `$bound_step`/`$discontinuity`.
-    small_signal_replay_variables: std::sync::OnceLock<std::sync::Arc<[bool]>>,
     /// Variables the module's equations read, computed once on first use
     /// (`equation_live_variables`). Clones share the mask.
     equation_live_variables: std::sync::OnceLock<std::sync::Arc<[bool]>>,
@@ -1925,23 +1921,6 @@ impl CheckedModel {
             });
         }
     }
-}
-
-/// One noise process a realization covers, selected as the per-frequency
-/// evaluation selects it.
-struct PlannedNoiseProcess {
-    process_id: usize,
-    injections: Vec<PlannedNoiseInjection>,
-}
-
-struct PlannedNoiseInjection {
-    /// The injection's index in its compiled source, or `None` for the
-    /// unit-gain injection of a pre-grouped artifact.
-    gain_program: Option<usize>,
-    /// Multiplicity scaling and RHS sign of the gain.
-    scale: f64,
-    node_pos: usize,
-    node_neg: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -2921,7 +2900,6 @@ impl VerilogADevice {
             negative_noise_reports: NegativeNoiseReports::default(),
             one_step_dae_split_safe,
             noise_gain_live_variables: std::sync::OnceLock::new(),
-            small_signal_replay_variables: std::sync::OnceLock::new(),
             equation_live_variables: std::sync::OnceLock::new(),
             #[cfg(feature = "native")]
             native_model,
@@ -4894,10 +4872,7 @@ impl VerilogADevice {
                 if name.matches("@d").count() != 1 {
                     return None;
                 }
-                match crate::vm::shadow_columns(std::slice::from_ref(name), 1)[0] {
-                    crate::vm::Column::Axis(axis) => crate::vm::PeriodicOperatorAxis::of(axis),
-                    _ => None,
-                }
+                crate::vm::shadow_axis(name).and_then(crate::vm::PeriodicOperatorAxis::of)
             })
             .collect();
         self.context.periodic_frame = Some(Box::new(crate::vm::PeriodicOperatorFrame::new(
@@ -4934,10 +4909,29 @@ impl VerilogADevice {
             crate::vm::PeriodicOperatorAxis::Node(node) => crate::vm::Axis::Node(node),
             crate::vm::PeriodicOperatorAxis::Branch(branch) => crate::vm::Axis::Branch(branch),
         };
-        match self.descriptor_axis_index(axis)? {
-            crate::vm::DescriptorIndex::Circuit(index) => Some(index),
-            _ => None,
-        }
+        self.axis_index(axis)
+    }
+
+    /// The matrix column of a derivative axis, or `None` for ground and for
+    /// axes outside the circuit.
+    fn axis_index(&self, axis: crate::vm::Axis) -> Option<usize> {
+        let index = match axis {
+            crate::vm::Axis::Node(node) if node == crate::expr_converter::GROUND_NODE => {
+                return None;
+            }
+            crate::vm::Axis::Node(node) if node < self.model.num_terminals => {
+                StampIndex::Terminal(node)
+            }
+            crate::vm::Axis::Node(node) => StampIndex::Internal(node - self.model.num_terminals),
+            crate::vm::Axis::Branch(ordinal) => StampIndex::Branch(ordinal),
+            crate::vm::Axis::Noise(_) => return None,
+        };
+        Self::index_to_node(
+            &index,
+            &self.node_mapping,
+            &self.internal_node_indices,
+            &self.branch_current_indices,
+        )
     }
 
     /// The realization of Laplace filter `filter`, whose transfer harmonic
@@ -6652,16 +6646,38 @@ impl VerilogADevice {
         &mut self,
         circuit_voltages: &[f64],
     ) -> Result<crate::small_signal::SmallSignalModel, VmError> {
-        use crate::small_signal::{
-            Cut, Run, SmallSignalDynamics, SmallSignalModel, SmallSignalTape, Transfer,
-        };
-
         if !matches!(self.context.analysis_type, 1 | 3) {
             return Err(VmError::InvalidRuntimeConfiguration(format!(
-                "small-signal linearization requires AC or noise analysis, got analysis type {}",
+                "complex small-signal stamping requires AC or noise analysis, got analysis type {}",
                 self.context.analysis_type
             )));
         }
+        self.measure_small_signal(circuit_voltages, |layout, base, run, transfer| {
+            let dynamics = crate::small_signal::SmallSignalDynamics::measure(base, run, transfer)?;
+            Ok(crate::small_signal::SmallSignalModel::assemble(
+                layout.positions.clone(),
+                base.entries.clone(),
+                dynamics,
+            ))
+        })
+    }
+
+    /// Establish the operating point at `circuit_voltages` and hand `measure`
+    /// the entry layout, the zero-seed run, a runner for further seeds and
+    /// the transfer of each cut. The instance is left at its operating-point
+    /// evaluation whatever `measure` returns.
+    fn measure_small_signal<T>(
+        &mut self,
+        circuit_voltages: &[f64],
+        measure: impl FnOnce(
+            &SmallSignalLayout,
+            &crate::small_signal::Run,
+            &mut dyn FnMut(crate::small_signal::Seed) -> Result<crate::small_signal::Run, VmError>,
+            &dyn Fn(crate::small_signal::Cut) -> Result<crate::small_signal::Transfer, VmError>,
+        ) -> Result<T, VmError>,
+    ) -> Result<T, VmError> {
+        use crate::small_signal::{Run, Seed, SmallSignalTape, Transfer};
+
         self.try_update_all_voltages(circuit_voltages)?;
         // Every run starts from the pre-pass image, as one evaluation of the
         // operating point would: a self-referential or event-state assignment
@@ -6685,10 +6701,14 @@ impl VerilogADevice {
             &mut structural,
             self.context.multiplicity,
         );
-        let mut positions = structural
-            .iter()
-            .map(|&(row, col, _)| (row, col))
-            .collect::<Vec<_>>();
+        let mut layout = SmallSignalLayout {
+            positions: Vec::with_capacity(structural.len()),
+            keys: Vec::with_capacity(structural.len()),
+        };
+        for (index, &(row, col, _)) in structural.iter().enumerate() {
+            layout.positions.push((row, col));
+            layout.keys.push((usize::MAX, index, 0));
+        }
         let structural_values = structural
             .iter()
             .map(|&(_, _, value)| value)
@@ -6702,9 +6722,19 @@ impl VerilogADevice {
             {
                 continue;
             }
+            let program = &self.model.stamp_programs[program_idx];
             for entry in entries {
                 if let (Some(row), Some(col)) = (entry.row, entry.col) {
-                    positions.push((row, col));
+                    let model_row = match program.jacobian_programs[entry.jacobian_idx].row {
+                        StampIndex::Terminal(index) => index,
+                        StampIndex::Internal(index) => (1 << 40) | index,
+                        StampIndex::Branch(index) => (2 << 40) | index,
+                        StampIndex::Ground => 3 << 40,
+                    };
+                    layout.positions.push((row, col));
+                    layout
+                        .keys
+                        .push((program_idx, model_row, entry.sign.to_bits()));
                 }
             }
         }
@@ -6729,48 +6759,16 @@ impl VerilogADevice {
             Ok(Run { entries, tape })
         };
         let measured = (|| {
-            let base = run(self, crate::small_signal::Seed::Zero)?;
+            let base = run(self, Seed::Zero)?;
             let laplace = self.context.laplace_filters.clone();
             let zi = self.context.zi_filters.clone();
-            let transfer = |cut: Cut| -> Result<Transfer, VmError> {
-                Ok(match cut {
-                    Cut::Derivative => Transfer::Derivative,
-                    Cut::Integral => Transfer::Integral,
-                    Cut::Laplace(id) => Transfer::Laplace(
-                        id,
-                        Box::new(
-                            laplace
-                                .get(id)
-                                .cloned()
-                                .ok_or(VmError::InvalidInstruction("missing laplace filter"))?,
-                        ),
-                    ),
-                    Cut::Zi(id) => {
-                        let filter = zi
-                            .get(id)
-                            .ok_or(VmError::InvalidInstruction("missing zi filter"))?;
-                        if !filter.definition_is_frozen() {
-                            return Err(VmError::InvalidRuntimeConfiguration(format!(
-                                "Zi filter {id} was not frozen by the operating-point evaluation"
-                            )));
-                        }
-                        Transfer::Zi(id, Box::new(filter.clone()))
-                    }
-                    Cut::Delay { delay, .. } => Transfer::Delay(delay),
-                })
-            };
-            let dynamics =
-                SmallSignalDynamics::measure(&base, |seed| run(&mut *self, seed), transfer)?;
-            Ok::<_, VmError>((base, dynamics))
+            measure(&layout, &base, &mut |seed| run(&mut *self, seed), &|cut| {
+                Transfer::freeze(cut, &laplace, &zi)
+            })
         })();
         self.context.small_signal_tape = None;
         self.context.variables.clone_from(&operating_point);
-        let (base, dynamics) = measured?;
-        Ok(SmallSignalModel::assemble(
-            positions,
-            base.entries,
-            dynamics,
-        ))
+        measured
     }
 
     /// One run of the compiled assignment pass and every positioned Jacobian
@@ -6852,21 +6850,14 @@ impl VerilogADevice {
         Ok(entries)
     }
 
-    /// Stamp the complete complex small-signal Jacobian for AC or noise.
-    ///
-    /// The ordinary real Jacobian plus `jω*dQ/dx` split cannot represent
-    /// nested dynamic operators: their real and imaginary parts must compose
-    /// before the final matrix entry is stamped.  This path first uses the
-    /// selected native/VM/WASM backend to establish operating-point variables,
-    /// current probes, and lazily frozen operator definitions.  A dedicated
-    /// read-only complex evaluator then replays derivative shadows and the
-    /// full Jacobian programs, including `ddt`, `idt`, Laplace, Zi, and
-    /// transport-delay actions.  No transient history is advanced.
+    /// Stamp the complete complex small-signal Jacobian for AC or noise at
+    /// one frequency: the linearization of [`Self::try_small_signal_model`],
+    /// stamped there.
     pub fn try_stamp_small_signal_complex<M>(
         &mut self,
         circuit_voltages: &[f64],
         frequency_hz: f64,
-        mut matrix_add: M,
+        matrix_add: M,
     ) -> Result<(), VmError>
     where
         M: FnMut(usize, usize, f64, f64),
@@ -6882,110 +6873,19 @@ impl VerilogADevice {
                 "small-signal frequency must be finite and nonnegative, got {frequency_hz}"
             )));
         }
-
-        self.try_update_all_voltages(circuit_voltages)?;
-        // Replay procedural assignments from the same pre-pass image used by
-        // the selected scalar backend. Seeding from its post-pass image would
-        // execute self-referential/event-state assignments twice at every
-        // frequency point.
-        let variable_seed = self.context.variables.clone();
-        self.try_evaluate_with_task_recording(
-            crate::vm::VerilogAEvaluationMode::SmallSignal,
-            false,
-        )?;
-
-        let replay_mask = self.small_signal_replay_variables();
-        let model = &self.model;
-        let matrix_indices = &self.matrix_indices;
-        let mut vm = crate::vm::SmallSignalVm::with_variable_seed(
-            &self.context,
-            frequency_hz,
-            &variable_seed,
-        )?;
-        // An empty mask is "this module has no simulator-control variable", not
-        // "replay nothing": the live filter treats an empty slice as a module
-        // with no variables at all and would skip every assignment.
-        if replay_mask.is_empty() {
-            vm.execute_assignments(&model.assignment_steps)?;
-        } else {
-            vm.execute_live_assignments(&model.assignment_steps, Some(replay_mask))?;
-        }
-
-        let matrix_capacity = model.branch_sources.len().saturating_mul(4).saturating_add(
-            matrix_indices
-                .jacobian
-                .iter()
-                .flatten()
-                .filter(|entry| entry.row.is_some() && entry.col.is_some())
-                .count(),
-        );
-        let mut real_structural = Vec::with_capacity(model.branch_sources.len().saturating_mul(4));
-        Self::buffer_structural_branches(
-            model,
-            &self.branch_active,
-            &self.node_mapping,
-            &self.internal_node_indices,
-            &self.branch_current_indices,
-            &matrix_indices.self_shorted_switches,
-            &self.context.variables,
-            &mut real_structural,
-            self.context.multiplicity,
-        );
-        let mut entries = Vec::with_capacity(matrix_capacity);
-        entries.extend(
-            real_structural
-                .into_iter()
-                .map(|(row, col, value)| (row, col, value, 0.0)),
-        );
-
-        for (program_idx, program) in model.stamp_programs.iter().enumerate() {
-            if !self
-                .program_active
-                .get(program_idx)
-                .copied()
-                .unwrap_or(true)
-            {
-                continue;
-            }
-            let scale = if program.branch_ordinal.is_none() {
-                self.context.multiplicity
-            } else {
-                1.0
-            };
-            for mapped_entry in &matrix_indices.jacobian[program_idx] {
-                let model_entry = &program.jacobian_programs[mapped_entry.jacobian_idx];
-                let derivative =
-                    vm.execute_scaled(&model_entry.program, mapped_entry.sign * scale)?;
-                if !derivative.re.is_finite() || !derivative.im.is_finite() {
-                    return Err(VmError::InvalidNumericResult(format!(
-                        "complex small-signal Jacobian {}:{} is non-finite at {frequency_hz} Hz",
-                        program_idx, mapped_entry.jacobian_idx
-                    )));
-                }
-                if let (Some(row), Some(col)) = (mapped_entry.row, mapped_entry.col) {
-                    entries.push((row, col, derivative.re, derivative.im));
-                }
-            }
-        }
-
-        // Publish atomically only after every program and coefficient has
-        // validated, matching the nonlinear stamp contract.
-        for (row, col, real, imag) in entries {
-            matrix_add(row, col, real, imag);
-        }
-        Ok(())
+        self.try_small_signal_model(circuit_voltages)?
+            .stamp(frequency_hz, matrix_add)
     }
 
     /// The exact `G + sC` descriptor of this instance's small-signal response
     /// at `circuit_voltages`, for pole-zero analysis.
     ///
-    /// The operating point is established as for
-    /// [`Self::try_stamp_small_signal_complex`], and the same Jacobian
-    /// programs are replayed with the same multiplicity and signs. Each
-    /// `laplace_*` filter, each `idt` and each `ddt` of an input that already
-    /// carries `s` becomes explicit descriptor states instead of a transfer at
-    /// one frequency, so reducing the states out at `s = jω` reproduces the
-    /// complex stamp at every frequency. No transient history is advanced.
+    /// Measured as [`Self::try_small_signal_model`] measures the admittance,
+    /// from the same compiled entries. Each `laplace_*` filter, each `idt`
+    /// and each `ddt` of an input that already carries `s` becomes explicit
+    /// descriptor states instead of a transfer at one frequency, so reducing
+    /// the states out at `s = jω` reproduces the complex stamp at every
+    /// frequency. No transient history is advanced.
     ///
     /// Requires an AC or noise analysis type, as the complex stamp does.
     /// Refuses with [`VmError::NonRationalOperator`] when
@@ -6996,7 +6896,8 @@ impl VerilogADevice {
         &mut self,
         circuit_voltages: &[f64],
     ) -> Result<crate::vm::SmallSignalDescriptor, VmError> {
-        use crate::vm::{Axis, Column, DescriptorBuild, DescriptorIndex, OutputTarget};
+        use crate::small_signal::{Calls, Place, SmallSignalDynamics};
+        use crate::vm::DescriptorIndex;
 
         if !matches!(self.context.analysis_type, 1 | 3) {
             return Err(VmError::InvalidRuntimeConfiguration(format!(
@@ -7007,115 +6908,21 @@ impl VerilogADevice {
         if let Some(&blocker) = self.small_signal_descriptor_blockers().first() {
             return Err(VmError::NonRationalOperator(blocker));
         }
-
-        self.try_update_all_voltages(circuit_voltages)?;
-        // The same pre-pass image the complex stamp replays from.
-        let variable_seed = self.context.variables.clone();
-        self.try_evaluate_with_task_recording(
-            crate::vm::VerilogAEvaluationMode::SmallSignal,
-            false,
-        )?;
-
-        let replay_mask = self.small_signal_replay_variables();
-        let replay_mask = (!replay_mask.is_empty()).then_some(replay_mask);
-        let columns = crate::vm::shadow_columns(&self.model.variable_names, variable_seed.len());
-        let mut structural = Vec::with_capacity(self.model.branch_sources.len().saturating_mul(4));
-        Self::buffer_structural_branches(
-            &self.model,
-            &self.branch_active,
-            &self.node_mapping,
-            &self.internal_node_indices,
-            &self.branch_current_indices,
-            &self.matrix_indices.self_shorted_switches,
-            &self.context.variables,
-            &mut structural,
-            self.context.multiplicity,
-        );
-
-        let mut ddt_cuts = std::collections::BTreeSet::new();
-        loop {
-            let mut build =
-                DescriptorBuild::new(&self.context, &variable_seed, columns.clone(), ddt_cuts)?;
-            build.replay(&self.model.assignment_steps, replay_mask)?;
-            for &(row, col, value) in &structural {
-                build.add_entry(
-                    DescriptorIndex::Circuit(row),
-                    DescriptorIndex::Circuit(col),
-                    value,
-                    0.0,
-                );
+        self.measure_small_signal(circuit_voltages, |layout, base, run, transfer| {
+            let place = |entry: usize| {
+                let (row, col) = layout.positions[entry];
+                Some(Place {
+                    row: DescriptorIndex::Circuit(row),
+                    col: DescriptorIndex::Circuit(col),
+                    key: layout.keys[entry],
+                })
+            };
+            let dynamics = SmallSignalDynamics::measure(base, &mut *run, transfer)?;
+            if let Some(descriptor) = dynamics.capacitive(&base.entries, place, &[]) {
+                return descriptor;
             }
-            for (program_idx, program) in self.model.stamp_programs.iter().enumerate() {
-                if !self
-                    .program_active
-                    .get(program_idx)
-                    .copied()
-                    .unwrap_or(true)
-                {
-                    continue;
-                }
-                let scale = if program.branch_ordinal.is_none() {
-                    self.context.multiplicity
-                } else {
-                    1.0
-                };
-                for mapped_entry in &self.matrix_indices.jacobian[program_idx] {
-                    let model_entry = &program.jacobian_programs[mapped_entry.jacobian_idx];
-                    let axis = match model_entry.col_axis {
-                        crate::codegen::ColumnAxis::Node(node) => Axis::Node(node),
-                        crate::codegen::ColumnAxis::Branch(ordinal) => Axis::Branch(ordinal),
-                    };
-                    let value = build.evaluate(&model_entry.program, Column::Axis(axis))?;
-                    let (row_kind, row_index) = match model_entry.row {
-                        StampIndex::Terminal(index) => (0, index),
-                        StampIndex::Internal(index) => (1, index),
-                        StampIndex::Branch(index) => (2, index),
-                        StampIndex::Ground => (3, 0),
-                    };
-                    build.add_output(
-                        OutputTarget {
-                            key: (
-                                program_idx,
-                                row_kind,
-                                row_index,
-                                mapped_entry.sign.to_bits(),
-                            ),
-                            row: mapped_entry.row.map(DescriptorIndex::Circuit),
-                            scale: mapped_entry.sign * scale,
-                        },
-                        mapped_entry.col.map(DescriptorIndex::Circuit),
-                        value,
-                    )?;
-                }
-            }
-            match build.restart() {
-                Some(cuts) => ddt_cuts = cuts,
-                None => return build.finish(|axis| self.descriptor_axis_index(axis)),
-            }
-        }
-    }
-
-    /// The matrix column of a derivative axis, or `None` for ground and for
-    /// axes outside the circuit.
-    fn descriptor_axis_index(&self, axis: crate::vm::Axis) -> Option<crate::vm::DescriptorIndex> {
-        let index = match axis {
-            crate::vm::Axis::Node(node) if node == crate::expr_converter::GROUND_NODE => {
-                return None;
-            }
-            crate::vm::Axis::Node(node) if node < self.model.num_terminals => {
-                StampIndex::Terminal(node)
-            }
-            crate::vm::Axis::Node(node) => StampIndex::Internal(node - self.model.num_terminals),
-            crate::vm::Axis::Branch(ordinal) => StampIndex::Branch(ordinal),
-            crate::vm::Axis::Noise(_) => return None,
-        };
-        Self::index_to_node(
-            &index,
-            &self.node_mapping,
-            &self.internal_node_indices,
-            &self.branch_current_indices,
-        )
-        .map(crate::vm::DescriptorIndex::Circuit)
+            Calls::measure(base, run, transfer)?.realize(&base.entries, place, &[])
+        })
     }
 
     /// Update terminal voltages from circuit solution
@@ -9658,74 +9465,6 @@ impl VerilogADevice {
         Self::execute_assignment_steps(&mut vm, &model.assignment_steps[split..])
     }
 
-    /// Whether `name` is a hidden simulator-control task variable.
-    ///
-    /// The front end gives `$bound_step` and `$discontinuity` their canonical
-    /// names, and the hierarchy elaborator renames a child module's copy to
-    /// `__rspice_h<n>_<name>` — once per level of instantiation — so strip any
-    /// run of those prefixes before comparing. A declared variable cannot
-    /// collide: `$` does not open a Verilog-A identifier, which is why the
-    /// front end can reserve these names for itself in the first place.
-    fn is_simulator_control_variable(name: &str) -> bool {
-        let mut rest = name;
-        while let Some(tail) = rest.strip_prefix("__rspice_h") {
-            let digits = tail.len() - tail.trim_start_matches(|c: char| c.is_ascii_digit()).len();
-            if digits == 0 {
-                break;
-            }
-            let Some(next) = tail[digits..].strip_prefix('_') else {
-                break;
-            };
-            rest = next;
-        }
-        crate::analog_tasks::SIMULATOR_CONTROL_TASK_VARIABLES.contains(&rest)
-    }
-
-    /// Variables the complex small-signal replay is allowed to write.
-    ///
-    /// `$bound_step` and `$discontinuity` steer the transient stepper, and the
-    /// front end lowers them into ordinary numeric assignments on hidden
-    /// variables: an unconditional per-evaluation reset — `+inf` for the step
-    /// bound — followed by a `min`/bitwise update at each active call site.
-    /// The scalar backends want exactly that. Replaying the reset in complex
-    /// arithmetic instead pushes `+inf` through the finiteness guard, so a
-    /// module that merely mentions `$bound_step` anywhere in its analog block
-    /// could not answer `.ac` or `.noise` at all.
-    ///
-    /// Simulator control has no small-signal meaning — Spectre ignores these
-    /// in AC, noise and SP — so the replay skips their writes and leaves every
-    /// other variable alone. Nothing observes the skip: the stepper reads
-    /// `$bound_step`/`$discontinuity` from the scalar variable image the
-    /// ordinary backend produced, and this read-only complex replay keeps its
-    /// own private image that it never publishes back.
-    fn small_signal_replay_variables(&self) -> &[bool] {
-        self.small_signal_replay_variables.get_or_init(|| {
-            let controls: Vec<usize> = self
-                .model
-                .variable_names
-                .iter()
-                .enumerate()
-                .filter(|(_, name)| Self::is_simulator_control_variable(name))
-                .map(|(index, _)| index)
-                .collect();
-            // The overwhelming majority of modules call neither task and do
-            // not allocate a model-sized mask.
-            if controls.is_empty() {
-                return std::sync::Arc::from([]);
-            }
-            let mut live = vec![
-                true;
-                self.model
-                    .num_variables
-                    .max(self.model.variable_names.len())
-            ];
-            for slot in controls {
-                live[slot] = false;
-            }
-            live.into()
-        })
-    }
-
     /// Variables the module's equations read, closed over the analog
     /// assignments that compute them: every contribution's value, limiter
     /// correction, activation condition and Jacobians, and the retained kind
@@ -9873,8 +9612,7 @@ impl VerilogADevice {
     fn try_grouped_noise_processes_from_canonical_cfg(
         &mut self,
         circuit_voltages: &[f64],
-        frequency_hz: f64,
-    ) -> Result<Vec<EvaluatedNoiseProcess>, VmError> {
+    ) -> Result<NoisePlan, VmError> {
         self.prepare_canonical_noise_operating_point(circuit_voltages)?;
         let multiplicity = self.context.multiplicity;
         if !multiplicity.is_finite() || multiplicity <= 0.0 {
@@ -9902,15 +9640,6 @@ impl VerilogADevice {
                 "grouped-noise canonical runtime result shape changed after construction".into(),
             ));
         }
-        let mut vm = crate::vm::SmallSignalVm::with_variable_seed(
-            &self.context,
-            frequency_hz,
-            &self.context.variables,
-        )?;
-        vm.execute_live_assignments(
-            self.model.noise_assignment_replay(),
-            Some(self.noise_gain_live_variables()),
-        )?;
         let circuit_node = |index: &StampIndex| -> Result<usize, VmError> {
             match index {
                 StampIndex::Terminal(terminal) => self
@@ -9944,6 +9673,7 @@ impl VerilogADevice {
             }
         };
         let mut processes = Vec::with_capacity(metadata.len());
+        let mut gains = Vec::new();
         for (expected, metadata) in metadata.into_iter().enumerate() {
             if metadata.process_id != expected {
                 return Err(VmError::InvalidModel(format!(
@@ -9958,6 +9688,7 @@ impl VerilogADevice {
                 continue;
             }
             let mut injections = Vec::with_capacity(source.injections.len());
+            let mut injection_gains = Vec::with_capacity(source.injections.len());
             let mut any_active_injection = false;
             for (injection_index, injection) in source.injections.iter().enumerate() {
                 let injection_active = self
@@ -9994,13 +9725,6 @@ impl VerilogADevice {
                         injection.rhs_sign
                     )));
                 }
-                let gain =
-                    vm.execute_scaled(&injection.gain_program, gain_scale * injection.rhs_sign)?;
-                if !gain.re.is_finite() || !gain.im.is_finite() {
-                    return Err(VmError::InvalidNumericResult(format!(
-                        "noise process {expected} injection gain is non-finite at {frequency_hz} Hz"
-                    )));
-                }
                 let (node_pos, node_neg) = match (scales_as_current, injection.branch_ordinal) {
                     (false, Some(ordinal)) => {
                         let branch_node = self
@@ -10019,8 +9743,13 @@ impl VerilogADevice {
                 injections.push(EvaluatedNoiseInjection {
                     node_pos,
                     node_neg,
-                    gain,
+                    gain: num_complex::Complex64::default(),
                 });
+                injection_gains.push(Some((
+                    expected,
+                    injection_index,
+                    gain_scale * injection.rhs_sign,
+                )));
             }
             if !any_active_injection {
                 continue;
@@ -10053,14 +9782,18 @@ impl VerilogADevice {
                 name,
                 injections,
             });
+            gains.extend(injection_gains);
         }
-        Ok(processes)
+        Ok(NoisePlan {
+            processes,
+            gains,
+            variable_seed: self.context.variables.clone(),
+        })
     }
 
     /// Evaluate coherent, frequency-dependent injections for every
-    /// syntactic Verilog-A noise process. Scalar PSD metadata is evaluated by
-    /// the selected native/VM/WASM backend through `try_noise_sources`; only
-    /// complex gain composition uses the shared read-only small-signal VM.
+    /// syntactic Verilog-A noise process at one frequency: the measurement of
+    /// [`Self::try_small_signal_noise`], evaluated there.
     pub fn try_noise_processes_at_frequency(
         &mut self,
         circuit_voltages: &[f64],
@@ -10071,14 +9804,209 @@ impl VerilogADevice {
                 "noise frequency must be finite and nonnegative, got {frequency_hz}"
             )));
         }
-        // Routed on whether a plan is *required*, not on whether one was
-        // built: an instance whose plan could not be built stays on the
-        // grouped path and reports why, instead of quietly taking the scalar
-        // one.
+        self.try_small_signal_noise(circuit_voltages)?
+            .processes_at(frequency_hz)
+    }
+
+    /// This instance's noise processes at `circuit_voltages`, measured once
+    /// for every frequency; see [`crate::small_signal::SmallSignalNoise`].
+    ///
+    /// Each process's power, exponent and table come from the operating point
+    /// (the selected backend for scalar sources, the canonical plan for
+    /// grouped ones). Each injection gain is its gain program, run with every
+    /// operator action cut exactly as [`Self::try_small_signal_model`] cuts
+    /// the Jacobian, so a gain shaped by `ddt`, `idt`, `laplace_*`, `zi_*` or
+    /// `absdelay` carries that shaping as a closed form.
+    pub fn try_small_signal_noise(
+        &mut self,
+        circuit_voltages: &[f64],
+    ) -> Result<crate::small_signal::SmallSignalNoise, VmError> {
+        let plan = self.noise_plan(circuit_voltages)?;
+        let (programs, entries) = plan.gain_entries();
+        let gains = if programs.is_empty() {
+            crate::small_signal::SmallSignalModel::fixed(Vec::new(), Vec::new())
+        } else {
+            let positions = (0..programs.len()).map(|entry| (entry, 0)).collect();
+            self.measure_noise_gains(&plan.variable_seed, &programs, |base, run, transfer| {
+                let dynamics =
+                    crate::small_signal::SmallSignalDynamics::measure(base, run, transfer)?;
+                Ok(crate::small_signal::SmallSignalModel::assemble(
+                    positions,
+                    base.entries.clone(),
+                    dynamics,
+                ))
+            })?
+        };
+        Ok(crate::small_signal::SmallSignalNoise::new(
+            plan.processes,
+            entries,
+            gains,
+        ))
+    }
+
+    /// The noise processes at `circuit_voltages` before their gains.
+    ///
+    /// Routed on whether a plan is *required*, not on whether one was built:
+    /// an instance whose plan could not be built stays on the grouped path
+    /// and reports why, instead of quietly taking the scalar one.
+    fn noise_plan(&mut self, circuit_voltages: &[f64]) -> Result<NoisePlan, VmError> {
         if self.canonical_noise_plan.is_required() {
-            return self
-                .try_grouped_noise_processes_from_canonical_cfg(circuit_voltages, frequency_hz);
+            self.try_grouped_noise_processes_from_canonical_cfg(circuit_voltages)
+        } else {
+            self.scalar_noise_plan(circuit_voltages)
         }
+    }
+
+    /// Run each gain program of `gains` — `(process, injection, scale)` —
+    /// with its operators cut, from `variable_seed`, and hand `measure` the
+    /// zero-seed run, a runner for further seeds and the transfer of each
+    /// cut. The instance's variables are restored whatever `measure` returns.
+    fn measure_noise_gains<T>(
+        &mut self,
+        variable_seed: &[f64],
+        gains: &[(usize, usize, f64)],
+        measure: impl FnOnce(
+            &crate::small_signal::Run,
+            &mut dyn FnMut(crate::small_signal::Seed) -> Result<crate::small_signal::Run, VmError>,
+            &dyn Fn(crate::small_signal::Cut) -> Result<crate::small_signal::Transfer, VmError>,
+        ) -> Result<T, VmError>,
+    ) -> Result<T, VmError> {
+        use crate::small_signal::{Run, Seed, SmallSignalTape, Transfer};
+
+        self.noise_gain_live_variables();
+        let live = self
+            .noise_gain_live_variables
+            .get()
+            .cloned()
+            .expect("the gain replay mask was just built");
+        let operating_point = self.context.variables.clone();
+        let mut cut_capacity = 0;
+        let mut run = |device: &mut Self, seed| -> Result<Run, VmError> {
+            device.context.variables.clear();
+            device.context.variables.extend_from_slice(variable_seed);
+            device.context.begin_stateful_evaluation_with_tasks(false);
+            device.context.small_signal_tape =
+                Some(Box::new(SmallSignalTape::new(seed, cut_capacity)));
+            let entries = Self::run_noise_gains(device, &live, gains);
+            let tape = *device
+                .context
+                .small_signal_tape
+                .take()
+                .expect("the tape stays installed for the run");
+            let entries = entries?;
+            if let Some(error) = tape.error {
+                return Err(error);
+            }
+            cut_capacity = tape.cuts.len();
+            Ok(Run { entries, tape })
+        };
+        let measured = (|| {
+            let base = run(self, Seed::Zero)?;
+            let laplace = self.context.laplace_filters.clone();
+            let zi = self.context.zi_filters.clone();
+            measure(&base, &mut |seed| run(&mut *self, seed), &|cut| {
+                Transfer::freeze(cut, &laplace, &zi)
+            })
+        })();
+        self.context.small_signal_tape = None;
+        self.context.variables.clone_from(&operating_point);
+        measured
+    }
+
+    /// One run of the noise replay a gain reads, then every gain program,
+    /// scaled.
+    ///
+    /// Gain programs have no compiled entry, so this is the bytecode, once
+    /// per operating point. Most compact models' gains read no variable at
+    /// all, and then nothing is replayed.
+    fn run_noise_gains(
+        device: &mut Self,
+        live: &[bool],
+        gains: &[(usize, usize, f64)],
+    ) -> Result<Vec<f64>, VmError> {
+        let model = &device.model;
+        let mut vm = Vm::new(&mut device.context);
+        Self::replay_live_assignments(&mut vm, model.noise_assignment_replay(), live)?;
+        gains
+            .iter()
+            .map(|&(source, injection, scale)| {
+                let program = &model
+                    .noise_sources
+                    .get(source)
+                    .and_then(|source| source.injections.get(injection))
+                    .ok_or(VmError::InvalidInstruction(
+                        "noise gain names no compiled injection",
+                    ))?
+                    .gain_program;
+                Ok(vm.execute(program)? * scale)
+            })
+            .collect()
+    }
+
+    /// Replay the numerical assignments `live` marks, as a small-signal
+    /// evaluation replays them: no task runs and nothing is recorded.
+    fn replay_live_assignments(
+        vm: &mut Vm<'_>,
+        steps: &[crate::codegen::AssignmentStep],
+        live: &[bool],
+    ) -> Result<(), VmError> {
+        use crate::codegen::AssignmentStep;
+        use crate::codegen::assignment_liveness::{AssignmentEffects, assignment_step_is_live};
+        if live.is_empty() {
+            return Ok(());
+        }
+        for step in steps {
+            if !assignment_step_is_live(step, live, AssignmentEffects::SkipTasks) {
+                continue;
+            }
+            match step {
+                AssignmentStep::Task(_) | AssignmentStep::Initialization { .. } => {}
+                AssignmentStep::Assign(assignment) => {
+                    let value = vm.execute(&assignment.program)?;
+                    *vm.context.variables.get_mut(assignment.var_index).ok_or(
+                        VmError::InvalidInstruction(
+                            "assignment target variable is outside runtime storage",
+                        ),
+                    )? = value;
+                }
+                AssignmentStep::AssignIndexed {
+                    base,
+                    len,
+                    lower,
+                    index,
+                    value,
+                    ..
+                } => {
+                    let slot = Vm::array_slot(vm.execute(index)?, *base, *len, *lower)?;
+                    let value = vm.execute(value)?;
+                    *vm.context
+                        .variables
+                        .get_mut(slot)
+                        .ok_or(VmError::InvalidInstruction(
+                            "indexed assignment target is outside runtime storage",
+                        ))? = value;
+                }
+                AssignmentStep::Loop { condition, body } => {
+                    let mut until_poll = rspice_veriloga_runtime::loop_abort::POLL_INTERVAL;
+                    while vm.execute(condition)? != 0.0 {
+                        Self::replay_live_assignments(vm, body, live)?;
+                        until_poll -= 1;
+                        if until_poll == 0 {
+                            if rspice_veriloga_runtime::loop_abort::aborted() {
+                                return Err(VmError::Aborted);
+                            }
+                            until_poll = rspice_veriloga_runtime::loop_abort::POLL_INTERVAL;
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The processes, metadata and gain programs of a module without a
+    /// grouped-noise plan: scalar sources from the selected backend.
+    fn scalar_noise_plan(&mut self, circuit_voltages: &[f64]) -> Result<NoisePlan, VmError> {
         self.try_update_all_voltages(circuit_voltages)?;
         let variable_seed = self.context.variables.clone();
         let scalar_sources = self.try_noise_sources(circuit_voltages)?;
@@ -10088,16 +10016,7 @@ impl VerilogADevice {
                 "noise multiplicity must be finite and positive, got {multiplicity}"
             )));
         }
-
-        let mut vm = crate::vm::SmallSignalVm::with_variable_seed(
-            &self.context,
-            frequency_hz,
-            &variable_seed,
-        )?;
-        vm.execute_live_assignments(
-            self.model.noise_assignment_replay(),
-            Some(self.noise_gain_live_variables()),
-        )?;
+        let mut gains = Vec::new();
 
         let circuit_node = |index: &StampIndex| -> usize {
             match index {
@@ -10147,6 +10066,7 @@ impl VerilogADevice {
                 format!("noise process {} raw power", source.process_id)
             })?;
             let mut injections = Vec::with_capacity(source.injections.len());
+            let mut injection_gains = Vec::with_capacity(source.injections.len().max(1));
             if source.injections.is_empty() {
                 // Backward-compatible cache migration: artifacts serialized
                 // before grouped injections carried exactly one unit-gain
@@ -10171,8 +10091,9 @@ impl VerilogADevice {
                     node_neg,
                     gain: num_complex::Complex64::new(gain_scale, 0.0),
                 });
+                injection_gains.push(None);
             }
-            for injection in &source.injections {
+            for (injection_index, injection) in source.injections.iter().enumerate() {
                 if !self
                     .program_active
                     .get(injection.program_idx)
@@ -10198,14 +10119,6 @@ impl VerilogADevice {
                         source.process_id, injection.rhs_sign
                     )));
                 }
-                let gain =
-                    vm.execute_scaled(&injection.gain_program, gain_scale * injection.rhs_sign)?;
-                if !gain.re.is_finite() || !gain.im.is_finite() {
-                    return Err(VmError::InvalidNumericResult(format!(
-                        "noise process {} injection gain is non-finite at {frequency_hz} Hz",
-                        source.process_id
-                    )));
-                }
                 let (node_pos, node_neg) =
                     match (injection_scales_as_current, injection.branch_ordinal) {
                         (false, Some(ordinal)) => (
@@ -10220,8 +10133,13 @@ impl VerilogADevice {
                 injections.push(EvaluatedNoiseInjection {
                     node_pos,
                     node_neg,
-                    gain,
+                    gain: num_complex::Complex64::default(),
                 });
+                injection_gains.push(Some((
+                    scalar.process_id,
+                    injection_index,
+                    gain_scale * injection.rhs_sign,
+                )));
             }
             if injections.is_empty() {
                 continue;
@@ -10234,8 +10152,13 @@ impl VerilogADevice {
                 name: scalar.name,
                 injections,
             });
+            gains.extend(injection_gains);
         }
-        Ok(processes)
+        Ok(NoisePlan {
+            processes,
+            gains,
+            variable_seed,
+        })
     }
 
     /// The shaping of each noise process at `circuit_voltages`, as a
@@ -10257,55 +10180,81 @@ impl VerilogADevice {
         &mut self,
         circuit_voltages: &[f64],
     ) -> Result<Vec<crate::vm::NoiseProcessRealization>, VmError> {
-        use crate::vm::{Axis, Column, DescriptorBuild, DescriptorIndex, OutputTarget};
+        use crate::small_signal::{Calls, Place, SmallSignalDynamics};
+        use crate::vm::DescriptorIndex;
 
-        let (variable_seed, processes) = if self.canonical_noise_plan.is_required() {
-            self.grouped_noise_realization_plan(circuit_voltages)?
-        } else {
-            self.legacy_noise_realization_plan(circuit_voltages)?
-        };
-        let live = self.noise_gain_live_variables();
-        let columns = crate::vm::shadow_columns(&self.model.variable_names, variable_seed.len());
-        let mut realizations = Vec::with_capacity(processes.len());
-        for process in processes {
-            let input = Axis::Noise(process.process_id);
-            let source = &self.model.noise_sources[process.process_id];
-            let mut ddt_cuts = std::collections::BTreeSet::new();
-            let descriptor = loop {
-                let mut build =
-                    DescriptorBuild::new(&self.context, &variable_seed, columns.clone(), ddt_cuts)?;
-                build.replay(self.model.noise_assignment_replay(), Some(live))?;
-                for (position, injection) in process.injections.iter().enumerate() {
-                    let row = DescriptorIndex::Circuit(position);
-                    let Some(index) = injection.gain_program else {
-                        build.add_entry(row, DescriptorIndex::NoiseInput, injection.scale, 0.0);
-                        continue;
-                    };
-                    let value = build
-                        .evaluate(&source.injections[index].gain_program, Column::Axis(input))?;
-                    build.add_output(
-                        OutputTarget {
-                            key: (position, 0, 0, 0),
-                            row: Some(row),
-                            scale: injection.scale,
-                        },
-                        Some(DescriptorIndex::NoiseInput),
-                        value,
-                    )?;
+        let plan = self.noise_plan(circuit_voltages)?;
+        let (programs, entries) = plan.gain_entries();
+        // The process, and the injection's position in it, of each measured
+        // gain.
+        let mut owners = Vec::with_capacity(programs.len());
+        let mut slots = entries.iter();
+        for (process, evaluated) in plan.processes.iter().enumerate() {
+            for position in 0..evaluated.injections.len() {
+                if let Some(Some(_)) = slots.next() {
+                    owners.push((process, position));
                 }
-                match build.restart() {
-                    Some(cuts) => ddt_cuts = cuts,
-                    None => {
-                        break build.finish(|axis| {
-                            (axis == input).then_some(DescriptorIndex::NoiseInput)
-                        })?;
+            }
+        }
+        let measured = if programs.is_empty() {
+            None
+        } else {
+            Some(self.measure_noise_gains(
+                &plan.variable_seed,
+                &programs,
+                |base, run, transfer| {
+                    let dynamics = SmallSignalDynamics::measure(base, &mut *run, transfer)?;
+                    let calls = if dynamics.is_capacitive() {
+                        None
+                    } else {
+                        Some(Calls::measure(base, run, transfer)?)
+                    };
+                    Ok((base.entries.clone(), dynamics, calls))
+                },
+            )?)
+        };
+        let mut realizations = Vec::with_capacity(plan.processes.len());
+        let mut slots = entries.iter();
+        for (process, evaluated) in plan.processes.iter().enumerate() {
+            let place = |entry: usize| {
+                owners
+                    .get(entry)
+                    .filter(|&&(owner, _)| owner == process)
+                    .map(|&(_, position)| Place {
+                        row: DescriptorIndex::Circuit(position),
+                        col: DescriptorIndex::NoiseInput,
+                        key: (position, 0, 0),
+                    })
+            };
+            let fixed = evaluated
+                .injections
+                .iter()
+                .enumerate()
+                .filter(|_| matches!(slots.next(), Some(None)))
+                .map(|(position, injection)| {
+                    (
+                        DescriptorIndex::Circuit(position),
+                        DescriptorIndex::NoiseInput,
+                        injection.gain.re,
+                    )
+                })
+                .collect::<Vec<_>>();
+            let descriptor = match &measured {
+                None => Calls::default().realize(&[], place, &fixed)?,
+                Some((statics, dynamics, calls)) => {
+                    match dynamics.capacitive(statics, place, &fixed) {
+                        Some(descriptor) => descriptor?,
+                        None => calls
+                            .as_ref()
+                            .expect("a linearization with states was measured per call")
+                            .realize(statics, place, &fixed)?,
                     }
                 }
             };
             realizations.push(crate::vm::NoiseProcessRealization {
-                process_id: process.process_id,
+                process_id: evaluated.process_id,
                 descriptor,
-                injections: process
+                injections: evaluated
                     .injections
                     .iter()
                     .map(|injection| (injection.node_pos, injection.node_neg))
@@ -10313,281 +10262,6 @@ impl VerilogADevice {
             });
         }
         Ok(realizations)
-    }
-
-    /// The circuit node of a noise endpoint, with 0 for ground, or `None`
-    /// outside the device mapping.
-    fn noise_endpoint_node(&self, index: &StampIndex) -> Option<usize> {
-        match index {
-            StampIndex::Terminal(terminal) => self.node_mapping.get(*terminal).copied(),
-            StampIndex::Internal(internal) => self.internal_node_indices.get(*internal).copied(),
-            StampIndex::Branch(branch) => self.branch_current_indices.get(*branch).copied(),
-            StampIndex::Ground => Some(0),
-        }
-    }
-
-    /// The endpoints of one injection: across its nodes, or at its branch row
-    /// for a potential contribution that does not scale as a current.
-    fn noise_injection_endpoints(
-        &self,
-        scales_as_current: bool,
-        branch_ordinal: Option<usize>,
-        pos: &StampIndex,
-        neg: &StampIndex,
-    ) -> (Option<usize>, Option<usize>) {
-        match (scales_as_current, branch_ordinal) {
-            (false, Some(ordinal)) => (self.branch_current_indices.get(ordinal).copied(), Some(0)),
-            _ => (self.noise_endpoint_node(pos), self.noise_endpoint_node(neg)),
-        }
-    }
-
-    /// The process and injection selection of the grouped path of
-    /// [`Self::try_noise_processes_at_frequency`], with its refusals, and the
-    /// variable image its gains replay from.
-    fn grouped_noise_realization_plan(
-        &mut self,
-        circuit_voltages: &[f64],
-    ) -> Result<(Vec<f64>, Vec<PlannedNoiseProcess>), VmError> {
-        self.prepare_canonical_noise_operating_point(circuit_voltages)?;
-        let multiplicity = Self::noise_multiplicity(self.context.multiplicity)?;
-        let plan = match &self.canonical_noise_plan {
-            CanonicalNoisePlan::Ready(plan) => plan,
-            CanonicalNoisePlan::Unavailable(error) => return Err((**error).clone()),
-            CanonicalNoisePlan::NotRequired => {
-                return Err(VmError::InvalidModel(
-                    "grouped-noise canonical runtime plan is missing".into(),
-                ));
-            }
-        };
-        let metadata = plan.evaluate(&self.context)?;
-        if metadata.len() != self.model.noise_sources.len() {
-            return Err(VmError::InvalidModel(
-                "grouped-noise canonical runtime result shape changed after construction".into(),
-            ));
-        }
-        let mut processes = Vec::with_capacity(metadata.len());
-        for (expected, metadata) in metadata.into_iter().enumerate() {
-            if metadata.process_id != expected {
-                return Err(VmError::InvalidModel(format!(
-                    "grouped-noise runtime process ID {} is not dense at {expected}",
-                    metadata.process_id
-                )));
-            }
-            let source = self.model.noise_sources.get(expected).ok_or_else(|| {
-                VmError::InvalidModel("grouped-noise source index is outside model table".into())
-            })?;
-            if !metadata.active || source.injections.is_empty() {
-                continue;
-            }
-            let mut injections = Vec::with_capacity(source.injections.len());
-            for (injection_index, injection) in source.injections.iter().enumerate() {
-                let active = self
-                    .program_active
-                    .get(injection.program_idx)
-                    .copied()
-                    .ok_or_else(|| {
-                        VmError::InvalidModel(format!(
-                            "noise process {expected} injection {injection_index} activation index {} is outside the model table",
-                            injection.program_idx
-                        ))
-                    })?;
-                if !active {
-                    continue;
-                }
-                let scales_as_current = Self::noise_scales_as_current(
-                    &self.model,
-                    injection.is_current,
-                    injection.branch_ordinal,
-                    injection.program_idx,
-                );
-                let scale = Self::noise_injection_scale(
-                    multiplicity,
-                    scales_as_current,
-                    injection.rhs_sign,
-                    expected,
-                )?;
-                let (Some(node_pos), Some(node_neg)) = self.noise_injection_endpoints(
-                    scales_as_current,
-                    injection.branch_ordinal,
-                    &injection.pos,
-                    &injection.neg,
-                ) else {
-                    return Err(VmError::InvalidModel(format!(
-                        "noise process {expected} injection {injection_index} endpoint is outside the device mapping"
-                    )));
-                };
-                injections.push(PlannedNoiseInjection {
-                    gain_program: Some(injection_index),
-                    scale,
-                    node_pos,
-                    node_neg,
-                });
-            }
-            if injections.is_empty() {
-                continue;
-            }
-            let label = || {
-                source
-                    .name
-                    .as_ref()
-                    .map(ToString::to_string)
-                    .unwrap_or_else(|| format!("noise{expected}"))
-            };
-            if Self::noise_power(
-                metadata.psd,
-                &self.name,
-                &self.negative_noise_reports,
-                label,
-            )? == 0.0
-            {
-                continue;
-            }
-            if let Some(exponent) = metadata.exponent {
-                Self::finite_result(exponent, || format!("noise process {expected} exponent"))?;
-            }
-            processes.push(PlannedNoiseProcess {
-                process_id: expected,
-                injections,
-            });
-        }
-        Ok((self.context.variables.clone(), processes))
-    }
-
-    /// The process and injection selection of the pre-grouped path of
-    /// [`Self::try_noise_processes_at_frequency`], and the variable image its
-    /// gains replay from.
-    fn legacy_noise_realization_plan(
-        &mut self,
-        circuit_voltages: &[f64],
-    ) -> Result<(Vec<f64>, Vec<PlannedNoiseProcess>), VmError> {
-        self.try_update_all_voltages(circuit_voltages)?;
-        let variable_seed = self.context.variables.clone();
-        let scalar_sources = self.try_noise_sources(circuit_voltages)?;
-        let multiplicity = Self::noise_multiplicity(self.context.multiplicity)?;
-        let legacy_noise_artifact = self.model.noise_process_schema == 0;
-        let mut processes = Vec::with_capacity(scalar_sources.len());
-        for scalar in scalar_sources {
-            let Some(source) = self.model.noise_sources.get(scalar.process_id) else {
-                return Err(VmError::InvalidInstruction(
-                    "evaluated noise process has no compiled definition",
-                ));
-            };
-            if !legacy_noise_artifact && source.process_id != scalar.process_id {
-                return Err(VmError::InvalidModel(format!(
-                    "grouped-noise process table is not dense at index {}",
-                    scalar.process_id
-                )));
-            }
-            let source_scales_as_current = Self::noise_scales_as_current(
-                &self.model,
-                source.is_current,
-                source.branch_ordinal,
-                source.program_idx,
-            );
-            let legacy_scale = if source_scales_as_current {
-                multiplicity
-            } else {
-                multiplicity.recip()
-            };
-            Self::finite_result(scalar.psd / legacy_scale, || {
-                format!("noise process {} raw power", source.process_id)
-            })?;
-            let mut injections = Vec::with_capacity(source.injections.len().max(1));
-            if source.injections.is_empty() {
-                // An artifact serialized before grouped injections carries one
-                // unit-gain injection in the legacy source fields.
-                let (node_pos, node_neg) = self.noise_injection_endpoints(
-                    source_scales_as_current,
-                    source.branch_ordinal,
-                    &source.pos,
-                    &source.neg,
-                );
-                injections.push(PlannedNoiseInjection {
-                    gain_program: None,
-                    scale: Self::noise_injection_scale(
-                        multiplicity,
-                        source_scales_as_current,
-                        1.0,
-                        source.process_id,
-                    )?,
-                    node_pos: node_pos.unwrap_or(0),
-                    node_neg: node_neg.unwrap_or(0),
-                });
-            }
-            for (injection_index, injection) in source.injections.iter().enumerate() {
-                if !self
-                    .program_active
-                    .get(injection.program_idx)
-                    .copied()
-                    .unwrap_or(true)
-                {
-                    continue;
-                }
-                let scales_as_current = Self::noise_scales_as_current(
-                    &self.model,
-                    injection.is_current,
-                    injection.branch_ordinal,
-                    injection.program_idx,
-                );
-                let (node_pos, node_neg) = self.noise_injection_endpoints(
-                    scales_as_current,
-                    injection.branch_ordinal,
-                    &injection.pos,
-                    &injection.neg,
-                );
-                injections.push(PlannedNoiseInjection {
-                    gain_program: Some(injection_index),
-                    scale: Self::noise_injection_scale(
-                        multiplicity,
-                        scales_as_current,
-                        injection.rhs_sign,
-                        source.process_id,
-                    )?,
-                    node_pos: node_pos.unwrap_or(0),
-                    node_neg: node_neg.unwrap_or(0),
-                });
-            }
-            if injections.is_empty() {
-                continue;
-            }
-            processes.push(PlannedNoiseProcess {
-                process_id: scalar.process_id,
-                injections,
-            });
-        }
-        Ok((variable_seed, processes))
-    }
-
-    fn noise_multiplicity(multiplicity: f64) -> Result<f64, VmError> {
-        if multiplicity.is_finite() && multiplicity > 0.0 {
-            Ok(multiplicity)
-        } else {
-            Err(VmError::InvalidRuntimeConfiguration(format!(
-                "noise multiplicity must be finite and positive, got {multiplicity}"
-            )))
-        }
-    }
-
-    /// The factor an injection's gain program is scaled by: the square root
-    /// of the multiplicity (its inverse for a potential contribution), with
-    /// the injection's RHS sign.
-    fn noise_injection_scale(
-        multiplicity: f64,
-        scales_as_current: bool,
-        rhs_sign: f64,
-        process_id: usize,
-    ) -> Result<f64, VmError> {
-        if !matches!(rhs_sign, -1.0 | 1.0) {
-            return Err(VmError::InvalidModel(format!(
-                "noise process {process_id} injection RHS sign must be +1 or -1, got {rhs_sign}"
-            )));
-        }
-        let gain_scale = if scales_as_current {
-            multiplicity.sqrt()
-        } else {
-            multiplicity.sqrt().recip()
-        };
-        Ok(gain_scale * rhs_sign)
     }
 
     /// Checked noise-source evaluation path for callers that can surface
@@ -10863,6 +10537,42 @@ pub struct EvaluatedNoiseProcess {
     pub table: Option<(Vec<(f64, f64)>, bool)>,
     pub name: String,
     pub injections: Vec<EvaluatedNoiseInjection>,
+}
+
+/// Where each entry of a small-signal run is stamped, and which equation
+/// value it differentiates: `(stamp program, model row, sign)`, or a
+/// structural entry's own index.
+struct SmallSignalLayout {
+    positions: Vec<(usize, usize)>,
+    keys: Vec<(usize, usize, u64)>,
+}
+
+/// A module's noise processes at an operating point, before their gains:
+/// each injection's gain program as `(process, injection, scale)`, or `None`
+/// for a gain the process already carries, and the variables the gain runs
+/// start from.
+struct NoisePlan {
+    processes: Vec<EvaluatedNoiseProcess>,
+    gains: Vec<Option<(usize, usize, f64)>>,
+    variable_seed: Vec<f64>,
+}
+
+impl NoisePlan {
+    /// The gain programs to measure, and each injection's entry among them.
+    fn gain_entries(&self) -> (Vec<(usize, usize, f64)>, Vec<Option<usize>>) {
+        let mut programs = Vec::new();
+        let entries = self
+            .gains
+            .iter()
+            .map(|gain| {
+                gain.map(|gain| {
+                    programs.push(gain);
+                    programs.len() - 1
+                })
+            })
+            .collect();
+        (programs, entries)
+    }
 }
 
 /// Result of Jacobian computation
@@ -11832,61 +11542,6 @@ endmodule
              small-signal admittance exactly where it was"
         );
     }
-
-    /// Why the replay needs a mask at all, rather than a tolerant guard.
-    ///
-    /// The `+inf` the step bound resets to is a real value in the assignment
-    /// stream, and replaying that stream unfiltered still fails — as it must,
-    /// because the finiteness guard is what keeps a genuinely divergent model
-    /// from stamping garbage. The fix is to not replay the control write, not
-    /// to accept a non-finite one, and this says so in both directions.
-    #[test]
-    fn small_signal_replay_needs_the_control_mask_to_pass_the_finiteness_guard() {
-        let source = r#"
-`include "disciplines.vams"
-module bounded_rc(p, n);
-    inout p, n;
-    electrical p, n;
-    analog begin
-        $bound_step(2.0e-9);
-        I(p, n) <+ V(p, n) / 2.0e3 + ddt(1.0e-12 * V(p, n));
-    end
-endmodule
-"#;
-        let mut device = device(source);
-        device.try_begin_analysis(1).expect("begin AC analysis");
-        device
-            .try_update_all_voltages(&[0.5])
-            .expect("update the fixture bias");
-        let seed = device.context.variables.clone();
-        device
-            .try_evaluate_with_task_recording(crate::vm::VerilogAEvaluationMode::SmallSignal, false)
-            .expect("small-signal operating point");
-
-        let mask = device.small_signal_replay_variables();
-        assert!(
-            !mask.is_empty() && mask.iter().any(|replayed| !replayed),
-            "the fixture must carry a suppressed control variable"
-        );
-
-        let mut unmasked =
-            crate::vm::SmallSignalVm::with_variable_seed(&device.context, 1.0e6, &seed)
-                .expect("build the unmasked replay");
-        let error = unmasked
-            .execute_assignments(&device.model.assignment_steps)
-            .expect_err("the unfiltered replay must still refuse the sentinel");
-        assert!(
-            error.to_string().contains("non-finite"),
-            "the step-bound sentinel is what the guard rejects, got: {error}"
-        );
-
-        let mut masked =
-            crate::vm::SmallSignalVm::with_variable_seed(&device.context, 1.0e6, &seed)
-                .expect("build the masked replay");
-        masked
-            .execute_live_assignments(&device.model.assignment_steps, Some(mask))
-            .expect("the masked replay skips the control write and completes");
-    }
 }
 
 #[cfg(test)]
@@ -12572,7 +12227,6 @@ endmodule
             negative_noise_reports: NegativeNoiseReports::default(),
             one_step_dae_split_safe: false,
             noise_gain_live_variables: std::sync::OnceLock::new(),
-            small_signal_replay_variables: std::sync::OnceLock::new(),
             equation_live_variables: std::sync::OnceLock::new(),
             prev_discontinuity: false,
             dynamic_charge_slots: Vec::new(),

@@ -259,6 +259,7 @@ impl Default for IntegrationCoefficients {
     }
 }
 
+#[cfg(feature = "native")]
 pub(crate) use rspice_veriloga_runtime::idtmod_wrapped_value;
 
 /// Controls whether named Verilog-A limiter functions participate in an
@@ -2816,11 +2817,12 @@ impl VmContext {
 mod tests {
     use super::{
         INTEGRATION_CANDIDATE_VALID, IntegrationCoefficients, VerilogAEvaluationMode, VmContext,
-        VmError, idtmod_wrapped_value,
+        VmError,
     };
     use crate::laplace::StateSpaceFilter;
     use crate::timing_contract::SlewRateMagnitudes;
     use crate::zfilter::ZiFilter;
+    use rspice_veriloga_runtime::idtmod_wrapped_value;
     use rspice_veriloga_runtime::{
         AnalogEffectJournal, AnalogEffectLimits, AnalogTaskArgument, AnalogTaskInvocation,
         AnalogTaskKind,

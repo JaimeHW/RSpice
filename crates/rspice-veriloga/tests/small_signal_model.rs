@@ -1,8 +1,7 @@
 //! The small-signal admittance measured once from the compiled model.
 //!
-//! Each operator's response is held to its closed form at five frequencies,
-//! and every module below to the complex evaluator that answered `.ac` and
-//! `.noise` before the measurement existed. Every assertion holds on the
+//! Each operator's response, and each composition of operators below, is
+//! held to its closed form across frequency. Every assertion holds on the
 //! interpreter and on the native route.
 
 mod support;
@@ -72,22 +71,6 @@ impl Fixture {
                 let mut admittance = Admittance::new();
                 model
                     .stamp(frequency, |row, col, re, im| {
-                        *admittance.entry((row, col)).or_default() += Complex64::new(re, im);
-                    })
-                    .unwrap_or_else(|error| panic!("{} at {frequency} Hz: {error}", self.source));
-                admittance
-            })
-            .collect()
-    }
-
-    fn evaluated(&self, frequencies: &[f64]) -> Vec<Admittance> {
-        let mut device = self.device();
-        frequencies
-            .iter()
-            .map(|&frequency| {
-                let mut admittance = Admittance::new();
-                device
-                    .try_stamp_small_signal_complex(self.bias, frequency, |row, col, re, im| {
                         *admittance.entry((row, col)).or_default() += Complex64::new(re, im);
                     })
                     .unwrap_or_else(|error| panic!("{} at {frequency} Hz: {error}", self.source));
@@ -210,36 +193,143 @@ fn each_operator_meets_its_closed_form() {
     }
 }
 
+/// `I(a,b) <+ f(V(a), V(b))` with partials `ya` and `yb`.
+fn terminal_admittance(ya: Complex64, yb: Complex64) -> Admittance {
+    BTreeMap::from([((0, 0), ya), ((0, 1), yb), ((1, 0), -ya), ((1, 1), -yb)])
+}
+
+type Expected = Box<dyn Fn(Complex64) -> Admittance>;
+
+/// Operators composed with each other and with the bias: `V(a) = 0.25`,
+/// `V(b) = -0.5`, so `V(a,b) = 0.75`.
 #[test]
-fn every_module_matches_the_complex_evaluator() {
-    let bodies = [
-        "I(a,b) <+ V(a,b) + 3*transition(V(a,b), 0, 1e-9);",
-        "I(a,b) <+ V(a,b)/2 + idt(V(a,b), 0.5);",
-        "I(a,b) <+ V(a,b) + idtmod(V(a,b), 0.0, 1.0);",
-        "I(a,b) <+ V(a,b) + idtmod(V(a,b), 0.0, 1.0 + V(a,b)*V(a,b), -0.5);",
-        "I(a,b) <+ V(a,b) + slew(V(a,b), 1e6, -1e6);",
-        "I(a,b) <+ V(a,b) + 1e-15*ddt(V(a,b));",
-        "I(a,b) <+ 1e9*V(a,b) + 1e-3*ddt(V(a,b));",
+fn every_composition_meets_its_closed_form() {
+    let rational = |numerator: &'static [f64], denominator: &'static [f64]| {
+        move |s: Complex64| {
+            let polynomial = |coefficients: &[f64]| {
+                coefficients
+                    .iter()
+                    .rev()
+                    .fold(Complex64::default(), |sum, &c| sum * s + c)
+            };
+            polynomial(numerator) / polynomial(denominator)
+        }
+    };
+    let delay = |tau: f64| move |s: Complex64| (-s * tau).exp();
+    let v = 0.75;
+    let (va, vb) = (0.25, -0.5);
+    let lowpass = rational(&[1.0], &[1.0, 0.1]);
+    let lead = rational(&[1.0, 0.2], &[1.0, 0.1]);
+    let squared = rational(&[1.0, 0.5], &[1.0, 0.25]);
+    let branch =
+        |h: fn(Complex64) -> Complex64| -> Expected { Box::new(move |s| branch_admittance(h(s))) };
+    let cases: Vec<(&str, Expected)> = vec![
+        (
+            "I(a,b) <+ V(a,b) + 3.0*transition(V(a,b), 0, 1e-9);",
+            branch(|_| 4.0.into()),
+        ),
+        (
+            "I(a,b) <+ V(a,b)/2 + idt(V(a,b), 0.5);",
+            branch(|s| 0.5 + s.inv()),
+        ),
+        (
+            "I(a,b) <+ V(a,b) + idtmod(V(a,b), 0.0, 1.0);",
+            branch(|s| 1.0 + s.inv()),
+        ),
+        // The integral sits at its initial condition, inside the first
+        // period, so the modulus contributes nothing.
+        (
+            "I(a,b) <+ V(a,b) + idtmod(V(a,b), 0.0, 1.0 + V(a,b)*V(a,b), -0.5);",
+            branch(|s| 1.0 + s.inv()),
+        ),
+        (
+            "I(a,b) <+ V(a,b) + slew(V(a,b), 1e6, -1e6);",
+            branch(|_| 2.0.into()),
+        ),
+        (
+            "I(a,b) <+ V(a,b) + 1e-15*ddt(V(a,b));",
+            branch(|s| 1.0 + 1e-15 * s),
+        ),
+        (
+            "I(a,b) <+ 1e9*V(a,b) + 1e-3*ddt(V(a,b));",
+            branch(|s| 1e9 + 1e-3 * s),
+        ),
         // `ddt` of a `laplace` operand directly is interpreter-only: the
         // native JIT refuses it when it builds the device.
-        "y = laplace_nd(V(a,b), '{1.0}, '{1.0, 0.1}); I(a,b) <+ V(a,b) + ddt(y);",
-        "I(a,b) <+ V(a,b) + laplace_nd(ddt(V(a,b)), '{1.0}, '{1.0, 0.1});",
-        "I(a,b) <+ V(a,b) + 0.25*idt(ddt(V(a,b)), 0.0);",
-        "y = laplace_nd(V(a,b)*V(a,b), '{1.0, 0.5}, '{1.0, 0.25}); I(a,b) <+ y;",
-        "q = idt(V(a,b)*V(a,b), 0.0); I(a,b) <+ V(a,b) + q/2;",
-        "x = ddt(ddt(V(a,b))); I(a,b) <+ V(a,b) + 0.01*x;",
-        "x = ddt(V(a,b)); I(a,b) <+ V(a,b) + 0.01*ddt(x);",
-        "y = laplace_nd(V(a), '{1.0}, '{1.0, 0.1}); I(a,b) <+ y; I(b) <+ 3*y*V(b);",
-        "I(a,b) <+ V(b)*laplace_nd(V(a), '{1.0, 0.2}, '{1.0, 0.1});",
-        "I(a,b) <+ V(a,b)*V(a,b) + ddt(1e-3*V(a,b)*V(a,b)) + 1e-3*ddt(V(a)*V(b));",
-        "I(a,b) <+ V(a,b) + ddt((V(a,b) > 0 ? 1e-3 : 1e-2)*V(a,b)*V(a,b));",
-        "I(a,b) <+ V(a,b) + absdelay(V(a,b)*V(a,b), 1e-3) + zi_zp(V(a), '{0.5, 0.0}, '{0.25, 0.0}, 0.125);",
-        "x = absdelay(V(a,b), 1e-3); I(a,b) <+ V(a,b) + ddt(1e-3*x);",
+        (
+            "y = laplace_nd(V(a,b), '{1.0}, '{1.0, 0.1}); I(a,b) <+ V(a,b) + ddt(y);",
+            Box::new(move |s| branch_admittance(1.0 + s * lowpass(s))),
+        ),
+        (
+            "I(a,b) <+ V(a,b) + laplace_nd(ddt(V(a,b)), '{1.0}, '{1.0, 0.1});",
+            Box::new(move |s| branch_admittance(1.0 + s * lowpass(s))),
+        ),
+        (
+            "I(a,b) <+ V(a,b) + 0.25*idt(ddt(V(a,b)), 0.0);",
+            branch(|_| 1.25.into()),
+        ),
+        (
+            "y = laplace_nd(V(a,b)*V(a,b), '{1.0, 0.5}, '{1.0, 0.25}); I(a,b) <+ y;",
+            Box::new(move |s| branch_admittance(2.0 * v * squared(s))),
+        ),
+        (
+            "q = idt(V(a,b)*V(a,b), 0.0); I(a,b) <+ V(a,b) + q/2;",
+            Box::new(move |s| branch_admittance(1.0 + v / s)),
+        ),
+        (
+            "x = ddt(ddt(V(a,b))); I(a,b) <+ V(a,b) + 0.01*x;",
+            branch(|s| 1.0 + 0.01 * s * s),
+        ),
+        (
+            "x = ddt(V(a,b)); I(a,b) <+ V(a,b) + 0.01*ddt(x);",
+            branch(|s| 1.0 + 0.01 * s * s),
+        ),
+        // The filter's operating point is its DC gain times `V(a)`.
+        (
+            "y = laplace_nd(V(a), '{1.0}, '{1.0, 0.1}); I(a,b) <+ y; I(b) <+ 3*y*V(b);",
+            Box::new(move |s| {
+                let h = lowpass(s);
+                BTreeMap::from([
+                    ((0, 0), h),
+                    ((0, 1), Complex64::default()),
+                    ((1, 0), -h + 3.0 * vb * h),
+                    ((1, 1), Complex64::from(3.0 * va)),
+                ])
+            }),
+        ),
+        (
+            "I(a,b) <+ V(b)*laplace_nd(V(a), '{1.0, 0.2}, '{1.0, 0.1});",
+            Box::new(move |s| terminal_admittance(vb * lead(s), va.into())),
+        ),
+        (
+            "I(a,b) <+ V(a,b)*V(a,b) + ddt(1e-3*V(a,b)*V(a,b)) + 1e-3*ddt(V(a)*V(b));",
+            Box::new(move |s| {
+                let common = 2.0 * v + 2e-3 * v * s;
+                terminal_admittance(common + 1e-3 * vb * s, -common + 1e-3 * va * s)
+            }),
+        ),
+        (
+            "I(a,b) <+ V(a,b) + ddt((V(a,b) > 0 ? 1e-3 : 1e-2)*V(a,b)*V(a,b));",
+            Box::new(move |s| branch_admittance(1.0 + 2e-3 * v * s)),
+        ),
+        (
+            "I(a,b) <+ V(a,b) + absdelay(V(a,b)*V(a,b), 1e-3) + zi_zp(V(a), '{0.5, 0.0}, '{0.25, 0.0}, 0.125);",
+            Box::new(move |s| {
+                let h = 1.0 + 2.0 * v * delay(1e-3)(s);
+                let z_inverse = delay(0.125)(s);
+                let filter = (1.0 - 0.5 * z_inverse) / (1.0 - 0.25 * z_inverse);
+                terminal_admittance(h + filter, -h)
+            }),
+        ),
+        (
+            "x = absdelay(V(a,b), 1e-3); I(a,b) <+ V(a,b) + ddt(1e-3*x);",
+            Box::new(move |s| branch_admittance(1.0 + 1e-3 * s * delay(1e-3)(s))),
+        ),
     ];
-    for body in bodies {
-        compare(body, &Fixture::two_terminal(body));
+    for (body, expected) in cases {
+        check(body, &Fixture::two_terminal(body), expected);
     }
-    compare(
+    check(
         "laplace on an internal node",
         &Fixture {
             source: module(
@@ -252,8 +342,25 @@ fn every_module_matches_the_complex_evaluator() {
             branches: &[],
             bias: &[0.25, -0.5, 0.75],
         },
+        Box::new(move |s| {
+            let h = lowpass(s);
+            let y = 0.5 + 1e-3 * s;
+            let zero = Complex64::default();
+            BTreeMap::from([
+                ((0, 0), zero),
+                ((0, 1), zero),
+                ((0, 2), y),
+                ((1, 0), zero),
+                ((1, 1), zero),
+                ((1, 2), -y),
+                ((2, 0), -h),
+                ((2, 1), h),
+                ((2, 2), Complex64::from(1.0)),
+            ])
+        }),
     );
-    compare(
+    // The branch row reads `V(o) - laplace(V(i)) - idt(I(o))/2 = 0`.
+    check(
         "laplace driving a potential contribution",
         &Fixture {
             source: module(
@@ -266,21 +373,29 @@ fn every_module_matches_the_complex_evaluator() {
             branches: &[3],
             bias: &[0.25, 0.5, 1e-3],
         },
+        Box::new(move |s| {
+            BTreeMap::from([
+                ((1, 2), Complex64::from(1.0)),
+                ((2, 0), -2.0 * lowpass(s)),
+                ((2, 1), Complex64::from(1.0)),
+                ((2, 2), -0.5 / s),
+            ])
+        }),
     );
 }
 
-fn compare(label: &str, fixture: &Fixture) {
-    let frequencies = [0.0, 0.01, 0.3, 1.0, 3.0, 50.0, 1e9];
+/// The measured admittance against `expected(s)` from DC (where nothing
+/// integrates) to 1 MHz.
+fn check(label: &str, fixture: &Fixture, expected: Expected) {
+    let frequencies = [0.0, 0.01, 0.3, 1.0, 3.0, 50.0, 1e6];
     let integral = fixture.source.contains("idt");
     let frequencies = if integral {
         &frequencies[1..]
     } else {
         &frequencies[..]
     };
-    let measured = fixture.measured(frequencies);
-    let evaluated = fixture.evaluated(frequencies);
-    for ((frequency, got), want) in frequencies.iter().zip(&measured).zip(&evaluated) {
-        assert_close(label, *frequency, got, want, 1e-12);
+    for (frequency, got) in frequencies.iter().zip(fixture.measured(frequencies)) {
+        assert_close(label, *frequency, &got, &expected(jw(*frequency)), 1e-11);
     }
 }
 

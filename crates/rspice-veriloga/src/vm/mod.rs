@@ -5,19 +5,23 @@
 //! parameter lookup, and mathematical operations.
 
 mod context;
-mod descriptor;
 mod error;
 mod executor;
 mod filters;
 mod periodic;
-mod small_signal;
 
+pub(crate) use crate::small_signal::{ABSDELAY, IDTMOD, ZI};
+pub use crate::small_signal::{
+    DescriptorEntry, DescriptorIndex, DescriptorStateKind, NoiseProcessRealization,
+    SmallSignalDescriptor,
+};
 #[cfg(any(feature = "native", all(feature = "wasm-jit", test)))]
 pub(crate) use context::INTEGRATION_CANDIDATE_FAILED;
 #[doc(hidden)]
 pub use context::IdtModState;
 #[cfg(feature = "native")]
 pub(crate) use context::gate_analog_event;
+#[cfg(feature = "native")]
 pub(crate) use context::idtmod_wrapped_value;
 pub use context::{
     CURRENT_PAIR_GROUND, IntegrationCoefficients, VerilogAEvaluationMode, VmAcceptedCheckpoint,
@@ -29,13 +33,6 @@ pub(crate) use context::{INTEGRATION_CANDIDATE_IDLE, INTEGRATION_CANDIDATE_NONE}
 #[cfg(feature = "native")]
 pub(crate) use context::{
     LIMITER_HISTORY_UNINITIALIZED, LIMITER_HISTORY_VALID, pin_limiter_history,
-};
-pub(crate) use descriptor::{
-    ABSDELAY, Axis, Column, DescriptorBuild, IDTMOD, OutputTarget, ZI, shadow_columns,
-};
-pub use descriptor::{
-    DescriptorEntry, DescriptorIndex, DescriptorStateKind, NoiseProcessRealization,
-    SmallSignalDescriptor,
 };
 pub use error::VmError;
 pub use executor::Vm;
@@ -51,9 +48,8 @@ pub use filters::{
     SlewCheckpoint, TransitionCheckpoint, TransitionSegmentCheckpoint,
 };
 pub use filters::{CrossDetector, DelayBuffer, SlewFilter, TransitionFilter};
-pub(crate) use periodic::PeriodicOperatorFrame;
+pub(crate) use periodic::{Axis, PeriodicOperatorFrame, shadow_axis};
 pub use periodic::{
     PeriodicOperatorAxis, PeriodicOperatorKind, PeriodicOperatorRecord, PeriodicOperatorSite,
 };
 pub use rspice_veriloga_runtime::AnalogAnalysisPhase;
-pub(crate) use small_signal::SmallSignalVm;

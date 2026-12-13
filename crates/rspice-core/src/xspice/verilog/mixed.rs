@@ -1813,6 +1813,10 @@ pub struct MixedSignalHost {
     /// operating point and kept for the [`MixedCell::revision`] it was
     /// measured from.
     small_signal: rspice_veriloga::small_signal::SmallSignalCache,
+    /// The analog half's noise processes, kept the same way.
+    noise: rspice_veriloga::small_signal::SmallSignalCache<
+        Option<rspice_veriloga::small_signal::SmallSignalNoise>,
+    >,
     /// The solver inputs [`Self::analog`] is currently holding.
     analog_inputs: AnalogSolverInputs,
     state: MixedState,
@@ -2298,6 +2302,7 @@ impl MixedSignalHost {
             resolution,
             analog: MixedCell::new(analog),
             small_signal: Default::default(),
+            noise: Default::default(),
             analog_inputs: AnalogSolverInputs::analysis_start(2),
             state: MixedState {
                 digital: MixedCell::new(MixedDigital::Owned(Box::new(digital))),
@@ -2700,6 +2705,23 @@ impl MixedSignalHost {
                 Ok(vec![model])
             },
         )
+    }
+
+    /// The analog half's noise processes at `operating_point`, as `measure`
+    /// measures them, measured on the first ask and kept until the analog
+    /// half changes.
+    pub(crate) fn noise_model<E>(
+        &self,
+        operating_point: &[f64],
+        measure: impl FnOnce(
+            &VerilogADevice,
+        )
+            -> Result<Option<rspice_veriloga::small_signal::SmallSignalNoise>, E>,
+    ) -> Result<std::sync::Arc<[Option<rspice_veriloga::small_signal::SmallSignalNoise>]>, E> {
+        self.noise
+            .get_or_measure(3, self.analog.revision(), 0.0, operating_point, || {
+                Ok(vec![measure(&self.analog)?])
+            })
     }
 
     /// The warnings the analog half's file table raised at accepted points.

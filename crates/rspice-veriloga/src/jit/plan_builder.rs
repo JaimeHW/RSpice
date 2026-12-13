@@ -187,7 +187,8 @@ fn build_model_plan_inner(
     // legacy canonical extractor is equation-local and cannot represent that
     // graph.  Scalar PSD/exponent programs are still compiled into the
     // selected native/WASM backend from the source-digest-authenticated
-    // executable artifact; complex gains remain in the shared SmallSignalVm.
+    // executable artifact; gains are measured once per operating point by
+    // the small-signal extraction.
     let grouped_noise = model.noise_process_schema >= 1;
     let canonical_noise_plan = match canonical_mir {
         Some(mir) if !grouped_noise => Some(build_canonical_noise_plan(model, mir)?),
