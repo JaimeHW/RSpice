@@ -437,8 +437,11 @@ pub struct RunArgs {
 
     /// Resume a transient from a checkpoint written by --checkpoint; the
     /// deck must be byte-identical to the one that wrote it. The resumed run
-    /// takes the steps the uninterrupted run takes; one that goes past the
-    /// deck's stop continues from the checkpoint but takes its own steps
+    /// repeats the uninterrupted run's steps exactly when the checkpoint falls
+    /// on one of its time points. --tran-stop stops exactly at the time it is
+    /// given, which need not be one of them, so the two runs can then differ
+    /// by the integration error. A resume that runs past the deck's stop
+    /// continues from the checkpoint with its own steps
     #[arg(long, value_name = "FILE")]
     pub resume: Option<PathBuf>,
 

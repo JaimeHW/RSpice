@@ -321,7 +321,7 @@ Transient state:
 | :--- | :--- |
 | `--tran-stop TIME` | Override the `.TRAN` stop time without editing the deck |
 | `--checkpoint FILE` | Save the transient integrator state when the run completes, or where `--tran-stop` interrupts it |
-| `--resume FILE` | Continue a transient from a checkpoint; the deck must be byte-identical to the one that wrote it. The resumed run takes the steps the uninterrupted run takes; one that goes past the deck's stop continues from the checkpoint but takes its own steps |
+| `--resume FILE` | Continue a transient from a checkpoint; the deck must be byte-identical to the one that wrote it. The resumed run repeats the uninterrupted run's steps exactly when the checkpoint falls on one of its time points. `--tran-stop` stops exactly at the time it is given, which need not be one of them, so the two runs can then differ by the integration error. A resume that runs past the deck's stop continues from the checkpoint with its own steps |
 
 The analysis-mode, corner and HDL flags are described above. Command-line
 values override the deck's `.OPTIONS`, which override the configuration file;
