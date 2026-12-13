@@ -13,18 +13,23 @@
 //! over a whole folder, whose model files the engineer ticks first.
 //!
 //! Once read, the files are listed in a table, each with what it holds and
-//! how the project keeps it, and the selected file's details under it on
-//! one grid, as Preferences states its settings: a row for each kind, its
-//! sections, models and subcircuits as lists of names, the files it reads as
-//! it names them, every definition a run passes over with its line and why,
-//! and, for a file that is not added, why not. The sheet is as wide as its
-//! table. A model file is copied into the project or linked where it is: a file
-//! on its own is copied, a process library that reads other files or has
-//! sections is linked, and the engineer can say otherwise. A Verilog-A file
-//! says which design library its cells are made in and which cells, and its
+//! how the project keeps it. Under it, the selected file's name heads what
+//! the table cannot say: its single facts on one grid, as Preferences
+//! states its settings (where it is, why it is not added, the choice of a
+//! copy or a link, and for a Verilog-A file the design library its cells
+//! are made in, the cells and its includes), and a band for each kind it
+//! holds with how many: its sections, models and subcircuits and the files
+//! it reads as names in aligned columns, and every definition a run passes
+//! over with its line and why. The sheet is as wide as its table, or as
+//! its size allows for four columns of its longest list. A model file is
+//! copied into the project or linked where it is: a file on its own is
+//! copied, a process library that reads other files or has sections is
+//! linked, and the engineer can say otherwise. A Verilog-A file says which
+//! design library its cells are made in and which cells, and its
 //! includes. Add puts every file that can be added into the project.
 
 use crate::diagnostics::display_source_path;
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 
 use egui::{Context, Ui};
@@ -35,7 +40,7 @@ use crate::state::model_library::file_reading::{
 };
 use crate::state::model_library::{ModelLibrary, ModelSourceAuthority};
 use crate::state::workspace::{DeclaredModule, ImportClosure, ImportedInclude};
-use crate::ui::panels::elide_path_front;
+use crate::ui::panels::{elide_path_front, elide_text};
 use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
 use crate::ui::widgets::table::{
@@ -44,8 +49,9 @@ use crate::ui::widgets::table::{
 };
 use crate::ui::widgets::{
     CheckState, DIALOG_BODY_INSET, Dialog, DialogChoice, DialogHintTone, DialogSize,
-    DialogTransactionTone, PROBLEM_MARK_GAP, PROBLEM_MARK_SIDE, Problem, SETTING_CONTROL_WIDTH,
-    SETTING_GRID_GAP, SegmentedWidth, band_header, paint_problem_mark, segmented, select,
+    DialogTransactionTone, PROBLEM_MARK_ADVANCE, PROBLEM_MARK_GAP, PROBLEM_MARK_SIDE, Problem,
+    SETTING_CONTROL_WIDTH, SETTING_GRID_GAP, SegmentedWidth, band_header, paint_problem_mark,
+    segmented, select,
 };
 use crate::workbench::app_state::Model;
 use crate::workbench::app_state::design_history::publish_model_library_candidate;
@@ -64,31 +70,23 @@ const FOLDER_LIST_HEIGHT: f32 = 16.0 * 28.0;
 const FILE_HEAD: &str = "File";
 const HOLDS_HEAD: &str = "What it holds";
 const KEPT_HEAD: &str = "Kept as";
-/// Every label the selected file's details can have: the label column is
-/// as wide as the widest with a count after it, whichever file is selected.
-const DETAIL_LABELS: [&str; 11] = [
-    "Location",
-    "Not added",
-    KEPT_HEAD,
-    "Library",
-    "Creates",
-    "Includes",
-    "Sections",
-    "Models",
-    "Subcircuits",
-    "Reads",
-    "Skipped",
+/// The label of the row that says why the selected file is not added.
+const NOT_ADDED: &str = "Not added";
+/// Every label the selected file's grid can have: the label column is as
+/// wide as the widest, whichever file is selected.
+const DETAIL_LABELS: [&str; 6] = [
+    "Location", NOT_ADDED, KEPT_HEAD, "Library", "Creates", "Includes",
 ];
-/// The widest count the label column holds after a label.
-const WIDEST_COUNT: &str = "000";
-/// A list of at least this many names says how many after its label.
-const COUNTED_FROM: usize = 7;
+/// The columns a long list of names is given room for: the sheet widens,
+/// as far as its size allows, until each list's longest name fits this
+/// many times across. A list fits more where its names are short.
+const LIST_COLUMNS: usize = 4;
+/// Air between two columns of names.
+const COLUMN_GAP: f32 = 24.0;
+/// Air between a name and the note after it.
+const NOTE_GAP: f32 = 6.0;
 /// Air between a detail's control and the rules above and below its row.
 const CONTROL_CLEAR: f32 = 4.0;
-/// Air between a label and the count after it.
-const NOTE_GAP: f32 = 6.0;
-/// Air between a model's kind and its names.
-const KIND_GAP: f32 = 12.0;
 /// The surface's border, outside the body its table measures.
 const SURFACE_BORDER: f32 = 1.0;
 
@@ -403,18 +401,11 @@ impl ModelsFeature {
             .as_ref()
             .map_or_else(Vec::new, |read| refusals(read, &writable));
         let addable = verdicts.iter().filter(|refused| refused.is_none()).count();
-        // As wide as its table, measured before it is drawn.
+        // As wide as its table and its lists, measured before it is drawn.
         let measure = probe(ctx, "models.model-files.measure");
         let width = state.read.as_ref().map_or(0.0, |read| {
             let table = file_columns(&measure, &file_rows(state, read, &verdicts)).1;
-            let width = sheet_width(&measure, table);
-            // A list of names that wraps at that width reads in fewer lines
-            // on the widest sheet the size allows.
-            if lists_wrap(&measure, read, width) {
-                f32::INFINITY
-            } else {
-                width
-            }
+            sheet_width(&measure, table.max(lists_width(&measure, read)))
         });
         let mut dialog = Dialog::new("Add model files", "Add")
             .description(
@@ -801,27 +792,26 @@ fn sheet_width(ui: &Ui, table: f32) -> f32 {
     table.max(least).ceil() + 2.0 * SURFACE_BORDER
 }
 
-/// Whether any list of names in the details of the files `read` wraps on a
-/// sheet `width` wide: its names and the commas between them are wider
-/// than the value column.
-fn lists_wrap(ui: &Ui, read: &[ModelFileRead], width: f32) -> bool {
-    let room = width - 2.0 * SURFACE_BORDER - Details::new(ui).value_left() - DIALOG_BODY_INSET;
-    let comma = text_width(ui, ", ", &sans());
-    let wraps = |names: &mut dyn Iterator<Item = &str>| {
-        let (count, wide) = names.fold((0usize, 0.0), |(count, wide), name| {
-            (count + 1, wide + text_width(ui, name, &mono()))
-        });
-        wide + count.saturating_sub(1) as f32 * comma > room
-    };
+/// How wide the lists of names of the files `read` stand: each in as many
+/// columns as it has names, up to [`LIST_COLUMNS`], each column as wide as
+/// the list's longest name, and clear of the scrollbar a long one brings.
+fn lists_width(ui: &Ui, read: &[ModelFileRead]) -> f32 {
     read.iter()
-        .filter_map(|file| file.outcome.as_ref().ok())
-        .any(|read| {
-            let contents = &read.contents;
-            wraps(&mut contents.sections.iter().map(String::as_str))
-                || wraps(&mut contents.subcircuits.iter().map(String::as_str))
-                || wraps(&mut contents.models.iter().map(|(name, _)| name.as_str()))
-                || wraps(&mut contents.veriloga_modules.iter().map(String::as_str))
+        .flat_map(|file| {
+            file.outcome
+                .as_ref()
+                .ok()
+                .filter(|read| read.veriloga.is_none() && read.library.is_some())
+                .map_or_else(Vec::new, |read| name_lists(file, &read.contents))
         })
+        .map(|(_, items)| {
+            let columns = items.len().min(LIST_COLUMNS) as f32;
+            2.0 * DIALOG_BODY_INSET
+                + columns * widest(ui, &items)
+                + (columns - 1.0) * COLUMN_GAP
+                + scroll_room(ui)
+        })
+        .fold(0.0, f32::max)
 }
 
 /// A `Ui` that draws nothing, to measure the sheet's words in before it is
@@ -855,84 +845,97 @@ fn sheet_body(ui: &mut Ui, state: &mut ModelFilesState, writable: &[String], pla
         .unwrap_or(0)
         .min(read.len().saturating_sub(1));
     let file = &read[selected];
-    band_header(ui, &file_name(&file.path), None);
-    let mut details = Details::new(ui);
+    let refused = refusals[selected].as_deref();
+    let read_file = file.outcome.as_ref().ok();
     // A file handed over by its name alone says no place.
-    if file
+    let located = file
         .path
         .parent()
-        .is_some_and(|folder| !folder.as_os_str().is_empty())
+        .is_some_and(|folder| !folder.as_os_str().is_empty());
+    let veriloga = read_file.and_then(|read| read.veriloga.as_ref());
+    let library = read_file.filter(|read| read.veriloga.is_none() && read.library.is_some());
+    let linked = library
+        .is_some_and(|read| refused.is_none() && read.library.as_ref().is_some_and(can_link));
+    let lists = library.map_or_else(Vec::new, |read| name_lists(file, &read.contents));
+    let skipped = library.map_or(&[][..], |read| read.contents.skipped.as_slice());
+    // The table's row says all there is of a file with nothing more.
+    if !located
+        && refused.is_none()
+        && veriloga.is_none()
+        && !linked
+        && lists.is_empty()
+        && skipped.is_empty()
     {
+        return;
+    }
+    band_header(ui, &file_name(&file.path), None);
+    let mut details = Details::new(ui);
+    if located {
         details.location(ui, &file.path);
     }
-    if let Some(refused) = &refusals[selected] {
+    if let Some(refused) = refused {
         details.refusal(ui, refused);
     }
-    let Ok(read_file) = &file.outcome else {
-        return;
-    };
-    match (&read_file.veriloga, &read_file.library) {
-        (Some(closure), _) => {
-            veriloga_rows(
-                ui,
-                &mut details,
-                state,
-                selected,
-                file,
-                closure,
-                writable,
-                plan,
-            );
-        }
-        (None, Some(library)) => {
-            if refusals[selected].is_none() {
-                kept_row(ui, &mut details, state, selected, library);
-            }
-            content_rows(ui, &mut details, file, &read_file.contents);
-        }
-        (None, None) => {}
+    if let Some(closure) = veriloga {
+        veriloga_rows(
+            ui,
+            &mut details,
+            state,
+            selected,
+            file,
+            closure,
+            writable,
+            plan,
+        );
+    }
+    if linked {
+        kept_row(ui, &mut details, state, selected);
+    }
+    for (title, items) in &lists {
+        band_header(ui, title, Some(&items.len().to_string()));
+        name_grid(ui, items);
+    }
+    if !skipped.is_empty() {
+        band_header(ui, "Skipped", Some(&skipped.len().to_string()));
+        problem_rows(
+            ui,
+            &skipped
+                .iter()
+                .map(|skipped| {
+                    let place = skipped.line.map(|line| match &skipped.file {
+                        Some(file) => format!("{}:{line}", file_name(file)),
+                        None => format!("line {line}"),
+                    });
+                    (skipped.name.clone(), place, sentence(&skipped.reason))
+                })
+                .collect::<Vec<_>>(),
+        );
     }
 }
 
-/// How the project keeps the selected model file: the choice of a copy or
-/// a link where it can link the file, and otherwise the copy it keeps.
-fn kept_row(
-    ui: &mut Ui,
-    details: &mut Details,
-    state: &mut ModelFilesState,
-    selected: usize,
-    library: &ModelLibrary,
-) {
-    if can_link(library)
-        && let Some(copy) = state.copied.get_mut(selected)
-    {
-        let mut choice = usize::from(!*copy);
-        details.control(
-            ui,
-            KEPT_HEAD,
-            "A copy moves with the project; a link reads the file where it is.",
-            |ui| {
-                if segmented(
-                    ui,
-                    "models.model-files.keep",
-                    &["Copy into project", "Link by path"],
-                    &mut choice,
-                    SegmentedWidth::Equal,
-                ) {
-                    *copy = choice == 0;
-                }
-            },
-        );
-    } else {
-        let t = Tokens::get(ui.ctx());
-        let mut job = egui::text::LayoutJob::default();
-        job.append(
-            "A copy in the project",
-            0.0,
-            text_format(sans(), t.color.text),
-        );
-        details.words(ui, KEPT_HEAD, None, None, job);
-    }
+/// The choice of a copy of the selected model file or a link to it, where
+/// the project can link it; the table says how it keeps any other.
+fn kept_row(ui: &mut Ui, details: &mut Details, state: &mut ModelFilesState, selected: usize) {
+    let Some(copy) = state.copied.get_mut(selected) else {
+        return;
+    };
+    let mut choice = usize::from(!*copy);
+    details.control(
+        ui,
+        KEPT_HEAD,
+        "A copy moves with the project; a link reads the file where it is.",
+        |ui| {
+            if segmented(
+                ui,
+                "models.model-files.keep",
+                &["Copy into project", "Link by path"],
+                &mut choice,
+                SegmentedWidth::Equal,
+            ) {
+                *copy = choice == 0;
+            }
+        },
+    );
 }
 
 /// The selected Verilog-A file's rows: the library its cells are made in,
@@ -992,7 +995,7 @@ fn veriloga_rows(
                     );
                 }
             }
-            details.words(ui, "Creates", counted(cells.len()), None, job);
+            details.words(ui, "Creates", None, job);
         }
     }
     if !closure.files.is_empty() {
@@ -1011,118 +1014,199 @@ fn veriloga_rows(
                 job.append(note, 0.0, text_format(sans(), t.color.text_faint));
             }
         }
-        details.words(ui, "Includes", counted(closure.files.len()), None, job);
+        details.words(ui, "Includes", None, job);
     }
 }
 
-/// What a model file holds, a row for each kind: its sections, its models
-/// by kind and its subcircuits as lists of names, the files it reads as it
-/// names them, and each definition a run passes over with where it is and
-/// why.
-fn content_rows(
-    ui: &mut Ui,
-    details: &mut Details,
-    file: &ModelFileRead,
-    contents: &ModelFileContents,
-) {
-    let t = Tokens::get(ui.ctx());
-    if !contents.sections.is_empty() {
-        details.words(
-            ui,
-            "Sections",
-            counted(contents.sections.len()),
-            None,
-            names(&t, &contents.sections),
-        );
-    }
-    if !contents.models.is_empty() {
-        details.kinds(
-            ui,
-            "Models",
-            counted(contents.models.len()),
-            models(&t, contents),
-        );
-    }
-    if !contents.subcircuits.is_empty() {
-        details.words(
-            ui,
-            "Subcircuits",
-            counted(contents.subcircuits.len()),
-            None,
-            names(&t, &contents.subcircuits),
-        );
-    }
-    if !contents.includes.is_empty() {
-        let folder = file.path.parent();
-        let reads = contents
-            .includes
+/// A list of names under its band: the band's title, and each name with
+/// the note muted after it where it has one.
+type NameList<'a> = (&'static str, Vec<(Cow<'a, str>, Option<&'static str>)>);
+
+/// The lists of names a model file holds, in the sheet's order: its
+/// sections, its models with their kinds, its subcircuits, and the files it
+/// reads as `file` names them. A list with no names is left out.
+fn name_lists<'a>(file: &ModelFileRead, contents: &'a ModelFileContents) -> Vec<NameList<'a>> {
+    let plain = |names: &'a [String]| {
+        names
             .iter()
-            .map(|(_, path)| as_named(folder, path))
-            .collect::<Vec<_>>();
-        details.words(ui, "Reads", counted(reads.len()), None, names(&t, &reads));
+            .map(|name| (Cow::Borrowed(name.as_str()), None))
+            .collect::<Vec<_>>()
+    };
+    let folder = file.path.parent();
+    [
+        ("Sections", plain(&contents.sections)),
+        (
+            "Models",
+            contents
+                .models
+                .iter()
+                .map(|(name, kind)| (Cow::Borrowed(name.as_str()), Some(kind.display_name())))
+                .collect(),
+        ),
+        ("Subcircuits", plain(&contents.subcircuits)),
+        (
+            "Reads",
+            contents
+                .includes
+                .iter()
+                .map(|(_, path)| (Cow::Owned(as_named(folder, path)), None))
+                .collect(),
+        ),
+    ]
+    .into_iter()
+    .filter(|(_, items)| !items.is_empty())
+    .collect()
+}
+
+/// The widest of `items`, its note and the air before it counted: the
+/// width of each column of the list.
+fn widest(ui: &Ui, items: &[(Cow<'_, str>, Option<&str>)]) -> f32 {
+    items
+        .iter()
+        .map(|(name, note)| {
+            text_width(ui, name, &mono())
+                + note.map_or(0.0, |note| NOTE_GAP + text_width(ui, note, &note_font()))
+        })
+        .fold(0.0, f32::max)
+        .ceil()
+}
+
+/// Names read down each column then across, in as many columns as the
+/// sheet holds, each as wide as the longest name, so a short list stays
+/// at the left: each in the code face, with its note muted after it.
+fn name_grid(ui: &mut Ui, items: &[(Cow<'_, str>, Option<&str>)]) {
+    let t = Tokens::get(ui.ctx());
+    let row = t.metrics.grid_row_h;
+    let widest = widest(ui, items);
+    let room = (ui.available_width() - 2.0 * DIALOG_BODY_INSET).max(1.0);
+    let pitch = widest + COLUMN_GAP;
+    // The sheet is sized to whole columns; a hair of rounding drops none.
+    let columns =
+        (((room + COLUMN_GAP) / pitch + 0.01).floor() as usize).clamp(1, items.len().max(1));
+    let lines = items.len().div_ceil(columns);
+    let (rect, response) = ui.allocate_exact_size(
+        egui::vec2(
+            ui.available_width(),
+            lines as f32 * row + 2.0 * tokens::SP_3,
+        ),
+        egui::Sense::hover(),
+    );
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(
+            egui::WidgetType::Label,
+            true,
+            items
+                .iter()
+                .map(|(name, _)| name.as_ref())
+                .collect::<Vec<_>>()
+                .join(", "),
+        )
+    });
+    let painter = ui.painter().with_clip_rect(rect);
+    let width = widest.min(room);
+    for (index, (name, note)) in items.iter().enumerate() {
+        let (column, line) = (index / lines, index % lines);
+        let left = rect.left() + DIALOG_BODY_INSET + column as f32 * pitch;
+        let middle = rect.top() + tokens::SP_3 + (line as f32 + 0.5) * row;
+        let drawn = painter.text(
+            egui::pos2(left, middle),
+            egui::Align2::LEFT_CENTER,
+            elide_text(ui, name, &mono(), width),
+            mono(),
+            t.color.text,
+        );
+        if let Some(note) = note {
+            let room = width - drawn.width() - NOTE_GAP;
+            if room > 0.0 {
+                painter.text(
+                    egui::pos2(drawn.right() + NOTE_GAP, middle),
+                    egui::Align2::LEFT_CENTER,
+                    elide_text(ui, note, &note_font(), room),
+                    note_font(),
+                    t.color.text_dim,
+                );
+            }
+        }
     }
-    if !contents.skipped.is_empty() {
-        let mut job = egui::text::LayoutJob::default();
-        for (line, skipped) in contents.skipped.iter().enumerate() {
-            if line > 0 {
-                job.append("\n", 0.0, text_format(sans(), t.color.text_faint));
-            }
-            if let Some(name) = &skipped.name {
-                job.append(name, 0.0, text_format(mono(), t.color.text));
-                job.append("  ", 0.0, text_format(sans(), t.color.text_faint));
-            }
-            if let Some(at) = skipped.line {
-                let place = match &skipped.file {
-                    Some(file) => format!("{}:{at}", file_name(file)),
-                    None => format!("line {at}"),
-                };
-                job.append(&place, 0.0, text_format(sans(), t.color.text_faint));
-                job.append("  ", 0.0, text_format(sans(), t.color.text_faint));
-            }
-            job.append(
-                &sentence(&skipped.reason),
-                0.0,
-                text_format(sans(), t.color.text_dim),
+}
+
+/// Problems a run has with the file, one a line: the warning mark, the
+/// definition's name, where it is muted, and the reason in the warning
+/// tone, wrapped to the sheet.
+fn problem_rows(ui: &mut Ui, problems: &[(Option<String>, Option<String>, String)]) {
+    let t = Tokens::get(ui.ctx());
+    let row = t.metrics.grid_row_h;
+    let name_width = problems
+        .iter()
+        .filter_map(|(name, ..)| name.as_deref())
+        .map(|name| text_width(ui, name, &mono()))
+        .fold(0.0, f32::max);
+    let place_width = problems
+        .iter()
+        .filter_map(|(_, place, _)| place.as_deref())
+        .map(|place| text_width(ui, place, &sans()))
+        .fold(0.0, f32::max);
+    let column = |width: f32| if width > 0.0 { width + COLUMN_GAP } else { 0.0 };
+    let mark_left = DIALOG_BODY_INSET;
+    let name_left = mark_left + PROBLEM_MARK_ADVANCE;
+    let place_left = name_left + column(name_width);
+    let reason_left = place_left + column(place_width);
+    let reason_width = (ui.available_width() - reason_left - DIALOG_BODY_INSET).max(80.0);
+    ui.add_space(tokens::SP_3);
+    for (name, place, reason) in problems {
+        let galley = ui
+            .painter()
+            .layout(reason.clone(), sans(), t.color.warn, reason_width);
+        let height = galley.size().y.max(row);
+        let (rect, response) = ui.allocate_exact_size(
+            egui::vec2(ui.available_width(), height),
+            egui::Sense::hover(),
+        );
+        response.widget_info(|| {
+            egui::WidgetInfo::labeled(
+                egui::WidgetType::Label,
+                true,
+                Problem::Warning.announce(reason),
+            )
+        });
+        let first_line = rect.top() + row * 0.5;
+        paint_problem_mark(
+            ui.painter(),
+            egui::Rect::from_center_size(
+                egui::pos2(
+                    rect.left() + mark_left + PROBLEM_MARK_SIDE * 0.5,
+                    first_line,
+                ),
+                egui::Vec2::splat(PROBLEM_MARK_SIDE),
+            ),
+            Problem::Warning,
+        );
+        if let Some(name) = name {
+            ui.painter().text(
+                egui::pos2(rect.left() + name_left, first_line),
+                egui::Align2::LEFT_CENTER,
+                name,
+                mono(),
+                t.color.text,
             );
         }
-        details.words(ui, "Skipped", counted(contents.skipped.len()), None, job);
-    }
-}
-
-/// How many names a list of `count` says it holds after its label: none
-/// for a list read at a glance.
-fn counted(count: usize) -> Option<usize> {
-    (count >= COUNTED_FROM).then_some(count)
-}
-
-/// Names as one list, each in the code face and wrapped where the value
-/// column ends.
-fn names(t: &Tokens, items: &[String]) -> egui::text::LayoutJob {
-    let mut job = egui::text::LayoutJob::default();
-    for (index, name) in items.iter().enumerate() {
-        if index > 0 {
-            job.append(", ", 0.0, text_format(sans(), t.color.text_faint));
+        if let Some(place) = place {
+            ui.painter().text(
+                egui::pos2(rect.left() + place_left, first_line),
+                egui::Align2::LEFT_CENTER,
+                place,
+                sans(),
+                t.color.text_dim,
+            );
         }
-        job.append(name, 0.0, text_format(mono(), t.color.text));
+        let top = first_line - galley.rows.first().map_or(row, |line| line.height()) * 0.5;
+        ui.painter().galley(
+            egui::pos2(rect.left() + reason_left, top),
+            galley,
+            t.color.warn,
+        );
     }
-    job
-}
-
-/// A file's models by kind, in the order the file first defines one of
-/// each: the kind, and its models' names as a list.
-fn models(t: &Tokens, contents: &ModelFileContents) -> Vec<(&'static str, egui::text::LayoutJob)> {
-    let mut kinds: Vec<(&'static str, Vec<String>)> = Vec::new();
-    for (name, kind) in &contents.models {
-        let kind = kind.display_name();
-        match kinds.iter_mut().find(|(each, _)| *each == kind) {
-            Some((_, of_kind)) => of_kind.push(name.clone()),
-            None => kinds.push((kind, vec![name.clone()])),
-        }
-    }
-    kinds
-        .into_iter()
-        .map(|(kind, of_kind)| (kind, names(t, &of_kind)))
-        .collect()
+    ui.add_space(tokens::SP_3);
 }
 
 /// `path` as the file in `folder` that reads it names it: from that
@@ -1148,12 +1232,11 @@ fn as_named(folder: Option<&Path>, path: &Path) -> String {
     }
 }
 
-/// The selected file's details, as Preferences states its settings: one
-/// label column as wide as the widest label any file's details have, so
+/// The selected file's single facts, as Preferences states its settings:
+/// one label column as wide as the widest label any file's grid has, so
 /// every value starts at one x whichever file is selected; each row a list
 /// row tall, or as tall as its wrapped value; and a rule between rows, from
-/// edge to edge. The band over the first row closes it above, and the
-/// footer closes the last.
+/// edge to edge. The band over the first row closes it above.
 struct Details {
     label_width: f32,
     rows: usize,
@@ -1161,11 +1244,13 @@ struct Details {
 
 impl Details {
     fn new(ui: &Ui) -> Self {
-        let count = text_width(ui, WIDEST_COUNT, &sans());
+        // The warning's mark hangs between its label and the value, in
+        // clear air of its own.
         let widest = DETAIL_LABELS
             .iter()
-            .map(|label| text_width(ui, label, &sans()) + NOTE_GAP + count)
-            .fold(0.0, f32::max);
+            .map(|label| text_width(ui, label, &sans()))
+            .fold(0.0, f32::max)
+            .max(text_width(ui, NOT_ADDED, &sans()) + PROBLEM_MARK_ADVANCE);
         Self {
             label_width: widest.ceil(),
             rows: 0,
@@ -1182,14 +1267,12 @@ impl Details {
     }
 
     /// One row with `room` of height under its rule: the rule, which the
-    /// first row leaves to the band above it, and the label, with `count`
-    /// faint after it, centred on the row's first line. Returns the row
-    /// under its rule.
+    /// first row leaves to the band above it, and the label, centred on the
+    /// row's first line. Returns the row under its rule.
     fn frame(
         &mut self,
         ui: &mut Ui,
         label: &str,
-        count: Option<usize>,
         room: f32,
         spoken: &str,
     ) -> (egui::Rect, egui::Response) {
@@ -1211,23 +1294,16 @@ impl Details {
             );
         }
         let under = egui::Rect::from_min_max(egui::pos2(rect.left(), rect.top() + rule), rect.max);
-        let middle = under.top() + line_height(&t) * 0.5;
-        let drawn = painter.text(
-            egui::pos2(under.left() + DIALOG_BODY_INSET, middle),
+        painter.text(
+            egui::pos2(
+                under.left() + DIALOG_BODY_INSET,
+                under.top() + line_height(&t) * 0.5,
+            ),
             egui::Align2::LEFT_CENTER,
             label,
             sans(),
             t.color.text_dim,
         );
-        if let Some(count) = count {
-            painter.text(
-                egui::pos2(drawn.right() + NOTE_GAP, middle),
-                egui::Align2::LEFT_CENTER,
-                count.to_string(),
-                sans(),
-                t.color.text_faint,
-            );
-        }
         (under, response)
     }
 
@@ -1238,7 +1314,6 @@ impl Details {
         &mut self,
         ui: &mut Ui,
         label: &str,
-        count: Option<usize>,
         mark: Option<Problem>,
         mut job: egui::text::LayoutJob,
     ) -> egui::Response {
@@ -1253,7 +1328,7 @@ impl Details {
             Some(problem) => problem.announce(galley.text()),
             None => galley.text().to_owned(),
         };
-        let (under, response) = self.frame(ui, label, count, room, &spoken);
+        let (under, response) = self.frame(ui, label, room, &spoken);
         let left = under.left() + self.value_left();
         if let Some(problem) = mark {
             paint_problem_mark(
@@ -1273,62 +1348,6 @@ impl Details {
         response
     }
 
-    /// A row whose value is a line for each kind: the kind faint in a
-    /// column of its own, and its names wrapped beside it.
-    fn kinds(
-        &mut self,
-        ui: &mut Ui,
-        label: &str,
-        count: Option<usize>,
-        kinds: Vec<(&str, egui::text::LayoutJob)>,
-    ) {
-        let t = Tokens::get(ui.ctx());
-        let line = line_height(&t);
-        let column = kinds
-            .iter()
-            .map(|(kind, _)| text_width(ui, kind, &sans()))
-            .fold(0.0, f32::max)
-            .ceil()
-            + KIND_GAP;
-        let width = (self.value_width(ui) - column).max(1.0);
-        let galleys = kinds
-            .into_iter()
-            .map(|(kind, mut job)| {
-                job.wrap.max_width = width;
-                (kind, ui.painter().layout_job(job))
-            })
-            .collect::<Vec<_>>();
-        let first_line =
-            |galley: &egui::Galley| galley.rows.first().map_or(line, |row| row.height());
-        let first = galleys
-            .first()
-            .map_or(line, |(_, galley)| first_line(galley));
-        let pad = ((line - first) * 0.5).max(0.0);
-        let body: f32 = galleys.iter().map(|(_, galley)| galley.size().y).sum();
-        let room = (body + 2.0 * pad).max(line);
-        let spoken = galleys
-            .iter()
-            .map(|(kind, galley)| format!("{kind}: {}", galley.text()))
-            .collect::<Vec<_>>()
-            .join("; ");
-        let (under, _) = self.frame(ui, label, count, room, &spoken);
-        let left = under.left() + self.value_left();
-        let mut top = under.top() + pad;
-        for (kind, galley) in galleys {
-            let height = galley.size().y;
-            ui.painter().text(
-                egui::pos2(left, top + first_line(&galley) * 0.5),
-                egui::Align2::LEFT_CENTER,
-                kind,
-                sans(),
-                t.color.text_faint,
-            );
-            ui.painter()
-                .galley(egui::pos2(left + column, top), galley, t.color.text);
-            top += height;
-        }
-    }
-
     /// A row whose value is the control `control` draws, as wide as the
     /// grid's controls and [`CONTROL_CLEAR`] clear of the rules above and
     /// below it; `help` says what it chooses when the pointer rests on its
@@ -1342,7 +1361,7 @@ impl Details {
     ) -> R {
         let t = Tokens::get(ui.ctx());
         let line = line_height(&t);
-        let (under, response) = self.frame(ui, label, None, line, help);
+        let (under, response) = self.frame(ui, label, line, help);
         response.on_hover_text(help);
         let height = line - 2.0 * CONTROL_CLEAR;
         let value = egui::Rect::from_min_size(
@@ -1373,7 +1392,7 @@ impl Details {
         let mut job = egui::text::LayoutJob::default();
         job.append(&folder, 0.0, text_format(sans(), t.color.text_dim));
         job.append(&name, 0.0, text_format(sans(), t.color.text));
-        let response = self.words(ui, "Location", None, None, job);
+        let response = self.words(ui, "Location", None, job);
         if shown != whole {
             response.on_hover_text(whole);
         }
@@ -1384,7 +1403,7 @@ impl Details {
         let t = Tokens::get(ui.ctx());
         let mut job = egui::text::LayoutJob::default();
         job.append(refused, 0.0, text_format(sans(), t.color.text));
-        self.words(ui, "Not added", None, Some(Problem::Warning), job);
+        self.words(ui, NOT_ADDED, Some(Problem::Warning), job);
     }
 }
 
@@ -1399,6 +1418,10 @@ fn mono() -> egui::FontId {
 
 fn sans() -> egui::FontId {
     theme::sans(tokens::FS_1, FontWeight::Regular)
+}
+
+fn note_font() -> egui::FontId {
+    theme::sans(tokens::FS_0, FontWeight::Regular)
 }
 
 fn text_format(font: egui::FontId, color: egui::Color32) -> egui::TextFormat {
