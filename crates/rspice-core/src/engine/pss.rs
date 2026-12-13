@@ -808,8 +808,6 @@ pub(in crate::engine) struct PssTraversal {
 fn ensure_pss_traversal_complete(
     time: Value,
     tstop: Value,
-    total_iterations: usize,
-    max_iterations: usize,
     fixed: PssFixedGrid,
     retained_endpoint: Option<Value>,
 ) -> Result<(), SimulationError> {
@@ -819,9 +817,7 @@ fn ensure_pss_traversal_complete(
         steps: fixed_steps,
     } = fixed;
     if time != tstop {
-        let reason = if total_iterations >= max_iterations {
-            format!("reached the hard {max_iterations}-iteration guard")
-        } else if fixed_grid && fixed_index >= fixed_steps {
+        let reason = if fixed_grid && fixed_index >= fixed_steps {
             format!("exhausted the {fixed_steps}-step fixed grid")
         } else {
             "terminated without an accepted endpoint".to_string()
@@ -5568,7 +5564,6 @@ impl Engine {
         }
 
         let mut t = 0.0;
-        let max_iterations = if fixed_grid { fixed_steps } else { 100_000 };
         let mut total_iterations = 0;
         let mut first_step = true;
         let mut accepted_step_history = PssAcceptedStepHistory::default();
@@ -5580,7 +5575,12 @@ impl Engine {
         }
 
         let mut fixed_index = 0usize;
-        while t < tstop && total_iterations < max_iterations {
+        // Every pass accepts a step, which moves `t` on, or shrinks the next
+        // trial until the controller's floor refuses it, as the free
+        // transient does: no count of steps decides when a settling circuit
+        // has run long enough. The result-value limit bounds what a retained
+        // waveform may hold, and the abort signal ends a run the user stops.
+        while t < tstop {
             if abort.is_aborted() {
                 return Err(SimulationError::Aborted);
             }
@@ -5674,8 +5674,7 @@ impl Engine {
                 }
                 timestep.force_step(dt * 0.25);
                 // force_step clamps to the hard floor. Retrying an identical
-                // or larger interval cannot recover this rejected trial and
-                // used to spin until the traversal's 100,000-iteration guard.
+                // or larger interval cannot recover this rejected trial.
                 if timestep.dt() >= dt {
                     return Err(SimulationError::ConvergenceFailed(total_iterations));
                 }
@@ -5963,8 +5962,6 @@ impl Engine {
         ensure_pss_traversal_complete(
             t,
             tstop,
-            total_iterations,
-            max_iterations,
             PssFixedGrid {
                 enabled: fixed_grid,
                 index: fixed_index,
@@ -7175,12 +7172,10 @@ mod tests {
     }
 
     #[test]
-    fn pss_iteration_guard_refuses_a_partial_trajectory() {
+    fn pss_traversal_refuses_a_partial_trajectory() {
         let error = ensure_pss_traversal_complete(
             0.75,
             1.0,
-            100_000,
-            100_000,
             PssFixedGrid {
                 enabled: false,
                 index: 0,
@@ -7188,9 +7183,9 @@ mod tests {
             },
             Some(0.75),
         )
-        .expect_err("the traversal guard must never publish a partial result");
+        .expect_err("the traversal must never publish a partial result");
         let message = error.to_string();
-        assert!(message.contains("hard 100000-iteration guard"));
+        assert!(message.contains("terminated without an accepted endpoint"));
         assert!(message.contains("refusing to publish a partial trajectory"));
     }
 
@@ -7200,8 +7195,6 @@ mod tests {
         let error = ensure_pss_traversal_complete(
             rounded,
             1.0,
-            32,
-            100_000,
             PssFixedGrid {
                 enabled: true,
                 index: 32,
@@ -7219,8 +7212,6 @@ mod tests {
         ensure_pss_traversal_complete(
             1.0,
             1.0,
-            32,
-            100_000,
             PssFixedGrid {
                 enabled: true,
                 index: 32,
