@@ -38,7 +38,8 @@ impl ModelsWorkspace {
 }
 
 /// How `part` is placed, or why the design cannot place it: what is wrong
-/// with the part first, then that the project has no schematic to take it.
+/// with the part first, then that the project has no schematic to take it, or
+/// that the one it would go on is read-only.
 pub(super) fn placement(
     part: &PartRow,
     catalog: &Catalog,
@@ -69,10 +70,12 @@ pub(super) fn placement(
         .unwrap_or_else(|| {
             Err("A bare device is placed from the Design workspace's part picker.".to_owned())
         })?;
-    if schematic_to_place_on(model).is_none() {
-        return Err("Open a schematic to place this part.".to_owned());
+    let schematic = schematic_to_place_on(model)
+        .ok_or_else(|| "Open a schematic to place this part.".to_owned())?;
+    match model.drawing_read_only_refusal(&schematic) {
+        Some(refusal) => Err(refusal),
+        None => Ok(placement),
     }
-    Ok(placement)
 }
 
 /// The name of the project's file whose copy of `part` a run reads.

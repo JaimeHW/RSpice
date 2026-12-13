@@ -83,7 +83,8 @@ fn place_puts_down_every_kind_of_part() {
 }
 
 /// Place waits for a schematic to go to, and says so, while the project has
-/// none; the same project with one offers it.
+/// none or the one it has is in a read-only library; the same project with
+/// one that can be changed offers it.
 #[test]
 fn place_waits_for_a_schematic_to_place_on() {
     use rspice_app_models::workbench::models::commands::ModelsCommand;
@@ -126,10 +127,23 @@ fn place_waits_for_a_schematic_to_place_on() {
         .and_then(|library| library.get_cell_mut(&top.cell))
         .expect("the project's top cell")
         .add_view(View::new(&top.view, ViewType::Schematic));
-    assert_eq!(
-        studio.app.command_availability(place),
-        CommandAvailability::Available
-    );
+    for (read_only, offered) in [
+        (
+            true,
+            CommandAvailability::Disabled("top is in user, which is a read-only library"),
+        ),
+        (false, CommandAvailability::Available),
+    ] {
+        studio
+            .app
+            .state
+            .model
+            .library_manager
+            .get_library_mut(&top.library)
+            .expect("the project's library")
+            .read_only = read_only;
+        assert_eq!(studio.app.command_availability(place), offered);
+    }
 }
 
 /// With a symbol in front, Place goes to the schematic that was last in

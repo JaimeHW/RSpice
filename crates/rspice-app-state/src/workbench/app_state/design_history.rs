@@ -2204,12 +2204,11 @@ fn schematic_read_only(state: &Model, reference: &CellViewRef) -> bool {
 }
 
 impl Model {
-    /// Why the components of the drawing `reference` cannot be changed now,
-    /// as a sentence, whether or not it is the one in the editor: the
-    /// project, its library or the drawing is read-only, or an edit of it is
-    /// under way.
+    /// Why the drawing `reference` cannot be changed at all, as a sentence,
+    /// whether or not it is the one in the editor: no project is open, or
+    /// the project, its library or the drawing is read-only.
     #[must_use]
-    pub fn drawing_edit_refusal(&self, reference: &CellViewRef) -> Option<String> {
+    pub fn drawing_read_only_refusal(&self, reference: &CellViewRef) -> Option<String> {
         let cell = &reference.cell;
         if !self.project_open.is_open() {
             return Some("No project is open.".to_owned());
@@ -2227,9 +2226,18 @@ impl Model {
                 reference.library
             ));
         }
-        if document_read_only(self, reference) {
-            return Some(format!("{cell} is open read-only."));
+        document_read_only(self, reference).then(|| format!("{cell} is open read-only."))
+    }
+
+    /// Why the components of the drawing `reference` cannot be changed now,
+    /// as a sentence: it cannot be changed at all, or an edit of it is under
+    /// way.
+    #[must_use]
+    pub fn drawing_edit_refusal(&self, reference: &CellViewRef) -> Option<String> {
+        if let Some(refusal) = self.drawing_read_only_refusal(reference) {
+            return Some(refusal);
         }
+        let cell = &reference.cell;
         let in_editor = self.workspace.content.active_schematic_reference() == *reference;
         (in_editor && self.canvas_gesture_in_progress())
             .then(|| format!("Finish or cancel the edit under way in {cell} first."))
