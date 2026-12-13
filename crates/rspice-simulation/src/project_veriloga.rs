@@ -183,8 +183,7 @@ pub fn compile_project_virtual_runtime(
     )
     .map_err(|error| {
         PreparedRuntimeError::Compile(format!(
-            "Could not compile Verilog-A module '{module_name}' from project bundle {}: {error}",
-            bundle.id(),
+            "Could not compile Verilog-A module '{module_name}': {error}"
         ))
     })?;
     build_profile::validate_profile_cell_bindings(&compilation.runtime, &resolved.profile)
