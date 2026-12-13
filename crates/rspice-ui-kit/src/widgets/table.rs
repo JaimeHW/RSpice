@@ -1364,6 +1364,8 @@ pub struct DataTable<'a> {
     /// The first group's band and rows stay under the head while the rest
     /// scroll.
     pin_first_group: bool,
+    /// A group's facts end where its columns end, not at the table's edge.
+    facts_by_columns: bool,
 }
 
 /// Draws a group band's words in place of its label: given the group and
@@ -1800,6 +1802,7 @@ impl<'a> DataTable<'a> {
             tall_rows: &[],
             notes: &[],
             pin_first_group: false,
+            facts_by_columns: false,
         }
     }
 
@@ -1948,6 +1951,15 @@ impl<'a> DataTable<'a> {
     /// Group heads between the rows, in row order.
     pub fn groups(mut self, groups: &'a [Group]) -> Self {
         self.groups = groups;
+        self
+    }
+
+    /// Each group's facts end where the columns end, over the last of them,
+    /// and run on past it only as far as they need to clear the group's
+    /// words: a table whose columns fit their values, leaving the rest of
+    /// its width empty, keeps what a band says of its rows beside them.
+    pub fn facts_by_columns(mut self) -> Self {
+        self.facts_by_columns = true;
         self
     }
 

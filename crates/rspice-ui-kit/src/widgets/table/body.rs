@@ -1631,13 +1631,6 @@ impl DataTable<'_> {
                 .map_or(0.0, |facts| facts.size().x + 2.0 * CELL_PAD);
             let room =
                 (shown.right() - self.trailing - count_room - facts_room - words_left).max(0.0);
-            if let Some(facts) = facts {
-                let at = pos2(
-                    shown.right() - self.trailing - facts.size().x,
-                    shown.center().y - facts.size().y * 0.5,
-                );
-                painter.galley(at, facts, t.color.text_dim);
-            }
             let words_right = if let Some((group, words)) = page_words {
                 let room = Rect::from_x_y_ranges(words_left..=words_left + room, shown.y_range());
                 let mut words_ui = ui.new_child(egui::UiBuilder::new().max_rect(room));
@@ -1658,6 +1651,25 @@ impl DataTable<'_> {
                     shown.center().y - count.size().y * 0.5,
                 );
                 painter.galley(at, count, t.color.text_faint);
+            }
+            if let Some(facts) = facts {
+                let far = shown.right() - self.trailing;
+                let last = geometry.len().checked_sub(1);
+                let right = match last.filter(|_| self.facts_by_columns) {
+                    Some(last) => {
+                        let columns_end =
+                            view.left + geometry.left_at(last, view.offset) + geometry.width(last)
+                                - self.trailing;
+                        let clear = words_right + count_room + 2.0 * CELL_PAD + facts.size().x;
+                        columns_end.max(clear).min(far)
+                    }
+                    None => far,
+                };
+                let at = pos2(
+                    right - facts.size().x,
+                    shown.center().y - facts.size().y * 0.5,
+                );
+                painter.galley(at, facts, t.color.text_dim);
             }
             painter.hline(
                 shown.x_range(),
