@@ -1372,6 +1372,42 @@ impl Certified {
             .unzip();
         result.branch_names = branch_names;
         result.branch_waveforms = branch_waveforms;
+        // What the deck reads inside a Verilog-A instance, sampled with the
+        // orbit, as native shooting publishes it: a module variable (`X1:g`),
+        // a terminal current's label (`X1:ip`) and an instance's power. The
+        // traversal records every device's values; the orbit keeps these.
+        let read = Engine::veriloga_terminal_meter_observables(&image.circuit, &image.solution)?;
+        let mut device_traces: Vec<crate::analysis::PssDeviceTrace> = Vec::new();
+        for (device, parameter, _) in read {
+            if device_traces.iter().any(|trace| {
+                trace.device.eq_ignore_ascii_case(&device) && trace.parameter == parameter
+            }) {
+                continue;
+            }
+            let traces = &waveform.device_op_traces;
+            let Some(trace) = traces
+                .iter()
+                .find(|trace| {
+                    trace.device_name.eq_ignore_ascii_case(&device) && trace.parameter == parameter
+                })
+                .or_else(|| {
+                    traces.iter().find(|trace| {
+                        trace.device_name.eq_ignore_ascii_case(&device)
+                            && trace.parameter.eq_ignore_ascii_case(&parameter)
+                    })
+                })
+            else {
+                continue;
+            };
+            let values = order
+                .iter()
+                .map(|&(_, index)| trace.values.get(index).copied().unwrap_or(Value::NAN))
+                .collect();
+            device_traces.push(crate::analysis::PssDeviceTrace::over_period(
+                device, parameter, values,
+            ));
+        }
+        result.device_traces = device_traces;
         result.set_floquet_spectrum(
             self.multipliers.clone(),
             self.evidence,

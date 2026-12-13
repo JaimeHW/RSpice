@@ -6185,24 +6185,15 @@ impl Engine {
                 *wf = PeriodicWaveform::from_values(waveform.voltages[i].clone());
             }
         }
-        // A module variable is read at each accepted step, which the period's
-        // first sample is not; on the orbit it is the last sample's value.
         result.device_traces = waveform
             .device_op_traces
             .iter()
             .map(|trace| {
-                let mut values = trace.values.clone();
-                if values.len() > 1
-                    && values.first().is_some_and(|first| first.is_nan())
-                    && let Some(&last) = values.last()
-                {
-                    values[0] = last;
-                }
-                crate::analysis::PssDeviceTrace {
-                    device: trace.device_name.clone(),
-                    parameter: trace.parameter.clone(),
-                    values,
-                }
+                crate::analysis::PssDeviceTrace::over_period(
+                    trace.device_name.clone(),
+                    trace.parameter.clone(),
+                    trace.values.clone(),
+                )
             })
             .collect();
 

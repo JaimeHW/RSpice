@@ -95,6 +95,25 @@ pub struct PssDeviceTrace {
     pub values: Vec<Value>,
 }
 
+impl PssDeviceTrace {
+    /// A device value over the period, from one sample per point of it. A
+    /// module variable is read at each accepted step, which the period's
+    /// first point may not be; on the orbit it is the last point's value.
+    pub fn over_period(device: String, parameter: String, mut values: Vec<Value>) -> Self {
+        if values.len() > 1
+            && values.first().is_some_and(|first| first.is_nan())
+            && let Some(&last) = values.last()
+        {
+            values[0] = last;
+        }
+        Self {
+            device,
+            parameter,
+            values,
+        }
+    }
+}
+
 /// What a column of a PSS listing holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PssColumnKind {

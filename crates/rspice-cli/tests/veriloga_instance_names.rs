@@ -107,6 +107,22 @@ module vashunt(p, n);
 endmodule
 "#;
 
+/// The shunt, with a variable that follows its port's voltage.
+const VASHUNTV: &str = r#"`include "disciplines.vams"
+module vashuntv(p, n);
+  inout p, n; electrical p, n;
+  electrical m;
+  branch (p, m) br_r;
+  parameter real r = 1k;
+  real g;
+  analog begin
+    g = 2 * V(p, n);
+    V(br_r) <+ r * I(br_r);
+    V(m, n) <+ 0.5 * V(p, n);
+  end
+endmodule
+"#;
+
 struct Run {
     _dir: TestDirectory,
     output: Output,
@@ -586,4 +602,27 @@ fn pss_lists_no_unknown_the_build_or_the_compiler_made() {
         native.header(),
         ["time", "V(IN)", "V(A)", "I(V1)", "I(X1:p)"]
     );
+}
+
+#[test]
+fn an_event_orbit_carries_what_the_deck_reads_inside_an_instance() {
+    // A named branch sends the orbit to event shooting.
+    let run = run(
+        "va_names_pss_event_values",
+        VASHUNTV,
+        "* what event shooting reads inside an instance\n.hdl \"module.va\"\n\
+         V1 in 0 sin(0 1 1meg)\nR1 in a 1k\nX1 a 0 vashuntv r=1k\n\
+         .pss fund=1meg\n.print pss V(a) X1:g @X1[g] X1:ip I(X1:p)\n.end\n",
+    );
+    run.succeeded();
+    let node = run.column("V(A)");
+    assert!(node.iter().any(|volts| volts.abs() > 0.1), "{node:?}");
+    let variable = run.column("X1:g");
+    assert_eq!(variable.len(), node.len());
+    for (variable, volts) in variable.iter().zip(&node) {
+        assert!(close(*variable, 2.0 * volts), "{variable} for {volts} V");
+    }
+    assert_eq!(run.column("@X1[g]"), variable);
+    // The bare label reads the terminal's current.
+    assert_eq!(run.column("X1:ip"), run.column("I(X1:p)"));
 }
