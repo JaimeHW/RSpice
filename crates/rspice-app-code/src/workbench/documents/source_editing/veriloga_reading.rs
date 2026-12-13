@@ -11,7 +11,7 @@
 use std::ops::Range;
 use std::sync::Arc;
 
-use rspice_veriloga::source_reading::{Declaration, NameUse, SourceReading};
+use rspice_veriloga::source_reading::{Declaration, NameUse, SourceReading, SymbolKind};
 
 use crate::state::ProjectSourceBundle;
 
@@ -101,7 +101,12 @@ impl TextShift {
         }
         let (read_end, now_end) = (read.len() - same_end, now.len() - same_end);
         let unchanged = read.len() == now.len() && same_start == read.len();
-        let lines_before = |text: &str, end: usize| text.as_bytes()[..end].iter().filter(|byte| **byte == b'\n').count();
+        let lines_before = |text: &str, end: usize| {
+            text.as_bytes()[..end]
+                .iter()
+                .filter(|byte| **byte == b'\n')
+                .count()
+        };
         let first_line = lines_before(read, same_start);
         // The line holding the end of the run changed too, unless the run
         // ends at a line's start.
@@ -182,24 +187,50 @@ pub struct FileReading {
     /// What it was built for: the bundle revision and the file shown.
     revision: u64,
     path: String,
+    /// The uses of undefined macros the file writes, in order.
+    undefined: Vec<Range<usize>>,
+}
+
+/// What the reading knows of a word on a line that the line alone does not
+/// tell.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReadWord {
+    /// A name the source declares, as what.
+    Declared(SymbolKind),
+    /// The use of a macro nothing defines.
+    UndefinedMacro,
 }
 
 impl FileReading {
     /// `path` of `reading`, as it stands at `revision` with text `now`;
     /// `None` when the reading did not read the file.
-    pub fn new(reading: Arc<VerilogAReading>, path: &str, revision: u64, now: &str) -> Option<Self> {
+    pub fn new(
+        reading: Arc<VerilogAReading>,
+        path: &str,
+        revision: u64,
+        now: &str,
+    ) -> Option<Self> {
         let file = reading.reading().file_index(path)?;
         let read = reading.text(file)?;
         let shift = TextShift::between(read, now);
         let read_lines = std::iter::once(0)
             .chain(read.match_indices('\n').map(|(at, _)| at + 1))
             .collect();
+        let mut undefined = reading
+            .reading()
+            .macro_uses
+            .iter()
+            .filter(|used| used.place.file == file && !used.defined && !used.by_directive)
+            .map(|used| used.place.range())
+            .collect::<Vec<_>>();
+        undefined.sort_by_key(|range| range.start);
         Some(Self {
             file,
             shift,
             read_lines,
             revision,
             path: path.to_owned(),
+            undefined,
             reading,
         })
     }
@@ -243,7 +274,10 @@ impl FileReading {
     }
 
     /// The macro use written at byte `offset` of the text now.
-    pub fn macro_use_at(&self, offset: usize) -> Option<(usize, &rspice_veriloga::source_reading::MacroUse)> {
+    pub fn macro_use_at(
+        &self,
+        offset: usize,
+    ) -> Option<(usize, &rspice_veriloga::source_reading::MacroUse)> {
         let read = self.shift.to_read(offset)?;
         self.reading().macro_use_at(self.file, read)
     }
@@ -298,34 +332,83 @@ impl FileReading {
             return false;
         };
         let read = read as u32;
-        self.reading()
-            .file(self.file)
-            .is_some_and(|file| {
-                let runs = &file.inactive;
-                let index = runs.partition_point(|run| run[1] <= read);
-                runs.get(index).is_some_and(|run| run[0] <= read)
+        self.reading().file(self.file).is_some_and(|file| {
+            let runs = &file.inactive;
+            let index = runs.partition_point(|run| run[1] <= read);
+            runs.get(index).is_some_and(|run| run[0] <= read)
+        })
+    }
+
+    /// What the reading knows of the words on zero-based line `line` of the
+    /// text now, each by its byte range in the line: the names the source
+    /// declares and the uses of macros nothing defines. Nothing for a line
+    /// an edit rewrote since the reading.
+    pub fn line_words(&self, line: usize) -> Vec<(Range<usize>, ReadWord)> {
+        let reading = self.reading();
+        let mut words = self
+            .names_on_line(line, 0)
+            .into_iter()
+            .filter_map(|(range, name)| {
+                let declaration = reading.declarations.get(name.declaration? as usize)?;
+                Some((range, ReadWord::Declared(declaration.kind)))
             })
+            .collect::<Vec<_>>();
+        if let Some(read_line) = self.shift.line_to_read(line)
+            && let Some(&start) = self.read_lines.get(read_line)
+        {
+            let end = self
+                .read_lines
+                .get(read_line + 1)
+                .copied()
+                .unwrap_or(usize::MAX);
+            let first = self.undefined.partition_point(|used| used.start < start);
+            words.extend(
+                self.undefined[first..]
+                    .iter()
+                    .take_while(|used| used.start < end)
+                    .map(|used| {
+                        (
+                            used.start - start..used.end - start,
+                            ReadWord::UndefinedMacro,
+                        )
+                    }),
+            );
+        }
+        words
     }
 
     /// The names written on zero-based line `line` of the text now, each
     /// with its byte range in the line.
-    pub fn names_on_line(&self, line: usize, now_line_start: usize) -> Vec<(Range<usize>, &NameUse)> {
+    pub fn names_on_line(
+        &self,
+        line: usize,
+        now_line_start: usize,
+    ) -> Vec<(Range<usize>, &NameUse)> {
         let Some(read_line) = self.shift.line_to_read(line) else {
             return Vec::new();
         };
         let Some(&start) = self.read_lines.get(read_line) else {
             return Vec::new();
         };
-        let end = self.read_lines.get(read_line + 1).copied().unwrap_or(usize::MAX);
+        let end = self
+            .read_lines
+            .get(read_line + 1)
+            .copied()
+            .unwrap_or(usize::MAX);
         let names = &self.reading().names;
-        let first = names.partition_point(|name| (name.place.file, name.place.start as usize) < (self.file, start));
+        let first = names.partition_point(|name| {
+            (name.place.file, name.place.start as usize) < (self.file, start)
+        });
         names[first..]
             .iter()
             .take_while(|name| name.place.file == self.file && (name.place.start as usize) < end)
             .filter(|name| name.written())
             .map(|name| {
                 let range = name.place.range();
-                ((range.start - start + now_line_start)..(range.end - start + now_line_start), name)
+                (
+                    (range.start - start + now_line_start)..(range.end - start + now_line_start),
+                    name,
+                )
             })
             .collect()
     }
@@ -385,6 +468,53 @@ mod tests {
         assert_eq!(shift.line_to_read(3), Some(1));
         assert_eq!(shift.line_to_read(4), Some(2));
         assert_eq!(shift.line_to_now(1), Some(3));
+    }
+
+    /// A line a conditional leaves out is known as such; a name is known as
+    /// what the source declares it, whatever word it is spelled as; a macro
+    /// nothing defines is known as undefined. A line an edit rewrote is
+    /// known as nothing until the next reading.
+    #[test]
+    fn a_line_is_known_by_what_the_compile_reads_in_it() {
+        use super::{FileReading, ReadWord, VerilogAReading};
+        use rspice_veriloga::source_reading::SymbolKind;
+        let read = "`include \"disciplines.vams\"\nmodule m(p);\n  inout p;\n  electrical p;\n  real current;\n`ifdef NEVER\n  real lost;\n`endif\n  analog begin\n    current = `UNKNOWN;\n    I(p) <+ current;\n  end\nendmodule\n";
+        let bundle = crate::state::ProjectSourceBundle::try_new(
+            crate::state::ProjectSourceOwner::ProjectWide,
+            "m.va",
+            read,
+            Vec::new(),
+            Vec::new(),
+        )
+        .expect("a bundle");
+        let reading =
+            std::sync::Arc::new(VerilogAReading::read_now(&bundle).expect("the source reads"));
+        let file = FileReading::new(std::sync::Arc::clone(&reading), "m.va", 1, read)
+            .expect("the file is read");
+        assert!(file.inactive_line(6));
+        assert!(!file.inactive_line(4));
+        let line = read.lines().nth(9).expect("the assignment");
+        assert_eq!(
+            file.line_words(9),
+            [
+                (
+                    line.find("current").expect("the name")..line.find(" =").expect("the sign"),
+                    ReadWord::Declared(SymbolKind::Variable)
+                ),
+                (
+                    line.find('`').expect("the macro")..line.find(';').expect("the end"),
+                    ReadWord::UndefinedMacro
+                ),
+            ]
+        );
+        let edited = read.replace("    current = `UNKNOWN;", "    current = 2 * `UNKNOWN;");
+        let file = FileReading::new(reading, "m.va", 2, &edited).expect("the file is read");
+        assert_eq!(file.line_words(9), []);
+        assert!(
+            file.line_words(10)
+                .contains(&(12..19, ReadWord::Declared(SymbolKind::Variable))),
+            "the next line is still known"
+        );
     }
 
     #[test]

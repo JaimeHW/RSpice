@@ -498,7 +498,21 @@ fn show_code_document_impl(
         |_, row, font| match highlighter.as_mut() {
             Some(highlighter) => {
                 let (spans, line) = highlighter.line(row.document, row.logical_line);
-                veriloga_row_job(&spans, &line, row.text, row.first_column, font, &colors)
+                match reading {
+                    // A line a conditional leaves out of the compile is
+                    // faint; a name the source declares takes the ink of
+                    // what it declares.
+                    Some(reading) if reading.inactive_line(row.logical_line) => {
+                        faint_row_job(row.text, font, &colors)
+                    }
+                    Some(reading) => {
+                        let spans = read_spans(&spans, &reading.line_words(row.logical_line));
+                        veriloga_row_job(&spans, &line, row.text, row.first_column, font, &colors)
+                    }
+                    None => {
+                        veriloga_row_job(&spans, &line, row.text, row.first_column, font, &colors)
+                    }
+                }
             }
             // Coloured from the line's start, then cut to the part shown.
             None => {
@@ -698,6 +712,59 @@ fn veriloga_row_job(
     job
 }
 
+/// A row of a line the compile leaves out, all in the faint ink.
+fn faint_row_job(shown: &str, font: FontId, colors: &crate::ui::palette::Palette) -> LayoutJob {
+    let mut job = LayoutJob::default();
+    job.wrap.max_width = f32::INFINITY;
+    append(&mut job, shown, font, colors.text_faint, Stroke::NONE);
+    job
+}
+
+/// `spans` with what the reading knows of the line's words: a name the
+/// source declares as a discipline, a nature or an access function takes
+/// the discipline ink; any other name it declares is a name, whatever word
+/// it is spelled as (`real current;`); and the use of a macro nothing
+/// defines is plain text, not a macro's.
+fn read_spans(
+    spans: &[SyntaxSpan],
+    words: &[(std::ops::Range<usize>, super::veriloga_reading::ReadWord)],
+) -> Vec<SyntaxSpan> {
+    use super::veriloga_reading::ReadWord;
+    use rspice_veriloga::source_reading::SymbolKind;
+    spans
+        .iter()
+        .map(|span| {
+            let read = words
+                .iter()
+                .find(|(range, _)| *range == span.range)
+                .map(|(_, word)| *word);
+            let class = match read {
+                Some(ReadWord::Declared(
+                    SymbolKind::Discipline | SymbolKind::Nature | SymbolKind::Access,
+                )) => SyntaxClass::Discipline,
+                Some(ReadWord::Declared(SymbolKind::Module)) | None => span.class,
+                Some(ReadWord::Declared(_))
+                    if matches!(
+                        span.class,
+                        SyntaxClass::Keyword
+                            | SyntaxClass::Discipline
+                            | SyntaxClass::AnalogOperator
+                            | SyntaxClass::Function
+                    ) =>
+                {
+                    SyntaxClass::Text
+                }
+                Some(ReadWord::Declared(_)) => span.class,
+                Some(ReadWord::UndefinedMacro) => SyntaxClass::Text,
+            };
+            SyntaxSpan {
+                range: span.range.clone(),
+                class,
+            }
+        })
+        .collect()
+}
+
 /// Append `line[shown]` to `job`, each stretch in the ink of its class.
 fn append_classified(
     job: &mut LayoutJob,
@@ -755,11 +822,13 @@ const fn syntax_color(class: SyntaxClass, colors: &crate::ui::palette::Palette) 
         SyntaxClass::Discipline => syntax.discipline,
         SyntaxClass::SystemTask => syntax.system,
         SyntaxClass::AnalogOperator => syntax.analog_operator,
+        SyntaxClass::Function => syntax.system,
         SyntaxClass::Contribution => syntax.contribution,
         SyntaxClass::Number => syntax.number,
         SyntaxClass::String => syntax.string,
         SyntaxClass::Comment => syntax.comment,
         SyntaxClass::Directive => syntax.directive,
+        SyntaxClass::Macro => syntax.macro_use,
         SyntaxClass::Attribute => syntax.attribute,
         SyntaxClass::ModuleName => syntax.module_name,
         SyntaxClass::PortName => syntax.port_name,

@@ -14,6 +14,7 @@ use std::sync::{Arc, OnceLock};
 
 use ropey::Rope;
 use rspice_veriloga::error::LexerErrorKind;
+use rspice_veriloga::language_catalog::BuiltinKind;
 use rspice_veriloga::{Lexer, SourceId, Token, TokenKind};
 
 use crate::workbench::text_editor::text_document_model::TextDocumentModel;
@@ -30,13 +31,17 @@ pub enum SyntaxClass {
     SystemTask,
     /// An analog operator or filter: `ddt`, `transition`, `laplace_nd`.
     AnalogOperator,
+    /// A built-in mathematical function: `exp`, `sqrt`, `pow`.
+    Function,
     /// The contribution operator `<+`.
     Contribution,
     Number,
     String,
     Comment,
-    /// A compiler directive or a macro use.
+    /// A compiler directive: `` `include ``, `` `ifdef ``.
     Directive,
+    /// A macro's use: `` `M_PI ``, `` `MAX(a, b) ``.
+    Macro,
     /// An attribute instance, `(* … *)`.
     Attribute,
     /// The name a module declares.
@@ -92,33 +97,25 @@ impl LineState {
     }
 }
 
-/// The analog operators, filters and event functions of Verilog-AMS LRM 2.4
-/// sections 4.5 and 5.10, as a call names them.
-const ANALOG_OPERATORS: &[&str] = &[
-    "ddt",
-    "idt",
-    "idtmod",
-    "ddx",
-    "absdelay",
-    "transition",
-    "slew",
-    "last_crossing",
-    "laplace_nd",
-    "laplace_np",
-    "laplace_zd",
-    "laplace_zp",
-    "zi_nd",
-    "zi_np",
-    "zi_zd",
-    "zi_zp",
-    "limexp",
-    "white_noise",
-    "flicker_noise",
-    "noise_table",
-    "noise_table_log",
-    "analysis",
-    "ac_stim",
-];
+/// The functions and analog operators the compiler knows by their plain
+/// names, by what each is, and the words the parser takes as keywords by
+/// their text: the compiler's own tables.
+struct LanguageNames {
+    calls: HashMap<&'static str, BuiltinKind>,
+    contextual: HashSet<&'static str>,
+    directives: HashSet<&'static str>,
+}
+
+fn language_names() -> &'static LanguageNames {
+    static NAMES: OnceLock<LanguageNames> = OnceLock::new();
+    NAMES.get_or_init(|| LanguageNames {
+        calls: rspice_veriloga::language_catalog::builtins()
+            .filter(|(_, kind)| matches!(kind, BuiltinKind::Function | BuiltinKind::AnalogOperator))
+            .collect(),
+        contextual: rspice_veriloga::language_catalog::contextual_keywords().collect(),
+        directives: rspice_veriloga::language_catalog::directives().collect(),
+    })
+}
 
 /// The analog events an event control names without a call.
 const ANALOG_EVENTS: &[&str] = &["initial_step", "final_step"];
@@ -327,7 +324,14 @@ impl LineReader<'_> {
             TokenKind::Directive => {
                 end = start + text.len();
                 self.defines_name = text == "`define";
-                SyntaxClass::Directive
+                let directive = text
+                    .strip_prefix('`')
+                    .is_some_and(|name| language_names().directives.contains(name));
+                if directive {
+                    SyntaxClass::Directive
+                } else {
+                    SyntaxClass::Macro
+                }
             }
             TokenKind::Contribute => SyntaxClass::Contribution,
             TokenKind::IntegerLiteral | TokenKind::RealLiteral | TokenKind::FourStateLiteral => {
@@ -338,7 +342,14 @@ impl LineReader<'_> {
             TokenKind::SystemIdentifier => SyntaxClass::SystemTask,
             TokenKind::Identifier | TokenKind::EscapedIdentifier => {
                 if number_end == Some(start) {
-                    SyntaxClass::Number
+                    // A time unit glued to its number is part of it, as in
+                    // `` `timescale 1ns/1ps ``; any other word glued to one,
+                    // the `F` of a SPICE `10nF`, is no part of a number.
+                    if text == "s" {
+                        SyntaxClass::Number
+                    } else {
+                        SyntaxClass::Text
+                    }
                 } else {
                     self.identifier(text, end)
                 }
@@ -396,7 +407,7 @@ impl LineReader<'_> {
 
     fn identifier(&mut self, name: &str, end: usize) -> SyntaxClass {
         if std::mem::take(&mut self.defines_name) {
-            return SyntaxClass::Directive;
+            return SyntaxClass::Macro;
         }
         let declaration = self.state.declaration;
         match declaration {
@@ -414,9 +425,18 @@ impl LineReader<'_> {
         if names.types.contains(name) {
             return SyntaxClass::Discipline;
         }
+        let language = language_names();
+        if language.contextual.contains(name) {
+            return SyntaxClass::Keyword;
+        }
         let called = self.line[end..].trim_start().starts_with('(');
-        if (called && ANALOG_OPERATORS.contains(&name)) || ANALOG_EVENTS.contains(&name) {
+        if ANALOG_EVENTS.contains(&name) {
             return SyntaxClass::AnalogOperator;
+        }
+        match language.calls.get(name) {
+            Some(BuiltinKind::AnalogOperator) if called => return SyntaxClass::AnalogOperator,
+            Some(BuiltinKind::Function) if called => return SyntaxClass::Function,
+            _ => {}
         }
         if called && names.access.contains(name) {
             return SyntaxClass::Discipline;
@@ -774,7 +794,8 @@ fn line_text(rope: &Rope, line: usize) -> String {
         return String::new();
     }
     let slice = rope.line(line);
-    let breaks = crate::workbench::text_editor::text_document_model::trailing_line_break_chars(slice);
+    let breaks =
+        crate::workbench::text_editor::text_document_model::trailing_line_break_chars(slice);
     slice.slice(..slice.len_chars() - breaks).to_string()
 }
 

@@ -293,8 +293,10 @@ fn attributes_read_as_attributes_on_one_line_or_several() {
     assert_eq!(class_of("@(*) x = 1;", "x"), SyntaxClass::Text);
 }
 
+/// A directive is the preprocessor's word; a macro, where it is defined
+/// and where it is used, is the source's own.
 #[test]
-fn directives_and_macros_read_as_directives() {
+fn directives_and_macros_read_apart() {
     assert_eq!(
         classes("`include \"disciplines.vams\""),
         [
@@ -306,12 +308,47 @@ fn directives_and_macros_read_as_directives() {
         classes("`define GAIN 10"),
         [
             ("`define", SyntaxClass::Directive),
-            ("GAIN", SyntaxClass::Directive),
+            ("GAIN", SyntaxClass::Macro),
             ("10", SyntaxClass::Number),
         ]
     );
-    assert_eq!(class_of("x = `M_PI * 2;", "`M_PI"), SyntaxClass::Directive);
+    assert_eq!(class_of("x = `M_PI * 2;", "`M_PI"), SyntaxClass::Macro);
     assert_eq!(class_of("`ifdef DEBUG", "`ifdef"), SyntaxClass::Directive);
+    assert_eq!(class_of("`MAX(a, b)", "`MAX"), SyntaxClass::Macro);
+}
+
+/// The built-in mathematical functions are the compiler's, called; the
+/// words the parser takes as keywords by their text are keywords; and a
+/// word glued to a number is no part of it unless it is a time unit.
+#[test]
+fn functions_contextual_keywords_and_glued_words_read_as_the_compiler_reads_them() {
+    for (line, word) in [
+        ("y = exp(x);", "exp"),
+        ("y = sqrt (x);", "sqrt"),
+        ("y = pow(x, 2);", "pow"),
+        ("y = max(x, 0);", "max"),
+    ] {
+        assert_eq!(class_of(line, word), SyntaxClass::Function, "{line}");
+    }
+    assert_eq!(class_of("exp = 1;", "exp"), SyntaxClass::Text);
+    for (line, word) in [
+        ("branch (p, n) b;", "branch"),
+        ("paramset fast amp;", "paramset"),
+        ("endparamset", "endparamset"),
+        ("specparam t = 1;", "specparam"),
+    ] {
+        assert_eq!(class_of(line, word), SyntaxClass::Keyword, "{line}");
+    }
+    assert_eq!(
+        classes("c = 10nF;"),
+        [
+            ("c", SyntaxClass::Text),
+            ("=", SyntaxClass::Text),
+            ("10n", SyntaxClass::Number),
+            ("F", SyntaxClass::Text),
+            (";", SyntaxClass::Text),
+        ]
+    );
 }
 
 #[test]

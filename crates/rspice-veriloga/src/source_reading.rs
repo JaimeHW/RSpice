@@ -63,6 +63,8 @@ pub enum SymbolKind {
     Block,
     Nature,
     Discipline,
+    /// A nature's access function: the `V` of `access = V`.
+    Access,
 }
 
 impl SymbolKind {
@@ -81,6 +83,7 @@ impl SymbolKind {
             Self::Block => "block",
             Self::Nature => "nature",
             Self::Discipline => "discipline",
+            Self::Access => "access function",
         }
     }
 }
@@ -1064,7 +1067,11 @@ impl UnitMap<'_> {
             PieceKind::Verbatim(logical) => {
                 let at = logical + (at - piece.start);
                 // A stand-in for an undefined macro's use is the use.
-                match line.stand_ins.iter().find(|stand_in| stand_in.contains(&at)) {
+                match line
+                    .stand_ins
+                    .iter()
+                    .find(|stand_in| stand_in.contains(&at))
+                {
                     Some(stand_in) if past => stand_in.end,
                     Some(stand_in) => stand_in.start,
                     None => at + usize::from(past),
@@ -1530,6 +1537,15 @@ impl Reader<'_> {
                     span(nature.span),
                     "nature".to_owned(),
                 );
+                if let Some(access) = &nature.access {
+                    self.declare(
+                        self.file_scope,
+                        access,
+                        SymbolKind::Access,
+                        span(nature.span),
+                        format!("nature {}", nature.name),
+                    );
+                }
             }
             Item::Discipline(discipline) => {
                 self.declare(

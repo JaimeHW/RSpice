@@ -124,8 +124,10 @@ pub struct SyntaxPalette {
     pub number: Color32,
     pub string: Color32,
     pub comment: Color32,
-    /// Compiler directives and macro uses: `` `include ``, `` `M_PI ``.
+    /// Compiler directives: `` `include ``, `` `ifdef ``.
     pub directive: Color32,
+    /// A macro's use: `` `M_PI ``, `` `MAX(a, b) ``.
+    pub macro_use: Color32,
     /// Attribute instances: `(* desc="gain" *)`.
     pub attribute: Color32,
     /// The name a module declares.
@@ -201,6 +203,7 @@ struct ContrastGroundInks {
     string: Color32,
     comment: Color32,
     directive: Color32,
+    macro_use: Color32,
     attribute: Color32,
     module_name: Color32,
     port_name: Color32,
@@ -233,6 +236,7 @@ const ON_DARK_GROUND: ContrastGroundInks = ContrastGroundInks {
     string: Color32::from_rgb(0xff, 0xc0, 0x8a),
     comment: Color32::from_rgb(0xc4, 0xd2, 0xc4),
     directive: Color32::from_rgb(0xff, 0xb0, 0xcc),
+    macro_use: Color32::from_rgb(0xe6, 0xe6, 0x9c),
     attribute: Color32::from_rgb(0xd0, 0xd8, 0xe6),
     module_name: Color32::from_rgb(0xff, 0xe0, 0x66),
     port_name: Color32::from_rgb(0x9c, 0xe8, 0xff),
@@ -265,6 +269,7 @@ const ON_LIGHT_GROUND: ContrastGroundInks = ContrastGroundInks {
     string: Color32::from_rgb(0x8a, 0x3a, 0x00),
     comment: Color32::from_rgb(0x35, 0x50, 0x35),
     directive: Color32::from_rgb(0x8a, 0x1e, 0x50),
+    macro_use: Color32::from_rgb(0x4d, 0x5c, 0x00),
     attribute: Color32::from_rgb(0x3d, 0x4a, 0x5c),
     module_name: Color32::from_rgb(0x5f, 0x43, 0x00),
     port_name: Color32::from_rgb(0x00, 0x4f, 0x6e),
@@ -327,6 +332,7 @@ pub const fn high_contrast(inks: ContrastInks) -> Palette {
             string: ground.string,
             comment: ground.comment,
             directive: ground.directive,
+            macro_use: ground.macro_use,
             attribute: ground.attribute,
             module_name: ground.module_name,
             port_name: ground.port_name,
@@ -413,6 +419,7 @@ pub const INSTRUMENT_DARK: Palette = Palette {
         string: Color32::from_rgb(232, 160, 100),
         comment: Color32::from_rgb(150, 162, 156),
         directive: Color32::from_rgb(222, 138, 168),
+        macro_use: Color32::from_rgb(214, 214, 160),
         attribute: Color32::from_rgb(160, 168, 184),
         module_name: Color32::from_rgb(236, 204, 104),
         port_name: Color32::from_rgb(128, 210, 230),
@@ -485,6 +492,7 @@ pub const INSTRUMENT_LIGHT: Palette = Palette {
         string: Color32::from_rgb(144, 59, 0),
         comment: Color32::from_rgb(77, 87, 83),
         directive: Color32::from_rgb(146, 46, 78),
+        macro_use: Color32::from_rgb(88, 96, 0),
         attribute: Color32::from_rgb(78, 84, 100),
         module_name: Color32::from_rgb(115, 77, 0),
         port_name: Color32::from_rgb(0, 90, 130),

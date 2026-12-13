@@ -332,7 +332,8 @@ fn ends_statement(line: &Line<'_>, words: &[BlockWord], was_continuing: bool) ->
         return true;
     }
     // A macro used as a statement needs no `;`.
-    first.class == SyntaxClass::Directive && (std::ptr::eq(first, last) || text == ")")
+    matches!(first.class, SyntaxClass::Directive | SyntaxClass::Macro)
+        && (std::ptr::eq(first, last) || text == ")")
 }
 
 /// The keywords a declaration starts with and the span of its first name.
