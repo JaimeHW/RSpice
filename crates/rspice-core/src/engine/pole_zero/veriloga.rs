@@ -71,7 +71,7 @@ impl VerilogADescriptor {
                 .try_set_time(time)
                 .map_err(|error| invalid(&instance, error))?;
         }
-        crate::device::veriloga::record_small_signal(false);
+        crate::device::veriloga::record_small_signal();
         let descriptor = cloned.try_small_signal_descriptor(op).map_err(|error| {
             if let rspice_veriloga::vm::VmError::NonRationalOperator(operator) = error {
                 SimulationError::from(

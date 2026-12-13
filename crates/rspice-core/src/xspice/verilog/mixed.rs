@@ -2681,7 +2681,7 @@ impl MixedSignalHost {
             time,
             operating_point,
             || {
-                crate::device::veriloga::record_small_signal(false);
+                crate::device::veriloga::record_small_signal();
                 let mut linearized = (*self.analog).clone();
                 linearized.try_set_analysis_type(analysis).map_err(|error| {
                     format!(

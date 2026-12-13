@@ -83,10 +83,9 @@ impl DigitalBackend {
 pub struct ExecutionBackends {
     pub analog: Vec<AnalogBackend>,
     /// What evaluated the small-signal analyses (AC, noise, pole-zero) of
-    /// runtime-compiled Verilog-A: the backend in `analog` where it measured
-    /// the linearization, and the interpreter as well where it ran noise
-    /// gains, which have no compiled form. Empty when no runtime module ran
-    /// a small-signal analysis.
+    /// runtime-compiled Verilog-A: the backend in `analog` that measured the
+    /// linearization and the noise. Empty when no runtime module ran a
+    /// small-signal analysis.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub small_signal: Vec<AnalogBackend>,
     pub digital: Vec<DigitalBackend>,
@@ -112,8 +111,8 @@ impl ExecutionBackends {
 }
 
 /// `analog: native JIT, generated model (JUNCAP200); digital: Verilog host`,
-/// with `; small-signal: native JIT, interpreter` after the analog list when
-/// a runtime module ran a small-signal analysis.
+/// with `; small-signal: native JIT` after the analog list when a runtime
+/// module ran a small-signal analysis.
 impl std::fmt::Display for ExecutionBackends {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("analog: ")?;
@@ -292,13 +291,13 @@ mod tests {
             "analog: native JIT, generated model (JUNCAP200); digital: Verilog host"
         );
         ran.merge(&ExecutionBackends {
-            small_signal: vec![AnalogBackend::Interpreter, AnalogBackend::NativeJit],
+            small_signal: vec![AnalogBackend::NativeJit],
             ..ExecutionBackends::default()
         });
         assert_eq!(
             ran.to_string(),
             "analog: native JIT, generated model (JUNCAP200); \
-             small-signal: native JIT, interpreter; digital: Verilog host"
+             small-signal: native JIT; digital: Verilog host"
         );
         assert_eq!(
             ExecutionBackends::default().to_string(),

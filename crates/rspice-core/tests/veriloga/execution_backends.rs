@@ -90,8 +90,8 @@ fn a_runtime_compiled_module_names_the_runtime_of_this_build() {
 }
 
 /// A small-signal analysis names what measured the runtime module's
-/// linearization: the runtime of this build, and the interpreter as well for
-/// noise, whose gains have no compiled form. An operating point names none.
+/// linearization and its noise: the runtime of this build alone. An operating
+/// point names none.
 #[test]
 fn a_small_signal_analysis_names_what_measured_the_runtime_module() {
     let model = SourceFile::new(
@@ -141,10 +141,14 @@ fn a_small_signal_analysis_names_what_measured_the_runtime_module() {
             .run_noise(&netlist, 1, &[1.0e3], 300.15)
             .expect("the noise sweep solves");
     });
-    let mut interpreted = vec![RUNTIME, AnalogBackend::Interpreter];
-    interpreted.sort_unstable();
-    interpreted.dedup();
-    assert_eq!(noise.small_signal, interpreted, "{noise}");
+    assert_eq!(noise.small_signal, [RUNTIME], "{noise}");
+    assert_eq!(
+        noise.to_string(),
+        format!(
+            "analog: {0}; small-signal: {0}; digital: none",
+            RUNTIME.label()
+        )
+    );
 }
 
 /// A design whose discrete half drives the deck through the boundary inside

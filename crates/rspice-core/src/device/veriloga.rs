@@ -50,19 +50,14 @@ pub(crate) fn runtime_analog_backend() -> crate::backends::AnalogBackend {
 }
 
 /// Record, for the run on this thread, that a runtime module answered a
-/// small-signal analysis: on this build's runtime backend, and on the
-/// interpreter as well where `interpreted`.
-pub(crate) fn record_small_signal(interpreted: bool) {
-    use crate::backends::{AnalogBackend, ExecutionBackends};
+/// small-signal analysis on this build's runtime backend.
+pub(crate) fn record_small_signal() {
+    use crate::backends::ExecutionBackends;
     if !crate::backends::is_recording() {
         return;
     }
-    let mut small_signal = vec![runtime_analog_backend()];
-    if interpreted {
-        small_signal.push(AnalogBackend::Interpreter);
-    }
     crate::backends::record(&ExecutionBackends {
-        small_signal,
+        small_signal: vec![runtime_analog_backend()],
         ..ExecutionBackends::default()
     });
 }
@@ -520,7 +515,7 @@ impl VerilogADevices {
             .small_signal
             .get_or_measure(analysis, 0, 0.0, operating_point, || {
                 if !self.devices.is_empty() {
-                    record_small_signal(false);
+                    record_small_signal();
                 }
                 self.devices
                     .iter()
