@@ -318,9 +318,9 @@ impl SealedSourceBundle {
         Err(ParseError::Syntax {
             line: 0,
             message: format!(
-                "Dependency '{}' referenced by '{}' is not present in the authenticated sealed resolution graph",
-                requested_path,
-                owner.display()
+                "{} reads '{}', which is not among the files read with it; add it again together with every file it reads",
+                display_source_path(&owner),
+                requested_path
             ),
         })
     }
@@ -3619,7 +3619,7 @@ R1 1 0 {selected}
             .expect_err("a listed source without an authenticated edge must not resolve");
         let message = error.to_string();
         assert!(
-            message.contains("authenticated sealed resolution graph"),
+            message.contains("which is not among the files read with it"),
             "{message}"
         );
         assert!(message.contains("unlisted-root.lib:1"), "{message}");

@@ -1268,13 +1268,13 @@ fn add_model_libraries(
             Ok(name) => {
                 notices.push((
                     ForeignNoticeSeverity::Notice,
-                    format!("The schematic's model text is the project's model library \u{201c}{name}\u{201d}."),
+                    format!("The schematic's model text is the project's model file \u{201c}{name}\u{201d}."),
                 ));
                 libraries.push(name);
             }
             Err(error) => notices.push((
                 ForeignNoticeSeverity::Refusal,
-                format!("The schematic's model text could not become a model library: {error}"),
+                format!("The schematic's model text could not be added as a model file: {error}"),
             )),
         }
     }
@@ -1313,7 +1313,7 @@ fn add_model_libraries(
             Err(error) => notices.push((
                 ForeignNoticeSeverity::Refusal,
                 format!(
-                    "{} could not be bound as a model library: {error}",
+                    "{} could not be added as a model file: {error}",
                     path.display()
                 ),
             )),

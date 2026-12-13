@@ -2000,7 +2000,7 @@ impl SimulationController {
             self.run_line(
                 model,
                 LogSeverity::Warning,
-                "Live event preview stopped because some event data could not be retained or delivered. The preview ends at its last complete point. Final results use the solver's retained event history.",
+                "The live view of the run's events stopped, because some events did not reach it. It shows them up to the last point it received; the results hold every event once the run ends.",
             );
         }
         let Some(provenance) = self.current_provenance.clone() else {

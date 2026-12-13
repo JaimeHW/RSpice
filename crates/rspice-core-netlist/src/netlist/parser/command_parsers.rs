@@ -127,7 +127,7 @@ pub(super) fn parse_device_initial_condition_entries(
             ParseError::DeviceInitialCondition(Box::new(
                 DeviceInitialConditionError::MalformedDirective {
                     origin: origin.clone(),
-                    detail: "expected a fully qualified device name".to_string(),
+                    detail: "expected a device's full name, with the instances it is inside, as in X1.C1".to_string(),
                 },
             ))
         })?;

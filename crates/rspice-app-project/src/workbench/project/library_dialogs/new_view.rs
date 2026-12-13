@@ -508,7 +508,7 @@ fn create_hdl_cell_view(
     };
     if let Err(error) = bundle.mark_validated() {
         cx.state.new_view_error = Some(format!(
-            "The compiled {language} source could not retain its validation identity: {error}"
+            "RSpice could not record that the {language} source compiled: {error}. Create the view again."
         ));
         return false;
     }
@@ -526,7 +526,7 @@ fn create_hdl_cell_view(
     let mut candidate_sources = cx.model.workspace.content.project_sources.clone();
     if let Err(error) = candidate_sources.insert_bundle(bundle) {
         cx.state.new_view_error = Some(format!(
-            "The {language} source bundle could not be retained: {error}"
+            "The {language} source could not be added to the project: {error}. Create the view again."
         ));
         return false;
     }
@@ -538,7 +538,7 @@ fn create_hdl_cell_view(
         Ok(encoded) => encoded,
         Err(error) => {
             cx.state.new_view_error = Some(format!(
-                "The {language} interface contract could not be retained: {error}"
+                "The {language} module's pins could not be saved with the view: {error}. Create the view again."
             ));
             return false;
         }

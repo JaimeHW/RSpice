@@ -413,17 +413,21 @@ fn rebuild_complete_model_section_catalog(library: &mut ProjectModelLibrary) -> 
         return Ok(());
     }
 
-    let root = library
-        .root_path
-        .as_ref()
-        .ok_or_else(|| "retained source bytes have no root identity".to_owned())?;
-    let reading = KEPT_READINGS
-        .of(library, root)
-        .map_err(|error| format!("retained source closure cannot be authenticated: {error}"))?;
+    let root = library.root_path.as_ref().ok_or_else(|| {
+        "the project keeps the text of a model file without saying which file is the model \
+             file itself; add the model file again"
+            .to_owned()
+    })?;
+    let reading = KEPT_READINGS.of(library, root).map_err(|error| {
+        format!(
+            "the text the project keeps of a model file is not the text it was read with: \
+                 {error}; add the model file again"
+        )
+    })?;
     let parsed = &reading.parsed;
     if !parsed.is_ok() {
         return Err(format!(
-            "retained source closure does not parse: {}",
+            "the text the project keeps of a model file cannot be read, so add the model file again: {}",
             parsed
                 .errors
                 .iter()
@@ -1161,7 +1165,7 @@ fn validate_model_authoring_records(
             .find(|content| content.path == *model_path)
             .ok_or_else(|| {
                 format!(
-                    "{context}.models['{model_name}'] canonical definition points outside the retained source closure"
+                    "{context}.models['{model_name}'] is written in a file the project does not keep of its model file"
                 )
             })?;
         let occurrences = retained_source

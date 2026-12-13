@@ -528,7 +528,7 @@ pub(super) fn parse_pss_command(
             AnalysisCardIssue::InvalidNumber {
                 field: "POINTS",
                 value: card.points_per_period as Value,
-                expected: "at least twice HARMS, so the retained harmonics do not alias",
+                expected: "at least twice HARMS, so the harmonics it solves for do not alias",
             },
         ));
     }

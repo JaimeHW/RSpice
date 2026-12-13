@@ -2896,7 +2896,7 @@ mod tests {
         assert!(
             result.errors.iter().any(|error| error
                 .message
-                .contains("authenticated sealed resolution graph")),
+                .contains("which is not among the files read with it")),
             "{:?}",
             result.errors
         );
