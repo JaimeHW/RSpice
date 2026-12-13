@@ -356,7 +356,8 @@ fn stored_under(
     if let Some(module) = root.and_then(|root| disk::load(root, key)) {
         return Some(remember(key, Arc::new(module), memory));
     }
-    let _ = root;
+    // The browser keeps no disk to read from.
+    let _ = (root, memory);
     None
 }
 
