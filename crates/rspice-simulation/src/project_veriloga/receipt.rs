@@ -72,16 +72,6 @@ impl ProjectCompileReceipt {
         &self.report
     }
 
-    /// Whether a deck offering `cells` and selecting `delay_select` builds
-    /// this report's design as it was compiled: only under the selection it
-    /// was compiled under, and then always for a design with no leaf, else
-    /// only for the cells it was compiled against.
-    pub fn builds_for(&self, cells: &[ExternalCell], delay_select: DigitalDelaySelect) -> bool {
-        self.delay_select == delay_select
-            && (self.report.canonical_ir.hir.external_leaves.is_empty()
-                || self.cells.as_deref() == Some(cells))
-    }
-
     /// The min:typ:max selection the report was compiled under.
     pub const fn delay_select(&self) -> DigitalDelaySelect {
         self.delay_select

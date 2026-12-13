@@ -297,8 +297,8 @@ impl ProjectCompile {
 }
 
 /// The files a compile of `module_name` of `bundle` reads and the includes
-/// that reach them, as [`compile_project_virtual_runtime`]'s compilation
-/// names them, read through the build profile by the preprocessor alone: no
+/// that reach them, as a run's compilation names them, read through the
+/// build profile by the preprocessor alone: no
 /// module is parsed or elaborated, so this is cheap and cannot be held by a
 /// constant function.
 pub fn project_bundle_source_closure(
@@ -323,42 +323,6 @@ pub fn project_bundle_source_closure(
                 bundle.id(),
             ))
         })
-}
-
-/// Compile `module_name` of `bundle` as a run compiles it, offering the
-/// design `cells` as leaves and keeping the `delay_select` value of each
-/// min:typ:max expression: building nothing a run does not execute.
-pub fn compile_project_virtual_runtime(
-    bundle: &rspice_design::project_sources::ProjectSourceBundle,
-    module_name: &str,
-    cells: Option<&[ExternalCell]>,
-    delay_select: DigitalDelaySelect,
-) -> Result<rspice_veriloga::VirtualRuntimeCompilation, PreparedRuntimeError> {
-    let resolved = build_profile::resolve_veriloga_build_profile(bundle)
-        .map_err(PreparedRuntimeError::SourceIdentity)?;
-    resolved
-        .profile
-        .validate_selected_module(module_name)
-        .map_err(PreparedRuntimeError::SourceIdentity)?;
-    let virtual_bundle =
-        build_profile::project_bundle_as_virtual_with_profile(bundle, &resolved.profile)
-            .map_err(PreparedRuntimeError::SourceBundle)?;
-    rspice_veriloga::VerilogACompiler::new(rspice_veriloga::CompilerOptions {
-        external_cells: cells.map(<[_]>::to_vec),
-        delay_select,
-        ..resolved.profile.compiler_options()
-    })
-    .compile_virtual_runtime_diagnosed_with_qualifications(
-        &virtual_bundle,
-        module_name,
-        project_virtual_compile_limits(),
-        RuntimeQualificationOptions::NONE,
-    )
-    .map_err(|error| {
-        PreparedRuntimeError::Compile(format!(
-            "Could not compile Verilog-A module '{module_name}': {error}"
-        ))
-    })
 }
 
 /// The runtime of `module_name` of `bundle` for a deck offering `cells` and

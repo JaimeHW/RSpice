@@ -417,8 +417,6 @@ fn a_typical_receipt_goes_stale_when_the_deck_selects_min() {
     )
     .unwrap_or_else(|diagnostics| panic!("the editor compiles the design: {diagnostics:?}"));
     assert_eq!(receipt.delay_select(), DigitalDelaySelect::Typ);
-    assert!(receipt.builds_for(&cells, DigitalDelaySelect::Typ));
-    assert!(!receipt.builds_for(&cells, DigitalDelaySelect::Min));
     let typical = receipt
         .prepare_runtime(project_id, bundle)
         .expect("the receipt seals");

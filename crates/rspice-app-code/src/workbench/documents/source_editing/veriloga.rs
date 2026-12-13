@@ -2003,7 +2003,5 @@ mod tests {
             .expect("the compile is published")
             .compilation;
         assert_eq!(published.delay_select(), DigitalDelaySelect::Min);
-        assert!(published.builds_for(&[], DigitalDelaySelect::Min));
-        assert!(!published.builds_for(&[], DigitalDelaySelect::Typ));
     }
 }
