@@ -4216,7 +4216,8 @@ mod tests {
         assert_eq!(offset_of!(EvalContext, analog_system), 576);
         assert_eq!(offset_of!(EvalContext, analog_files), 584);
         assert_eq!(offset_of!(EvalContext, thermal_voltage_per_kelvin), 592);
-        assert_eq!(size_of::<EvalContext>(), 600);
+        assert_eq!(offset_of!(EvalContext, small_signal_tape), 600);
+        assert_eq!(size_of::<EvalContext>(), 608);
         assert_eq!(align_of::<EvalContext>(), 8);
     }
 
