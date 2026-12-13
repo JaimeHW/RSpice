@@ -628,8 +628,6 @@ define_messages! {
     VerilogAMismatchOrder => "the order or a direction differs",
     VerilogAShowInProblems => "Show in Problems",
     VerilogAInterfaceRefusedStrip => "Ports not written: {reason}",
-    VerilogAPlaceReady => "{cell} is ready to place · {count} ports",
-    VerilogAPlaceReadyOne => "{cell} is ready to place · 1 port",
     VerilogAPlaceIn => "Place in {schematic}",
     VerilogAPortAddedClause => "port {name} was added",
     VerilogAPortsAddedClause => "ports {names} were added",
