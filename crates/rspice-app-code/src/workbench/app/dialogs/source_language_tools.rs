@@ -5,9 +5,8 @@
 //! it lives in another file of the bundle. Find references lists every
 //! occurrence in the bottom dock's References page, one row each with its
 //! file, line, column and text, and states the count on the status bar.
-//! Rename symbol is a command form: the new name, and under it, edge to
-//! edge, how many occurrences in how many files it rewrites and each line it
-//! changes, before and after.
+//! Rename symbol is a command form: the name, the new name, and under it
+//! how many occurrences in how many files a rename rewrites.
 //!
 //! These used to be views of a nine-tab "Source navigation and language
 //! tools" dialog (document symbols, completion, hover, signature help,
@@ -178,9 +177,9 @@ fn list_references(
     });
 }
 
-/// Rename symbol: the name under the caret, the new name, and each line
-/// renaming to it changes, before and after, worked out once for each new
-/// name; or why it refuses. Over the source editing state, the model and
+/// Rename symbol: the name under the caret, the new name, and how far a
+/// rename of it reaches; or why renaming to the new name, worked out once
+/// for each new name, refuses. Over the source editing state, the model and
 /// the platform's state. Enter renames; Esc and Cancel close. Returns
 /// whether the reader asked for the rename.
 pub(in crate::workbench) fn render_rename_symbol_form(
@@ -221,16 +220,15 @@ pub(in crate::workbench) fn render_rename_symbol_form(
         .get_bundle(bundle_id)
         .is_some_and(|bundle| tools.reads(model.workspace.content.project.id(), bundle));
     let unchanged = tools.unchanged();
-    // Before a new name is written, how far a rename reaches: the uses of
-    // the name under the caret it would rewrite.
-    let reach = unchanged
-        .then(|| {
-            tools
-                .index
-                .rename_extent_at(&active_path, tools.caret, &query)
-        })
-        .filter(|(places, _)| *places > 0);
-    let reach = reach.map(|(places, files)| {
+    // How far a rename reaches, typed or not: the uses of the name under the
+    // caret it would rewrite.
+    let reach = Some(
+        tools
+            .index
+            .rename_extent_at(&active_path, tools.caret, &query),
+    )
+    .filter(|(places, _)| *places > 0)
+    .map(|(places, files)| {
         messages.format(
             MessageId::SourceRenameReach,
             &[(
@@ -250,20 +248,8 @@ pub(in crate::workbench) fn render_rename_symbol_form(
     } else {
         tools.plan(messages).as_ref().err().cloned()
     };
-    let plan = (refusal.is_none() && !unchanged)
-        .then(|| tools.plan(messages).as_ref().ok())
-        .flatten();
+    let ready = refusal.is_none() && !unchanged && tools.plan(messages).is_ok();
     let status = refusal.as_deref().map_or(Ok(None), Err);
-    let extent = plan.map(|plan| {
-        messages.format(
-            MessageId::SourceRenameExtent,
-            &[(
-                "extent",
-                &source_editing::extent_words(messages, plan.places, plan.files),
-            )],
-        )
-    });
-    let ready = plan.is_some();
     let title = messages.text(MessageId::SourceRenameTitle);
     let primary = messages.text(MessageId::SourceRenamePrimary);
     let symbol = messages.text(MessageId::SourceRenameSymbol);
@@ -284,18 +270,12 @@ pub(in crate::workbench) fn render_rename_symbol_form(
                 edited = rows
                     .text(&new_name_label, field, &mut replacement, "")
                     .changed();
-                // Before a new name is typed, the field says how far a
-                // rename of it reaches.
                 if let Some(reach) = reach.as_deref() {
                     rows.derived(reach);
                 }
                 Some(field)
             },
-            |ui| {
-                if let (Some(plan), Some(extent)) = (plan, extent.as_deref()) {
-                    rename_preview(ui, messages, extent, &plan.rows);
-                }
-            },
+            |_| {},
         );
     tools.replacement = replacement;
     if edited {
@@ -311,206 +291,12 @@ pub(in crate::workbench) fn render_rename_symbol_form(
     }
 }
 
-/// The columns of a rename's preview: each line it changes, by file and
-/// line, before and after.
-fn rename_columns(messages: MessageCatalog) -> [String; 4] {
-    [
-        MessageId::SourceRenameColumnFile,
-        MessageId::SourceRenameColumnLine,
-        MessageId::SourceRenameColumnBefore,
-        MessageId::SourceRenameColumnAfter,
-    ]
-    .map(|header| messages.text(header))
-}
-
 const DECK_NEW_NAME_FIELD: &str = "workbench.rename-symbol.deck-new-name";
 
-/// The fewest characters a Before or After cell is cut to, however narrow
-/// the form: enough to read a name in its place.
-const LEAST_ROOM: usize = 8;
-
-/// The least width of a Before or After column, in points: what the
-/// form's narrowest card leaves them.
-const LEAST_CODE_WIDTH: f32 = 96.0;
-
-/// The most rows the preview shows before it scrolls inside the form.
-const PREVIEW_ROWS: usize = 12;
-
-/// A changed line, before and after, each whole when it fits `room`
-/// characters. When one does not, both are cut to a window that starts at
-/// the same character, so the changed names line up, and holds the changed
-/// name whole: only the end further from it is cut, and the near end too
-/// only when the name sits far into a line too long on both sides. `…`
-/// stands for what is cut.
-fn around_the_change(before: &str, after: &str, room: usize) -> (String, String) {
-    let room = room.max(LEAST_ROOM);
-    let was = before.chars().collect::<Vec<_>>();
-    let is = after.chars().collect::<Vec<_>>();
-    if was.len() <= room && is.len() <= room {
-        return (before.to_owned(), after.to_owned());
-    }
-    let same_head = was
-        .iter()
-        .zip(&is)
-        .take_while(|(was, is)| was == is)
-        .count();
-    let same_tail = was
-        .iter()
-        .rev()
-        .zip(is.iter().rev())
-        .take_while(|(was, is)| was == is)
-        .count()
-        .min(was.len().min(is.len()) - same_head);
-    // The changed name, whole: the change reaches out to the ends of the
-    // name it is made in, which the two lines share.
-    let in_name = |ch: &&char| ch.is_alphanumeric() || **ch == '_';
-    let name_start = same_head - was[..same_head].iter().rev().take_while(in_name).count();
-    let name_end = |chars: &[char]| {
-        let changed_to = chars.len() - same_tail;
-        changed_to + chars[changed_to..].iter().take_while(in_name).count()
-    };
-    // The first character a line shows: with a mark for a cut start, and
-    // one for a cut end, the name in view from the end it is nearer.
-    let start_for = |chars: &[char]| {
-        let end = name_end(chars);
-        if chars.len() <= room {
-            0
-        } else if name_start <= chars.len() - end {
-            if end < room {
-                0
-            } else {
-                (end + 2 - room).min(name_start)
-            }
-        } else {
-            (chars.len() + 1 - room).min(name_start)
-        }
-    };
-    let start = start_for(&was).max(start_for(&is));
-    let cut = |chars: &[char]| {
-        let lead = usize::from(start > 0);
-        let end = if chars.len() - start + lead <= room {
-            chars.len()
-        } else {
-            start + room - lead - 1
-        };
-        let mut shown = String::new();
-        if start > 0 {
-            shown.push('\u{2026}');
-        }
-        shown.extend(&chars[start..end]);
-        if end < chars.len() {
-            shown.push('\u{2026}');
-        }
-        shown
-    };
-    (cut(&was), cut(&is))
-}
-
-/// Under a rename form's fields, edge to edge: a band saying how many
-/// places in how many files the rename rewrites, then each line it
-/// changes, by file and line, before and after. A Before or After line
-/// longer than its column is cut around the change, and its whole shows
-/// on hover.
-fn rename_preview(
-    ui: &mut egui::Ui,
-    messages: MessageCatalog,
-    extent: &str,
-    rows: &[crate::workbench::documents::netlist_document::references::RenameRow],
-) {
-    use crate::ui::theme::{self, FontWeight};
-    use crate::ui::tokens::{self, Tokens};
-    use crate::ui::widgets::band_header;
-    use crate::ui::widgets::table::{
-        CELL_PAD, Cell, Column, DataTable, LineHeights, TABLE_EDGE_INSET,
-    };
-
-    band_header(ui, extent, None);
-    let [file, line, before, after] = rename_columns(messages);
-    let painter = ui.painter().clone();
-    let width = |text: &str, font: egui::FontId| {
-        painter
-            .layout_no_wrap(text.to_owned(), font, egui::Color32::PLACEHOLDER)
-            .size()
-            .x
-    };
-    let words = theme::sans(tokens::FS_0, FontWeight::Regular);
-    let head = theme::sans(tokens::FS_0, FontWeight::Medium);
-    let code = theme::mono(tokens::FS_0, FontWeight::Regular);
-    let file_width = rows
-        .iter()
-        .map(|row| width(&row.file, words.clone()))
-        .fold(width(&file, head.clone()), f32::max)
-        + TABLE_EDGE_INSET
-        + CELL_PAD
-        + 2.0;
-    let line_width = rows
-        .iter()
-        .map(|row| width(&row.line.to_string(), code.clone()))
-        .fold(width(&line, head.clone()), f32::max)
-        + 2.0 * CELL_PAD
-        + 2.0;
-    // Before and After share what File and Line leave of the width the
-    // table reads, and a line may take its cell less the padding, and less
-    // the table's edge inset in the last column.
-    let table_width = ui
-        .available_rect_before_wrap()
-        .intersect(ui.clip_rect())
-        .width();
-    let code_width = ((table_width - file_width - line_width) / 2.0).max(LEAST_CODE_WIDTH);
-    let span = code_width - CELL_PAD - TABLE_EDGE_INSET;
-    // Every character of the mono face advances alike: measured over a
-    // run, so the rounding of one glyph's box is not counted for each.
-    let advance = (width(&"0".repeat(32), code.clone()) / 32.0).max(1.0);
-    let room = (span / advance).floor() as usize;
-    let fits = |shown: &str| width(shown, code.clone()) <= span;
-    let columns = [
-        Column::words(file, file_width).unsortable(),
-        Column::number(line, line_width).unsortable(),
-        Column::name(before, LEAST_CODE_WIDTH).unsortable(),
-        Column::name(after, LEAST_CODE_WIDTH).unsortable(),
-    ];
-    let lines = LineHeights::grid(&Tokens::get(ui.ctx()));
-    let height = lines.head + lines.row * rows.len().clamp(1, PREVIEW_ROWS) as f32;
-    // The table's own height, which the form grows to: laid out in what the
-    // form's body has left, it would scroll its rows in that instead.
-    ui.allocate_ui_with_layout(
-        egui::vec2(ui.available_width(), height),
-        egui::Layout::top_down(egui::Align::Min),
-        |ui| {
-            let _ = DataTable::new("workbench.rename-symbol.preview", &columns, rows.len())
-                .max_height(height)
-                .show(ui, |index| {
-                    let row = &rows[index];
-                    let mut room = room;
-                    let (before, after) = loop {
-                        let (before, after) = around_the_change(&row.before, &row.after, room);
-                        if room <= LEAST_ROOM || (fits(&before) && fits(&after)) {
-                            break (before, after);
-                        }
-                        room -= 1;
-                    };
-                    let cell = |shown: String, whole: &str| {
-                        if shown == whole {
-                            Cell::code(shown)
-                        } else {
-                            Cell::code(shown).hint(whole)
-                        }
-                    };
-                    vec![
-                        Cell::text(row.file.clone()),
-                        Cell::number(row.line.to_string()),
-                        cell(before, &row.before),
-                        cell(after, &row.after),
-                    ]
-                });
-        },
-    );
-}
-
 /// Rename symbol over the deck: the name under the caret, the new name, and
-/// each line renaming to it changes, before and after; or why it refuses,
-/// naming the file and line. Enter renames, as one change Undo takes back a
-/// file at a time; Esc and Cancel close.
+/// how far a rename of it reaches; or why it refuses, naming the file and
+/// line. Enter renames, as one change Undo takes back a file at a time;
+/// Esc and Cancel close.
 pub(in crate::workbench) fn render_deck_rename_form(
     cx: &mut crate::workbench::framework::feature::Cx<'_, crate::workbench::code::SourceFeature>,
     ctx: &Context,
@@ -531,21 +317,15 @@ pub(in crate::workbench) fn render_deck_rename_form(
     } else {
         rename.plan().as_ref().err().cloned()
     };
-    let plan = (refusal.is_none() && !unchanged)
-        .then(|| rename.plan().as_ref().ok().cloned())
-        .flatten();
-    let enter_name = messages.text(MessageId::SourceRenameEnterName);
-    let status = match (refusal.as_deref(), unchanged) {
-        (Some(refusal), _) => Err(refusal),
-        (None, true) => Ok(Some(enter_name.as_str())),
-        (None, false) => Ok(None),
-    };
-    let extent = plan.as_ref().map(|plan| {
+    let ready = refusal.is_none() && !unchanged && rename.plan().is_ok();
+    let status = refusal.as_deref().map_or(Ok(None), Err);
+    let (places, files) = rename.reach;
+    let reach = (places > 0).then(|| {
         messages.format(
-            MessageId::SourceRenameExtent,
+            MessageId::SourceRenameReach,
             &[(
                 "extent",
-                &source_editing::extent_words(messages, plan.places, plan.file_count()),
+                &source_editing::extent_words(messages, places, files),
             )],
         )
     });
@@ -558,10 +338,9 @@ pub(in crate::workbench) fn render_deck_rename_form(
     let mut replacement = rename.replacement.clone();
     let mut edited = false;
     let choice = CommandForm::new(&title, &primary)
-        .transaction()
         .cancel_label(&cancel)
         .fit_labels(ctx, &[&label, &new_name_label])
-        .primary_enabled(plan.is_some())
+        .primary_enabled(ready)
         .status(status)
         .show_over(
             ctx,
@@ -571,13 +350,12 @@ pub(in crate::workbench) fn render_deck_rename_form(
                 edited = rows
                     .text(&new_name_label, field, &mut replacement, "")
                     .changed();
+                if let Some(reach) = reach.as_deref() {
+                    rows.derived(reach);
+                }
                 Some(field)
             },
-            |ui| {
-                if let (Some(plan), Some(extent)) = (plan.as_ref(), extent.as_deref()) {
-                    rename_preview(ui, messages, extent, &plan.rows);
-                }
-            },
+            |_| {},
         );
     rename.replacement = replacement;
     if edited {
@@ -595,78 +373,5 @@ pub(in crate::workbench) fn render_deck_rename_form(
         }
         DialogChoice::Ghost | DialogChoice::Secondary | DialogChoice::Cancelled => {}
         DialogChoice::None => cx.state.deck_rename = Some(rename),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::around_the_change;
-
-    /// Where the changed name starts in a shown line.
-    fn at(shown: &str, name: &str) -> usize {
-        shown[..shown.find(name).expect("the name is shown")]
-            .chars()
-            .count()
-    }
-
-    /// A line that fits its cell is shown whole: the preview cut
-    /// `parameter ` off a 22-character line it had room for.
-    #[test]
-    fn a_line_that_fits_is_shown_whole() {
-        let (before, after) = around_the_change(
-            "parameter real g = 1m;",
-            "parameter real conductance = 1m;",
-            40,
-        );
-        assert_eq!(before, "parameter real g = 1m;");
-        assert_eq!(after, "parameter real conductance = 1m;");
-    }
-
-    /// A long line keeps its changed name in view and is cut at the end
-    /// further from it; before and after start at one character, so the
-    /// names line up.
-    #[test]
-    fn a_long_line_is_cut_at_the_end_far_from_the_change() {
-        let tail = " w=4u l=180n m=2 nf=4 sa=0.2u sb=0.2u sd=0.3u";
-        let (before, after) = around_the_change(
-            &format!("XDP in ref o1 o2 t diffpair{tail}"),
-            &format!("XDP in ref o1 o2 t pair_core{tail}"),
-            40,
-        );
-        assert!(before.starts_with("XDP in ref"), "{before}");
-        assert!(before.ends_with('\u{2026}') && after.ends_with('\u{2026}'));
-        assert!(before.chars().count() <= 40 && after.chars().count() <= 40);
-        assert_eq!(at(&before, "diffpair"), at(&after, "pair_core"));
-
-        // Near the line's end the start is cut instead, on a word.
-        let head = "XLONG in_with_a_long_node_name ref_with_a_long_node_name o1_long";
-        let (before, after) = around_the_change(
-            &format!("{head} diffpair w=4u"),
-            &format!("{head} pair_core w=4u"),
-            30,
-        );
-        assert!(before.starts_with('\u{2026}') && after.starts_with('\u{2026}'));
-        assert!(before.ends_with("diffpair w=4u"), "{before}");
-        assert!(after.ends_with("pair_core w=4u"), "{after}");
-        assert_eq!(at(&before, "diffpair"), at(&after, "pair_core"));
-        assert_eq!(after.chars().count(), 30, "the cut fills the room: {after}");
-    }
-
-    /// A change deep in a line too long on both sides keeps the changed
-    /// name whole in view, with both ends cut: `amplification` and `gain`
-    /// share their last letter, which is still shown.
-    #[test]
-    fn a_change_in_the_middle_of_a_long_line_stays_in_view() {
-        let side = "abcdefghij ".repeat(6);
-        let (before, after) = around_the_change(
-            &format!("{side}gain {side}"),
-            &format!("{side}amplification {side}"),
-            24,
-        );
-        assert!(before.contains("gain"), "{before}");
-        assert!(after.contains("amplification"), "{after}");
-        assert!(before.starts_with('\u{2026}') && before.ends_with('\u{2026}'));
-        assert!(after.chars().count() <= 24, "{after}");
-        assert_eq!(at(&before, "gain"), at(&after, "amplification"));
     }
 }

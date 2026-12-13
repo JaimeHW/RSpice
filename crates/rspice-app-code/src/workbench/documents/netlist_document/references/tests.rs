@@ -110,7 +110,7 @@ fn a_parameter_is_found_on_a_continuation_line_and_in_the_file_the_deck_includes
 }
 
 #[test]
-fn renaming_a_subcircuit_lists_each_line_in_both_files_and_undoes_a_file_at_a_time() {
+fn renaming_a_subcircuit_changes_both_files_and_undoes_a_file_at_a_time() {
     let root = format!("amp_tb\n{INCLUDE_INCLUDE}X1 a b cell\nX2 b 0 cell\n.end\n");
     let include = ".subckt cell a b\nR1 a b 1k\n.ends cell\n";
     let mut harness = deck(&root, include);
@@ -122,23 +122,13 @@ fn renaming_a_subcircuit_lists_each_line_in_both_files_and_undoes_a_file_at_a_ti
         harness.wb.messages(),
     )
     .expect("the subcircuit can be renamed");
+    assert_eq!(
+        rename.reach,
+        (4, 2),
+        "four places in two files, before a name is typed"
+    );
     rename.replacement = "core".to_owned();
     let plan = rename.plan().clone().expect("nothing refuses");
-    let rows = plan
-        .rows
-        .iter()
-        .map(|row| (row.line, row.before.as_str(), row.after.as_str()))
-        .collect::<Vec<_>>();
-    assert_eq!(
-        rows,
-        [
-            (3, "X1 a b cell", "X1 a b core"),
-            (4, "X2 b 0 cell", "X2 b 0 core"),
-            (1, ".subckt cell a b", ".subckt core a b"),
-            (3, ".ends cell", ".ends core"),
-        ]
-    );
-    assert_eq!(plan.rows[2].file, "resistor.inc");
     assert_eq!((plan.places, plan.file_count()), (4, 2));
 
     commit_rename(&mut harness.model, &mut harness.state.netlist, &mut rename)

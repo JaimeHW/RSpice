@@ -328,19 +328,22 @@ pub(crate) struct DeckRename {
     /// The includes open beside the deck, which a rename may change.
     writable: Vec<String>,
     planned: Option<(String, Result<RenamePlan, String>)>,
+    /// How far a rename of the name reaches: its places and the files they
+    /// sit in, whatever the new name.
+    pub(crate) reach: (usize, usize),
     /// The catalogue its refusals and receipt are written from.
     messages: MessageCatalog,
 }
 
-/// What a rename does: one row to each line it changes, and the new text of
+/// What a rename does: how many places it rewrites, and the new text of
 /// each file it changes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct RenamePlan {
-    pub(crate) rows: Vec<RenameRow>,
     /// How many places it rewrites.
     pub(crate) places: usize,
-    /// Each file it changes, by its position in the index, with its new text.
-    files: BTreeMap<usize, String>,
+    /// Each file it changes, by its position in the index, with its new text
+    /// and how many of its lines change.
+    files: BTreeMap<usize, (String, usize)>,
 }
 
 impl RenamePlan {
@@ -348,15 +351,6 @@ impl RenamePlan {
     pub(crate) fn file_count(&self) -> usize {
         self.files.len()
     }
-}
-
-/// One line a rename changes, before and after.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct RenameRow {
-    pub(crate) file: String,
-    pub(crate) line: usize,
-    pub(crate) before: String,
-    pub(crate) after: String,
 }
 
 impl DeckRename {
@@ -371,6 +365,12 @@ impl DeckRename {
         }
         let caret = name_at_caret(model, netlist, messages)?;
         let replacement = caret.written.clone();
+        let places = caret.places();
+        let files = places
+            .iter()
+            .map(|place| place.file)
+            .collect::<std::collections::BTreeSet<_>>()
+            .len();
         let writable = netlist
             .open_deck
             .iter()
@@ -387,6 +387,7 @@ impl DeckRename {
             revision: deck_revision(model, netlist),
             writable,
             planned: None,
+            reach: (places.len(), files),
             messages,
         })
     }
@@ -511,7 +512,6 @@ fn plan(
         ));
     }
 
-    let mut rows = Vec::new();
     let mut files = BTreeMap::new();
     let mut by_file = BTreeMap::<usize, Vec<&DeckPlace>>::new();
     for place in &places {
@@ -523,35 +523,14 @@ fn plan(
         for place in in_file.iter().rev() {
             renamed.replace_range(place.span.clone(), new_name);
         }
-        let mut lines = BTreeMap::<usize, (Range<usize>, Vec<&DeckPlace>)>::new();
-        for place in &in_file {
-            let (range, _) = line_holding(text, place.span.start);
-            lines
-                .entry(range.start)
-                .or_insert_with(|| (range, Vec::new()))
-                .1
-                .push(place);
-        }
-        for (start, (range, on_line)) in lines {
-            let before = line_holding(text, start).1;
-            let mut after = text[range.clone()].to_owned();
-            for place in on_line.iter().rev() {
-                after.replace_range(
-                    place.span.start - range.start..place.span.end - range.start,
-                    new_name,
-                );
-            }
-            rows.push(RenameRow {
-                file: caret.index.file_name(file).to_owned(),
-                line: line_column(text, start).0,
-                before: before.trim().to_owned(),
-                after: after.trim_end_matches('\r').trim().to_owned(),
-            });
-        }
-        files.insert(file, renamed);
+        let lines = in_file
+            .iter()
+            .map(|place| line_holding(text, place.span.start).0.start)
+            .collect::<std::collections::BTreeSet<_>>()
+            .len();
+        files.insert(file, (renamed, lines));
     }
     Ok(RenamePlan {
-        rows,
         places: places.len(),
         files,
     })
@@ -686,13 +665,9 @@ fn words<'a>(text: &'a str, name: &'a str) -> impl Iterator<Item = usize> + 'a {
 pub(crate) fn replacements(caret: &NameAtCaret, plan: &RenamePlan) -> Vec<OwnedNetlistReplacement> {
     plan.files
         .iter()
-        .filter_map(|(file, renamed)| {
+        .filter_map(|(file, (renamed, count))| {
             let original = caret.texts.get(*file)?;
-            let count = plan
-                .rows
-                .iter()
-                .filter(|row| row.file == caret.index.file_name(*file))
-                .count();
+            let count = *count;
             Some(match caret.index.file_dependency(*file) {
                 None => OwnedNetlistReplacement::root(original, renamed.clone(), count),
                 Some(identity) => {
