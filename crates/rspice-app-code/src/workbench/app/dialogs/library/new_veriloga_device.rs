@@ -316,7 +316,7 @@ pub fn render_new_veriloga_device_form(
     let mut picked = None;
     let mut ports_changed = false;
     let choice = CommandForm::new(&title, &primary)
-        .growing_list()
+        .option_columns()
         .describe(&description)
         .primary_enabled(create_enabled_in(form, model))
         .fields_enabled(!libraries.is_empty())

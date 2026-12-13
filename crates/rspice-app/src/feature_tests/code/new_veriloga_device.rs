@@ -141,6 +141,62 @@ fn a_refused_port_name_keeps_create_off() {
     assert!(matches!(draft(&app.state), Draft::Ready { .. }));
 }
 
+/// With more ports than the dialog has room for, only the rows scroll: Add
+/// port stays where it stood, the row it adds is in view with the keyboard
+/// in its name, and a row Alt+Up moves stays in view as it goes.
+#[test]
+fn a_long_port_list_scrolls_its_rows_to_the_row_the_keyboard_is_in() {
+    let (mut user, _) = new_project();
+    let canvas = user.expect("Schematic canvas");
+    user.press(canvas.center(), egui::PointerButton::Secondary);
+    user.settle();
+    user.click("New Verilog-A device…");
+    user.app.state.code.new_veriloga_device.ports = (1..=20)
+        .map(|number| PortDraft::new(&format!("p{number}"), PortDirection::In))
+        .collect();
+    user.settle();
+    let head = user.expect("Port");
+    let add = user.expect("Add port");
+    let in_view = |user: &crate::workbench::app::veriloga_flow_tests::User, name: &str| {
+        let row = user.expect(name);
+        row.top() >= head.bottom() - 0.5 && row.bottom() <= add.top() + 0.5
+    };
+    assert!(in_view(&user, "Port 1"));
+    assert!(
+        !in_view(&user, "Port 20"),
+        "twenty rows are more than the dialog shows at once"
+    );
+
+    user.click("Add port");
+    user.settle();
+    assert_eq!(user.focused.as_deref(), Some("Port 21"));
+    assert!(
+        in_view(&user, "Port 21"),
+        "the added row is scrolled into view"
+    );
+    assert_eq!(
+        user.expect("Add port"),
+        add,
+        "Add port stays where it stood"
+    );
+    assert_eq!(user.expect("Port"), head, "the head stays where it stood");
+
+    let alt_up = |pressed| egui::Event::Key {
+        key: egui::Key::ArrowUp,
+        physical_key: None,
+        pressed,
+        repeat: false,
+        modifiers: egui::Modifiers::ALT,
+    };
+    for _ in 0..15 {
+        user.frame(vec![alt_up(true), alt_up(false)]);
+        user.settle();
+    }
+    assert_eq!(user.focused.as_deref(), Some("Port 6"));
+    assert_eq!(user.app.state.code.new_veriloga_device.ports[5].name, "");
+    assert!(in_view(&user, "Port 6"), "the moved row stays in view");
+}
+
 /// The table as someone at the application uses it: Add port makes a row
 /// with the keyboard in its name, pointing as the row before it; a list
 /// pasted into a name makes a row each; Alt+Up moves the row the keyboard

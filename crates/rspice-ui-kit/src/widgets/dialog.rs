@@ -62,11 +62,6 @@ pub enum DialogSize {
     /// side in columns shared from row to row: 520 pt wide, which holds three
     /// two-word options a row beside the label column.
     CommandFormColumns,
-    /// [`Self::CommandFormColumns`]'s 520 pt card over a list the reader
-    /// grows a row at a time: as tall as its content, up to the window's own
-    /// height less its margins, where the body scrolls. A fixed ceiling would
-    /// scroll the list while the window still had room for it.
-    CommandFormList,
     /// Transactional edits and confirmations: 760 pt wide, content-height,
     /// capped at 760 pt, and a content-height card with the same 12 pt gutter
     /// as [`Self::Confirmation`] at 560 pt and below.
@@ -211,10 +206,6 @@ impl DialogSize {
             Self::CommandFormColumns => DialogSurfaceSpec {
                 width: 520.0,
                 ..Self::CommandForm.spec()
-            },
-            Self::CommandFormList => DialogSurfaceSpec {
-                max_height: f32::INFINITY,
-                ..Self::CommandFormColumns.spec()
             },
             Self::Transaction => DialogSurfaceSpec {
                 width: 760.0,
@@ -1155,6 +1146,19 @@ impl<'a> Dialog<'a> {
             .flatten()
     }
 
+    /// Where the body would end were the surface as tall as its size allows
+    /// in this viewport, for a list inside the body that scrolls on its own.
+    ///
+    /// `Some` only inside a body laid out in the standard scroll area. A list
+    /// that holds itself above this line leaves the body nothing to scroll:
+    /// the surface still follows its content's height, and once that height
+    /// reaches the size's limit only the list scrolls, while what stands
+    /// above and below it stays put.
+    pub fn body_ceiling(ui: &Ui) -> Option<f32> {
+        ui.data(|data| data.get_temp::<Option<f32>>(body_ceiling_id()))
+            .flatten()
+    }
+
     /// Give the body its exact available track instead of wrapping it in the
     /// standard dialog scroll area. Catalogs use this to keep search controls
     /// fixed while their result region owns the only scrollbar.
@@ -1377,6 +1381,18 @@ impl<'a> Dialog<'a> {
                 let transaction_height = self.transaction_strip_height(ui, content.x);
                 let body_max_height =
                     (content.y - header_height - footer_height - transaction_height).max(1.0);
+                // The body's height were the surface as tall as it may grow.
+                let tallest = if fill_surface_height {
+                    max_height
+                } else {
+                    DialogLayout::tallest(self.size, screen)
+                };
+                let body_ceiling_height = (tallest
+                    - surface_margin.y
+                    - header_height
+                    - footer_height
+                    - transaction_height)
+                    .max(1.0);
                 let requested_scroll_offset = self.body_scroll_offset.as_deref().copied();
                 let flush_body = self.flush_body;
                 // The body's own track. Its bar floats over the body and
@@ -1442,6 +1458,8 @@ impl<'a> Dialog<'a> {
                         // than the content decides it.
                         let floor = fill_surface_height.then(|| ui.max_rect().bottom());
                         ui.data_mut(|data| data.insert_temp(body_fill_floor_id(), floor));
+                        let ceiling = ui.max_rect().top() + body_ceiling_height;
+                        ui.data_mut(|data| data.insert_temp(body_ceiling_id(), Some(ceiling)));
                         Frame::NONE
                             .inner_margin(if self.flush_body {
                                 Margin::same(0)
@@ -1457,6 +1475,7 @@ impl<'a> Dialog<'a> {
                     });
                     rendered_focus.body = body_output.inner;
                     ui.data_mut(|data| data.insert_temp(body_fill_floor_id(), None::<f32>));
+                    ui.data_mut(|data| data.insert_temp(body_ceiling_id(), None::<f32>));
                     unshown_body_height =
                         (body_output.content_size.y - body_output.inner_rect.height()).max(0.0);
                     if let Some(offset) = self.body_scroll_offset.as_deref_mut() {
@@ -2250,6 +2269,10 @@ impl<'a> Dialog<'a> {
 
 fn dialog_note_footer_rect(left: f32, top: f32, surface_width: f32) -> Rect {
     dialog_footer_rect(left, top, surface_width, 48.0)
+}
+
+fn body_ceiling_id() -> egui::Id {
+    egui::Id::new("rspice.dialog.body-ceiling")
 }
 
 fn body_fill_floor_id() -> egui::Id {

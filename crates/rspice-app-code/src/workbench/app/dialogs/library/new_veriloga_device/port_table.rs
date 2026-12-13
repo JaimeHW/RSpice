@@ -10,7 +10,8 @@
 //! drawn on a row. A name the module could not declare stands in the danger
 //! tone, with why after it in a few faint words. Alt+Up and Alt+Down move
 //! the row the keyboard is in, and a list of names pasted into a name makes
-//! a row each.
+//! a row each. Once the dialog is as tall as it may grow, only the rows
+//! scroll, between the head and the row that adds one.
 
 use std::collections::HashMap;
 
@@ -23,7 +24,7 @@ use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
 use crate::ui::widgets::table::CELL_PAD;
 use crate::ui::widgets::{
-    DIALOG_BODY_INSET, IconButton, flat_select_with_response, name_control, select_width,
+    DIALOG_BODY_INSET, Dialog, IconButton, flat_select_with_response, name_control, select_width,
 };
 use crate::workbench::{MessageCatalog, MessageId};
 
@@ -53,6 +54,11 @@ pub(super) fn name_id(index: usize) -> Id {
 /// are only drawn while it is in use.
 fn parts_id() -> Id {
     Id::new("workbench.new-veriloga-device.port-parts")
+}
+
+/// Where the rows' track was scrolled to last frame.
+fn rows_offset_id() -> Id {
+    Id::new("workbench.new-veriloga-device.port-rows-offset")
 }
 
 /// The rows in use last frame, kept in use while a select's list is open
@@ -90,109 +96,158 @@ pub(super) fn show(
     let mut laid = HashMap::new();
     let mut in_use = Vec::new();
     let mut removed = None;
-    for (index, port) in ports.iter_mut().enumerate() {
-        let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::hover());
-        rule(ui, row);
-        let number = (index + 1).to_string();
-        let reason = reasons.get(index).cloned().flatten();
-
-        let name = name_cell(
-            ui,
-            Rect::from_x_y_ranges(columns.name, row.top()..=row.bottom() - 1.0),
-            index,
-            &mut port.name,
-            reason.as_deref(),
-            &messages.format(MessageId::VerilogADevicePortField, &[("number", &number)]),
-            taking == Some(index),
-        );
-        changed |= name.changed();
-        laid.insert(name.id, index);
-
-        let keyboard_in_row = focused.is_some_and(|id| parts.get(&id) == Some(&index));
-        let used = ui.rect_contains_pointer(row)
-            || name.has_focus()
-            || keyboard_in_row
-            || (listing && in_use_before.contains(&index));
-        let word = DIRECTIONS
-            .iter()
-            .find(|(direction, _)| *direction == port.direction)
-            .map_or("inout", |(_, word)| word);
-        let direction_label = messages.format(
-            MessageId::VerilogADevicePortDirection,
-            &[("number", &number)],
-        );
-        if !used {
-            // The direction as words, where the select stands while the row
-            // is in use, and as a node that says the same.
-            let cell = Rect::from_x_y_ranges(columns.direction, row.top()..=row.bottom() - 1.0);
-            let shown = ui.interact(
-                cell,
-                Id::new(("workbench.new-veriloga-device.port-direction-word", index)),
-                Sense::hover(),
-            );
-            shown.widget_info(|| {
-                egui::WidgetInfo::labeled(egui::WidgetType::Label, true, &direction_label)
-            });
-            ui.ctx()
-                .accesskit_node_builder(shown.id, |node| node.set_value(word));
-            ui.painter().text(
-                pos2(columns.direction.min + SELECT_VALUE_INSET, middle(row)),
-                Align2::LEFT_CENTER,
-                word,
-                theme::field_sans(),
-                t.color.text,
-            );
-            continue;
-        }
-        in_use.push(index);
-
-        let mut slot = ui.new_child(
-            egui::UiBuilder::new()
-                .id_salt(("workbench.new-veriloga-device.port-direction", index))
-                .max_rect(Rect::from_x_y_ranges(
-                    columns.direction,
-                    row.top()..=row.bottom() - 1.0,
-                ))
-                .layout(egui::Layout::left_to_right(Align::Center)),
-        );
-        let direction = flat_select_with_response(
-            &mut slot,
-            &format!("workbench.new-veriloga-device.port-direction.{index}"),
-            &direction_label,
-            word,
-            &directions,
-            columns.direction.span(),
-        );
-        laid.insert(direction.response.id, index);
-        if let Some(picked) = direction.picked {
-            port.direction = DIRECTIONS[picked].0;
-            changed = true;
-        }
-
-        let label = match port.name.trim() {
-            "" => messages.format(
-                MessageId::VerilogADeviceRemoveUnnamedPort,
-                &[("number", &number)],
-            ),
-            named => messages.format(MessageId::VerilogADeviceRemovePort, &[("port", named)]),
-        };
-        let mut slot = ui.new_child(
-            egui::UiBuilder::new()
-                .id_salt(("workbench.new-veriloga-device.port-remove", index))
-                .max_rect(Rect::from_center_size(
-                    pos2(columns.cross.center(), middle(row)),
-                    vec2(CROSS_SIDE, CROSS_SIDE),
-                )),
-        );
-        let cross = IconButton::new(Icon::Close)
-            .side(CROSS_SIDE)
-            .tooltip(&label)
-            .show(&mut slot);
-        laid.insert(cross.id, index);
-        if cross.clicked() {
-            removed = Some(index);
-        }
+    // Once the dialog is as tall as its size lets it grow, the rows scroll
+    // between the head and the add row, and everything else stays put. The
+    // rows' track holds whole rows, so it ends on a row's rule.
+    let room = Dialog::body_ceiling(ui).map_or(f32::INFINITY, |ceiling| {
+        ((ceiling - ui.cursor().top() - ROW_H) / ROW_H)
+            .floor()
+            .max(1.0)
+            * ROW_H
+    });
+    // The track's height is set here, not left to the scroll area: that
+    // would take all the height the body has left, push the add row past
+    // it, and grow the dialog by a row a frame.
+    let track = (ports.len() as f32 * ROW_H).min(room);
+    // The row that takes the keyboard is scrolled into the track before it
+    // is laid out, at once, so its name can hold the keyboard this frame: a
+    // name laid out beyond the track's edge cannot.
+    let mut offset = ui
+        .data(|data| data.get_temp::<f32>(rows_offset_id()))
+        .unwrap_or(0.0);
+    let mut rows = egui::ScrollArea::vertical()
+        .id_salt("workbench.new-veriloga-device.port-rows")
+        .max_height(track)
+        .min_scrolled_height(ROW_H)
+        .auto_shrink([false, true]);
+    if let Some(index) = taking {
+        let top = index as f32 * ROW_H;
+        offset = offset.max(top + ROW_H - track).min(top).max(0.0);
+        rows = rows.vertical_scroll_offset(offset);
     }
+    ui.allocate_ui_with_layout(
+        vec2(ui.available_width(), track),
+        egui::Layout::top_down(Align::Min),
+        |ui| {
+            let shown = rows.show(ui, |ui| {
+                for (index, port) in ports.iter_mut().enumerate() {
+                    let (row, _) =
+                        ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::hover());
+                    rule(ui, row);
+                    let number = (index + 1).to_string();
+                    let reason = reasons.get(index).cloned().flatten();
+
+                    let name = name_cell(
+                        ui,
+                        Rect::from_x_y_ranges(columns.name, row.top()..=row.bottom() - 1.0),
+                        index,
+                        &mut port.name,
+                        reason.as_deref(),
+                        &messages
+                            .format(MessageId::VerilogADevicePortField, &[("number", &number)]),
+                        taking == Some(index),
+                    );
+                    changed |= name.changed();
+                    laid.insert(name.id, index);
+
+                    let keyboard_in_row = focused.is_some_and(|id| parts.get(&id) == Some(&index));
+                    let used = ui.rect_contains_pointer(row)
+                        || name.has_focus()
+                        || keyboard_in_row
+                        || (listing && in_use_before.contains(&index));
+                    let word = DIRECTIONS
+                        .iter()
+                        .find(|(direction, _)| *direction == port.direction)
+                        .map_or("inout", |(_, word)| word);
+                    let direction_label = messages.format(
+                        MessageId::VerilogADevicePortDirection,
+                        &[("number", &number)],
+                    );
+                    if !used {
+                        // The direction as words, where the select stands while the row
+                        // is in use, and as a node that says the same.
+                        let cell = Rect::from_x_y_ranges(
+                            columns.direction,
+                            row.top()..=row.bottom() - 1.0,
+                        );
+                        let shown = ui.interact(
+                            cell,
+                            Id::new(("workbench.new-veriloga-device.port-direction-word", index)),
+                            Sense::hover(),
+                        );
+                        shown.widget_info(|| {
+                            egui::WidgetInfo::labeled(
+                                egui::WidgetType::Label,
+                                true,
+                                &direction_label,
+                            )
+                        });
+                        ui.ctx()
+                            .accesskit_node_builder(shown.id, |node| node.set_value(word));
+                        ui.painter().text(
+                            pos2(columns.direction.min + SELECT_VALUE_INSET, middle(row)),
+                            Align2::LEFT_CENTER,
+                            word,
+                            theme::field_sans(),
+                            t.color.text,
+                        );
+                        continue;
+                    }
+                    in_use.push(index);
+
+                    let mut slot = ui.new_child(
+                        egui::UiBuilder::new()
+                            .id_salt(("workbench.new-veriloga-device.port-direction", index))
+                            .max_rect(Rect::from_x_y_ranges(
+                                columns.direction,
+                                row.top()..=row.bottom() - 1.0,
+                            ))
+                            .layout(egui::Layout::left_to_right(Align::Center)),
+                    );
+                    let direction = flat_select_with_response(
+                        &mut slot,
+                        &format!("workbench.new-veriloga-device.port-direction.{index}"),
+                        &direction_label,
+                        word,
+                        &directions,
+                        columns.direction.span(),
+                    );
+                    laid.insert(direction.response.id, index);
+                    if let Some(picked) = direction.picked {
+                        port.direction = DIRECTIONS[picked].0;
+                        changed = true;
+                    }
+
+                    let label = match port.name.trim() {
+                        "" => messages.format(
+                            MessageId::VerilogADeviceRemoveUnnamedPort,
+                            &[("number", &number)],
+                        ),
+                        named => {
+                            messages.format(MessageId::VerilogADeviceRemovePort, &[("port", named)])
+                        }
+                    };
+                    let mut slot = ui.new_child(
+                        egui::UiBuilder::new()
+                            .id_salt(("workbench.new-veriloga-device.port-remove", index))
+                            .max_rect(Rect::from_center_size(
+                                pos2(columns.cross.center(), middle(row)),
+                                vec2(CROSS_SIDE, CROSS_SIDE),
+                            )),
+                    );
+                    let cross = IconButton::new(Icon::Close)
+                        .side(CROSS_SIDE)
+                        .tooltip(&label)
+                        .show(&mut slot);
+                    laid.insert(cross.id, index);
+                    if cross.clicked() {
+                        removed = Some(index);
+                    }
+                }
+            });
+            ui.data_mut(|data| data.insert_temp(rows_offset_id(), shown.state.offset.y));
+        },
+    );
 
     if add_row(ui, &columns, messages) {
         ports.push(following(ports));

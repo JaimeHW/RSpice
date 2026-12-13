@@ -1857,14 +1857,6 @@ impl<'a> CommandForm<'a> {
         self
     }
 
-    /// The 520-point card of [`Self::option_columns`] for a form over a list
-    /// the reader grows a row at a time ([`Self::show_over`]): as tall as the
-    /// list needs, up to the window's height, before its body scrolls.
-    pub fn growing_list(mut self) -> Self {
-        self.size = DialogSize::CommandFormList;
-        self
-    }
-
     /// The 760-point card, for a form over a table of each change the
     /// command makes ([`Self::show_over`]), whose lines the narrower cards
     /// would cut to a few words.
