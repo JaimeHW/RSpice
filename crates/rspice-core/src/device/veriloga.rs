@@ -102,13 +102,37 @@ fn stamp_failure(
 #[derive(Debug, Clone, Default)]
 pub struct VerilogADevices {
     /// Device instances
-    devices: Vec<VerilogADevice>,
+    devices: Instances,
     /// The linear model each device's latest limited Newton stamp put on its
     /// terminal rows, one per device; empty after any other kind of stamp.
     newton_models: Vec<TerminalCurrentModel>,
     /// Whether the operating-point iterate solved from those stamps moves some
     /// terminal current by more than the tolerance allows.
     newton_currents_unsettled: bool,
+}
+
+/// The instances, readable freely and writable only through
+/// [`Self::edit`], which forgets every small-signal linearization measured
+/// from them: whatever the edit changes, a sweep never stamps a stale one.
+#[derive(Debug, Clone, Default)]
+struct Instances {
+    devices: Vec<VerilogADevice>,
+    small_signal: rspice_veriloga::small_signal::SmallSignalCache,
+}
+
+impl std::ops::Deref for Instances {
+    type Target = Vec<VerilogADevice>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.devices
+    }
+}
+
+impl Instances {
+    fn edit(&mut self) -> &mut Vec<VerilogADevice> {
+        self.small_signal.forget();
+        &mut self.devices
+    }
 }
 
 /// One device's limited Newton stamp as it bears on its terminal currents.
@@ -195,7 +219,7 @@ impl VerilogADevices {
 
     /// Add a device to the collection
     pub fn add(&mut self, device: VerilogADevice) {
-        self.devices.push(device);
+        self.devices.edit().push(device);
     }
 
     /// Get the number of devices
@@ -215,7 +239,7 @@ impl VerilogADevices {
 
     /// Get a mutable device by index
     pub fn get_mut(&mut self, index: usize) -> Option<&mut VerilogADevice> {
-        self.devices.get_mut(index)
+        self.devices.edit().get_mut(index)
     }
 
     /// Iterate over devices
@@ -225,7 +249,7 @@ impl VerilogADevices {
 
     /// Iterate mutably over devices
     pub fn iter_mut(&mut self) -> impl Iterator<Item = &mut VerilogADevice> {
-        self.devices.iter_mut()
+        self.devices.edit().iter_mut()
     }
 
     pub(crate) fn checkpoint_states(&self) -> Result<Vec<VerilogADeviceCheckpoint>, String> {
@@ -269,7 +293,7 @@ impl VerilogADevices {
         states: &[VerilogADeviceCheckpoint],
     ) -> Result<(), String> {
         self.validate_checkpoint_states(states)?;
-        for (device, state) in self.devices.iter_mut().zip(states) {
+        for (device, state) in self.devices.edit().iter_mut().zip(states) {
             device.apply_validated_checkpoint_state(state);
             device.restore_checkpoint_files(state).map_err(|error| {
                 format!(
@@ -282,7 +306,7 @@ impl VerilogADevices {
     }
 
     pub(crate) fn validate_timestep_acceptance(&self) -> Result<(), String> {
-        for device in &self.devices {
+        for device in self.devices.iter() {
             device.validate_advance_state().map_err(|error| {
                 format!(
                     "Verilog-A device '{}' timestep acceptance failed: {error}",
@@ -297,25 +321,25 @@ impl VerilogADevices {
     /// prepared without mutating this live collection.
     pub(crate) fn install_prepared_analysis_continuation(&mut self, devices: Vec<VerilogADevice>) {
         debug_assert_eq!(devices.len(), self.devices.len());
-        self.devices = devices;
+        *self.devices.edit() = devices;
     }
 
     pub(crate) fn apply_validated_timestep_acceptance(&mut self) {
-        for device in &mut self.devices {
+        for device in self.devices.edit() {
             device.apply_validated_advance_state();
         }
     }
 
     /// Set temperature for all devices
     pub fn set_temperature(&mut self, temp_k: Value) {
-        for device in &mut self.devices {
+        for device in self.devices.edit() {
             device.set_temperature(temp_k);
         }
     }
 
     /// Set time for all devices (transient analysis)
     pub fn set_time(&mut self, time: Value) {
-        for device in &mut self.devices {
+        for device in self.devices.edit() {
             device.set_time(time);
         }
     }
@@ -323,14 +347,14 @@ impl VerilogADevices {
     /// Start an operating point's initial-junction load: every named limiter
     /// that has never run starts from its algorithm's starting value.
     pub(crate) fn begin_initial_junction_limiting(&mut self) {
-        for device in &mut self.devices {
+        for device in self.devices.edit() {
             device.begin_initial_junction_limiting();
         }
     }
 
     /// Update voltages for all devices
     pub fn update_all_voltages(&mut self, circuit_voltages: &[Value]) {
-        for device in &mut self.devices {
+        for device in self.devices.edit() {
             device.update_all_voltages(circuit_voltages);
         }
     }
@@ -350,7 +374,7 @@ impl VerilogADevices {
         self.newton_currents_unsettled = false;
         if mode != VerilogAEvaluationMode::NewtonLimited {
             self.newton_models.clear();
-            for device in &mut self.devices {
+            for device in self.devices.edit() {
                 device
                     .try_stamp_with_mode(circuit_voltages, &mut matrix_add, &mut rhs_add, mode)
                     .map_err(|error| stamp_failure(device, circuit_voltages, &error))?;
@@ -359,7 +383,7 @@ impl VerilogADevices {
         }
         self.newton_models
             .resize_with(self.devices.len(), TerminalCurrentModel::default);
-        for (device, model) in self.devices.iter_mut().zip(&mut self.newton_models) {
+        for (device, model) in self.devices.edit().iter_mut().zip(&mut self.newton_models) {
             let TerminalCurrentModel {
                 entries, sources, ..
             } = model;
@@ -382,6 +406,43 @@ impl VerilogADevices {
             model.reduce(terminal_rows, circuit_voltages);
         }
         Ok(())
+    }
+
+    /// Each instance's small-signal linearization at `operating_point`, for
+    /// the analysis whose runtime code is `analysis`.
+    ///
+    /// Measured from a copy of each instance on the first ask and kept until
+    /// an instance changes, so a frequency sweep measures once and every
+    /// point after the first only scales and adds.
+    pub(crate) fn small_signal_models(
+        &self,
+        analysis: u8,
+        operating_point: &[Value],
+    ) -> Result<std::sync::Arc<[rspice_veriloga::small_signal::SmallSignalModel]>, String> {
+        self.devices
+            .small_signal
+            .get_or_measure(analysis, 0, 0.0, operating_point, || {
+                self.devices
+                    .iter()
+                    .map(|device| {
+                        let mut linearized = device.clone();
+                        linearized.try_set_analysis_type(analysis).map_err(|error| {
+                            format!(
+                                "Verilog-A device '{}' small-signal analysis setup failed: {error}",
+                                device.name
+                            )
+                        })?;
+                        linearized
+                            .try_small_signal_model(operating_point)
+                            .map_err(|error| {
+                                format!(
+                                    "Verilog-A device '{}' small-signal stamping failed: {error}",
+                                    device.name
+                                )
+                            })
+                    })
+                    .collect()
+            })
     }
 
     /// Judge the operating-point iterate `solution` solved from the latest

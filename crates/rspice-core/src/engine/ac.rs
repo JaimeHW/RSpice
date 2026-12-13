@@ -2158,107 +2158,60 @@ impl Engine {
             // descriptor instead, so none of them is stamped here; a host's
             // D/A bridges still are.
             let complex_stamps = include_reduced_dynamic_stamps;
-            for device in circuit.veriloga_devices().iter().filter(|_| complex_stamps) {
-                // Stateful Verilog-A derivatives are complex transfer
-                // actions. The runtime evaluates the complete differentiated
-                // program as one phasor so nested ddt/idt, Laplace, Zi, and
-                // absdelay operators retain their cross-component terms.
-                let mut cloned = device.clone();
-                let device_name = cloned.name.to_string();
-                cloned
-                    .try_set_analysis_type(physical_analysis.runtime_code())
-                    .map_err(|err| {
+            let analysis = physical_analysis.runtime_code();
+            let mut add = |row, col, real, imag| matrix.add(row, col, Complex64::new(real, imag));
+            // Each runtime device's admittance is measured once per operating
+            // point from its compiled model; every frequency point after the
+            // first only scales and adds. Nested ddt/idt, Laplace, Zi and
+            // absdelay operators keep their cross-component terms.
+            let devices = circuit.veriloga_devices();
+            if complex_stamps && !devices.is_empty() {
+                let models = devices
+                    .small_signal_models(analysis, op_voltages)
+                    .map_err(SimulationError::Circuit)?;
+                for (device, model) in devices.iter().zip(models.iter()) {
+                    model.stamp(frequency_hz, &mut add).map_err(|err| {
                         SimulationError::Circuit(format!(
-                            "Verilog-A device '{device_name}' small-signal analysis setup failed: {err}"
+                            "Verilog-A device '{}' small-signal stamping failed: {err}",
+                            device.name
                         ))
                     })?;
-                cloned
-                    .try_stamp_small_signal_complex(
-                        op_voltages,
-                        frequency_hz,
-                        |row, col, real, imag| {
-                            matrix.add(row, col, Complex64::new(real, imag));
-                        },
-                    )
-                    .map_err(|err| {
-                        SimulationError::Circuit(format!(
-                            "Verilog-A device '{device_name}' small-signal stamping failed: {err}"
-                        ))
-                    })?;
+                }
             }
-            // A mixed module's analog half is the same runtime device and
-            // linearizes the same way, at the held equilibrium: its discrete
-            // inputs are state slots of the device, frozen in the clone, so the
-            // digital half contributes no derivative (S2, S5(a)). Its own D/A
-            // bridges add the conductance of their held level (S3).
+            // A mixed module's analog half linearizes the same way (S2,
+            // S5(a)); its own D/A bridges add the conductance of their held
+            // level (S3).
             for host in &circuit.mixed_signal_hosts {
                 if complex_stamps {
-                    let mut cloned = host.analog_device().clone();
-                    let instance = host.instance_name();
-                    cloned
-                        .try_set_analysis_type(physical_analysis.runtime_code())
-                        .map_err(|err| {
+                    let models = host
+                        .small_signal_model(analysis, circuit.veriloga_point_time, op_voltages)
+                        .map_err(SimulationError::Circuit)?;
+                    for model in models.iter() {
+                        model.stamp(frequency_hz, &mut add).map_err(|err| {
                             SimulationError::Circuit(format!(
-                                "mixed Verilog-AMS instance '{instance}' small-signal analysis setup failed: {err}"
+                                "mixed Verilog-AMS instance '{}' small-signal stamping failed: {err}",
+                                host.instance_name()
                             ))
                         })?;
-                    // The host's own solver inputs hold the time of its last
-                    // trial; the linearization reads the circuit's point time,
-                    // as the runtime devices do.
-                    cloned
-                        .try_set_time(circuit.veriloga_point_time)
-                        .map_err(|err| {
-                            SimulationError::Circuit(format!(
-                                "mixed Verilog-AMS instance '{instance}' small-signal time setup failed: {err}"
-                            ))
-                        })?;
-                    cloned
-                        .try_stamp_small_signal_complex(
-                            op_voltages,
-                            frequency_hz,
-                            |row, col, real, imag| {
-                                matrix.add(row, col, Complex64::new(real, imag));
-                            },
-                        )
-                        .map_err(|err| {
-                            SimulationError::Circuit(format!(
-                                "mixed Verilog-AMS instance '{instance}' small-signal stamping failed: {err}"
-                            ))
-                        })?;
+                    }
                 }
                 host.stamp_small_signal_bridges(|row, col, conductance| {
-                    matrix.add(row, col, Complex64::new(conductance, 0.0));
+                    add(row, col, conductance, 0.0);
                 });
             }
         }
         #[cfg(feature = "veriloga-builtins-base")]
         if circuit.has_generated_veriloga_devices() {
-            let omega = 2.0 * std::f64::consts::PI * frequency_hz;
-            let mut generated = circuit.generated_veriloga_devices().clone();
-            let num_nodes = circuit.num_nodes();
-            let simparams = circuit.generated_simulation_parameters;
-            generated.set_timepoint(
-                circuit.veriloga_point_time,
-                0.0,
-                crate::device::veriloga_builtins::GeneratedDdtCoefficients::inactive(),
-            );
-            generated
-                .stamp_small_signal_real_all(
+            circuit
+                .generated_veriloga_devices()
+                .stamp_small_signal_all(
                     matrix,
                     op_voltages,
-                    num_nodes,
+                    circuit.num_nodes(),
+                    2.0 * std::f64::consts::PI * frequency_hz,
+                    circuit.veriloga_point_time,
                     physical_analysis.generated_kind(),
-                    simparams,
-                )
-                .map_err(|error| SimulationError::Circuit(error.to_string()))?;
-            generated
-                .stamp_small_signal_reactive_all(
-                    matrix,
-                    op_voltages,
-                    num_nodes,
-                    omega,
-                    physical_analysis.generated_kind(),
-                    simparams,
+                    circuit.generated_simulation_parameters,
                 )
                 .map_err(|error| SimulationError::Circuit(error.to_string()))?;
         }

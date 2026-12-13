@@ -400,6 +400,49 @@ struct GeneratedEvaluationKey {
     solution: Vec<u64>,
 }
 
+/// A copy of the generated instances prepared for one small-signal operating
+/// point, so a frequency sweep copies them once rather than at every point.
+/// Forgotten by every change to the instances; a copy of the owner starts
+/// without one.
+#[cfg(feature = "veriloga-builtins-base")]
+#[derive(Default)]
+struct SmallSignalCopy(std::sync::Mutex<Option<(SmallSignalPoint, Vec<BuiltinVerilogAInstance>)>>);
+
+/// What a [`SmallSignalCopy`] was prepared for.
+#[cfg(feature = "veriloga-builtins-base")]
+#[derive(PartialEq)]
+struct SmallSignalPoint {
+    analysis: u8,
+    simparams: GeneratedSimulationParameters,
+    time: u64,
+    num_nodes: usize,
+    solution: Vec<u64>,
+}
+
+#[cfg(feature = "veriloga-builtins-base")]
+impl Clone for SmallSignalCopy {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
+#[cfg(feature = "veriloga-builtins-base")]
+impl std::fmt::Debug for SmallSignalCopy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SmallSignalCopy")
+    }
+}
+
+#[cfg(feature = "veriloga-builtins-base")]
+impl SmallSignalCopy {
+    fn forget(&mut self) {
+        *self
+            .0
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+    }
+}
+
 /// The generated instances, and the evaluation their state is, if nothing has
 /// changed it since.
 ///
@@ -408,13 +451,14 @@ struct GeneratedEvaluationKey {
 /// no method that changes an instance can leave the store claiming it.
 #[cfg(feature = "veriloga-builtins-base")]
 mod instance_store {
-    use super::{BuiltinVerilogAInstance, GeneratedEvaluationKey};
+    use super::{BuiltinVerilogAInstance, GeneratedEvaluationKey, SmallSignalCopy};
 
     #[derive(Debug, Clone, Default)]
     pub(super) struct InstanceStore {
         devices: Vec<BuiltinVerilogAInstance>,
         evaluated: GeneratedEvaluationKey,
         holds_evaluation: bool,
+        small_signal: SmallSignalCopy,
     }
 
     impl InstanceStore {
@@ -426,7 +470,15 @@ mod instance_store {
         #[inline]
         pub(super) fn get_mut(&mut self) -> &mut Vec<BuiltinVerilogAInstance> {
             self.holds_evaluation = false;
+            self.small_signal.forget();
             &mut self.devices
+        }
+
+        /// The copy small-signal analyses stamp from; see
+        /// [`super::BuiltinVerilogADevices::stamp_small_signal_all`].
+        #[inline]
+        pub(super) fn small_signal(&self) -> &SmallSignalCopy {
+            &self.small_signal
         }
 
         /// Whether the instances hold the evaluation `key` describes.
@@ -1090,47 +1142,73 @@ impl BuiltinVerilogADevices {
         }
     }
 
+    /// Stamp every instance's small-signal admittance at `omega` around
+    /// `voltages`, at the circuit's point time `time`.
+    ///
+    /// Stamped from a copy of the instances prepared on the first point of an
+    /// operating point and kept until an instance changes, so the instances
+    /// themselves are untouched and a sweep copies them once.
     #[doc(hidden)]
-    pub fn stamp_small_signal_real_all(
-        &mut self,
-        matrix: &mut ComplexMatrix,
-        voltages: &[Value],
-        num_nodes: usize,
-        analysis: GeneratedAnalysisKind,
-        simparams: GeneratedSimulationParameters,
-    ) -> Result<(), GeneratedVerilogAEvaluationError> {
-        for device in self.devices.get_mut() {
-            device
-                .stamp_small_signal_real(matrix, voltages, num_nodes, analysis, simparams)
-                .map_err(|source| GeneratedVerilogAEvaluationError {
-                    instance_name: device.instance_name.clone(),
-                    model_name: device.model_name,
-                    source,
-                })?;
-        }
-        Ok(())
-    }
-
-    #[doc(hidden)]
-    pub fn stamp_small_signal_reactive_all(
-        &mut self,
+    #[allow(clippy::too_many_arguments)]
+    pub fn stamp_small_signal_all(
+        &self,
         matrix: &mut ComplexMatrix,
         voltages: &[Value],
         num_nodes: usize,
         omega: Value,
+        time: Value,
         analysis: GeneratedAnalysisKind,
         simparams: GeneratedSimulationParameters,
     ) -> Result<(), GeneratedVerilogAEvaluationError> {
-        for device in self.devices.get_mut() {
+        let mut copy = self
+            .devices
+            .small_signal()
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let prepared = copy.as_ref().is_some_and(|(point, _)| {
+            point.analysis == analysis.code()
+                && point.simparams == simparams
+                && point.time == time.to_bits()
+                && point.num_nodes == num_nodes
+                && point.solution.len() == voltages.len()
+                && point
+                    .solution
+                    .iter()
+                    .zip(voltages)
+                    .all(|(&kept, value)| kept == value.to_bits())
+        });
+        if !prepared {
+            let mut devices = self.devices.get().to_vec();
+            for device in &mut devices {
+                device.set_timepoint(time, 0.0, GeneratedDdtCoefficients::inactive());
+            }
+            let point = SmallSignalPoint {
+                analysis: analysis.code(),
+                simparams,
+                time: time.to_bits(),
+                num_nodes,
+                solution: voltages.iter().map(|value| value.to_bits()).collect(),
+            };
+            *copy = Some((point, devices));
+        }
+        let (_, devices) = copy.as_mut().expect("prepared above");
+        let failure = |device: &BuiltinVerilogAInstance, source| GeneratedVerilogAEvaluationError {
+            instance_name: device.instance_name.clone(),
+            model_name: device.model_name,
+            source,
+        };
+        for device in devices.iter_mut() {
+            device
+                .stamp_small_signal_real(matrix, voltages, num_nodes, analysis, simparams)
+                .map_err(|source| failure(device, source))?;
+        }
+        for device in devices.iter_mut() {
             device
                 .stamp_small_signal_reactive(
                     matrix, voltages, num_nodes, omega, analysis, simparams,
                 )
-                .map_err(|source| GeneratedVerilogAEvaluationError {
-                    instance_name: device.instance_name.clone(),
-                    model_name: device.model_name,
-                    source,
-                })?;
+                .map_err(|source| failure(device, source))?;
         }
         Ok(())
     }

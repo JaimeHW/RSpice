@@ -953,11 +953,25 @@ impl From<DigitalRunError> for MixedSignalError {
 /// [`MixedSignalHost::analog`] — and stays in a cell only for the captures
 /// that are genuinely rare, a host clone and a checkpoint.
 #[derive(Clone)]
-struct MixedCell<T>(Arc<T>);
+struct MixedCell<T>(Arc<T>, u64);
+
+/// The source of [`MixedCell::revision`]: every write in the process takes
+/// the next number, so two cells with one revision hold one payload image.
+static MIXED_CELL_REVISIONS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn next_mixed_cell_revision() -> u64 {
+    MIXED_CELL_REVISIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
 
 impl<T: Clone> MixedCell<T> {
     fn new(value: T) -> Self {
-        Self(Arc::new(value))
+        Self(Arc::new(value), next_mixed_cell_revision())
+    }
+
+    /// Which payload image this is: it changes on every mutable view taken,
+    /// and a copy or a restored capture carries the one it was taken at.
+    fn revision(&self) -> u64 {
+        self.1
     }
 
     /// Take a mutable view, copying the payload first if a rollback image
@@ -967,6 +981,7 @@ impl<T: Clone> MixedCell<T> {
     /// can fail a change that puts the deep copies back.
     #[inline]
     fn make_mut(&mut self) -> &mut T {
+        self.1 = next_mixed_cell_revision();
         let (value, copied) = settle_cost::make_mut_reporting_copy(&mut self.0);
         if copied {
             settle_cost::note_mixed_trial_deep_copy();
@@ -1794,6 +1809,10 @@ pub struct MixedSignalHost {
     /// *are* rare still want the deferral: a host clone (a `CircuitData` copy)
     /// and a [checkpoint](Self::checkpoint).
     analog: MixedCell<VerilogADevice>,
+    /// The analog half's small-signal linearization, measured once per
+    /// operating point and kept for the [`MixedCell::revision`] it was
+    /// measured from.
+    small_signal: rspice_veriloga::small_signal::SmallSignalCache,
     /// The solver inputs [`Self::analog`] is currently holding.
     analog_inputs: AnalogSolverInputs,
     state: MixedState,
@@ -2278,6 +2297,7 @@ impl MixedSignalHost {
             source_digest,
             resolution,
             analog: MixedCell::new(analog),
+            small_signal: Default::default(),
             analog_inputs: AnalogSolverInputs::analysis_start(2),
             state: MixedState {
                 digital: MixedCell::new(MixedDigital::Owned(Box::new(digital))),
@@ -2632,6 +2652,54 @@ impl MixedSignalHost {
     #[doc(hidden)]
     pub fn analog_device(&self) -> &VerilogADevice {
         &self.analog
+    }
+
+    /// The analog half's small-signal linearization at `operating_point`,
+    /// for the analysis whose runtime code is `analysis`, at the circuit's
+    /// point time `time`.
+    ///
+    /// The analog half is the same runtime device as a plain instance and
+    /// linearizes the same way, at the held equilibrium: its discrete inputs
+    /// are state slots of the device, frozen in the copy measured, so the
+    /// digital half contributes no derivative. Measured on the first ask and
+    /// kept until the analog half changes.
+    pub(crate) fn small_signal_model(
+        &self,
+        analysis: u8,
+        time: f64,
+        operating_point: &[f64],
+    ) -> Result<std::sync::Arc<[rspice_veriloga::small_signal::SmallSignalModel]>, String> {
+        let instance = &self.instance;
+        self.small_signal.get_or_measure(
+            analysis,
+            self.analog.revision(),
+            time,
+            operating_point,
+            || {
+                let mut linearized = (*self.analog).clone();
+                linearized.try_set_analysis_type(analysis).map_err(|error| {
+                    format!(
+                        "mixed Verilog-AMS instance '{instance}' small-signal analysis setup failed: {error}"
+                    )
+                })?;
+                // The host's own solver inputs hold the time of its last
+                // trial; the linearization reads the circuit's point time,
+                // as the runtime devices do.
+                linearized.try_set_time(time).map_err(|error| {
+                    format!(
+                        "mixed Verilog-AMS instance '{instance}' small-signal time setup failed: {error}"
+                    )
+                })?;
+                let model = linearized
+                    .try_small_signal_model(operating_point)
+                    .map_err(|error| {
+                        format!(
+                            "mixed Verilog-AMS instance '{instance}' small-signal stamping failed: {error}"
+                        )
+                    })?;
+                Ok(vec![model])
+            },
+        )
     }
 
     /// The warnings the analog half's file table raised at accepted points.
