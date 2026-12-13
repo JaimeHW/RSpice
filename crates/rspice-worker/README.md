@@ -79,4 +79,4 @@ CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER=wasm-bindgen-test-runner \
   cargo test --locked -p rspice-worker --target wasm32-unknown-unknown --test browser_worker_transport
 ```
 
-Licensed under the [RSpice Personal Use License](../../LICENSE).
+Licensed under the [RSpice License](../../LICENSE).

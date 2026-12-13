@@ -76,4 +76,4 @@ cannot allocate a buffer refuses it as that allocation
 cargo test -p rspice-simulation-contract
 ```
 
-Licensed under the [RSpice Personal Use License](../../LICENSE).
+Licensed under the [RSpice License](../../LICENSE).

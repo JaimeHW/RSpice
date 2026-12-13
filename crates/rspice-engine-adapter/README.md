@@ -133,4 +133,4 @@ cargo test -p rspice-engine-adapter
 `tests/readme_contract.rs` holds the wire-contract table above to the constants
 it names.
 
-Licensed under the [RSpice Personal Use License](../../LICENSE).
+Licensed under the [RSpice License](../../LICENSE).

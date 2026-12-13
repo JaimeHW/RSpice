@@ -71,4 +71,4 @@ anything. The crate stands apart so that boundary can be enforced:
 cargo test -p rspice-schematic-editor
 ```
 
-Licensed under the [RSpice Personal Use License](../../LICENSE).
+Licensed under the [RSpice License](../../LICENSE).

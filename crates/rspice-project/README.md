@@ -84,4 +84,4 @@ A project is one UTF-8 JSON document, pretty-printed with a trailing newline.
 cargo test -p rspice-project
 ```
 
-Licensed under the [RSpice Personal Use License](../../LICENSE).
+Licensed under the [RSpice License](../../LICENSE).

@@ -123,4 +123,4 @@ gates only on budgets passed to it: fill, absolute time per LU nonzero, or
 refactor and solve cost relative to a full factorization. CI runs the fill and
 relative gates and uploads the JSON report.
 
-Licensed under the [RSpice Personal Use License](../../LICENSE).
+Licensed under the [RSpice License](../../LICENSE).

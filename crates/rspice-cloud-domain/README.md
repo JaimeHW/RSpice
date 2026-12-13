@@ -45,4 +45,4 @@ checked by `is_valid_simulation_execution_manifest`.
 cargo test -p rspice-cloud-domain
 ```
 
-Licensed under the [RSpice Personal Use License](../../LICENSE).
+Licensed under the [RSpice License](../../LICENSE).

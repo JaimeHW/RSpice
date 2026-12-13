@@ -172,4 +172,4 @@ design at once. A recorded detail names files relative to its design (or to
 the corpus root), so a re-record on another machine or worktree leaves the
 table unchanged.
 
-Licensed under the [RSpice Personal Use License](../../LICENSE).
+Licensed under the [RSpice License](../../LICENSE).

@@ -88,7 +88,7 @@ index 0000000..22d2f95
 +modules also carry `wasm_bindgen_test` cases, run under a wasm test runner
 +against the `wasm32-unknown-unknown` target.
 +
-+Licensed under the [RSpice Personal Use License](../../LICENSE).
++Licensed under the [RSpice License](../../LICENSE).
 diff --git a/crates/rspice-cloud-client/src/client.rs b/crates/rspice-cloud-client/src/client.rs
 index c95aca9..1feb783 100644
 --- a/crates/rspice-cloud-client/src/client.rs
@@ -637,7 +637,7 @@ index 0000000..90ce2b0
 +cargo test -p rspice-cloud-contract
 +```
 +
-+Licensed under the [RSpice Personal Use License](../../LICENSE).
++Licensed under the [RSpice License](../../LICENSE).
 diff --git a/crates/rspice-cloud-contract/src/lib.rs b/crates/rspice-cloud-contract/src/lib.rs
 index 03fcff9..0a48f99 100644
 --- a/crates/rspice-cloud-contract/src/lib.rs
@@ -878,7 +878,7 @@ index 0000000..84661ea
 +cargo test -p rspice-cloud-domain
 +```
 +
-+Licensed under the [RSpice Personal Use License](../../LICENSE).
++Licensed under the [RSpice License](../../LICENSE).
 diff --git a/crates/rspice-cloud-domain/src/execution.rs b/crates/rspice-cloud-domain/src/execution.rs
 index 95fe9f4..8f469a5 100644
 --- a/crates/rspice-cloud-domain/src/execution.rs

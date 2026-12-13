@@ -158,4 +158,4 @@ browser, which runs simulations through the module worker guarded by
 RSpice-Site repository, whose packaged tree
 `tools/ci/check_browser_release.py` qualifies.
 
-Licensed under the [RSpice Personal Use License](../../LICENSE).
+Licensed under the [RSpice License](../../LICENSE).

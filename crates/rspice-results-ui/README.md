@@ -72,4 +72,4 @@ closure.
 cargo test -p rspice-results-ui
 ```
 
-Licensed under the [RSpice Personal Use License](../../LICENSE).
+Licensed under the [RSpice License](../../LICENSE).

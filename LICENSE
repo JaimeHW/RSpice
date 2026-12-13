@@ -1,50 +1,228 @@
-RSPICE PERSONAL USE LICENSE
-Version 1.1
+RSPICE LICENSE
+Version 2.0
 
-Copyright (c) 2026 RSpice Contributors. All rights reserved.
+Copyright (c) 2026 James Whitfield. All rights not granted below are reserved.
 
-TERMS AND CONDITIONS
 
-1. DEFINITIONS
-   (a) "Software" means the RSpice source code, documentation, and any compiled binaries.
-   (b) "Personal Use" means use by an individual for private, non-commercial purposes including hobby projects, self-education, and academic coursework.
-   (c) "Commercial Use" means any use intended for or directed toward commercial advantage or monetary compensation, including but not limited to: using the Software to design products for sale, offering the Software as a service, integrating it into commercial products, or using it for prototyping, evaluation, or development in connection with any commercial endeavor.
-   (d) "Copyright Holder" means RSpice Contributors.
+IN SHORT
+(This summary is not part of the license. The numbered terms below govern.)
 
-2. GRANT OF LICENSE
-   Subject to the terms of this License, you are granted a non-exclusive, non-transferable, revocable license to:
-   (a) Download, install, and compile the source code of the Software;
-   (b) Run and use the compiled Software for Personal Use only;
-   (c) Use the Software for academic research at educational institutions, provided results are published openly and not for commercial gain.
+- The standard analyses are free for everyone, companies of any size included,
+  for any purpose.
+- The advanced analyses are free for individuals, for schools and universities,
+  and for organizations with fewer than 250 employees and less than
+  US$10 million in annual revenue. People at larger organizations can evaluate
+  them free for 60 days; after that, the organization needs a commercial
+  license.
+- You own everything you make with RSpice.
+- Building RSpice into another product, offering it to others as a service, or
+  distributing modified copies needs a separate agreement.
 
-3. RESTRICTIONS
-   The following activities are strictly PROHIBITED without express written permission from the Copyright Holder:
-   (a) COMMERCIAL USE: Any Commercial Use of the Software is prohibited. This includes prototyping, evaluation, or any development activity related to a commercial product or service, regardless of whether revenue has been generated.
-   (b) REDISTRIBUTION: You may not redistribute, re-host, sublicense, mirror, or otherwise make the source code or compiled binaries available to third parties.
-   (c) MODIFICATION AND DISTRIBUTION: You may modify the Software for your Personal Use, but you may not distribute modified versions.
-   (d) DERIVATIVE WORKS: You may not create derivative works based on the Software for distribution or Commercial Use.
 
-4. NO CONTRIBUTIONS
-   This project does not accept code contributions, pull requests, or patches. You may report issues or suggest features, but any submissions of code will not be reviewed or merged. By submitting any feedback or suggestions, you grant the Copyright Holder a perpetual, irrevocable, royalty-free license to use such feedback without restriction.
+1. ACCEPTANCE
 
-5. TRADEMARK
-   This License does not grant permission to use the trade names, trademarks, service marks, or product names of the Copyright Holder, except as required for describing the origin of the Software.
+To use the software you must agree to these terms. The installer asks you to
+agree before it installs. By installing, building, running or otherwise using
+the software, in a web browser included, you agree to these terms. If you
+accept for an organization, you confirm that you may bind it, and these terms
+bind it too.
 
-6. TERMINATION
-   (a) This License is effective until terminated.
-   (b) Your rights under this License will terminate automatically without notice if you fail to comply with any of its terms.
-   (c) Upon termination, you must cease all use of the Software and destroy all copies in your possession.
 
-7. COMMERCIAL LICENSING
-   For Commercial Use, please contact the Copyright Holder to obtain a commercial license.
+2. DEFINITIONS
 
-8. NO WARRANTY
-   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+(a) "Software" means RSpice, in source and compiled form, as the licensor
+    released it, with its documentation.
 
-9. LIMITATION OF LIABILITY
-   IN NO EVENT SHALL THE COPYRIGHT HOLDER BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE. IN NO EVENT SHALL THE COPYRIGHT HOLDER'S TOTAL LIABILITY EXCEED THE AMOUNT PAID BY YOU FOR THE SOFTWARE.
+(b) "Licensor" means James Whitfield.
 
-10. GENERAL
-    (a) This License constitutes the entire agreement between you and the Copyright Holder concerning the Software.
-    (b) If any provision of this License is held to be unenforceable, the remaining provisions shall remain in effect.
-    (c) Failure to enforce any provision of this License shall not constitute a waiver of such provision.
+(c) "You" means the individual or organization that accepts these terms.
+
+(d) "Organization" means any company, sole proprietorship, partnership,
+    government body, non-profit or other entity, counted together with every
+    entity that controls it, that it controls, or that is under common control
+    with it. "Control" means owning more than half of an entity's voting
+    interests, or having the power to direct its management.
+
+(e) A "Small Organization" is an organization that, counted that way, has
+    fewer than 250 employees and had less than US$10,000,000 (or the
+    equivalent in another currency) in revenue in its last full financial
+    year. Every other organization is a "Large Organization".
+
+(f) An "Educational Institution" is a school, college or university that is
+    accredited or recognized by the relevant public authority.
+
+(g) "Advanced Features" are:
+    (i)  every analysis that finds a periodic or quasi-periodic steady state,
+         by shooting, harmonic balance or any other method, and every analysis
+         performed about such a steady state, including periodic AC, periodic
+         transfer function, periodic noise, periodic S-parameter and periodic
+         stability or loop-gain analyses, but not stopping a transient
+         analysis once it detects that the circuit has settled; and
+    (ii) any other feature that the documentation of a released version names
+         as an Advanced Feature at the time of that release.
+
+(h) "Standard Features" are every part of the software that is not an
+    Advanced Feature, including its Verilog-A compiler.
+
+(i) "Your Work" means the circuits, schematics, symbols, netlists, models,
+    simulation results, reports, data and designs that you create with the
+    software or put into it.
+
+
+3. WHOSE USE IT IS
+
+Use of the software for an organization's work counts as that organization's
+use, whoever installs or runs it. An employee's use for their employer counts
+as the employer's use. A contractor's use for a client counts as the client's
+use when the contractor works on the client's systems or with a copy the
+client provides; otherwise it counts as the contractor's own. Research done
+under contract for a Large Organization counts as that organization's use.
+
+
+4. FREE LICENSE
+
+Subject to these terms, the licensor grants you a worldwide, royalty-free,
+non-exclusive, non-transferable license, under the licensor's copyrights and
+patents, to install, run, copy and modify the software as follows.
+
+(a) Anyone may use the Standard Features for any purpose, commercial or not,
+    whatever the size of their organization.
+
+(b) The Advanced Features may be used free of charge:
+    (i)   by an individual for personal purposes;
+    (ii)  by a Small Organization for any purpose;
+    (iii) by an Educational Institution, its staff and its students, for
+          teaching, learning and academic research; and
+    (iv)  by a person working for a Large Organization, to evaluate them for
+          that organization, for 60 days from that person's first use of any
+          Advanced Feature.
+
+(c) You may modify the software for your own use or, for an organization, for
+    its internal use. You may not distribute modified versions.
+
+
+5. COMMERCIAL LICENSE
+
+A Large Organization that uses Advanced Features beyond the evaluation in
+section 4(b)(iv) needs a commercial license from the licensor. Prices and
+terms are available from jameswhitfield65@gmail.com. They are not part of this
+license and may change. Where a commercial license differs from this license,
+the commercial license governs for the organization that holds it.
+
+
+6. AN ORGANIZATION THAT GROWS
+
+A Small Organization that becomes a Large Organization may keep using the
+Advanced Features for 90 days after it does. After that, it needs a commercial
+license to keep using them.
+
+
+7. SHARING COPIES
+
+You may give others unmodified copies of the software, as the licensor
+released it, free of charge and with these terms included: for example on
+teaching computers, in course materials, or as a package built from the
+unmodified source in an operating system's software repository. Each recipient
+receives its license from the licensor under these terms. You may not charge
+for copies, or include the software in another product.
+
+
+8. USES THAT NEED A SEPARATE AGREEMENT
+
+Whatever the size of your organization, you need a separate written agreement
+with the licensor to:
+
+(a) distribute the software or any part of it, except as section 7 allows,
+    modified versions included;
+
+(b) include the software or any part of it, its simulation engine, libraries
+    and models included, in another product, or offer an edition of it under
+    another name or brand;
+
+(c) let anyone outside your organization use the software's functionality
+    through a hosted service, a network interface, an application programming
+    interface, or an automated agent that runs simulations for them;
+
+(d) use the software, its source code or its documentation to develop, train
+    or improve a circuit simulator or simulation service that competes with
+    the software; or
+
+(e) remove, alter or hide the licensor's copyright or license notices.
+
+
+9. YOUR WORK IS YOURS
+
+The licensor claims no rights in Your Work. You may use, publish and sell Your
+Work, and build products from it, for any purpose, work made under the free
+license included.
+
+
+10. MODELS, LIBRARIES AND EXAMPLES FOR RSPICE
+
+Anyone, component manufacturers included, may create and publish device
+models, symbol libraries, example circuits and other files for use with the
+software, free of charge or for sale, without a separate agreement, as long as
+they do not include the software or any part of it.
+
+
+11. THIRD-PARTY COMPONENTS
+
+Some parts of the software come from others under their own licenses, which
+the NOTICE file lists. Those licenses govern those parts.
+
+
+12. CONTRIBUTIONS AND SUGGESTIONS
+
+The licensor does not accept code contributions. You may report problems and
+suggest features. If you send code, ideas or feedback anyway, the licensor may
+use them for any purpose, without obligation to you.
+
+
+13. PATENTS
+
+The license in section 4 covers the licensor's patents as far as needed to use
+the software as these terms allow. If you or your organization claim that the
+software infringes a patent, all your licenses under these terms end.
+
+
+14. NOTICES AND NAME
+
+Keep this license and the copyright notices in every copy you make. These
+terms give you no right to use the RSpice name or logo, except to say
+truthfully that you use the software, or to name the unmodified copies you
+share under section 7.
+
+
+15. DURATION AND BREACH
+
+Your license for the version you received is perpetual, and the licensor will
+not revoke it except as follows. If you break these terms, the licensor may
+notify you in writing. If, within 30 days of the first such notice, you comply
+fully and take practical steps to correct past breaches, your license
+continues. Otherwise, or if you break these terms again after that notice,
+your license ends. Sections 9, 17 and 18 survive its end.
+
+
+16. VERSIONS
+
+These terms apply to the version of the software they came with. The licensor
+may release later versions under different terms. Those terms do not change
+your license for versions you already have.
+
+
+17. NO WARRANTY, NO LIABILITY
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR
+PURPOSE AND NON-INFRINGEMENT. SIMULATION RESULTS ARE ESTIMATES AND MUST BE
+VERIFIED BEFORE THEY ARE RELIED ON. TO THE FULLEST EXTENT THE LAW ALLOWS, THE
+LICENSOR WILL NOT BE LIABLE FOR ANY DAMAGES OF ANY KIND ARISING FROM THE
+SOFTWARE OR ITS USE, EVEN IF TOLD OF THEIR POSSIBILITY.
+
+
+18. GENERAL
+
+If any term is unenforceable, the rest remain in effect, and that term applies
+as far as the law allows. These terms are governed by the laws of
+the State of Texas, USA, excluding its conflict-of-laws rules. For questions and
+commercial licenses, contact jameswhitfield65@gmail.com.

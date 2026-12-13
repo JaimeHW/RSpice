@@ -172,4 +172,4 @@ dialect. The core's `macro_benchmark_contract` tests build the same 1k/10k
 ladders and check them and selected-current behavior independently of timing
 runs.
 
-Licensed under the [RSpice Personal Use License](../../LICENSE).
+Licensed under the [RSpice License](../../LICENSE).

@@ -85,4 +85,4 @@ cargo test -p rspice-design --features symbol-artwork,generated-veriloga-catalog
 The second run adds the embedded-artwork tests and the bindings checked
 against the shipped generated Verilog-A catalog.
 
-Licensed under the [RSpice Personal Use License](../../LICENSE).
+Licensed under the [RSpice License](../../LICENSE).

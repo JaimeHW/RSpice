@@ -56,4 +56,4 @@ crate, egui or other GUI package, and simulator package.
 cargo test -p rspice-vocabulary
 ```
 
-Licensed under the [RSpice Personal Use License](../../LICENSE).
+Licensed under the [RSpice License](../../LICENSE).

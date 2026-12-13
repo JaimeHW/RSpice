@@ -73,4 +73,4 @@ among them.
 cargo test -p rspice-model-library
 ```
 
-Licensed under the [RSpice Personal Use License](../../LICENSE).
+Licensed under the [RSpice License](../../LICENSE).

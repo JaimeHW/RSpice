@@ -48,4 +48,4 @@ drift between the hydrated pane and the page it replaces, which is why
 cargo test -p rspice-viewer
 ```
 
-Licensed under the [RSpice Personal Use License](../../LICENSE).
+Licensed under the [RSpice License](../../LICENSE).

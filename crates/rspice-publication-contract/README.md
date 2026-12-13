@@ -72,4 +72,4 @@ them with:
 cargo test -p rspice-publication-contract --test golden regenerate_fixtures -- --ignored
 ```
 
-Licensed under the [RSpice Personal Use License](../../LICENSE).
+Licensed under the [RSpice License](../../LICENSE).

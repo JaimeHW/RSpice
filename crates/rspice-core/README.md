@@ -242,4 +242,4 @@ with `--target wasm32-unknown-unknown --release --no-default-features
 --features veriloga-wasm-jit`. The solver-kernel benchmark measures
 `rspice-matrix` directly: `cargo run --release -p rspice-bench -- klu`.
 
-Licensed under the [RSpice Personal Use License](../../LICENSE).
+Licensed under the [RSpice License](../../LICENSE).

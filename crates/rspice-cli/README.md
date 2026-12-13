@@ -1057,4 +1057,4 @@ rspice compare results.csv golden.csv --bless
 Every failure category maps to a documented nonzero exit code, so a pipeline
 step can gate on the exit status alone.
 
-Licensed under the [RSpice Personal Use License](../../LICENSE).
+Licensed under the [RSpice License](../../LICENSE).

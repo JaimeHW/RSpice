@@ -52,4 +52,4 @@ sets.
 cargo test -p rspice-cloud-contract
 ```
 
-Licensed under the [RSpice Personal Use License](../../LICENSE).
+Licensed under the [RSpice License](../../LICENSE).

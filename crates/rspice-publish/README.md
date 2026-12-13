@@ -93,4 +93,4 @@ RSPICE_VIEWER_RUNTIME_DIR=<dir> cargo build --locked --release -p rspice-publish
 cargo test -p rspice-publish
 ```
 
-Licensed under the [RSpice Personal Use License](../../LICENSE).
+Licensed under the [RSpice License](../../LICENSE).

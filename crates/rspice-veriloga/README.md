@@ -342,4 +342,4 @@ cargo test -p rspice-veriloga --test canonical_device \
 `bsim4_frontier.rs` activates only when `RSPICE_BSIM4_VA` points at an
 externally supplied BSIM4.8 source.
 
-Licensed under the [RSpice Personal Use License](../../LICENSE).
+Licensed under the [RSpice License](../../LICENSE).

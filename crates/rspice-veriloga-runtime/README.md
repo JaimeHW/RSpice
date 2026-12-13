@@ -91,4 +91,4 @@ This crate's `Cargo.toml` and `src/` are inputs to the generator digest
 recorded in the catalog's `manifest.txt`, so any change to them fails
 `check-builtins` until the catalog is regenerated.
 
-Licensed under the [RSpice Personal Use License](../../LICENSE).
+Licensed under the [RSpice License](../../LICENSE).

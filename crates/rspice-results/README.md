@@ -71,4 +71,4 @@ cargo test -p rspice-results --features engine-evidence
 The second run covers the engine-backed modules, which the default build
 leaves out.
 
-Licensed under the [RSpice Personal Use License](../../LICENSE).
+Licensed under the [RSpice License](../../LICENSE).

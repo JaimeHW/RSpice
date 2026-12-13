@@ -45,4 +45,4 @@ without depending on each other.
 cargo test -p rspice-design-model
 ```
 
-Licensed under the [RSpice Personal Use License](../../LICENSE).
+Licensed under the [RSpice License](../../LICENSE).

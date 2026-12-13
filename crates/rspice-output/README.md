@@ -76,4 +76,4 @@ cargo test -p rspice-output --features durable-file
 `src/transaction_properties.rs` drives the set transaction through every
 `ArtifactFaultPoint`; the second run adds the `durable_file` tests.
 
-Licensed under the [RSpice Personal Use License](../../LICENSE).
+Licensed under the [RSpice License](../../LICENSE).

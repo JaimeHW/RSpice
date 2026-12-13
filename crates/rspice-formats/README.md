@@ -96,4 +96,4 @@ cargo test -p rspice-formats --all-features
 cargo test -p rspice-formats --no-default-features --features result-digital,fst --lib
 ```
 
-Licensed under the [RSpice Personal Use License](../../LICENSE).
+Licensed under the [RSpice License](../../LICENSE).

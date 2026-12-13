@@ -78,4 +78,4 @@ a silently ignored one.
 cargo test -p rspice-units
 ```
 
-Licensed under the [RSpice Personal Use License](../../LICENSE).
+Licensed under the [RSpice License](../../LICENSE).

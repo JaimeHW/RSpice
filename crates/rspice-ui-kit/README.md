@@ -69,4 +69,4 @@ cargo test -p rspice-ui-kit --features plot
 
 `plot` is off by default, so its tests compile only with the feature.
 
-Licensed under the [RSpice Personal Use License](../../LICENSE).
+Licensed under the [RSpice License](../../LICENSE).

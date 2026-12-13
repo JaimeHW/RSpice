@@ -71,4 +71,4 @@ between `MIN_RASTER_DPI` and `MAX_RASTER_DPI`.
 cargo test -p rspice-hardcopy-contract
 ```
 
-Licensed under the [RSpice Personal Use License](../../LICENSE).
+Licensed under the [RSpice License](../../LICENSE).

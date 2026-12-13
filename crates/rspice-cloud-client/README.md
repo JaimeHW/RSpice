@@ -67,4 +67,4 @@ The browser transport, transfer, clock, collaboration, governance, and share
 modules also carry `wasm_bindgen_test` cases, run under a wasm test runner
 against the `wasm32-unknown-unknown` target.
 
-Licensed under the [RSpice Personal Use License](../../LICENSE).
+Licensed under the [RSpice License](../../LICENSE).
