@@ -84,6 +84,43 @@ fn a_name_a_macro_use_declares_is_placed_at_the_argument_that_writes_it() {
 }
 
 #[test]
+fn a_declaration_a_macro_use_writes_reads_as_its_expansion() {
+    let source = "`include \"disciplines.vams\"\n\
+                  `define DECLARE(name, value) parameter real name = value from (0:inf);\n\
+                  `define HALF 0.5\n\
+                  module m(p);\n\
+                  \x20 inout p; electrical p;\n\
+                  \x20 `DECLARE(gain,   2.0e-9)\n\
+                  \x20 parameter real bias = `HALF from [0:1];\n\
+                  \x20 analog V(p) <+ gain * bias;\n\
+                  endmodule\n";
+    let reading = read(&[("m.va", source)]);
+    assert!(reading.stops.is_empty(), "{:?}", reading.stops);
+    // Part of what a use expands to is shown as it expands, not as the use.
+    assert_eq!(
+        declaration_of(&reading, "gain").detail,
+        "parameter real = 2.0e-9 from (0:inf)"
+    );
+    // A whole use is shown as written.
+    assert_eq!(
+        declaration_of(&reading, "bias").detail,
+        "parameter real = `HALF from [0:1]"
+    );
+    let detail = |name: &str| {
+        reading
+            .outline_of(0)
+            .into_iter()
+            .find(|row| row.name == name)
+            .map(|row| row.detail.clone())
+    };
+    assert_eq!(
+        detail("gain").as_deref(),
+        Some("real = 2.0e-9 from (0:inf)")
+    );
+    assert_eq!(detail("bias").as_deref(), Some("real = `HALF from [0:1]"));
+}
+
+#[test]
 fn a_name_a_macro_body_writes_refers_through_the_use_to_the_body() {
     let source = "`define VTH_EFF (vth0 + 1)\n\
                   module m(p);\n\

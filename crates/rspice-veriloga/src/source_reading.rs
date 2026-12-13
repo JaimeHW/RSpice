@@ -1087,12 +1087,29 @@ impl UnitMap<'_> {
         ))
     }
 
-    /// The text from `start` to `end` of the unit as the source writes it,
-    /// without its comments: a macro use as written rather than what it
-    /// expands to. `None` when the two ends are not written in one document
-    /// in order.
-    fn written(&self, start: usize, end: usize) -> Option<&str> {
+    /// The text from `start` to `end` of `text`, the unit, as the source
+    /// writes it, without its comments: a macro use as written rather than
+    /// what it expands to. `None` when the two ends are not written in one
+    /// document in order, or when either falls inside what a use expands
+    /// to: a part of an expansion is written nowhere, and the use that wrote
+    /// it says more than the part.
+    fn written(&self, text: &str, start: usize, end: usize) -> Option<&str> {
         if end <= start {
+            return None;
+        }
+        let inside = |at: usize, after: bool| {
+            self.piece_at(at).is_some_and(|index| {
+                let piece = &self.pieces[index];
+                let beyond = if after {
+                    text.get(end..piece.end)
+                } else {
+                    text.get(piece.start..start)
+                };
+                matches!(piece.kind, PieceKind::Invocation(..))
+                    && !beyond.is_some_and(|beyond| beyond.trim().is_empty())
+            })
+        };
+        if inside(start, false) || inside(end - 1, true) {
             return None;
         }
         let (first, from) = self.stripped_at(start, false)?;
@@ -1561,11 +1578,12 @@ impl Reader<'_> {
     }
 
     /// The text of `span` as the source writes it, macro uses unexpanded,
-    /// or as the parser read it where it spans documents.
+    /// or as the parser read it where it spans documents or is part of what
+    /// a macro use expands to.
     fn slice(&self, span: Span) -> &str {
         let (start, end) = (span.start as usize, span.end as usize);
         self.map
-            .written(start, end)
+            .written(self.text, start, end)
             .or_else(|| self.text.get(start..end))
             .unwrap_or_default()
             .trim()
