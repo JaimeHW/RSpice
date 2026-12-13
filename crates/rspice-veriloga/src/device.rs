@@ -9782,7 +9782,9 @@ impl VerilogADevice {
         // cause.
         let plan = match &self.canonical_noise_plan {
             CanonicalNoisePlan::Ready(plan) => std::sync::Arc::clone(plan),
-            CanonicalNoisePlan::Unavailable(error) => return Err((**error).clone()),
+            CanonicalNoisePlan::Unavailable(error) => {
+                return Err(self.noise_not_compiled(&error.to_string()));
+            }
             CanonicalNoisePlan::NotRequired => {
                 return Err(VmError::InvalidModel(
                     "grouped-noise canonical runtime plan is missing".into(),
@@ -10025,9 +10027,13 @@ impl VerilogADevice {
         let outputs = match &native.noise_entries().metadata {
             NativeNoiseMetadataEntry::Compiled { outputs, .. } => *outputs,
             NativeNoiseMetadataEntry::Refused(detail) => {
-                return Err(VmError::InvalidModel(detail.clone()));
+                return Err(self.noise_not_compiled(detail));
             }
-            NativeNoiseMetadataEntry::Absent => return Err(Self::missing_noise_metadata()),
+            NativeNoiseMetadataEntry::Absent => {
+                return Err(
+                    self.noise_not_compiled("the image has no grouped-noise metadata entry")
+                );
+            }
         };
         let reads = &native.noise_entries().reads.metadata;
         Self::validate_native_storage(&self.context, &native)?;
@@ -10059,9 +10065,13 @@ impl VerilogADevice {
         let outputs = match wasm.noise_metadata() {
             WasmJitNoiseMetadata::Compiled { outputs, .. } => *outputs,
             WasmJitNoiseMetadata::Refused(detail) => {
-                return Err(VmError::InvalidModel(detail.clone()));
+                return Err(self.noise_not_compiled(detail));
             }
-            WasmJitNoiseMetadata::Absent => return Err(Self::missing_noise_metadata()),
+            WasmJitNoiseMetadata::Absent => {
+                return Err(
+                    self.noise_not_compiled("the module has no grouped-noise metadata export")
+                );
+            }
         };
         let mut variables = self.noise_metadata_variables(outputs);
         wasm.run_noise_metadata(&mut self.context, &mut variables)
@@ -10084,7 +10094,7 @@ impl VerilogADevice {
     #[cfg(feature = "native")]
     fn require_compiled_noise(&self) -> Result<(), VmError> {
         match &self.native_model.noise_entries().refused {
-            Some(detail) => Err(VmError::InvalidModel(detail.clone())),
+            Some(detail) => Err(self.noise_not_compiled(detail)),
             None => Ok(()),
         }
     }
@@ -10093,7 +10103,7 @@ impl VerilogADevice {
     #[cfg(all(not(feature = "native"), feature = "wasm-jit", target_arch = "wasm32"))]
     fn require_compiled_noise(&self) -> Result<(), VmError> {
         match self.wasm_jit_model.noise_refused() {
-            Some(detail) => Err(VmError::InvalidModel(detail.to_owned())),
+            Some(detail) => Err(self.noise_not_compiled(detail)),
             None => Ok(()),
         }
     }
@@ -10105,9 +10115,18 @@ impl VerilogADevice {
         Ok(())
     }
 
-    #[cfg(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32")))]
-    fn missing_noise_metadata() -> VmError {
-        VmError::InvalidModel("the compiled model has no grouped-noise metadata".into())
+    /// The refusal of a noise analysis of this module, part of whose noise
+    /// measurement could not be compiled for the reason `detail`. The detail
+    /// names compiler internals, so it goes to the debug log and the refusal
+    /// names only the module.
+    fn noise_not_compiled(&self, detail: &str) -> VmError {
+        log::debug!(
+            "[noise] Model '{}' has no compiled noise measurement: {detail}",
+            self.model.name
+        );
+        VmError::NoiseNotCompiled {
+            module: self.model.name.to_string(),
+        }
     }
 
     /// The variable array a compiled metadata entry runs on: the operating

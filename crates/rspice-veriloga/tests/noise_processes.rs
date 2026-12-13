@@ -193,9 +193,14 @@ endmodule
         "{currents:?}"
     );
     device.try_set_analysis_type(3).unwrap();
-    device
+    let refusal = device
         .try_noise_processes_at_frequency(&[0.5], 1.0e3)
         .expect_err("the noise analysis refuses");
+    assert_eq!(
+        refusal.to_string(),
+        "Noise analysis cannot use module 'refused_gain': RSpice could not compile its noise \
+         sources."
+    );
 }
 
 #[test]
@@ -1502,11 +1507,10 @@ endmodule
         let error = device
             .try_noise_processes_at_frequency(&[0.0], 1.0e3)
             .expect_err("zero-primal substitution must not corrupt later PSD metadata");
-        assert!(
-            error
-                .to_string()
-                .contains("canonical grouped-noise CFG lowering failed"),
-            "{error}"
+        assert_eq!(
+            error.to_string(),
+            "Noise analysis cannot use module 'mixed_operator_metadata': RSpice could not \
+             compile its noise sources."
         );
     }
 

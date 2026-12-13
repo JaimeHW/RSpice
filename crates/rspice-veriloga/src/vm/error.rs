@@ -60,6 +60,12 @@ pub enum VmError {
     /// or the linearization is not affine in `s`, so the module has no single
     /// `G + sC` realization at this operating point.
     InconsistentDescriptor(String),
+    /// A noise analysis of a module whose backend could not compile part of
+    /// its noise measurement. The analysis refuses rather than answer without
+    /// that module's noise; every other analysis of the module runs.
+    NoiseNotCompiled {
+        module: String,
+    },
 }
 
 impl VmError {
@@ -116,6 +122,11 @@ impl std::fmt::Display for VmError {
             VmError::InconsistentDescriptor(msg) => {
                 write!(f, "inconsistent small-signal descriptor: {msg}")
             }
+            VmError::NoiseNotCompiled { module } => write!(
+                f,
+                "Noise analysis cannot use module '{module}': RSpice could not compile its \
+                 noise sources."
+            ),
         }
     }
 }

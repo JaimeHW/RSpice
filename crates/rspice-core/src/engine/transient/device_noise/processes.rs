@@ -482,6 +482,11 @@ fn coherent_noise_failure(
     frequency: Value,
     err: rspice_veriloga::vm::VmError,
 ) -> SimulationError {
+    // A module whose noise could not be compiled is named by the refusal
+    // itself, which holds at every frequency.
+    if let rspice_veriloga::vm::VmError::NoiseNotCompiled { .. } = err {
+        return SimulationError::Circuit(err.to_string());
+    }
     SimulationError::Circuit(format!(
         "Verilog-A device '{instance}' coherent noise evaluation failed at \
          {frequency:e} Hz: {err}"
