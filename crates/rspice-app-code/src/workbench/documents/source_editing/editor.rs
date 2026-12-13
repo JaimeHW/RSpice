@@ -581,6 +581,10 @@ fn show_code_document_impl(
     });
     let announcement = announcement
         .or(mark_announcement)
+        .or_else(|| {
+            (output.refused_edit && language == SourceEditorLanguage::VerilogA)
+                .then(|| messages.text(MessageId::SourceHeaderReadOnly))
+        })
         .or_else(|| assist_answer.and_then(|answer| answer.announcement))
         .or_else(|| {
             output.paste_refused.then(|| {

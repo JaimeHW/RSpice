@@ -735,6 +735,8 @@ define_messages! {
     SourceReferencesFound => "{references} to {name} in {files}.",
     SourceMatchesFound => "{matches} for '{name}' in {files}.",
     SourceNoMatches => "No file of this source contains '{name}'.",
+    SourceHeaderReadOnly => "A built-in header can be read but not edited.",
+    SourceHeaderReadOnlyStatus => "Read only",
     SourceNotInProject => "{file} is no longer part of this project.",
     SourceRemoved => "This Verilog-A source is no longer part of the project.",
     SourceRenameClosed => "Rename symbol is no longer open.",

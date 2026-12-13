@@ -458,12 +458,18 @@ fn source_editor(
     }
     // Neutral text, and a mark only where the reader has to act. A clean
     // compile leaves the corner empty and gives the whole row to the path.
-    let status_left = crate::workbench::documents::source_editing::veriloga_compile_status(
-        &cx.state.source_editing.veriloga,
-        selected,
-        messages,
-    )
-    .map_or(toolbar_content_right, |(status, problem)| {
+    // A built-in header is no part of the compile: the corner says it is
+    // read only.
+    let status = if editable {
+        crate::workbench::documents::source_editing::veriloga_compile_status(
+            &cx.state.source_editing.veriloga,
+            selected,
+            messages,
+        )
+    } else {
+        Some((messages.text(MessageId::SourceHeaderReadOnlyStatus), None))
+    };
+    let status_left = status.map_or(toolbar_content_right, |(status, problem)| {
         let galley = ui.painter().layout_no_wrap(
             status.clone(),
             theme::mono(tokens::FS_0, FontWeight::Medium),
@@ -540,7 +546,7 @@ fn source_editor(
     // A file the project no longer holds, or every file of a project
     // closed, lets go of its editor and undo history; each file the project
     // holds keeps its own.
-    let open = cx
+    let mut open = cx
         .model
         .workspace
         .content
@@ -559,6 +565,9 @@ fn source_editor(
                 })
         })
         .collect::<Vec<_>>();
+    // A built-in header is no file of a bundle; while it is shown it keeps
+    // its caret, selection and find bar like any file.
+    open.push(editor_id);
     crate::workbench::documents::source_editing::release_closed_code_editors(
         ui.ctx(),
         "workbench.veriloga.source",

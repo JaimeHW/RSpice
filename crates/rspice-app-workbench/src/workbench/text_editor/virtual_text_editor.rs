@@ -153,6 +153,8 @@ struct InputOutcome {
     page_rows: isize,
     release_focus: bool,
     toggle_tab_moves_focus: bool,
+    /// Text was typed or pasted into a document that cannot be edited.
+    refused_edit: bool,
 }
 
 /// What a key press needs to know about the editor it lands in.
@@ -347,6 +349,9 @@ pub struct VirtualEditorOutput {
     /// The line whose finding mark in the margin was clicked: the owner
     /// takes the caret to the finding.
     pub clicked_problem_line: Option<usize>,
+    /// Text was typed or pasted into a document that cannot be edited: the
+    /// owner says why nothing changed.
+    pub refused_edit: bool,
     /// Find in all files was pressed in the find bar: the owner lists the
     /// matches in each of its files.
     pub find_in_files: Option<find_bar::FindInFiles>,
@@ -1506,6 +1511,7 @@ pub fn show_virtual_text_editor(
         view,
         hovered_problem_line,
         clicked_problem_line,
+        refused_edit: input.refused_edit,
         find_in_files,
         response,
     }
@@ -2041,6 +2047,13 @@ fn handle_event(
         egui::Event::Ime(event) if editable => {
             handle_ime(session, event);
             outcome.caret_moved = true;
+        }
+        // Text typed or pasted into a document that cannot be edited
+        // changes nothing; the owner says why.
+        egui::Event::Text(text) | egui::Event::Paste(text)
+            if !editable && !text.is_empty() && !text.chars().any(char::is_control) =>
+        {
+            outcome.refused_edit = true;
         }
         _ => {}
     }
