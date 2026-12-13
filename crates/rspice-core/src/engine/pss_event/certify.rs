@@ -40,10 +40,12 @@ use crate::engine::{Engine, SimulationError};
 /// direction, however tight the run's tolerance.
 const DIRECTION_RESOLUTION: Value = 1.0e-4;
 /// The steps it is compared at, in turn, as shares of [`FD_STEP`].
-const DIRECTION_STEPS: [Value; 4] = [1.0, 0.25, 0.025, 0.0025];
+const DIRECTION_STEPS: [Value; 5] = [1.0, 0.25, 0.025, 0.0025, 0.00025];
 /// The least response to an input that is told from none, per unit of a
 /// volt or of a milliampere: two traversals repeat a state to some 1e-11, and
-/// the shorter steps divide that by 1e-6.
+/// the shorter steps divide that by 1e-6. The shortest divides it by some
+/// 1e-8, above this floor: there that error can refuse a response, and would
+/// have to meet the recurrence by chance to pass one.
 const RESPONSE_RESOLUTION: Value = 1.0e-4;
 /// The relative tolerance of a `cross` expression, against the largest value
 /// the expression takes over the orbit.
