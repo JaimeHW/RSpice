@@ -230,7 +230,7 @@ fn of_two_files_with_one_name_only_the_first_is_added() {
     let file = |name: &str, text: &str| (name.to_owned(), text.as_bytes().to_vec());
     ModelsFeature::add_handed_files(
         &mut crate::workbench::features::cx(&mut replay.app),
-        HandedModelFiles::named(vec![
+        HandedModelFiles::picked(vec![
             file("opa.lib", ".subckt OPA INP INN OUT\nR1 INP OUT 1k\n.ends\n"),
             file("opa.mod", ".model OPADIODE D(IS=1n)\n"),
         ]),

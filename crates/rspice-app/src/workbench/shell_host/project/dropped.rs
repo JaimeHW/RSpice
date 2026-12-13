@@ -185,7 +185,7 @@ fn read_model_files(ctx: &Context, app: &mut RSpiceApp, dropped: &[DroppedFile])
     if !handed.is_empty() {
         ModelsFeature::add_handed_files(
             &mut crate::workbench::features::cx(app),
-            HandedModelFiles::named(handed),
+            HandedModelFiles::dropped(handed),
         );
     }
 }

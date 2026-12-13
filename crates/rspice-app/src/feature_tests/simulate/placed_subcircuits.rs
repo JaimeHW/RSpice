@@ -111,7 +111,7 @@ fn a_file_whose_include_sits_in_a_subfolder_handed_over_flat_places_and_runs() {
     let file = |name: &str, text: &str| (name.to_owned(), text.as_bytes().to_vec());
     ModelsFeature::add_handed_files(
         &mut crate::workbench::features::cx(&mut e.replay.app),
-        HandedModelFiles::named(vec![
+        HandedModelFiles::picked(vec![
             file(
                 "dividers.lib",
                 ".include 'parts/half.inc'\n.subckt halves in out\nx1 in out half\n.ends\n",

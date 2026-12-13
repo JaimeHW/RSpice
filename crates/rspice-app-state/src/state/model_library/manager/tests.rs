@@ -390,7 +390,7 @@ fn browser_bundle_rejects_missing_dependencies_without_partial_publication() {
             None,
         )
         .expect_err("an incomplete browser closure must fail closed");
-    assert!(error.contains("is not among the files chosen"), "{error}");
+    assert!(error.contains("is not in the folder chosen"), "{error}");
     assert_eq!(manager.library_count(), 0);
 }
 

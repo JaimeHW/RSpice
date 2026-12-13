@@ -21,7 +21,7 @@ impl ModelFilePick {
         let pick = Self(Arc::default());
         let answer = pick.clone();
         super::file_import::pick_files("Model file", extensions, move |picked| {
-            answer.answer(picked.map(|files| files.map(HandedModelFiles::named)));
+            answer.answer(picked.map(|files| files.map(HandedModelFiles::picked)));
         });
         pick
     }

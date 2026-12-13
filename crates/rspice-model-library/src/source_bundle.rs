@@ -42,16 +42,52 @@ pub struct ImportLimits {
     pub max_total_bytes: usize,
 }
 
-/// What the files of an import are named by, which says where an include in
-/// one of them points.
+/// How the files of an import were handed over, and so what they are named
+/// by, which says where an include in one of them points and how to hand
+/// over a file an include names that was not.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum FileNaming {
     /// Each file by its path in the folder chosen: an include points at a
     /// place in it.
     Folder,
-    /// Each file by its name alone, as a file picker or a drop hands it
-    /// over: an include is found by the name of its file.
-    Names,
+    /// Each file by its name alone, as a file picker hands it over: an
+    /// include is found by the name of its file.
+    Picked,
+    /// Each file by its name alone, as a drop hands it over.
+    Dropped,
+}
+
+impl FileNaming {
+    /// Where a file an include names was looked for, when it was not handed
+    /// over.
+    #[must_use]
+    pub const fn looked_among(self) -> &'static str {
+        match self {
+            Self::Folder => "in the folder chosen",
+            Self::Picked => "among the files chosen",
+            Self::Dropped => "among the files dropped",
+        }
+    }
+
+    /// How to hand over the files an include names that were not. Add model
+    /// folder is named only where it is offered, in a browser.
+    #[must_use]
+    pub const fn how_to_add(self) -> &'static str {
+        let browser = cfg!(target_arch = "wasm32");
+        match self {
+            Self::Folder => "Add the folder that holds them all.",
+            Self::Picked if browser => {
+                "Choose the files together, or add the folder that holds them with Add model \
+                 folder\u{2026} in the File menu."
+            }
+            Self::Picked => "Choose the files together.",
+            Self::Dropped if browser => {
+                "Drop the files together, or add the folder that holds them with Add model \
+                 folder\u{2026} in the File menu."
+            }
+            Self::Dropped => "Drop the files together.",
+        }
+    }
 }
 
 /// Reachable, decoded members and HDL entry points presented to the compiler adapter.
@@ -347,7 +383,7 @@ impl HandedFiles {
         };
         let found = placed.or_else(|| match self.naming {
             FileNaming::Folder => None,
-            FileNaming::Names => requested
+            FileNaming::Picked | FileNaming::Dropped => requested
                 .rsplit(['/', '\\'])
                 .next()
                 .and_then(|name| self.case_folded.get(&name.to_ascii_lowercase())),
@@ -444,16 +480,10 @@ impl HandedFiles {
 
     /// Which included files were not handed over, and how to add them.
     fn missing_words(&self, root: &str, missing: &[MissingInclude]) -> String {
-        let how = match self.naming {
-            FileNaming::Names => {
-                "Choose the files together, or add the folder that holds them with Add model \
-                 folder\u{2026} in the File menu."
-            }
-            FileNaming::Folder => "Add the folder that holds them all.",
-        };
+        let (among, how) = (self.naming.looked_among(), self.naming.how_to_add());
         if let [one] = missing {
             return format!(
-                "{}:{} includes '{}', which is not among the files chosen. {how}",
+                "{}:{} includes '{}', which is not {among}. {how}",
                 one.owner, one.line, one.requested
             );
         }
@@ -463,7 +493,7 @@ impl HandedFiles {
             .collect::<Vec<_>>()
             .join(", ");
         format!(
-            "{root} includes {} files that are not among the files chosen: {listed}. {how}",
+            "{root} includes {} files that are not {among}: {listed}. {how}",
             missing.len()
         )
     }
@@ -830,7 +860,7 @@ mod tests {
                 ("bias.inc", ".param ib=1u\n"),
                 ("opa.lib", ".include 'parts/STAGE.inc'\n.model QX NPN\n"),
             ],
-            FileNaming::Names,
+            FileNaming::Picked,
         );
         assert_eq!(handed.entries(), ["diode.lib", "opa.lib"]);
         let prepared = handed.prepare("opa.lib", None, LIMITS).expect("read");
@@ -853,31 +883,44 @@ mod tests {
 
         let ring = picked(
             &[("a.lib", ".include b.lib\n"), ("b.lib", ".include a.lib\n")],
-            FileNaming::Names,
+            FileNaming::Picked,
         );
         assert_eq!(ring.entries(), ["a.lib"]);
     }
 
-    /// Every included file that was not picked is named at once, with where
-    /// it is included and both ways to add it. In a folder a file is only
-    /// where its include says.
+    /// Every included file that was not handed over is named at once, with
+    /// where it is included and how to add it, in the words of the way the
+    /// files were handed over. In a folder a file is only where its include
+    /// says.
     #[test]
     fn a_missing_include_says_which_file_and_how_to_add_it() {
         let one = picked(
             &[("opa.lib", "* op-amp\n.include 'stage.inc'\n")],
-            FileNaming::Names,
+            FileNaming::Picked,
         );
         let refused = one.prepare("opa.lib", None, LIMITS).err().expect("refused");
         assert_eq!(
             refused,
             "opa.lib:2 includes 'stage.inc', which is not among the files chosen. Choose the \
-             files together, or add the folder that holds them with Add model folder\u{2026} in \
-             the File menu."
+             files together."
+        );
+        let dropped = picked(
+            &[("opa.lib", "* op-amp\n.include 'stage.inc'\n")],
+            FileNaming::Dropped,
+        );
+        let refused = dropped
+            .prepare("opa.lib", None, LIMITS)
+            .err()
+            .expect("refused");
+        assert_eq!(
+            refused,
+            "opa.lib:2 includes 'stage.inc', which is not among the files dropped. Drop the \
+             files together."
         );
 
         let two = picked(
             &[("opa.lib", ".include 'stage.inc'\n.include 'bias.inc'\n")],
-            FileNaming::Names,
+            FileNaming::Picked,
         );
         let refused = two.prepare("opa.lib", None, LIMITS).err().expect("refused");
         assert!(
@@ -911,7 +954,7 @@ mod tests {
                     "`include \"disciplines.vams\"\nmodule gain(a); inout a; endmodule\n",
                 ),
             ],
-            FileNaming::Names,
+            FileNaming::Picked,
         );
         assert_eq!(handed.entries(), ["gain.lib"]);
         assert!(handed.prepare("gain.lib", None, LIMITS).is_ok());

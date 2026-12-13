@@ -51,6 +51,9 @@ pub struct ReadModelFile {
     /// it includes, by name: no path reads them again when the cells are
     /// made. Empty for a file on this computer.
     pub handed_sources: Vec<(String, String)>,
+    /// How the file was handed over as bytes, which says how to hand over a
+    /// file it includes that was not; none for a file on this computer.
+    pub handed: Option<FileNaming>,
 }
 
 /// Model files handed over as bytes rather than by path.
@@ -74,11 +77,21 @@ impl std::fmt::Debug for HandedModelFiles {
 }
 
 impl HandedModelFiles {
-    /// Files picked or dropped, each by its name alone.
+    /// Files picked, each by its name alone.
     #[must_use]
-    pub const fn named(files: Vec<(String, Vec<u8>)>) -> Self {
+    pub const fn picked(files: Vec<(String, Vec<u8>)>) -> Self {
         Self {
-            naming: FileNaming::Names,
+            naming: FileNaming::Picked,
+            files,
+            entries: None,
+        }
+    }
+
+    /// Files dropped, each by its name alone.
+    #[must_use]
+    pub const fn dropped(files: Vec<(String, Vec<u8>)>) -> Self {
+        Self {
+            naming: FileNaming::Dropped,
             files,
             entries: None,
         }
@@ -160,6 +173,7 @@ pub fn read_model_file(
         library: Some(library),
         veriloga: None,
         handed_sources: Vec::new(),
+        handed: None,
     })
 }
 
@@ -184,10 +198,13 @@ fn read_handed_file(
     handed: &HandedFiles,
     entry: &str,
 ) -> Result<ReadModelFile, String> {
-    if is_veriloga(Path::new(entry)) {
-        return read_handed_veriloga(handed, entry);
-    }
-    handed_library(catalog, read_handed_model_file(handed, entry)?)
+    let mut read = if is_veriloga(Path::new(entry)) {
+        read_handed_veriloga(handed, entry)?
+    } else {
+        handed_library(catalog, read_handed_model_file(handed, entry)?)?
+    };
+    read.handed = Some(handed.naming());
+    Ok(read)
 }
 
 /// What `read` becomes in `catalog`, which keeps one model file by a name.
@@ -206,6 +223,7 @@ fn handed_library(
         library: Some(read.library),
         veriloga: None,
         handed_sources: Vec::new(),
+        handed: None,
     })
 }
 
@@ -269,6 +287,7 @@ fn read_veriloga(
         library: None,
         veriloga: Some(closure),
         handed_sources: Vec::new(),
+        handed: None,
     };
     Ok((read, files))
 }
@@ -515,7 +534,7 @@ mod tests {
     }
 
     fn handed(files: &[(&str, &str)]) -> HandedModelFiles {
-        HandedModelFiles::named(
+        HandedModelFiles::picked(
             files
                 .iter()
                 .map(|(name, text)| ((*name).to_owned(), text.as_bytes().to_vec()))

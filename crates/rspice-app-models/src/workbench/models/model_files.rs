@@ -570,15 +570,14 @@ fn refusal(file: &ModelFileRead, writable: &[String]) -> Option<String> {
     };
     let closure = read.veriloga.as_ref()?;
     if let Some(missing) = closure.missing().next() {
-        return Some(if read.handed_sources.is_empty() {
-            format!("{} is not beside it, so it cannot be read.", missing.path)
-        } else {
-            format!(
-                "It includes {}, which is not among the files chosen. Choose the files \
-                 together, or add the folder that holds them with Add model folder\u{2026} in \
-                 the File menu.",
-                missing.path
-            )
+        return Some(match read.handed {
+            None => format!("{} is not beside it, so it cannot be read.", missing.path),
+            Some(naming) => format!(
+                "It includes {}, which is not {}. {}",
+                missing.path,
+                naming.looked_among(),
+                naming.how_to_add()
+            ),
         });
     }
     if let Err(reason) = &closure.modules {
