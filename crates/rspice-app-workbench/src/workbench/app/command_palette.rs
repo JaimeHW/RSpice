@@ -372,6 +372,13 @@ impl PaletteCommand {
     fn navigates(self) -> bool {
         matches!(self.spec.group, "Navigate" | "Project")
     }
+
+    /// Whether the command opens a workspace itself, not a page of one.
+    fn opens_a_workspace(self) -> bool {
+        crate::workbench::state::Workspace::ALL
+            .into_iter()
+            .any(|workspace| ids::open_workspace(workspace) == self.key())
+    }
 }
 
 /// One command is one key: the registry declares each key once.
@@ -722,11 +729,29 @@ pub fn match_entry(entry: &PaletteEntry, query: &str) -> Option<(u8, Vec<usize>)
     }
 
     let name = entry.name();
+    // A workspace is found by its own name: the "Open" its command starts
+    // with says what the command does.
+    let (verb, own_name) = match entry {
+        PaletteEntry::Command(command) if command.opens_a_workspace() => {
+            name.split_once(' ').unwrap_or(("", &name))
+        }
+        _ => ("", &*name),
+    };
+    let own_start = name.chars().count() - own_name.chars().count();
     let metadata = entry.search_metadata().to_lowercase();
     let mut rank = 0;
     let mut marks = Vec::new();
     for term in terms {
-        if let Some((term_rank, term_marks)) = match_spans(&name, term) {
+        let found = match_spans(own_name, term)
+            .map(|(rank, marks)| (rank, marks.iter().map(|mark| mark + own_start).collect()))
+            .into_iter()
+            .chain(
+                (!verb.is_empty())
+                    .then(|| match_spans(&name, term))
+                    .flatten(),
+            )
+            .min_by_key(|(rank, _): &(u8, Vec<usize>)| *rank);
+        if let Some((term_rank, term_marks)) = found {
             rank = rank.max(term_rank);
             marks.extend(term_marks);
         } else if metadata.contains(&term.to_lowercase()) {
@@ -949,9 +974,16 @@ fn rows_of<'e>(
             row(entry, marks).map(|row| (rank, row))
         })
         .collect::<Vec<_>>();
-    // Stable rank preserves the command registry and resource catalogs'
-    // deterministic order for equal-quality matches.
-    ranked.sort_by_key(|(rank, _)| *rank);
+    // A workspace leads the entries that match as well as it does: a page of
+    // another can have its name, as Simulate's Models does. The rest keep the
+    // order of the command registry and the resource catalogs.
+    ranked.sort_by_key(|(rank, row)| {
+        let workspace = matches!(
+            &row.entry,
+            PaletteEntry::Command(command) if command.opens_a_workspace()
+        );
+        (*rank, !workspace)
+    });
     ranked.into_iter().map(|(_, row)| row).collect()
 }
 

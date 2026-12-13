@@ -622,6 +622,25 @@ fn empty_all_scope_uses_mockup_suggestions_and_explicit_scopes_remain_complete()
     );
 }
 
+/// Simulate has a page named Models: the workspace of the name comes first.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_workspace_comes_before_a_page_of_its_name() {
+    let app = test_app();
+    for query in ["mod", "models"] {
+        let first = palette_rows(
+            &app,
+            query,
+            PaletteScope::All,
+            CommandPlatform::Desktop,
+            egui::os::OperatingSystem::Windows,
+        )
+        .first()
+        .and_then(|row| row.entry.command());
+        assert_eq!(first, Some(ids::MODELS_WORKSPACE), "{query}");
+    }
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn real_cellview_records_are_searchable_and_open_the_workspace_document() {
