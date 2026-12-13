@@ -222,7 +222,8 @@ pub fn show(ui: &mut Ui, cx: &mut Cx<'_, SourceFeature>) {
             .get_bundle(shown.0)
             .map(|bundle| bundle.revision().get());
         if !refused && let Some(revision) = revision {
-            cx.state.source_editing.veriloga.shown_text = Some(((shown.0, revision, shown.2), source));
+            cx.state.source_editing.veriloga.shown_text =
+                Some(((shown.0, revision, shown.2), source));
         }
         ui.allocate_rect(available, Sense::hover());
     });

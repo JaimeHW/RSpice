@@ -236,7 +236,11 @@ fn module_follows_rename(
     let (old, new) = (state.query.as_str(), state.new_name());
     if let Ok(resolved) = super::veriloga_profile::resolve_veriloga_build_profile(bundle)
         && let Some(path) = resolved.logical_path
-        && resolved.profile.entry_modules.iter().any(|entry| entry == old)
+        && resolved
+            .profile
+            .entry_modules
+            .iter()
+            .any(|entry| entry == old)
     {
         let mut profile = resolved.profile;
         for entry in &mut profile.entry_modules {
@@ -256,11 +260,13 @@ fn module_follows_rename(
     )
     .ok()
     .filter(|binding| binding.selected_module() == old);
-    Ok(bound.map(|_| super::source_edit_history::ModuleBindingEdit {
-        view: reference.clone(),
-        before: super::source_edit_history::bound_module(model, reference).map(str::to_owned),
-        after: new.to_owned(),
-    }))
+    Ok(
+        bound.map(|_| super::source_edit_history::ModuleBindingEdit {
+            view: reference.clone(),
+            before: super::source_edit_history::bound_module(model, reference).map(str::to_owned),
+            after: new.to_owned(),
+        }),
+    )
 }
 
 /// "3 occurrences in 2 files", for the rename form and its receipt.
@@ -620,7 +626,12 @@ impl LanguageServiceIndex {
     /// its uses and the files they sit in.
     /// Whether the name at `char_index` of `logical_path`, read as `name`,
     /// is a module's.
-    pub(crate) fn names_module_at(&self, logical_path: &str, char_index: usize, name: &str) -> bool {
+    pub(crate) fn names_module_at(
+        &self,
+        logical_path: &str,
+        char_index: usize,
+        name: &str,
+    ) -> bool {
         matches!(
             self.target(logical_path, char_index, name),
             Some(Target::Declaration(index))
@@ -739,7 +750,9 @@ impl LanguageServiceIndex {
         messages: MessageCatalog,
         stop: &rspice_veriloga::source_reading::ReadingStop,
     ) -> String {
-        let file = stop.file.map_or_else(Default::default, |file| self.path(file));
+        let file = stop
+            .file
+            .map_or_else(Default::default, |file| self.path(file));
         messages.format(
             MessageId::SourceRenameUnreadable,
             &[
@@ -789,7 +802,11 @@ impl LanguageServiceIndex {
             }
         }
         // A use of the new name that the renamed declaration would take over.
-        for written in read.names.iter().filter(|written| written.name == replacement) {
+        for written in read
+            .names
+            .iter()
+            .filter(|written| written.name == replacement)
+        {
             let captured = read
                 .enclosing_scopes(written.at)
                 .into_iter()
@@ -1175,7 +1192,13 @@ mod tests {
         let index = index_of(&bundle);
         let path = "models/leaky_cap.va";
         let changed = index
-            .rename_preview_at(english(), path, char_of(source, "p = 10p"), "p", "capacitance")
+            .rename_preview_at(
+                english(),
+                path,
+                char_of(source, "p = 10p"),
+                "p",
+                "capacitance",
+            )
             .unwrap();
         assert!(changed[0].1.contains("parameter real capacitance = 10p;"));
         assert!(changed[0].1.contains("<+ capacitance * ddt"));
@@ -1202,7 +1225,9 @@ mod tests {
             .unwrap();
         assert_eq!(
             changed[0].1,
-            source.replace("( gain ,", "( scale ,").replace("<+ gain;", "<+ scale;")
+            source
+                .replace("( gain ,", "( scale ,")
+                .replace("<+ gain;", "<+ scale;")
         );
     }
 
@@ -1232,7 +1257,13 @@ mod tests {
         let bundle = bundle("m.va", source, vec![]);
         let index = index_of(&bundle);
         let changed = index
-            .rename_preview_at(english(), "m.va", char_of(source, "vth0 = 0.4"), "vth0", "vt")
+            .rename_preview_at(
+                english(),
+                "m.va",
+                char_of(source, "vth0 = 0.4"),
+                "vth0",
+                "vt",
+            )
             .unwrap();
         assert_eq!(changed[0].1, source.replace("vth0", "vt"));
     }
@@ -1483,7 +1514,10 @@ mod tests {
                 .project_sources
                 .get_bundle(bundle_id)
                 .expect("the bundle");
-            let entry = rspice_simulation::project_veriloga::build_profile::resolve_veriloga_build_profile(bundle)
+            let entry =
+                rspice_simulation::project_veriloga::build_profile::resolve_veriloga_build_profile(
+                    bundle,
+                )
                 .expect("the profile reads")
                 .profile
                 .entry_modules;
@@ -1506,7 +1540,12 @@ mod tests {
             .state
             .source_editing
             .source_edit_history
-            .step_in(&mut harness.model, bundle_id, StandardCommand::Undo, english())
+            .step_in(
+                &mut harness.model,
+                bundle_id,
+                StandardCommand::Undo,
+                english(),
+            )
             .expect("the rename undoes");
         assert!(taken);
         assert_eq!(
@@ -1518,5 +1557,4 @@ mod tests {
             )
         );
     }
-
 }

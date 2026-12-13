@@ -25,12 +25,12 @@ use super::super::veriloga_assist::{
     signature_help,
 };
 use super::super::veriloga_reading::FileReading;
+use super::POPUP_FONT_SIZE;
+use crate::state::TextSnapshot;
+use crate::workbench::text_editor::editor_font;
 use crate::workbench::text_editor::text_editor_commands::veriloga_syntax::{
     SyntaxSpan, VerilogAHighlighter,
 };
-use crate::state::TextSnapshot;
-use super::POPUP_FONT_SIZE;
-use crate::workbench::text_editor::editor_font;
 
 const ROW_HEIGHT: f32 = 24.0;
 const POPUP_WIDTH: f32 = 460.0;
@@ -196,7 +196,6 @@ impl AssistState {
         self.length = length;
         grew
     }
-
 }
 
 /// Run the list and the cards for this frame.
@@ -268,9 +267,7 @@ pub(super) fn show(
     let call = wants_call
         .then(|| call_at(caret, |name| is_callable(name, reading), lines))
         .flatten();
-    let help = call
-        .as_ref()
-        .and_then(|call| signature_help(call, reading));
+    let help = call.as_ref().and_then(|call| signature_help(call, reading));
     if typed_into_call || keys.ask_information {
         state.signature_open = help.is_some();
     }

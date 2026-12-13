@@ -191,7 +191,8 @@ fn a_file_broken_in_two_places_keeps_the_rest_of_its_outline() {
 /// writes it, and the fragment lists its own.
 #[test]
 fn a_module_split_over_included_fragments_is_outlined_whole() {
-    let root = "`include \"disciplines.vams\"\nmodule split(p);\n`include \"split_body.inc\"\nendmodule\n";
+    let root =
+        "`include \"disciplines.vams\"\nmodule split(p);\n`include \"split_body.inc\"\nendmodule\n";
     let body = "inout p;\nelectrical p;\nparameter real g = 1;\nanalog V(p) <+ g;\n";
     let bundle = bundle("split.va", root, &[("split_body.inc", body)]);
     let outline = navigation(&bundle, "split.va").outline;

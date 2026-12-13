@@ -2312,9 +2312,10 @@ impl Preprocessor {
         while let Some((offset, name)) = self.first_undefined_macro(logical) {
             let end = invocation_end(logical, offset + 1 + name.len());
             stand_ins.push(offset..end);
-            let in_expression = logical[..offset]
-                .trim_end()
-                .ends_with(['=', '(', ',', '+', '-', '*', '/', '<', '>', '!', '?', ':', '&', '|', '^', '~', '%', '[']);
+            let in_expression = logical[..offset].trim_end().ends_with([
+                '=', '(', ',', '+', '-', '*', '/', '<', '>', '!', '?', ':', '&', '|', '^', '~',
+                '%', '[',
+            ]);
             let mut stand_in = " ".repeat(end - offset);
             if in_expression {
                 stand_in.replace_range(0..1, "1");

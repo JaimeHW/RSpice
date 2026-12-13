@@ -102,7 +102,12 @@ impl SourceEditHistory {
         binding: Option<ModuleBindingEdit>,
         messages: MessageCatalog,
     ) -> Result<usize, String> {
-        let changed = self.replace(&mut model.workspace.content, bundle_id, replacements, messages)?;
+        let changed = self.replace(
+            &mut model.workspace.content,
+            bundle_id,
+            replacements,
+            messages,
+        )?;
         if changed > 0
             && let Some(binding) = binding
         {

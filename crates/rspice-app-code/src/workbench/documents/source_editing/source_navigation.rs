@@ -194,7 +194,10 @@ fn walk_includes(
         return;
     };
     for include in &including.includes {
-        let target = match include.file.and_then(|index| Some((index, read.file(index)?))) {
+        let target = match include
+            .file
+            .and_then(|index| Some((index, read.file(index)?)))
+        {
             None => SourceIncludeTarget::Missing {
                 including: including.path.clone(),
                 line: include.line as usize,
