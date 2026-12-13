@@ -235,14 +235,14 @@ fn a_finished_compile_says_how_long_it_took_until_the_source_changes() {
     user.settle();
     assert_eq!(strip(&user).as_deref(), Some("Compiled"));
     assert!(
-        painted(&user, "Compiled · 1.5 s"),
+        painted(&user, "Compiled · 1.5\u{a0}s"),
         "the inspector's Compile row says how long it took"
     );
 
     let text = source(&user);
     super::super::veriloga_interface_tests::edit_source(&mut user.app, &format!("{text}// x\n"));
     user.settle();
-    assert!(!painted(&user, "Compiled · 1.5 s"));
+    assert!(!painted(&user, "Compiled · 1.5\u{a0}s"));
     assert_eq!(strip(&user).as_deref(), Some(EDITED));
 }
 

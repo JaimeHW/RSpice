@@ -621,6 +621,9 @@ fn module_section(
             // end, where eliding would cut it.
             let compile = compile
                 .as_ref()
+                .map(|(status, problem)| (counts_kept_whole(status), *problem));
+            let compile = compile
+                .as_ref()
                 .map(|(status, problem)| Fact::new(&compile_label, status).marked(*problem));
             let label_width = fact_label_width(
                 ui,
@@ -657,6 +660,25 @@ fn module_section(
             }
         },
     );
+}
+
+/// `text` with each count joined to what it counts by a no-break space, so
+/// a wrapping row breaks before "2 errors" or "73 ms", never inside it.
+fn counts_kept_whole(text: &str) -> String {
+    let mut previous = None;
+    text.chars()
+        .map(|character| {
+            let kept = if character == ' '
+                && previous.is_some_and(|before: char| before.is_ascii_digit())
+            {
+                '\u{a0}'
+            } else {
+                character
+            };
+            previous = Some(character);
+            kept
+        })
+        .collect()
 }
 
 /// The file of the bundle the editor shows: the one chosen on the Files
