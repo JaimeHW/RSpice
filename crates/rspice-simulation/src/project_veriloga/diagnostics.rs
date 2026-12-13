@@ -109,8 +109,8 @@ pub fn project_compile_outcome(
                 "rspice.veriloga.bundle",
                 "VA-ROOT-MODULE-REQUIRED",
                 ProjectDiagnosticSeverity::Error,
-                "Select the root module before compiling this multi-file Verilog-A bundle.",
-                "Enter the exact module identifier in the Model project navigator.",
+                "This Verilog-A source has more than one file and names no module to compile.",
+                "Choose the module under Entry module in Build settings, then compile again.",
             )])
         }
         Err(ProjectVerilogACompileError::Compile(error)) => {
