@@ -519,6 +519,21 @@ impl DrcViolationType {
                 max_severity: DrcSeverity::Critical,
                 waivable: false,
             },
+            Self::PinOrderChanged => &DrcRule {
+                code: "DRC-PART-PIN-ORDER",
+                title: "Pin order changed",
+                explanation: "A part placed from a model file connects its pins in the order its \
+                    subcircuit took them when it was placed, and the subcircuit a run reads now \
+                    takes them in another: the test reads another section of the file, or the \
+                    file changed. The deck writes the pins in the placed order, so the run joins \
+                    them to other nets than the drawing shows. Place the part again, or read a \
+                    section that takes the pins in the same order. Each subcircuit and order is \
+                    one finding, however many parts it counts.",
+                default_severity: DrcSeverity::Warning,
+                floor: ANY,
+                max_severity: DrcSeverity::Critical,
+                waivable: true,
+            },
             Self::SymbolUnplacedPin => &DrcRule {
                 code: "SYMBOL-UNPLACED-PIN",
                 title: "Unplaced symbol pin",
@@ -646,6 +661,7 @@ mod tests {
             DrcViolationType::UnknownComponent => "DRC-UNKNOWN-COMPONENT",
             DrcViolationType::UnresolvedReference => "DRC-UNRESOLVED-REFERENCE",
             DrcViolationType::MissingModel => "DRC-MISSING-MODEL",
+            DrcViolationType::PinOrderChanged => "DRC-PART-PIN-ORDER",
             DrcViolationType::SymbolUnplacedPin => "SYMBOL-UNPLACED-PIN",
             DrcViolationType::SymbolOrphanedPin => "SYMBOL-ORPHANED-PIN",
             DrcViolationType::SymbolPinOffGrid => "SYMBOL-PIN-OFF-GRID",

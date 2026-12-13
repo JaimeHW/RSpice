@@ -28,6 +28,7 @@ use crate::schematic::document::SchematicDocument;
 use crate::schematic::port::{PortDirection, PortSpec};
 use rspice_design_model::cell_view::CellViewRef;
 use rspice_vocabulary::hierarchy_path::InstancePath;
+use rspice_vocabulary::natural_order::natural_cmp;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 mod walk;
@@ -680,6 +681,7 @@ fn check_subject(
         }
     }
 
+    append_pin_order_changes(&mut result, &graph, &occurrences, reach, &config, next_id);
     fold_missing_models(&mut result);
 
     // Waivers are stated last, over the findings as the report states them:
@@ -785,6 +787,84 @@ fn restated(
 /// stated. A part drawn in a cellview that is placed many times is one part,
 /// named at its first occurrence, since the model chosen for it serves every
 /// occurrence.
+/// One finding for each change of pin order `config` names, at every part
+/// the check reaches that was placed with it: the subject's first, in
+/// designator order, then those inside the instances below it.
+fn append_pin_order_changes(
+    result: &mut DrcResult,
+    graph: &InstanceGraph<'_>,
+    occurrences: &[Occurrences],
+    reach: CheckReach,
+    config: &DrcConfig,
+    mut next_id: usize,
+) {
+    let rule = DrcViolationType::PinOrderChanged;
+    let severity = config
+        .severity_overrides
+        .get(&rule)
+        .map_or(rule.default_severity(), |severity| {
+            rule.rule().applied(*severity)
+        });
+    if severity == DrcSeverity::Off {
+        return;
+    }
+    for change in &config.pin_order_changes {
+        let mut parts = Vec::new();
+        for (index, view) in graph.views.iter().enumerate() {
+            if index != SUBJECT && reach != CheckReach::Hierarchy {
+                break;
+            }
+            let mut placed = view
+                .document
+                .components
+                .iter()
+                .filter(|component| {
+                    component
+                        .library_cell
+                        .as_ref()
+                        .is_some_and(|binding| change.placed_by(binding))
+                })
+                .collect::<Vec<_>>();
+            placed.sort_by(|left, right| {
+                natural_cmp(&left.name, &right.name).then(left.id.cmp(&right.id))
+            });
+            for component in placed {
+                let at = DrcLocation::Component {
+                    id: component.id,
+                    name: component.name.clone(),
+                };
+                if index == SUBJECT {
+                    parts.push(at);
+                    continue;
+                }
+                let Some(reference) = &view.reference else {
+                    continue;
+                };
+                parts.extend(occurrences[index].paths.iter().map(|path| {
+                    DrcLocation::InsideInstance {
+                        path: path.clone(),
+                        view: reference.clone(),
+                        inner: Box::new(at.clone()),
+                    }
+                }));
+            }
+        }
+        let Some((first, others)) = parts.split_first() else {
+            continue;
+        };
+        let message = change.message(&first.object_name(None), parts.len());
+        let related = others
+            .iter()
+            .map(|location| DrcRelated::new(location.clone(), DrcRelation::SamePinOrder))
+            .collect();
+        let mut violation =
+            DrcViolation::new(next_id, rule, message, first.clone()).with_related(related);
+        violation.severity = severity;
+        result.add_violation(violation);
+        next_id += 1;
+    }
+}
+
 fn fold_missing_models(result: &mut DrcResult) {
     let violations = result.take_violations();
     let mut folded: Vec<DrcViolation> = Vec::with_capacity(violations.len());

@@ -99,6 +99,11 @@ pub struct DrcConfig {
     /// them.
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
     pub subcircuit_models: BTreeSet<String>,
+    /// The subcircuits of the design's model files that parts were placed
+    /// with in another order of pins than a run reads them in now, each
+    /// with the order the parts were placed with.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub pin_order_changes: Vec<PinOrderChange>,
     /// The waivers the check states on the findings they cover, from the
     /// documents of the subject and of every cellview it instantiates.
     ///
@@ -107,6 +112,66 @@ pub struct DrcConfig {
     /// input digest nor read back.
     #[serde(skip)]
     pub waivers: super::CheckWaivers,
+}
+
+/// A subcircuit of a model file that parts were placed with in one order of
+/// pins, and that a run reads now in another.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct PinOrderChange {
+    /// The model file's library, as the parts' binding names it.
+    pub library: String,
+    /// The subcircuit, as the parts' binding names it.
+    pub subcircuit: String,
+    /// The pins in the order the parts connect them.
+    pub placed: Vec<String>,
+    /// The pins in the order the subcircuit a run reads takes them.
+    pub read: Vec<String>,
+    /// The section of the file the subcircuit a run reads is in, if any.
+    pub section: Option<String>,
+    /// The name of the file it is written in.
+    pub file: String,
+}
+
+impl PinOrderChange {
+    /// Whether a part bound to `binding` was placed with this order.
+    pub fn placed_by(&self, binding: &crate::schematic::component::LibraryCellInstance) -> bool {
+        binding.library.eq_ignore_ascii_case(&self.library)
+            && binding
+                .module_name
+                .as_deref()
+                .unwrap_or(&binding.cell)
+                .eq_ignore_ascii_case(&self.subcircuit)
+            && binding.terminal_order == self.placed
+    }
+
+    /// Whether some pin both orders name stands at another place in each.
+    pub fn reorders(placed: &[String], read: &[String]) -> bool {
+        placed.iter().enumerate().any(|(at, pin)| {
+            read.iter()
+                .position(|other| other.eq_ignore_ascii_case(pin))
+                .is_some_and(|other| other != at)
+        })
+    }
+
+    /// The finding, with `first` the first part it names of `parts`.
+    pub(super) fn message(&self, first: &str, parts: usize) -> String {
+        let (subject, verb) = match parts {
+            1 => (first.to_owned(), "connects"),
+            2 => (format!("{first} and 1 more part"), "connect"),
+            _ => (format!("{first} and {} more parts", parts - 1), "connect"),
+        };
+        let place = match &self.section {
+            Some(section) => format!("section {section} of {}", self.file),
+            None => self.file.clone(),
+        };
+        format!(
+            "{subject} {verb} the pins of {} in the order {}, but {place} takes them as {}, so a \
+             run joins them to other nets than the drawing shows.",
+            self.subcircuit,
+            self.placed.join(", "),
+            self.read.join(", ")
+        )
+    }
 }
 
 impl Default for DrcConfig {
@@ -123,6 +188,7 @@ impl Default for DrcConfig {
             severity_overrides: BTreeMap::new(),
             deck_reads: BTreeSet::new(),
             subcircuit_models: BTreeSet::new(),
+            pin_order_changes: Vec::new(),
             waivers: super::CheckWaivers::default(),
         }
     }

@@ -7,6 +7,7 @@ use std::collections::BTreeSet;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
+use rspice_design::drc::PinOrderChange;
 use rspice_design::schematic::component::{Component, LibraryCellInstance};
 use rspice_design::schematic::component_type::ComponentType;
 use rspice_model_library::lookup::{DefinitionKind, Lookup, ModelLookup, ModelSource};
@@ -157,6 +158,59 @@ impl Model {
             .filter_map(Component::named_definition)
             .map(|definition| definition.name.to_ascii_lowercase())
             .collect()
+    }
+
+    /// The subcircuits of the project's model files that parts were placed
+    /// with in another order of pins than a run of the open test reads them
+    /// in, each order once, as a design check reads them.
+    pub(in crate::workbench) fn pin_order_changes(&self) -> Vec<PinOrderChange> {
+        let lookup = self.model_lookup();
+        let mut changes = Vec::new();
+        for drawing in self.drawings() {
+            for component in &drawing.document.components {
+                let Some(binding) = component.library_cell.as_ref() else {
+                    continue;
+                };
+                if binding.terminal_order.is_empty() || !self.placed_from_a_model_file(binding) {
+                    continue;
+                }
+                let Some(definition) = self.part_definition_in(&lookup, component) else {
+                    continue;
+                };
+                let Some(subcircuit) = self.subcircuit_defining(&definition) else {
+                    continue;
+                };
+                if !PinOrderChange::reorders(&binding.terminal_order, &subcircuit.ports) {
+                    continue;
+                }
+                let file = subcircuit
+                    .file_path
+                    .as_deref()
+                    .and_then(std::path::Path::file_name)
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .or_else(|| {
+                        self.library_defining(&definition)
+                            .map(|library| library.name.clone())
+                    })
+                    .unwrap_or_else(|| binding.library.clone());
+                changes.push(PinOrderChange {
+                    library: binding.library.clone(),
+                    subcircuit: binding
+                        .module_name
+                        .clone()
+                        .unwrap_or_else(|| binding.cell.clone()),
+                    placed: binding.terminal_order.clone(),
+                    read: subcircuit.ports.clone(),
+                    section: subcircuit.section.clone(),
+                    file,
+                });
+            }
+        }
+        // In one order whichever drawing is in front, so the check's inputs
+        // are the same.
+        changes.sort();
+        changes.dedup();
+        changes
     }
 
     /// The name a run of the open test writes `component`'s element under,

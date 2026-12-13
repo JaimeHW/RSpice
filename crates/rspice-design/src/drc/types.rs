@@ -199,6 +199,12 @@ pub enum DrcViolationType {
     /// misdescribe it: a zener, Schottky, LED or tunnel diode, or a
     /// self-heating transistor. The deck cannot carry it.
     MissingModel,
+    /// Parts placed from a model file that connect their pins in the order
+    /// the subcircuit took them when they were placed, where the subcircuit
+    /// a run reads now takes them in another: the test reads another section
+    /// of the file, or the file changed. The deck writes the pins in the
+    /// placed order.
+    PinOrderChanged,
 
     //-------------------------------------------------------------------------
     // Symbol Contract Issues
@@ -224,7 +230,7 @@ impl DrcViolationType {
     /// The array's fixed length does not make it exhaustive — a variant added
     /// to the enum and not here still compiles — so a test in `rules` holds it
     /// to the variants serde's derive declares.
-    pub const ALL: [Self; 39] = [
+    pub const ALL: [Self; 40] = [
         Self::FloatingNode,
         Self::UnconnectedPin,
         Self::UndrivenInput,
@@ -259,6 +265,7 @@ impl DrcViolationType {
         Self::UnknownComponent,
         Self::UnresolvedReference,
         Self::MissingModel,
+        Self::PinOrderChanged,
         Self::SymbolUnplacedPin,
         Self::SymbolOrphanedPin,
         Self::SymbolPinOffGrid,
@@ -301,7 +308,8 @@ impl DrcViolationType {
             | Self::ValueOutOfRange
             | Self::UnknownComponent
             | Self::UnresolvedReference
-            | Self::MissingModel => DrcRuleCategory::Component,
+            | Self::MissingModel
+            | Self::PinOrderChanged => DrcRuleCategory::Component,
             Self::SymbolUnplacedPin
             | Self::SymbolOrphanedPin
             | Self::SymbolPinOffGrid
@@ -392,6 +400,7 @@ impl DrcViolationType {
             Self::UnknownComponent => "Component type is not recognized",
             Self::UnresolvedReference => "Instance reference names no single instance",
             Self::MissingModel => "Part needs a model and has none",
+            Self::PinOrderChanged => "Part connects its pins in another order than its subcircuit",
             Self::SymbolUnplacedPin => "Symbol pin is not placed",
             Self::SymbolOrphanedPin => "Symbol pin is not in the cell's interface",
             Self::SymbolPinOffGrid => "Symbol pin is off the terminal grid",
@@ -459,6 +468,10 @@ impl DrcViolationType {
             Self::UnknownComponent => "Check the component type or define the model",
             Self::UnresolvedReference => "Name exactly one instance of this cellview",
             Self::MissingModel => "Choose a model in the inspector",
+            Self::PinOrderChanged => {
+                "Place the part again, or read a section that takes its pins in the order it was \
+                 placed with"
+            }
             Self::SymbolUnplacedPin => "Place the symbol pin on the terminal grid",
             Self::SymbolOrphanedPin => {
                 "Click the finding to select the pin and press Delete, or declare the port where \
@@ -713,6 +726,8 @@ pub enum DrcRelation {
     TapLanding,
     /// Another part that names no model either.
     NoModel,
+    /// Another part placed with the same order of pins.
+    SamePinOrder,
 }
 
 impl DrcRelation {
@@ -734,6 +749,7 @@ impl DrcRelation {
             Self::ConflictingBus => "declares it differently".to_owned(),
             Self::TapLanding => "where the tap ends".to_owned(),
             Self::NoModel => "also has no model".to_owned(),
+            Self::SamePinOrder => "placed with the same order".to_owned(),
         }
     }
 }

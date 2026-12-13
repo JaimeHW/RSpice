@@ -269,3 +269,89 @@ fn a_placed_subcircuit_whose_file_the_test_does_not_read_is_refused_by_name() {
         "{error}"
     );
 }
+
+/// An amplifier whose sections take its pins in two orders.
+const TWO_ORDERS: &str = "\
+.lib tt
+.subckt amp inp inm out
+e1 out 0 inp inm 1e5
+.ends
+.endl
+.lib ss
+.subckt amp out inp inm
+e1 out 0 inp inm 1e5
+.ends
+.endl
+";
+
+/// Two amplifiers placed while the test read `tt` keep tt's order of pins.
+/// Check says nothing while the test reads `tt`, and once the test reads
+/// `ss`, which takes the pins in another order, it says so once, naming
+/// both.
+#[test]
+fn check_says_once_when_the_section_read_takes_the_pins_in_another_order() {
+    use rspice_app_state::workbench::app_state::model::SlotFacts;
+    use rspice_design::drc::DrcViolationType;
+
+    let folder = std::env::temp_dir().join(format!("rspice-pin-order-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&folder).expect("the fixture folder is made");
+    let file = folder.join("amps.lib");
+    std::fs::write(&file, TWO_ORDERS).expect("the model file is written");
+    let mut e = Engineer::new_project("pin-order");
+    let library = e.add_model_file(&file).expect("the model file is added");
+    let _ = std::fs::remove_dir_all(&folder);
+    e.top_sheet();
+    let choose = |e: &mut Engineer, section: &str| {
+        e.replay.app.state.model.sim_setup.model_file_choices = vec![ModelFileChoice {
+            file: library.clone(),
+            enabled: true,
+            sections: vec![section.to_owned()],
+        }];
+    };
+    choose(&mut e, "tt");
+    let model = &mut e.replay.app.state.model;
+    let catalog = model.parts_index();
+    let Some(Ok(PartPlacement::CellInstance(binding))) = catalog
+        .parts
+        .iter()
+        .find(|row| row.name == "amp")
+        .expect("the file's parts are listed")
+        .placement(&model.model_library_manager)
+    else {
+        panic!("amp is placed as an instance");
+    };
+    for x in [300, 500] {
+        model
+            .schematic
+            .add_library_cell_component(Point::new(x, 100), (*binding).clone());
+    }
+    e.replay.app.state.sync_active_schematic_to_workspace();
+
+    for (section, said) in [("tt", 0), ("ss", 1)] {
+        choose(&mut e, section);
+        let (checked, _) = e
+            .replay
+            .app
+            .state
+            .model
+            .run_active_design_checks(SlotFacts {
+                preflight_report_retained: false,
+            });
+        let checked = checked.expect("the design is checked");
+        let findings = checked
+            .violations()
+            .iter()
+            .filter(|finding| finding.violation_type == DrcViolationType::PinOrderChanged)
+            .collect::<Vec<_>>();
+        assert_eq!(findings.len(), said, "{section}: {findings:#?}");
+        if let [finding] = findings.as_slice() {
+            assert_eq!(
+                finding.message,
+                "X1 and 1 more part connect the pins of amp in the order inp, inm, out, but \
+                 section ss of amps.lib takes them as out, inp, inm, so a run joins them to \
+                 other nets than the drawing shows."
+            );
+            assert_eq!(finding.related.len(), 1);
+        }
+    }
+}

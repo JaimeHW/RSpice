@@ -1353,6 +1353,7 @@ impl Model {
             waivers: self.check_waivers(subject),
             deck_reads: deck_reads(self, subject),
             subcircuit_models: self.kit_transistor_models(),
+            pin_order_changes: self.pin_order_changes(),
             ..DrcConfig::default()
         }
     }
@@ -1538,6 +1539,7 @@ fn design_check_input_digest(
         overrides,
         &config.deck_reads,
         &config.subcircuit_models,
+        &config.pin_order_changes,
     );
     // Each cellview is digested as projected, not as stored: a page
     // assignment changes what was checked without touching a single

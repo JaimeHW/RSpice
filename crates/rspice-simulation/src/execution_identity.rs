@@ -1102,6 +1102,7 @@ fn drc_violation_type_tag(violation_type: DrcViolationType) -> u8 {
         DrcViolationType::SymbolOverlappingPin => 40,
         DrcViolationType::ConnectedNoConnect => 41,
         DrcViolationType::MissingModel => 42,
+        DrcViolationType::PinOrderChanged => 43,
     }
 }
 

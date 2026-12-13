@@ -10,7 +10,7 @@ mod source_loops;
 mod types;
 mod waivers;
 
-pub use checker::{DrcChecker, DrcConfig};
+pub use checker::{DrcChecker, DrcConfig, PinOrderChange};
 #[cfg(any(test, feature = "test-support"))]
 pub use extraction::extract_checked_design;
 pub use extraction::{
