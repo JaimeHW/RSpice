@@ -748,11 +748,17 @@ impl LanguageServiceIndex {
         messages: MessageCatalog,
         stop: &rspice_veriloga::source_reading::ReadingStop,
     ) -> String {
+        // A stop the reading could not place is named by its unit's file.
         let file = stop
             .file
+            .or_else(|| stop.unit.first().copied())
             .map_or_else(Default::default, |file| self.path(file));
         messages.format(
-            MessageId::SourceRenameUnreadable,
+            if stop.line == 0 {
+                MessageId::SourceRenameUnreadableFile
+            } else {
+                MessageId::SourceRenameUnreadable
+            },
             &[
                 ("line", &stop.line.to_string()),
                 ("reason", &stop.message),
