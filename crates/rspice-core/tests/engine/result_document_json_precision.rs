@@ -4,6 +4,7 @@ use rspice_core::execution::{AnalysisInstanceId, AnalysisKind, AnalysisResultDoc
 
 fn fixture() -> serde_json::Value {
     let points = [AcResult {
+        unlisted_labels: Vec::new(),
         frequency: 10.0,
         node_names: vec!["out".into()],
         branch_names: vec![],

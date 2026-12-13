@@ -455,6 +455,7 @@ fn ac_result(circuit: &CircuitData, solution: Vec<Complex64>) -> AcResult {
         .capacitors
         .project_complex_ic_branch_currents(&solution, &mut currents, 0.0);
     AcResult {
+        unlisted_labels: Vec::new(),
         frequency: 0.0,
         node_names: circuit.node_names_sorted(),
         branch_names: circuit.branch_names_sorted(),

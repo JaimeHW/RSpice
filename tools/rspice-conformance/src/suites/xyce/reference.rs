@@ -2922,6 +2922,7 @@ impl XyceTestRunner {
                 .collect::<Result<Vec<_>, String>>()?;
             let frequency = signed_harmonic as Value * result.fundamental_freq;
             let ac_result = AcResult {
+                unlisted_labels: Vec::new(),
                 frequency,
                 node_names: node_names.clone(),
                 branch_names: branch_names.clone(),

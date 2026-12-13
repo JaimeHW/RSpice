@@ -12,6 +12,7 @@ fn fixture(statement: &str) -> (Netlist, [AcResult; 1]) {
     ))
     .unwrap();
     let sweep = [AcResult {
+        unlisted_labels: Vec::new(),
         frequency: 10.0,
         node_names: vec!["out".into()],
         branch_names: Vec::new(),

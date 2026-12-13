@@ -99,6 +99,7 @@ fn device_report() -> DeviceOpReport {
 fn ac_points() -> Vec<AcResult> {
     vec![
         AcResult {
+            unlisted_labels: Vec::new(),
             frequency: 1.0e3,
             node_names: vec!["out".to_owned()],
             branch_names: vec!["v1".to_owned()],
@@ -106,6 +107,7 @@ fn ac_points() -> Vec<AcResult> {
             currents: vec![Complex64::new(-1.0e-3, 2.0e-4)],
         },
         AcResult {
+            unlisted_labels: Vec::new(),
             frequency: 1.0e4,
             node_names: vec!["out".to_owned()],
             branch_names: vec!["v1".to_owned()],
@@ -375,6 +377,7 @@ fn port_noise_assembly() -> crate::analysis::s_param::PortNoiseAssembly {
 
 fn distortion_result() -> DistortionAnalysisResult {
     let response = |frequency: f64, value: Complex64| AcResult {
+        unlisted_labels: Vec::new(),
         frequency,
         node_names: vec!["out".to_owned()],
         branch_names: Vec::new(),

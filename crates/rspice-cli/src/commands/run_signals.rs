@@ -8,7 +8,7 @@
 //! its first coordinate established, so a renamed or vanished signal fails
 //! before an artifact is written instead of shifting a column.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use rspice_core::execution::{
     AnalysisResultKind, ProjectedSignal, ProjectedSignals, ProjectionSource,
@@ -334,6 +334,7 @@ pub(crate) fn project_complex<'a>(
     instance: &str,
     axis: &'a [Value],
     signals: &'a [ComplexSignal],
+    unlisted: &HashSet<String>,
     lookup: HashMap<String, &'a [Value]>,
     abort: &dyn rspice_core::AbortSignal,
 ) -> Result<Vec<ComplexSignal>, rspice_core::SimulationError> {
@@ -350,6 +351,13 @@ pub(crate) fn project_complex<'a>(
                 },
             )
             .map_err(|error| schema_error(instance, error))
+            .map(|source| {
+                if unlisted.contains(&signal.display_name) {
+                    source.unlisted()
+                } else {
+                    source
+                }
+            })
         })
         .collect::<Result<Vec<_>, _>>()?;
     let source = ProjectionSource::new(kind, instance)
@@ -1028,6 +1036,7 @@ pub(crate) fn complex_export_signals(
         instance,
         axis,
         signals,
+        &HashSet::new(),
         HashMap::new(),
         abort,
     )
@@ -1062,6 +1071,20 @@ pub(crate) fn ac_export_signals(
                 .map(|trace| (trace.name.clone(), trace.values.as_slice())),
         )
         .collect();
+    // A terminal meter's label the deck does not name as a column is found
+    // by its name, and not listed beside the meter's own column.
+    let unlisted = results
+        .first()
+        .into_iter()
+        .flat_map(|first| {
+            first
+                .branch_names
+                .iter()
+                .enumerate()
+                .filter(|(index, _)| !first.lists_branch(*index))
+                .map(|(index, name)| format!("I({})", registry_or_ordinal(name, index + 1)))
+        })
+        .collect::<HashSet<_>>();
     project_complex(
         netlist,
         &projection,
@@ -1069,6 +1092,7 @@ pub(crate) fn ac_export_signals(
         "AC",
         axis,
         signals,
+        &unlisted,
         lookup,
         abort,
     )
@@ -1146,6 +1170,7 @@ mod tests {
         branches: &[(&str, Complex64)],
     ) -> AcResult {
         AcResult {
+            unlisted_labels: Vec::new(),
             frequency,
             node_names: nodes.iter().map(|(name, _)| (*name).to_string()).collect(),
             branch_names: branches

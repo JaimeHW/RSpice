@@ -8313,6 +8313,7 @@ mod tests {
         let netlist = Netlist::parse("* sweep projection\n.MEAS AC_CONT a FIND TIME AT=1.5\n.MEAS NOISE_CONT n FIND TIME AT=1.5\n.END\n").unwrap();
         let mut limits = ResourceLimits::default().with(|limits| limits.max_result_values = 13);
         let point = |frequency| AcResult {
+            unlisted_labels: Vec::new(),
             frequency,
             node_names: vec!["out".into()],
             branch_names: Vec::new(),
@@ -11343,6 +11344,7 @@ mod tests {
     #[test]
     fn ac_series_exposes_derived_real_quantities() {
         let point = |freq: f64, voltage: crate::Complex64| AcResult {
+            unlisted_labels: Vec::new(),
             frequency: freq,
             node_names: vec!["out".to_string()],
             branch_names: vec![],
@@ -11370,6 +11372,7 @@ mod tests {
     #[test]
     fn ac_series_rejects_missing_branch_values_instead_of_zero_filling() {
         let point = |frequency, current| AcResult {
+            unlisted_labels: Vec::new(),
             frequency,
             node_names: vec!["out".to_string()],
             branch_names: vec!["V1".to_string()],
@@ -11400,6 +11403,7 @@ mod tests {
     #[test]
     fn ac_series_rejects_changed_signal_names_with_the_same_shape() {
         let first = AcResult {
+            unlisted_labels: Vec::new(),
             frequency: 1.0,
             node_names: vec!["out".to_string()],
             branch_names: Vec::new(),
@@ -11431,6 +11435,7 @@ mod tests {
         )
         .expect("hierarchical current equation parses");
         let point = |frequency, current| AcResult {
+            unlisted_labels: Vec::new(),
             frequency,
             node_names: Vec::new(),
             branch_names: vec!["X1.V1".to_string()],
@@ -11462,6 +11467,7 @@ mod tests {
         )
         .expect("AC_CONT deck parses");
         let point = |frequency, real, imaginary| AcResult {
+            unlisted_labels: Vec::new(),
             frequency,
             node_names: vec!["out".to_string()],
             branch_names: Vec::new(),
@@ -11497,6 +11503,7 @@ mod tests {
         use crate::config::SpiceDialect;
         let pole = crate::Complex64::new(0.5, -0.5);
         let ac = |frequency| AcResult {
+            unlisted_labels: Vec::new(),
             frequency,
             node_names: vec!["out".to_string()],
             branch_names: vec!["V1".to_string()],
@@ -11553,6 +11560,7 @@ mod tests {
     fn a_differential_phase_measure_reads_the_decks_unit() {
         use crate::config::SpiceDialect;
         let ac = |frequency| AcResult {
+            unlisted_labels: Vec::new(),
             frequency,
             node_names: vec!["in".to_string(), "out".to_string()],
             branch_names: Vec::new(),
@@ -11616,6 +11624,7 @@ mod tests {
         )
         .expect("AC accepted-row MINVAL deck parses");
         let point = |frequency, real| AcResult {
+            unlisted_labels: Vec::new(),
             frequency,
             node_names: vec!["out".to_string()],
             branch_names: Vec::new(),
@@ -11666,6 +11675,7 @@ mod tests {
         )
         .expect("AC interface deck parses");
         let point = |frequency, real, imaginary| AcResult {
+            unlisted_labels: Vec::new(),
             frequency,
             node_names: vec!["1".to_string()],
             branch_names: Vec::new(),
@@ -11729,6 +11739,7 @@ mod tests {
         )
         .expect("Xyce AC ground-decibel deck parses");
         let point = |frequency| AcResult {
+            unlisted_labels: Vec::new(),
             frequency,
             node_names: vec!["1".to_string()],
             branch_names: Vec::new(),
@@ -11934,6 +11945,7 @@ mod tests {
         )
         .expect("differential voltage equation deck parses");
         let point = |frequency, a: crate::Complex64, b: crate::Complex64| AcResult {
+            unlisted_labels: Vec::new(),
             frequency,
             node_names: vec!["a".to_string(), "b".to_string()],
             branch_names: Vec::new(),
@@ -11997,6 +12009,7 @@ mod tests {
         ))
         .expect("AC ERROR deck parses");
         let point = |frequency, magnitude| AcResult {
+            unlisted_labels: Vec::new(),
             frequency,
             node_names: vec!["out".to_string()],
             branch_names: Vec::new(),
@@ -12042,6 +12055,7 @@ mod tests {
         )
         .expect("AC equations parse");
         let point = |frequency, voltage, current| AcResult {
+            unlisted_labels: Vec::new(),
             frequency,
             node_names: vec!["out".to_string()],
             branch_names: vec!["V1".to_string()],
@@ -12117,6 +12131,7 @@ mod tests {
         )
         .expect("AC equation reference deck parses");
         let point = |frequency, magnitude| AcResult {
+            unlisted_labels: Vec::new(),
             frequency,
             node_names: vec!["out".to_string()],
             branch_names: Vec::new(),

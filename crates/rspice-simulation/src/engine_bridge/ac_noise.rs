@@ -172,6 +172,11 @@ impl EngineBridge {
 
         for branch_idx in 0..first_result.currents.len() {
             ensure_not_aborted(abort)?;
+            // A terminal meter's label the deck does not name as a column is
+            // not listed beside the meter's own.
+            if !first_result.lists_branch(branch_idx) {
+                continue;
+            }
             let mut real_values = Vec::with_capacity(frequencies.len());
             let mut imag_values = Vec::with_capacity(frequencies.len());
 
@@ -715,6 +720,7 @@ R3 n 0 3k
     #[test]
     fn ac_result_shape_mismatch_is_a_terminal_error() {
         let point = rspice_core::analysis::AcResult {
+            unlisted_labels: Vec::new(),
             frequency: 1.0e3,
             node_names: vec!["out".to_owned()],
             branch_names: Vec::new(),

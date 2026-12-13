@@ -133,6 +133,9 @@ pub struct ProjectionSourceSignal<'a> {
     descriptor: SignalDescriptor,
     values: ProjectionValues<'a>,
     validity: Option<Cow<'a, [bool]>>,
+    /// Whether a selection of everything, or a pattern, lists the signal;
+    /// one that is not is found only by its own name.
+    listed: bool,
 }
 
 impl<'a> ProjectionSourceSignal<'a> {
@@ -158,7 +161,17 @@ impl<'a> ProjectionSourceSignal<'a> {
             descriptor,
             values,
             validity: None,
+            listed: true,
         })
+    }
+
+    /// The same signal as another name of a listed one (a Verilog-A
+    /// terminal meter's label, `I(X1:ip)` beside `I(X1:p)`): found by its own
+    /// name, never listed by a selection of everything or by a pattern.
+    #[must_use]
+    pub fn unlisted(mut self) -> Self {
+        self.listed = false;
+        self
     }
 
     /// The same column with a node potential in its discipline's units
@@ -793,6 +806,7 @@ impl SignalProjection {
                 signals: source
                     .signals
                     .iter()
+                    .filter(|signal| signal.listed)
                     .cloned()
                     .map(ProjectionSourceSignal::into_projected)
                     .collect(),
@@ -809,6 +823,7 @@ impl SignalProjection {
                 source
                     .signals
                     .iter()
+                    .filter(|signal| signal.listed)
                     .cloned()
                     .map(ProjectionSourceSignal::into_projected),
             );
@@ -1481,16 +1496,27 @@ fn select_inventory(source: &ProjectionSource<'_>, signal: &SaveSignal) -> Vec<u
         signals: vec![signal.clone()],
         ..SaveSet::default()
     };
+    let pattern = match signal {
+        SaveSignal::All => true,
+        SaveSignal::Voltage(name) | SaveSignal::Current(name) | SaveSignal::Raw(name) => {
+            name.contains(['*', '?'])
+        }
+        SaveSignal::VoltageDiff(..) => false,
+        SaveSignal::DeviceParam { device, param } => {
+            device.contains(['*', '?']) || param.contains(['*', '?'])
+        }
+    };
     source
         .signals
         .iter()
         .enumerate()
         .filter(|(_, candidate)| {
             let display = candidate.descriptor.display_name();
-            selection.selects(display)
-                || (candidate.descriptor.kind() == SignalKind::Digital
-                    && selection.selects_raw_name(registry_name(display)))
-                || complex_alias_selects(&selection, candidate)
+            (candidate.listed || !pattern)
+                && (selection.selects(display)
+                    || (candidate.descriptor.kind() == SignalKind::Digital
+                        && selection.selects_raw_name(registry_name(display)))
+                    || complex_alias_selects(&selection, candidate))
         })
         .map(|(index, _)| index)
         .collect()

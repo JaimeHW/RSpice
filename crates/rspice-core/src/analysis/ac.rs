@@ -385,11 +385,49 @@ pub struct AcResult {
     pub branch_names: Vec<String>,
     /// Complex node voltages
     pub voltages: Vec<Complex64>,
-    /// Complex branch currents  
+    /// Complex branch currents
     pub currents: Vec<Complex64>,
+    /// For each of `branch_names`, whether it is a label of a Verilog-A
+    /// terminal meter's current that the deck reads but does not list:
+    /// `X1:ip`, the current the meter `X1:p` lists. A lookup finds it; a
+    /// listing of the sweep's columns leaves it out. Empty when no branch is
+    /// one.
+    pub unlisted_labels: Vec<bool>,
 }
 
 impl AcResult {
+    /// Whether the branch at `index` is a column of its own, rather than a
+    /// label only a lookup reads.
+    pub fn lists_branch(&self, index: usize) -> bool {
+        !self.unlisted_labels.get(index).copied().unwrap_or(false)
+    }
+
+    /// The point as its listing shows it: without the labels it answers to
+    /// but does not list.
+    pub fn listed(&self) -> std::borrow::Cow<'_, Self> {
+        if !self.unlisted_labels.contains(&true) {
+            return std::borrow::Cow::Borrowed(self);
+        }
+        let kept = |index: &usize| self.lists_branch(*index);
+        let branches = (0..self.branch_names.len())
+            .filter(kept)
+            .collect::<Vec<_>>();
+        std::borrow::Cow::Owned(Self {
+            frequency: self.frequency,
+            node_names: self.node_names.clone(),
+            branch_names: branches
+                .iter()
+                .map(|&index| self.branch_names[index].clone())
+                .collect(),
+            voltages: self.voltages.clone(),
+            currents: branches
+                .iter()
+                .filter_map(|&index| self.currents.get(index).copied())
+                .collect(),
+            unlisted_labels: Vec::new(),
+        })
+    }
+
     /// Scalar storage for this point, including both complex components and frequency.
     pub fn retained_value_count(&self) -> usize {
         self.voltages

@@ -883,9 +883,12 @@ impl AnalysisResultDocument {
         abort: &dyn crate::AbortSignal,
     ) -> Result<AnalysisResultDocumentBuilder, ResultDocumentError> {
         const LOCATION: &str = "AC result";
+        // A terminal meter's label the deck does not name as a column is not
+        // listed beside the meter's own.
+        let listed = points.iter().map(AcResult::listed).collect::<Vec<_>>();
         let (axis, signals) = complex_frequency_sweep_with_abort(
             LOCATION,
-            points,
+            &listed,
             |point| point.frequency,
             |point| (&point.node_names, &point.voltages),
             |point| (&point.branch_names, &point.currents),

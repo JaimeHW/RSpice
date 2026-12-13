@@ -764,6 +764,7 @@ fn make_ac_result(
         2.0 * PI * frequency,
     );
     AcResult {
+        unlisted_labels: Vec::new(),
         frequency,
         node_names: node_names.to_vec(),
         branch_names: branch_names.to_vec(),

@@ -5827,6 +5827,7 @@ R2 b 0 2
     )
     .expect("AC accessor deck parses");
     let result = AcResult {
+        unlisted_labels: Vec::new(),
         frequency: 1.0,
         node_names: vec!["a".to_string(), "b".to_string()],
         branch_names: vec!["v1".to_string()],
@@ -5914,6 +5915,7 @@ R1 a 0 1
     )
     .expect("AC expression accessor deck parses");
     let result = AcResult {
+        unlisted_labels: Vec::new(),
         frequency: 1.0,
         node_names: vec!["a".to_string()],
         branch_names: vec!["v1".to_string()],
@@ -5947,6 +5949,7 @@ R1 a 0 1k
     )
     .expect("AC source parameter deck parses");
     let result = AcResult {
+        unlisted_labels: Vec::new(),
         frequency: 1.0,
         node_names: vec!["a".to_string()],
         branch_names: Vec::new(),
@@ -7522,6 +7525,7 @@ R2 b 0 3
     )
     .expect("AC device parameter deck parses");
     let result = AcResult {
+        unlisted_labels: Vec::new(),
         frequency: 1.0,
         node_names: vec!["a".to_string(), "b".to_string()],
         branch_names: Vec::new(),
@@ -17702,6 +17706,7 @@ R1 node 0 1k
         probes: vec!["V(node)".to_string()],
     };
     let results = vec![AcResult {
+        unlisted_labels: Vec::new(),
         frequency: 10.0,
         node_names: vec!["node".to_string()],
         branch_names: Vec::new(),

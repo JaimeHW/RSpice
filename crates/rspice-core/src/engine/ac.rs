@@ -434,6 +434,7 @@ struct AcKept {
     branches: Vec<usize>,
     node_names: Vec<String>,
     branch_names: Vec<String>,
+    unlisted_labels: Vec<bool>,
 }
 
 impl AcKept {
@@ -441,7 +442,12 @@ impl AcKept {
     /// `branch_names`, or `None` when the sweep keeps everything: no save
     /// list, one saving everything, or AC measurements, assertions or
     /// printed outputs that read the sweep after it is solved.
-    fn of(netlist: &Netlist, node_names: &[String], branch_names: &[String]) -> Option<Self> {
+    fn of(
+        netlist: &Netlist,
+        node_names: &[String],
+        branch_names: &[String],
+        unlisted_labels: &[bool],
+    ) -> Option<Self> {
         if netlist.reads_every_signal_of(crate::netlist::OutputAnalysisKind::Ac, "ac") {
             return None;
         }
@@ -458,6 +464,14 @@ impl AcKept {
                 .iter()
                 .map(|&branch| branch_names[branch].clone())
                 .collect(),
+            unlisted_labels: if unlisted_labels.is_empty() {
+                Vec::new()
+            } else {
+                branches
+                    .iter()
+                    .map(|&branch| unlisted_labels[branch])
+                    .collect()
+            },
             nodes,
             branches,
         })
@@ -475,8 +489,37 @@ impl AcKept {
                 .iter()
                 .map(|&branch| currents[branch])
                 .collect(),
+            unlisted_labels: self.unlisted_labels.clone(),
         }
     }
+}
+
+/// Whether the deck reads `label`, a label of a terminal meter's current,
+/// as a current of its own in `analysis`: `.SAVE I(x1:ip)` beside other
+/// saves, or `I(x1:ip)` (or a rendering of it) on an output card or in a
+/// measurement of that analysis.
+pub(super) fn deck_names_label_current(
+    netlist: &Netlist,
+    label: &str,
+    analysis: crate::netlist::OutputAnalysisKind,
+) -> bool {
+    use crate::netlist::{
+        OutputSymbolKind, canonical_symbol, hierarchy_pattern_matches,
+        is_current_projection_accessor,
+    };
+    let saves = &netlist.saves;
+    if !saves.keeps_everything() && saves.selects(&format!("I({label})")) {
+        return true;
+    }
+    let label = canonical_symbol(label);
+    netlist.output_requests.iter().any(|request| {
+        request.analysis.is_none_or(|kind| kind == analysis)
+            && request.dependencies.iter().any(|dependency| {
+                dependency.kind == OutputSymbolKind::Device
+                    && is_current_projection_accessor(&dependency.operator.to_ascii_uppercase())
+                    && hierarchy_pattern_matches(&canonical_symbol(&dependency.symbol), &label)
+            })
+    })
 }
 
 impl Engine {
@@ -3235,7 +3278,9 @@ impl Engine {
         // `I(x1)` of a metered Verilog-A instance is its first terminal's
         // meter current, published as a branch of the instance's own name
         // beside the meter's (`x1:p`); every other label of a metered
-        // terminal, `x1:ip` or a card's `d1:id`, is published the same way.
+        // terminal, `x1:ip` or a card's `d1:id`, is published the same way,
+        // and listed only where the deck names it as a column.
+        let mut unlisted_labels = vec![false; branch_names.len()];
         let instance_currents = circuit
             .veriloga_terminal_meters()
             .iter()
@@ -3243,18 +3288,29 @@ impl Engine {
                 let index = (num_nodes + meter.branch).saturating_sub(1);
                 meter
                     .instance_current
-                    .then(|| meter.instance.clone())
+                    .then(|| (meter.instance.clone(), false))
                     .into_iter()
-                    .chain(meter.label_branches())
-                    .map(move |name| (name, index))
+                    .chain(meter.label_branches().map(|label| (label, true)))
+                    .map(move |(name, label)| (name, label, index))
             })
-            .map(|(name, index)| {
+            .map(|(name, label, index)| {
+                unlisted_labels.push(
+                    label
+                        && !deck_names_label_current(
+                            netlist,
+                            &name,
+                            crate::netlist::OutputAnalysisKind::Ac,
+                        ),
+                );
                 branch_names.push(name);
                 index
             })
             .collect::<Vec<_>>();
+        if !unlisted_labels.contains(&true) {
+            unlisted_labels.clear();
+        }
         let kept = if keep_saves {
-            AcKept::of(netlist, &node_names, &branch_names)
+            AcKept::of(netlist, &node_names, &branch_names, &unlisted_labels)
         } else {
             None
         };
@@ -3318,6 +3374,7 @@ impl Engine {
                     branch_names: branch_names.clone(),
                     voltages: solution[..num_nodes].to_vec(),
                     currents,
+                    unlisted_labels: unlisted_labels.clone(),
                 },
                 Some(kept) => kept.point(freq, &solution, &currents),
             })
