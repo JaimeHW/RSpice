@@ -396,6 +396,9 @@ pub(super) struct PartsSearch {
     parts: Vec<PartTerms>,
 }
 
+/// A description as a search reads it: its words, and the values it states.
+type Described = (Folded, Box<[(f64, Unit)]>);
+
 /// What a search reads of one part.
 #[derive(Debug, Clone)]
 struct PartTerms {
@@ -408,7 +411,7 @@ struct PartTerms {
     /// Its file's name, in [`PartsSearch::files`].
     file: usize,
     /// Its description, and the values it states.
-    description: Option<Box<(Folded, Box<[(f64, Unit)]>)>>,
+    description: Option<Box<Described>>,
 }
 
 impl PartsSearch {
