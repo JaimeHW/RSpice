@@ -118,7 +118,10 @@ fn a_cell_name_the_library_already_holds_is_refused_under_its_field() {
     // A cell name is letters, digits and underscores; one the module cannot
     // carry as it is names a module made from it.
     app.state.code.new_veriloga_device.name = "amp-v2".to_owned();
-    assert_eq!(refusal(&app), "Letters, digits and underscores only.");
+    assert_eq!(
+        refusal(&app),
+        "A cell name can hold only letters, digits and underscores."
+    );
     app.state.code.new_veriloga_device.name = "2stage".to_owned();
     assert_eq!(lines(&app).0, Line::Derived("module _2stage".to_owned()));
     assert_eq!(
