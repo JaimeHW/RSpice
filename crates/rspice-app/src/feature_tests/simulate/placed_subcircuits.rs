@@ -39,12 +39,27 @@ fn divider_placed(part: &str) -> Engineer {
 
     let mut e = Engineer::new_project("placed-subcircuit");
     let library = e.add_model_file(&file).expect("the model file is added");
+    placed_between_six_volts_and_b(&mut e, library, &["tt"], part);
+    e
+}
+
+/// `part` of the model file `library`, read with its `sections`, placed
+/// between 6 V and the net `b`, and `b` measured.
+fn placed_between_six_volts_and_b(
+    e: &mut Engineer,
+    library: String,
+    sections: &[&str],
+    part: &str,
+) {
     e.top_sheet();
     let model = &mut e.replay.app.state.model;
     model.sim_setup.model_file_choices = vec![ModelFileChoice {
         file: library,
         enabled: true,
-        sections: vec!["tt".to_owned()],
+        sections: sections
+            .iter()
+            .map(|section| (*section).to_owned())
+            .collect(),
     }];
     let catalog = model.parts_index();
     let Some(Ok(PartPlacement::CellInstance(binding))) = catalog
@@ -79,7 +94,68 @@ fn divider_placed(part: &str) -> Engineer {
     e.connect(&pins, &["a", "0"]);
     e.transient("1u", "10u");
     e.plan_measurement("vb", ".meas tran vb find v(b) at=10u");
-    e
+}
+
+/// A browser hands a file over by its name alone. A vendor's file whose
+/// include names a subfolder, handed over with that include beside it, is
+/// kept with the include where the file names it, so the part placed from
+/// it runs as it would read from the vendor's folder.
+#[test]
+fn a_file_whose_include_sits_in_a_subfolder_handed_over_flat_places_and_runs() {
+    use rspice_app_models::workbench::models::ModelsFeature;
+    use rspice_app_state::state::model_library::file_reading::HandedModelFiles;
+
+    let mut e = Engineer::new_project("flat-include");
+    e.replay.app.state.workbench.activate(Workspace::Models);
+    e.step(Vec::new());
+    let file = |name: &str, text: &str| (name.to_owned(), text.as_bytes().to_vec());
+    ModelsFeature::add_handed_files(
+        &mut crate::workbench::features::cx(&mut e.replay.app),
+        HandedModelFiles::named(vec![
+            file(
+                "dividers.lib",
+                ".include 'parts/half.inc'\n.subckt halves in out\nx1 in out half\n.ends\n",
+            ),
+            file(
+                "half.inc",
+                ".subckt half in out\nr1 in out 1k\nr2 out 0 1k\n.ends\n",
+            ),
+        ]),
+    );
+    let started = Instant::now();
+    while !e.replay.app.state.models.model_files.is_read() {
+        assert!(
+            started.elapsed() < Duration::from_secs(60),
+            "the files are read"
+        );
+        e.step(Vec::new());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    e.press("Add", Role::Button);
+    e.step(Vec::new());
+    e.replay.app.state.workbench.activate(Workspace::Design);
+    placed_between_six_volts_and_b(&mut e, "dividers".to_owned(), &[], "halves");
+    let vb = measured(&mut e, "vb");
+    assert!((vb - 3.0).abs() < 1e-6, "{vb} V");
+
+    let kept = e
+        .replay
+        .app
+        .state
+        .model
+        .model_library_manager
+        .get_library("dividers")
+        .expect("the file joined the project");
+    let mut names = kept
+        .source_contents
+        .iter()
+        .map(|content| content.path.to_string_lossy().replace('\\', "/"))
+        .collect::<Vec<_>>();
+    names.sort();
+    assert!(
+        names[0].ends_with("/dividers.lib") && names[1].ends_with("/parts/half.inc"),
+        "the include stands where the file names it: {names:?}"
+    );
 }
 
 /// Each divider gives its share of the 6 V, whether its file defines it in

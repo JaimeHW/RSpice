@@ -21,7 +21,7 @@
 //! validated, or kept. A licence file or a datasheet uploaded beside the
 //! models therefore contributes neither to the project nor to its digest.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -401,6 +401,47 @@ impl HandedFiles {
         }
     }
 
+    /// Where each of `reachable`, the files `root` reads, stands in the
+    /// copy the project keeps. In a folder each stands where it is. Files
+    /// handed over by their names alone stand where the include that first
+    /// reaches each names it, read out from `root`, so a reader of the copy
+    /// finds each file at the path its include gives, as it would in the
+    /// vendor's folder. A file an include names above `root`'s folder keeps
+    /// its own name.
+    fn placements(&self, root: &str, reachable: &BTreeSet<String>) -> BTreeMap<String, String> {
+        let mut placed = BTreeMap::new();
+        if self.naming == FileNaming::Folder {
+            for name in reachable {
+                placed.insert(name.clone(), name.clone());
+            }
+            return placed;
+        }
+        let mut taken = HashSet::from([root.to_ascii_lowercase()]);
+        placed.insert(root.to_owned(), root.to_owned());
+        let mut pending = VecDeque::from([root.to_owned()]);
+        while let Some(owner) = pending.pop_front() {
+            let at = placed[&owner].clone();
+            let includes = browser_bundle_direct_dependencies(&owner, &self.members[&owner])
+                .unwrap_or_default();
+            for (_, requested) in includes {
+                let Ok(Some(target)) = self.included(&owner, &requested) else {
+                    continue;
+                };
+                if placed.contains_key(target) {
+                    continue;
+                }
+                let place = resolve_browser_bundle_dependency(&at, &requested)
+                    .ok()
+                    .filter(|place| !taken.contains(&place.to_ascii_lowercase()))
+                    .unwrap_or_else(|| target.to_owned());
+                taken.insert(place.to_ascii_lowercase());
+                placed.insert(target.to_owned(), place);
+                pending.push_back(target.to_owned());
+            }
+        }
+        placed
+    }
+
     /// Which included files were not handed over, and how to add them.
     fn missing_words(&self, root: &str, missing: &[MissingInclude]) -> String {
         let how = match self.naming {
@@ -450,6 +491,7 @@ impl HandedFiles {
             })?
             .to_owned();
         let reachable = self.closure_of(&selected_root)?;
+        let placements = self.placements(&selected_root, &reachable);
         let total_bytes = reachable
             .iter()
             .map(|name| self.members[name].len())
@@ -474,6 +516,7 @@ impl HandedFiles {
 
         let mut bundle_hasher = Sha256::new();
         for (name, bytes) in &members {
+            let name = &placements[name];
             bundle_hasher.update((name.len() as u64).to_be_bytes());
             bundle_hasher.update(name.as_bytes());
             bundle_hasher.update((bytes.len() as u64).to_be_bytes());
@@ -488,7 +531,10 @@ impl HandedFiles {
         // different on Windows than it does anywhere else.
         let member_paths = members
             .keys()
-            .map(|name| (name.clone(), PathBuf::from(format!("{base}/{name}"))))
+            .map(|name| {
+                let place = &placements[name];
+                (name.clone(), PathBuf::from(format!("{base}/{place}")))
+            })
             .collect::<HashMap<_, _>>();
         let mut dependencies = Vec::<ResolvedLibDependency>::new();
         let mut decoded_members = BTreeMap::<String, String>::new();
@@ -768,20 +814,42 @@ mod tests {
     }
 
     /// A picked file another one includes comes with it, wherever that one
-    /// says it is: a picker gives no folders. The rest are read in the order
+    /// says it is: a picker gives no folders. The copy keeps it where the
+    /// include names it, and a file it includes beside it, so each reader
+    /// finds its file at the path it gives. The rest are read in the order
     /// they were picked.
     #[test]
     fn a_picked_file_another_one_includes_comes_with_it() {
         let handed = picked(
             &[
-                ("stage.inc", ".subckt STAGE A B\nR1 A B 1k\n.ends\n"),
+                (
+                    "stage.inc",
+                    ".include 'bias.inc'\n.subckt STAGE A B\nR1 A B 1k\n.ends\n",
+                ),
                 ("diode.lib", ".model DX D\n"),
+                ("bias.inc", ".param ib=1u\n"),
                 ("opa.lib", ".include 'parts/STAGE.inc'\n.model QX NPN\n"),
             ],
             FileNaming::Names,
         );
         assert_eq!(handed.entries(), ["diode.lib", "opa.lib"]);
-        assert!(handed.prepare("opa.lib", None, LIMITS).is_ok());
+        let prepared = handed.prepare("opa.lib", None, LIMITS).expect("read");
+        let at = |name: &str| prepared.member_paths[name].clone();
+        assert!(at("opa.lib").ends_with("opa.lib"), "{:?}", at("opa.lib"));
+        assert!(
+            at("stage.inc").ends_with("parts/STAGE.inc"),
+            "{:?}",
+            at("stage.inc")
+        );
+        assert!(
+            at("bias.inc").ends_with("parts/bias.inc"),
+            "{:?}",
+            at("bias.inc")
+        );
+        assert_eq!(
+            at("opa.lib").parent(),
+            at("stage.inc").parent().and_then(Path::parent)
+        );
 
         let ring = picked(
             &[("a.lib", ".include b.lib\n"), ("b.lib", ".include a.lib\n")],

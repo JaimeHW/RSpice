@@ -528,9 +528,9 @@ mod tests {
     }
 
     /// Files picked in a browser are read from their bytes: one another
-    /// includes comes with it, what each holds is listed by the names picked,
-    /// and the library keeps every file. Picked again, it is refused by the
-    /// name the project has.
+    /// includes comes with it, kept where the include names it, what each
+    /// holds is listed, and the library keeps every file. Picked again, it
+    /// is refused by the name the project has.
     #[test]
     fn files_handed_over_become_libraries_that_keep_them() {
         let picked = handed(&[
@@ -549,7 +549,10 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(names, [Path::new("opa.lib"), Path::new("dx.mod")]);
         let opamp = read[0].outcome.as_ref().expect("the op-amp reads");
-        assert_eq!(opamp.contents.includes, [(1, PathBuf::from("stage.inc"))]);
+        assert_eq!(
+            opamp.contents.includes,
+            [(1, PathBuf::from("parts/stage.inc"))]
+        );
         let library = opamp.library.clone().expect("it becomes a library");
         assert!(library.source_authority.uses_retained_bytes());
         assert_eq!(library.source_contents.len(), 2, "both files are kept");
