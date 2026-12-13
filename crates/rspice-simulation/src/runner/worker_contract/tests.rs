@@ -646,12 +646,14 @@ fn a_runtime_the_browser_jit_cannot_take_is_refused_by_module_file_and_reason() 
 }
 
 pub(super) fn retained_pss_operating_point() -> rspice_core::engine::PssOperatingPoint {
-    retained_pss_operating_point_reading(Vec::new())
+    retained_pss_operating_point_reading(Vec::new(), Vec::new())
 }
 
-/// The retained PSS point, with the device values a deck read over its period.
+/// The retained PSS point, with the device values a deck read over its period
+/// and the nodes a Verilog-A instance owns as unknowns.
 fn retained_pss_operating_point_reading(
     device_traces: Vec<rspice_core::analysis::pss::PssDeviceTrace>,
+    instance_unknowns: Vec<Option<rspice_core::solver::InstanceUnknown>>,
 ) -> rspice_core::engine::PssOperatingPoint {
     let config = rspice_core::analysis::PssConfig::new(1.0)
         .with_harmonics(4)
@@ -679,6 +681,7 @@ fn retained_pss_operating_point_reading(
             waveform,
         )],
         node_names: vec!["out".to_owned()],
+        instance_unknowns,
         branch_names: Vec::new(),
         branch_waveforms: Vec::new(),
         period_detected: false,
@@ -708,9 +711,11 @@ fn retained_pss_operating_point_reading(
 
 /// A module variable and a terminal current over the period (`X1:gm`,
 /// `X1:p`) cross the browser worker's transport with the orbit they were
-/// sampled on, so a PSS run in the browser reads what the command line does.
+/// sampled on, and so does which node a Verilog-A instance owns, so a PSS
+/// run in the browser reads and lists what the command line does.
 #[test]
 fn worker_transport_carries_pss_device_values_over_the_period() {
+    let marked = vec![Some(rspice_core::solver::InstanceUnknown::BranchCurrent)];
     let samples = |scale: f64| {
         (0..=16)
             .map(|index| scale * index as f64)
@@ -728,7 +733,7 @@ fn worker_transport_carries_pss_device_values_over_the_period() {
             values: samples(-2.0e-6),
         },
     ];
-    let produced = retained_pss_operating_point_reading(traces.clone());
+    let produced = retained_pss_operating_point_reading(traces.clone(), marked.clone());
 
     let mut buffers = Vec::new();
     let transport =
@@ -741,6 +746,7 @@ fn worker_transport_carries_pss_device_values_over_the_period() {
         .expect("the retained point round-trips");
 
     assert_eq!(restored.analysis().result.device_traces, traces);
+    assert_eq!(restored.analysis().result.instance_unknowns, marked);
     assert_eq!(restored, produced);
 }
 

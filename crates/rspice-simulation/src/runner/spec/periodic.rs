@@ -1082,6 +1082,16 @@ fn run_pss_spectrum(
         if node_name == "0" || node_name.eq_ignore_ascii_case("gnd") {
             continue;
         }
+        // A Verilog-A instance's own unknowns are listed as the period lists
+        // them: a branch the module names as a current, no unknown it never
+        // named.
+        let (name, unit) = match periodic.result.instance_unknown(index) {
+            None => (format!("V({node_name})"), "V"),
+            Some(rspice_core::solver::InstanceUnknown::BranchCurrent) => {
+                (format!("I({node_name})"), "A")
+            }
+            Some(rspice_core::solver::InstanceUnknown::Private) => continue,
+        };
         let harmonics = waveform
             .compute_harmonics_with_abort(&periodic.result.time, fundamental, num_harmonics, abort)
             .map_err(|error| match error {
@@ -1134,11 +1144,10 @@ fn run_pss_spectrum(
             real.push(magnitude * radians.cos());
             imaginary.push(magnitude * radians.sin());
         }
-        let name = format!("V({node_name})");
         if waveforms
             .insert(
                 name.clone(),
-                SampledWaveform::new_complex_in_unit(name, node_frequencies, real, imaginary, "V"),
+                SampledWaveform::new_complex_in_unit(name, node_frequencies, real, imaginary, unit),
             )
             .is_some()
         {

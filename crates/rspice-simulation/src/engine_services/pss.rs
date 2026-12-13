@@ -190,25 +190,12 @@ pub(crate) fn run_pss_analysis_on_materialized_with_context(
 
     let mut waveforms: Vec<(String, Vec<Value>)> = Vec::new();
     let result = &pss_result.result;
-    for (name, waveform, prefix) in result
-        .node_names
-        .iter()
-        .zip(&result.waveforms)
-        .filter(|(name, _)| name.as_str() != "0" && !name.eq_ignore_ascii_case("gnd"))
-        .map(|(name, waveform)| (name, waveform, "V"))
-        .chain(
-            result
-                .branch_names
-                .iter()
-                .zip(&result.branch_waveforms)
-                .map(|(name, waveform)| (name, waveform, "I")),
-        )
-    {
+    for (display_name, waveform, _) in crate::results::pss_display_columns(result) {
         ensure_not_aborted(abort)?;
         let values = projection
             .project(&waveform.values)
             .map_err(ServiceRunError::Failure)?;
-        waveforms.push((format!("{prefix}({name})"), values));
+        waveforms.push((display_name, values));
     }
     if waveforms.is_empty() {
         return Err(ServiceRunError::Failure(

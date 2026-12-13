@@ -407,6 +407,23 @@ fn pss_retained_state_identity(
             }
         }
     }
+    // Which nodes a Verilog-A instance owns decides how the period is listed,
+    // so it is authenticated with the orbit. A result whose nodes are all
+    // nets digests as it did before the mark existed.
+    if !analysis.result.instance_unknowns.is_empty() {
+        pss_identity_field(
+            &mut hasher,
+            "result.instance_unknown.count",
+            &(analysis.result.instance_unknowns.len() as u64).to_le_bytes(),
+        );
+        for (index, unknown) in analysis.result.instance_unknowns.iter().enumerate() {
+            pss_identity_field(
+                &mut hasher,
+                &format!("result.instance_unknown[{index}]"),
+                &[crate::solver::InstanceUnknown::code(*unknown)],
+            );
+        }
+    }
     // The device values a deck reads over the period travel with the orbit,
     // so they are authenticated with it. A result that keeps none digests as
     // it did before they existed.
@@ -2985,6 +3002,7 @@ impl Engine {
             config.is_autonomous(),
         );
         Self::publish_label_currents(&mut pss_result, &circuit, netlist);
+        Self::mark_instance_unknowns(&mut pss_result, &circuit);
         pss_result.set_floquet_spectrum(floquet_multipliers.clone(), floquet_evidence, orbit_kind);
         let is_stable = pss_result.is_stable();
 
@@ -6121,6 +6139,21 @@ impl Engine {
         }
     }
 
+    /// Record which of the orbit's nodes a Verilog-A instance owns as a
+    /// solver unknown rather than a net, so the period is listed as a
+    /// transient lists its own: a branch the module names as a current, and
+    /// no unknown it never named. A circuit with none records nothing.
+    pub(super) fn mark_instance_unknowns(result: &mut PssResult, circuit: &CircuitData) {
+        // Node 0 is ground; the orbit's nodes start at 1.
+        let mut unknowns = circuit.instance_unknown_kinds().split_off(1);
+        unknowns.truncate(result.node_names.len());
+        result.instance_unknowns = if unknowns.iter().any(Option::is_some) {
+            unknowns
+        } else {
+            Vec::new()
+        };
+    }
+
     /// Build PssResult from transient waveform
     fn pss_build_result(
         &self,
@@ -6489,6 +6522,7 @@ mod tests {
             time,
             waveforms: vec![PeriodicWaveform::from_values(waveform)],
             node_names: vec!["out".to_owned()],
+            instance_unknowns: Vec::new(),
             branch_names: Vec::new(),
             branch_waveforms: Vec::new(),
             period_detected: false,

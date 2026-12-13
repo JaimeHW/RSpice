@@ -424,6 +424,7 @@ impl ResolvedExecutionDependencies {
                                 result_residual_norm: result.residual_norm,
                                 time,
                                 waveforms,
+                                instance_unknowns: result.instance_unknowns.clone(),
                                 branch_waveforms,
                                 device_traces,
                                 period_detected: result.period_detected,
@@ -669,6 +670,13 @@ impl ResolvedExecutionDependencies {
                                 ),
                             );
                         }
+                        if metadata.instance_unknowns.len() > node_names.len() {
+                            return Err(ExecutionArtifactError::InvalidPayload(format!(
+                                "periodic-state transfer marks {} nodes as Verilog-A unknowns; the orbit has {}",
+                                metadata.instance_unknowns.len(),
+                                node_names.len()
+                            )));
+                        }
                         let mut branch_names = Vec::with_capacity(metadata.branch_waveforms.len());
                         let mut branch_waveforms = Vec::with_capacity(metadata.branch_waveforms.len());
                         for waveform in metadata.branch_waveforms {
@@ -739,6 +747,7 @@ impl ResolvedExecutionDependencies {
                             time,
                             waveforms,
                             node_names,
+                            instance_unknowns: metadata.instance_unknowns.clone(),
                             branch_names,
                             branch_waveforms,
                             period_detected: metadata.period_detected,

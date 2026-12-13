@@ -1087,6 +1087,15 @@ impl PeriodicStateArtifact {
                 }
             }
         }
+        // A state whose nodes are all nets digests as it did before the mark
+        // existed.
+        if !result.instance_unknowns.is_empty() {
+            writer.string("instance-unknowns");
+            writer.sequence(result.instance_unknowns.len());
+            for unknown in &result.instance_unknowns {
+                writer.u8(rspice_core::solver::InstanceUnknown::code(*unknown));
+            }
+        }
         // A state that keeps no device values digests as it did before they
         // existed.
         if !result.device_traces.is_empty() {
@@ -1916,6 +1925,9 @@ struct PeriodicStateTransferMetadata {
     result_residual_norm: f64,
     time: TransferBufferRef,
     waveforms: Vec<PeriodicWaveformTransferMetadata>,
+    /// What each of `waveforms` holds when a Verilog-A instance owns it as a
+    /// solver unknown rather than a net; a node past the end is a net.
+    instance_unknowns: Vec<Option<rspice_core::solver::InstanceUnknown>>,
     branch_waveforms: Vec<PeriodicWaveformTransferMetadata>,
     device_traces: Vec<PeriodicDeviceTraceTransferMetadata>,
     period_detected: bool,

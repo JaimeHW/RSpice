@@ -42,6 +42,12 @@ pub struct PssResult {
     /// Node names (maps waveform index to node name)
     pub node_names: Vec<String>,
 
+    /// What each of `node_names` holds when a Verilog-A instance owns it as a
+    /// solver unknown rather than a net, aligned with `node_names`; a node
+    /// past the end is a net.
+    #[cfg_attr(feature = "veriloga", serde(default))]
+    pub instance_unknowns: Vec<Option<crate::solver::InstanceUnknown>>,
+
     /// Canonical MNA branch names, in the same order as `branch_waveforms`.
     #[cfg_attr(feature = "veriloga", serde(default))]
     pub branch_names: Vec<String>,
@@ -89,7 +95,60 @@ pub struct PssDeviceTrace {
     pub values: Vec<Value>,
 }
 
+/// What a column of a PSS listing holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PssColumnKind {
+    /// A net's voltage, `V(out)`.
+    Voltage,
+    /// A current: a branch the orbit solved (`I(V1)`), or a branch a
+    /// Verilog-A instance names (`I(X1:br)`).
+    Current,
+}
+
 impl PssResult {
+    /// What a Verilog-A instance's solver unknown in slot `index` of
+    /// [`Self::node_names`] holds, or `None` for a net.
+    pub fn instance_unknown(&self, index: usize) -> Option<crate::solver::InstanceUnknown> {
+        self.instance_unknowns.get(index).copied().flatten()
+    }
+
+    /// The waveforms a listing of the period shows, in the order a transient
+    /// lists its own: each net's voltage, each branch current the orbit
+    /// solved, then each branch a Verilog-A instance names (`X1:br`), as a
+    /// current. An unknown a module never named (`X1:__br1`, a terminal
+    /// meter's own node) is solved for but not listed.
+    pub fn listed_waveforms(&self) -> Vec<(&str, &PeriodicWaveform, PssColumnKind)> {
+        let mut listed = Vec::with_capacity(self.waveforms.len() + self.branch_waveforms.len());
+        let mut instance_currents = Vec::new();
+        for (index, (name, waveform)) in self.node_names.iter().zip(&self.waveforms).enumerate() {
+            match self.instance_unknown(index) {
+                None => listed.push((name.as_str(), waveform, PssColumnKind::Voltage)),
+                Some(crate::solver::InstanceUnknown::BranchCurrent) => {
+                    instance_currents.push((name.as_str(), waveform, PssColumnKind::Current));
+                }
+                Some(crate::solver::InstanceUnknown::Private) => {}
+            }
+        }
+        listed.extend(
+            self.branch_names
+                .iter()
+                .zip(&self.branch_waveforms)
+                .map(|(name, waveform)| (name.as_str(), waveform, PssColumnKind::Current)),
+        );
+        listed.append(&mut instance_currents);
+        listed
+    }
+
+    /// The listed waveform `name` reads as `kind`, its case aside.
+    pub fn listed_waveform(&self, name: &str, kind: PssColumnKind) -> Option<&PeriodicWaveform> {
+        self.listed_waveforms()
+            .into_iter()
+            .find(|(listed, _, listed_kind)| {
+                *listed_kind == kind && listed.eq_ignore_ascii_case(name)
+            })
+            .map(|(_, waveform, _)| waveform)
+    }
+
     /// Create a new empty PSS result
     pub fn new(period: Value, num_nodes: usize, num_points: usize) -> Self {
         Self {
@@ -102,6 +161,7 @@ impl PssResult {
                 .map(|_| PeriodicWaveform::new(num_points))
                 .collect(),
             node_names: (1..=num_nodes).map(|i| format!("N{:03}", i)).collect(),
+            instance_unknowns: Vec::new(),
             branch_names: Vec::new(),
             branch_waveforms: Vec::new(),
             period_detected: false,

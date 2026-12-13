@@ -1138,33 +1138,15 @@ pub(super) fn validate_pss_display_contract(
     }
     let projection =
         pss_display_projection(operating_point, time).map_err(SimulationError::InvalidConfig)?;
-    let expected_count = result
-        .node_names
-        .iter()
-        .filter(|name| name.as_str() != "0" && !name.eq_ignore_ascii_case("gnd"))
-        .count()
-        + result.branch_names.len();
+    let columns = crate::results::pss_display_columns(result);
+    let expected_count = columns.len();
     if waveforms.len() != expected_count {
         return Err(SimulationError::InvalidConfig(format!(
             "PSS display contains {} waveforms, but its retained orbit requires {expected_count}",
             waveforms.len()
         )));
     }
-    for (name, periodic, prefix, unit) in result
-        .node_names
-        .iter()
-        .zip(&result.waveforms)
-        .filter(|(name, _)| name.as_str() != "0" && !name.eq_ignore_ascii_case("gnd"))
-        .map(|(name, waveform)| (name, waveform, "V", "V"))
-        .chain(
-            result
-                .branch_names
-                .iter()
-                .zip(&result.branch_waveforms)
-                .map(|(name, waveform)| (name, waveform, "I", "A")),
-        )
-    {
-        let display_name = format!("{prefix}({name})");
+    for (display_name, periodic, unit) in columns {
         let display = waveforms.get(&display_name).ok_or_else(|| {
             SimulationError::InvalidConfig(format!(
                 "PSS display is missing retained-orbit waveform '{display_name}'"
@@ -1197,23 +1179,9 @@ pub(super) fn simulation_result_from_worker_pss(
         .expect("PSS reporting grid is validated at worker ingress");
     let result = &operating_point.analysis().result;
     let time = projection.times().to_vec();
-    let mut waveforms =
-        HashMap::with_capacity(result.waveforms.len() + result.branch_waveforms.len());
-    for (name, periodic, prefix, unit) in result
-        .node_names
-        .iter()
-        .zip(&result.waveforms)
-        .filter(|(name, _)| name.as_str() != "0" && !name.eq_ignore_ascii_case("gnd"))
-        .map(|(name, waveform)| (name, waveform, "V", "V"))
-        .chain(
-            result
-                .branch_names
-                .iter()
-                .zip(&result.branch_waveforms)
-                .map(|(name, waveform)| (name, waveform, "I", "A")),
-        )
-    {
-        let display_name = format!("{prefix}({name})");
+    let columns = crate::results::pss_display_columns(result);
+    let mut waveforms = HashMap::with_capacity(columns.len());
+    for (display_name, periodic, unit) in columns {
         waveforms.insert(
             display_name.clone(),
             SampledWaveform::new_time_domain_in_unit(

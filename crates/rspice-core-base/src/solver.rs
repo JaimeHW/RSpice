@@ -87,13 +87,25 @@ pub struct SimulationResult {
 
 /// What a node-indexed slot holds when a Verilog-A instance owns it as a
 /// solver unknown rather than as a net.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum InstanceUnknown {
     /// The current through a branch the module names (`X1:b`), in amperes.
     BranchCurrent,
     /// An unknown the module never named (`X1:__br1`, `X1.__flow_state0`):
     /// solved for, but not a quantity listed with the circuit's voltages.
     Private,
+}
+
+impl InstanceUnknown {
+    /// What a node slot holds, as one byte for a digest: 0 a net, 1 a
+    /// branch's current, 2 an unknown the module never named.
+    pub fn code(unknown: Option<Self>) -> u8 {
+        match unknown {
+            None => 0,
+            Some(Self::BranchCurrent) => 1,
+            Some(Self::Private) => 2,
+        }
+    }
 }
 
 impl SimulationResult {

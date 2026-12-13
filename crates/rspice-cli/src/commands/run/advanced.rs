@@ -510,41 +510,30 @@ pub(super) fn export_pss(
 ) -> Result<(), CliError> {
     ensure_not_cancelled(ctx)?;
 
-    let voltages = result
-        .waveforms
-        .iter()
-        .enumerate()
-        .map(|(index, waveform)| {
-            let raw_name = result
-                .node_names
-                .get(index)
-                .cloned()
-                .unwrap_or_else(|| (index + 1).to_string());
+    // The nets' voltages, then the currents the orbit solved, as a periodic
+    // AC run's are published: a source's, a Verilog-A port's the deck reads
+    // (`X1:d`) and a branch the module names (`X1:br`).
+    let signals: Vec<crate::commands::run_signals::ScalarSignal> = result
+        .listed_waveforms()
+        .into_iter()
+        .map(|(name, waveform, kind)| {
+            let (prefix, kind) = match kind {
+                rspice_core::analysis::PssColumnKind::Voltage => {
+                    ("V", crate::commands::run_signals::SignalKind::Voltage)
+                }
+                rspice_core::analysis::PssColumnKind::Current => {
+                    ("I", crate::commands::run_signals::SignalKind::Current)
+                }
+            };
             crate::commands::run_signals::ScalarSignal {
-                display_name: format!("V({raw_name})"),
-                raw_name,
-                kind: crate::commands::run_signals::SignalKind::Voltage,
+                display_name: format!("{prefix}({name})"),
+                raw_name: name.to_owned(),
+                kind,
                 values: waveform.values.clone(),
                 units: None,
             }
-        });
-    // The currents the orbit solved, as a periodic AC run's are published:
-    // a source's, and a Verilog-A port's the deck reads (`X1:d`).
-    let currents = result
-        .branch_names
-        .iter()
-        .zip(&result.branch_waveforms)
-        .map(
-            |(name, waveform)| crate::commands::run_signals::ScalarSignal {
-                display_name: format!("I({name})"),
-                raw_name: name.clone(),
-                kind: crate::commands::run_signals::SignalKind::Current,
-                values: waveform.values.clone(),
-                units: None,
-            },
-        );
-    let signals: Vec<crate::commands::run_signals::ScalarSignal> =
-        voltages.chain(currents).collect();
+        })
+        .collect();
     // What the deck reads inside a Verilog-A instance over the period, by
     // the names a save reads it by: `X1:gm` and `@X1[gm]`.
     let lookup = result

@@ -821,6 +821,7 @@ impl Engine {
             discrete_iterations,
         )?;
         Self::publish_label_currents(&mut event.analysis.result, &image.circuit, netlist);
+        Self::mark_instance_unknowns(&mut event.analysis.result, &image.circuit);
         Ok(event)
     }
 

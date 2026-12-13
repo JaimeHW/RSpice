@@ -82,19 +82,16 @@ impl SimulationResult {
                     } else {
                         unit("A")
                     };
-                    let (name, names, waves) =
-                        if let Some(name) = parse_wrapped_identifier(signal, "V") {
-                            (name, &result.node_names, &result.waveforms)
-                        } else {
-                            (
-                                parse_wrapped_identifier(signal, "I")?,
-                                &result.branch_names,
-                                &result.branch_waveforms,
-                            )
-                        };
-                    let waveform = &waves[names
-                        .iter()
-                        .position(|candidate| candidate.eq_ignore_ascii_case(name))?];
+                    // Read as the period lists it: a branch a Verilog-A
+                    // instance names is a current, never a voltage.
+                    let waveform = if let Some(name) = parse_wrapped_identifier(signal, "V") {
+                        result.listed_waveform(name, rspice_core::analysis::PssColumnKind::Voltage)
+                    } else {
+                        result.listed_waveform(
+                            parse_wrapped_identifier(signal, "I")?,
+                            rspice_core::analysis::PssColumnKind::Current,
+                        )
+                    }?;
                     let harmonics = waveform.compute_harmonics(
                         &result.time,
                         1.0 / point.analysis().period,

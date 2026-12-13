@@ -2873,35 +2873,36 @@ impl AnalysisResultDocument {
                 values: finite_axis(LOCATION, "time", &result.time)?,
             },
         )?;
-        let mut signals =
-            Vec::with_capacity(result.waveforms.len() + result.branch_waveforms.len());
-        for (names, waveforms, is_current) in [
-            (&result.node_names, &result.waveforms, false),
-            (&result.branch_names, &result.branch_waveforms, true),
-        ] {
-            for (name, waveform) in names.iter().zip(waveforms) {
-                if waveform.values.len() != point_count {
-                    return Err(source_error(
-                        LOCATION,
-                        format!(
-                            "periodic waveform '{name}' has {} samples for {point_count} times",
-                            waveform.values.len()
-                        ),
-                    ));
-                }
-                signals.push(ResultSignal::new(
-                    if is_current {
-                        current_descriptor(LOCATION, name, SignalValueType::Real, point_count)?
-                    } else {
-                        voltage_descriptor(LOCATION, name, SignalValueType::Real, point_count)?
-                    },
-                    None,
-                    SeriesAvailability::Available,
-                    SeriesValues::Real {
-                        samples: finite_samples(LOCATION, name, &waveform.values)?,
-                    },
-                )?);
+        // A Verilog-A instance's own unknowns are listed as a transient lists
+        // them: a branch the module names as a current, no unknown it never
+        // named.
+        let listed = result.listed_waveforms();
+        let mut signals = Vec::with_capacity(listed.len());
+        for (name, waveform, kind) in listed {
+            if waveform.values.len() != point_count {
+                return Err(source_error(
+                    LOCATION,
+                    format!(
+                        "periodic waveform '{name}' has {} samples for {point_count} times",
+                        waveform.values.len()
+                    ),
+                ));
             }
+            signals.push(ResultSignal::new(
+                match kind {
+                    crate::analysis::pss::PssColumnKind::Current => {
+                        current_descriptor(LOCATION, name, SignalValueType::Real, point_count)?
+                    }
+                    crate::analysis::pss::PssColumnKind::Voltage => {
+                        voltage_descriptor(LOCATION, name, SignalValueType::Real, point_count)?
+                    }
+                },
+                None,
+                SeriesAvailability::Available,
+                SeriesValues::Real {
+                    samples: finite_samples(LOCATION, name, &waveform.values)?,
+                },
+            )?);
         }
 
         let scalars = vec![

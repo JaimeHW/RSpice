@@ -140,6 +140,7 @@ mod floquet_payload_conversion_tests {
                 waveform,
             )],
             node_names: vec!["out".to_owned()],
+            instance_unknowns: Vec::new(),
             branch_names: Vec::new(),
             branch_waveforms: Vec::new(),
             period_detected: false,

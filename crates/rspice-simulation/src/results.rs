@@ -67,6 +67,36 @@ pub struct StorageBudgetReached {
 /// result the name is a key into, so both ends resolve the same constant.
 pub const STB_NYQUIST_CONTOUR_WAVEFORM: &str = "Nyquist L(jw)";
 
+/// The waveforms a PSS run displays, as the period lists them, with the
+/// display name and unit of each: every listed net but ground, then every
+/// current. The run's waveform map and the retained orbit it is checked
+/// against read this one list.
+pub(crate) fn pss_display_columns(
+    result: &rspice_core::analysis::PssResult,
+) -> Vec<(
+    String,
+    &rspice_core::analysis::PeriodicWaveform,
+    &'static str,
+)> {
+    result
+        .listed_waveforms()
+        .into_iter()
+        .filter_map(|(name, waveform, kind)| match kind {
+            rspice_core::analysis::PssColumnKind::Voltage
+                if name == "0" || name.eq_ignore_ascii_case("gnd") =>
+            {
+                None
+            }
+            rspice_core::analysis::PssColumnKind::Voltage => {
+                Some((format!("V({name})"), waveform, "V"))
+            }
+            rspice_core::analysis::PssColumnKind::Current => {
+                Some((format!("I({name})"), waveform, "A"))
+            }
+        })
+        .collect()
+}
+
 pub use rspice_results::simulation_values::{
     DigitalEventPoint, EventNodeHistory, RealEventPoint, TransferFunctionQuantity,
     TransferFunctionScalar,

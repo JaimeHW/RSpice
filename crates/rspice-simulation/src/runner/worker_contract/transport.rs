@@ -393,6 +393,9 @@ pub(crate) struct WorkerPssOperatingPointTransport {
     result_residual_norm: f64,
     result_time: WorkerF64Series,
     result_waveforms: Vec<WorkerPeriodicWaveformTransport>,
+    /// What each of `result_waveforms` holds when a Verilog-A instance owns
+    /// it as a solver unknown rather than a net; a node past the end is a net.
+    result_instance_unknowns: Vec<Option<rspice_core::solver::InstanceUnknown>>,
     result_branch_waveforms: Vec<WorkerPeriodicWaveformTransport>,
     result_device_traces: Vec<WorkerPeriodicDeviceTraceTransport>,
     result_period_detected: bool,
@@ -476,6 +479,7 @@ impl WorkerPssOperatingPointTransport {
             result_residual_norm: result.residual_norm,
             result_time: WorkerF64Series::from_vec(result.time.clone(), buffers),
             result_waveforms,
+            result_instance_unknowns: result.instance_unknowns.clone(),
             result_branch_waveforms,
             result_device_traces,
             result_period_detected: result.period_detected,
@@ -525,6 +529,13 @@ impl WorkerPssOperatingPointTransport {
             node_names.push(waveform.node_name);
             waveforms.push(rspice_core::analysis::pss::PeriodicWaveform::from_values(
                 waveform.values.into_vec(buffers)?,
+            ));
+        }
+        if self.result_instance_unknowns.len() > node_names.len() {
+            return Err(format!(
+                "retained PSS worker metadata marks {} nodes as Verilog-A unknowns; the orbit has {}",
+                self.result_instance_unknowns.len(),
+                node_names.len()
             ));
         }
         let mut branch_names = Vec::with_capacity(self.result_branch_waveforms.len());
@@ -582,6 +593,7 @@ impl WorkerPssOperatingPointTransport {
             time,
             waveforms,
             node_names,
+            instance_unknowns: self.result_instance_unknowns,
             branch_names,
             branch_waveforms,
             period_detected: self.result_period_detected,
@@ -1509,6 +1521,7 @@ mod pss_floquet_contract_tests {
             "shooting_state_basis",
             "result_branch_waveforms",
             "result_device_traces",
+            "result_instance_unknowns",
         ] {
             let mut missing = encoded.clone();
             missing.as_object_mut().unwrap().remove(field);

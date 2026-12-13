@@ -544,3 +544,46 @@ fn a_label_inside_i_reads_the_port_current_in_every_analysis() {
         assert_eq!(label, run.column(port), "{tag}");
     }
 }
+
+#[test]
+fn pss_lists_no_unknown_the_build_or_the_compiler_made() {
+    let deck = |name: &str| {
+        format!(
+            "* everything a PSS lists\n.hdl \"module.va\"\n\
+             V1 in 0 sin(0 1 1meg)\nR1 in a 1k\nX1 a 0 {name} r=1k\n\
+             .pss fund=1meg\n.save all I(X1:p)\n.end\n"
+        )
+    };
+    // Event shooting, which a named branch takes. Neither the meter's node
+    // `X1:p#meter` nor the unnamed branch's `X1:__br2` is listed, and the
+    // named branch is a current, as AC and the transient list them.
+    let event = run("va_names_pss_unknowns_event", VASHUNT, &deck("vashunt"));
+    event.succeeded();
+    assert_eq!(
+        event.header(),
+        [
+            "time",
+            "V(IN)",
+            "V(A)",
+            "V(X1.m)",
+            "I(V1)",
+            "I(X1:p)",
+            "I(R1)",
+            "I(X1:br_r)"
+        ]
+    );
+    let branch = event.column("I(X1:br_r)");
+    assert!(
+        branch.iter().any(|current| current.abs() > 1e-4),
+        "{branch:?}"
+    );
+    // All of the port's current runs through the named branch.
+    assert_eq!(branch, event.column("I(X1:p)"));
+    // Native shooting lists its orbit the same way.
+    let native = run("va_names_pss_unknowns_native", VARES, &deck("vares"));
+    native.succeeded();
+    assert_eq!(
+        native.header(),
+        ["time", "V(IN)", "V(A)", "I(V1)", "I(X1:p)"]
+    );
+}

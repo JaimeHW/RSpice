@@ -137,12 +137,15 @@ fn pss_spec(method: PssMethod) -> AnalysisSpec {
 }
 
 fn periodic_result() -> SimulationResult {
-    periodic_result_reading(Vec::new())
+    periodic_result_reading(Vec::new(), false)
 }
 
-/// The periodic result, with the device values a deck read over its period.
+/// The periodic result, with the device values a deck read over its period
+/// and, when `private`, a Verilog-A unknown the module never named beside its
+/// net: solved for, not displayed.
 fn periodic_result_reading(
     device_traces: Vec<rspice_core::analysis::pss::PssDeviceTrace>,
+    private: bool,
 ) -> SimulationResult {
     let config = rspice_core::analysis::PssConfig::new(1.0)
         .with_harmonics(8)
@@ -163,16 +166,26 @@ fn periodic_result_reading(
         rspice_core::analysis::FloquetSpectrumCertificate::canonical_qualification_tolerance(1),
     )
     .unwrap();
+    let (node_names, instance_unknowns) = if private {
+        (
+            vec!["out".to_owned(), "X1:__br1".to_owned()],
+            vec![None, Some(rspice_core::solver::InstanceUnknown::Private)],
+        )
+    } else {
+        (vec!["out".to_owned()], Vec::new())
+    };
     let result = rspice_core::analysis::pss::PssResult {
         period: 1.0,
         frequency: 1.0,
         iterations: 3,
         residual_norm: 1.0e-10,
         time: time.clone(),
-        waveforms: vec![rspice_core::analysis::pss::PeriodicWaveform::from_values(
-            values.clone(),
-        )],
-        node_names: vec!["out".to_owned()],
+        waveforms: node_names
+            .iter()
+            .map(|_| rspice_core::analysis::pss::PeriodicWaveform::from_values(values.clone()))
+            .collect(),
+        node_names,
+        instance_unknowns,
         branch_names: Vec::new(),
         branch_waveforms: Vec::new(),
         period_detected: false,
@@ -991,7 +1004,8 @@ fn prepared_phase_pnoise_requires_an_autonomous_pss_artifact() {
 }
 
 /// The device values a PSS run read over its period (`X1:gm`) travel with the
-/// periodic-state artifact that a later analysis or a reopened run reads.
+/// periodic-state artifact that a later analysis or a reopened run reads, and
+/// so does which node a Verilog-A instance owns as an unknown it never named.
 #[test]
 fn periodic_state_transfer_carries_device_values_over_the_period() {
     let traces = vec![rspice_core::analysis::pss::PssDeviceTrace {
@@ -1010,7 +1024,7 @@ fn periodic_state_transfer_carries_device_values_over_the_period() {
         revision,
         config_digest,
         &pss_spec(PssMethod::Shooting),
-        &periodic_result_reading(traces.clone()),
+        &periodic_result_reading(traces.clone(), true),
     )
     .unwrap()
     .unwrap();
@@ -1025,15 +1039,16 @@ fn periodic_state_transfer_carries_device_values_over_the_period() {
     let restored = ResolvedExecutionDependencies::decode_transfer(&metadata, buffers)
         .expect("the periodic state reconstructs with its device values");
     assert_eq!(restored, resolved);
+    let result = &restored
+        .periodic_state()
+        .unwrap()
+        .operating_point()
+        .analysis()
+        .result;
+    assert_eq!(result.device_traces, traces);
     assert_eq!(
-        restored
-            .periodic_state()
-            .unwrap()
-            .operating_point()
-            .analysis()
-            .result
-            .device_traces,
-        traces
+        result.instance_unknowns,
+        [None, Some(rspice_core::solver::InstanceUnknown::Private)]
     );
 }
 
