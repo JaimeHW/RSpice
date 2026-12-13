@@ -593,6 +593,69 @@ fn a_bare_terminal_current_spelling_alone_is_metered() {
     );
 }
 
+/// A module variable named like a current, whose value is its port's current
+/// at every sample, stays a variable: only the labels the meter declares name
+/// its branch. `@x1[ileak]` is exported as the dimensionless value the module
+/// computes, and the result has no current `I(x1:ileak)`.
+#[test]
+fn a_variable_equal_to_a_port_current_is_not_published_as_a_current() {
+    const LEAKY: &str = "`include \"disciplines.vams\"\n\
+module va_leak(p, n); inout p, n; electrical p, n; parameter real r = 1k;\n\
+real ileak;\n\
+analog begin\n\
+  ileak = V(p, n) / r;\n\
+  I(p, n) <+ ileak;\n\
+end\n\
+endmodule\n";
+    let model = ModelFile::new("va_leak", LEAKY);
+    let source = format!(
+        "* a variable that equals its port's current\n\
+         v1 in 0 0\n\
+         x1 in 0 va_leak r=1k\n\
+         .save @x1[ileak] x1:p\n\
+         .tran 1n 10n\n\
+         .va \"{}\" va_leak\n\
+         .end\n",
+        model.deck_path()
+    );
+    let tran = transient(&source, 10e-9, 1e-9);
+    let port = lead(&tran, "x1", "p");
+    assert_eq!(
+        lead(&tran, "x1", "ileak"),
+        port,
+        "the variable and the port's current agree at every sample"
+    );
+    assert!(
+        !tran
+            .branch_names
+            .iter()
+            .any(|name| name.eq_ignore_ascii_case("x1:ileak")),
+        "no branch is named for the variable; have {:?}",
+        tran.branch_names
+    );
+    let signals = rspice_core::analysis::measure_signals::transient_signal_map(&tran);
+    assert!(
+        !signals
+            .keys()
+            .any(|name| name.eq_ignore_ascii_case("I(x1:ileak)")),
+        "the variable is not read as a current"
+    );
+    let projected = tran_projection(&netlist(&source), &tran);
+    let variable = projected
+        .signals()
+        .iter()
+        .find(|signal| {
+            signal
+                .descriptor()
+                .display_name()
+                .eq_ignore_ascii_case("@x1[ileak]")
+        })
+        .expect("@x1[ileak] is exported");
+    assert_eq!(variable.descriptor().kind(), SignalKind::DeviceObservable);
+    assert_eq!(variable.descriptor().unit(), &SignalUnit::Dimensionless);
+    assert_amperes("port", &projected, "x1:p", &port);
+}
+
 /// A Verilog-A diode reports the native diode's current, where the current
 /// is exponential in the solved terminal voltage.
 #[test]

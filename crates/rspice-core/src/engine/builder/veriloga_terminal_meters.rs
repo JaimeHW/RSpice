@@ -1371,6 +1371,11 @@ pub(super) fn resolve(
             crate::solver::InstanceUnknown::Private,
         ));
     }
+    circuit.veriloga_terminal_labels = meters
+        .iter()
+        .enumerate()
+        .flat_map(|(index, meter)| meter.label_branches().map(move |name| (index, name)))
+        .collect();
     circuit.veriloga_terminal_meters = meters;
     Ok(())
 }

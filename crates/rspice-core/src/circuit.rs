@@ -637,6 +637,10 @@ pub struct CircuitData {
     /// Meters on the Verilog-A instance terminals whose currents the deck
     /// names; empty for a deck that names none.
     pub(crate) veriloga_terminal_meters: Vec<VerilogATerminalMeter>,
+    /// Each label a meter's current is also read by (`x1:iout`, a card's
+    /// `d1:id`), with the meter's index in `veriloga_terminal_meters`: the
+    /// meter's branch under another name.
+    pub(crate) veriloga_terminal_labels: Vec<(usize, String)>,
     /// The module variables the deck reads of each runtime Verilog-A
     /// instance, beyond what an operating point lists anyway; empty for a
     /// deck that names none.

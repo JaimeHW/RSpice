@@ -86,6 +86,13 @@ impl VerilogATerminalMeter {
         self.labels()
             .map(|label| format!("{}:{label}", self.instance))
     }
+
+    /// The names the meter's branch is also read by: each of
+    /// [`Self::parameter_names`] but the meter's own (`x1:out`).
+    pub(crate) fn label_branches(&self) -> impl Iterator<Item = String> + '_ {
+        self.parameter_names()
+            .filter(|name| !name.eq_ignore_ascii_case(&self.source))
+    }
 }
 
 impl CircuitData {
@@ -121,6 +128,13 @@ impl CircuitData {
     #[inline]
     pub(crate) fn veriloga_terminal_meters(&self) -> &[VerilogATerminalMeter] {
         &self.veriloga_terminal_meters
+    }
+
+    /// Each other name a meter's branch is read by, with its meter's index
+    /// in [`Self::veriloga_terminal_meters`], in build order.
+    #[inline]
+    pub(crate) fn veriloga_terminal_labels(&self) -> &[(usize, String)] {
+        &self.veriloga_terminal_labels
     }
 
     /// The power each Verilog-A instance the deck asks `P(x1)` of absorbs at

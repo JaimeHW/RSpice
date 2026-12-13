@@ -1257,6 +1257,9 @@ enum DerivedTransientBranchCurrentKind {
     NativeDiode,
     /// `I(x1)` of a Verilog-A instance read from its first terminal's meter.
     VerilogATerminalMeter,
+    /// A meter's current under one of its labels (`I(x1:iout)`), by the
+    /// label's index in `veriloga_terminal_labels`.
+    VerilogATerminalLabel,
     #[cfg(feature = "veriloga-builtins-base")]
     GeneratedVerilogA,
     XyceMemristor,
@@ -2439,11 +2442,20 @@ impl Engine {
                 .output_requests
                 .iter()
                 .any(|request| request.requires_transient_device_current_operand());
-        if !retain_all && !requests_derived_current {
+        // A meter's label is named whatever the deck saves: `@x1[iout]` is
+        // a current because `I(x1:iout)` is a branch of the result, as the
+        // meter's own `I(x1:out)` is, whether or not its samples are kept.
+        let labels: HashSet<String> = circuit
+            .veriloga_terminal_labels()
+            .iter()
+            .map(|(_, label)| label.to_ascii_lowercase())
+            .collect();
+        if !retain_all && !requests_derived_current && labels.is_empty() {
             return Vec::new();
         }
         Self::derived_transient_branch_candidates(circuit, existing_branch_names, &mut |name| {
             retain_all
+                || labels.contains(&name.to_ascii_lowercase())
                 || netlist.saves.selects(&format!("I({name})"))
                 || netlist.saves.selects_power(name)
                 || netlist
@@ -2584,6 +2596,17 @@ impl Engine {
                 },
             );
         }
+        // Each label a meter declares names its branch too, as AC names it:
+        // `I(x1:iout)` is the current of the meter `x1:out`.
+        for (index, (_, label)) in circuit.veriloga_terminal_labels().iter().enumerate() {
+            consider(
+                label,
+                DerivedTransientBranchCurrent {
+                    kind: DerivedTransientBranchCurrentKind::VerilogATerminalLabel,
+                    index,
+                },
+            );
+        }
         #[cfg(feature = "veriloga-builtins-base")]
         for (index, device) in circuit.generated_veriloga_devices().iter().enumerate() {
             if device.external_terminals().len() != 2 {
@@ -2676,6 +2699,9 @@ impl Engine {
             }
             DerivedTransientBranchCurrentKind::VerilogATerminalMeter => {
                 &circuit.veriloga_terminal_meters()[branch.index].instance
+            }
+            DerivedTransientBranchCurrentKind::VerilogATerminalLabel => {
+                &circuit.veriloga_terminal_labels()[branch.index].1
             }
             #[cfg(feature = "veriloga-builtins-base")]
             DerivedTransientBranchCurrentKind::GeneratedVerilogA => circuit
@@ -2805,6 +2831,15 @@ impl Engine {
                     &circuit.veriloga_terminal_meters()[branch.index],
                 )
                 .map_err(SimulationError::Circuit)?,
+            DerivedTransientBranchCurrentKind::VerilogATerminalLabel => {
+                let meter = circuit.veriloga_terminal_labels()[branch.index].0;
+                circuit
+                    .veriloga_terminal_meter_current(
+                        solution,
+                        &circuit.veriloga_terminal_meters()[meter],
+                    )
+                    .map_err(SimulationError::Circuit)?
+            }
             #[cfg(feature = "veriloga-builtins-base")]
             DerivedTransientBranchCurrentKind::GeneratedVerilogA => circuit
                 .generated_veriloga_devices()

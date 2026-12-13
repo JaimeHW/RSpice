@@ -3245,11 +3245,7 @@ impl Engine {
                     .instance_current
                     .then(|| meter.instance.clone())
                     .into_iter()
-                    .chain(
-                        meter
-                            .parameter_names()
-                            .filter(|name| !name.eq_ignore_ascii_case(&meter.source)),
-                    )
+                    .chain(meter.label_branches())
                     .map(move |name| (name, index))
             })
             .map(|(name, index)| {

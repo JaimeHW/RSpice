@@ -712,37 +712,6 @@ pub fn transient_signal_map(result: &TransientResult) -> HashMap<String, &[Value
     for trace in &result.device_op_traces {
         insert_device_op_trace_spellings(&mut signals, trace);
     }
-    // A metered Verilog-A terminal's current is recorded under the port's
-    // name, which is its meter's branch (`x1:out`), and under each label it
-    // answers to (`x1:iout`), all from one value: each is that branch's
-    // current, `I(x1:iout)`.
-    let meter_branches: HashSet<String> = result
-        .branch_names
-        .iter()
-        .filter(|name| name.contains(':'))
-        .map(|name| name.to_ascii_lowercase())
-        .collect();
-    for metered in result.device_op_traces.iter().filter(|trace| {
-        meter_branches
-            .contains(&format!("{}:{}", trace.device_name, trace.parameter).to_ascii_lowercase())
-    }) {
-        for label in result.device_op_traces.iter().filter(|trace| {
-            trace.device_name == metered.device_name
-                && trace.parameter.len() > 1
-                && trace
-                    .parameter
-                    .get(..1)
-                    .is_some_and(|first| first.eq_ignore_ascii_case("i"))
-                && trace.values == metered.values
-        }) {
-            insert_wrapped_variants(
-                &mut signals,
-                'I',
-                &format!("{}:{}", label.device_name, label.parameter),
-                label.values.as_slice(),
-            );
-        }
-    }
     for trace in &result.store_traces {
         insert_case_variants(&mut signals, &trace.name, trace.values.as_slice());
     }
@@ -763,7 +732,8 @@ pub fn transient_signal_map(result: &TransientResult) -> HashMap<String, &[Value
 /// (`i(__rspice_auto_real_to_v_2#out)`) keeps an empty column, and the
 /// table's length check would fail every card over a name no card asked for.
 /// An output column still sees such a branch: `N(x1:iinp)` is a current
-/// because the result solved the meter branch `x1:iinp`, retained or not.
+/// because the result names `x1:iinp`, a label of the meter `x1:inp`, as a
+/// branch, retained or not.
 pub(crate) fn retained_transient_signal_map(result: &TransientResult) -> HashMap<String, &[Value]> {
     let mut signals = transient_signal_map(result);
     if !result.time.is_empty() {
@@ -2835,8 +2805,8 @@ fn resolved_output_column_kind(
 
 /// Whether a device-parameter probe names a branch the result solved.
 ///
-/// A metered Verilog-A terminal is the branch of the zero-volt meter named
-/// `x1:iout`, so `@x1[iout]`, `N(x1:iout)` and `x1:iout` are that branch's
+/// A metered Verilog-A terminal's label `x1:iout` names the branch of its
+/// zero-volt meter `x1:out`, so `@x1[iout]`, `N(x1:iout)` and `x1:iout` are that branch's
 /// current whatever the length of the port's name; Xyce's two-letter rule for
 /// a device lead current only covers a one-letter port. A plain `a:b` that is
 /// also a node stays the node, as `N(...)` does.
