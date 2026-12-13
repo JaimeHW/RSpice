@@ -294,7 +294,7 @@ const DRAWING_EDIT_MENU: &[MenuEntry] = &[
     workbench(WorkbenchCommand::DeselectAll),
     // A symbol view's objects are its own; these kinds are a schematic's.
     MenuEntry::Only(
-        MenuContext::NotSymbolView,
+        MenuContext::NotSymbolOrSourceView,
         &[
             MenuEntry::submenu("Select", SELECT_MENU),
             MenuEntry::submenu("Selection filter", SELECTION_FILTER_MENU),
@@ -307,7 +307,7 @@ const DRAWING_EDIT_MENU: &[MenuEntry] = &[
     design(DesignCommand::MoveSelection).access('V'),
     design(DesignCommand::StretchSelection).access('H'),
     MenuEntry::Only(
-        MenuContext::NotSymbolView,
+        MenuContext::NotSymbolOrSourceView,
         &[
             design(DesignCommand::ArraySelection).access('Y'),
             design(DesignCommand::ReplaceInstance).access('S'),
@@ -392,7 +392,7 @@ const VIEW_MENU: &[MenuEntry] = &[
     workbench(WorkbenchCommand::ZoomOneToOne).access('Z'),
     // A symbol has no sheet: its Fit frames the symbol.
     MenuEntry::Only(
-        MenuContext::NotSymbolView,
+        MenuContext::NotSymbolOrSourceView,
         &[
             workbench(WorkbenchCommand::ZoomFit).access('S'),
             design(DesignCommand::FitSchematicContent).access('F'),
@@ -410,7 +410,7 @@ const VIEW_MENU: &[MenuEntry] = &[
     MenuEntry::submenu("Grid", GRID_MENU).access('G'),
     // What a schematic letters and marks; a symbol draws only itself.
     MenuEntry::Only(
-        MenuContext::NotSymbolView,
+        MenuContext::NotSymbolOrSourceView,
         &[design(DesignCommand::VisibilityOptions).access('D')],
     ),
     Separator,
@@ -446,7 +446,7 @@ const GRID_MENU: &[MenuEntry] = &[
     MenuEntry::radio(DesignCommand::GridOff.key(), "Off").access('O'),
     Separator,
     MenuEntry::Only(
-        MenuContext::NotSymbolView,
+        MenuContext::NotSymbolOrSourceView,
         &[MenuEntry::command_as(
             DesignCommand::GridSnapRouting.key(),
             "Grid, snap and routing\u{2026}",
@@ -475,13 +475,25 @@ const fn symbol_grid(spacing: SymbolGridSpacing) -> MenuEntry {
 }
 
 /// Design: move through the hierarchy, place, arrange and lay out sheets,
-/// manage the design, then check it. A symbol view places its own shapes,
-/// and a Verilog-A view compiles.
+/// manage the design, then check it. A symbol view places its own shapes.
+/// A Verilog-A view has none of a drawing's rows: it compiles, opens its
+/// symbol and formats its source, then checks the design.
 const DESIGN_MENU: &[MenuEntry] = &[
+    MenuEntry::Only(
+        MenuContext::VerilogAView,
+        &[
+            code(SourceCommand::CompileVerilogA).access('M'),
+            code(SourceCommand::CancelVerilogACompile).access('V'),
+            code(SourceCommand::VerilogAOpenSymbol).access('O'),
+            code(SourceCommand::VerilogABuildSettings).access('B'),
+            code(SourceCommand::FormatDocument).access('F'),
+            Separator,
+        ],
+    ),
     // A symbol has no hierarchy below it and places no instances, so it
     // has none to descend into, make or bring up to date.
     MenuEntry::Only(
-        MenuContext::NotSymbolView,
+        MenuContext::NotSymbolOrSourceView,
         &[
             design(DesignCommand::DescendHierarchyDirect).access('D'),
             design(DesignCommand::DescendHierarchy).access('W'),
@@ -507,18 +519,21 @@ const DESIGN_MENU: &[MenuEntry] = &[
     ),
     Separator,
     MenuEntry::Only(
-        MenuContext::NotSymbolView,
+        MenuContext::NotSymbolOrSourceView,
         &[MenuEntry::submenu("Place", PLACE_MENU).access('P')],
     ),
     MenuEntry::Only(
         MenuContext::SymbolView,
         &[MenuEntry::submenu("Place", SYMBOL_PLACE_MENU).access('P')],
     ),
-    MenuEntry::submenu("Arrange", ARRANGE_MENU).access('A'),
+    MenuEntry::Only(
+        MenuContext::NotVerilogAView,
+        &[MenuEntry::submenu("Arrange", ARRANGE_MENU).access('A')],
+    ),
     // A symbol has no sheets and no standard values. No letter is left on
     // this menu that "Standard values" holds.
     MenuEntry::Only(
-        MenuContext::NotSymbolView,
+        MenuContext::NotSymbolOrSourceView,
         &[
             MenuEntry::submenu("Standard values", STANDARD_VALUES_MENU),
             MenuEntry::submenu("Sheet", SHEET_MENU).access('S'),
@@ -527,28 +542,22 @@ const DESIGN_MENU: &[MenuEntry] = &[
     Separator,
     // A symbol has no parts to number and no nets.
     MenuEntry::Only(
-        MenuContext::NotSymbolView,
+        MenuContext::NotSymbolOrSourceView,
         &[
             design(DesignCommand::RenumberParts).access('N'),
             design(DesignCommand::HighlightNet).access('T'),
         ],
     ),
     Separator,
-    // The design checks, narrowest first: the cellview in front of the
+    // The design checks, narrowest first: the drawing in front of the
     // reader, then the whole design.
-    design(DesignCommand::CheckCellview).access('L'),
+    MenuEntry::Only(
+        MenuContext::NotVerilogAView,
+        &[design(DesignCommand::CheckCellview).access('L')],
+    ),
     design(DesignCommand::CheckDesign).access('K'),
     MenuEntry::submenu("Violations", VIOLATIONS_MENU).access('I'),
     design(DesignCommand::RuleSetup).access('G'),
-    MenuEntry::Only(
-        MenuContext::VerilogAView,
-        &[
-            Separator,
-            code(SourceCommand::CompileVerilogA).access('M'),
-            code(SourceCommand::CancelVerilogACompile).access('V'),
-            code(SourceCommand::VerilogABuildSettings).access('B'),
-        ],
-    ),
 ];
 
 /// What a schematic places: the tools, then a part of each kind the
@@ -644,7 +653,7 @@ const ARRANGE_MENU: &[MenuEntry] = &[
     design(DesignCommand::SnapSelectionToGrid).access('S'),
     // A symbol has no wires, and its labels stand where they were drawn.
     MenuEntry::Only(
-        MenuContext::NotSymbolView,
+        MenuContext::NotSymbolOrSourceView,
         &[
             design(DesignCommand::JoinCollinearWires).access('J'),
             design(DesignCommand::ResetLabelPosition).access('P'),

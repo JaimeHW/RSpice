@@ -101,10 +101,13 @@ pub enum MenuContext {
     NoProject,
     /// The Design workspace shows a symbol view.
     SymbolView,
-    /// The Design workspace shows anything but a symbol view.
-    NotSymbolView,
+    /// Anything but a symbol view or a Verilog-A view in the Design
+    /// workspace: where a drawing's rows apply.
+    NotSymbolOrSourceView,
     /// The Design workspace shows a Verilog-A view.
     VerilogAView,
+    /// Anything but a Verilog-A view in the Design workspace.
+    NotVerilogAView,
 }
 
 impl MenuContext {
@@ -137,13 +140,19 @@ impl MenuContext {
             Self::ProjectOpen => platform_state.project_lifecycle.is_open(),
             Self::NoProject => !platform_state.project_lifecycle.is_open(),
             Self::SymbolView => view_is(crate::state::ViewType::Symbol),
-            Self::NotSymbolView => !view_is(crate::state::ViewType::Symbol),
-            Self::VerilogAView => {
-                workbench.workspace == crate::workbench::state::Workspace::Design
-                    && model.workspace.content.active_view_is_hdl_source()
+            Self::NotSymbolOrSourceView => {
+                !view_is(crate::state::ViewType::Symbol) && !veriloga_view(workbench, model)
             }
+            Self::VerilogAView => veriloga_view(workbench, model),
+            Self::NotVerilogAView => !veriloga_view(workbench, model),
         }
     }
+}
+
+/// Whether the Design workspace is in front showing a Verilog-A view.
+fn veriloga_view(workbench: &WorkbenchSession, model: &crate::workbench::app_state::Model) -> bool {
+    workbench.workspace == crate::workbench::state::Workspace::Design
+        && model.workspace.content.active_view_is_hdl_source()
 }
 
 /// Whether the Design workspace is in front showing a view of `view_type`.

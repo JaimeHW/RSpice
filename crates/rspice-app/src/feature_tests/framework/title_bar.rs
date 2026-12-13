@@ -723,8 +723,13 @@ fn the_design_menu_arrange_submenu_reaches_every_arrange_command() {
         MenuTriggerKey::Application(ApplicationMenu::Design),
     ))
     .with("popup");
+    // Arrange stands in the Design menu of every view but a Verilog-A one.
     let arrange_labels: Vec<&str> = application_menu_entries(ApplicationMenu::Design)
         .iter()
+        .flat_map(|entry| match entry {
+            MenuEntry::Only(_, entries) => entries.iter().collect::<Vec<_>>(),
+            entry => vec![entry],
+        })
         .find_map(|entry| match entry {
             MenuEntry::Submenu {
                 label: "Arrange",
@@ -914,7 +919,8 @@ fn simulate_menu_add_analysis_row_reports_the_commands_truthful_unavailable_reas
 
 /// With a symbol in front, Design places the symbol's own shapes, offers the
 /// way back out of a symbol edited in place and saves the symbol; with a
-/// Verilog-A view in front, it compiles. Rotate counter-clockwise turns a
+/// Verilog-A view in front, it opens on the module's own commands and has
+/// none of a drawing's. Rotate counter-clockwise turns a
 /// symbol's selection as Rotate clockwise does: it was grey in every symbol.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
@@ -923,14 +929,23 @@ fn design_follows_the_view_in_front() {
         .into_iter()
         .map(|(label, _)| label)
         .collect::<Vec<_>>();
+    // Format document follows Build settings once the module's editor holds
+    // the keyboard; this app draws no editor, so the row stays hidden.
     assert!(
-        veriloga.ends_with(&[
+        veriloga.starts_with(&[
             "Compile Verilog-A/AMS".to_owned(),
             "Cancel Verilog-A/AMS compile".to_owned(),
-            "Build settings…".to_owned()
+            "Open symbol".to_owned(),
+            "Build settings…".to_owned(),
         ]),
         "{veriloga:?}"
     );
+    for drawing in ["Place", "Arrange", "Sheet", "Check cellview"] {
+        assert!(
+            !veriloga.iter().any(|label| label.starts_with(drawing)),
+            "{drawing}: {veriloga:?}"
+        );
+    }
     let schematic = shown_rows(ApplicationMenu::Design, &title_test_app())
         .into_iter()
         .map(|(label, _)| label)
