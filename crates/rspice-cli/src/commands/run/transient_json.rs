@@ -14,8 +14,7 @@ use rspice_core::analysis::transient::{TransientOutputProjection, TransientResul
 use rspice_core::execution::result_document::FftChildReference;
 use rspice_core::execution::{
     AnalysisInstanceId, AnalysisResultDocument, HeldColumns, ResultDocumentError, SignalDescriptor,
-    SignalUnit, TransientColumns, TransientDocumentStream, TransientRows, TransientStreamError,
-    WindowedEvents,
+    TransientColumns, TransientDocumentStream, TransientRows, TransientStreamError, WindowedEvents,
 };
 
 use super::RunContext;
@@ -109,6 +108,7 @@ pub(super) fn layout<'r>(
         store_traces: (0..result.store_traces.len())
             .map(|index| first_device + devices + index)
             .collect(),
+        module_units: ctx.engine.module_variable_units(),
     };
     let failed = |error| super::document::document_error(ctx, analysis_id, error);
     let (builder, plan) = AnalysisResultDocument::from_transient_rows(
@@ -140,7 +140,7 @@ fn descriptor(signal: &ScalarSignal) -> Result<SignalDescriptor, CliError> {
         descriptor.canonical_name(),
         descriptor.display_name(),
         descriptor.kind(),
-        SignalUnit::Custom(units.clone()),
+        units.clone(),
         descriptor.value_type(),
         descriptor.shape(),
         descriptor.owner().clone(),

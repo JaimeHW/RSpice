@@ -13,6 +13,30 @@ use crate::device::veriloga::{VerilogADevice, VerilogAEvaluationMode};
 use rspice_veriloga::canonical_ir::{CanonicalIrArtifact, HirOutputScaling};
 
 impl CircuitData {
+    /// The units each runtime Verilog-A instance's module states for its
+    /// variables, empty for a variable it gives none.
+    pub(crate) fn module_variable_units(&self) -> crate::execution::ModuleVariableUnits {
+        let mut units = crate::execution::ModuleVariableUnits::default();
+        for (instance, artifact) in &self.veriloga_instance_modules {
+            units.insert(
+                instance,
+                artifact
+                    .hir
+                    .variables
+                    .iter()
+                    .map(|variable| {
+                        let stated = variable
+                            .output
+                            .as_ref()
+                            .map_or_else(String::new, |output| output.units.to_string());
+                        (variable.name.to_string(), stated)
+                    })
+                    .collect(),
+            );
+        }
+        units
+    }
+
     /// Append an entry for every runtime Verilog-A instance to `report`.
     pub(super) fn add_runtime_veriloga_operating_points(
         &self,

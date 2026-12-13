@@ -426,9 +426,15 @@ pub(crate) fn run_directive(
                     .map_err(map_result_document_error)?,
                 });
             }
-            return AnalysisResultDocument::from_transient(id, &result, None, fft_references)
-                .map_err(map_result_document_error)
-                .map(|builder| DirectiveProjection { builder, children });
+            return AnalysisResultDocument::from_transient_in_units(
+                id,
+                &result,
+                &engine.module_variable_units(),
+                None,
+                fft_references,
+            )
+            .map_err(map_result_document_error)
+            .map(|builder| DirectiveProjection { builder, children });
         }
         AnalysisCommand::Noise {
             output_node,

@@ -70,8 +70,10 @@ pub(super) fn finish_dc_op_result(
 ) -> Result<(), CliError> {
     let operating_point_signals = checked_dc_operating_point_signals(result)
         .map_err(|error| map_output_projection_error(ctx, error, "DC OP"))?;
+    let modules = ctx.engine.module_variable_units();
     let exported_operating_point_signals = project_dc_operating_point(
         ctx.netlist,
+        &modules,
         result,
         &operating_point_signals,
         &crate::abort::ProcessAbort,
@@ -581,6 +583,7 @@ pub(super) fn finish_dc_sweep_result(
     // a silent successful run merely because `-o` was omitted.
     let signals = dc_export_signals(
         ctx.netlist,
+        &ctx.engine.module_variable_units(),
         &results,
         ctx.engine.config().resource_limits,
         &crate::abort::ProcessAbort,
@@ -1568,6 +1571,7 @@ fn finish_transient_products(
         Some(plan) => plan.signals.clone(),
         None => transient_export_signals(
             ctx.netlist,
+            &ctx.engine.module_variable_units(),
             result,
             ctx.transient_limits(),
             &crate::abort::ProcessAbort,

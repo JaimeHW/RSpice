@@ -169,6 +169,7 @@ fn signals(
 ) -> Result<Vec<ScalarSignal>, CliError> {
     crate::commands::run_signals::transient_export_signals(
         &rspice_core::netlist::Netlist::default(),
+        &rspice_core::execution::ModuleVariableUnits::default(),
         shell,
         limits,
         &crate::abort::ProcessAbort,

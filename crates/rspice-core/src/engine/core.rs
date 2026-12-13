@@ -97,6 +97,11 @@ pub struct Engine {
     /// step — or once-per-solve. None is in the Newton inner loop, so the lock
     /// is uncontended in the hot path.
     convergence: std::sync::Arc<std::sync::Mutex<ConvergenceQuality>>,
+    /// The units each Verilog-A instance's module states for its variables,
+    /// in the circuit this engine built last, so an output can give a column
+    /// that reads one its quantity. Behind a lock, and shared with an engine
+    /// resolved from this one, for the reasons `convergence` is.
+    module_units: std::sync::Arc<std::sync::Mutex<crate::execution::ModuleVariableUnits>>,
     /// Startup directives already validated and flattened for one elaboration.
     ///
     /// Populated only for the duration of a [`StartupDirectiveScope`], which
@@ -290,6 +295,7 @@ impl Engine {
             #[cfg(feature = "parallel")]
             classic_mos_parallel_pool: std::sync::OnceLock::new(),
             convergence: std::sync::Arc::new(std::sync::Mutex::new(ConvergenceQuality::new())),
+            module_units: std::sync::Arc::default(),
             #[cfg(feature = "veriloga")]
             compiler_diagnostics: std::sync::Arc::default(),
             #[cfg(feature = "veriloga")]
@@ -322,6 +328,7 @@ impl Engine {
             #[cfg(feature = "parallel")]
             classic_mos_parallel_pool: std::sync::OnceLock::new(),
             convergence: std::sync::Arc::new(std::sync::Mutex::new(ConvergenceQuality::new())),
+            module_units: std::sync::Arc::default(),
             #[cfg(feature = "veriloga")]
             compiler_diagnostics: std::sync::Arc::default(),
             #[cfg(feature = "veriloga")]
@@ -354,6 +361,7 @@ impl Engine {
             #[cfg(feature = "parallel")]
             classic_mos_parallel_pool: std::sync::OnceLock::new(),
             convergence: std::sync::Arc::new(std::sync::Mutex::new(ConvergenceQuality::new())),
+            module_units: std::sync::Arc::default(),
             #[cfg(feature = "veriloga")]
             compiler_diagnostics: std::sync::Arc::default(),
             #[cfg(feature = "veriloga")]
@@ -388,6 +396,7 @@ impl Engine {
             #[cfg(feature = "parallel")]
             classic_mos_parallel_pool: std::sync::OnceLock::new(),
             convergence: std::sync::Arc::new(std::sync::Mutex::new(ConvergenceQuality::new())),
+            module_units: std::sync::Arc::default(),
             #[cfg(feature = "veriloga")]
             compiler_diagnostics: std::sync::Arc::default(),
             #[cfg(feature = "veriloga")]
@@ -419,6 +428,24 @@ impl Engine {
             .lock()
             .map(|quality| quality.clone())
             .unwrap_or_default()
+    }
+
+    /// The units each Verilog-A instance's module states for its variables,
+    /// in the circuit this engine built last.
+    pub fn module_variable_units(&self) -> crate::execution::ModuleVariableUnits {
+        self.module_units
+            .lock()
+            .map(|units| units.clone())
+            .unwrap_or_default()
+    }
+
+    /// Keep the units the modules of `circuit`, just built, state for their
+    /// variables.
+    #[cfg(feature = "veriloga")]
+    pub(crate) fn record_module_units(&self, circuit: &crate::circuit::CircuitData) {
+        if let Ok(mut units) = self.module_units.lock() {
+            *units = circuit.module_variable_units();
+        }
     }
 
     /// Clear the metrics at the start of an analysis.
@@ -682,6 +709,7 @@ impl Engine {
         // would be dropped with the temporary and `convergence_quality` would
         // report a clean run no matter what the solver actually did.
         resolved_engine.convergence = std::sync::Arc::clone(&self.convergence);
+        resolved_engine.module_units = std::sync::Arc::clone(&self.module_units);
         #[cfg(feature = "veriloga")]
         {
             resolved_engine.hdl_run_files = self.hdl_run_files.clone();
@@ -761,6 +789,7 @@ impl Engine {
     ) -> Result<Self, SimulationConfigError> {
         let mut resolved_engine = Self::try_new_with_resolved_config(config)?;
         resolved_engine.convergence = std::sync::Arc::clone(&self.convergence);
+        resolved_engine.module_units = std::sync::Arc::clone(&self.module_units);
         #[cfg(feature = "veriloga")]
         {
             resolved_engine.hdl_run_files = self.hdl_run_files.clone();

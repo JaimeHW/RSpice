@@ -19,6 +19,8 @@ use std::collections::{BTreeMap, HashSet};
 
 use num_complex::Complex64;
 
+use crate::execution::ModuleVariableUnits;
+
 use super::payload::{
     AcMatchContributorDocument, AcMatchPayload, AcPayload, AcSensitivityEntry,
     CompressionReportDocument, DcMatchContributorDocument, DcMatchPayload, DcSweepAxisDocument,
@@ -366,21 +368,25 @@ fn require_named_columns(
     Ok(())
 }
 
-/// The unit a module's `units` text states, in the vocabulary a result
-/// document carries; text it has no name for is kept as written.
-fn stated_unit(units: &str) -> Option<SignalUnit> {
-    let units = units.trim();
-    Some(match units {
-        "" => return None,
-        "V" => SignalUnit::Volt,
-        "A" => SignalUnit::Ampere,
-        "S" | "A/V" | "mho" => SignalUnit::Siemens,
-        "Ohm" | "ohm" | "Ohms" | "ohms" => SignalUnit::Ohm,
-        "W" => SignalUnit::Watt,
-        "Hz" => SignalUnit::Hertz,
-        "s" => SignalUnit::Second,
-        _ => SignalUnit::Custom(units.to_owned()),
-    })
+/// The units the Verilog-A instances of `reports` state for what they
+/// report, so an observable that reads one (`X1:gm`) is in them.
+fn report_units(reports: &[&DeviceOpReport]) -> ModuleVariableUnits {
+    let mut units = ModuleVariableUnits::default();
+    for report in reports {
+        for entry in &report.entries {
+            if let Some(module) = &entry.module {
+                units.insert(
+                    &entry.name,
+                    module
+                        .quantities
+                        .iter()
+                        .map(|quantity| (quantity.name.clone(), quantity.units.clone()))
+                        .collect(),
+                );
+            }
+        }
+    }
+    units
 }
 
 /// The branch names a result solved, lower case, for [`device_parameter_unit`].
@@ -454,7 +460,7 @@ fn device_states_from_reports(
                     .entry((key.clone(), quantity.name.clone()))
                     .or_insert_with(|| {
                         (
-                            stated_unit(&quantity.units),
+                            Some(ModuleVariableUnits::unit(&quantity.units)),
                             (!quantity.description.is_empty())
                                 .then(|| quantity.description.clone()),
                         )
@@ -621,6 +627,7 @@ impl AnalysisResultDocument {
         }
         signals.append(&mut instance_currents);
 
+        let units = report_units(device_report.as_slice());
         let mut observables = Vec::with_capacity(result.dc_observables.len());
         for (name, value) in &result.dc_observables {
             if !value.is_finite() {
@@ -631,7 +638,7 @@ impl AnalysisResultDocument {
             }
             observables.push(NamedObservable {
                 name: name.clone(),
-                unit: None,
+                unit: units.column_units(name).map(ModuleVariableUnits::unit),
                 value: Some(*value),
             });
         }
@@ -824,6 +831,11 @@ impl AnalysisResultDocument {
                 }
             }
         }
+        let reports = points
+            .iter()
+            .map(|point| &point.device_op_report)
+            .collect::<Vec<_>>();
+        let units = report_units(&reports);
         let mut observables = Vec::with_capacity(observable_names.len());
         for name in observable_names {
             let mut values = Vec::with_capacity(point_count);
@@ -840,16 +852,12 @@ impl AnalysisResultDocument {
                 values.push(value);
             }
             observables.push(NamedObservableSeries {
+                unit: units.column_units(&name).map(ModuleVariableUnits::unit),
                 name,
-                unit: None,
                 values,
             });
         }
 
-        let reports = points
-            .iter()
-            .map(|point| &point.device_op_report)
-            .collect::<Vec<_>>();
         let device_states = device_states_from_reports(
             LOCATION,
             &reports,
@@ -905,10 +913,30 @@ impl AnalysisResultDocument {
         .signals(signals))
     }
 
-    /// Project one transient result and, optionally, its compression report.
+    /// Project one transient result and, optionally, its compression report,
+    /// of a circuit with no Verilog-A instance whose variables state units.
     pub fn from_transient(
         analysis: AnalysisInstanceId,
         result: &TransientResult,
+        compression: Option<&TransientCompressionReport>,
+        fft_children: Vec<super::payload::FftChildReference>,
+    ) -> Result<AnalysisResultDocumentBuilder, ResultDocumentError> {
+        Self::from_transient_in_units(
+            analysis,
+            result,
+            &ModuleVariableUnits::default(),
+            compression,
+            fft_children,
+        )
+    }
+
+    /// Project one transient result and, optionally, its compression report;
+    /// a device trace that reads a Verilog-A module variable is in the units
+    /// `module_units` gives it.
+    pub fn from_transient_in_units(
+        analysis: AnalysisInstanceId,
+        result: &TransientResult,
+        module_units: &ModuleVariableUnits,
         compression: Option<&TransientCompressionReport>,
         fft_children: Vec<super::payload::FftChildReference>,
     ) -> Result<AnalysisResultDocumentBuilder, ResultDocumentError> {
@@ -985,7 +1013,7 @@ impl AnalysisResultDocument {
             });
         }
 
-        let device_states = transient_device_states(LOCATION, result, |trace| {
+        let device_states = transient_device_states(LOCATION, result, module_units, |trace| {
             if trace.values.len() != point_count {
                 return Err(source_error(
                     LOCATION,
@@ -4141,6 +4169,7 @@ fn transient_inventory<'r>(
 fn transient_device_states(
     location: &'static str,
     result: &TransientResult,
+    units: &ModuleVariableUnits,
     mut values: impl FnMut(
         &crate::engine::TransientDeviceOpTrace,
     ) -> Result<Vec<Option<f64>>, ResultDocumentError>,
@@ -4157,7 +4186,12 @@ fn transient_device_states(
             });
         entry.push(DeviceParameterSeries {
             name: trace.parameter.clone(),
-            unit: device_parameter_unit(&trace.device_name, &trace.parameter, &solved_branches),
+            unit: units
+                .units_of(&trace.device_name, &trace.parameter)
+                .map(ModuleVariableUnits::unit)
+                .or_else(|| {
+                    device_parameter_unit(&trace.device_name, &trace.parameter, &solved_branches)
+                }),
             description: None,
             availability: SeriesAvailability::Available,
             values: values(trace)?,
@@ -4181,7 +4215,12 @@ fn transient_device_states(
             }
             entry.push(DeviceParameterSeries {
                 name: parameter.clone(),
-                unit: device_parameter_unit(&device.device_name, parameter, &solved_branches),
+                unit: units
+                    .units_of(&device.device_name, parameter)
+                    .map(ModuleVariableUnits::unit)
+                    .or_else(|| {
+                        device_parameter_unit(&device.device_name, parameter, &solved_branches)
+                    }),
                 description: None,
                 availability: SeriesAvailability::NotProjected,
                 values: Vec::new(),

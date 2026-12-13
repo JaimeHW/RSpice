@@ -32,6 +32,9 @@ pub struct TransientRows {
     pub device_traces: Vec<usize>,
     /// The column of each of the result's store traces, in the result's order.
     pub store_traces: Vec<usize>,
+    /// The units each Verilog-A instance's module states for its variables,
+    /// which a device trace that reads one is in.
+    pub module_units: ModuleVariableUnits,
 }
 
 /// Reads the values of a transient document's columns.
@@ -257,13 +260,14 @@ impl AnalysisResultDocument {
             });
         }
         let mut device_columns = rows.device_traces.iter();
-        let device_states = transient_device_states(LOCATION, result, |trace| {
-            let column = device_columns.next().copied().unwrap_or(usize::MAX);
-            Ok(vec![Some(sentinels.next(Fill::Column {
-                column,
-                series: format!("{}:{}", trace.device_name, trace.parameter),
-            }))])
-        })?;
+        let device_states =
+            transient_device_states(LOCATION, result, &rows.module_units, |trace| {
+                let column = device_columns.next().copied().unwrap_or(usize::MAX);
+                Ok(vec![Some(sentinels.next(Fill::Column {
+                    column,
+                    series: format!("{}:{}", trace.device_name, trace.parameter),
+                }))])
+            })?;
         let step_sizes = vec![sentinels.next(Fill::Column {
             column: rows.step_sizes,
             series: "step size".to_owned(),

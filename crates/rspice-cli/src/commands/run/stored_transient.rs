@@ -882,10 +882,12 @@ impl StoredTransient {
         let spans = self.rows.reader.chunk_spans().collect::<Vec<_>>();
         let mut offset = 0_u64;
         let mut bytes = Vec::new();
+        let modules = ctx.engine.module_variable_units();
         for &(first, count) in &spans {
             self.rows.fill(&mut self.shell, first, count as u64)?;
             let chunk = match crate::commands::run_signals::transient_export_signals(
                 ctx.netlist,
+                &modules,
                 &self.shell,
                 ctx.transient_limits(),
                 abort,
@@ -1696,6 +1698,7 @@ fn probe_plan(
 ) -> Result<Option<StreamPlan>, CliError> {
     let Ok(mut signals) = crate::commands::run_signals::transient_export_signals(
         ctx.netlist,
+        &ctx.engine.module_variable_units(),
         shell,
         ctx.transient_limits(),
         &crate::abort::ProcessAbort,

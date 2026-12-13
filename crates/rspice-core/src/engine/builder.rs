@@ -6889,6 +6889,8 @@ impl Engine {
                 .0
             }
         };
+        #[cfg(feature = "veriloga")]
+        self.record_module_units(&built.circuit);
         if log::log_enabled!(log::Level::Info) {
             let inventory = built.circuit.inventory_line();
             // A run elaborates the same circuit for its operating point, each

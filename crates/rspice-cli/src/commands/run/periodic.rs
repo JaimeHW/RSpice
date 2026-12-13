@@ -559,6 +559,7 @@ fn pac_projected_sidebands(
                 real,
                 imag,
                 real_only: false,
+                units: None,
             });
         }
         for (name, (real, imag)) in result.branch_names.iter().zip(branch_columns) {
@@ -569,10 +570,12 @@ fn pac_projected_sidebands(
                 real,
                 imag,
                 real_only: false,
+                units: None,
             });
         }
         let signals = crate::commands::run_signals::complex_export_signals(
             ctx.netlist,
+            &ctx.engine.module_variable_units(),
             AnalysisResultKind::Pac,
             "PAC",
             &result.frequencies,
@@ -953,6 +956,7 @@ fn export_envelope(
     let times = transient.time.clone();
     let signals = crate::commands::run_signals::transient_export_signals(
         ctx.netlist,
+        &ctx.engine.module_variable_units(),
         transient,
         ctx.engine.config().resource_limits,
         &crate::abort::ProcessAbort,

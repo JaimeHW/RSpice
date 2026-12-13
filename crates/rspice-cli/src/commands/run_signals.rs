@@ -11,8 +11,8 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use rspice_core::execution::{
-    AnalysisResultKind, ProjectedSignal, ProjectedSignals, ProjectionSource,
-    ProjectionSourceSignal, ProjectionValues, SignalProjection, SignalValueType,
+    AnalysisResultKind, ModuleVariableUnits, ProjectedSignal, ProjectedSignals, ProjectionSource,
+    ProjectionSourceSignal, ProjectionValues, SignalProjection, SignalUnit, SignalValueType,
     probe_registry_name, signal_descriptor,
 };
 use rspice_core::{Value, analysis::AcResult, engine::TransientResult, solver::SimulationResult};
@@ -35,15 +35,32 @@ pub(crate) fn unit_symbol(kind: SignalKind) -> Option<String> {
     }
 }
 
-/// The units of a node value whose discipline's potential is not a voltage
-/// (`K` on a thermal net), as its descriptor states them.
-fn node_units(descriptor: &rspice_core::execution::SignalDescriptor) -> Option<String> {
-    match descriptor.unit() {
-        rspice_core::execution::SignalUnit::Custom(units)
-            if descriptor.kind() == SignalKind::Voltage =>
-        {
-            Some(units.clone())
+/// The rawfile type of a column: a module variable's is the quantity its
+/// stated unit measures, "dimensionless" for a plain number; every other
+/// column's is its kind's.
+fn column_type(kind: SignalKind, units: Option<&SignalUnit>) -> &'static str {
+    match units {
+        Some(unit) if kind == SignalKind::DeviceObservable => {
+            crate::commands::export_table::unit_type(unit, "value")
         }
+        _ => raw_variable_type(kind),
+    }
+}
+
+/// The unit a column states beside its kind's own: that of a node whose
+/// discipline's potential is not a voltage (`K` on a thermal net), as its
+/// descriptor states it, or that of a Verilog-A module variable (`X1:gm`), as
+/// the module's `units` attribute states it, a plain number where it states
+/// none.
+fn column_units(
+    descriptor: &rspice_core::execution::SignalDescriptor,
+    modules: &ModuleVariableUnits,
+) -> Option<SignalUnit> {
+    match (descriptor.kind(), descriptor.unit()) {
+        (SignalKind::Voltage, SignalUnit::Custom(units)) => Some(SignalUnit::Custom(units.clone())),
+        (SignalKind::DeviceObservable, _) => modules
+            .column_units(descriptor.display_name())
+            .map(ModuleVariableUnits::unit),
         _ => None,
     }
 }
@@ -55,17 +72,21 @@ pub(crate) struct ScalarSignal {
     pub(crate) kind: SignalKind,
     pub(crate) values: Vec<Value>,
     /// The units of a node value whose discipline's potential is not a
-    /// voltage (`K` on a thermal net); `None` is the kind's own.
-    pub(crate) units: Option<String>,
+    /// voltage (`K` on a thermal net), or of a module variable as its module
+    /// states them; `None` is the kind's own.
+    pub(crate) units: Option<SignalUnit>,
 }
 
 impl ScalarSignal {
     pub(crate) fn raw_variable_type(&self) -> &'static str {
-        raw_variable_type(self.kind)
+        column_type(self.kind, self.units.as_ref())
     }
 
     pub(crate) fn unit_symbol(&self) -> Option<String> {
-        self.units.clone().or_else(|| unit_symbol(self.kind))
+        self.units
+            .as_ref()
+            .map(SignalUnit::symbol)
+            .or_else(|| unit_symbol(self.kind))
     }
 }
 
@@ -79,15 +100,21 @@ pub(crate) struct ComplexSignal {
     /// A real rendering of a complex probe (`VM(out)`, `VDB(out)`, ...): it
     /// exports as one real column, and `imag` holds zeros.
     pub(crate) real_only: bool,
+    /// The units of a module variable as its module states them; `None` is
+    /// the kind's own.
+    pub(crate) units: Option<SignalUnit>,
 }
 
 impl ComplexSignal {
     pub(crate) fn raw_variable_type(&self) -> &'static str {
-        raw_variable_type(self.kind)
+        column_type(self.kind, self.units.as_ref())
     }
 
     pub(crate) fn unit_symbol(&self) -> Option<String> {
-        unit_symbol(self.kind)
+        self.units
+            .as_ref()
+            .map(SignalUnit::symbol)
+            .or_else(|| unit_symbol(self.kind))
     }
 
     /// The column a flat table writes for this signal.
@@ -131,6 +158,7 @@ pub(crate) fn scalar_descriptor(
         signal.kind,
         value_type,
     )
+    .and_then(|descriptor| in_module_units(descriptor, signal.units.as_ref()))
 }
 
 pub(crate) fn complex_descriptor(
@@ -146,6 +174,28 @@ pub(crate) fn complex_descriptor(
             SignalValueType::Complex
         },
     )
+    .and_then(|descriptor| in_module_units(descriptor, signal.units.as_ref()))
+}
+
+/// A module variable's descriptor in the units its module states.
+fn in_module_units(
+    descriptor: rspice_core::execution::SignalDescriptor,
+    units: Option<&SignalUnit>,
+) -> Result<rspice_core::execution::SignalDescriptor, rspice_core::execution::SignalSchemaError> {
+    match units {
+        Some(unit) if descriptor.kind() == SignalKind::DeviceObservable => {
+            rspice_core::execution::SignalDescriptor::new(
+                descriptor.canonical_name(),
+                descriptor.display_name(),
+                descriptor.kind(),
+                unit.clone(),
+                descriptor.value_type(),
+                descriptor.shape(),
+                descriptor.owner().clone(),
+            )
+        }
+        _ => Ok(descriptor),
+    }
 }
 
 /// The bare circuit symbol a result's own metadata gives one column, with an
@@ -245,6 +295,8 @@ pub(crate) struct ScalarProjectionRequest<'a> {
     pub(crate) signals: &'a [ScalarSignal],
     pub(crate) lookup: HashMap<String, &'a [Value]>,
     pub(crate) ordered: Option<Vec<ProjectedSignal>>,
+    /// The units the deck's Verilog-A modules state for their variables.
+    pub(crate) modules: &'a ModuleVariableUnits,
 }
 
 /// Project a real-valued analysis result onto the deck's output contract.
@@ -261,6 +313,7 @@ pub(crate) fn project_scalar(
         signals,
         lookup,
         ordered,
+        modules,
     } = request;
     let source_signals = signals
         .iter()
@@ -284,6 +337,7 @@ pub(crate) fn project_scalar(
             source_signals,
             lookup,
             ordered,
+            modules,
         },
         abort,
     )
@@ -297,6 +351,7 @@ struct ScalarProjectionSources<'a> {
     source_signals: Vec<ProjectionSourceSignal<'a>>,
     lookup: HashMap<String, &'a [Value]>,
     ordered: Option<Vec<ProjectedSignal>>,
+    modules: &'a ModuleVariableUnits,
 }
 
 fn project_scalar_sources(
@@ -312,6 +367,7 @@ fn project_scalar_sources(
         source_signals,
         lookup,
         ordered,
+        modules,
     } = request;
     let source = ProjectionSource::new(kind, instance)
         .with_axis(axis)
@@ -319,7 +375,7 @@ fn project_scalar_sources(
         .with_lookup(lookup)
         .with_ordered_print_columns(ordered);
     let projected = projection.project(&netlist.params, &source, abort)?;
-    scalar_signals(instance, projected)
+    scalar_signals(instance, projected, modules)
 }
 
 /// Project a complex-valued analysis result onto the deck's output contract.
@@ -336,6 +392,7 @@ pub(crate) fn project_complex<'a>(
     signals: &'a [ComplexSignal],
     unlisted: &HashSet<String>,
     lookup: HashMap<String, &'a [Value]>,
+    modules: &ModuleVariableUnits,
     abort: &dyn rspice_core::AbortSignal,
 ) -> Result<Vec<ComplexSignal>, rspice_core::SimulationError> {
     let source_signals = signals
@@ -365,7 +422,7 @@ pub(crate) fn project_complex<'a>(
         .with_signals(source_signals)
         .with_lookup(lookup);
     let projected = projection.project(&netlist.params, &source, abort)?;
-    complex_signals(instance, projected)
+    complex_columns(instance, projected.into_signals(), modules)
 }
 
 fn schema_error(
@@ -397,6 +454,7 @@ fn ensure_dense(
 fn scalar_signals(
     instance: &str,
     projected: ProjectedSignals,
+    modules: &ModuleVariableUnits,
 ) -> Result<Vec<ScalarSignal>, rspice_core::SimulationError> {
     projected
         .into_signals()
@@ -415,22 +473,16 @@ fn scalar_signals(
                 display_name,
                 kind,
                 values,
-                units: node_units(signal.descriptor()),
+                units: column_units(signal.descriptor(), modules),
             })
         })
         .collect()
 }
 
-fn complex_signals(
-    instance: &str,
-    projected: ProjectedSignals,
-) -> Result<Vec<ComplexSignal>, rspice_core::SimulationError> {
-    complex_columns(instance, projected.into_signals())
-}
-
 fn complex_columns(
     instance: &str,
     projected: Vec<ProjectedSignal>,
+    modules: &ModuleVariableUnits,
 ) -> Result<Vec<ComplexSignal>, rspice_core::SimulationError> {
     projected
         .into_iter()
@@ -439,6 +491,7 @@ fn complex_columns(
             let display_name = signal.descriptor().display_name().to_string();
             let kind = signal.descriptor().kind();
             let raw_name = probe_registry_name(&display_name).to_string();
+            let units = column_units(signal.descriptor(), modules);
             if let Some(values) = signal.real() {
                 return Ok(ComplexSignal {
                     raw_name,
@@ -447,6 +500,7 @@ fn complex_columns(
                     real: values.to_vec(),
                     imag: vec![0.0; values.len()],
                     real_only: true,
+                    units,
                 });
             }
             let (real, imag) = signal.complex().ok_or_else(|| {
@@ -461,6 +515,7 @@ fn complex_columns(
                 real: real.to_vec(),
                 imag: imag.to_vec(),
                 real_only: false,
+                units,
             })
         })
         .collect()
@@ -485,7 +540,7 @@ fn inventory_row(
         display_name,
         kind: signal.descriptor().kind(),
         values: values.as_ref().to_vec(),
-        units: node_units(signal.descriptor()),
+        units: column_units(signal.descriptor(), &ModuleVariableUnits::default()),
     })
 }
 
@@ -733,6 +788,7 @@ fn ac_point_signals(
             real: vec![value.re],
             imag: vec![value.im],
             real_only: false,
+            units: None,
         });
     }
     for (branch_idx, value) in result.currents.iter().copied().enumerate() {
@@ -744,6 +800,7 @@ fn ac_point_signals(
             real: vec![value.re],
             imag: vec![value.im],
             real_only: false,
+            units: None,
         });
     }
     Ok(signals)
@@ -858,17 +915,19 @@ pub(crate) fn ac_signals(
 
 pub(crate) fn dc_operating_point_export_signals(
     netlist: &rspice_core::Netlist,
+    modules: &ModuleVariableUnits,
     result: &SimulationResult,
     abort: &dyn rspice_core::AbortSignal,
 ) -> Result<Vec<ScalarSignal>, rspice_core::SimulationError> {
     let signals = checked_dc_operating_point_signals(result)?;
-    Ok(project_dc_operating_point(netlist, result, &signals, abort)?.into_owned())
+    Ok(project_dc_operating_point(netlist, modules, result, &signals, abort)?.into_owned())
 }
 
 /// The operating point's export columns from the inventory already read from
 /// `result`. A deck with no output card of its own exports that inventory.
 pub(crate) fn project_dc_operating_point<'a>(
     netlist: &rspice_core::Netlist,
+    modules: &ModuleVariableUnits,
     result: &SimulationResult,
     signals: &'a [ScalarSignal],
     abort: &dyn rspice_core::AbortSignal,
@@ -897,6 +956,7 @@ pub(crate) fn project_dc_operating_point<'a>(
             signals,
             lookup,
             ordered: None,
+            modules,
         },
         abort,
     )
@@ -905,6 +965,7 @@ pub(crate) fn project_dc_operating_point<'a>(
 
 pub(crate) fn dc_export_signals(
     netlist: &rspice_core::Netlist,
+    modules: &ModuleVariableUnits,
     results: &[(Value, SimulationResult)],
     limits: rspice_core::ResourceLimits,
     abort: &dyn rspice_core::AbortSignal,
@@ -925,6 +986,7 @@ pub(crate) fn dc_export_signals(
             signals: &signals,
             lookup,
             ordered,
+            modules,
         },
         abort,
     )
@@ -940,11 +1002,12 @@ pub(crate) fn sensitivity_print_signals(
 ) -> Result<Vec<ScalarSignal>, rspice_core::SimulationError> {
     let projected =
         rspice_core::execution::sensitivity_print_columns(netlist, results, limits, abort)?;
-    scalar_signals("SENS", projected)
+    scalar_signals("SENS", projected, &ModuleVariableUnits::default())
 }
 
 pub(crate) fn transient_export_signals(
     netlist: &rspice_core::Netlist,
+    modules: &ModuleVariableUnits,
     result: &TransientResult,
     limits: rspice_core::ResourceLimits,
     abort: &dyn rspice_core::AbortSignal,
@@ -984,6 +1047,7 @@ pub(crate) fn transient_export_signals(
             source_signals,
             lookup,
             ordered,
+            modules,
         },
         abort,
     )
@@ -993,8 +1057,10 @@ pub(crate) fn transient_export_signals(
 /// table) onto the authored output contract; `lookup` holds other values a
 /// save may read beside the columns, a periodic steady state's device values
 /// (`X1:gm`).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn scalar_export_signals<'a>(
     netlist: &rspice_core::Netlist,
+    modules: &'a ModuleVariableUnits,
     kind: AnalysisResultKind,
     instance: &'a str,
     axis: &'a [Value],
@@ -1013,6 +1079,7 @@ pub(crate) fn scalar_export_signals<'a>(
             signals,
             lookup,
             ordered: None,
+            modules,
         },
         abort,
     )
@@ -1022,6 +1089,7 @@ pub(crate) fn scalar_export_signals<'a>(
 /// onto the authored output contract.
 pub(crate) fn complex_export_signals(
     netlist: &rspice_core::Netlist,
+    modules: &ModuleVariableUnits,
     kind: AnalysisResultKind,
     instance: &str,
     axis: &[Value],
@@ -1038,6 +1106,7 @@ pub(crate) fn complex_export_signals(
         signals,
         &HashSet::new(),
         HashMap::new(),
+        modules,
         abort,
     )
 }
@@ -1045,8 +1114,10 @@ pub(crate) fn complex_export_signals(
 /// Project an AC sweep onto the deck's output contract, with the running
 /// value of each measure a Xyce `.PRINT AC` card names and, on every row,
 /// the `device:param` values of the sweep's bias point (`operating_point`).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn ac_export_signals(
     netlist: &rspice_core::Netlist,
+    modules: &ModuleVariableUnits,
     results: &[rspice_core::analysis::AcResult],
     axis: &[Value],
     signals: &[ComplexSignal],
@@ -1094,6 +1165,7 @@ pub(crate) fn ac_export_signals(
         signals,
         &unlisted,
         lookup,
+        modules,
         abort,
     )
 }
@@ -1103,13 +1175,14 @@ pub(crate) fn ac_export_signals(
 /// `None` for a deck without one, which keeps the default spectrum table.
 pub(crate) fn noise_print_signals(
     netlist: &rspice_core::Netlist,
+    modules: &ModuleVariableUnits,
     results: &[rspice_core::analysis::NoiseResult],
     operating_point: &[(String, Value)],
     abort: &dyn rspice_core::AbortSignal,
 ) -> Result<Option<Vec<ComplexSignal>>, rspice_core::SimulationError> {
     projection(netlist)?
         .ordered_noise_columns(netlist, results, operating_point, abort)?
-        .map(|columns| complex_columns("NOISE", columns))
+        .map(|columns| complex_columns("NOISE", columns, modules))
         .transpose()
 }
 
@@ -1219,8 +1292,13 @@ mod tests {
         result.dc_observables.push(("D1:GM".to_string(), 7.5e-3));
         let netlist = netlist_with_saves(".SAVE @D1[Id] @D1[gm]\n");
 
-        let op = dc_operating_point_export_signals(&netlist, &result, &NoAbort)
-            .expect("DC observable is available");
+        let op = dc_operating_point_export_signals(
+            &netlist,
+            &ModuleVariableUnits::default(),
+            &result,
+            &NoAbort,
+        )
+        .expect("DC observable is available");
         assert_eq!(op.len(), 2);
         assert_eq!(op[0].display_name, "@D1[Id]");
         assert_eq!(op[0].values, [2.5e-3]);
@@ -1231,6 +1309,7 @@ mod tests {
 
         let sweep = dc_export_signals(
             &netlist,
+            &ModuleVariableUnits::default(),
             &[(0.0, result.clone()), (1.0, result)],
             rspice_core::ResourceLimits::default(),
             &NoAbort,
@@ -1248,6 +1327,7 @@ mod tests {
         let netlist = netlist_with_saves(".SAVE @Mdriver[Id]\n");
         let error = complex_export_signals(
             &netlist,
+            &ModuleVariableUnits::default(),
             AnalysisResultKind::Ac,
             "AC",
             &[1.0],
@@ -1268,6 +1348,7 @@ mod tests {
         let netlist = netlist_with_saves(".SAVE V(MissingNode)\n");
         let error = complex_export_signals(
             &netlist,
+            &ModuleVariableUnits::default(),
             AnalysisResultKind::Ac,
             "AC",
             &[1.0],
@@ -1293,6 +1374,7 @@ mod tests {
         let wildcard = netlist_with_saves(".SAVE V(o*)\n");
         let projected = scalar_export_signals(
             &wildcard,
+            &ModuleVariableUnits::default(),
             AnalysisResultKind::OperatingPoint,
             "DC OP",
             &[0.0],
@@ -1307,6 +1389,7 @@ mod tests {
         let missing = netlist_with_saves(".SAVE I(AuthoredCase)\n");
         let error = scalar_export_signals(
             &missing,
+            &ModuleVariableUnits::default(),
             AnalysisResultKind::OperatingPoint,
             "DC OP",
             &[0.0],

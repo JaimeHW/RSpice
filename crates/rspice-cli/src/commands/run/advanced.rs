@@ -547,8 +547,10 @@ pub(super) fn export_pss(
             .map(|name| (name, trace.values.as_slice()))
         })
         .collect();
+    let modules = ctx.engine.module_variable_units();
     let signals = crate::commands::run_signals::scalar_export_signals(
         ctx.netlist,
+        &modules,
         rspice_core::execution::AnalysisResultKind::Pss,
         "PSS",
         &result.time,
@@ -736,6 +738,7 @@ fn export_hb(
             real,
             imag,
             real_only: false,
+            units: None,
         }
     };
     let mut signals = result
@@ -817,6 +820,7 @@ fn export_hb(
         };
     let signals = crate::commands::run_signals::complex_export_signals(
         ctx.netlist,
+        &ctx.engine.module_variable_units(),
         rspice_core::execution::AnalysisResultKind::HarmonicBalance,
         "HB",
         &frequencies,

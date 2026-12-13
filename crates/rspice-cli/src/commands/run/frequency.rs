@@ -618,6 +618,7 @@ fn distortion_series(
     })?;
     let signals = crate::commands::run_signals::complex_export_signals(
         ctx.netlist,
+        &ctx.engine.module_variable_units(),
         rspice_core::execution::AnalysisResultKind::Distortion,
         "DISTO",
         &physical_frequencies,
@@ -1058,6 +1059,7 @@ fn finish_ac(
     let inventory = ac_signals(results).map_err(ac_projection_error)?;
     let signals = crate::commands::run_signals::ac_export_signals(
         ctx.netlist,
+        &ctx.engine.module_variable_units(),
         results,
         &frequencies,
         &inventory,
@@ -1757,6 +1759,7 @@ fn finish_noise_projected(
     // when no file was requested.
     let printed = crate::commands::run_signals::noise_print_signals(
         ctx.netlist,
+        &ctx.engine.module_variable_units(),
         results,
         operating_point,
         &crate::abort::ProcessAbort,

@@ -447,6 +447,7 @@ fn run_implicit_step_op_table(
         drop(retained_topology);
         let signals = crate::commands::run_signals::dc_operating_point_export_signals(
             materialized.netlist(),
+            &coordinate_engine.module_variable_units(),
             &result,
             &crate::abort::ProcessAbort,
         )

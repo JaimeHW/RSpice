@@ -36,10 +36,12 @@ use crate::{Value, netlist::SaveSet};
 use super::capability::AnalysisResultKind;
 
 mod complex_expression;
+mod module_units;
 use super::schema::{
     SignalDescriptor, SignalKind, SignalOwner, SignalSchema, SignalSchemaError, SignalShape,
     SignalUnit, SignalValueType,
 };
+pub use module_units::ModuleVariableUnits;
 
 /// The `.PRINT`/`.PLOT` analysis qualifier that owns one result family.
 ///

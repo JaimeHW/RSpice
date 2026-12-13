@@ -471,6 +471,99 @@ fn a_refused_name_is_its_sentence_and_only_json_carries_the_capability() {
 }
 
 #[test]
+fn a_module_variable_is_in_the_units_its_module_states_in_every_output() {
+    let dir = test_dir("va_variable_units");
+    std::fs::write(dir.join("module.va"), VAVIS).expect("write module");
+    let deck_path = dir.join("input.cir");
+    std::fs::write(
+        &deck_path,
+        "* a described and an undescribed variable\n.hdl \"module.va\"\n\
+         Vd d 0 1\nVg g 0 1.5\nX1 d g 0 vavis\n.tran 1n 10n\n\
+         .save v(d) X1:gm X1:hidden\n.end\n",
+    )
+    .expect("write deck");
+    let write = |format: &str| {
+        let path = dir.join(format!("result.{format}"));
+        let output = Command::new(env!("CARGO_BIN_EXE_rspice"))
+            .args([
+                "--quiet",
+                "run",
+                deck_path.to_str().expect("UTF-8 deck path"),
+                "-o",
+                path.to_str().expect("UTF-8 output path"),
+                "-f",
+                format,
+                "--no-store",
+            ])
+            .output()
+            .expect("run rspice");
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        std::fs::read(&path).expect("read the output")
+    };
+    // `gm` states siemens; `hidden` states nothing, so it is a plain number.
+    let expected = [
+        ("X1:gm", "conductance", "S", "siemens"),
+        ("X1:hidden", "dimensionless", "1", "dimensionless"),
+    ];
+
+    let csv = String::from_utf8(write("csv")).expect("UTF-8 CSV");
+    let layout_line = csv
+        .lines()
+        .find(|line| line.starts_with("# RSpiceTableLayoutV2,"))
+        .expect("a table layout record");
+    let record = csv::ReaderBuilder::new()
+        .has_headers(false)
+        .flexible(true)
+        .from_reader(layout_line.as_bytes())
+        .records()
+        .next()
+        .expect("one record")
+        .expect("a CSV record");
+    let layout: serde_json::Value = serde_json::from_str(&record[1]).expect("the layout is JSON");
+    for (name, quantity, unit, _) in expected {
+        let column = layout["columns"]
+            .as_array()
+            .expect("layout columns")
+            .iter()
+            .find(|column| column["name"] == name)
+            .unwrap_or_else(|| panic!("no {name} in {layout}"));
+        assert_eq!(column["quantity"], quantity, "{column}");
+        assert_eq!(column["unit"], unit, "{column}");
+    }
+
+    let raw = write("raw");
+    let header_end = raw
+        .windows(7)
+        .position(|window| window == b"Binary:" || window == b"Values:")
+        .expect("a rawfile data section");
+    let header = String::from_utf8_lossy(&raw[..header_end]);
+    for (name, quantity, _, _) in expected {
+        let variable = header
+            .lines()
+            .map(|line| line.split_whitespace().collect::<Vec<_>>())
+            .find(|fields| fields.get(1) == Some(&name))
+            .unwrap_or_else(|| panic!("no {name} in {header}"));
+        assert_eq!(variable.get(2), Some(&quantity), "{header}");
+    }
+
+    let json: serde_json::Value =
+        serde_json::from_slice(&write("json")).expect("the result is JSON");
+    for (name, _, _, unit) in expected {
+        let signal = json["signals"]
+            .as_array()
+            .expect("signals")
+            .iter()
+            .find(|signal| signal["descriptor"]["displayName"] == name)
+            .unwrap_or_else(|| panic!("no {name} among the signals"));
+        assert_eq!(signal["descriptor"]["unit"]["unit"], unit, "{signal}");
+    }
+}
+
+#[test]
 fn ac_lists_no_unknown_the_build_or_the_compiler_made() {
     let run = run(
         "va_names_ac_unknowns",
