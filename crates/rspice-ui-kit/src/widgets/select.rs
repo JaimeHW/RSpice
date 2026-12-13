@@ -754,9 +754,10 @@ pub fn condition_panel<R>(
     let words = condition.unwrap_or(name);
     // A condition too long for the room left on its line ends in an
     // ellipsis and keeps its clear mark; the well is never narrower than
-    // it stands unset.
+    // it stands unset. On a page bar the filter gives up its width first.
     let whole = value_width(ui, words, &font);
     let well_width = whole.min(ui.available_width().max(value_width(ui, name, &font)));
+    super::page_bar::page_bar_short_by(ui, whole - well_width);
     let words = if well_width < whole {
         let room = well_width - VALUE_INSET - CHEVRON_ROOM;
         crate::panels::elide_text(ui, words, &font, room)

@@ -4,7 +4,10 @@
 //! its count where it has them, the page's filter right beside them, then
 //! its kind select and its actions, each one control tall. The bar lays the
 //! title, the count and the filter itself, so a filter is never off at the
-//! far end, where a reader misses it. What the page reports (a
+//! far end, where a reader misses it. The filter gives up width first,
+//! down to its least: a control after it that would otherwise shorten its
+//! words keeps them whole while the filter can narrow for it. What the page
+//! reports (a
 //! count, a state) stands at the right end in neutral dim words, behind a
 //! problem's mark when it is one. The report gives way first: it drops its
 //! leading facts, then elides at a word, into whatever the controls leave,
@@ -285,10 +288,24 @@ impl<'a> PageBar<'a> {
                     .color(t.color.text_dim),
             );
         }
+        let filtered = filter.is_some();
         if let Some((filter, query)) = filter {
-            filter.show(&mut row, query);
+            let wanted = ui
+                .ctx()
+                .data(|data| data.get_temp::<f32>(controls_width_id(bar)));
+            filter.show_beside(&mut row, query, wanted);
         }
+        let controls_left = row.cursor().left();
+        ui.ctx()
+            .data_mut(|data| data.insert_temp(short_id(), 0.0_f32));
         let shown = controls(&mut row);
+        let short = ui
+            .ctx()
+            .data_mut(|data| data.remove_temp::<f32>(short_id()))
+            .unwrap_or(0.0);
+        if filtered {
+            keep_controls_width(ui, bar, row.min_rect().right() - controls_left, short);
+        }
         if let Some(end) = end {
             let drawn = lay_end(ui, bar, inner, control, end);
             if (drawn - end_width).abs() > 0.5 {
@@ -348,6 +365,52 @@ fn lay_end(
 /// Where a bar keeps its end's width.
 fn end_width_id(bar: Id) -> Id {
     bar.with("end width")
+}
+
+/// Where a bar keeps the width its controls want, which its filter leaves
+/// them on the next layout.
+fn controls_width_id(bar: Id) -> Id {
+    bar.with("controls width")
+}
+
+/// Where the bar being laid out adds up how much narrower than their
+/// content its controls stand.
+fn short_id() -> Id {
+    Id::new("page-bar.controls short")
+}
+
+/// Keep the width the controls of `bar` want: the `drawn` width and what
+/// they stood `short` of. When that changed while a control stood short,
+/// the bar is laid out again before it is shown, its filter narrower.
+fn keep_controls_width(ui: &Ui, bar: Id, drawn: f32, short: f32) {
+    let wanted = drawn.max(0.0) + short;
+    let held = ui.ctx().data_mut(|data| {
+        let held = data.get_temp::<f32>(controls_width_id(bar));
+        data.insert_temp(controls_width_id(bar), wanted);
+        held
+    });
+    if held.is_none_or(|held| (held - wanted).abs() > 0.5) {
+        if short > 0.5 {
+            ui.ctx()
+                .request_discard("a page bar's filter gives up width to a control after it");
+        } else {
+            ui.ctx().request_repaint();
+        }
+    }
+}
+
+/// Tell the page bar being laid out that a control on it stands `points`
+/// narrower than its content, so the bar's filter gives up that much width
+/// to it, down to the filter's least.
+pub(crate) fn page_bar_short_by(ui: &Ui, points: f32) {
+    if points <= 0.0 {
+        return;
+    }
+    ui.ctx().data_mut(|data| {
+        if let Some(short) = data.get_temp::<f32>(short_id()) {
+            data.insert_temp(short_id(), short + points);
+        }
+    });
 }
 
 fn report_font() -> egui::FontId {
@@ -495,11 +558,19 @@ impl<'a> PageBarFilter<'a> {
     }
 
     pub fn show(self, ui: &mut Ui, query: &mut String) -> Response {
-        let width = FILTER_WIDTH
-            .min(ui.available_width() * 0.4)
-            .max(FILTER_MIN_WIDTH.min(ui.available_width()))
-            .max(1.0);
-        search_field(ui, self.id, self.name, self.hint, width, query)
+        self.show_beside(ui, query, None)
+    }
+
+    /// As [`Self::show`], leaving the controls after it the `controls` width
+    /// they want, as far as the filter's least allows.
+    fn show_beside(self, ui: &mut Ui, query: &mut String, controls: Option<f32>) -> Response {
+        let room = ui.available_width();
+        let least = FILTER_MIN_WIDTH.min(room);
+        let mut width = FILTER_WIDTH.min(room * 0.4).max(least);
+        if let Some(controls) = controls {
+            width = width.min((room - PAGE_BAR_GAP - controls).max(least));
+        }
+        search_field(ui, self.id, self.name, self.hint, width.max(1.0), query)
     }
 }
 
