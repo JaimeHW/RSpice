@@ -6,8 +6,11 @@ use crate::simulation::controller::test_execution;
 
 /// A deck started as a run, its first task taken by the engine. Its tasks
 /// solve one at a time, so each is stated as it starts, its turn not passed
-/// while another solves beside it.
-fn start_deck(source: &str) -> (RunTestHost, SimulationController) {
+/// while another solves beside it. They solve in `threads` when it is given.
+fn start_deck(
+    source: &str,
+    threads: Option<&rspice_simulation::runner::TestTaskPool>,
+) -> (RunTestHost, SimulationController) {
     let mut state = RunTestHost::default();
     state
         .model
@@ -25,6 +28,9 @@ fn start_deck(source: &str) -> (RunTestHost, SimulationController) {
         .netlist_content
         .set(source.to_owned());
     let mut controller = SimulationController::new();
+    if let Some(threads) = threads {
+        controller.solve_tasks_in(threads);
+    }
     controller
         .prepare_deck_run(&state)
         .expect("the fixture deck prepares");
@@ -45,6 +51,7 @@ fn task_progress_is_not_stated_for_a_run_of_one_task() {
          R1 in 0 1k\n\
          .op\n\
          .end\n",
+        None,
     );
     while controller.has_active_batch() {
         assert_eq!(state.model.simulation.execution.task_progress, None);
@@ -57,10 +64,16 @@ fn task_progress_is_not_stated_for_a_run_of_one_task() {
 /// Nothing is forecast until a task has finished to measure the rest by,
 /// unless the running task's own progress measures it; once the operating
 /// point has finished, the sweep after it is costed at its pace.
+///
+/// Each task waits for the one thread of its pool until the test lets it
+/// solve: a frame polls the task it starts, so a task fast enough to finish
+/// first would be taken before the state this test reads was stated.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn task_progress_states_the_time_left_once_a_task_has_measured_it() {
     let export_io = MockExportWorkflowIo::default();
+    let threads = rspice_simulation::runner::TestTaskPool::new(1);
+    let held = threads.hold();
     let (mut state, mut controller) = start_deck(
         "* two tasks\n\
          V1 in 0 DC 1\n\
@@ -69,6 +82,7 @@ fn task_progress_states_the_time_left_once_a_task_has_measured_it() {
          .op\n\
          .dc V1 0 1 0.5\n\
          .end\n",
+        Some(&threads),
     );
     let progress = |state: &RunTestHost| {
         state
@@ -86,8 +100,11 @@ fn task_progress_states_the_time_left_once_a_task_has_measured_it() {
         "nothing measures the sweep while the operating point runs"
     );
 
+    drop(held);
     test_execution::wait_until_finished_unpolled(&controller.runner);
+    let held = threads.hold();
     test_execution::poll_until_kept(&mut controller, &mut state, &export_io);
+    drop(held);
     let second = progress(&state);
     assert_eq!((second.task, second.tasks), (2, 2));
     assert!(

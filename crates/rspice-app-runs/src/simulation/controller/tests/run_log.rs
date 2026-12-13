@@ -16,12 +16,16 @@ const TWO_ANALYSES: &str = "* run log fixture\n\
     .end\n";
 
 fn start_manual_batch(source: &str) -> (RunTestHost, SimulationController) {
-    start_manual_batch_at(source, 0)
+    start_manual_batch_at(source, 0, None)
 }
 
 /// As [`start_manual_batch`], with Simultaneous tasks at `simultaneous`
-/// (0 for Auto).
-fn start_manual_batch_at(source: &str, simultaneous: u32) -> (RunTestHost, SimulationController) {
+/// (0 for Auto), its tasks solving in `threads` when it is given.
+fn start_manual_batch_at(
+    source: &str,
+    simultaneous: u32,
+    threads: Option<&rspice_simulation::runner::TestTaskPool>,
+) -> (RunTestHost, SimulationController) {
     let mut state = RunTestHost::default();
     state
         .model
@@ -36,6 +40,9 @@ fn start_manual_batch_at(source: &str, simultaneous: u32) -> (RunTestHost, Simul
         .netlist_content
         .set(source.to_owned());
     let mut controller = SimulationController::new();
+    if let Some(threads) = threads {
+        controller.solve_tasks_in(threads);
+    }
     controller
         .prepare_deck_run(&state)
         .expect("the fixture deck prepares");
@@ -76,16 +83,26 @@ fn inventory_lines(state: &RunTestHost, run_sequence: u64) -> usize {
 /// queue, so the poll takes them into the run first. One task at a time, so
 /// the next task is dispatched by that poll; at several, it started early
 /// with lines of its own (the simultaneous tasks tests read those).
+///
+/// Each task waits for the one thread of its pool, which the test holds
+/// until it lets the task solve. A frame polls the task it starts, and the
+/// poll that dispatches the next task polls that one too: a task fast
+/// enough to finish first would be taken there, and the window this test
+/// reads would not open.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn a_tasks_last_engine_lines_land_in_its_run_before_the_next_task_dispatches() {
     crate::diagnostics::engine_log::studio_logger_for_tests();
     let export_io = MockExportWorkflowIo::default();
-    let (mut state, mut controller) = start_manual_batch_at(TWO_ANALYSES, 1);
+    let threads = rspice_simulation::runner::TestTaskPool::new(1);
+    let held = threads.hold();
+    let (mut state, mut controller) = start_manual_batch_at(TWO_ANALYSES, 1, Some(&threads));
     let run_sequence = controller.current_run_id.expect("the batch has a run");
     assert_eq!(controller.total_analyses, 2);
 
+    drop(held);
     test_execution::wait_until_finished_unpolled(&controller.runner);
+    let held = threads.hold();
     test_execution::poll_until_kept(&mut controller, &mut state, &export_io);
     // A batch that ended or failed on its first task resets the index to 0;
     // say how it ended rather than only that it did.
@@ -118,6 +135,7 @@ fn a_tasks_last_engine_lines_land_in_its_run_before_the_next_task_dispatches() {
         "the first task's circuit line reached its run"
     );
 
+    drop(held);
     test_execution::wait_until_finished_unpolled(&controller.runner);
     test_execution::poll_until_kept(&mut controller, &mut state, &export_io);
     assert!(!controller.has_active_batch());

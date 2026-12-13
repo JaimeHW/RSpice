@@ -31,7 +31,7 @@ fn a_runs_assertion_report_is_retained_saved_and_restored() {
     controller.update(&mut state, &export_io);
     let run_sequence = controller.current_run_id.expect("the batch has a run");
     while controller.has_active_batch() {
-        test_execution::wait_until_finished_unpolled(&controller.runner);
+        test_execution::wait_until_settled(&controller);
         test_execution::poll_until_kept(&mut controller, &mut state, &export_io);
     }
 
@@ -156,7 +156,7 @@ fn corpus_c12_fail_files_one_row_per_testbench_error_as_the_cli_prints_them() {
     controller.update(&mut state, &export_io);
     let run_sequence = controller.current_run_id.expect("the batch has a run");
     while controller.has_active_batch() {
-        test_execution::wait_until_finished_unpolled(&controller.runner);
+        test_execution::wait_until_settled(&controller);
         test_execution::poll_until_kept(&mut controller, &mut state, &export_io);
     }
 
@@ -245,7 +245,7 @@ fn samples_after_the_stop_time_are_one_warning_row_and_warn_the_run() {
     controller.update(&mut state, &export_io);
     let run_sequence = controller.current_run_id.expect("the batch has a run");
     while controller.has_active_batch() {
-        test_execution::wait_until_finished_unpolled(&controller.runner);
+        test_execution::wait_until_settled(&controller);
         test_execution::poll_until_kept(&mut controller, &mut state, &export_io);
     }
 
