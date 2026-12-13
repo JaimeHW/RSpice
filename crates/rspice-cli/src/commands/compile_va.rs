@@ -17,11 +17,6 @@ pub fn execute(
     verbose: bool,
     quiet: bool,
 ) -> Result<(), CliError> {
-    if args.strict {
-        return Err(rspice_core::SimulationError::unsupported_capability(
-            "veriloga.strict_lrm", "strict LRM compliance checking is not implemented; omit --strict to use the supported compiler checks",
-        ).into());
-    }
     crate::abort::install_interrupt_handler();
     if let Some(output) = args.output.as_deref() {
         publish::destinations::protect_sources(output, config.source_paths())?;
@@ -32,6 +27,9 @@ pub fn execute(
     // The app's options: AMS enabled, so a module with digital declarations
     // compiles here exactly as it does in a project.
     let mut options = rspice_simulation::compilation::unified_runtime_compiler_options();
+    // A deck's run accepts the SPICE primitives `resistor`, `capacitor` and
+    // `inductor` as leaves; with no deck here, they are the only ones.
+    options.external_cells = Some(Vec::new());
 
     // Add include paths (CLI flags first, then config paths.veriloga_includes)
     for include_dir in &args.includes {
@@ -129,16 +127,26 @@ pub fn execute(
         crate::console::line(format_args!(
             "===================================================================="
         ))?;
-        crate::console::line(format_args!("Verilog-A Model: {}", model.name))?;
+        crate::console::line(format_args!("Module: {}", model.name))?;
         crate::console::line(format_args!(
             "===================================================================="
         ))?;
         crate::console::line(format_args!(""))?;
 
-        // Terminals
-        crate::console::line(format_args!("Terminals ({}):", model.num_terminals))?;
-        for (i, name) in model.terminal_names.iter().enumerate() {
-            crate::console::line(format_args!("  [{:2}] {}", i, name))?;
+        // Ports, in the order an instance connects them.
+        crate::console::line(format_args!("Ports ({}):", compiled.ports.len()))?;
+        crate::console::line(format_args!(
+            "  {:<20} {:<9} Discipline",
+            "Name", "Direction"
+        ))?;
+        crate::console::line(format_args!("  {:-<20} {:-<9} {:-<15}", "", "", ""))?;
+        for port in &compiled.ports {
+            crate::console::line(format_args!(
+                "  {:<20} {:<9} {}",
+                port_text(port),
+                port.direction.label(),
+                port.discipline
+            ))?;
         }
         crate::console::line(format_args!(""))?;
 
@@ -200,15 +208,16 @@ pub fn execute(
 
     // Machine-readable interface summary
     if let Some(ref output_path) = args.output {
-        // Version 2: a parameter's `default` is a string for a string
-        // parameter and null for a default computed from other parameters.
+        // Version 3: `ports` gives each header port's direction,
+        // discipline, domain and declared range.
         let json = crate::observability::versioned_envelope(
             "rspice.compile_va",
-            2,
+            3,
             serde_json::json!({
                 "source": args.input.display().to_string(),
                 "model": model.name,
                 "terminals": model.terminal_names,
+                "ports": compiled.ports.iter().map(port_json).collect::<Vec<_>>(),
                 "internal_nodes": model.internal_nodes,
                 "diagnostics": compiled.diagnostics,
                 "parameters": parameters.iter().map(parameter_json).collect::<Vec<_>>(),
@@ -529,4 +538,24 @@ fn compile_error(
             CliError::reported(error.to_string(), Some(details))
         }
     }
+}
+
+/// A port as the header writes it: `d[7:0]` for a vector.
+fn port_text(port: &rspice_veriloga::RuntimeAbiFormalPort) -> String {
+    match port.range {
+        Some(range) => format!("{}[{}:{}]", port.name, range.msb, range.lsb),
+        None => port.name.to_string(),
+    }
+}
+
+/// One header port in the interface summary.
+fn port_json(port: &rspice_veriloga::RuntimeAbiFormalPort) -> serde_json::Value {
+    serde_json::json!({
+        "name": port.name,
+        "direction": port.direction.label(),
+        "discipline": port.discipline,
+        "domain": port.domain.label(),
+        "msb": port.range.map(|range| range.msb),
+        "lsb": port.range.map(|range| range.lsb),
+    })
 }

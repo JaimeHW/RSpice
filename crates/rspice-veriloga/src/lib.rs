@@ -261,12 +261,23 @@ pub struct CompiledFile {
     /// The selected module's public parameters as declared: typed and
     /// textual defaults and ranges the compiled model does not keep.
     pub parameters: Vec<DeclaredParameter>,
+    /// The selected module's header ports as declared: direction,
+    /// discipline and width, each naming its terminals in the model.
+    pub ports: Vec<RuntimeAbiFormalPort>,
     /// Canonical source/include dependencies captured at compile time.
     pub dependencies: Vec<std::path::PathBuf>,
     /// Structured phase timings and work-size counters.
     pub metrics: PipelineMetrics,
     /// Nonfatal compiler diagnostics resolved against original source documents.
     pub diagnostics: Vec<SourceCompileDiagnostic>,
+}
+
+/// What [`VerilogACompiler`] compiled from one preprocessed source.
+struct CompiledSource {
+    model: CompiledModel,
+    parameters: Vec<DeclaredParameter>,
+    ports: Vec<RuntimeAbiFormalPort>,
+    diagnostics: Vec<CompileDiagnostic>,
 }
 
 /// Result of compiling a Verilog-A source file to canonical IR from disk.
@@ -596,10 +607,10 @@ impl VerilogACompiler {
         measurements.record(PipelinePhase::Preprocess, phase_started.elapsed());
         measurements.metrics_mut().preprocessed_bytes =
             metrics::usize_to_u64(preprocessed.source.len());
-        let (output, _, _) =
+        let compiled =
             self.compile_preprocessed_measured(&preprocessed, module_name, &mut measurements)?;
         Ok(Measured {
-            output,
+            output: compiled.model,
             metrics: measurements.finish(),
         })
     }
@@ -1357,11 +1368,7 @@ impl VerilogACompiler {
         preprocessed: &preprocessor::PreprocessedSource,
         module_name: Option<&str>,
         measurements: &mut metrics::MetricsRecorder,
-    ) -> CompileResult<(
-        CompiledModel,
-        Vec<DeclaredParameter>,
-        Vec<CompileDiagnostic>,
-    )> {
+    ) -> CompileResult<CompiledSource> {
         compile_stack::run(&preprocessed.source, || {
             self.compile_preprocessed_measured_inline(preprocessed, module_name, measurements)
         })
@@ -1372,11 +1379,7 @@ impl VerilogACompiler {
         preprocessed: &preprocessor::PreprocessedSource,
         module_name: Option<&str>,
         measurements: &mut metrics::MetricsRecorder,
-    ) -> CompileResult<(
-        CompiledModel,
-        Vec<DeclaredParameter>,
-        Vec<CompileDiagnostic>,
-    )> {
+    ) -> CompileResult<CompiledSource> {
         let source = preprocessed.source.as_str();
         let analyzed = self.analyze_preprocessed("<input>", source, module_name, measurements)?;
         let executable = self.select_executable_module(&analyzed, module_name)?;
@@ -1404,18 +1407,23 @@ impl VerilogACompiler {
         };
         measurements.record(PipelinePhase::BytecodeGeneration, phase_started.elapsed());
 
-        Ok((
+        Ok(CompiledSource {
             model,
-            DeclaredParameter::of_module(&executable, source),
-            runtime_report::semantic_warning_diagnostics(source, &analyzed.warnings, preprocessed)
-                .into_iter()
-                .chain(runtime_report::semantic_warning_diagnostics(
-                    source,
-                    &executable.elaboration_warnings,
-                    preprocessed,
-                ))
-                .collect(),
-        ))
+            parameters: DeclaredParameter::of_module(&executable, source),
+            ports: RuntimeAbiFormalPort::of_module(&executable),
+            diagnostics: runtime_report::semantic_warning_diagnostics(
+                source,
+                &analyzed.warnings,
+                preprocessed,
+            )
+            .into_iter()
+            .chain(runtime_report::semantic_warning_diagnostics(
+                source,
+                &executable.elaboration_warnings,
+                preprocessed,
+            ))
+            .collect(),
+        })
     }
 
     fn analyze_preprocessed(
@@ -2144,15 +2152,16 @@ impl VerilogACompiler {
         }
 
         // Compile the preprocessed source
-        let (model, parameters, diagnostics) =
+        let compiled =
             self.compile_preprocessed_measured(&preprocessed, module_name, &mut measurements)?;
         Ok(CompiledFile {
-            model,
-            parameters,
+            model: compiled.model,
+            parameters: compiled.parameters,
+            ports: compiled.ports,
             dependencies,
             metrics: measurements.finish(),
             diagnostics: source_diagnostics::map_diagnostics(
-                diagnostics,
+                compiled.diagnostics,
                 &preprocessed,
                 pp.dependency_documents(),
             ),
@@ -2196,7 +2205,7 @@ impl VerilogACompiler {
         measurements.metrics_mut().preprocessed_bytes =
             metrics::usize_to_u64(preprocessed.source.len());
         measurements.metrics_mut().dependency_count = metrics::usize_to_u64(dependencies.len());
-        let (model, parameters, diagnostics) = self
+        let compiled = self
             .compile_preprocessed_measured(&preprocessed, module_name, &mut measurements)
             .map_err(|source| ProviderCompileError::Compile {
                 diagnostics: source_diagnostics::provider_diagnostics(
@@ -2207,12 +2216,13 @@ impl VerilogACompiler {
                 source,
             })?;
         Ok(CompiledFile {
-            model,
-            parameters,
+            model: compiled.model,
+            parameters: compiled.parameters,
+            ports: compiled.ports,
             dependencies,
             metrics: measurements.finish(),
             diagnostics: source_diagnostics::map_diagnostics(
-                diagnostics,
+                compiled.diagnostics,
                 &preprocessed,
                 pp.dependency_documents(),
             ),

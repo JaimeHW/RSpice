@@ -156,7 +156,7 @@ fn mapping(status: MappingStatus) -> Value {
 
 const STUDY_SUPPORT: &str = "study check/plan/run prepare and execute version 1 typed task graphs with retained result JSON. Custom execution limits are enforced by basic analyses, STB, S-parameter, TF, distortion, DC mismatch, SOA, shooting PSS (including its spectrum), HB, QPSS, QPAC, QPXF, QPNOISE, PAC, PXF, PNOISE, PSTB, PSP, HBSP, HBNOISE, Fourier, recorded FFT, Envelope, and optimization; remaining advanced routes reject overrides. Study tasks refuse structured sweeps (Monte Carlo, parametric and corner specifications), and study files offer no external compiled model binding or saved-study-result conversion; run sweeps and corners from a deck with rspice run (.STEP, .MC, --monte-carlo, --corners).";
 
-const WORKFLOW_GAPS: [(&str, &str); 5] = [
+const WORKFLOW_GAPS: [(&str, &str); 4] = [
     (
         "saved_result_processing",
         "Saved results can be converted and compared, but not remeasured, transformed, or plotted by a standalone command.",
@@ -172,10 +172,6 @@ const WORKFLOW_GAPS: [(&str, &str); 5] = [
     (
         "partial_spectrum_conversion",
         "FFT conversion preserves a complete transform; selecting a spectral subset is rejected.",
-    ),
-    (
-        "veriloga_strict_lrm",
-        "compile-va --strict returns an unsupported-capability error.",
     ),
 ];
 

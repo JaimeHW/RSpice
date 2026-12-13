@@ -810,10 +810,6 @@ pub struct CompileVaArgs {
     #[arg(long, value_name = "NAME")]
     pub module: Option<String>,
 
-    /// Request strict LRM checking (currently unsupported; returns a capability error)
-    #[arg(long)]
-    pub strict: bool,
-
     /// Also print per-branch stamp and Jacobian entry counts
     #[arg(long)]
     pub detailed: bool,

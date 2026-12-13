@@ -128,28 +128,6 @@ fn declared_limitations_agree_with_command_admission() {
     let dir = common::test_dir("capability-admission");
     let config = dir.join("config.toml");
     std::fs::write(&config, "").unwrap();
-    let document = capabilities(&config);
-    let strict = document["workflows"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|entry| entry["id"] == "veriloga_strict_lrm")
-        .unwrap();
-    assert_eq!(strict["support"]["status"], "unsupported");
-    let output = invoke(
-        &config,
-        &[
-            "--quiet",
-            "--error-format",
-            "json",
-            "compile-va",
-            "not-read.va",
-            "--strict",
-        ],
-    );
-    assert_eq!(output.status.code(), Some(69), "{output:?}");
-    let error: Value = serde_json::from_slice(&output.stderr).unwrap();
-    assert_eq!(error["error"]["capability"], "veriloga.strict_lrm");
     let deck = dir.join("control.cir");
     std::fs::write(
         &deck,

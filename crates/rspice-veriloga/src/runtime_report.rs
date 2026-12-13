@@ -443,6 +443,45 @@ pub struct RuntimeAbiFormalPort {
     pub lanes: Vec<usize>,
 }
 
+impl RuntimeAbiFormalPort {
+    /// The header ports of `module` in declaration order, as declared.
+    ///
+    /// A digital port of a mixed module (`input c; wire c;`) reaches the
+    /// netlist as an electrical terminal through a converter, so its lane
+    /// says electrical; the port itself is logic, or real when it carries a
+    /// real value.
+    pub(crate) fn of_module(module: &crate::semantic::AnalyzedModule) -> Vec<Self> {
+        module
+            .formal_ports
+            .iter()
+            .filter_map(|port| {
+                let first = module.ports.get(*port.lanes.first()?)?;
+                let digital = module
+                    .digital
+                    .signals
+                    .iter()
+                    .find(|signal| signal.name == port.name)
+                    .filter(|_| port.domain == Domain::Continuous);
+                let (discipline, domain) = match digital {
+                    Some(signal) if signal.class.is_real() => {
+                        (SmolStr::new(signal.class.keyword()), Domain::Discrete)
+                    }
+                    Some(_) => (SmolStr::new("logic"), Domain::Discrete),
+                    None => (first.discipline.clone(), port.domain),
+                };
+                Some(Self {
+                    name: port.name.clone(),
+                    direction: first.direction,
+                    discipline,
+                    domain,
+                    range: port.bounds,
+                    lanes: port.lanes.clone(),
+                })
+            })
+            .collect()
+    }
+}
+
 /// One instance- or model-settable parameter.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RuntimeAbiParameter {

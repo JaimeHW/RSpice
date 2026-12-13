@@ -791,14 +791,13 @@ from other parameters) and their range as a declaration writes it
 
 | Option | Effect |
 | :--- | :--- |
-| `-o`, `--output FILE` | Write a versioned `rspice.compile_va` JSON summary: source, model, terminals, internal nodes, parameters, and compiler warnings. Each public parameter gives its `type`, its constant `default` (a string for a string parameter) or, for a default computed from other parameters, `default: null` with the source text in `default_expression`, and its `min`/`max` bounds with `min_exclusive`/`max_exclusive`, `min_expression`/`max_expression` and `exclude` |
+| `-o`, `--output FILE` | Write a versioned `rspice.compile_va` JSON summary: source, model, terminals, ports (each with its `direction`, `discipline`, `domain` and declared `msb`/`lsb`), internal nodes, parameters, and compiler warnings. Each public parameter gives its `type`, its constant `default` (a string for a string parameter) or, for a default computed from other parameters, `default: null` with the source text in `default_expression`, and its `min`/`max` bounds with `min_exclusive`/`max_exclusive`, `min_expression`/`max_expression` and `exclude` |
 | `-I`, `--include DIR` | Extra include directory (repeatable) |
 | `-D`, `--define NAME[=VALUE]` | Define a preprocessor macro before reading the source, empty when no value is given (repeatable) |
 | `-U`, `--undefine NAME` | Remove a predefined macro such as `__VAMS_ENABLE__` before the definitions apply (repeatable) |
 | `--module NAME` | Select one module of a multi-module source |
 | `--detailed` | Also print per-branch stamp and Jacobian entry counts |
 | `--show-usage` | Print an example netlist instantiation, with the absolute source path and module selection |
-| `--strict` | Refused with capability `veriloga.strict_lrm` (exit 69): strict LRM checking is not implemented |
 
 Includes resolve against the including file first, then the directories
 preprocessing discovered, `-I` directories, configured
@@ -837,7 +836,6 @@ reports the CLI does not offer, or offers in part:
 - `persistent_campaigns` (unsupported): Parallel deck variants and corners exist; a durable multi-netlist job manifest and selective retry do not.
 - `monte_carlo_continuation` (unsupported): Indexed START batches exist; checkpoint continuation and population aggregation are not exposed by the CLI.
 - `partial_spectrum_conversion` (unsupported): FFT conversion preserves a complete transform; selecting a spectral subset is rejected.
-- `veriloga_strict_lrm` (unsupported): compile-va --strict returns an unsupported-capability error.
 
 <!-- end of capability gaps -->
 
@@ -860,9 +858,9 @@ Every JSON document the CLI writes, from `health`, a fatal diagnostic,
 `--summary` or `--log-format json`, carries the process `run_id`, so one run's
 logs, failure and summary can be correlated afterwards. The documents below
 also carry the tool identity, a `schema` name and `schema_version` 1, except
-`rspice.compile_va`, which is at version 2 (a parameter's `default` is a string
+`rspice.compile_va`, which is at version 3 (a parameter's `default` is a string
 for a string parameter and `null` for a default computed from other
-parameters):
+parameters, and `ports` describes each header port):
 
 | Schema | Written by |
 | :--- | :--- |

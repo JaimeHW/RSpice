@@ -152,26 +152,66 @@ fn module_selection_quiet_and_versioned_interface_work_together() {
     let json = common::read_json(&result);
     assert_eq!(json["model"], "second");
     assert_eq!(json["schema"], "rspice.compile_va");
-    // Version 2: a parameter's default changed type (string or null).
-    assert_eq!(json["schema_version"], 2);
+    // Version 3: each header port's direction, discipline and domain.
+    assert_eq!(json["schema_version"], 3);
+    assert_eq!(
+        json["ports"],
+        serde_json::json!([
+            {"name": "p", "direction": "inout", "discipline": "electrical",
+             "domain": "continuous", "msb": null, "lsb": null},
+            {"name": "n", "direction": "inout", "discipline": "electrical",
+             "domain": "continuous", "msb": null, "lsb": null},
+        ])
+    );
     assert!(json["run_id"].is_string());
     assert_eq!(json["tool"]["name"], "rspice");
 }
 
+/// A mixed module's digital ports are logic, though the netlist connects
+/// them through converters.
 #[test]
-fn strict_is_an_explicit_capability_refusal() {
-    let dir = common::test_dir("strict");
-    let input = dir.join("model.va");
-    std::fs::write(&input, SOURCE).unwrap();
+fn a_mixed_module_names_each_port_as_declared() {
+    let dir = common::test_dir("mixed_ports");
+    let input = dir.join("mixed.vams");
+    let result = dir.join("mixed.json");
+    std::fs::write(
+        &input,
+        "`include \"disciplines.vams\"\nmodule mixed(a, c, q);\n  input a; electrical a;\n  \
+         input c; wire c;\n  output q; reg q;\n  initial q = 0;\n  \
+         always @(posedge c) q = !q;\n  always @(cross(V(a) - 0.5, +1)) q = 1;\nendmodule\n",
+    )
+    .unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_rspice"))
-        .args(["--quiet", "--error-format", "json", "compile-va"])
+        .args(["--quiet", "compile-va"])
         .arg(&input)
-        .arg("--strict")
+        .arg("-o")
+        .arg(&result)
         .output()
         .unwrap();
-    assert_eq!(output.status.code(), Some(69));
-    let error: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
-    assert_eq!(error["error"]["capability"], "veriloga.strict_lrm");
+    assert!(output.status.success(), "{output:?}");
+    let ports = common::read_json(&result)["ports"].clone();
+    let described = ports
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|port| {
+            format!(
+                "{} {} {} {}",
+                port["name"].as_str().unwrap(),
+                port["direction"].as_str().unwrap(),
+                port["discipline"].as_str().unwrap(),
+                port["domain"].as_str().unwrap()
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        described,
+        [
+            "a input electrical continuous",
+            "c input logic discrete",
+            "q output logic discrete"
+        ]
+    );
 }
 
 #[test]
@@ -760,4 +800,21 @@ fn a_module_with_digital_declarations_compiles_as_in_a_project() {
         serde_json::json!(["inp", "inn", "q", "clk"]),
         "{interface}"
     );
+}
+
+#[test]
+fn a_module_built_from_spice_primitives_compiles_as_a_run_reads_it() {
+    let dir = common::test_dir("spice_primitives");
+    let input = dir.join("divider.va");
+    std::fs::write(
+        &input,
+        "`include \"disciplines.vams\"\nmodule divider(a, o);\n  inout a, o; electrical a, o;\n  electrical gnd; ground gnd;\n  resistor #(.r(2k)) r1 (a, o);\n  resistor #(.r(1k)) r2 (o, gnd);\nendmodule\n",
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_rspice"))
+        .args(["--quiet", "compile-va"])
+        .arg(&input)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
 }
