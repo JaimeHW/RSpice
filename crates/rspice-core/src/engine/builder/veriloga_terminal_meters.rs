@@ -1231,7 +1231,7 @@ pub(super) fn materialize(
                     format!(
                         "`@{instance}[{}]` names two terminals of the {subject} \
                          '{instance}' of '{module}', '{}' and '{}', whose names differ only \
-                         in case",
+                         in case.",
                         port.label, port.name, other.name
                     ),
                 ));
@@ -1243,7 +1243,7 @@ pub(super) fn materialize(
                     format!(
                         "`@{instance}[{}]` names the {}-bit discrete port '{}' of the \
                          {subject} '{instance}' of '{module}'; a terminal current is \
-                         reported for a scalar port only",
+                         reported for a scalar port only.",
                         port.label, port.width, port.name
                     ),
                 ));
@@ -1254,7 +1254,7 @@ pub(super) fn materialize(
                     module,
                     format!(
                         "`@{instance}[{}]` names the port '{}' of the {subject} \
-                         '{instance}' of '{module}', which the card leaves unconnected",
+                         '{instance}' of '{module}', which the card leaves unconnected.",
                         port.label, port.name
                     ),
                 ));
