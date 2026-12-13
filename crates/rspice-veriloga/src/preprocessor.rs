@@ -1212,10 +1212,17 @@ impl Preprocessor {
 
         while let Some((line_num, line)) = lines.next() {
             provider.checkpoint()?;
+            // A conditional directive in mid-line (IEEE 1364-2005 clause 19
+            // places directives anywhere): the text it leaves out becomes
+            // blanks, so every kept character stays in its column.
+            let kept =
+                self.inline_conditionals(line, &mut cond_stack, &mut seen_true, line_num + 1)?;
+            let inline = kept.is_some();
+            let line = kept.as_deref().unwrap_or(line);
             let trimmed = line.trim();
 
             // Check if we're in a skipped conditional block
-            let include_line = cond_stack.iter().all(|&b| b);
+            let include_line = inline || cond_stack.iter().all(|&b| b);
 
             // Handle directives
             let directive_parts = if trimmed.starts_with('`') {
@@ -1324,70 +1331,14 @@ impl Preprocessor {
                         }
                         output.push_source("\n", &current_path, line_num + 1);
                     }
-                    "ifdef" => {
-                        let name = rest.trim();
-                        let is_defined = self.is_defined(name);
-                        let include = include_line && is_defined;
-                        cond_stack.push(include);
-                        seen_true.push(is_defined);
-                        output.push_source("\n", &current_path, line_num + 1);
-                    }
-                    "ifndef" => {
-                        let name = rest.trim();
-                        let is_defined = self.is_defined(name);
-                        let include = include_line && !is_defined;
-                        cond_stack.push(include);
-                        seen_true.push(!is_defined);
-                        output.push_source("\n", &current_path, line_num + 1);
-                    }
-                    "else" => {
-                        if cond_stack.is_empty() {
-                            return Err(PreprocessorError::new(
-                                "`else without matching `ifdef/`ifndef",
-                                self.current_file.clone(),
-                                line_num + 1,
-                            ));
-                        }
-                        let parent_active = cond_stack.len() <= 1
-                            || cond_stack[..cond_stack.len() - 1].iter().all(|&b| b);
-                        let already_true = seen_true.last().copied().unwrap_or(false);
-                        let new_val = parent_active && !already_true;
-                        *cond_stack.last_mut().unwrap() = new_val;
-                        if new_val {
-                            *seen_true.last_mut().unwrap() = true;
-                        }
-                        output.push_source("\n", &current_path, line_num + 1);
-                    }
-                    "elsif" => {
-                        if cond_stack.is_empty() {
-                            return Err(PreprocessorError::new(
-                                "`elsif without matching `ifdef/`ifndef",
-                                self.current_file.clone(),
-                                line_num + 1,
-                            ));
-                        }
-                        let name = rest.trim();
-                        let parent_active = cond_stack.len() <= 1
-                            || cond_stack[..cond_stack.len() - 1].iter().all(|&b| b);
-                        let already_true = seen_true.last().copied().unwrap_or(false);
-                        let is_defined = self.is_defined(name);
-                        let new_val = parent_active && !already_true && is_defined;
-                        *cond_stack.last_mut().unwrap() = new_val;
-                        if new_val {
-                            *seen_true.last_mut().unwrap() = true;
-                        }
-                        output.push_source("\n", &current_path, line_num + 1);
-                    }
-                    "endif" => {
-                        if cond_stack.is_empty() {
-                            return Err(PreprocessorError::new(
-                                "`endif without matching `ifdef/`ifndef",
-                                self.current_file.clone(),
-                                line_num + 1,
-                            ));
-                        }
-                        cond_stack.pop();
-                        seen_true.pop();
+                    "ifdef" | "ifndef" | "else" | "elsif" | "endif" => {
+                        self.apply_conditional(
+                            directive,
+                            rest.trim(),
+                            &mut cond_stack,
+                            &mut seen_true,
+                            line_num + 1,
+                        )?;
                         output.push_source("\n", &current_path, line_num + 1);
                     }
                     "timescale" | "resetall" => {
@@ -1646,6 +1597,128 @@ impl Preprocessor {
             }
         }
         None
+    }
+
+    /// Apply one conditional directive with its operand (the macro name of
+    /// `` `ifdef ``, `` `ifndef `` and `` `elsif ``) to the conditional stack.
+    fn apply_conditional(
+        &self,
+        directive: &str,
+        operand: &str,
+        cond_stack: &mut Vec<bool>,
+        seen_true: &mut Vec<bool>,
+        line: usize,
+    ) -> Result<(), PreprocessorError> {
+        let active = cond_stack.iter().all(|&b| b);
+        match directive {
+            "ifdef" | "ifndef" => {
+                let holds = self.is_defined(operand) == (directive == "ifdef");
+                cond_stack.push(active && holds);
+                seen_true.push(holds);
+                return Ok(());
+            }
+            _ if cond_stack.is_empty() => {
+                return Err(PreprocessorError::new(
+                    format!("`{directive} without matching `ifdef/`ifndef"),
+                    self.current_file.clone(),
+                    line,
+                ));
+            }
+            "endif" => {
+                cond_stack.pop();
+                seen_true.pop();
+                return Ok(());
+            }
+            _ => {}
+        }
+        let parent_active = cond_stack[..cond_stack.len() - 1].iter().all(|&b| b);
+        let already_true = seen_true.last().copied().unwrap_or(false);
+        let holds = directive == "else" || self.is_defined(operand);
+        let new_val = parent_active && !already_true && holds;
+        *cond_stack.last_mut().expect("checked above") = new_val;
+        if new_val {
+            *seen_true.last_mut().expect("checked above") = true;
+        }
+        Ok(())
+    }
+
+    /// A line with a conditional directive that does not stand alone on it,
+    /// after the directives are applied: the text they leave out, and the
+    /// directives themselves, become blanks of the same width. `None` for a
+    /// line with no conditional directive, or one alone on its line, which
+    /// the line-by-line reading handles, and for a `` `define ``, whose body
+    /// is not read here.
+    fn inline_conditionals(
+        &self,
+        line: &str,
+        cond_stack: &mut Vec<bool>,
+        seen_true: &mut Vec<bool>,
+        line_num: usize,
+    ) -> Result<Option<String>, PreprocessorError> {
+        const CONDITIONALS: [&str; 5] = ["ifdef", "ifndef", "elsif", "else", "endif"];
+        let word_at = |at: usize| {
+            let rest = &line[at..];
+            let end = rest
+                .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '$'))
+                .unwrap_or(rest.len());
+            &rest[..end]
+        };
+        // Each conditional outside a string: where it starts, its name, and
+        // where it and its operand end.
+        let mut found = Vec::new();
+        let mut in_string = false;
+        let mut chars = line.char_indices().peekable();
+        while let Some((at, ch)) = chars.next() {
+            match ch {
+                '"' => in_string = !in_string,
+                '\\' if in_string => {
+                    chars.next();
+                }
+                '`' if !in_string => {
+                    let name = word_at(at + 1);
+                    if let Some(&directive) = CONDITIONALS.iter().find(|&&d| d == name) {
+                        let mut end = at + 1 + name.len();
+                        if matches!(directive, "ifdef" | "ifndef" | "elsif") {
+                            let gap = line[end..].len() - line[end..].trim_start().len();
+                            end += gap + word_at(end + gap).len();
+                        }
+                        found.push((at, directive, end));
+                    }
+                }
+                _ => {}
+            }
+        }
+        let alone = |&(at, _, end): &(usize, &str, usize)| {
+            line[..at].trim().is_empty() && line[end..].trim().is_empty()
+        };
+        if found.is_empty()
+            || (found.len() == 1 && alone(&found[0]))
+            || line.trim_start().starts_with("`define")
+        {
+            return Ok(None);
+        }
+        let blank = |text: &str| " ".repeat(text.len());
+        let mut kept = String::with_capacity(line.len());
+        let mut from = 0;
+        for (at, directive, end) in found {
+            let text = &line[from..at];
+            if cond_stack.iter().all(|&b| b) {
+                kept.push_str(text);
+            } else {
+                kept.push_str(&blank(text));
+            }
+            let operand = line[at + 1 + directive.len()..end].trim();
+            self.apply_conditional(directive, operand, cond_stack, seen_true, line_num)?;
+            kept.push_str(&blank(&line[at..end]));
+            from = end;
+        }
+        let text = &line[from..];
+        if cond_stack.iter().all(|&b| b) {
+            kept.push_str(text);
+        } else {
+            kept.push_str(&blank(text));
+        }
+        Ok(Some(kept))
     }
 
     /// The refusal of the undefined `` `name `` at byte `offset` of `text`,
@@ -2471,6 +2544,27 @@ mod tests {
             .expect("preprocessing failed")
     }
 
+    /// A conditional directive may stand anywhere on a line (IEEE 1364-2005
+    /// clause 19); the text it leaves out becomes blanks, so the kept text
+    /// keeps its columns.
+    #[test]
+    fn a_conditional_directive_in_mid_line_selects_its_text() {
+        let mut preprocessor = Preprocessor::new();
+        preprocessor.define("A", MacroDef::simple(""));
+        let out = preprocessor
+            .preprocess_source("x = `ifdef A 1 `else 2 `endif;\ny = `ifndef A 3 `endif 4;\n")
+            .unwrap();
+        let lines: Vec<_> = out.lines().collect();
+        let words = |line: &str| {
+            line.split_whitespace()
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(words(lines[0]), ["x", "=", "1", ";"]);
+        assert_eq!(lines[0].find('1'), Some(13));
+        assert_eq!(words(lines[1]), ["y", "=", "4;"]);
+    }
+
     #[test]
     fn simple_macro_expansion() {
         let out = pp("`define TWO 2\nx = `TWO;\n");
@@ -2653,12 +2747,6 @@ value = `KEEP("a, \"quoted\", {braces}, [brackets], (parentheses)");
                 3,
                 3,
                 "undefined macro `G",
-            ),
-            (
-                "x = `ifdef A 1 `else 2 `endif;\n",
-                1,
-                5,
-                "compiler directive `ifdef must begin its line",
             ),
         ] {
             let error = Preprocessor::new()
