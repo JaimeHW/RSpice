@@ -2123,7 +2123,10 @@ impl<'a> Parser<'a> {
             // Optional default value, a constant mintypmax expression (IEEE
             // 1364-2005 A.2.4).
             let default = if self.match_token(TokenKind::Assign_) {
-                Some(self.parse_mintypmax_expression()?)
+                Some(
+                    self.parse_mintypmax_expression()?
+                        .into_unpacked_array_value(dimensions.len()),
+                )
             } else {
                 None
             };
@@ -2366,7 +2369,10 @@ impl<'a> Parser<'a> {
 
             // Optional initializer
             let init = if self.match_token(TokenKind::Assign_) {
-                Some(self.parse_expression()?)
+                Some(
+                    self.parse_expression()?
+                        .into_unpacked_array_value(dimensions.len()),
+                )
             } else {
                 None
             };
@@ -4985,29 +4991,34 @@ mod tests {
         ));
     }
 
+    /// A brace list given to an unpacked array is the array's value, as the
+    /// assignment pattern is; given to a scalar it stays a concatenation.
     #[test]
-    fn assignment_patterns_remain_distinct_from_concatenations() {
+    fn a_brace_list_reads_as_an_array_value_only_where_an_array_takes_it() {
         let m = parse_module(
             r#"module a(p);
                 inout p;
                 electrical p;
                 parameter real pattern[0:0] = '{1.0};
-                parameter real concatenation[0:0] = {1.0};
+                parameter real braces[0:0] = {1.0};
+                parameter integer packed = {1'b1, 1'b0};
             endmodule"#,
         );
 
+        for parameter in &m.parameters[..2] {
+            assert!(matches!(
+                parameter.default,
+                Some(Expression::ArrayLiteral(ref literal)) if literal.assignment_pattern
+            ));
+        }
         assert!(matches!(
-            m.parameters[0].default,
-            Some(Expression::ArrayLiteral(ref literal)) if literal.assignment_pattern
-        ));
-        assert!(matches!(
-            m.parameters[1].default,
+            m.parameters[2].default,
             Some(Expression::ArrayLiteral(ref literal)) if !literal.assignment_pattern
         ));
     }
 
     #[test]
-    fn concatenation_replication_is_retained_without_expansion() {
+    fn brace_replication_is_retained_without_expansion() {
         let m = parse_module(
             r#"module a(p);
                 inout p;
@@ -5018,9 +5029,9 @@ mod tests {
         );
 
         let Some(Expression::ArrayLiteral(literal)) = &m.parameters[1].default else {
-            panic!("expected concatenation");
+            panic!("expected an array value");
         };
-        assert!(!literal.assignment_pattern);
+        assert!(literal.assignment_pattern);
         assert_eq!(literal.elements.len(), 1);
         let ArrayLiteralElement::Replication(replication) = &literal.elements[0] else {
             panic!("expected replication item");

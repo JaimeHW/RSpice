@@ -489,6 +489,7 @@ mod parameter_assignments;
 mod parameter_constants;
 mod parameter_defaults;
 pub(crate) mod parameter_given;
+mod parameter_only_values;
 mod retained_inputs;
 pub(crate) mod source_references;
 mod string_parameters;
@@ -591,6 +592,9 @@ pub struct SemanticAnalyzer {
     /// The per-branch contribution totals of the outermost runtime loop being
     /// analyzed.
     loop_contributions: Option<loop_contributions::LoopContributions>,
+    /// Scalar variables that hold an expression of parameters at the point
+    /// being analyzed, with that expression (`parameter_only_values`).
+    parameter_only_values: HashMap<SmolStr, Expression>,
     /// Whether the identifier being lowered is a whole argument of a system
     /// function, which may name a net (`$port_connected(p)`) rather than
     /// read a value.
@@ -720,6 +724,7 @@ impl SemanticAnalyzer {
             inline_stack: Vec::new(),
             runtime_loop_depth: 0,
             loop_contributions: None,
+            parameter_only_values: HashMap::new(),
             name_argument: false,
             dynamic_analog_operator_guard_depth: 0,
             lowering_declaration_constant: false,
@@ -1370,6 +1375,7 @@ impl SemanticAnalyzer {
         self.event_reads.clear();
         self.task_vars.clear();
         self.task_resets.clear();
+        self.parameter_only_values.clear();
 
         self.module_regs = module
             .digital_variables
@@ -6868,6 +6874,8 @@ impl SemanticAnalyzer {
             return Ok(());
         };
 
+        self.note_parameter_only_assignment(&target_name, assigned, symbol_name == target_name);
+
         // Under a guard, the variable keeps its previous value when the
         // guard is inactive
         let fallback = Expression::Identifier(Identifier {
@@ -9584,10 +9592,10 @@ impl SemanticAnalyzer {
         Ok(())
     }
 
-    /// Enforce the Verilog-AMS array-value grammar used by the Laplace and Zi
-    /// operators. An ordinary brace concatenation is a packed value, not an
-    /// unpacked coefficient/root vector, and a bare scalar cannot be silently
-    /// promoted to a one-element vector.
+    /// Enforce the array-value grammar used by the Laplace and Zi operators.
+    /// A brace list, `'{...}` or the older `{...}` that Spectre and pre-2.3
+    /// libraries write, is the vector's value; a bare scalar cannot be
+    /// silently promoted to a one-element vector.
     fn validate_filter_vector_operands(&self, call: &CallExpr) -> CompileResult<()> {
         let normalized = call.name.to_ascii_lowercase();
         let roles = match normalized.as_str() {
@@ -9605,16 +9613,7 @@ impl SemanticAnalyzer {
             };
             match argument {
                 Expression::NullArgument(_) if allow_null => {}
-                Expression::ArrayLiteral(array) if array.assignment_pattern => {}
-                Expression::ArrayLiteral(array) => {
-                    return Err(CompileError::Semantic(SemanticError::new(
-                        SemanticErrorKind::InvalidAnalogOperator(format!(
-                            "{} {role} vector must be an assignment pattern opened with `'{{` or an array identifier; ordinary concatenation `{{...}}` is not a Verilog-AMS array value",
-                            call.name
-                        )),
-                        array.span,
-                    )));
-                }
+                Expression::ArrayLiteral(_) => {}
                 // `freeze_laplace_coefficients` reads its declared elements.
                 Expression::Identifier(identifier)
                     if normalized.starts_with("laplace_")
@@ -9660,9 +9659,10 @@ impl SemanticAnalyzer {
             let Some(argument) = materialized.args.get_mut(index) else {
                 continue;
             };
-            if !matches!(argument, Expression::ArrayLiteral(_)) {
+            let Expression::ArrayLiteral(vector) = argument else {
                 continue;
-            }
+            };
+            vector.read_as_unpacked_array(1);
             *argument = self.materialize_replication_expression(
                 argument,
                 MAX_ANALOG_FILTER_VECTOR_ELEMENTS,
@@ -9675,8 +9675,8 @@ impl SemanticAnalyzer {
     }
 
     /// Fold the coefficient and root vectors of a `laplace_*` call that depend
-    /// on parameters, localparams or a parameter array to the numbers they
-    /// have for this elaboration.
+    /// on parameters, localparams, a parameter array or a variable that holds
+    /// an expression of them to the numbers they have for this elaboration.
     ///
     /// A Laplace filter's realization is built once, from numbers, on every
     /// route. A coefficient that reads a parameter is still fixed for the
@@ -9684,8 +9684,8 @@ impl SemanticAnalyzer {
     /// dependency: an instance that gives it a different value compiles its
     /// own specialization, the way a parameter-dependent array bound does,
     /// and every instance gets the filter its own parameters describe. An
-    /// element that reads anything else (a variable, a probe) is left for the
-    /// converter, which refuses it by name.
+    /// element that reads anything else (any other variable, a probe) is left
+    /// for the converter, which refuses it by name.
     fn freeze_laplace_coefficients(&self, mut call: CallExpr) -> CompileResult<CallExpr> {
         if !call.name.to_ascii_lowercase().starts_with("laplace_") {
             return Ok(call);
@@ -9724,23 +9724,13 @@ impl SemanticAnalyzer {
                 if matches!(value, Expression::Number(_) | Expression::ArrayLiteral(_)) {
                     continue;
                 }
-                let Some(folded) = constant_dependencies::bound_expression(self, value)
-                    .and_then(|bound| {
-                        crate::canonical_ir::digital_lower::elaboration_constant(
-                            &bound,
-                            &self.digital_selector_constants,
-                            self.current_time_scale,
-                        )
-                    })
-                    .and_then(|folded| folded.as_exact_f64("laplace coefficient").ok())
-                    .filter(|folded| folded.is_finite())
-                else {
+                let Some((parameters, folded)) = self.parameter_only_value(value) else {
                     continue;
                 };
                 // Protected with the physical selectors at the end of the
-                // module: the parameters it read become elaboration
-                // dependencies.
-                self.physical_selectors.borrow_mut().push(value.clone());
+                // module: the parameters it read, directly or through a
+                // variable that holds them, become elaboration dependencies.
+                self.physical_selectors.borrow_mut().push(parameters);
                 let span = value.span();
                 *value = Expression::Number(NumberLit {
                     value: folded,

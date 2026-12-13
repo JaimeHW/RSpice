@@ -750,27 +750,85 @@ fn bitwise_and_shift_operators_accept_integer_and_boolean_operands() {
     .expect("integer and comparison-result operands are legal");
 }
 
+/// A brace list `{...}` is a filter vector, as Spectre and pre-2.3 libraries
+/// write it, the same as `'{...}`.
 #[test]
-fn filter_vectors_require_assignment_patterns_and_report_the_operand_span() {
-    for (operator, role) in [("laplace_nd", "numerator"), ("zi_nd", "numerator")] {
+fn filter_vectors_read_a_brace_list_as_the_vector() {
+    for operator in ["laplace_nd", "zi_nd"] {
         let suffix = if operator.starts_with("zi_") {
             ", 1.0e-6"
         } else {
             ""
         };
-        let source = module_src(&format!(
-            "analog I(p, n) <+ {operator}(V(p, n), {{1.0}}, '{{1.0}}{suffix});"
-        ));
-        let expected_offset = source.find("{1.0}").expect("ordinary concatenation");
-        let error = analyze(&source).expect_err("concatenation is not a filter vector");
-        let CompileError::Semantic(error) = error else {
-            panic!("expected semantic diagnostic, got {error:?}");
+        analyze(&module_src(&format!(
+            "analog I(p, n) <+ {operator}(V(p, n), {{1.0}}, {{1.0, 1.0e-6}}{suffix});"
+        )))
+        .unwrap_or_else(|error| panic!("{operator}: {error}"));
+    }
+}
+
+/// A brace list given to an unpacked parameter or variable array is its
+/// value, nested lists are its rows, and an instance override reads one the
+/// same way.
+#[test]
+fn a_brace_list_is_the_value_of_an_unpacked_array() {
+    analyze(&module_src(
+        "parameter real a[0:2] = {1.0, 2.0, 3.0};
+         parameter real grid[0:1][0:1] = {{1.0, 2.0}, {3.0, 4.0}};
+         parameter real zeros[0:3] = {4{0.0}};
+         real v[0:1] = {0.5, 0.25};
+         analog I(p, n) <+ (a[2] + grid[1][0] + zeros[3] + v[0]) * V(p, n);",
+    ))
+    .expect("brace lists are array values in declarations");
+}
+
+/// A coefficient may read a variable that holds an expression of parameters,
+/// as `fp = gbw / gain` before the filter, and folds to its number. A
+/// variable assigned under a condition, or from a probe, is not fixed for the
+/// instance and is left for the converter to refuse.
+#[test]
+fn a_laplace_coefficient_may_read_a_variable_computed_from_parameters() {
+    fn denominator(body: &str) -> Vec<Expression> {
+        let module = analyze_one(&module_src(&format!(
+            "parameter real gain = 1e5, gbw = 1e6;
+             real fp, tau;
+             analog begin
+                 {body}
+                 V(p, n) <+ laplace_nd(V(p), '{{1.0}}, {{1.0, tau}});
+             end"
+        )));
+        let Expression::Call(call) = &module.contributions[0].expression else {
+            panic!(
+                "expected the filter call: {:?}",
+                module.contributions[0].expression
+            );
         };
-        assert_eq!(error.span.start, expected_offset as u32);
-        let message = error.to_string();
-        assert!(message.contains(role), "got: {message}");
-        assert!(message.contains("ordinary concatenation"), "got: {message}");
-        assert!(message.contains("assignment pattern"), "got: {message}");
+        let Expression::ArrayLiteral(vector) = &call.args[2] else {
+            panic!("expected the denominator vector: {:?}", call.args[2]);
+        };
+        vector
+            .elements
+            .iter()
+            .map(|element| match element {
+                ArrayLiteralElement::Value(value) => value.clone(),
+                other => panic!("unexpected element {other:?}"),
+            })
+            .collect()
+    }
+    let folded = denominator("fp = gbw / gain; tau = 1.0 / (6.283185307179586 * fp);");
+    let Expression::Number(tau) = &folded[1] else {
+        panic!("tau folds to its number: {folded:?}");
+    };
+    assert!((tau.value - 1.0 / (std::f64::consts::TAU * 10.0)).abs() < 1e-15);
+    for body in [
+        "tau = 1e-6; if (V(p) > 0.5) tau = 2e-6;",
+        "tau = 1e-6 + V(p) * 1e-9;",
+        "tau = 1e-6; begin : inner real gbw; gbw = V(p); tau = gbw; end",
+    ] {
+        assert!(
+            !matches!(denominator(body)[1], Expression::Number(_)),
+            "{body}: tau is not fixed for the instance"
+        );
     }
 }
 
@@ -1166,39 +1224,24 @@ fn localparam_becomes_computed_variable() {
 }
 
 #[test]
-fn dimensioned_localparam_fails_closed_instead_of_becoming_a_scalar() {
+fn dimensioned_localparam_becomes_element_storage_not_a_scalar() {
     // 1658bfb80 gave localparam arrays element storage, so the refusal this
     // test used to expect ("array-valued localparam storage and indexing are
-    // not implemented") is gone. A concatenation is still not an array
-    // default: that spelling fails closed on the declaration.
-    let error = analyze(&module_src(
-        r#"
-            localparam real taps[0:1] = {1.0, 2.0};
-            analog I(p, n) <+ taps[0] * V(p, n);
-            "#,
-    ))
-    .expect_err("a concatenation is not a localparam array default");
-
-    let message = error.to_string();
-    assert!(
-        message.contains("'taps'") && message.contains("expected constant assignment pattern"),
-        "unexpected diagnostic: {message}"
-    );
-
-    // The assignment-pattern spelling becomes element storage, never a scalar.
-    let module = analyze_one(&module_src(
-        r#"
-            localparam real taps[0:1] = '{1.0, 2.0};
-            analog I(p, n) <+ taps[0] * V(p, n);
-            "#,
-    ));
-    assert_eq!(module.arrays["taps"].len, 2);
-    assert!(
-        !module
-            .variables
-            .iter()
-            .any(|variable| variable.name == "taps")
-    );
+    // not implemented") is gone. Either spelling of the default, `'{...}` or
+    // the older brace list, becomes element storage, never a scalar.
+    for default in ["'{1.0, 2.0}", "{1.0, 2.0}"] {
+        let module = analyze_one(&module_src(&format!(
+            "localparam real taps[0:1] = {default};
+             analog I(p, n) <+ taps[0] * V(p, n);"
+        )));
+        assert_eq!(module.arrays["taps"].len, 2);
+        assert!(
+            !module
+                .variables
+                .iter()
+                .any(|variable| variable.name == "taps")
+        );
+    }
 }
 
 #[test]
@@ -1380,10 +1423,6 @@ fn parameter_arrays_require_explicit_numeric_type_and_default() {
         (
             "parameter real taps[0:1] = 1.0;",
             "expected constant assignment pattern",
-        ),
-        (
-            "parameter real taps[0:1] = {1.0, 2.0};",
-            "concatenation opened with '{'",
         ),
     ] {
         let error = analyze(&module_src(&format!(

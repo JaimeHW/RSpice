@@ -1498,7 +1498,11 @@ impl<'a> HierarchyElaborator<'a> {
             let Some(replacement) = replacement else {
                 continue;
             };
-            let Expression::ArrayLiteral(initializer) = replacement else {
+            // A brace list is the array's value here, as in its declaration.
+            let replacement = &replacement
+                .clone()
+                .into_unpacked_array_value(parameter.dimensions.len());
+            if !matches!(replacement, Expression::ArrayLiteral(_)) {
                 return Err(semantic_error(
                     SemanticErrorKind::TypeMismatch {
                         expected: "constant assignment pattern opened with `'{'".into(),
@@ -1509,19 +1513,6 @@ impl<'a> HierarchyElaborator<'a> {
                         ),
                     },
                     replacement.span(),
-                ));
-            };
-            if !initializer.assignment_pattern {
-                return Err(semantic_error(
-                    SemanticErrorKind::TypeMismatch {
-                        expected: "constant assignment pattern opened with `'{'".into(),
-                        found: "concatenation opened with '{'".into(),
-                        context: format!(
-                            "override of parameter array '{}' at instance '{path}'",
-                            parameter.name
-                        ),
-                    },
-                    initializer.span,
                 ));
             }
             // Resolve parent names before materializing counts. The child's

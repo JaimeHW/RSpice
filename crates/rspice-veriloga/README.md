@@ -116,11 +116,16 @@ the machine has memory is refused (`VA-INPUT-NESTING`) before it is read.
   `last_crossing`, `$limit`, `$table_model`. The `zi_*` sample periods may
   depend on scalar parameters and freeze per instance when its parameters
   resolve. The `laplace_*` coefficient and root vectors may be written with
-  literals, parameters, localparams or a parameter array: each instance gets
-  the filter its own parameter values describe (an instance that changes one
-  compiles its own specialization); a coefficient that reads a variable or a
-  probe is refused by name. `ddt`, `idt` and `idtmod` take their optional
-  absolute tolerance or nature operand (a positive constant, or a nature or
+  literals, parameters, localparams, a parameter array, or a variable that
+  holds an expression of those (one assigned on every evaluation, before the
+  filter, from parameters only, as `fp = gbw / gain`): each instance gets the
+  filter its own parameter values describe (an instance that changes one
+  compiles its own specialization); a coefficient that reads any other
+  variable or a probe is refused by name. A filter vector, a parameter array's
+  default, an array variable's initializer and an instance's array override
+  may be written as a brace list `{...}`, the Verilog-AMS 2.2 spelling Spectre
+  still accepts, as well as `'{...}`. `ddt`, `idt` and `idtmod` take their
+  optional absolute tolerance or nature operand (a positive constant, or a nature or
   its access function); it is advisory, since these operators are companion
   evaluations with no state unknown of their own for it to converge. The
   `idt` assert must be fixed for the instance (a constant or parameters): a

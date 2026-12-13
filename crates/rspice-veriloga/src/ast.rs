@@ -2302,8 +2302,9 @@ pub struct ReplicationExpr {
 #[derive(Debug, Clone)]
 pub struct ArrayLiteralExpr {
     pub elements: Vec<ArrayLiteralElement>,
-    /// True for the Verilog-AMS assignment-pattern opener `'{`; false for an
-    /// ordinary concatenation `{`. These constructs are not interchangeable.
+    /// True for the Verilog-AMS assignment-pattern opener `'{`, and for a
+    /// brace list read as an unpacked array's value; false for an ordinary
+    /// concatenation `{`.
     pub assignment_pattern: bool,
     pub span: Span,
 }
@@ -2314,6 +2315,47 @@ impl ArrayLiteralExpr {
         self.elements
             .iter()
             .find_map(ArrayLiteralElement::first_replication)
+    }
+
+    /// Read this list as the value of an unpacked array of `rank` dimensions:
+    /// a brace list `{...}` there means what `'{...}` means. Verilog-AMS
+    /// before 2.3 had no other spelling, Spectre still accepts it, and
+    /// SystemVerilog calls it an unpacked array concatenation. A nested list
+    /// is a row, down to the array's last dimension.
+    pub fn read_as_unpacked_array(&mut self, rank: usize) {
+        if rank == 0 {
+            return;
+        }
+        self.assignment_pattern = true;
+        for element in &mut self.elements {
+            element.read_as_unpacked_rows(rank - 1);
+        }
+    }
+}
+
+impl ArrayLiteralElement {
+    fn read_as_unpacked_rows(&mut self, rank: usize) {
+        match self {
+            Self::Value(Expression::ArrayLiteral(row)) => row.read_as_unpacked_array(rank),
+            Self::Value(_) => {}
+            // A replicated row sits at the level of the list that holds it.
+            Self::Replication(replication) => {
+                for element in &mut replication.elements {
+                    element.read_as_unpacked_rows(rank);
+                }
+            }
+        }
+    }
+}
+
+impl Expression {
+    /// This expression as the value of an unpacked array of `rank`
+    /// dimensions; see [`ArrayLiteralExpr::read_as_unpacked_array`].
+    pub fn into_unpacked_array_value(mut self, rank: usize) -> Self {
+        if let Self::ArrayLiteral(literal) = &mut self {
+            literal.read_as_unpacked_array(rank);
+        }
+        self
     }
 }
 
