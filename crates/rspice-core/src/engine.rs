@@ -130,6 +130,8 @@ pub use crate::config::{
 };
 pub use crate::resource::{ResourceKind, ResourceLimitError, ResourceLimits};
 #[cfg(feature = "veriloga")]
+pub use builder::veriloga_store;
+#[cfg(feature = "veriloga")]
 pub use builder::{
     BoundaryPortLayout, HeldVerilogASources, InstalledProjectVerilogARuntime,
     ProjectVerilogAConnectionLibraryRegistration, ProjectVerilogARuntimeRegistration,

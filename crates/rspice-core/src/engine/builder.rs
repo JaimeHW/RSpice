@@ -87,6 +87,8 @@ mod veriloga_record;
 #[cfg(feature = "veriloga")]
 mod veriloga_seal;
 #[cfg(feature = "veriloga")]
+pub mod veriloga_store;
+#[cfg(feature = "veriloga")]
 use veriloga_cache::normalize_model_key;
 #[cfg(feature = "veriloga")]
 pub use veriloga_cache::{

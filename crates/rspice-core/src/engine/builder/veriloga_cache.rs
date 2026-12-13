@@ -600,6 +600,8 @@ pub(super) const VERILOGA_CACHE_RECORD_EXTENSION: &str = "record";
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
 pub(super) const VERILOGA_CACHE_NATIVE_EXTENSION: &str = "native";
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
+pub(super) const VERILOGA_CACHE_MODULE_EXTENSION: &str = "module";
+#[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
 pub(super) const VERILOGA_CACHE_TEMPORARY_EXTENSION: &str = "tmp";
 /// A temporary file this old is a crashed writer's, never a write in progress.
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
@@ -618,18 +620,13 @@ const RECORD_DECODE_THREADS: usize = 16;
 pub(super) const VERILOGA_CACHE_RENAME_RETRIES: u32 = 20;
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
 pub(super) const VERILOGA_CACHE_RENAME_BACKOFF: Duration = Duration::from_millis(25);
+/// What the store leaves free on its volume: one byte in this many of the
+/// volume's size. The store is the compiles it saves, so it grows only while
+/// everything else on the volume still has room, and gives up its least
+/// recently used files before it takes the volume below this: a sixteenth,
+/// the share of memory the shared caches keep, leaves a 256 GB drive 16 GB.
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
-pub(super) const VERILOGA_CACHE_DEFAULT_MAX_ENTRIES: usize = 512;
-/// The records and native images of all the shipped CMC models together take
-/// about 2 GB, the three HiSIM-HV variants most of it, so this holds every
-/// one of them with room for a second compiler build's: the entries an older
-/// build wrote are never read again and are the first to be evicted.
-#[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
-pub(super) const VERILOGA_CACHE_DEFAULT_MAX_BYTES: u64 = 4 * 1024 * 1024 * 1024;
-#[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
-pub(super) const VERILOGA_CACHE_MAX_ENTRIES_ENV: &str = "RSPICE_VERILOGA_CACHE_MAX_ENTRIES";
-#[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
-pub(super) const VERILOGA_CACHE_MAX_BYTES_ENV: &str = "RSPICE_VERILOGA_CACHE_MAX_BYTES";
+const VOLUME_RESERVE_SHARE: u64 = 16;
 
 /// A refusal raised while resolving, compiling or reading back one Verilog-A
 /// source, with that source as the subject and the span.
@@ -1392,38 +1389,6 @@ fn dependencies_are_fresh_with_limits_and_abort(
     Ok(true)
 }
 
-#[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
-pub(super) fn parse_cache_env_usize(name: &str, default: usize) -> usize {
-    std::env::var(name)
-        .ok()
-        .and_then(|raw| raw.trim().parse::<usize>().ok())
-        .filter(|value| *value > 0)
-        .unwrap_or(default)
-}
-
-#[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
-pub(super) fn parse_cache_env_u64(name: &str, default: u64) -> u64 {
-    std::env::var(name)
-        .ok()
-        .and_then(|raw| raw.trim().parse::<u64>().ok())
-        .filter(|value| *value > 0)
-        .unwrap_or(default)
-}
-
-#[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
-pub(super) fn veriloga_cache_limits() -> (usize, u64) {
-    (
-        parse_cache_env_usize(
-            VERILOGA_CACHE_MAX_ENTRIES_ENV,
-            VERILOGA_CACHE_DEFAULT_MAX_ENTRIES,
-        ),
-        parse_cache_env_u64(
-            VERILOGA_CACHE_MAX_BYTES_ENV,
-            VERILOGA_CACHE_DEFAULT_MAX_BYTES,
-        ),
-    )
-}
-
 // `std::env::temp_dir` and the file system abort on wasm32-unknown-unknown
 // rather than erroring, so the entire disk side of the cache only exists on
 // native targets.
@@ -1504,8 +1469,8 @@ pub(super) struct VerilogACacheFileInfo {
     temporary: bool,
 }
 
-/// Cache files this build manages: records, native images, and the
-/// temporaries they are written through. Anything else in the directory is
+/// Cache files this build manages: records, native images, compiled
+/// modules, and the temporaries they are written through. Anything else in the directory is
 /// left alone.
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
 pub(super) fn list_cache_files(cache_root: &Path) -> Result<Vec<VerilogACacheFileInfo>, String> {
@@ -1524,7 +1489,11 @@ pub(super) fn list_cache_files(cache_root: &Path) -> Result<Vec<VerilogACacheFil
         let entry = entry.map_err(|e| format!("failed to read cache directory entry: {}", e))?;
         let path = entry.path();
         let temporary = match path.extension().and_then(|e| e.to_str()) {
-            Some(VERILOGA_CACHE_RECORD_EXTENSION | VERILOGA_CACHE_NATIVE_EXTENSION) => false,
+            Some(
+                VERILOGA_CACHE_RECORD_EXTENSION
+                | VERILOGA_CACHE_NATIVE_EXTENSION
+                | VERILOGA_CACHE_MODULE_EXTENSION,
+            ) => false,
             Some(VERILOGA_CACHE_TEMPORARY_EXTENSION) => true,
             _ => continue,
         };
@@ -1561,19 +1530,24 @@ const CACHE_RECORD_READ: &str = "Verilog-A cache record";
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
 const RECORD_MAGIC: [u8; 8] = *b"RSPVAREC";
 
+/// What every compiled module file starts with
+/// ([`super::veriloga_store`]).
+#[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
+pub(super) const MODULE_MAGIC: [u8; 8] = *b"RSPVAMOD";
+
 /// What every native image file starts with.
 #[cfg(all(feature = "veriloga-native", not(target_arch = "wasm32")))]
 const NATIVE_IMAGE_MAGIC: [u8; 8] = *b"RSPVANAT";
 
 /// Magic, record version, compiler identity, payload length, digest.
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
-const RECORD_HEADER_BYTES: usize = 8 + 4 + 32 + 8 + 32;
+pub(super) const RECORD_HEADER_BYTES: usize = 8 + 4 + 32 + 8 + 32;
 
 /// The header that seals a payload of `payload_len` bytes vouched for by
 /// `digest`: whoever reads it back checks that this kind of file, record
 /// version and compiler wrote it, and that the bytes are the ones written.
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
-fn sealing_header(
+pub(super) fn sealing_header(
     magic: [u8; 8],
     payload_len: usize,
     digest: &blake3::Hash,
@@ -1613,7 +1587,7 @@ fn sealed_payload_and_digest(
 }
 
 /// The payload of a sealed file whose digest covers the whole payload.
-#[cfg(all(feature = "veriloga-native", not(target_arch = "wasm32")))]
+#[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
 fn sealed_payload(magic: [u8; 8], bytes: &[u8]) -> Result<&[u8], &'static str> {
     let (payload, digest) = sealed_payload_and_digest(magic, bytes)?;
     if *blake3::hash(payload).as_bytes() != digest {
@@ -1958,7 +1932,7 @@ fn read_cache_file_with_limits_and_abort(
 /// rename cannot: a file the system lost part of in a crash is refused on
 /// read, never decoded.
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
-fn write_cache_file_atomically(path: &Path, parts: &[&[u8]]) -> Result<(), String> {
+pub(super) fn write_cache_file_atomically(path: &Path, parts: &[&[u8]]) -> Result<(), String> {
     use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
     static NEXT_TEMPORARY: AtomicU64 = AtomicU64::new(0);
 
@@ -2014,30 +1988,18 @@ fn persist_model_to_disk_at_with_limits(
     limits: ResourceLimits,
 ) -> Result<(), String> {
     let sealed = SealedRecord::new(&BorrowedVerilogACacheRecord::new(source_path, entry))?;
-    ensure_cache_write_limit("record", sealed.payload_len(), limits)?;
+    // A record the run reads back must fit the memory it reads it into.
+    ResourceLimitError::ensure(
+        ResourceKind::SharedCacheBytes,
+        RECORD_HEADER_BYTES + sealed.payload_len(),
+        limits.max_shared_cache_bytes,
+    )
+    .map_err(|error| error.to_string())?;
+    make_room(cache_root, (RECORD_HEADER_BYTES + sealed.payload_len()) as u64)?;
     write_cache_file_atomically(
         &cache_record_path_with_root(source_path, cache_root),
         &sealed.file_parts(),
     )
-}
-
-/// Refuse a cache file larger than the disk cache or the shared budget.
-#[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
-fn ensure_cache_write_limit(
-    kind: &str,
-    payload_bytes: usize,
-    limits: ResourceLimits,
-) -> Result<(), String> {
-    let (_, disk_max_bytes) = veriloga_cache_limits();
-    let resource_max_bytes = u64::try_from(limits.max_shared_cache_bytes).unwrap_or(u64::MAX);
-    let write_limit = disk_max_bytes.min(resource_max_bytes);
-    let file_bytes = (RECORD_HEADER_BYTES + payload_bytes) as u64;
-    if file_bytes > write_limit {
-        return Err(format!(
-            "Verilog-A cache {kind} of {file_bytes} bytes exceeds the {write_limit} byte write limit"
-        ));
-    }
-    Ok(())
 }
 
 /// Where the native image filed under `key` lives. Like a record's, the name
@@ -2058,11 +2020,10 @@ fn persist_native_image_at(
     key: &[u8; 32],
     image: &rspice_veriloga::native::StoredNativeImage,
     cache_root: &Path,
-    limits: ResourceLimits,
 ) -> Result<(), String> {
     let payload = veriloga_record::encode(image)
         .map_err(|error| format!("failed to encode native Verilog-A image: {error}"))?;
-    ensure_cache_write_limit("native image", payload.len(), limits)?;
+    make_room(cache_root, (RECORD_HEADER_BYTES + payload.len()) as u64)?;
     write_cache_file_atomically(
         &native_image_path_with_root(key, cache_root),
         &[
@@ -2078,32 +2039,14 @@ fn persist_native_image_at(
 fn load_native_image_at(
     key: &[u8; 32],
     cache_root: &Path,
-    limits: ResourceLimits,
 ) -> Option<rspice_veriloga::native::StoredNativeImage> {
     let path = native_image_path_with_root(key, cache_root);
-    let bytes = match read_cache_file_with_limits_and_abort(&path, limits, &NoAbort) {
-        Ok(bytes) => bytes,
-        Err(VerilogACacheRecordReadError::Missing | VerilogACacheRecordReadError::Cancelled) => {
-            return None;
-        }
-        Err(VerilogACacheRecordReadError::ResourceLimit(error)) => {
-            log::debug!(
-                "not reading native Verilog-A image '{}': {error}",
-                path.display()
-            );
-            return None;
-        }
-        Err(VerilogACacheRecordReadError::Invalid(error)) => {
-            log::warn!("{error}");
-            return None;
-        }
-    };
-    let decoded = sealed_payload(NATIVE_IMAGE_MAGIC, &bytes)
-        .map_err(str::to_string)
-        .and_then(|payload| {
-            veriloga_record::decode::<rspice_veriloga::native::StoredNativeImage>(payload)
-                .map_err(|error| error.to_string())
-        });
+    let bytes = read_store_file(&path, NATIVE_IMAGE_MAGIC)?;
+    let decoded =
+        veriloga_record::decode::<rspice_veriloga::native::StoredNativeImage>(
+            &bytes[RECORD_HEADER_BYTES..],
+        )
+        .map_err(|error| error.to_string());
     match decoded {
         Ok(image) => {
             touch_cache_file(&path);
@@ -2120,8 +2063,9 @@ fn load_native_image_at(
     }
 }
 
-/// The disk cache's store for native images. Records and images share one
-/// directory, one budget and one least-recently-used eviction.
+/// The disk cache's store for native images. Records, images and compiled
+/// modules share one directory and one least-recently-used eviction
+/// ([`make_room`]).
 #[cfg(all(feature = "veriloga-native", not(target_arch = "wasm32")))]
 struct DiskNativeImageStore;
 
@@ -2131,11 +2075,7 @@ impl rspice_veriloga::native::NativeImageStore for DiskNativeImageStore {
         &self,
         key: &rspice_veriloga::native::NativeImageKey,
     ) -> Option<rspice_veriloga::native::StoredNativeImage> {
-        load_native_image_at(
-            key.as_bytes(),
-            &veriloga_cache_root(),
-            ResourceLimits::default(),
-        )
+        load_native_image_at(key.as_bytes(), &veriloga_cache_root())
     }
 
     fn store(
@@ -2143,19 +2083,9 @@ impl rspice_veriloga::native::NativeImageStore for DiskNativeImageStore {
         key: &rspice_veriloga::native::NativeImageKey,
         image: &rspice_veriloga::native::StoredNativeImage,
     ) {
-        let cache_root = veriloga_cache_root();
-        match persist_native_image_at(
-            key.as_bytes(),
-            image,
-            &cache_root,
-            ResourceLimits::default(),
-        ) {
-            Ok(()) => {
-                if let Err(error) = prune_veriloga_cache(&cache_root) {
-                    log::warn!("failed to prune Verilog-A cache after write: {error}");
-                }
-            }
-            Err(error) => log::warn!("{error}"),
+        if let Err(error) = persist_native_image_at(key.as_bytes(), image, &veriloga_cache_root())
+        {
+            log::debug!("{error}");
         }
     }
 }
@@ -2196,7 +2126,7 @@ pub(super) fn remove_cache_file(path: &Path) {
 
 /// Mark a record as just used, so eviction takes the least recently used.
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
-fn touch_cache_file(path: &Path) {
+pub(super) fn touch_cache_file(path: &Path) {
     let touched = std::fs::File::options()
         .write(true)
         .open(path)
@@ -2209,17 +2139,22 @@ fn touch_cache_file(path: &Path) {
     }
 }
 
-/// Keep the cache within its entry and byte budgets, evicting the least
-/// recently used records first.
+/// Make room on disk for a store file of `bytes`.
 ///
-/// A hit refreshes its record's modification time, so the oldest records are
-/// the ones no run has read for longest. A temporary file is someone's write
-/// in progress until it has been abandoned long enough to be a crashed
-/// writer's. Several processes may prune at once: each removes the same
-/// oldest files, and one already gone is not an error.
+/// The store grows while its volume keeps a [`VOLUME_RESERVE_SHARE`]th of
+/// itself free, and past that gives up its least recently used files first:
+/// a hit refreshes its file's modification time, so the oldest files are the
+/// ones no run has read for longest. With nothing left to give up the file
+/// is refused, and the run goes on with what it compiled in memory. Where the
+/// host cannot say how much is free, the operating system's refusal of the
+/// write is the stop.
+///
+/// A temporary file is someone's write in progress until it has been
+/// abandoned long enough to be a crashed writer's. Several processes may
+/// make room at once: each removes the same oldest files, and one already
+/// gone is not an error.
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
-pub(super) fn prune_veriloga_cache(cache_root: &Path) -> Result<(), String> {
-    let (max_entries, max_bytes) = veriloga_cache_limits();
+pub(super) fn make_room(cache_root: &Path, bytes: u64) -> Result<(), String> {
     let now_ns = metadata_now_ns();
     let (temporaries, mut files): (Vec<_>, Vec<_>) = list_cache_files(cache_root)?
         .into_iter()
@@ -2232,43 +2167,166 @@ pub(super) fn prune_veriloga_cache(cache_root: &Path) -> Result<(), String> {
             remove_cache_file(&temporary.path);
         }
     }
+    let Some(space) = volume_space(cache_root) else {
+        return Ok(());
+    };
+    let needed = bytes.saturating_add(space.reserve());
+    let mut available = space.available;
+    if available >= needed {
+        return Ok(());
+    }
     files.sort_by(|a, b| {
         let left = a.modified_ns.unwrap_or(0);
         let right = b.modified_ns.unwrap_or(0);
         left.cmp(&right).then_with(|| a.path.cmp(&b.path))
     });
-
-    let mut entry_count = files.len();
-    let mut total_bytes = files
-        .iter()
-        .map(|file| file.size_bytes)
-        .fold(0_u64, u64::saturating_add);
-
     for file in files {
-        if entry_count <= max_entries && total_bytes <= max_bytes {
+        if available >= needed {
             break;
         }
-
         match std::fs::remove_file(&file.path) {
-            Ok(()) => {
-                entry_count = entry_count.saturating_sub(1);
-                total_bytes = total_bytes.saturating_sub(file.size_bytes);
-            }
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                entry_count = entry_count.saturating_sub(1);
-                total_bytes = total_bytes.saturating_sub(file.size_bytes);
-            }
-            Err(err) => {
-                log::warn!(
-                    "failed to evict Verilog-A cache record '{}': {}",
-                    file.path.display(),
-                    err
-                );
-            }
+            Ok(()) => available = available.saturating_add(file.size_bytes),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => log::debug!(
+                "failed to evict Verilog-A cache file '{}': {error}",
+                file.path.display()
+            ),
         }
     }
+    if available >= needed {
+        return Ok(());
+    }
+    Err(format!(
+        "Verilog-A store '{}' refused a {bytes} byte file: {available} bytes are free and it \
+         leaves {} free",
+        cache_root.display(),
+        space.reserve()
+    ))
+}
 
-    Ok(())
+/// How much of a volume is free, and how large it is.
+#[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct VolumeSpace {
+    /// Bytes the calling user may still write, quotas included.
+    pub(super) available: u64,
+    pub(super) total: u64,
+}
+
+#[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
+impl VolumeSpace {
+    /// What the store leaves free on the volume.
+    pub(super) const fn reserve(self) -> u64 {
+        self.total / VOLUME_RESERVE_SHARE
+    }
+}
+
+#[cfg(all(test, feature = "veriloga", not(target_arch = "wasm32")))]
+thread_local! {
+    static PRETENDED_VOLUME: std::cell::Cell<Option<VolumeSpace>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// Make the calling thread's store see `space` on every volume, until
+/// [`forget_volume_space_here`].
+#[cfg(all(test, feature = "veriloga", not(target_arch = "wasm32")))]
+pub(super) fn pretend_volume_space_here(space: VolumeSpace) {
+    PRETENDED_VOLUME.set(Some(space));
+}
+
+#[cfg(all(test, feature = "veriloga", not(target_arch = "wasm32")))]
+pub(super) fn forget_volume_space_here() {
+    PRETENDED_VOLUME.set(None);
+}
+
+/// The space of the volume holding `path`, or `None` where the host cannot
+/// say.
+#[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
+fn volume_space(path: &Path) -> Option<VolumeSpace> {
+    #[cfg(test)]
+    if let Some(space) = PRETENDED_VOLUME.get() {
+        return Some(space);
+    }
+    volume_space_of(path)
+}
+
+#[cfg(all(feature = "veriloga", unix))]
+fn volume_space_of(path: &Path) -> Option<VolumeSpace> {
+    use std::os::unix::ffi::OsStrExt;
+    let path = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
+    let mut stat = std::mem::MaybeUninit::<libc::statvfs>::uninit();
+    // SAFETY: `path` is NUL-terminated and outlives the call, and `stat` is a
+    // writable `statvfs` that the call fills when it returns 0, the only case
+    // in which it is read.
+    let stat = unsafe {
+        if libc::statvfs(path.as_ptr(), stat.as_mut_ptr()) != 0 {
+            return None;
+        }
+        stat.assume_init()
+    };
+    #[allow(clippy::unnecessary_cast)]
+    let block = stat.f_frsize as u64;
+    #[allow(clippy::unnecessary_cast)]
+    Some(VolumeSpace {
+        available: (stat.f_bavail as u64).saturating_mul(block),
+        total: (stat.f_blocks as u64).saturating_mul(block),
+    })
+}
+
+#[cfg(all(feature = "veriloga", windows))]
+fn volume_space_of(path: &Path) -> Option<VolumeSpace> {
+    use std::os::windows::ffi::OsStrExt;
+    let mut wide: Vec<u16> = path.as_os_str().encode_wide().collect();
+    // A share's root is named with its trailing separator.
+    if wide.last() != Some(&u16::from(b'\\')) {
+        wide.push(u16::from(b'\\'));
+    }
+    wide.push(0);
+    let mut available = 0_u64;
+    let mut total = 0_u64;
+    // SAFETY: `wide` is NUL-terminated and outlives the call, `available` and
+    // `total` are writable `u64`s the call fills when it succeeds, and the
+    // total it is not asked for is null.
+    let succeeded = unsafe {
+        windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(
+            wide.as_ptr(),
+            &mut available,
+            &mut total,
+            std::ptr::null_mut(),
+        )
+    };
+    (succeeded != 0).then_some(VolumeSpace { available, total })
+}
+
+#[cfg(all(
+    feature = "veriloga",
+    not(any(unix, windows)),
+    not(target_arch = "wasm32")
+))]
+fn volume_space_of(_path: &Path) -> Option<VolumeSpace> {
+    None
+}
+
+/// The whole sealed store file at `path`, once its header names this kind of
+/// file, record version and compiler build and its payload matches its
+/// checksum; `None` for a file that is missing or cannot be read. A file
+/// that fails its seal is removed so the next compile can replace it.
+#[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
+pub(super) fn read_store_file(path: &Path, magic: [u8; 8]) -> Option<Vec<u8>> {
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(error) => {
+            log::debug!("failed to read Verilog-A store file '{}': {error}", path.display());
+            return None;
+        }
+    };
+    if let Err(reason) = sealed_payload(magic, &bytes) {
+        log::warn!("discarding Verilog-A store file '{}': {reason}", path.display());
+        remove_cache_file(path);
+        return None;
+    }
+    Some(bytes)
 }
 
 /// Now, on the clock file modification times are read against.
@@ -2295,12 +2353,7 @@ fn persist_model_to_disk_with_limits(
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let cache_root = veriloga_cache_root();
-        persist_model_to_disk_at_with_limits(source_path, entry, &cache_root, limits)?;
-        if let Err(err) = prune_veriloga_cache(&cache_root) {
-            log::warn!("failed to prune Verilog-A cache after write: {}", err);
-        }
-        Ok(())
+        persist_model_to_disk_at_with_limits(source_path, entry, &veriloga_cache_root(), limits)
     }
 }
 
@@ -2570,7 +2623,7 @@ impl DeckHdl {
 
 /// [`DeckHdl::cells_identity`] of a deck offering `cells`.
 #[cfg(feature = "veriloga")]
-fn cells_table_identity(cells: Option<&[rspice_veriloga::ExternalCell]>) -> Option<[u8; 32]> {
+pub(super) fn cells_table_identity(cells: Option<&[rspice_veriloga::ExternalCell]>) -> Option<[u8; 32]> {
     let cells = cells.filter(|cells| !cells.is_empty())?;
     let mut hasher = blake3::Hasher::new();
     let mut field = |text: &str| {
@@ -4603,7 +4656,7 @@ endmodule
         std::fs::create_dir_all(&root).expect("create temporary cache root");
         let key = [7_u8; 32];
         let path = native_image_path_with_root(&key, &root);
-        assert!(load_native_image_at(&key, &root, ResourceLimits::default()).is_none());
+        assert!(load_native_image_at(&key, &root).is_none());
 
         let payload = veriloga_record::encode(&42_u64).expect("encode payload");
         let sealed_as_image = [
@@ -4619,7 +4672,7 @@ endmodule
             "a native image is evicted like a record"
         );
         assert!(
-            load_native_image_at(&key, &root, ResourceLimits::default()).is_none(),
+            load_native_image_at(&key, &root).is_none(),
             "a payload that is not an image must not load"
         );
         assert!(!path.exists(), "an undecodable image is removed");
@@ -4630,7 +4683,7 @@ endmodule
         ]
         .concat();
         std::fs::write(&path, &sealed_as_record).expect("write record under an image name");
-        assert!(load_native_image_at(&key, &root, ResourceLimits::default()).is_none());
+        assert!(load_native_image_at(&key, &root).is_none());
         assert!(!path.exists(), "a record is never read as an image");
 
         std::fs::remove_dir_all(root).expect("remove temporary cache root");
@@ -4808,14 +4861,13 @@ endmodule
             cache_record_path_with_root(&VerilogASourceKey::new(&source_path, None), &cache_root);
         let limits = ResourceLimits::default().with(|limits| limits.max_shared_cache_bytes = 1);
 
-        let error = persist_model_to_disk_at_with_limits(
+        persist_model_to_disk_at_with_limits(
             &VerilogASourceKey::new(&source_path, None),
             &entry,
             &cache_root,
             limits,
         )
-        .expect_err("oversized cache record must not be persisted");
-        assert!(error.contains("exceeds the 1 byte write limit"), "{error}");
+        .expect_err("a record the run could not read back must not be persisted");
         assert!(!cache_path.exists());
         assert!(
             list_cache_files(&cache_root)
@@ -4824,6 +4876,51 @@ endmodule
             "a refused write leaves no file behind"
         );
 
+        std::fs::remove_dir_all(root).expect("remove temporary cache root");
+    }
+
+    /// The store grows while its volume keeps a sixteenth of itself free,
+    /// gives up its least recently used files to stay there, and refuses a
+    /// file only when giving up every one would not make room.
+    #[test]
+    fn the_store_makes_room_from_its_least_recently_used_files() {
+        const MIB: u64 = 1 << 20;
+        let root = unique_test_root("room");
+        std::fs::create_dir_all(&root).expect("create temporary cache root");
+        let file = |name: &str, age_seconds: u64| {
+            let path = root.join(name);
+            std::fs::write(&path, vec![0_u8; MIB as usize]).expect("write a store file");
+            std::fs::File::options()
+                .write(true)
+                .open(&path)
+                .and_then(|file| {
+                    file.set_modified(SystemTime::now() - Duration::from_secs(age_seconds))
+                })
+                .expect("age the store file");
+            path
+        };
+        let oldest = file("a.module", 300);
+        let middle = file("b.record", 200);
+        let newest = file("c.native", 100);
+        // A volume of 160 MiB leaves 10 MiB free.
+        let volume = |available| VolumeSpace {
+            available,
+            total: 160 * MIB,
+        };
+
+        pretend_volume_space_here(volume(20 * MIB));
+        make_room(&root, MIB).expect("room above the reserve");
+        assert!(oldest.exists() && middle.exists() && newest.exists());
+
+        pretend_volume_space_here(volume(10 * MIB));
+        make_room(&root, MIB).expect("room once the oldest file is given up");
+        assert!(!oldest.exists(), "the least recently used file goes first");
+        assert!(middle.exists() && newest.exists());
+
+        pretend_volume_space_here(volume(MIB));
+        let refused = make_room(&root, 20 * MIB).expect_err("no room even with the store empty");
+        assert!(refused.contains("refused"), "{refused}");
+        forget_volume_space_here();
         std::fs::remove_dir_all(root).expect("remove temporary cache root");
     }
 

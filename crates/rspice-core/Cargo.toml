@@ -29,6 +29,8 @@ faer-parallel = [
 veriloga = [
     "dep:rspice-veriloga",
     "dep:dirs",
+    "dep:libc",
+    "dep:windows-sys",
     "rspice-core-base/veriloga",
     "rspice-core-netlist/veriloga",
     "rspice-core-devices/veriloga",
@@ -615,6 +617,13 @@ rspice-core-base = { workspace = true, default-features = false, features = ["te
 rspice-core-netlist = { workspace = true, default-features = false, features = ["test-support"] }
 rspice-core-devices = { workspace = true, default-features = false, features = ["test-support"] }
 rspice-output = { workspace = true, features = ["test-support"] }
+
+# The free space of the compiled Verilog-A store's volume, which bounds it.
+[target.'cfg(unix)'.dependencies]
+libc = { version = "0.2", optional = true }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"], optional = true }
 
 [target.'cfg(target_arch = "wasm32")'.dev-dependencies]
 # Register the same public-core regressions with the workspace's WASM runner.

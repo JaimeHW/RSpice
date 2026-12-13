@@ -155,6 +155,8 @@ pub use abort_signal::{
 pub use analysis::{DcAnalysis, MeasureEngine, MeasureResult};
 pub use circuit::CircuitData;
 #[cfg(feature = "veriloga")]
+pub use engine::veriloga_store;
+#[cfg(feature = "veriloga")]
 pub use engine::{
     BoundaryPortLayout, HeldVerilogASources, InstalledProjectVerilogARuntime,
     ProjectVerilogAConnectionLibraryRegistration, ProjectVerilogARuntimeRegistration,
