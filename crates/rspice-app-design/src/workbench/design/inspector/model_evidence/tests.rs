@@ -469,10 +469,7 @@ fn a_module_without_a_current_compile_says_why() {
 
     assert_eq!(
         problem(&state),
-        (
-            Problem::Failure,
-            "Not compiled: compile the module to run it".to_owned()
-        )
+        (Problem::Failure, "amp: Not compiled yet".to_owned())
     );
 
     let attempt = |state: &DesignTestHost, passed: bool| {
@@ -518,7 +515,7 @@ fn a_module_without_a_current_compile_says_why() {
         .expect("the attempt is recorded");
     assert_eq!(
         problem(&state),
-        (Problem::Failure, "Compile failed: 2 errors".to_owned())
+        (Problem::Failure, "amp: Compile failed: 2 errors".to_owned())
     );
 
     let passed = attempt(&state, true);
@@ -543,7 +540,7 @@ fn a_module_without_a_current_compile_says_why() {
         problem(&state),
         (
             Problem::Warning,
-            "Recompile needed: the module changed since its compile".to_owned()
+            "amp: Edited since the last compile".to_owned()
         )
     );
 }

@@ -85,7 +85,9 @@ fn project_module_evidence(
 
 /// Why a module whose source has no current compile cannot be taken as it
 /// stands: its last compile of this very source failed, it has never
-/// compiled, or it compiled and has changed since.
+/// compiled, or it compiled and has changed since. Each is said in the
+/// words the module's file row and the Verilog-A inspector use, after the
+/// module's name.
 ///
 /// The last two read alike from the source alone, which forgets its compile
 /// on any edit; a module that once compiled has stated its ports on the view.
@@ -101,9 +103,9 @@ fn uncompiled_module_problem(
     {
         let errors = failed.error_count.max(1);
         let text = if errors == 1 {
-            "Compile failed: 1 error".to_owned()
+            format!("{module}: Compile failed: 1 error")
         } else {
-            format!("Compile failed: {errors} errors")
+            format!("{module}: Compile failed: {errors} errors")
         };
         return (Problem::Failure, text);
     }
@@ -115,13 +117,10 @@ fn uncompiled_module_problem(
     if compiled_once {
         (
             Problem::Warning,
-            "Recompile needed: the module changed since its compile".to_owned(),
+            format!("{module}: Edited since the last compile"),
         )
     } else {
-        (
-            Problem::Failure,
-            "Not compiled: compile the module to run it".to_owned(),
-        )
+        (Problem::Failure, format!("{module}: Not compiled yet"))
     }
 }
 

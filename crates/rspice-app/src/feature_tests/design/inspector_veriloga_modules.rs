@@ -466,5 +466,8 @@ fn a_module_instance_states_its_view_and_module_and_no_model_library_rows() {
     );
     let parameters =
         painted_panel(|ui| parameters_section(ui, &mut app.design_cx(), &component, &evidence));
-    assert!(parameters.contains("Recompile needed"), "{parameters}");
+    assert!(
+        parameters.contains("amp: Edited since the last compile"),
+        "{parameters}"
+    );
 }
