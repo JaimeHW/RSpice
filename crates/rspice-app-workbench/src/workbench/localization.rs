@@ -745,7 +745,7 @@ define_messages! {
     SourceRenameNotAName => "'{name}' is not a valid name.",
     SourceRenameDefinedTwice => "'{name}' is defined {count} times in this source, so Rename cannot tell which one is meant.",
     SourceRenameReservedWord => "'{name}' is a keyword of Verilog-A, so Rename does not use it as a name.",
-    SourceRenameBuiltIn => "'{name}' already means something in Verilog-A, so it cannot be a name.",
+    SourceRenameBuiltIn => "'{name}' already means something in Verilog-A, so Rename does not use it as a name.",
     SourceRenamePartOfLanguage => "'{name}' is part of Verilog-A and cannot be renamed.",
     SourceRenameUnreadable => "Rename needs to read the whole source, and line {line} of {file} does not read: {reason}",
     SourceRenameUnreadableFile => "Rename needs to read the whole source, and {file} does not read: {reason}",

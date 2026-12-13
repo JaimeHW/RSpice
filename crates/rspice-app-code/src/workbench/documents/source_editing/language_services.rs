@@ -641,7 +641,9 @@ impl LanguageServiceIndex {
         )
     }
 
-    pub(crate) fn rename_extent_at(
+    /// What a rename of the name at `char_index` of `logical_path`
+    /// rewrites: how many places, in how many files.
+    pub fn rename_extent_at(
         &self,
         logical_path: &str,
         char_index: usize,
@@ -1321,12 +1323,15 @@ mod tests {
                 .rename_preview_at(english(), "two.va", caret, "b", replacement)
                 .unwrap_err()
         };
-        assert!(refusal("begin").starts_with("'begin' is a reserved word"));
-        assert!(refusal("localparam").starts_with("'localparam' is a reserved word"));
-        assert!(refusal("current").starts_with("'current' is a reserved word"));
+        assert_eq!(
+            refusal("begin"),
+            "'begin' is a keyword of Verilog-A, so Rename does not use it as a name."
+        );
+        assert!(refusal("localparam").starts_with("'localparam' is a keyword"));
+        assert!(refusal("current").starts_with("'current' is a keyword"));
         assert_eq!(
             refusal("ddt"),
-            "'ddt' already means something in Verilog-A, so it cannot be a name."
+            "'ddt' already means something in Verilog-A, so Rename does not use it as a name."
         );
         assert_eq!(refusal("$strobe"), "'$strobe' is not a valid name.");
         assert_eq!(refusal("2b"), "'2b' is not a valid name.");
