@@ -119,7 +119,7 @@ pub(super) fn parse_command(
         name if name.eq_ignore_ascii_case(".OSDI") => {
             return Err(ParseError::Syntax {
                 line: line_num,
-                message: format!(".OSDI loads a compiled OSDI model, which OpenVAF builds for ngspice; RSpice compiles Verilog-A from its source, so load the .va file it was built from with .hdl"),
+                message: ".OSDI loads a compiled OSDI model, which OpenVAF builds for ngspice; RSpice compiles Verilog-A from its source, so load the .va file it was built from with .hdl".to_owned(),
             }
             .into());
         }
