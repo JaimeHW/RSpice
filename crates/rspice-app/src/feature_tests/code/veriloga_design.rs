@@ -267,7 +267,8 @@ fn find_references_lists_each_occurrence_on_the_references_page() {
 
 /// Format is the editor's request, and it formats the document that view's
 /// editor is showing, in place. It used to open the language-tools dialog on
-/// its code actions and leave the source as it was.
+/// its code actions and leave the source as it was. It indents by the step
+/// the file already uses, here two spaces.
 #[test]
 fn format_in_a_veriloga_cell_view_formats_that_views_document() {
     let mut app = open_project_app();
@@ -301,7 +302,7 @@ fn format_in_a_veriloga_cell_view_formats_that_views_document() {
         .to_owned();
     assert_eq!(
         formatted,
-        "// Behavioral conductance.\nmodule gain(p, n);\n    inout p, n;\n    electrical p, n;\n    parameter real g = 1m;\n    real x;\n    analog I(p, n) <+ g * V(p, n);\nendmodule\n"
+        "// Behavioral conductance.\nmodule gain(p, n);\n  inout p, n;\n  electrical p, n;\n  parameter real g = 1m;\n  real x;\n  analog I(p, n) <+ g * V(p, n);\nendmodule\n"
     );
     assert!(
         app.state.code.source_editing.language_tools.is_none(),
