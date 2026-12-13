@@ -129,6 +129,13 @@ fn a_small_signal_analysis_names_what_measured_the_runtime_module() {
             .expect("the sweep solves");
     });
     assert_eq!(ac.small_signal, [RUNTIME], "{ac}");
+    assert_eq!(
+        ac.to_string(),
+        format!(
+            "analog: {0}; small-signal: {0}; digital: none",
+            RUNTIME.label()
+        )
+    );
     let noise = ran(&|engine| {
         engine
             .run_noise(&netlist, 1, &[1.0e3], 300.15)

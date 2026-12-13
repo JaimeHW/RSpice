@@ -111,7 +111,9 @@ impl ExecutionBackends {
     }
 }
 
-/// `analog: native JIT, generated model (JUNCAP200); digital: Verilog host`.
+/// `analog: native JIT, generated model (JUNCAP200); digital: Verilog host`,
+/// with `; small-signal: native JIT, interpreter` after the analog list when
+/// a runtime module ran a small-signal analysis.
 impl std::fmt::Display for ExecutionBackends {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("analog: ")?;
@@ -126,6 +128,10 @@ impl std::fmt::Display for ExecutionBackends {
             if *backend == AnalogBackend::GeneratedModel && !self.generated_models.is_empty() {
                 write!(f, " ({})", self.generated_models.join(", "))?;
             }
+        }
+        for (index, backend) in self.small_signal.iter().enumerate() {
+            f.write_str(if index == 0 { "; small-signal: " } else { ", " })?;
+            f.write_str(backend.label())?;
         }
         f.write_str("; digital: ")?;
         if self.digital.is_empty() {
@@ -275,7 +281,7 @@ mod tests {
 
     #[test]
     fn the_record_reads_as_one_line() {
-        let ran = ExecutionBackends {
+        let mut ran = ExecutionBackends {
             analog: vec![AnalogBackend::NativeJit, AnalogBackend::GeneratedModel],
             digital: vec![DigitalBackend::VerilogHost],
             generated_models: vec!["JUNCAP200".into()],
@@ -284,6 +290,15 @@ mod tests {
         assert_eq!(
             ran.to_string(),
             "analog: native JIT, generated model (JUNCAP200); digital: Verilog host"
+        );
+        ran.merge(&ExecutionBackends {
+            small_signal: vec![AnalogBackend::Interpreter, AnalogBackend::NativeJit],
+            ..ExecutionBackends::default()
+        });
+        assert_eq!(
+            ran.to_string(),
+            "analog: native JIT, generated model (JUNCAP200); \
+             small-signal: native JIT, interpreter; digital: Verilog host"
         );
         assert_eq!(
             ExecutionBackends::default().to_string(),
