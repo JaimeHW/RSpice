@@ -29,8 +29,8 @@ mod solve;
 mod tests;
 
 pub use datasheet::{
-    BenchPlots, DatasheetBiases, DatasheetPoints, PlottedQuantity, TEMPERATURE, fit_error_percent,
-    unit_scale, units_of,
+    BenchPlots, DatasheetBiases, DatasheetPoints, PlottedQuantity, TEMPERATURE, curve_at,
+    fit_error_percent, relative_error, unit_scale, units_of,
 };
 pub use fixtures::{BiasField, BiasKind};
 #[cfg(not(target_arch = "wasm32"))]

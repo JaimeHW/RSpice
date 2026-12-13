@@ -426,28 +426,40 @@ pub fn fit_error_percent<'a>(
     against: impl IntoIterator<Item = (&'a CurveData, &'a [f64], &'a [f64])>,
     log_x: bool,
 ) -> Option<f64> {
-    let along = |value: f64| if log_x { value.log10() } else { value };
     let mut squares = 0.0;
     let mut counted = 0_usize;
     for (curve, x, y) in against {
-        let curve_x = curve.x.iter().map(|x| along(*x)).collect::<Vec<_>>();
-        let ascending = curve_x.is_sorted();
-        for (&point_x, &point_y) in x.iter().zip(y) {
-            if point_y == 0.0 || !point_x.is_finite() || !point_y.is_finite() {
-                continue;
+        for (model, &point) in curve_at(curve, x, log_x).into_iter().zip(y) {
+            if let Some(relative) = model.and_then(|model| relative_error(model, point)) {
+                squares += relative * relative;
+                counted += 1;
             }
-            if log_x && point_x <= 0.0 {
-                continue;
-            }
-            let Some(model) = interpolate(&curve_x, &curve.y, ascending, along(point_x)) else {
-                continue;
-            };
-            let relative = (model - point_y) / point_y.abs();
-            squares += relative * relative;
-            counted += 1;
         }
     }
     (counted > 0).then(|| (squares / counted as f64).sqrt() * 100.0)
+}
+
+/// How far `model` lies from the datasheet's `point`, relative to the point
+/// and above it where positive; `None` where the point is no measure.
+#[must_use]
+pub fn relative_error(model: f64, point: f64) -> Option<f64> {
+    (point != 0.0 && point.is_finite()).then(|| (model - point) / point.abs())
+}
+
+/// What `curve` passes through at each of `x`, along the decade on a decade
+/// axis; `None` beyond either of its ends.
+#[must_use]
+pub fn curve_at(curve: &CurveData, x: &[f64], log_x: bool) -> Vec<Option<f64>> {
+    let along = |value: f64| if log_x { value.log10() } else { value };
+    let curve_x = curve.x.iter().map(|x| along(*x)).collect::<Vec<_>>();
+    let ascending = curve_x.is_sorted();
+    x.iter()
+        .map(|&at| {
+            (at.is_finite() && (!log_x || at > 0.0))
+                .then(|| interpolate(&curve_x, &curve.y, ascending, along(at)))
+                .flatten()
+        })
+        .collect()
 }
 
 /// The value at `at` of the curve through `xs` and `ys`, along the first of
