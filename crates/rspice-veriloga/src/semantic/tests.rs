@@ -3714,3 +3714,24 @@ fn a_bad_name_in_a_sensitivity_list_is_reported_once_at_the_name() {
         assert_eq!(spanned(&source, error.span), name, "{body}: {error:?}");
     }
 }
+
+/// An analog operator in a genvar loop runs on every evaluation: the loop is
+/// unrolled at elaboration, so it is not runtime control flow (LRM section
+/// 4.5.15). An integer loop with the same body stays refused.
+#[test]
+fn an_analog_operator_in_a_genvar_loop_is_not_runtime_control_flow() {
+    let module = analyze_one(&module_src(
+        "genvar i;
+         analog for (i = 0; i < 4; i = i + 1) I(p, n) <+ ddt(0.25e-9 * V(p, n));",
+    ));
+    assert_eq!(module.contributions.len(), 4);
+    let error = analyze(&module_src(
+        "integer i;
+         analog for (i = 0; i < 3; i = i + 1) I(p, n) <+ ddt(1e-9 * V(p, n));",
+    ))
+    .expect_err("an integer loop is runtime control flow");
+    assert!(
+        error.to_string().contains("runtime control flow"),
+        "{error}"
+    );
+}

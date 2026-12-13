@@ -4122,6 +4122,12 @@ impl SemanticAnalyzer {
                     self.record_region(region);
                 }
             }
+            // A genvar loop is unrolled at elaboration: each iteration is
+            // straight-line code, so an analog operator in its body runs on
+            // every evaluation, as VAMS-2023 section 4.5.15 requires.
+            AnalogStatement::For(for_stmt) if self.is_analog_genvar_loop(for_stmt) => {
+                self.unroll_analog_genvar(for_stmt, module, sink)?;
+            }
             AnalogStatement::For(for_stmt) => {
                 self.dynamic_analog_operator_guard_depth += 1;
                 let result = self.analyze_for(for_stmt, module, sink);
@@ -4498,6 +4504,13 @@ impl SemanticAnalyzer {
         Ok(())
     }
 
+    /// Whether `for_stmt` steps a genvar, so elaboration unrolls it.
+    fn is_analog_genvar_loop(&self, for_stmt: &ForStmt) -> bool {
+        self.symbols
+            .lookup(&for_stmt.var)
+            .is_some_and(|symbol| symbol.kind == SymbolKind::LoopVar)
+    }
+
     /// Analyze a for loop: statically unroll when the bounds fold to
     /// compile-time constants, otherwise lower to a runtime loop
     fn analyze_for(
@@ -4506,13 +4519,6 @@ impl SemanticAnalyzer {
         module: &mut AnalyzedModule,
         sink: &mut Vec<AnalyzedStatement>,
     ) -> CompileResult<()> {
-        if self
-            .symbols
-            .lookup(&for_stmt.var)
-            .is_some_and(|symbol| symbol.kind == SymbolKind::LoopVar)
-        {
-            return self.unroll_analog_genvar(for_stmt, module, sink);
-        }
         let loop_var = self.resolve_substituted_name(&for_stmt.var);
         if self.symbols.lookup(&loop_var).is_none() {
             return Err(CompileError::Semantic(SemanticError::new(

@@ -187,8 +187,9 @@ the machine has memory is refused (`VA-INPUT-NESTING`) before it is read.
   units and calculus relationships. An analog net bus on a port takes one deck
   node per member, leading index first.
 - **Control flow**, lowered to guarded dataflow: `if`/`else`, `case`,
-  compile-time-bounded `for`/`repeat`, and the event controls `initial_step`,
-  `final_step`, `cross`, `above` and `timer`.
+  compile-time-bounded `for`/`repeat`, genvar `for` loops (unrolled at
+  elaboration, so analog operators may sit inside them), and the event controls
+  `initial_step`, `final_step`, `cross`, `above` and `timer`.
 - **Library maps and configurations** (IEEE 1364-2005 clause 13):
   `.options hdl_libmap="lib.map"` reads a map relative to the deck, with
   wildcard library paths, nested `include`, and `config` blocks; a deck selects
