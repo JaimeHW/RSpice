@@ -110,11 +110,27 @@ pub fn start_check(
     let job = cancellation.job();
     drop(cancellation);
     std::thread::spawn(move || {
-        let findings =
-            job.run(|| check_source_with_control(&bundle, selected_module.as_deref(), &job));
+        let findings = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            job.run(|| check_source_with_control(&bundle, selected_module.as_deref(), &job))
+        }))
+        .unwrap_or_else(|_| stopped_check_findings());
         let _ = sender.send(findings);
         wake();
     });
+}
+
+/// What a check that stopped without an answer finds: a fault in the
+/// checker, not in the source. The source keeps it until it is edited, so a
+/// check that cannot finish is not started again on the same text.
+pub fn stopped_check_findings() -> Vec<SourceDiagnostic> {
+    vec![SourceDiagnostic::from(ProjectCompileDiagnostic::new(
+        "rspice.veriloga.compiler",
+        "VA-COMPILER-FAULT",
+        ProjectDiagnosticSeverity::Error,
+        "The check of this source stopped on an internal fault. This is a fault in RSpice, \
+         not in the source; Compile reports what the source holds.",
+        "",
+    ))]
 }
 
 #[cfg(test)]

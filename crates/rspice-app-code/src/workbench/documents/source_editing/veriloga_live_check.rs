@@ -53,7 +53,15 @@ pub(crate) fn drive_veriloga_live_check(
                 );
             }
             Err(mpsc::TryRecvError::Empty) => state.live_check.running = Some(running),
-            Err(mpsc::TryRecvError::Disconnected) => {}
+            // A check that ended without an answer says so, and is not
+            // started again on the same text.
+            Err(mpsc::TryRecvError::Disconnected) => {
+                let findings = SourceDiagnosticCollection::try_new(
+                    rspice_simulation::project_veriloga::live_check::stopped_check_findings(),
+                )
+                .unwrap_or_default();
+                state.live_check.findings = Some((running.token, Arc::new(findings)));
+            }
         }
     }
     let token = selected.token(project_id);
